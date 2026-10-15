@@ -1,0 +1,14 @@
+{
+  "schema": "airship/v1",
+  "ok": true,
+  "command": "host set",
+  "data": {
+    "affected_units": [
+      "planner",
+      "build-auth"
+    ],
+    "from": "ask",
+    "to": "unattended"
+  },
+  "warnings": []
+}

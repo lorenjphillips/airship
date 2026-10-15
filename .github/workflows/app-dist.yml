@@ -1,0 +1,42 @@
+name: App packaging
+# Exercises the distribution path on every change without secrets: stage Airship.app with the bundled CLI,
+# ad-hoc sign it with hardened runtime, build Airship-unsigned.dmg, and verify it. The unsigned DMG is a
+# workflow artifact only; release.yml publishes the signed one.
+on:
+  push:
+    paths: ['app/**', 'airship/**', 'install.sh', 'packaging/**', '.github/workflows/app-dist.yml']
+  pull_request:
+    paths: ['app/**', 'airship/**', 'install.sh', 'packaging/**', '.github/workflows/app-dist.yml']
+permissions:
+  contents: read
+jobs:
+  app-dist:
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      AIRSHIP_ARCHS: arm64 x86_64
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+      - uses: actions/setup-python@0b93645e9fea7318ecaed2b359559ac225c90a2b # v5.3.0
+        with:
+          python-version: '3.12'
+      - name: Stage, sign (ad-hoc), package and verify
+        run: |
+          AIRSHIP_APP_DEST="$RUNNER_TEMP/app" AIRSHIP_PYTHON=python app/build.sh --no-open --stage "$RUNNER_TEMP/app"
+          app/dist/sign.sh --unsigned "$RUNNER_TEMP/app/Airship.app"
+          app/dist/dmg.sh --unsigned --out dist "$RUNNER_TEMP/app/Airship.app"
+          app/dist/verify.sh --unsigned --archs "$AIRSHIP_ARCHS" dist/Airship-unsigned.dmg
+      - name: Bundle and installer regressions against the staged app
+        env:
+          AIRSHIP_STAGED_APP: ${{ runner.temp }}/app/Airship.app
+        run: |
+          python app/Tests/test_dist.py -v
+          (cd app && swift test --filter CLIInstallTests)
+      - uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882 # v4.4.3
+        with:
+          name: airship-unsigned-dmg
+          path: dist/Airship-unsigned.dmg
+          if-no-files-found: error

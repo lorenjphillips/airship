@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+root=${AIRSHIP_HOME:-"$HOME/.airship"}
+case "$root" in
+    '~') root=$HOME ;;
+    '~/'*) root=$HOME/${root#\~/} ;;
+esac
+if [ -x "$root/bin/airship" ]; then
+    exec "$root/bin/airship" "$@"
+fi
+printf '%s\n' 'airship is not installed. Install agentairship and run airship init.' >&2
+exit 4

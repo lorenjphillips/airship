@@ -1,0 +1,1363 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "airship/v1/status",
+  "title": "`status` data (cli.md §9.2)",
+  "type": "object",
+  "properties": {
+    "ts": {
+      "type": "integer"
+    },
+    "hosts": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/status_host"
+      }
+    }
+  },
+  "required": [
+    "hosts"
+  ],
+  "$defs": {
+    "blocked": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "enum": [
+            "permission",
+            "question",
+            "bypass_confirm",
+            "trust",
+            "login",
+            "picker"
+          ]
+        },
+        "text": {
+          "type": "string"
+        },
+        "options": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "fingerprint": {
+          "type": "string"
+        },
+        "since": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "source": {
+          "enum": [
+            "hook",
+            "session",
+            "screen"
+          ]
+        }
+      },
+      "required": [
+        "kind"
+      ]
+    },
+    "capacity": {
+      "type": "object",
+      "properties": {
+        "slots": {
+          "type": "integer"
+        },
+        "used": {
+          "type": "integer"
+        },
+        "heavy_slots": {
+          "type": "integer"
+        },
+        "heavy_used": {
+          "type": "integer"
+        },
+        "reserved": {
+          "type": "integer"
+        },
+        "accepts": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "orchestrator",
+              "lane",
+              "agent"
+            ]
+          }
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "min_free_pct": {
+          "type": "number"
+        }
+      }
+    },
+    "caps": {
+      "type": "object",
+      "properties": {
+        "refresh": {
+          "type": "boolean"
+        },
+        "inbox": {
+          "type": "boolean"
+        },
+        "restart": {
+          "type": "boolean"
+        },
+        "oneshot": {
+          "type": "boolean"
+        }
+      }
+    },
+    "chip": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "tone": {
+          "enum": [
+            "ok",
+            "warn",
+            "bad",
+            "info",
+            "muted"
+          ]
+        },
+        "url": {
+          "type": "string"
+        },
+        "hint": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text"
+      ]
+    },
+    "decision": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^d-[0-9a-f]{12}$"
+        },
+        "host": {
+          "type": "string"
+        },
+        "asker": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "enum": [
+                "unit",
+                "external",
+                "core"
+              ]
+            },
+            "unit": {
+              "type": "string"
+            },
+            "label": {
+              "type": "string"
+            },
+            "caller_host": {
+              "type": "string"
+            },
+            "via_unit": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        "created": {
+          "type": "integer"
+        },
+        "status": {
+          "enum": [
+            "open",
+            "answered",
+            "moving"
+          ]
+        },
+        "moving_from_status": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "moving_to": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "question": {
+          "type": "string"
+        },
+        "recommendation": {
+          "type": "string"
+        },
+        "options": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "context": {
+          "type": "string"
+        },
+        "answer": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "answered": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "answered_by": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "operator"
+                  ]
+                },
+                "client": {
+                  "enum": [
+                    "app",
+                    "cli"
+                  ]
+                },
+                "host": {
+                  "type": "string"
+                },
+                "tty": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "ssh_client": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "delivery": {
+          "enum": [
+            "pane",
+            "poll"
+          ]
+        },
+        "delivered": {
+          "type": "boolean"
+        },
+        "delivered_at": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "delivered_via": {
+          "enum": [
+            "send",
+            "hook_stop",
+            "hook_session_start",
+            "tick",
+            "poll",
+            null
+          ]
+        },
+        "asker_live": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "age_s": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "status"
+      ]
+    },
+    "history": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^h-[0-9a-f]{12}$"
+        },
+        "host": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "role": {
+          "enum": [
+            "orchestrator",
+            "lane",
+            "agent"
+          ]
+        },
+        "runtime": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "started": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "closed": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "exit": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "last_line": {
+          "type": "string"
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tags": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "origin": {
+          "enum": [
+            "launched",
+            "adopted",
+            "moved"
+          ]
+        },
+        "moved_to": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "move_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "adopted_as": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "resumable": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ]
+    },
+    "host_permissions": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "enum": [
+            "ask",
+            "auto",
+            "unattended"
+          ]
+        },
+        "label": {
+          "type": "string"
+        },
+        "changed_at": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "changed_by": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "previous": {
+          "enum": [
+            "ask",
+            "auto",
+            "unattended",
+            null
+          ]
+        },
+        "policy_stale": {
+          "type": "boolean"
+        },
+        "supported": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "enum": [
+                "ask",
+                "auto",
+                "unattended"
+              ]
+            }
+          }
+        },
+        "degraded": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "flags": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "required": [
+        "mode"
+      ]
+    },
+    "metrics": {
+      "type": "object",
+      "properties": {
+        "cpus": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "load1": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "mem_gb": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "mem_free_pct": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "disk_free_gb": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "chip": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "move_row": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "unit": {
+          "type": "string"
+        },
+        "from": {
+          "type": "string"
+        },
+        "to": {
+          "type": "string"
+        },
+        "phase": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "enum": [
+            "active",
+            "rolled_back",
+            "frozen",
+            "release_pending",
+            "done"
+          ]
+        },
+        "outcome": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "started": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "updated": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "hint": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id"
+      ]
+    },
+    "move_state": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "role": {
+          "enum": [
+            "source",
+            "dest"
+          ]
+        },
+        "phase": {
+          "type": "string"
+        },
+        "peer": {
+          "type": "string"
+        },
+        "state": {
+          "enum": [
+            "active",
+            "rolled_back",
+            "frozen",
+            "release_pending",
+            "done"
+          ]
+        },
+        "outcome": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "failed_phase": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "hint": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "warnings": {
+          "type": "array",
+          "items": {}
+        },
+        "since": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      }
+    },
+    "notify_event": {
+      "type": "object",
+      "properties": {
+        "seq": {
+          "type": "integer"
+        },
+        "ts": {
+          "type": "integer"
+        },
+        "host": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string"
+        },
+        "level": {
+          "enum": [
+            "urgent",
+            "normal",
+            "quiet"
+          ]
+        },
+        "unit": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "type": "string"
+        },
+        "body": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string"
+        },
+        "data": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "seq",
+        "type"
+      ]
+    },
+    "other": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "server": {
+          "type": "string"
+        },
+        "socket": {
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        },
+        "session": {
+          "type": "string"
+        },
+        "window": {
+          "type": "integer"
+        },
+        "pane_id": {
+          "type": "string"
+        },
+        "pane_pid": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "command": {
+          "type": "string"
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "runtime": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "activity": {
+          "enum": [
+            "starting",
+            "working",
+            "needs_you",
+            "asked",
+            "idle",
+            "shell",
+            "running",
+            "refreshing",
+            "stopped",
+            "done",
+            "failed",
+            "moving",
+            "unknown"
+          ]
+        },
+        "activity_reason": {
+          "type": "string"
+        },
+        "activity_since": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "last_line": {
+          "type": "string"
+        },
+        "blocked": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/blocked"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "permissions": {},
+        "adoptable": {
+          "type": "object",
+          "properties": {
+            "in_place": {
+              "type": "boolean"
+            },
+            "reparent": {
+              "type": "boolean"
+            },
+            "reason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        }
+      },
+      "required": [
+        "id"
+      ]
+    },
+    "status_host": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "reachable": {
+          "type": "boolean"
+        },
+        "stale_s": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "ts": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "os": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "metrics": {
+          "$ref": "#/$defs/metrics"
+        },
+        "capacity": {
+          "$ref": "#/$defs/capacity"
+        },
+        "permissions": {
+          "$ref": "#/$defs/host_permissions"
+        },
+        "tmux": {
+          "$ref": "#/$defs/tmux"
+        },
+        "units": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/unit"
+          }
+        },
+        "other": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/other"
+          }
+        },
+        "decisions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/decision"
+          }
+        },
+        "history": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/history"
+          }
+        },
+        "moves": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/move_row"
+          }
+        },
+        "events": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/notify_event"
+          }
+        },
+        "framework": {
+          "type": "object",
+          "properties": {
+            "identity": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "chips": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/chip"
+              }
+            },
+            "data": {
+              "type": "object"
+            },
+            "errors": {
+              "type": "array",
+              "items": {}
+            },
+            "warnings": {
+              "type": "array",
+              "items": {}
+            },
+            "stale_s": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          }
+        },
+        "roster_at": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "config_stale": {
+          "type": "boolean"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                },
+                "hint": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id"
+      ]
+    },
+    "tmux": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "server": {
+          "type": "object",
+          "properties": {
+            "socket": {
+              "type": "string"
+            },
+            "running": {
+              "type": "boolean"
+            },
+            "pid": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "hosted_by": {
+              "enum": [
+                "app",
+                "launchd",
+                "systemd",
+                "cli",
+                null
+              ]
+            },
+            "service": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "rehost_pending": {
+              "type": "boolean"
+            }
+          }
+        },
+        "watched": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "socket": {
+                "type": "string"
+              },
+              "running": {
+                "type": "boolean"
+              },
+              "panes": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            }
+          }
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      }
+    },
+    "unit": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "host": {
+          "type": "string"
+        },
+        "role": {
+          "enum": [
+            "orchestrator",
+            "lane",
+            "agent"
+          ]
+        },
+        "caps": {
+          "$ref": "#/$defs/caps"
+        },
+        "runtime": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "server": {
+          "type": "string"
+        },
+        "socket": {
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        },
+        "pane_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "origin": {
+          "enum": [
+            "launched",
+            "adopted",
+            "moved"
+          ]
+        },
+        "activity": {
+          "enum": [
+            "starting",
+            "working",
+            "needs_you",
+            "asked",
+            "idle",
+            "shell",
+            "running",
+            "refreshing",
+            "stopped",
+            "done",
+            "failed",
+            "moving",
+            "unknown"
+          ]
+        },
+        "reason": {
+          "type": "string"
+        },
+        "since": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "blocked": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/blocked"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "last_message": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "model_source": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "model_warning": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "effort": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tier": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "weight": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ctx_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "ctx_window": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "ctx_limit": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "ctx_limit_source": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "permissions": {
+          "$ref": "#/$defs/unit_permissions"
+        },
+        "pending": {
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "auto": {
+          "type": "boolean"
+        },
+        "parent": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "dir": {
+          "type": "string"
+        },
+        "started": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "tags": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "framework": {
+          "type": "object",
+          "properties": {
+            "chips": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/chip"
+              }
+            },
+            "data": {
+              "type": "object"
+            }
+          }
+        },
+        "result": {
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "caps_reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "refresh": {
+          "type": "object",
+          "properties": {
+            "phase": {
+              "type": "string"
+            },
+            "cooldown_until": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          }
+        },
+        "move": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/move_state"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "moved_from": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "moved_at": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "move_notes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "host"
+      ]
+    },
+    "unit_permissions": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "enum": [
+            "ask",
+            "auto",
+            "unattended"
+          ]
+        },
+        "source": {
+          "enum": [
+            "host",
+            "unit",
+            "observed"
+          ]
+        },
+        "matches_host": {
+          "type": "boolean"
+        },
+        "exceeds_host": {
+          "type": "boolean"
+        },
+        "pending": {},
+        "degraded": {},
+        "label": {
+          "type": "string"
+        },
+        "explanation": {
+          "type": "string"
+        },
+        "undo": {
+          "type": "string"
+        }
+      }
+    },
+    "data_status": {
+      "type": "object",
+      "properties": {
+        "ts": {
+          "type": "integer"
+        },
+        "hosts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/status_host"
+          }
+        }
+      },
+      "required": [
+        "hosts"
+      ]
+    }
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "name": "airship",
+  "owner": {"name": "airship contributors"},
+  "plugins": [
+    {"name": "airship", "source": "./integrations/claude-plugin", "description": "Use airship-managed agents and decisions from Claude Code."}
+  ]
+}

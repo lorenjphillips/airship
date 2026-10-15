@@ -1,0 +1,289 @@
+import SwiftUI
+
+/// The leading 16 pt mark of a palette row (system.md §3.18).
+enum PaletteMark {
+    case none, plus, info, status(ActivityInfo), permission(String?), decision, dialog
+}
+
+struct PaletteCommand: Identifiable {
+    let id: String
+    let group: String
+    let title: String
+    var subtitle: String? = nil
+    var keywords = ""
+    var searchOnly = false
+    var confirm: String? = nil
+    /// The key cap shown at the right, written as the cap reads ("⌥⌘P"); the chord itself is routed elsewhere.
+    var key: String? = nil
+    var mark: PaletteMark = .none
+    var destructive = false
+    let run: () -> Void
+}
+
+enum PaletteScoring {
+    static func score(_ token: String, title: String, rest: String) -> Int {
+        let t = token.lowercased(), title = title.lowercased(), rest = rest.lowercased()
+        if title.hasPrefix(t) { return 100 }
+        if title.split(whereSeparator: { " -—·:".contains($0) }).contains(where: { $0.hasPrefix(t) }) { return 80 }
+        if title.contains(t) { return 60 }
+        if rest.split(whereSeparator: { " -—·:#".contains($0) }).contains(where: { $0.hasPrefix(t) }) { return 40 }
+        if title.count <= 32, t.count >= 2, title.first == t.first, isSubsequence(t, of: title) { return 25 }
+        return rest.contains(t) ? 15 : 0
+    }
+    private static func isSubsequence(_ q: String, of s: String) -> Bool {
+        var it = s.makeIterator()
+        return q.allSatisfy { ch in while let c = it.next() { if c == ch { return true } }; return false }
+    }
+}
+
+/// Every action as a palette entry with its key cap (§3.18). Groups, in the order shown with an empty query:
+/// CREATE · NEEDS YOU · UNITS · HOSTS · OTHER PANES · HISTORY (search only) · AIRSHIP.
+@MainActor enum Palette {
+    static let groups = ["Create", "Needs you", "Units", "Hosts", "Other panes", "History", "Airship"]
+
+    static func commands(_ s: AirshipStore) -> [PaletteCommand] {
+        var c: [PaletteCommand] = []
+        let q = s.paletteQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        for role in s.framework.laneRoles where role.accepts(ref: q) {
+            guard let name = role.name else { continue }
+            c.append(PaletteCommand(id: "role-\(name)", group: "Create", title: "\(name.capitalized) \(q)", subtitle: "lane", keywords: q, mark: .plus) { s.perform(["lane", name, q, "--host", "auto"]) })
+        }
+        for (kind, key) in [("orchestrator", "⇧⌘N"), ("lane", "⌃⌘N"), ("agent", "⌥⌘N")] {
+            c.append(PaletteCommand(id: "new-\(kind)", group: "Create", title: "New \(kind)", keywords: "create start", key: key, mark: .plus) { s.sheet = .new(kind) })
+        }
+        c.append(PaletteCommand(id: "add-host", group: "Create", title: "Add machine…", keywords: "host ssh remote", key: Shortcuts.key(.addHost), mark: .plus) { s.sheet = .addHost })
+        for (host, decision) in s.decisions {
+            guard let id = decision.id else { continue }
+            // No key cap: ⌥⌘J is "Next decision", not a chord to this one (caps only name chords that run that exact command).
+            c.append(PaletteCommand(id: "decision-\(id)", group: "Needs you", title: decision.question ?? id, subtitle: "\(decision.asker?.unit ?? "operator") · \(s.label(host))", keywords: "answer decision inbox", mark: .decision) { s.revealDecision(id) })
+        }
+        for (host, unit) in s.units where unit.blocked != nil {
+            c.append(PaletteCommand(id: "dialog-\(host):\(unit.displayName)", group: "Needs you", title: "\(unit.blocked?.kindLabel ?? "Dialog") · \(unit.displayName)", subtitle: s.label(host), keywords: "dialog permission question", mark: .dialog) { s.openTerminal(host, unit.displayName) })
+        }
+        for (i, (host, unit)) in ShellActions.visualUnits(s).enumerated() {
+            let name = unit.displayName, label = s.label(host)
+            let mark = PaletteMark.status(ActivityInfo(unit.activity, reason: unit.reason, since: unit.since, runtime: unit.runtime, staleNote: s.isStale(host) ? "Host not reporting" : nil))
+            c.append(PaletteCommand(id: "attach-\(host):\(name)", group: "Units", title: name, subtitle: label, keywords: "\(unit.roleName) open terminal attach \(unit.activity ?? "")", key: i < 9 ? "⌘\(i + 1)" : nil, mark: mark) { s.openTerminal(host, name) })
+            c.append(PaletteCommand(id: "details-\(host):\(name)", group: "Units", title: "Details — \(name)", subtitle: label, searchOnly: true, key: Shortcuts.key(.details)) {
+                ShellState.shared.selection = .unit(host: host, name: name)
+                ShellState.shared.detailsRequest = .unit(host: host, name: name)
+            })
+            c.append(PaletteCommand(id: "send-\(host):\(name)", group: "Units", title: "Send message — \(name)", subtitle: label, keywords: "message prompt", searchOnly: true, key: Shortcuts.key(.sendMessage)) { s.sheet = .send(host, unit) })
+            c.append(PaletteCommand(id: "restart-\(host):\(name)", group: "Units", title: "Restart — \(name)", subtitle: label, searchOnly: true, key: Shortcuts.key(.restart)) { s.perform(["restart", name], host: host) })
+            c.append(PaletteCommand(id: "rename-\(host):\(name)", group: "Units", title: "Rename — \(name)", subtitle: label, searchOnly: true, key: Shortcuts.key(.rename)) { s.sheet = .rename(host, unit) })
+            c.append(PaletteCommand(id: "models-\(host):\(name)", group: "Units", title: "Model & context — \(name)", subtitle: label, keywords: "effort model context", searchOnly: true, key: Shortcuts.key(.modelContext)) { s.sheet = .models(host, unit) })
+            if unit.caps?.refresh == true {
+                c.append(PaletteCommand(id: "refresh-\(host):\(name)", group: "Units", title: "Refresh context — \(name)", subtitle: label, keywords: "handoff clear", searchOnly: true, key: Shortcuts.key(.refreshContext)) { s.perform(["refresh", name], host: host) })
+                c.append(PaletteCommand(id: "auto-\(host):\(name)", group: "Units", title: "Auto nudges \(unit.auto == true ? "off" : "on") — \(name)", subtitle: label, searchOnly: true, key: Shortcuts.key(.autoNudges)) { s.perform(["auto", name, unit.auto == true ? "off" : "on"], host: host) })
+            }
+            if unit.isDraggable, let to = s.hosts.first(where: { $0 != host }) {
+                c.append(PaletteCommand(id: "move-\(host):\(name)", group: "Units", title: "Move — \(name)", subtitle: "\(label) → \(s.label(to))", searchOnly: true, key: Shortcuts.key(.move)) { s.sheet = .move(PendingMove(source: MoveSource(host: host, name: name), to: to)) })
+            }
+            c.append(PaletteCommand(id: "stop-\(host):\(name)", group: "Units", title: "Stop — \(name)", subtitle: label, searchOnly: true, confirm: "⏎ again to confirm", key: Shortcuts.key(.stop), destructive: true) { s.perform(["stop", name], host: host) })
+            c.append(PaletteCommand(id: "close-\(host):\(name)", group: "Units", title: "Close to history — \(name)", subtitle: label, searchOnly: true, confirm: "⏎ again to confirm", key: Shortcuts.key(.closeToHistory), destructive: true) { s.perform(["close", name], host: host) })
+        }
+        for host in s.hosts {
+            let label = s.label(host)
+            c.append(PaletteCommand(id: "permissions-\(host)", group: "Hosts", title: "Permissions — \(label)", subtitle: PermissionMark.label(s.permissions(host)?.mode), keywords: "unattended auto ask", key: Shortcuts.key(.permissions), mark: .permission(s.permissions(host)?.mode)) { s.sheet = .permissions(host) })
+            c.append(PaletteCommand(id: "doctor-\(host)", group: "Hosts", title: "Doctor — \(label)", keywords: "checks health", searchOnly: true, key: Shortcuts.key(.doctor)) {
+                Task { let e = await s.action(["doctor"], host: host); s.sheet = .checks(e.data(as: CheckReport.self)?.checks ?? []) }
+            })
+            c.append(PaletteCommand(id: "hostmodels-\(host)", group: "Hosts", title: "Models — \(label)", keywords: "defaults roster", searchOnly: true, key: Shortcuts.key(.hostModels)) { s.settingsModelHost = host; s.settingsTab = "Models"; s.settingsOpen = true })
+            c.append(PaletteCommand(id: "reap-\(host)", group: "Hosts", title: "Reap finished lanes — \(label)", keywords: "clean", searchOnly: true, key: Shortcuts.key(.reap)) { s.perform(["reap"], host: host) })
+            c.append(PaletteCommand(id: "evacuate-\(host)", group: "Hosts", title: "Evacuate — \(label)", keywords: "move all", searchOnly: true, key: Shortcuts.key(.evacuate)) { s.sheet = .evacuate(host) })
+            if s.inventory.first(where: { $0.id == host })?.isLocal != true {
+                c.append(PaletteCommand(id: "remove-\(host)", group: "Hosts", title: "Remove host — \(label)", keywords: "forget machine", searchOnly: true, destructive: true) { s.sheet = .removeHost(host) })
+            }
+            for pane in s.frames[host]?.other ?? [] {
+                if pane.adoptable?.in_place == true {
+                    c.append(PaletteCommand(id: "adopt-\(host):\(pane.paneRef)", group: "Other panes", title: "Adopt — \(pane.title)", subtitle: label, searchOnly: true, key: Shortcuts.key(.sendMessage)) { s.perform(["adopt", pane.paneRef, "--in-place"], host: host) })
+                }
+                c.append(PaletteCommand(id: "attach-pane-\(host):\(pane.paneRef)", group: "Other panes", title: "Attach — \(pane.title)", subtitle: label, keywords: pane.last_line ?? "", searchOnly: true, key: "⏎") { s.openTerminal(host, pane.paneRef) })
+            }
+            for e in s.frames[host]?.history ?? [] where e.isResumable {
+                guard let id = e.id else { continue }
+                c.append(PaletteCommand(id: "history-\(host):\(id)", group: "History", title: "Resume \(e.name ?? id)", subtitle: label, searchOnly: true, key: "⏎") {
+                    Task { let result = await s.action(["history", "resume", id], host: host); if result.succeeded { s.openTerminal(host, e.name ?? id) } }
+                })
+            }
+        }
+        if s.terminal != nil {
+            c.append(PaletteCommand(id: "reconnect", group: "Airship", title: "Reconnect terminal", key: Shortcuts.key(.reconnect), mark: .info) { s.reconnectTerminal() })
+            c.append(PaletteCommand(id: "close-terminal", group: "Airship", title: "Close terminal", subtitle: "the session keeps running", key: Shortcuts.key(.close), mark: .info) { s.closeTerminal() })
+        } else if !s.units.isEmpty {
+            c.append(PaletteCommand(id: "show-terminal", group: "Airship", title: "Show terminal", keywords: "pane attach", searchOnly: true, key: Shortcuts.key(.toggleTerminal), mark: .info) { ShellActions.perform(.toggleTerminal, s) })
+        }
+        c.append(PaletteCommand(id: "refresh-status", group: "Airship", title: "Refresh status", keywords: "feed reload", searchOnly: true, key: Shortcuts.key(.reconnect), mark: .info) { s.refresh() })
+        c.append(PaletteCommand(id: "settings", group: "Airship", title: "Settings", keywords: "preferences", key: Shortcuts.key(.settings), mark: .info) { s.settingsOpen = true })
+        for tab in ["General", "Appearance", "Hosts", "Models", "Framework", "About"] {
+            c.append(PaletteCommand(id: "settings-\(tab)", group: "Airship", title: "Settings: \(tab)", keywords: "preferences", searchOnly: true, mark: .info) { s.settingsTab = tab; s.settingsOpen = true })
+        }
+        c.append(PaletteCommand(id: "shortcuts", group: "Airship", title: "Keyboard shortcuts", keywords: "keys help reference", key: Shortcuts.key(.shortcuts), mark: .info) { s.sheet = .shortcuts })
+        for (i, a) in Appearance.allCases.enumerated() {
+            let key = Shortcuts.find(.appearance).chord.map { "\($0.mods.display)\(i + 1)" }
+            c.append(PaletteCommand(id: "appearance-\(a.rawValue)", group: "Airship", title: "Appearance: \(a.label)", keywords: "theme light dark system", searchOnly: true, key: key, mark: .info) { Appearance.current = a })
+        }
+        for icon in AppIconManager.all {
+            c.append(PaletteCommand(id: "icon-\(icon.id)", group: "Airship", title: "App icon: \(icon.name)", keywords: "dock icon", searchOnly: true, mark: .info) { AppIconManager.select(icon.id) })
+        }
+        c.append(PaletteCommand(id: "filter", group: "Airship", title: "Filter list", keywords: "search find narrow", searchOnly: true, key: Shortcuts.key(.filter), mark: .info) { ShellActions.perform(.filter, s) })
+        if ShellState.shared.undoLive, let u = ShellState.shared.permissionUndo {
+            c.append(PaletteCommand(id: "undo-permission", group: "Airship", title: u.label, keywords: "undo permissions", key: Shortcuts.key(.undoPermission), mark: .info) { ShellActions.perform(.undoPermission, s) })
+        }
+        if s.units.isEmpty { c.append(PaletteCommand(id: "tour", group: "Airship", title: "Take the tour", subtitle: "stub runtime", keywords: "demo", key: Shortcuts.key(.tour), mark: .info) { s.perform(["tour"]) }) }
+        if s.evacuateOffer != nil {
+            c.append(PaletteCommand(id: "snooze-evacuate", group: "Airship", title: "Snooze evacuate offer", subtitle: "30 minutes", keywords: "evacuate banner dismiss later", key: Shortcuts.key(.snoozeEvacuate), mark: .info) { ShellActions.perform(.snoozeEvacuate, s) })
+        }
+        return c
+    }
+
+    static func results(_ s: AirshipStore) -> [PaletteCommand] {
+        let q = s.paletteQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let all = commands(s)
+        guard !q.isEmpty else { return all.filter { !$0.searchOnly } }
+        let tokens = q.split(separator: " ").map(String.init)
+        return all.enumerated().compactMap { i, c -> (Int, Int, PaletteCommand)? in
+            let scores = tokens.map { PaletteScoring.score($0, title: c.title, rest: (c.subtitle ?? "") + " " + c.keywords + " " + c.group) }
+            guard !scores.contains(0) else { return nil }
+            return (scores.reduce(0, +) + (c.id.hasPrefix("role-") ? 200 : 0), i, c)
+        }.sorted { $0.0 == $1.0 ? $0.1 < $1.1 : $0.0 > $1.0 }.map(\.2)
+    }
+    static func move(_ s: AirshipStore, _ delta: Int) { let n = results(s).count; guard n > 0 else { return }; s.paletteArmed = nil; s.paletteIndex = (s.paletteIndex + delta + n) % n }
+    static func jump(_ s: AirshipStore, toEnd: Bool) { let n = results(s).count; guard n > 0 else { return }; s.paletteArmed = nil; s.paletteIndex = toEnd ? n - 1 : 0 }
+    static func run(_ s: AirshipStore, keepOpen: Bool = false) {
+        let rows = results(s); guard !rows.isEmpty else { return }
+        let c = rows[min(s.paletteIndex, rows.count - 1)]
+        if c.confirm != nil && s.paletteArmed != c.id { s.paletteArmed = c.id; return }
+        if !keepOpen { s.paletteOpen = false }
+        s.paletteArmed = nil; c.run()
+    }
+}
+
+/// ⌘K (§3.18): width min(560, window − 32), `raised`, `r4`, `shadow.float`, over a `scrim`. Up to 8 rows of 32 h,
+/// grouped under `micro` headers with an empty query, one ranked list with a query.
+struct CommandPaletteView: View {
+    @Environment(AirshipStore.self) var store
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack(alignment: .top) {
+                Rectangle().fill(P.scrim).padding(.top, -Space.headerH - 4).ignoresSafeArea()
+                    .contentShape(Rectangle())
+                    .onTapGesture { store.paletteOpen = false }
+                card(width: min(560, max(240, geo.size.width - 32))).frame(width: min(560, max(240, geo.size.width - 32)))
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        }
+    }
+
+    private func card(width: CGFloat) -> some View {
+        @Bindable var store = store
+        let rows = Palette.results(store)
+        let grouped = store.paletteQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let compact = width < 420
+        return VStack(spacing: 0) {
+            HStack(spacing: Space.x8) {
+                GlyphView(glyph: .search, size: .md, color: P.text3)
+                TextField("", text: $store.paletteQuery, prompt: Text("Search or type a command…").foregroundStyle(P.text3))
+                    .textFieldStyle(.plain).textStyle(.search).foregroundStyle(P.text).focused($focused)
+                    .onSubmit { Palette.run(store) }
+                KeyCap("⎋", dim: true)
+            }
+            .padding(.horizontal, Space.x12).frame(height: 44)
+            Hairline()
+            if rows.isEmpty {
+                Text("No matches").textStyle(.small).foregroundStyle(P.text3).frame(maxWidth: .infinity).frame(height: 80)
+            } else {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            ForEach(Array(rows.enumerated()), id: \.element.id) { i, cmd in
+                                if grouped, i == 0 || rows[i - 1].group != cmd.group {
+                                    Text(cmd.group).textStyle(.micro).foregroundStyle(P.text3).padding(.horizontal, Space.x16).frame(height: Space.groupH, alignment: .bottomLeading).padding(.bottom, Space.x2)
+                                }
+                                PaletteRow(cmd: cmd, selected: i == store.paletteIndex, armed: store.paletteArmed == cmd.id, showGroup: !grouped && !compact, compact: compact) { store.paletteIndex = i; Palette.run(store) }
+                                    .id(cmd.id)
+                            }
+                        }
+                        .padding(.vertical, Space.x4)
+                    }
+                    .frame(maxHeight: 8 * 32 + (grouped ? 3 * Space.groupH : 0) + Space.x8)
+                    .onChange(of: store.paletteIndex) { _, i in if rows.indices.contains(i) { proxy.scrollTo(rows[i].id) } }
+                }
+            }
+            Hairline()
+            HStack(spacing: Space.x12) {
+                HStack(spacing: Space.x4) { KeyCap("↑"); KeyCap("↓") }
+                HStack(spacing: Space.x4) { KeyCap("⏎"); Text("run") }
+                if !compact { HStack(spacing: Space.x4) { KeyCap("⌘⏎"); Text("run and keep open") } }
+                Spacer(minLength: 0)
+                KeyCap("⎋")
+            }
+            .textStyle(.caption).foregroundStyle(P.text3).lineLimit(1)
+            .padding(.horizontal, Space.x12).frame(height: 28)
+        }
+        .background(P.raised, in: RoundedRectangle(cornerRadius: Radius.r4, style: .continuous))
+        .stroked(P.border, radius: Radius.r4)
+        .elevation(.float)
+        .transition(Motion.enter)
+        .onAppear { focused = true }
+        .onExitCommand { store.paletteOpen = false }
+        .onChord("⌘⏎") { Palette.run(store, keepOpen: true) }
+        .onChord("⌘↑") { Palette.jump(store, toEnd: false) }
+        .onChord("⌘↓") { Palette.jump(store, toEnd: true) }
+        .onChange(of: store.paletteQuery) { store.paletteIndex = 0; store.paletteArmed = nil }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Command palette")
+    }
+}
+
+/// One palette row (32 h): leading mark, title `body`, subtitle `caption` after "·", right: group `micro` then key cap.
+/// Selected: `hover` fill and the accent bar. Destructive entries draw `badFg`; armed, the right side reads "⏎ again to confirm".
+struct PaletteRow: View {
+    let cmd: PaletteCommand
+    let selected: Bool
+    let armed: Bool
+    var showGroup = false
+    var compact = false
+    let run: () -> Void
+    @State private var hover = false
+
+    var body: some View {
+        HStack(spacing: Space.x8) {
+            mark.frame(width: 16, height: 16)
+            Text(cmd.title).textStyle(.body).foregroundStyle(cmd.destructive ? P.badFg : P.text).lineLimit(1).truncationMode(.tail).layoutPriority(1)
+            if !compact, let sub = cmd.subtitle, !sub.isEmpty { Text("· \(sub)").textStyle(.caption).foregroundStyle(P.text2).lineLimit(1).truncationMode(.tail) }
+            Spacer(minLength: Space.x8)
+            if armed { Text(cmd.confirm ?? "⏎ again to confirm").textStyle(.caption).foregroundStyle(P.badFg).lineLimit(1).fixedSize() }
+            else {
+                if showGroup { Text(cmd.group).textStyle(.micro).foregroundStyle(P.text3).lineLimit(1).fixedSize() }
+                if let key = cmd.key { KeyCap(key) }
+            }
+        }
+        .padding(.horizontal, Space.x12)
+        .frame(height: 32)
+        .background(selected || hover ? P.hover : .clear, in: RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
+        .overlay(alignment: .leading) { if selected { RoundedRectangle(cornerRadius: 1).fill(P.accent).frame(width: 2).padding(.vertical, Space.x6) } }
+        .padding(.horizontal, Space.x4)
+        .contentShape(Rectangle())
+        .onHover { hover = $0 }
+        .onTapGesture(perform: run)
+        .help(KeyCap.help(cmd.title, cmd.key))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(cmd.title + (cmd.subtitle.map { ", \($0)" } ?? ""))
+        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+    }
+
+    @ViewBuilder private var mark: some View {
+        switch cmd.mark {
+        case .none: Color.clear
+        case .plus: GlyphView(glyph: .plus, size: .md, color: P.text3)
+        case .info: GlyphView(glyph: .info, size: .md, color: P.text3, lineWidth: 1.25)
+        case .status(let info): StatusGlyph(info: info)
+        case .permission(let mode): PermissionMark(mode, showLabel: false)
+        case .decision: ZStack { ADot(color: P.warnDot); Circle().stroke(P.warnDot, lineWidth: 1.25).frame(width: 16, height: 16) }
+        case .dialog: ZStack { ADot(color: P.badDot); Circle().stroke(P.badDot, lineWidth: 1.5).frame(width: 16, height: 16) }
+        }
+    }
+}

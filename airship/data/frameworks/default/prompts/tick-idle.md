@@ -1,0 +1,1 @@
+Start with the oldest open PR. Review, resolve or close it, then merge green work and launch ready tasks into free capacity. Apply operator answers. If nothing is actionable, say in one line what you wait on and end the turn.

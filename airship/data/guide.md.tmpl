@@ -1,0 +1,40 @@
+# airship guide ({{audience}})
+
+airship runs Claude Code and Codex agents headless in tmux on machines the operator owns.
+Units (orchestrators, lanes, agents) are placed on hosts by capacity. Questions go to a
+decisions inbox that only the operator answers, and answers arrive verbatim.
+
+## Who you are
+
+{{whoami}}
+
+## Hosts
+
+{{hosts}}
+
+## Roles
+
+{{roles}}
+
+## Tiers and models
+
+{{tiers}}
+
+## Commands for you
+
+{{commands}}
+
+## Rules
+
+{{rules}}
+
+## Exit codes worth handling
+
+{{exits}}
+
+## Learn more
+
+- `airship commands --json`: every command, flag, effect and exit code.
+- `airship help <command>`: one command.
+- `airship schema <name>`: the JSON Schema of an output.
+- Every command takes `--json` and never prompts; `attach` is the only interactive command.

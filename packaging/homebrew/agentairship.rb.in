@@ -1,0 +1,30 @@
+class Agentairship < Formula
+  desc "Self-hosted control plane for agents on your own machines"
+  homepage "@HOMEPAGE@"
+  url "@RELEASE_URL@/airship.pyz"
+  version "@VERSION@"
+  sha256 "@SHA256@"
+  license "MIT"
+
+  depends_on "python@3.12"
+  depends_on "tmux"
+
+  def install
+    libexec.install "airship.pyz"
+    (bin/"airship").write <<~SH
+      #!/bin/sh
+      exec #{Formula["python@3.12"].opt_bin}/python3.12 #{libexec}/airship.pyz "$@"
+    SH
+  end
+
+  def caveats
+    <<~EOS
+      Run `airship init` to initialize this host.
+      Run `airship uninstall` to reverse optional user-level setup.
+    EOS
+  end
+
+  test do
+    assert_match '"schema":"airship/v1"', shell_output("#{bin}/airship version --json").delete(" ")
+  end
+end

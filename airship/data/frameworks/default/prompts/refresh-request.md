@@ -1,0 +1,1 @@
+Context {{k}} / {{lim}}. Write {{unit.handoff_path}} with goal, current branch and PRs, finished work, open decisions, blockers, assumptions and exact next steps. Use the handoff skill if available. End this turn after the file is written; airship clears and resumes you.

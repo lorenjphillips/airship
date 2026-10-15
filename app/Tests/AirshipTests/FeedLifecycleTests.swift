@@ -1,0 +1,50 @@
+import XCTest
+@testable import Airship
+
+final class FeedLifecycleTests: XCTestCase {
+    @MainActor func testOneWatchProcessRefreshAndHashDiff() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("airship-feed-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let script = dir.appendingPathComponent("airship")
+        let calls = dir.appendingPathComponent("calls")
+        let output = #"{"schema":"airship/v1","event":{"type":"host","host":"box-a","data":{"id":"box-a","reachable":true}}}"#
+        let body = "#!/bin/sh\nprintf '%s\\n' \"$*\" >> " + Shell.q(calls.path) + "\nprintf '%s\\n' " + Shell.q(output) + "\nwhile IFS= read -r line; do printf '%s\\n' " + Shell.q(output) + "; done\n"
+        try body.write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+        let frame = expectation(description: "frame"), beat = expectation(description: "deduplicated refresh")
+        var hosts = 0
+        let feed = Feed(path: script.path, fixtures: nil, onLine: { line in
+            switch line {
+            case .host: hosts += 1; frame.fulfill()
+            case .beat: beat.fulfill()
+            default: break
+            }
+        }, onState: { _ in })
+        defer { feed.stop() }
+        feed.start(interval: 5)
+        await fulfillment(of: [frame], timeout: 3)
+        feed.refresh()
+        await fulfillment(of: [beat], timeout: 3)
+        XCTAssertEqual(hosts, 1)
+        let invocations = try String(contentsOf: calls, encoding: .utf8).split(separator: "\n")
+        XCTAssertEqual(invocations.count, 1)
+        XCTAssertEqual(invocations.first, "status --host all --watch --interval 5 --json")
+    }
+    @MainActor func testFeedReconnectsWithBackoffAndRetainsStaleState() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("airship-feed-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let script = dir.appendingPathComponent("airship")
+        let starts = dir.appendingPathComponent("starts")
+        let body = "#!/bin/sh\nif [ ! -f " + Shell.q(starts.path) + " ]; then /usr/bin/touch " + Shell.q(starts.path) + "; exit 1; fi\nprintf '%s\\n' '{\"schema\":\"airship/v1\",\"event\":{\"type\":\"host_beat\",\"host\":\"box-a\"}}'\nwhile IFS= read -r line; do :; done\n"
+        try body.write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+        let down = expectation(description: "down"), recovered = expectation(description: "reconnected")
+        let feed = Feed(path: script.path, fixtures: nil, onLine: { line in if case .beat = line { recovered.fulfill() } }, onState: { up in if !up { down.fulfill() } })
+        defer { feed.stop() }
+        let start = Date(); feed.start(interval: 5)
+        await fulfillment(of: [down, recovered], timeout: 4)
+        XCTAssertGreaterThanOrEqual(Date().timeIntervalSince(start), 0.9)
+    }
+}

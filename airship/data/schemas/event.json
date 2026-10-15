@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "airship/v1/event",
+  "title": "one streaming event line (cli.md §2.4)",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "const": "airship/v1"
+    },
+    "command": {
+      "type": "string"
+    },
+    "host": {
+      "type": "string"
+    },
+    "event": {
+      "type": "object",
+      "properties": {
+        "ts": {
+          "type": "integer"
+        },
+        "type": {
+          "enum": [
+            "phase",
+            "log",
+            "check",
+            "host",
+            "host_beat",
+            "host_error",
+            "unit",
+            "waiting",
+            "decision"
+          ]
+        },
+        "phase": {
+          "type": "string"
+        },
+        "host": {
+          "type": "string"
+        },
+        "msg": {
+          "type": "string"
+        },
+        "data": {},
+        "error": {
+          "type": "object",
+          "properties": {
+            "code": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            },
+            "hint": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        }
+      },
+      "required": [
+        "type"
+      ]
+    }
+  },
+  "required": [
+    "schema",
+    "command",
+    "host",
+    "event"
+  ]
+}

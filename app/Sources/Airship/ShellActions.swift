@@ -1,0 +1,195 @@
+import SwiftUI
+import AppKit
+
+// MARK: Actions
+
+/// Every action the table names, performed against the store. Unit and host actions take the keyboard
+/// selection, else the open terminal's unit (§8.1 rule 3); `enabled` drives menu validation.
+@MainActor enum ShellActions {
+    /// Units in the list's visual order: per host, orchestrators, lanes, agents, each by name.
+    static func visualUnits(_ s: AirshipStore) -> [(String, Unit)] {
+        s.hosts.flatMap { host -> [(String, Unit)] in
+            let units = s.frames[host]?.units ?? []
+            return ["orchestrator", "lane", "agent"].flatMap { role in units.filter { $0.roleName == role }.sorted { $0.displayName < $1.displayName }.map { (host, $0) } }
+        }
+    }
+
+    static func currentUnit(_ s: AirshipStore) -> (String, Unit)? {
+        if case .unit(let host, let name)? = ShellState.shared.selection, let u = s.units.first(where: { $0.0 == host && $0.1.displayName == name }) { return u }
+        if let t = s.terminal, let u = s.units.first(where: { $0.0 == t.host && $0.1.displayName == t.target }) { return u }
+        return nil
+    }
+    static func currentHost(_ s: AirshipStore) -> String? {
+        switch ShellState.shared.selection {
+        case .host(let h)?: return h
+        case .unit(let h, _)?, .pane(let h, _)?, .history(let h, _)?: return h
+        default: break
+        }
+        if let u = currentUnit(s) { return u.0 }
+        if let t = s.terminal { return t.host }
+        return s.hosts.count == 1 ? s.hosts.first : nil
+    }
+    static func currentDecision(_ s: AirshipStore) -> (String, Decision)? {
+        if case .decision(let id)? = ShellState.shared.selection, let d = s.decisions.first(where: { $0.1.id == id }) { return d }
+        return s.decisions.first
+    }
+
+    static func enabled(_ id: ShortcutID, _ s: AirshipStore) -> Bool {
+        let st = ShellState.shared
+        let listLive = st.listFocused(s) || st.terminalFocused
+        switch id {
+        case .reconnect: return true
+        case .close, .closeWindow, .palette, .shortcuts, .settings, .new, .newOrchestrator, .newLane, .newAgent, .addHost, .toggleTerminal, .fontBigger, .fontSmaller, .fontReset, .focusList, .filter, .appearance: return true
+        case .tour: return s.onboarding == nil
+        case .snoozeEvacuate: return s.evacuateOffer != nil
+        case .undoPermission: return st.undoLive && !st.fieldFocused
+        case .focusTerminal: return s.terminal != nil
+        case .copyCommand: return s.toast?.command != nil
+        case .nextUnit, .previousUnit, .unitN: return s.sheet == nil && !s.settingsOpen && !PreviewWindow.ownsScopedKeys && !s.units.isEmpty
+        case .hostN: return s.sheet == nil && !s.settingsOpen && !PreviewWindow.ownsScopedKeys && !s.hosts.isEmpty
+        case .nextDecision, .previousDecision: return !s.decisions.isEmpty
+        case .acceptAll: return recommendations(s).count >= 2
+        case .accept: return listLive && s.sheet == nil && currentDecision(s).map { $0.1.recommendation?.isEmpty == false } == true && !isUnitSelected
+        case .details:
+            let pane: Bool = { if case .pane? = st.selection { return true }; return st.focusedRow?.hasPrefix("move:") == true }()
+            return listLive && !st.fieldFocused && s.sheet == nil && (pane || currentUnit(s) != nil)
+        case .openTerminal:
+            let pane: Bool = { if case .pane? = st.selection { return true }; return false }()
+            return listLive && s.sheet == nil && (pane || currentUnit(s) != nil)
+        case .sendMessage, .restart, .rename, .copyName, .stop, .closeToHistory, .modelContext: return listLive && s.sheet == nil && currentUnit(s) != nil
+        case .refreshContext, .autoNudges: return listLive && s.sheet == nil && currentUnit(s)?.1.caps?.refresh == true
+        case .move: return listLive && s.sheet == nil && currentUnit(s)?.1.isDraggable == true && s.hosts.count > 1
+        case .removeHost: return listLive && s.sheet == nil && currentHost(s).map { h in s.inventory.first { $0.id == h }?.isLocal != true } == true
+        case .permissions, .hostModels, .doctor, .reap, .evacuate: return listLive && s.sheet == nil && currentHost(s) != nil
+        default: return false
+        }
+    }
+    private static var isUnitSelected: Bool { if case .unit? = ShellState.shared.selection { return true }; return false }
+    static func recommendations(_ s: AirshipStore) -> [(String, Decision)] { s.decisions.filter { !$0.1.isMoving && $0.1.recommendation?.isEmpty == false } }
+
+    /// Two-step destructive actions (§3.1): the first call arms and shows a toast with the verb; the same action
+    /// within `Motion.arm` seconds, or the toast's button, confirms.
+    static func confirm(_ id: ShortcutID, _ s: AirshipStore, message: String, verb: String, action: @escaping () -> Void) {
+        let st = ShellState.shared
+        if let a = st.armed, a.id == id, a.key == message, Date().timeIntervalSince(a.at) < Motion.arm {
+            st.armed = nil; s.toast = nil; action(); return
+        }
+        st.armed = (id, message, Date())
+        let key = Shortcuts.key(id).map { " · \($0) again" } ?? ""
+        s.setToast(Toast(message: message, hint: "\(verb) confirms\(key) · esc cancels", error: false, retry: { st.armed = nil; s.toast = nil; action() }, retryLabel: verb), duration: Motion.arm)
+    }
+    static func disarm(_ s: AirshipStore) { if ShellState.shared.armed != nil { ShellState.shared.armed = nil; s.toast = nil } }
+
+    static func perform(_ id: ShortcutID, _ s: AirshipStore, n: Int = 0) {
+        let st = ShellState.shared
+        switch id {
+        case .palette: s.paletteOpen.toggle()
+        case .shortcuts: s.sheet = .shortcuts
+        case .settings: s.settingsOpen = true
+        case .new:
+            if case .new(let kind)? = s.sheet { let order = ["orchestrator", "lane", "agent"]; s.sheet = .new(order[((order.firstIndex(of: kind) ?? 0) + 1) % 3]) }
+            else { s.sheet = .new(UserDefaults.standard.string(forKey: "newKind") ?? "agent") }
+        case .newOrchestrator: s.sheet = .new("orchestrator")
+        case .newLane: s.sheet = .new("lane")
+        case .newAgent: s.sheet = .new("agent")
+        case .addHost: s.sheet = .addHost
+        case .close:
+            if s.paletteOpen { s.paletteOpen = false }
+            else if s.sheet != nil { s.sheet = nil }
+            else if s.terminal != nil { s.closeTerminal() }
+            else { NSApp.keyWindow?.performClose(nil) }
+        case .closeWindow: (st.mainWindow ?? NSApp.keyWindow)?.performClose(nil)
+        case .copyCommand: if let c = s.toast?.command { copyText(c) }
+        case .filter:
+            if st.filterOpen && !st.filterText.isEmpty { st.filterText = "" } else { st.filterOpen.toggle() }
+            if st.filterOpen { NotificationCenter.default.post(name: .airshipFocusFilter, object: nil) }
+        case .undoPermission: if st.undoLive, let u = st.permissionUndo { st.permissionUndo = nil; s.toast = nil; u.action() }
+        case .reconnect: if s.onboarding != nil { Task { await s.launch() } } else { if s.terminal != nil { s.reconnectTerminal() }; s.refresh() }
+        case .toggleTerminal:
+            if s.terminal != nil { s.closeTerminal() }
+            else if let last = st.lastTerminal { s.openTerminal(last.host, last.target, title: last.title) }
+            else if let (h, u) = visualUnits(s).first { s.openTerminal(h, u.displayName) }
+        case .fontBigger: adjustFont(1)
+        case .fontSmaller: adjustFont(-1)
+        case .fontReset: UserDefaults.standard.set(12.0, forKey: "terminalFontSize")
+        case .focusList: st.listOverTerminal = true; NotificationCenter.default.post(name: .airshipFocusList, object: nil)
+        case .focusTerminal: st.listOverTerminal = false; NotificationCenter.default.post(name: .airshipFocusTerminal, object: nil)
+        case .nextUnit: step(s, 1)
+        case .previousUnit: step(s, -1)
+        case .unitN: let rows = visualUnits(s); if n >= 1, n <= rows.count { let (h, u) = rows[n - 1]; st.selection = .unit(host: h, name: u.displayName); s.openTerminal(h, u.displayName) }
+        case .hostN: if n >= 1, n <= min(7, s.hosts.count) { st.selection = .host(s.hosts[n - 1]) }
+        case .nextDecision: stepDecision(s, 1)
+        case .previousDecision: stepDecision(s, -1)
+        case .acceptAll:
+            let rec = recommendations(s)
+            confirm(.acceptAll, s, message: "Accept \(rec.count) recommendations?", verb: "Accept") { for host in Set(rec.map(\.0)) { s.perform(["answer", "--accept-all", "--operator"], host: host) } }
+        case .escape:
+            if s.toast != nil { s.toast = nil; st.armed = nil }
+            else if st.filterOpen { st.filterText = ""; st.filterOpen = false }
+            else if st.selection != nil { st.selection = nil }
+            else if s.evacuateOffer != nil { s.evacuateOffer = nil }
+        case .tour: if s.onboarding == nil { s.perform(["tour"]) }
+        case .snoozeEvacuate: if s.evacuateOffer != nil { PowerWatch.snooze(store: s) }
+        case .appearance: if n >= 1, n <= Appearance.allCases.count { Appearance.current = Appearance.allCases[n - 1] }
+        case .openTerminal:
+            if case .pane(let host, let ref)? = st.selection { s.openTerminal(host, ref) }
+            else if let (h, u) = currentUnit(s) { s.openTerminal(h, u.displayName) }
+        case .sendMessage: if let (h, u) = currentUnit(s) { s.sheet = .send(h, u) }
+        case .details:
+            guard !st.fieldFocused else { return }
+            if let focus = st.focusedRow, focus.hasPrefix("move:") { s.sheet = .details(String(focus.dropFirst(5))) }
+            else if case .pane? = st.selection { st.detailsRequest = st.selection }
+            else if let (h, u) = currentUnit(s) { st.selection = .unit(host: h, name: u.displayName); st.detailsRequest = .unit(host: h, name: u.displayName) }
+        case .modelContext: if let (h, u) = currentUnit(s) { s.sheet = .models(h, u) }
+        case .refreshContext: if let (h, u) = currentUnit(s), u.caps?.refresh == true { s.perform(["refresh", u.displayName], host: h) }
+        case .autoNudges: if let (h, u) = currentUnit(s), u.caps?.refresh == true { s.perform(["auto", u.displayName, u.auto == true ? "off" : "on"], host: h) }
+        case .restart: if let (h, u) = currentUnit(s) { s.perform(["restart", u.displayName], host: h) }
+        case .rename: if let (h, u) = currentUnit(s) { s.sheet = .rename(h, u) }
+        case .move: if let (h, u) = currentUnit(s), let to = s.hosts.first(where: { $0 != h }) { s.sheet = .move(PendingMove(source: MoveSource(host: h, name: u.displayName), to: to)) }
+        case .copyName: if let (h, u) = currentUnit(s) { copyText("\(h):\(u.displayName)") }
+        case .stop: if let (h, u) = currentUnit(s) { confirm(.stop, s, message: "Stop \(u.displayName)?", verb: "Stop") { s.perform(["stop", u.displayName], host: h) } }
+        case .closeToHistory: if let (h, u) = currentUnit(s) { confirm(.closeToHistory, s, message: "Close \(u.displayName) to history?", verb: "Close") { s.perform(["close", u.displayName], host: h) } }
+        case .selectDown: st.panel.move(1)
+        case .selectUp: st.panel.move(-1)
+        case .selectFirst: st.panel.first()
+        case .selectLast: st.panel.last()
+        case .permissions: if let h = currentHost(s) { s.sheet = .permissions(h) }
+        case .hostModels: if let h = currentHost(s) { s.settingsModelHost = h; s.settingsTab = "Models"; s.settingsOpen = true }
+        case .doctor: if let h = currentHost(s) { Task { let e = await s.action(["doctor"], host: h); s.sheet = .checks(e.data(as: CheckReport.self)?.checks ?? []) } }
+        case .reap: if let h = currentHost(s) { s.perform(["reap"], host: h) }
+        case .evacuate: if let h = currentHost(s) { s.sheet = .evacuate(h) }
+        case .removeHost: if let h = currentHost(s) { s.sheet = .removeHost(h) }
+        case .accept: if let (h, d) = currentDecision(s), d.recommendation?.isEmpty == false { Task { await s.answer(d, host: h, accept: true) } }
+        case .chooseOption:
+            if let (h, d) = currentDecision(s), let options = d.options, n >= 1, n <= options.count { Task { await s.answer(d, host: h, text: options[n - 1]) } }
+        default: break
+        }
+    }
+
+    private static func adjustFont(_ delta: Double) {
+        let d = UserDefaults.standard
+        let current = d.object(forKey: "terminalFontSize") as? Double ?? 12
+        d.set(min(AirshipTerminal.sizes.upperBound, max(AirshipTerminal.sizes.lowerBound, current + delta)), forKey: "terminalFontSize")
+    }
+
+    /// Selectable rows in visual order, as the list reports them (`PanelSelection.order`).
+    static func rows(_ s: AirshipStore) -> [RowID] { ShellState.shared.panel.order.compactMap(RowID.init(key:)) }
+    /// ⌥⌘↑↓: previous / next unit; opens its terminal when one is open.
+    private static func step(_ s: AirshipStore, _ delta: Int) {
+        let units = visualUnits(s); guard !units.isEmpty else { return }
+        let st = ShellState.shared
+        let current = currentUnit(s).flatMap { c in units.firstIndex { $0.0 == c.0 && $0.1.displayName == c.1.displayName } }
+        let next = current.map { ($0 + delta + units.count) % units.count } ?? (delta > 0 ? 0 : units.count - 1)
+        let (h, u) = units[next]
+        st.selection = .unit(host: h, name: u.displayName)
+        if s.terminal != nil { s.openTerminal(h, u.displayName) }
+    }
+    private static func stepDecision(_ s: AirshipStore, _ delta: Int) {
+        let ds = s.decisions.compactMap(\.1.id); guard !ds.isEmpty else { return }
+        let st = ShellState.shared
+        var i = 0
+        if case .decision(let id)? = st.selection, let j = ds.firstIndex(of: id) { i = (j + delta + ds.count) % ds.count }
+        else if delta < 0 { i = ds.count - 1 }
+        st.selection = .decision(id: ds[i]); s.revealDecision(ds[i])
+    }
+}

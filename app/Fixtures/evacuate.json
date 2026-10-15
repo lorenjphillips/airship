@@ -1,0 +1,14 @@
+{
+  "schema": "airship/v1",
+  "ok": true,
+  "command": "evacuate",
+  "data": {
+    "plan": [
+      {
+        "unit": "build-auth",
+        "to": "box-a"
+      }
+    ]
+  },
+  "warnings": []
+}

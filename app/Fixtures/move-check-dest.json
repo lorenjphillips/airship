@@ -1,0 +1,60 @@
+{
+  "schema": "airship/v1",
+  "ok": true,
+  "command": "move check",
+  "data": {
+    "unit": "studio:build-auth",
+    "from": "studio",
+    "to": "box-a",
+    "verdict": "warn",
+    "checks": [
+      {
+        "id": "dest.permissions",
+        "level": "warn",
+        "title": "Destination reviews tools",
+        "detail": "The destination reviewer may approve routine commands.",
+        "remedy": "Review destination permissions."
+      },
+      {
+        "id": "repo.workspace",
+        "level": "pass",
+        "title": "Workspace ready"
+      }
+    ],
+    "plan": {
+      "session": {
+        "strategy": "resume"
+      },
+      "workspace": {
+        "lands_at": "~/.airship/worktrees/example/build-auth",
+        "repo": "example repository",
+        "carry": {
+          "commits": 2,
+          "staged": 1,
+          "unstaged": 3,
+          "untracked": 1,
+          "ignored": 1,
+          "ignored_examples": [
+            ".env.local"
+          ],
+          "mb": 1.8
+        },
+        "not_carried": [
+          {
+            "path": "node_modules",
+            "why": "rebuilt"
+          }
+        ]
+      },
+      "permissions": {
+        "source": "ask",
+        "dest": "auto"
+      },
+      "deps": [
+        "package install"
+      ],
+      "estimated_seconds": 35
+    }
+  },
+  "warnings": []
+}

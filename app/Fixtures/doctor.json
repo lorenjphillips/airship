@@ -1,0 +1,40 @@
+{
+  "schema": "airship/v1",
+  "ok": true,
+  "command": "doctor",
+  "data": {
+    "verdict": "fail",
+    "checks": [
+      {
+        "id": "tmux.version",
+        "level": "pass",
+        "title": "tmux ready"
+      },
+      {
+        "id": "host.python",
+        "level": "pass",
+        "title": "Python 3.12 found"
+      },
+      {
+        "id": "hooks.notify",
+        "level": "fail",
+        "title": "Notification hook not installed",
+        "detail": "Agents cannot raise decisions until the hook is in place.",
+        "remedy": "Reinstall the hooks.",
+        "command": [
+          "airship",
+          "hooks",
+          "install"
+        ]
+      },
+      {
+        "id": "disk.free",
+        "level": "warn",
+        "title": "Less than 5 GB free",
+        "detail": "Worktrees and session logs need room.",
+        "remedy": "Free space or move worktrees to another volume."
+      }
+    ]
+  },
+  "warnings": []
+}

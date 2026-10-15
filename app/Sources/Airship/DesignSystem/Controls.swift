@@ -1,0 +1,372 @@
+import SwiftUI
+import AppKit
+
+// Inputs and selection controls (§3.4–3.7). None of these wrap a stock macOS control style.
+
+/// `AField("Name", text: $name, placeholder: "planner", mono: false, error: nil, info: "…")` (§3.4):
+/// 28 h, `surface` fill, 1px `borderStrong`, label above in `captionMedium`. Errors appear beneath in `badFg`.
+struct AField: View {
+    var label: String? = nil
+    @Binding var text: String
+    var placeholder = ""
+    var mono = false
+    var error: String? = nil
+    var info: String? = nil
+    var leading: Glyph? = nil
+    var clearable = false
+    /// A `caption` `text3` note inside the field's trailing edge ("= 280K", "%").
+    var trailing: String? = nil
+    /// A prefilled value opens selected, so typing replaces it (the Rename sheet).
+    var selectAllOnFocus = false
+    /// Takes focus when it appears (the one field of a sheet).
+    var autofocus = false
+    var onSubmit: (() -> Void)? = nil
+    @FocusState private var focused: Bool
+
+    init(_ label: String? = nil, text: Binding<String>, placeholder: String = "", mono: Bool = false, error: String? = nil, info: String? = nil, leading: Glyph? = nil, clearable: Bool = false, trailing: String? = nil, selectAllOnFocus: Bool = false, autofocus: Bool = false, onSubmit: (() -> Void)? = nil) {
+        self.label = label; _text = text; self.placeholder = placeholder; self.mono = mono; self.error = error; self.info = info; self.leading = leading; self.clearable = clearable; self.trailing = trailing; self.selectAllOnFocus = selectAllOnFocus; self.autofocus = autofocus; self.onSubmit = onSubmit
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.x4) {
+            if let label { ALabel(label, info: info) }
+            HStack(spacing: Space.x6) {
+                if let leading { GlyphView(glyph: leading, size: .sm, color: P.text3) }
+                TextField("", text: $text, prompt: Text(placeholder).foregroundStyle(P.text3))
+                    .textFieldStyle(.plain)
+                    .textStyle(mono ? .mono : .body)
+                    .foregroundStyle(P.text)
+                    .focused($focused)
+                    .onSubmit { onSubmit?() }
+                    .onAppear { if autofocus { DispatchQueue.main.async { focused = true } } }
+                    .onChange(of: focused) { _, on in
+                        // The field editor is first responder once focus lands; select on the next turn.
+                        guard on, selectAllOnFocus else { return }
+                        DispatchQueue.main.async { (NSApp.keyWindow?.firstResponder as? NSTextView)?.selectAll(nil) }
+                    }
+                if let trailing, !trailing.isEmpty { Text(trailing).textStyle(.caption).foregroundStyle(P.text3).lineLimit(1).fixedSize() }
+                if clearable, !text.isEmpty { AIconButton(.close, help: "Clear") { text = "" } }
+            }
+            .padding(.horizontal, Space.x8).frame(height: 28)
+            .background(P.surface, in: RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
+            .stroked(error != nil ? P.badFg : focused ? P.accent : P.borderStrong, radius: Radius.r2)
+            .focusRing(focused)
+            .animation(Motion.hover, value: focused)
+            if let error { Text(error).textStyle(.caption).foregroundStyle(P.badFg).lineLimit(2) }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(label ?? placeholder)
+    }
+}
+
+/// `ATextArea("Goal", text: $goal, placeholder: "…")` (§3.4): 2–6 lines, then scrolls; `mono` for arguments.
+struct ATextArea: View {
+    var label: String? = nil
+    @Binding var text: String
+    var placeholder = ""
+    var mono = false
+    var info: String? = nil
+    var lines: ClosedRange<Int> = 2...6
+    @FocusState private var focused: Bool
+
+    init(_ label: String? = nil, text: Binding<String>, placeholder: String = "", mono: Bool = false, info: String? = nil, lines: ClosedRange<Int> = 2...6) {
+        self.label = label; _text = text; self.placeholder = placeholder; self.mono = mono; self.info = info; self.lines = lines
+    }
+
+    var body: some View {
+        let lineH: CGFloat = 16
+        VStack(alignment: .leading, spacing: Space.x4) {
+            if let label { ALabel(label, info: info) }
+            TextEditor(text: $text)
+                .scrollContentBackground(.hidden)
+                .textStyle(mono ? .mono : .body)
+                .foregroundStyle(P.text)
+                .focused($focused)
+                .padding(.horizontal, Space.x4).padding(.vertical, Space.x6)
+                .frame(minHeight: CGFloat(lines.lowerBound) * lineH + 12, maxHeight: CGFloat(lines.upperBound) * lineH + 12)
+                .overlay(alignment: .topLeading) {
+                    if text.isEmpty { Text(placeholder).textStyle(mono ? .mono : .body).foregroundStyle(P.text3).padding(.horizontal, Space.x8).padding(.vertical, Space.x6).allowsHitTesting(false) }
+                }
+                .background(P.surface, in: RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
+                .stroked(focused ? P.accent : P.borderStrong, radius: Radius.r2)
+                .focusRing(focused)
+        }
+        .accessibilityLabel(label ?? placeholder)
+    }
+}
+
+/// `ASwitch("Open at login", isOn: $on, info: "…")` (§3.5): 26 × 16 track, the whole row is the hit target.
+struct ASwitch: View {
+    let label: String
+    @Binding var isOn: Bool
+    var info: String? = nil
+    @FocusState private var focused: Bool
+    @Environment(\.isEnabled) private var enabled
+
+    init(_ label: String, isOn: Binding<Bool>, info: String? = nil) { self.label = label; _isOn = isOn; self.info = info }
+
+    var body: some View {
+        HStack(spacing: Space.x8) {
+            ZStack(alignment: isOn ? .trailing : .leading) {
+                Capsule(style: .continuous).fill(isOn ? P.accent : P.borderStrong).frame(width: 26, height: 16)
+                Circle().fill(.white).frame(width: 12, height: 12).padding(Space.x2).shadow(color: .black.opacity(0.15), radius: 1, y: 0.5)
+            }
+            .focusRing(focused, radius: 8)
+            Text(label).textStyle(.body).foregroundStyle(P.text).lineLimit(1)
+            if let info { Info(info) }
+        }
+        .opacity(enabled ? 1 : 0.4)
+        .contentShape(Rectangle())
+        .onTapGesture { toggle() }
+        .focusable().focused($focused).focusEffectDisabled()
+        .onKeyPress(.space) { toggle(); return .handled }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(label)
+        .accessibilityValue(isOn ? "on" : "off")
+        .accessibilityAddTraits(.isToggle)
+    }
+    private func toggle() { guard enabled else { return }; withAnimation(Motion.hover) { isOn.toggle() } }
+}
+
+/// `ACheck("New worktree", isOn: $on, info: "…")` (§3.5): 14 × 14 `r1` box, `accent` fill with the check glyph.
+/// `code` adds a `monoCaption` block to the Info popover (a framework flag's raw name).
+struct ACheck: View {
+    let label: String
+    @Binding var isOn: Bool
+    var info: String? = nil
+    var code: String? = nil
+    @FocusState private var focused: Bool
+    @Environment(\.isEnabled) private var enabled
+
+    init(_ label: String, isOn: Binding<Bool>, info: String? = nil, code: String? = nil) { self.label = label; _isOn = isOn; self.info = info; self.code = code }
+
+    var body: some View {
+        HStack(spacing: Space.x8) {
+            ZStack {
+                RoundedRectangle(cornerRadius: Radius.r1, style: .continuous).fill(isOn ? P.accent : P.surface)
+                    .stroked(isOn ? P.accent : P.borderStrong, radius: Radius.r1)
+                if isOn { GlyphView(glyph: .check, size: .sm, color: P.onAccent, lineWidth: 1.75).frame(width: 10, height: 10) }
+            }
+            .frame(width: 14, height: 14)
+            .focusRing(focused, radius: Radius.r1)
+            Text(label).textStyle(.body).foregroundStyle(P.text).lineLimit(1)
+            if let info { Info(info, code: code) }
+        }
+        .opacity(enabled ? 1 : 0.4)
+        .contentShape(Rectangle())
+        .onTapGesture { toggle() }
+        .focusable().focused($focused).focusEffectDisabled()
+        .onKeyPress(.space) { toggle(); return .handled }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(label)
+        .accessibilityValue(isOn ? "checked" : "unchecked")
+    }
+    private func toggle() { guard enabled else { return }; withAnimation(Motion.hover) { isOn.toggle() } }
+}
+
+/// A radio row (Permissions, Add machine): 36 h, 14 pt radio glyph, title `bodyMedium`, one `small` clause.
+struct ARadioRow<Mark: View>: View {
+    let title: String
+    var detail: String? = nil
+    var info: String? = nil
+    var code: String? = nil
+    let selected: Bool
+    var tint: Color = P.text
+    @ViewBuilder var mark: Mark
+    let action: () -> Void
+    @State private var hover = false
+    @FocusState private var focused: Bool
+
+    init(_ title: String, detail: String? = nil, info: String? = nil, code: String? = nil, selected: Bool, tint: Color = P.text, @ViewBuilder mark: () -> Mark, action: @escaping () -> Void) {
+        self.title = title; self.detail = detail; self.info = info; self.code = code; self.selected = selected; self.tint = tint; self.mark = mark(); self.action = action
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: Space.x8) {
+            ZStack {
+                Circle().stroke(selected ? P.accent : P.borderStrong, lineWidth: 1.25)
+                if selected { Circle().fill(P.accent).frame(width: 6, height: 6) }
+            }.frame(width: 14, height: 14).padding(.top, Space.x2)
+            VStack(alignment: .leading, spacing: Space.x2) {
+                HStack(spacing: Space.x6) {
+                    mark
+                    Text(title).textStyle(.bodyMedium).foregroundStyle(tint).lineLimit(1)
+                    if let info { Info(info, code: code) }
+                }
+                if let detail { Text(detail).textStyle(.small).foregroundStyle(P.text2).lineLimit(2) }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, Space.x8).padding(.vertical, Space.x6).frame(minHeight: 36)
+        .background(hover ? P.hover : .clear, in: RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
+        .contentShape(Rectangle())
+        .onHover { hover = $0 }
+        .onTapGesture(perform: action)
+        .focusable().focused($focused).focusEffectDisabled().focusRing(focused)
+        .onKeyPress(.space) { action(); return .handled }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+    }
+}
+
+extension ARadioRow where Mark == EmptyView {
+    init(_ title: String, detail: String? = nil, info: String? = nil, code: String? = nil, selected: Bool, tint: Color = P.text, action: @escaping () -> Void) {
+        self.init(title, detail: detail, info: info, code: code, selected: selected, tint: tint, mark: { EmptyView() }, action: action)
+    }
+}
+
+/// One entry of an `AMenu` / `APopup`.
+struct AMenuItem: Identifiable {
+    let id: String
+    let title: String
+    var subtitle: String? = nil
+    var key: String? = nil
+    var destructive = false
+    var disabledReason: String? = nil
+    var separatorBefore = false
+    /// A toggle that is currently on: the check column in `AMenu`, the system check mark in a context menu.
+    var checked = false
+    let action: () -> Void
+    init(_ title: String, id: String? = nil, subtitle: String? = nil, key: String? = nil, destructive: Bool = false, disabledReason: String? = nil, separatorBefore: Bool = false, checked: Bool = false, action: @escaping () -> Void) {
+        self.id = id ?? title; self.title = title; self.subtitle = subtitle; self.key = key; self.destructive = destructive; self.disabledReason = disabledReason; self.separatorBefore = separatorBefore; self.checked = checked; self.action = action
+    }
+}
+
+/// The custom menu (§3.7) for popups and the header's more-menu: `raised`, 6 pt padding, 28 h rows, key caps right.
+struct AMenu: View {
+    let items: [AMenuItem]
+    var selected: String? = nil
+    var onClose: () -> Void = {}
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(items) { item in
+                if item.separatorBefore { Hairline().padding(.vertical, Space.x4) }
+                AMenuRow(item: item, selected: item.id == selected) { item.action(); onClose() }
+            }
+        }
+        .padding(Space.x6)
+        .frame(minWidth: 160, maxWidth: 320, alignment: .leading)
+        .background(P.raised)
+        .presentationBackground(P.raised)
+    }
+}
+
+private struct AMenuRow: View {
+    let item: AMenuItem
+    let selected: Bool
+    let action: () -> Void
+    @State private var hover = false
+    var body: some View {
+        let disabled = item.disabledReason != nil
+        HStack(spacing: Space.x8) {
+            GlyphView(glyph: .check, size: .sm, color: P.text2).opacity(selected || item.checked ? 1 : 0)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(item.title).textStyle(.small).lineLimit(1)
+                if let s = item.subtitle { Text(s).textStyle(.caption).foregroundStyle(P.text3).lineLimit(1) }
+            }
+            Spacer(minLength: Space.x12)
+            if let key = item.key { KeyCap(key) }
+        }
+        .foregroundStyle(disabled ? P.text4 : item.destructive ? P.badFg : P.text)
+        .padding(.horizontal, Space.x8).frame(minHeight: 28)
+        .background(hover && !disabled ? P.hover : .clear, in: RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
+        .contentShape(Rectangle())
+        .onHover { hover = $0 }
+        .onTapGesture { if !disabled { action() } }
+        .help(item.disabledReason ?? KeyCap.help(item.title, item.key))
+        .accessibilityAddTraits(.isButton)
+    }
+}
+
+/// `APopup(label: "Host", value: "Studio", items: […])` (§3.6): a `secondary` button showing the value with a
+/// trailing chevron; opens an `AMenu`, or the custom `popover` content a caller supplies (the Model row's
+/// controls). The label sits above the control in `captionMedium` `text2` (the sheet form idiom, §3.4);
+/// `stacked: false` puts it to the left for inline rows. `muted` draws an inherited value in `text2`, and
+/// `badge` adds a neutral chip after it ("default").
+struct APopup: View {
+    var label: String? = nil
+    let value: String
+    let items: [AMenuItem]
+    var selected: String? = nil
+    var size: AButtonSize = .md
+    var info: String? = nil
+    var help: String? = nil
+    var stacked = true
+    var muted = false
+    var badge: String? = nil
+    /// The control's widest point; the Model row widens it so a model id, effort, context and chip fit.
+    var maxWidth: CGFloat = 240
+    var custom: AnyView? = nil
+    @State private var open = false
+    @State private var hover = false
+    @FocusState private var focused: Bool
+
+    init(label: String? = nil, value: String, items: [AMenuItem], selected: String? = nil, size: AButtonSize = .md, info: String? = nil, help: String? = nil, stacked: Bool = true, muted: Bool = false, badge: String? = nil) {
+        self.label = label; self.value = value; self.items = items; self.selected = selected; self.size = size; self.info = info; self.help = help; self.stacked = stacked; self.muted = muted; self.badge = badge
+    }
+    /// A popup whose popover is custom content instead of a menu.
+    init<Popover: View>(label: String? = nil, value: String, size: AButtonSize = .md, info: String? = nil, help: String? = nil, stacked: Bool = true, muted: Bool = false, badge: String? = nil, maxWidth: CGFloat = 240, @ViewBuilder popover: () -> Popover) {
+        self.label = label; self.value = value; self.items = []; self.size = size; self.info = info; self.help = help; self.stacked = stacked; self.muted = muted; self.badge = badge; self.maxWidth = maxWidth; self.custom = AnyView(popover())
+    }
+
+    var body: some View {
+        if let label, stacked {
+            VStack(alignment: .leading, spacing: Space.x4) { ALabel(label, info: info); control }
+        } else {
+            HStack(spacing: Space.x8) {
+                if let label { ALabel(label, info: info) }
+                control
+            }
+        }
+    }
+
+    private var control: some View {
+            Button { open.toggle() } label: {
+                HStack(spacing: Space.x6) {
+                    Text(value).textStyle(size.type).lineLimit(1).truncationMode(.middle)
+                    if let badge { AChip(badge) }
+                    Spacer(minLength: 0)
+                    GlyphView(glyph: .chevronDown, size: .sm, color: P.text2)
+                }
+                .foregroundStyle(muted ? P.text2 : P.text)
+                .padding(.horizontal, size.pad).frame(height: size.height)
+                .frame(minWidth: 96, maxWidth: maxWidth)
+                .background(open ? P.active : hover ? P.hover : P.surface, in: RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
+                .stroked(P.borderStrong, radius: Radius.r2)
+                .contentShape(RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .fixedSize()
+            .focused($focused).focusEffectDisabled().focusRing(focused)
+            .onHover { hover = $0 }
+            .help(help ?? label ?? value)
+            .popover(isPresented: $open, arrowEdge: .bottom) {
+                if let custom { custom } else { AMenu(items: items, selected: selected) { open = false } }
+            }
+            .accessibilityLabel(label ?? "Choose")
+            .accessibilityValue(value)
+    }
+}
+
+/// A compact numeric stepper (terminal font size): `mono` value with −/+ icon buttons.
+struct AStepper: View {
+    var label: String? = nil
+    @Binding var value: Double
+    var range: ClosedRange<Double>
+    var step: Double = 1
+    var format: (Double) -> String = { String(Int($0)) }
+    var body: some View {
+        HStack(spacing: Space.x8) {
+            if let label { ALabel(label) }
+            HStack(spacing: 0) {
+                AIconButton(.minus, help: "Smaller") { value = max(range.lowerBound, value - step) }.disabled(value <= range.lowerBound)
+                Text(format(value)).textStyle(.mono).foregroundStyle(P.text).frame(minWidth: 28)
+                AIconButton(.plus, help: "Bigger") { value = min(range.upperBound, value + step) }.disabled(value >= range.upperBound)
+            }
+            .padding(.horizontal, Space.x2).frame(height: 28)
+            .background(P.surface, in: RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
+            .stroked(P.borderStrong, radius: Radius.r2)
+        }
+    }
+}

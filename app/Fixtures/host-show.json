@@ -1,0 +1,38 @@
+{
+  "schema": "airship/v1",
+  "ok": true,
+  "command": "host show",
+  "data": {
+    "host": {
+      "id": "studio"
+    },
+    "permissions": {
+      "mode": "ask",
+      "flags": {
+        "claude": {
+          "ask": [
+            "--permission-mode",
+            "default"
+          ],
+          "auto": [
+            "--permission-mode",
+            "auto"
+          ],
+          "unattended": [
+            "--dangerously-skip-permissions"
+          ]
+        },
+        "codex": {
+          "ask": [
+            "--ask-for-approval",
+            "on-request"
+          ],
+          "unattended": [
+            "--dangerously-bypass-approvals-and-sandbox"
+          ]
+        }
+      }
+    }
+  },
+  "warnings": []
+}

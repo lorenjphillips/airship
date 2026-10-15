@@ -1,0 +1,222 @@
+"""Health checks that stay useful even when configuration is broken."""
+from __future__ import annotations
+
+import os
+import shutil
+import shlex
+import subprocess
+import sys
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from .. import VERSION, config, errors, inventory, paths, runtimes, store, transport
+from ..model import Check, PERMISSION_LABELS, Report
+from . import _digest, _matches_digest, _probe_python
+
+if TYPE_CHECKING:
+    import argparse
+    from ..context import Ctx
+
+
+
+def _row(id, level, title, detail="", remedy=None):
+    # A passing check needs no remedy; details are plain strings, never Python reprs.
+    return Check(id=id, level=level, title=title, area=id.split(".")[0], detail=str(detail or ""),
+                 remedy=None if level == "pass" else remedy)
+
+
+_LOGIN = {True: "logged in", False: "not logged in", None: "login state unknown"}
+
+
+def _slug(text):
+    return "".join(ch if ch.isalnum() else "-" for ch in text.lower()).strip("-")
+
+
+def _mesh(cfg):
+    rows = []
+    entries = inventory.hosts(cfg)
+    for host in entries:
+        if host.id == cfg.self_id:
+            continue
+        result = transport.call(cfg, host.id, ["version"])
+        remedy = f"airship host deploy {host.id}"
+        rows.append(_row(f"mesh.{cfg.self_id}.{host.id}", "pass" if result.ok else "fail", f"{cfg.self_id} → {host.id}", remedy=remedy))
+        if not result.ok:
+            continue
+        remote = str((result.data or {}).get("version", ""))
+        if remote and remote != VERSION:
+            rows.append(_row(f"mesh.{host.id}.version", "fail" if remote.split(".")[0] != VERSION.split(".")[0] else "warn", f"{host.id} version {remote} differs from {VERSION}", remedy=remedy))
+        # Each worker checks its peers directly. No --mesh here, avoiding recursion.
+        for peer in entries:
+            if peer.id == host.id:
+                continue
+            result = transport.call(cfg, host.id, ["host", "check", peer.id])
+            okay = result.ok and (result.data or {}).get("hosts", {}).get(peer.id, {}).get("verdict") != "fail"
+            rows.append(_row(f"mesh.{host.id}.{peer.id}", "pass" if okay else "fail", f"{host.id} → {peer.id}", remedy="make the SSH alias resolve on every host"))
+    return rows
+
+
+def doctor(ctx, mesh: bool = False, canary: bool = False, repair: bool = False, *, live: bool = False, strict: bool = False) -> Report:
+    from ..host import platform, scheduler, tmux
+    rows = []
+    if repair:
+        from ..core import policy
+        policy.require_operator(ctx, True)
+    try:
+        cfg = ctx.cfg
+    except errors.AirshipError as exc:
+        rows.append(_row("config.invalid", "fail", "Configuration is invalid", str(exc)))
+        cfg = None
+    rows.append(_row("init" if store.read_json(paths.install_file(), {}).get("initialized") else "init.missing",
+                     "pass" if store.read_json(paths.install_file(), {}).get("initialized") else "fail",
+                     "airship is initialized" if store.read_json(paths.install_file(), {}).get("initialized") else "Run airship init", remedy="airship init"))
+    rows.append(platform.python_status())
+    python = inventory.get(cfg, cfg.self_id).python if cfg else None
+    wrapper_remedy = "rerun the installer with --python /path/to/python3.12 (or airship host deploy <id> on a worker)"
+    if not python and paths.bin_wrapper().is_file():
+        for line in paths.bin_wrapper().read_text().splitlines():
+            if line.startswith("exec "):
+                try:
+                    python = shlex.split(line)[1]
+                except (ValueError, IndexError):
+                    pass
+                break
+    if python:
+        stub = sys.platform == "darwin" and python == "/usr/bin/python3" and not _developer_tools()
+        usable = None if stub else _probe_python(python)
+        rows.append(_row("python.stub" if stub else "python.wrapper", "pass" if usable else "fail",
+                         "Wrapper interpreter works" if usable else "Wrapper Python is missing, too old or a developer-tools stub",
+                         python, wrapper_remedy))
+    version = tmux.version()
+    rows.append(_row("tmux.version", "pass" if version and version >= (3, 2) else "fail", "tmux ≥ 3.2",
+                     ".".join(map(str, version)) if version else "not installed", "install tmux 3.2 or newer"))
+    for name in runtimes.names():
+        try:
+            tool = runtimes.get(name).check()
+            rows.append(_row(f"runtime.{name}", "pass" if tool.installed else "warn", f"{name} {tool.version or 'not installed'}", tool.path or "", tool.remedy))
+            if tool.installed and cfg:
+                settings = config.resolved(cfg).get("models", {}).get(name, {})
+                selected = {v.get("model") for v in settings.values() if isinstance(v, dict) and v.get("model")}
+                if selected:
+                    roster = {m.id for m in runtimes.get(name).roster()}
+                    for model in selected - roster:
+                        rows.append(_row(f"runtime.{name}.model", "warn", f"Configured model {model} is absent from {name} roster"))
+            if tool.installed and runtimes.get(name).caps.hooks and runtimes.get(name).probe().get("hooks_blocked") is True:
+                rows.append(_row(f"{name}_hooks_blocked", "fail", "Managed settings block session hooks",
+                                 "Units run in screen-only mode; refresh is unavailable",
+                                 "ask the administrator to allow per-session hooks"))
+            if tool.installed:
+                rows.append(_row(f"runtime.{name}.login", "fail" if tool.logged_in is False else "pass" if tool.logged_in else "info",
+                                 f"{name} login", _LOGIN.get(tool.logged_in, "login state unknown"), tool.remedy))
+        except (errors.AirshipError, OSError) as exc:
+            rows.append(_row(f"runtime.{name}", "warn", f"Cannot probe {name}", str(exc)))
+    schedule = scheduler.status()
+    rows.append(_row("scheduler", "pass" if schedule.get("installed") else "info", "Scheduler installed" if schedule.get("installed") else "Scheduler is not installed",
+                     f"backend: {schedule.get('backend') or 'none'}", "airship init (without --no-scheduler)"))
+    if schedule.get("backend") == "systemd":
+        try:
+            proc = subprocess.run(["loginctl", "show-user", str(os.getuid()), "--property=Linger", "--value"], stdin=subprocess.DEVNULL,
+                                  capture_output=True, text=True, timeout=5)
+            if proc.returncode or proc.stdout.strip() != "yes":
+                rows.append(_row("scheduler.linger", "warn", "User services may stop at logout", remedy="ask an administrator to enable loginctl lingering for this user"))
+        except (OSError, subprocess.TimeoutExpired):
+            rows.append(_row("scheduler.linger", "warn", "Cannot check user lingering"))
+    if cfg:
+        host = inventory.get(cfg, cfg.self_id)
+        rows.append(_row("permissions", "warn" if host.mode == "unattended" else "pass", f"Permission mode: {PERMISSION_LABELS[host.mode].lower()}",
+                         remedy=f"airship host set {host.id} --permissions ask"))
+        for key in cfg.raw.keys() - config.DEFAULTS.keys() - {"operator"}:
+            rows.append(_row("config.unknown", "warn", f"Unknown configuration key: {key}"))
+        if paths.host_file().exists():
+            doc = store.read_json(paths.host_file(), {})
+            try:
+                config._validate_host_doc(doc, identity=False)
+                rows.append(_row("config.digest", "pass", "host.json digest matches"))
+            except errors.AirshipError as exc:
+                rows.append(_row("config.digest", "fail", "host.json validation failed", str(exc), "airship config push"))
+        stale = [hid for hid, record in store.read_json(paths.state_dir() / "hosts.json", {}).items() if record.get("stale")]
+        if stale:
+            if repair and not cfg.implicit:
+                stale = config._push(cfg, stale)["stale"]
+            rows.append(_row("config.stale", "warn" if stale else "pass", "Pending config pushes: " + ", ".join(stale), remedy="airship config push"))
+        if mesh:
+            rows.extend(_mesh(cfg))
+        if repair:
+            from ..core import state
+            from ..core import policy
+            policy.require_operator(ctx, True)
+            recovered = []
+            for pane in tmux.managed(cfg).panes():
+                if pane.unit and state.get(pane.unit) is None:
+                    tags = dict(pane.tags)
+                    tags.update(name=pane.unit, host=cfg.self_id, pane_id=pane.pane_id, pane_pid=pane.pane_pid,
+                                server=pane.server, socket=pane.socket, target=pane.target, dir=pane.cwd)
+                    state.update(pane.unit, **{k: v for k, v in tags.items() if k != "name"})
+                    recovered.append(pane.unit)
+            rows.append(_row("state.repair", "pass", f"Recovered {len(recovered)} unit states", ", ".join(recovered)))
+        if canary:
+            from .tour import tour
+            for name in runtimes.names() if live else ["stub"]:
+                result = tour(ctx, runtime=name)
+                for step in result["steps"]:
+                    rows.append(_row(f"canary.{name}.{_slug(step['name'])}", "pass" if step["ok"] else "fail",
+                                     f"{name} canary: {step['name']} ({step['ms']} ms)", step.get("detail") or "",
+                                     "airship tour --runtime " + name))
+    for record in store.read_json(paths.install_file(), {}).get("outside", []):
+        name = record.get("path")
+        if not name or record.get("kind") in ("claude_trust", "transcript", "session", "cron", "ref", "branch"):
+            continue
+        p = Path(name).expanduser()
+        exists = p.exists() or p.is_symlink()
+        unchanged = exists and (not record.get("digest") or _matches_digest(p, record["digest"]))
+        rows.append(_row("install.file", "pass" if unchanged else "warn", "Recorded outside file", str(p)))
+    if os.environ.get("AIRSHIP_TEST") != "1" and any(k.startswith("AIRSHIP_TEST_") for k in os.environ):
+        rows.append(_row("test.seams", "warn", "Test settings are present and ignored"))
+    if strict:
+        for row in rows:
+            if row.level == "warn":
+                row.level = "fail"
+    return Report(checks=rows)
+
+
+def _developer_tools():
+    try:
+        return subprocess.run(["xcode-select", "-p"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, timeout=5).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def _refuse_on_fail(report: dict) -> dict:
+    """A failing verdict exits 6 `requirement_missing` with the whole report in `data`, so scripts
+    and the app can branch on the exit code and still read every check."""
+    if report.get("verdict") != "fail":
+        return report
+    failed = [c for c in report.get("checks", []) if c.get("level") == "fail"]
+    first = next((c.get("remedy") for c in failed if c.get("remedy")), None)
+    raise errors.AirshipError("refused", f"doctor found {len(failed)} problem(s)", code="requirement_missing",
+                              hint=first, data=report, details={"failed": [c.get("id") for c in failed]})
+
+
+def cmd_doctor(ctx: Ctx, a: argparse.Namespace) -> dict:
+    if getattr(a, "host", None) == "all":
+        argv = ["doctor"]
+        for flag in ("mesh", "canary", "repair", "live", "strict"):
+            if getattr(a, flag, False):
+                argv.append("--" + flag)
+        results = transport.fanout(ctx.cfg, [h.id for h in inventory.hosts(ctx.cfg)], argv)
+        checks, failed = [], []
+        for host, result in results.items():
+            if result.ok:
+                for raw in (result.data or {}).get("checks", []):
+                    row = Check.from_json(raw)
+                    row.id, row.area = f"{host}.{row.id}", host
+                    checks.append(row)
+            else:
+                failed.append(host)
+                checks.append(_row(f"{host}.unreachable", "fail", f"{host} is unreachable"))
+        report = Report(checks=checks).to_json()
+        if failed:
+            raise errors.AirshipError("partial", "some hosts could not be checked", data=report, details={"unreachable": failed})
+        return _refuse_on_fail(report)
+    return _refuse_on_fail(doctor(ctx, a.mesh, a.canary, a.repair, live=a.live, strict=a.strict).to_json())

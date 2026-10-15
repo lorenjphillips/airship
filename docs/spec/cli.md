@@ -1,0 +1,971 @@
+# CLI
+
+This is the complete `airship` command surface: the command tree, every flag, the JSON envelope, exit codes, the output shape of each read command, and the rules that decide who may call what.
+
+The command table in `airship/cli/catalog.py` is the single source. argparse, `help`, `commands --json`, `guide` and the generated `docs/cli.md` are all built from it, and `tests/test_catalog_drift.py` fails if any of them disagree with this spec.
+
+Related specs: `00-architecture.md` (processes, transport), `config.md` (keys that commands read and write, permission modes), `runtimes.md` (adapter behaviour behind `start`/`send`/`hook`), `frameworks.md` (roles, `lane <role>`, `exec`), `moves.md` (move protocol, check catalogue), `tmux-and-decisions.md` (servers, adopt, inbox delivery, tick, notifications), `app.md` (which commands the app calls), `testing.md`.
+
+This doc and `00-architecture.md` are the authorities for command names, flags, exit codes, `error.code` strings and JSON field names; the other specs follow them.
+
+---
+
+## 1. Conventions
+
+### 1.1 Invocation
+
+- `airship --version` is an alias for `airship version`; both accept `--json`.
+- One binary: `~/.airship/bin/airship` (a sh wrapper that runs `dist/airship.pyz` with an absolute Python ≥ 3.12). `python -m airship` is equivalent.
+- Remote calls run `ssh -o BatchMode=yes <alias> .airship/bin/airship <args> --json` over a shared ControlMaster, with `AIRSHIP_FORWARDED=1`. The path is relative because ssh starts in `$HOME` and a quoted `~` does not expand. A forwarded call never forwards or fans out again.
+- **Nothing prompts.** No command reads stdin unless a flag asks it to (`--stdin`, `--file -`, `hook`, `_move recv`). `attach` is the only interactive command. Every place that would need a human is either an exit code with a hint, or a decision in the inbox.
+
+### 1.2 Names and targets
+
+| Thing | Syntax | Rule |
+|---|---|---|
+| Host id | `box-a` | `^[a-z0-9][a-z0-9-]{0,31}$`. `all` and `auto` are reserved. With no config, the single implicit host is `local`. |
+| Unit name | `planner`, `build-42` | `^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$`, unique per host across roles. Reserved: `all auto local check ls show wait resume cancel rollback run stop reap`. |
+| Unit target | `[host:]name` | `box-a:planner`. Without a host, the local host is tried first, then every host; more than one match exits 9. |
+| Pane target (`other` row) | `[host:]server:%pane` | `default:%7`, `box-a:default:%7`. Anything whose last segment starts with `%` is a pane. |
+| Decision id | `d-<12 hex>` | `d-7f3a2c91be04`. Unique across hosts. |
+| Move id | `mv-<UTC yyyymmddThhmmss>-<unit[:32]>-<4 hex>` | see `moves.md`. |
+| History id | `h-<12 hex>` | |
+
+### 1.3 Output modes
+
+- **Text mode** (default): human output on stdout; progress, warnings and errors on stderr.
+- **JSON mode** (`--json`, or `AIRSHIP_JSON=1`): stdout carries only JSON — exactly one envelope (§2), preceded by event lines for streaming commands. Human progress still goes to stderr, so `2>/dev/null` gives clean JSON.
+- Text output is not a contract and may change. JSON output is versioned by `schema` (§2.4).
+
+### 1.4 Global flags
+
+Accepted by every command (the catalog marks the few where one is meaningless; passing it there is a usage error).
+
+| Flag | Meaning |
+|---|---|
+| `--json` | JSON mode. |
+| `--host ID\|auto\|all` | Where to run. `auto` is placement (only on commands that start units). `all` fans out in parallel and returns partial results (exit 8). Default: the host named in the target, else local. |
+| `--dry-run` | On write commands: validate, resolve and plan, then return the plan without changing anything. Read commands reject it. |
+| `-q`, `--quiet` | Text mode: print only the essential line (an id, a target). |
+| `-v`, `--verbose` | Text mode: include passing checks, sources and timings. |
+
+### 1.5 Environment
+
+| Variable | Effect |
+|---|---|
+| `AIRSHIP_HOME` | State root (default `~/.airship`). |
+| `AIRSHIP_JSON=1` | JSON mode by default. |
+| `AIRSHIP_UNIT` | Set by airship in every pane it launches. A launch hint for caller identity (§4.1); never trusted alone for operator checks. |
+| `AIRSHIP_FORWARDED=1` | Set on forwarded calls. Disables forwarding and fan-out. |
+| `AIRSHIP_CALLER` | Set by the invoking host on forwarded calls: the caller object it resolved (JSON). Used for policy, audit and asker identity on the receiving host (§4.4). |
+| `AIRSHIP_CLIENT` | `app` when the macOS app spawned the call (default `cli`). Forwarded to remote hosts. Recorded in audit and `answered_by`; an `app` client reading `status` updates `state/app_seen.json` (desktop-notification rule, `tmux-and-decisions.md` §5.2). |
+| `AIRSHIP_TMUX_SOCKET` | Override the managed socket name (test harnesses, or a second install on one machine). |
+| `AIRSHIP_TEST_NO_SERVICES=1` | Refuses scheduler/service registration and removal; deploy initializes with `--no-scheduler`. The harness preserves this even when runtime-test flags are cleared. |
+| `AIRSHIP_TEST=1` | Enables the `stub` runtime and the test seams (`AIRSHIP_MOVE_FAULT`, `AIRSHIP_TICK_NOW`); disables native service registration. Never set in production. |
+
+Config-shaped overrides (`AIRSHIP_MOVE_<KEY>`, `AIRSHIP_CTX_LIMIT`, …) are listed in `config.md`.
+
+---
+
+## 2. JSON envelope
+
+### 2.1 Success
+
+```json
+{"schema":"airship/v1","ok":true,"command":"start","host":"box-a",
+ "data":{"unit":{"id":"box-a:planner","name":"planner"}},
+ "warnings":[{"code":"model_unverified","message":"<model> is not in the codex roster on box-a","hint":"airship models ls --host box-a --refresh"}]}
+```
+
+### 2.2 Failure
+
+```json
+{"schema":"airship/v1","ok":false,"command":"send","host":"box-a",
+ "error":{"kind":"not_ready","code":"draft_in_input","message":"planner has unsent text in its input box",
+          "hint":"retry later, or pass --queue to deliver at its next ready point","details":{"unit":"box-a:planner"}},
+ "data":null,"warnings":[]}
+```
+
+### 2.3 Rules
+
+| Field | Rule |
+|---|---|
+| `schema` | Always `airship/v1` in this major version. |
+| `ok` | `true` exactly when the exit code is 0. |
+| `command` | The catalog path joined by spaces: `"move check"`, `"host set"`. |
+| `host` | The host that executed the command. For fan-out and controller commands (`status --host all`, `move`, `evacuate`), the invoking host. |
+| `data` | The command's result. Present on success. On failure it is `null`, except where useful partial data exists: `partial` (exit 8), wait timeouts (exit 5 `timeout` or `not_answered`), and move outcomes (exits 10–13). |
+| `error` | Present only when `ok` is false: `{kind, code, message, hint, details}`. `kind` maps 1:1 to the exit code (§3.1); `code` is the specific machine string (§3.2). `hint` is one copyable next step or `null`. |
+| `warnings` | Always present (possibly empty): `[{code, message, hint}]`. Framework-missing, degraded permission modes, unverified models, clamped efforts and stale policy all appear here, never only on stderr. |
+
+Every field in `data` is optional to readers: clients (the app, `Model.swift`) must tolerate missing fields and unknown extra fields.
+
+### 2.4 Streaming commands
+
+`move`, `evacuate`, `status --watch`, `tour`, `adopt --wait`, `wait` and `move wait` emit progress in JSON mode as **one event line per step**, then the final envelope:
+
+```json
+{"schema":"airship/v1","command":"move","host":"studio","event":{"ts":1792000041,"type":"phase","phase":"transfer","host":"box-a","msg":"1.8 MB"}}
+{"schema":"airship/v1","command":"move","host":"studio","event":{"ts":1792000050,"type":"phase","phase":"verify","host":"box-b","msg":""}}
+{"schema":"airship/v1","ok":true,"command":"move","host":"studio","data":{"move_id":"mv-…","outcome":"moved"},"warnings":[]}
+```
+
+- A line without `ok` is an event; the line with `ok` is final and is always last.
+- Move `phase` values are the driver phase names in `moves.md` §4.1 (`preflight reserve quiesce freeze snapshot transfer prepare fence start verify go release finalize`); display labels are the app's business.
+- `status --watch` emits one event per host and never ends on its own (no final envelope until it is killed or fails):
+  - `{"type":"host","host":"box-a","ts":…,"data":<one status.hosts[] object>}`, a full frame sent only when that host's status changed;
+  - `{"type":"host_beat","host":"box-a","ts":…}` when nothing changed;
+  - `{"type":"host_error","host":"box-a","ts":…,"error":{"code","message","hint"}}` for an unreachable or failing host.
+
+  On the controller it keeps one long-lived `ssh … .airship/bin/airship status --watch` stream per remote host instead of starting Python per interval. A line `refresh` on its stdin forces an immediate frame from every host; EOF on stdin is ignored.
+- Event `type` values: `phase`, `log`, `check`, `host`, `host_beat`, `host_error`, `unit` (evacuate per-unit result), `waiting`.
+
+### 2.5 Version skew
+
+A controller that receives a remote envelope with a different `schema` major exits 6 `version_skew` with hint `airship host deploy <id>`. Minor additions never change `schema`.
+
+---
+
+## 3. Exit codes
+
+### 3.1 Table
+
+| Exit | `error.kind` | Meaning | Retry? |
+|---|---|---|---|
+| 0 | — | ok | — |
+| 1 | `internal` | Bug or unexpected environment failure. Details carry the log path. | no; report |
+| 2 | `usage` | Bad flags or values, missing confirmation phrase, invalid effort or ctx limit, field too long, no TTY for `attach`. | fix the call |
+| 3 | `no_capacity` | No host can take the unit now. `details.hosts` gives a reason per host. Nothing was changed. | later, or another host |
+| 4 | `not_found` | Unit, host, pane, decision, move or history id does not exist. | no |
+| 5 | `not_ready` | Busy, dialog open, draft in input, not running, submit not confirmed, unit leased by a move, decision moving, wait timeout, move cancelled. Nothing was changed. | **yes** |
+| 6 | `refused` | Policy said no: operator-only, lane asking, ask cap, answer forgery, unmanaged pane, permission exceeds host, role needs unattended, role not accepted by host, move preflight fail, version skew. | only after the remedy |
+| 7 | `unreachable` | A host could not be reached (before any change). | yes |
+| 8 | `partial` | Fan-out or multi-target command where some hosts or units failed. `data` holds what succeeded; `error.details` lists failures. Also config pushes that left hosts stale, and evacuate with mixed results. | the failed part |
+| 9 | `ambiguous` | A target matched more than one unit or host. `details.matches` lists them. | qualify the target |
+| 10 | `rolled_back` | Move failed before commit; the unit is running on the source with work intact. `details.cause`: `transient` or `destination`. | `transient`: yes; `destination`: fix per hint |
+| 11 | `frozen` | Move stopped with the unit running nowhere; work is intact on the source. `details.self_heal_at` is set when the source will roll itself back. | `airship move resume <id>` |
+| 12 | `release_pending` | Move committed: the unit runs on the destination, source cleanup did not finish. Never roll back. | `airship move resume <id>` |
+| 13 | `in_progress` | A move is still running (`move wait` timeout, or another driver holds the lease). | `airship move wait <id>` |
+| 14 | `framework` | The configured framework is broken (missing, invalid, incompatible) and the command needs it, a framework hook failed, or `framework validate` found fails. | fix the framework |
+
+Codes 10–13 are move terminal states; the unit's location for each is in §3.3. Exit codes are stable within `airship/v1`; new conditions get new `error.code` strings, never new meanings for existing exits.
+
+### 3.2 `error.code` registry
+
+Each code belongs to exactly one kind. Tests assert the mapping.
+
+| Kind | Codes |
+|---|---|
+| `usage` | `bad_args`, `confirmation_required`, `operator_flag_required`, `as_required`, `invalid_effort`, `invalid_ctx_limit`, `invalid_name`, `invalid_ref`, `reserved_name`, `field_too_long`, `no_tty`, `unknown_key`, `invalid_value`, `role_requires_reparent`, `stub_disabled`, `config_invalid`, `config_version` |
+| `not_found` | `unit_not_found`, `host_not_found`, `pane_not_found`, `decision_not_found`, `move_not_found`, `history_not_found`, `role_not_found`, `tier_not_found`, `runtime_not_installed` |
+| `not_ready` | `busy`, `dialog_open`, `draft_in_input`, `not_running`, `not_submitted`, `starting`, `refreshing`, `unit_moving`, `decision_moving`, `idle_timeout`, `blocked_wait`, `move_cancelled`, `dialog_changed`, `timeout`, `not_answered` |
+| `refused` | `operator_only`, `lane_cannot_ask`, `ask_cap`, `ask_cap_host`, `answer_forgery`, `outbox_full`, `not_managed`, `not_adoptable`, `permissions_exceed_host`, `needs_unattended`, `requirement_missing`, `role_refused`, `role_not_accepted`, `preflight_failed`, `single_host`, `past_freeze`, `nested_attach`, `protected_key`, `not_controller`, `version_skew`, `runtime_logged_out`, `exec_outside_runner`, `already_exists`, `already_answered`, `no_refresh_cap`, `host_has_units`, `units_running` |
+| `no_capacity` | `no_capacity` |
+| `unreachable` | `unreachable` |
+| `partial` | `partial`, `stale_hosts` |
+| `ambiguous` | `ambiguous` |
+| `rolled_back` | `move_rolled_back` |
+| `frozen` | `move_frozen` |
+| `release_pending` | `move_release_pending` |
+| `in_progress` | `move_in_progress`, `move_lease_held` |
+| `framework` | `framework_missing`, `framework_invalid`, `framework_incompatible`, `framework_hook_failed`, `framework_checks_failed` |
+| `internal` | `internal`, `not_implemented` |
+
+Warning codes (in `warnings[]`; never change the exit code): `framework_missing`, `framework_invalid`, `framework_incompatible`, `framework_changed`, `repo_overlay_unpinned`, `model_unverified`, `effort_clamped`, `permissions_degraded` `hooks_unavailable`, `policy_stale`, `config_stale`, `as_ignored`, `unknown_config_key`.
+
+Exit 14 means the framework itself is broken. A configured framework that is missing, invalid or incompatible exits 14 only on commands that need it (`lane <role>`, `--tier`, `framework use`); everywhere else airship runs with `none` semantics and adds a `framework_missing`/`framework_invalid`/`framework_incompatible` warning (`frameworks.md` §10). A hook crash or bad output exits 14 `framework_hook_failed`; `framework validate` with fails exits 14 `framework_checks_failed`. Under a deliberately chosen `none` nothing is broken: `lane <role>` exits 4 `role_not_found` and `--tier` exits 4 `tier_not_found`, each with a hint. A role hook that deliberately refuses exits 6 `role_refused` with the hook's own code in `details.framework_code`.
+
+### 3.3 Move outcomes
+
+| Exit | Outcome | Where the unit runs | Caller should |
+|---|---|---|---|
+| 0 | moved and released (or `--detach` accepted) | destination | — |
+| 3 | no capacity; nothing touched | source | retry later or `--to auto` |
+| 5 | not ready: idle-wait timeout (`idle_timeout`), a waited-on blocker that didn't clear (`blocked_wait`), cancelled (`move_cancelled`), unit leased (`unit_moving`); nothing touched | source | retry |
+| 6 | refused by a preflight fail (`preflight_failed`, including a declared blocker without `--after-blockers`); `error.details.report` holds the full report | source | apply the remedy |
+| 7 | destination unreachable before freeze; nothing touched | source | retry |
+| 8 | partial (evacuate only) | mixed | read `data.units[]` |
+| 10 | rolled back, work intact | source | per `details.cause` |
+| 11 | frozen, work intact on source | nowhere | `move resume <id>` (tick retries); `move rollback <id> --dest-down=<host>` only if the destination is known dead |
+| 12 | moved, release pending | destination | `move resume <id>`; never roll back |
+| 13 | in progress | source or destination | `move wait <id>` |
+
+`evacuate` exits 0 if every unit moved; otherwise 11 if any unit is frozen, else 12 if any release is pending, else 8. Each unit's own exit is in `data.units[].exit`.
+
+Move failure envelope:
+
+```json
+{"schema":"airship/v1","ok":false,"command":"move","host":"studio",
+ "error":{"kind":"frozen","code":"move_frozen","message":"fix-login is running nowhere: box-b could not be confirmed stopped",
+  "hint":"airship move resume mv-20300101T101500-fix-login-a3f9",
+  "details":{"move_id":"mv-20300101T101500-fix-login-a3f9","outcome":"frozen","failed_phase":"verify","source":"box-a","dest":"box-b",
+             "source_state":"committing","dest_state":"unreachable","work":"intact on box-a (frozen)","self_heal_at":null,"next":"resume"}},
+ "data":null,"warnings":[]}
+```
+
+---
+
+## 4. Caller identity and outside callers
+
+### 4.1 Who is calling
+
+Every command resolves the caller once, before it runs (`core/policy.caller`). The first rule that matches wins; the caller is **managed** if any of them matches:
+
+1. **Pane.** `$TMUX` and `$TMUX_PANE` are set and the pane carries `@airship_unit` (checked with an explicit `-S <socket>` taken from `$TMUX`). This covers launched units and units adopted in place.
+2. **Ancestry.** Some ancestor process (ppid walk over one process table) is the `pane_pid` of a managed pane on the airship server, or of an adopted pane. This defeats `env -u AIRSHIP_UNIT` and `TMUX=` tricks.
+3. **Launch hint.** `AIRSHIP_UNIT` names a unit on this host whose pane is alive. If rule 1 or 2 resolved a different unit, they win and the mismatch is logged.
+4. **Forwarded.** On a forwarded call, `AIRSHIP_CALLER` carries the caller the invoking host resolved; the receiving host takes the stricter of that and its own resolution.
+
+Otherwise the caller is **external**: a plain shell, cron, the app, or an agent running outside any airship pane. Framework hook executables run with `AIRSHIP_UNIT`, `TMUX` and `TMUX_PANE` unset, and are external when they call back.
+
+`whoami` (§7.4) prints the result.
+
+### 4.2 Rules
+
+Any caller may start, send to and adopt units, and outside callers may ask with `--as`. Only the operator answers decisions; lanes never ask.
+
+| Action | External caller | Inbox unit (orchestrator) | Lane | Other unit (agent) |
+|---|---|---|---|---|
+| Read commands (`status`, `ls`, `show`, `peek`, `decisions`, …) | yes | yes | yes | yes |
+| `start`, `lane`, `send`, `adopt`, `stop`, `restart`, `move`, … (agent_safe writes) | yes | yes | yes | yes |
+| `ask` without `--as` | usage `as_required` | yes; answer is typed into its pane | **refused** `lane_cannot_ask` | usage `as_required` (or start it with `--cap +inbox`) |
+| `ask --as LABEL` | yes; answer by polling `decisions get --wait` | asks as itself; `--as` ignored with warning `as_ignored` | **refused** `lane_cannot_ask` | yes; answer by polling |
+| `answer`, `dialog --choose` | only with `--operator` (else 2 `operator_flag_required`) | **refused** `operator_only` | **refused** | **refused** |
+| Permission changes (`host set --permissions/--unattended`, `init`/`host add` with a non-`ask` mode) | only with the confirmation phrase when loosening | **refused** `operator_only` | **refused** | **refused** |
+| `move rollback --dest-down`, `evacuate --when now`, `repo trust` | only with `--operator` | **refused** `operator_only` | **refused** | **refused** |
+| `uninstall` | yes (no `--operator` needed) | **refused** `operator_only` | **refused** | **refused** |
+| `config set/unset hosts.<id>.permissions…` | **refused** `protected_key` (use `host set`) | refused | refused | refused |
+
+More rules:
+
+- **Ask cap.** Each asker (a unit name, or an `--as` label) may have at most `decisions.max_open` open decisions (default 5). The next `ask` exits 6 `ask_cap`. The cap applies to `--as` labels too. All `--as` askers on one host together may have at most `decisions.max_open_external` (default 20) open: 6 `ask_cap_host`.
+- **Ask limits (fixed).** `--question` ≤ 200 characters, `--rec` ≤ 600 (required, non-empty), `--context` ≤ 400, at most 6 `--option`s of ≤ 200 each. Over a limit exits 2 `field_too_long` naming the field; nothing is queued.
+- **No forged answers.** Text matching `(?i)\[\s*answer\b` anywhere is refused with 6 `answer_forgery` on: `send` (text, file, stdin) and outbox entries, `start`/`lane` `--prompt` and `--prompt-file`, `restart --message`, `move --note`, every `ask` field, and framework tick actions (dropped and logged). Only core's relay writes `[answer <id>] Q: … — A: …`; answer text itself is not checked, because the operator wrote it.
+- **Answers are verbatim.** `answer --text` is stored as given (trailing whitespace stripped) and delivered byte-exact. `--accept` stores the recommendation text exactly. `--choose N` stores `options[N-1]` exactly. Nothing paraphrases.
+- **Audit.** Every operator-only command, successful or refused, appends `{ts, command, args, caller:{kind, unit?, client, tty?, ssh_client?}, host, result}` to `$AIRSHIP_HOME/audit.jsonl`; permission changes add `from` and `to` (`config.md` §6.6).
+- **`uninstall`** is operator-only without the flag: it is refused (6 `operator_only`) from any caller that resolves to a unit, and an external caller runs it as is. It has no `--operator` flag.
+- **`agent_safe`** in the catalog is guidance: `false` means an agent should not call it unless the operator told it to. **Operator-only** is enforcement. Every operator-only command is also `agent_safe: false`.
+- This guard stops well-meaning agents. It is not a sandbox: an unattended agent runs as the user. Ask mode is the real boundary (`config.md` §6, `docs/security.md`).
+
+### 4.3 Unmanaged panes
+
+`send`, `stop`, `restart`, `rename`, `close`, `set`, `refresh` and `dialog --choose` on an `other` row exit 6 `not_managed` with hint `airship adopt <pane>`. `attach`, `peek` and `dialog` (read) work on `other` rows. `move` on an `other` row adopts it in place and then moves it, as one operation.
+
+### 4.4 Forwarded calls
+
+- Policy runs on the **invoking** host first: an operator-only command from a managed caller is refused before any ssh.
+- The invoking host passes `AIRSHIP_CALLER` and `AIRSHIP_CLIENT`. The receiving host refuses operator-only commands when `AIRSHIP_CALLER` names a unit (defense in depth) and uses it as the asker identity for `ask` and for audit.
+
+---
+
+## 5. Command tree
+
+`[R]` read · `[W]` write · `[I]` interactive · `*` not agent_safe · `!` operator-only (implies `*`). Scope: local unless noted; `remote` runs on the target's host; `fanout` accepts `--host all`; `controller` runs on the invoking host and drives others.
+
+```
+Discover
+  guide [--for auto|external|orchestrator|lane] [--format md|skill|agents-md]          [R]
+  commands [--all]                                                                     [R]
+  help <command…>                                                                      [R]
+  schema [<name>] [--raw]                                                              [R]
+  whoami                                                                               [R]
+  version                                                                              [R] remote
+  doctor [--mesh] [--canary [--live]] [--repair] [--strict]                            [R] fanout  (--repair: [W]*)
+
+Setup
+  init [--framework default|none|PATH] [--permissions ask|auto|unattended] [--unattended]
+       [--confirm PHRASE] [--scheduler | --no-scheduler] [--host-mode]                               [W]*
+  uninstall [--keep-data] [--stop-units]                                               [W]!  fanout
+  tour [--runtime stub|claude|codex] [--keep]                                          [W]  streaming
+  host add <id> --ssh ALIAS [host options] [--permissions MODE --confirm PHRASE] [--no-deploy]   [W]*
+  host ls                                                                              [R]
+  host show <id>                                                                       [R]
+  host check <id>|--all                                                                [R]
+  host deploy <id>|all                                                                 [W]*
+  host set <id> [host options] [--permissions MODE | --unattended on|off]
+                [--confirm PHRASE] [--apply next-restart|idle|now]                     [W]*  (permissions: !)
+  host permissions                                                                     [R]
+  host rm <id> [--force] [--uninstall]                                                 [W]*
+  config get [KEY] [--resolved] [--raw] [--host ID]                                    [R]
+  config set KEY VALUE [--host ID]                                                     [W]*
+  config unset KEY [--host ID]                                                         [W]*
+  config push [--host ID|all]                                                          [W]*
+  config validate                                                                      [R]
+  repo ls                                                                              [R]
+  repo trust <dir> --operator                                                          [W]!
+  repo untrust <dir>                                                                   [W]*
+  skill install --claude|--codex|--print                                               [W]*
+  server status                                                                        [R]
+  server ensure                                                                        [W]
+  server rehost app|launchd|systemd|cli [--app PATH]                                                [W]*
+
+Models and frameworks
+  runtimes ls                                                                          [R] remote
+  models ls [--runtime claude|codex] [--all] [--refresh]                               [R] fanout
+  models defaults                                                                      [R] remote
+  models use claude|codex MODEL|default [--role default|orchestrator|lane|agent] [--tier T] [--effort E] [--host ID]   [W]*
+  models ctx claude|codex N|PCT|auto [--host ID]                                       [W]*   (auto = runtime-derived default)
+  tiers ls                                                                             [R]
+  role ls                                                                              [R]
+  framework ls                                                                         [R]
+  framework show [NAME] [--resolved] [--block B]                                       [R]
+  framework describe                                                                   [R]
+  framework use NAME|PATH [--host ID|all]                                              [W]*
+  framework new NAME [--extends NAME] [--block B]...                                   [W]*
+  framework eject [NAME] [--to DIR] [--use]                                            [W]*
+  framework diff [NAME]                                                                [R]
+  framework validate [NAME|PATH] [--deep] [--strict]                                   [R] fanout
+  framework settings [KEY [VALUE]]                                                     [R]/[W]*
+
+Read
+  status [--brief] [--watch [--interval S]]                                            [R] fanout  streaming(--watch)
+  ls [--role R] [--parent UNIT] [--other] [--dead]                                     [R] fanout
+  show <target>                                                                        [R] remote
+  peek <target> [--lines N] [--escapes]                                                [R] remote
+  wait <target> --until idle|ready|exited|needs_you|answered [--timeout S]             [R] remote  streaming
+  history ls [--limit N] [--name NAME]                                                 [R] fanout
+  decisions ls [--status open|answered|all] [--asker A]                                [R] fanout
+  decisions get <id> [--wait S]                                                        [R]  remote
+  dialog <target>                                                                      [R] remote
+
+Sessions
+  start <name> [start options]                                                         [W] remote|auto
+  adopt <pane> [--as NAME] [--role agent|orchestrator] [--in-place|--reparent]
+               [--wait S] [--force]                                                    [W] remote  streaming(--wait)
+  release <target>                                                                     [W] remote
+  send <target> (--text T | --file F | --stdin) [--queue]                              [W] remote
+  attach <target> [--nest]                                                             [I]* remote(ssh -t)  (--dry-run prints the argv)
+  stop <target>                                                                        [W] remote
+  restart <target> [--message T] [--fresh]                                             [W] remote
+  refresh <target> [--queue]                                                           [W] remote
+  close <target>                                                                       [W] remote
+  rename <target> <new>                                                                [W] remote
+  auto <target> on|off                                                                 [W] remote
+  set <target> [--model M] [--effort E] [--ctx-limit N] [--apply next-restart|idle|now]   [W] remote
+  history resume <id> [--as NAME] [--host ID]                                          [W] remote
+  history forget <id>                                                                  [W]
+  reap [--role R]                                                                      [W] fanout
+
+Lanes
+  lane <role> <ref> [lane options] [role flags]                                        [W] auto
+  lane run <name> [placement options] [--cwd D | --worktree [--base REF]] -- ARGV…     [W] auto
+  lane ls                                                                              [R] fanout  (= ls --role lane)
+  lane stop <target>                                                                   [W] remote  (= stop)
+  lane reap                                                                            [W] fanout  (= reap --role lane)
+
+Decide
+  ask --question Q --rec R [--option O]... [--context C] [--as LABEL]                  [W]
+  answer <id> (--text T | --accept | --choose N) [--operator]                          [W]!  remote
+  answer --accept-all [--ids ID,…] [--asker A] [--operator]                            [W]!
+  dialog <target> --choose N --fingerprint F [--operator]                              [W]! remote
+
+Move
+  move <target> --to HOST|auto [move options]                                          [W] controller  streaming
+  move check <target> --to HOST|auto|all [--when idle|now] [--leave ID,…] [--fresh]    [R] controller
+  move ls [--active|--attention|--recent]                                              [R] fanout
+  move show <id>                                                                       [R]
+  move wait <id> [--timeout S]                                                         [R] streaming
+  move resume <id> [--take-over]                                                       [W] controller
+  move cancel <id>                                                                     [W]
+  move rollback <id> [--dest-down=HOST --operator]                                     [W]  (--dest-down: !)
+  evacuate <host> [evacuate options]                                                   [W]* controller  streaming  (--when now: !)
+
+Runner (inside lane panes)
+  exec [exec options]                                                                  [W]*
+
+Internal (hidden from help; listed by `commands --all`)
+  hook <runtime> <event>                    no envelope (§8)
+  tick [--fast] [--dry-run]
+  _clear <unit> · _finish <unit> · _rehydrate <dir> · _host apply (host.json on stdin)
+  _move check-source|check-dest|reserve|export|send|recv|prepare|fence|commit|release|finalize|abort|rollback|cancel|show|units|gc  <id> …
+  _stub-tui [--emulate claude|codex]        no envelope (§8)
+```
+
+---
+
+## 6. Command reference
+
+Each entry gives flags, what it does, and `data` on success. Shared object shapes (`unit`, `other`, `decision`, `history`, `check`, …) are in §9.
+
+### 6.1 Setup
+
+**`init`** — create `$AIRSHIP_HOME`, extract the built-in frameworks, install the scheduler entry (`tick` every 10 min and `tick --fast` every 60 s) and the tmux server service, write `config.json` if absent.
+- `--framework` default `default`. `--permissions` default `ask`; a looser mode needs `--confirm "<mode> <host-id>"` (§6.2 rules). `--unattended` = `--permissions unattended`.
+- `--no-scheduler` skips the scheduler and service (CI, containers). A bare rerun preserves that choice; `--scheduler` explicitly enables them again. The two flags exclude each other. `--host-mode` is used by `host deploy` on worker hosts: no controller config.
+- `--dry-run` lists the planned service files (or crontab) in `files_outside_home` before anything is written. Test mode refuses native service registration and uses `--no-scheduler` for local and remote deploys (§1.5).
+- Never prompts. Prints `no default models set: claude and codex will use their own defaults (airship models use …)` when none are configured.
+- Until `init` has run on a host, `doctor` reports fail `init.missing` (the app's "Set up this Mac" state). With no `config.json`, every other command still works as the implicit single host `local`.
+- `data`: `{home, framework, permissions:{mode,label}, files_outside_home:[path], scheduler:{backend, installed}, server:{hosted_by, service}}`. Every file written outside `$AIRSHIP_HOME` is listed; `uninstall` reverses exactly these.
+
+**`uninstall`** — operator-only: refused with 6 `operator_only` when the caller resolves to a unit (from inside a managed or adopted pane, §4.1); a plain shell runs it directly, with no `--operator` flag. Reverse every entry recorded in `install.json` (scheduler, tmux service, Claude folder-trust entries, skill, symlink, owned worktrees and refs that are unchanged), kill the airship tmux server, then remove `$AIRSHIP_HOME`. Full steps: `config.md` §8.2.
+- Live units: exit 6 `units_running` with `details.units`, unless `--stop-units` (each is stopped and archived; session ids kept). A non-terminal move: exit 13 `move_in_progress` (never overridden). `--keep-data` keeps config, decisions, history, worktrees and audit. `--host all` uninstalls workers first, then the controller. `--dry-run` returns the plan.
+- `data`: `{hosts:{<id>:{removed:[path], kept:[{path, reason, moved_to?}], stopped_units:[name]}}, unreachable:[host]}`. Exit 8 if a host was unreachable.
+
+**`tour`** — throwaway walkthrough and live smoke test: starts an orchestrator, has it launch a lane and ask a decision, answers it, shows the byte-exact delivery, then cleans up (unless `--keep`). `--runtime` default `stub`. Uses a separate unit-name prefix `tour-` and never touches other units.
+- `data`: `{steps:[{name, ok, ms, detail}], kept:[target]}`.
+
+**`host add <id> --ssh ALIAS`** — add a host to the inventory and (unless `--no-deploy`) deploy to it.
+- Host options (also on `host set`): `--label L`, `--slots N`, `--heavy-slots N`, `--min-free-pct N`, `--min-disk-gb N`, `--tags a,b`, `--accepts orchestrator,lane,agent`, `--evacuate-target on|off`, `--extra-path DIR,…`. Meaning and defaults: `config.md`.
+- `data`: `{host:<host config>, deployed:bool, check:{verdict, checks:[check]}}`.
+
+**`host ls`** — `data`: `{hosts:[{id, label, ssh, local:bool, slots, heavy_slots, accepts, tags, permissions:{mode,label}, evacuate_target}]}`. No ssh; reads config only.
+
+**`host show <id>`** — `data`: `{host:<config>, permissions:<host permissions §9.8>, affected_units:[target], audit_tail:[audit entry], version, reachable}`.
+
+**`host check <id>|--all`** — reachability, Python, tmux ≥ 3.2, runtimes installed and logged in, scheduler, version skew. `data`: `{hosts:{<id>:{verdict, checks:[check]}}}`. Exit 0 even with fails (read); exit 7 only if the host itself is unreachable and named alone.
+
+**`host deploy <id>|all`** — find Python ≥ 3.12 on the host, copy the zipapp over ssh, write the wrapper with the absolute interpreter, push `host.json` and the active framework chain, run `init --host-mode`. `data`: `{hosts:{<id>:{ok, version, python, framework_digest}}}`. Exit 8 if some hosts failed.
+
+**`host rm <id>`** — remove from inventory. Refused with 6 `host_has_units` if the host has live units, unless `--force` (which only forgets; it never stops remote units). `--uninstall` runs `uninstall` on that host first. `data`: `{removed:<id>}`.
+
+**`config get [KEY]`** — `data`: `{key, value, source}` or, with no key, `{config:{…}}`. `--resolved` adds defaults and per-host overlays applied for `--host ID`. `--raw` prints the file as is (works even when it doesn't validate).
+
+**`config push [--host ID|all]`** — push `host.json` to hosts; this is how a hand edit to `config.json` takes effect (`config.md` §5.2). `data`: `{pushed:[host], stale:[host]}`; exit 8 `stale_hosts` if any was unreachable.
+
+**`config validate`** — `data`: `{valid, errors:[{path, line, key, message}]}`. Exit 0 either way (it is a read).
+
+Config-changing commands run only on the controller; on a worker they exit 6 `not_controller` with the controller named in the hint. A `config.json` that doesn't parse or validate makes every command except `config get --raw`, `config validate` and `doctor` exit 2 `config_invalid`.
+
+**`config set KEY VALUE` / `config unset KEY`** — VALUE is parsed as JSON when it parses, else taken as a string. Keys and types are checked against `airship schema config` (unknown key → 2 `unknown_key`; wrong type → 2 `invalid_value`). `--host ID` writes the `hosts.<id>` overlay. Model values are checked against the target host's roster: a miss is a warning, never a failure. Then `host.json` is pushed to affected reachable hosts.
+- `hosts.*.permissions*` keys are always refused for every caller, 6 `protected_key`, hint `airship host set <id> --permissions …`.
+- Changing a default never touches running units (use `set`).
+- `data`: `{key, value, previous, pushed:[host], stale:[host]}`. Exit 8 `stale_hosts` when any target host was unreachable.
+
+**`repo ls|trust|untrust`** — repo executables (`.airship/gate`, `.airship/rehydrate`, `command` blockers in `.airship/move.json`) only run in trusted repos (`frameworks.md` §3.4). `trust` records the realpath on this host and is operator-only. `data`: `{repos:[{path, identity, trusted, trusted_at}]}`.
+
+**`skill install`** — write the generated airship skill for Claude (`--claude`) or Codex (`--codex`; location settled by spike 7, `testing.md` §9), or print it (`--print`). Records written paths in `install.json` for `uninstall`. `data`: `{target, files:[path]}`.
+
+**`server status|ensure|rehost`** — the managed tmux server (`tmux-and-decisions.md`). `status` data is the host `tmux` object (§9.2). `ensure` starts it if needed (called implicitly before every `new-session`). `rehost MODE` rewrites the service definition without reloading a running server; `data.rehost_pending` is true until the server next starts. `data.files_outside_home` lists the recorded external service files for the setup summary.
+
+`rehost app --app PATH` chooses an explicit Airship.app bundle; without `--app`, it
+searches Applications. Mounted disk images and App Translocation copies are refused:
+copy the app to Applications first. App hosting uses `<bundle id>.tmux`, normally
+`party.airship.app.tmux`; CLI launchd hosting uses `party.airship.tmux`. Reinstall
+retires legacy labels before installing replacements.
+
+### 6.2 Permission modes
+
+Modes: `ask` (default; "Asks first"), `auto` ("Auto-review"), `unattended` ("Unattended"). What each means, how it is shown and audited: `config.md` §6. Exact flags per runtime: `runtimes.md` §3.1.
+
+**`host set <id> --permissions MODE`** (alias `--unattended on|off` = `unattended|ask`):
+- Loosening (`ask → auto`, `* → unattended`) needs `--confirm "<mode> <host-id>"`, e.g. `--confirm "unattended box-a"`. The phrase names the host so a phrase copied for one host can't flip another. Tightening never needs it.
+- Without the phrase: nothing changes, exit **2** `confirmation_required`. stderr shows what changes, which running units are affected, how to undo, and the exact command to confirm. The envelope carries the same text:
+
+```json
+{"schema":"airship/v1","ok":false,"command":"host set","host":"studio",
+ "error":{"kind":"usage","code":"confirmation_required","message":"switching box-a to unattended needs confirmation",
+  "hint":"add --confirm \"unattended box-a\"",
+  "details":{"from":"ask","to":"unattended","phrase":"unattended box-a","affected_units":["box-a:builder-1","box-a:planner"],
+             "explanation":"New Claude/Codex sessions on box-a run every command without asking and without a sandbox.",
+             "undo":"airship host set box-a --permissions ask"}},"data":null,"warnings":[]}
+```
+
+- Managed callers are refused with 6 `operator_only` before the phrase is checked.
+- `--dry-run` needs no phrase: it returns the plan in `data` (`affected_units`, `will_restart`, `unchanged`, `skipped`, `apply`) and changes nothing. The app uses it to fill the Permissions sheet.
+- `--apply`: `next-restart` (running units keep their mode until they restart, resume or move), `idle` (restart each affected unit at its next ready point on the same session id), `now` (interrupt, then restart). Default: `idle` when tightening, `next-restart` when loosening. Units adopted in place are never restarted; they appear in `skipped`.
+- `data`: `{host, from, to, apply, will_restart:[target], unchanged:[target], skipped:[{unit, reason}], undo, policy_stale:false}`. If the host is unreachable the change is stored, `policy_stale` is true, and the exit is 8.
+
+**`host permissions`** — `data`: `{hosts:[{id, mode, label, changed_at, changed_by, previous, policy_stale, degraded:{runtime:reason}, looser_units:[target]}]}`.
+
+`host show <id>` adds `permissions.flags`: `{<runtime>:{<mode>:[argv…]}}`, the exact flags each mode passes on that host (from the adapters), for the app's "Details" disclosure.
+
+Text-mode `status` and `ls` print one banner line per unattended host before anything else.
+
+### 6.3 Models and context
+
+Resolution order and validation live in `config.md` and `runtimes.md`. The CLI pieces:
+
+**`runtimes ls`** — `data`: `{runtimes:[{name, installed, version, min_version, logged_in, remedy, caps:{hooks, session_id_at_launch, refresh_mode, exec_mode}, permission_modes:[mode]}]}`. `stub` appears only with `AIRSHIP_TEST=1`.
+
+**`models ls`** — roster per runtime per host. See §9.6. `--all` includes hidden entries; `--refresh` bypasses the 10-min roster cache.
+
+**`models defaults`** — effective model, effort and ctx limit per runtime × role on one host, with the source of each value. See §9.6.
+
+**`models use RUNTIME MODEL|default`** — sugar for `config set`:
+- `--role R` (default `default`) writes `models.<rt>.<role>.model`; `default` as the value writes `null` (inherit the next non-null value in config.md §7.2; the runtime chooses when the chain is empty).
+- `--tier T` writes `tiers.<T>.<rt>.model` instead.
+- `--effort E` also writes the matching `.effort`. An effort the model doesn't list exits 2 `invalid_effort` with the valid values (skipped when the model isn't in the roster).
+- `--host ID` writes the host overlay.
+- `data`: as `config set`, plus `{effective:<models defaults row>}`.
+
+**`models ctx RUNTIME N|PCT|auto`** — writes `context.<rt>.limit` (`350k`, `350000`) or `context.<rt>.limit_pct` (`70%`, `0.7`); `auto` clears both, falling back to the built-in default (Claude 70 % of the window; Codex's own compaction point). Out-of-range values exit 2 `invalid_ctx_limit` with the valid range.
+
+**`set <target>`** — change one running unit:
+- `--model M`, `--effort E`, `--ctx-limit N|PCT`, `--apply next-restart|idle|now` (default `idle`).
+- `--ctx-limit` applies immediately for runtimes whose refresh reads unit state (Claude); for Codex it needs a restart (the window is a launch flag) and follows `--apply`.
+- `--model`/`--effort` always restart on the same session id, per `--apply`.
+- `data`: `{unit, applied_now:{field:value}, pending:{field:value, apply}, message}`. Adopted-in-place units: model/effort changes refused 6 `not_managed` with hint "reparent to apply".
+
+**`tiers ls`** — `data`: `{default, order:[name], tiers:[{name, use, effort:{claude, codex}, model:{claude, codex}, source}]}`. `model` is the user's resolved model for that tier now, or `null` (inherit the next non-null value in config.md §7.2). Under framework `none`: `{tiers:[]}` plus a warning.
+
+### 6.4 Frameworks
+
+Full contract: `frameworks.md`.
+
+- **`role ls`** — `data`: `{roles:[{name, kind, summary, ref:{type, pattern, help}, flags:[…], default_tier, weight, runtime, requires_unattended}]}`.
+- **`framework ls`** — `data`: `{active, frameworks:[{name, version, source:"builtin|user|path", path, digest, active, hosts:{<id>:digest}}]}`.
+- **`framework show [NAME]`** — `data`: `{identity, readme, resolved:<framework.json with "$from" provenance>}` (`--resolved`), or one block with `--block`.
+- **`framework describe`** — the app's and guide's feed. See §9.7.
+- **`framework use NAME|PATH`** — writes config and syncs the chain to `--host` (default all reachable). `data`: `{framework, identity, keep_launch_framework:[target], synced:[host], stale:[host]}`.
+- **`framework new NAME [--extends default] [--block roles.build]…`** — scaffold a child in `$AIRSHIP_HOME/frameworks/NAME/` copying only the named blocks and the files they reference. `data`: `{path, files:[path]}`.
+- **`framework eject`** — flatten the chain into one standalone directory. `data`: `{path, ejected_from, validate:{verdict, checks}}`.
+- **`framework diff`** — `data`: `{against, changes:[{path, kind:"added|removed|changed"}]}`.
+- **`framework validate`** — `data`: `{identity, verdict, checks:[check]}`. Exit 14 `framework_checks_failed` if any check fails (with the checks also in `error.details.checks`); 0 otherwise.
+- **`framework settings [KEY [VALUE]]`** — get or set `framework_settings.KEY`. Same rules and output as `config get/set`.
+
+### 6.5 Read
+
+**`status`** — the full view of every host. See §9.2. `--brief` returns only `capacity` and `metrics` per host (no screen captures; used by placement). `--watch` streams per-host `host`, `host_beat` and `host_error` events (§2.4) every `--interval` seconds (default 5, minimum 2) until killed. Writing `refresh` on stdin forces full frames from every host; EOF is ignored. Exit 8 when any host is unreachable; `data` still holds every host, unreachable ones with `reachable:false`.
+
+**`ls`** — flat unit list across hosts. See §9.3.
+
+**`show <target>`** — one unit in full. See §9.4.
+
+**`peek <target>`** — `data`: `{unit, host, target, activity, lines:[string], captured_at}`. `--lines` default 40, max 2000. `--escapes` keeps SGR sequences. Works on `other` rows.
+
+**`wait <target> --until COND`** — block until the condition holds. Conditions: `idle` (activity idle), `ready` (idle, no dialog, no draft — the send gate), `exited` (pane dead or unit stopped/done/failed), `needs_you`, `answered` (all decisions the unit asked are answered). `--timeout` default 600. Emits `waiting` events. `data`: `{unit, until, met:true, activity, waited_s}`. On timeout: exit 5 `timeout` with `data.met:false` and the current activity.
+
+**`history ls`** — `data`: `{records:[history]}`, newest first, `--limit` default 60.
+
+**`decisions ls`** — `data`: `{decisions:[decision]}`. `--status` default `open`. Includes `moving` decisions when `open` is requested.
+
+**`decisions get <id>`** — `data`: `{decision}`. `--wait S` polls every 2 s until answered: exit 0 when answered, exit 5 `not_answered` on timeout with `data.decision` (still open). This is how `--as` askers receive answers; the first `get` that returns the answer sets `delivered_via: "poll"`. Without a host, the id is looked up locally, then across hosts.
+
+**`dialog <target>`** (read form) — `data`: `{unit, blocked:<blocked object §9.1> | null}`.
+
+### 6.6 Sessions
+
+**`start <name>`** — start a managed unit in its own tmux session on the airship server.
+
+| Flag | Meaning |
+|---|---|
+| `--role orchestrator\|lane\|agent\|<framework orchestrator role>` | Default `agent`. Sets capabilities (`orchestrator`: refresh, inbox, restart; `lane`: oneshot; `agent`: none). With a framework, `--role orchestrator` also applies the framework's role named `orchestrator` (brief, kickoff) when one exists (`frameworks.md` §4.2). |
+| `--runtime claude\|codex` | Default from config per role (`defaults.<role>_runtime`). `stub` only with `AIRSHIP_TEST=1` (else 2 `stub_disabled`). |
+| `--host ID\|auto` | `auto` = placement over hosts that `accept` the role. Exit 3 with per-host reasons when none fits. |
+| `--cwd DIR` | Working directory on the target host. Default: the caller's cwd when local, else the host's checkout of the caller's repo (`frameworks.md` cwd strategies). |
+| `--worktree [--base REF] [--branch B]` | New git worktree under `$AIRSHIP_HOME/worktrees/<repo>/<name>`. `--base` default: the remote's default branch. Recorded as owned (moves release it). |
+| `--prompt T` / `--prompt-file F` | First message. Without one, the unit starts idle at its input box. For a role with a `kickoff` template, the prompt is rendered into it as `{{goal}}` and the kickoff is sent instead. Checked against the forgery pattern. |
+| `--tier T` / `--model M` / `--effort E` | Model selection. `--tier` resolves against the framework's tiers (unknown tier, or framework `none`: 4 `tier_not_found`; a broken configured framework: 14). |
+| `--ctx-limit N\|PCT` | Refresh/compact point. Default from config. |
+| `--weight light\|heavy` | Placement weight. |
+| `--permissions ask\|auto` | Stricter than the host only; looser exits 6 `permissions_exceed_host`. |
+| `--tag k=v` (repeatable) | Framework tags (`@airship_tag_<k>`). |
+| `--cap +inbox,+refresh` | Add capabilities to an agent. `may_ask` can never be added to a lane. |
+| `--set key=value` (repeatable) | Framework settings for this unit. |
+| `--resume SID` | Start on an existing session id of that runtime. |
+
+- Name taken on that host: 6 `already_exists`.
+- `data`: `{unit:<unit>, attach:"airship attach box-a:planner", permissions:{mode, label, explanation, undo}, resolved:{model, effort, ctx_limit, sources:{…}}}`. In text mode, orchestrators started on a host that isn't `unattended` print the permission block from `config.md` §6.4.
+
+**`adopt <pane>`** — bring a hand-started Claude or Codex pane under management (`tmux-and-decisions.md`).
+- `--as NAME` default: a name derived from the pane's session. `--role` default `agent`.
+- `--in-place` (default for `agent`): tag the pane where it is; nothing restarts. `--reparent` (required for `orchestrator`; `--in-place` with that role exits 2 `role_requires_reparent`): wait for ready, stop the agent, resume the same session on the airship server.
+- `--wait S` (reparent): poll for readiness every 10 s up to S seconds (max 14400). Without it a busy pane exits 5 `busy`. `--force` skips the wait and loses the turn in flight.
+- No claude/codex process or no session id: 6 `not_adoptable` with the reason.
+- `data`: `{unit, target, session_id, mode:"in_place|reparent", from:{server, pane_id}}`.
+
+**`release <target>`** — undo an in-place adopt: remove the pane options and state. Nothing is killed. `data`: `{released, pane}`.
+
+**`send <target>`** — type a message into a unit through the ready gate (idle, no dialog, no undimmed draft).
+- Exactly one of `--text`, `--file F` (`-` = stdin), `--stdin`.
+- Not ready: exit 5 (`not_running`, `refreshing`, `starting`, `dialog_open`, `busy`, `draft_in_input`), unless `--queue`, which stores it in the unit's outbox (at most 20 entries, else 6 `outbox_full`) for the tick to deliver at the next ready point. A move lease always refuses with 5 `unit_moving`, including with `--queue`.
+- Delivery is a bracketed paste then Enter, confirmed within 5 s (one retry); unconfirmed exits 5 `not_submitted` and the text is left in the box (`runtimes.md` §10).
+- Refused 6 `answer_forgery` if the text matches the forgery pattern (§4.2).
+- `data`: `{unit, result:"sent"|"queued", reason, bytes}` (`reason` is the gate's reason when queued).
+
+**`attach <target>`** — exec `tmux attach` (local) or `ssh -t <alias> .airship/bin/airship attach …` (remote). Inside tmux on the same server it uses `switch-client`; on a different server it exits 6 `nested_attach` unless `--nest` (attaches with `TMUX` unset). No TTY: exit 2 `no_tty`. Works on `other` rows. No envelope on success (it execs). `--dry-run` returns `{argv, env}` in an envelope instead of exec'ing (tests).
+
+**`stop <target>`** — kill the unit's process tree; the unit stays (pane dead, `activity: stopped`) and `restart` resumes it. In-place adopted units: only the agent's process tree is killed, never the user's shell. Refused 5 `unit_moving` while leased by a move. `data`: `{unit, history_id}`.
+
+**`restart <target>`** — respawn on the same session id with current policy flags (destination policy after a move; host policy otherwise). `--message T` is sent once ready (forgery-checked). `--fresh` starts a new session instead. `data`: `{unit, session_id, resumed:bool}`.
+
+**`refresh <target>`** — request a context refresh now: handoff → clear → re-inject for hook runtimes, `/compact` for compact-mode runtimes (`runtimes.md` §9). Requires the `refresh` capability (else 6 `no_refresh_cap`). For compact mode a closed ready gate exits 5 unless `--queue`. `data`: `{unit, mode:"handoff|compact", phase}`.
+
+**`close <target>`** — archive to history and remove the unit (kills it if alive). Resumable via `history resume`. `data`: `{history:<history>}`.
+
+**`rename <target> <new>`** — renames the tmux session, state and unit dir. Refused while moving. `data`: `{unit}`.
+
+**`auto <target> on|off`** — `off` disables tick nudges and restarts for the unit; answer delivery continues. `data`: `{unit, auto}`.
+
+**`history resume <id>`** — start a new unit on the archived session id (`--as NAME` default: the original name). `data`: as `start`.
+
+**`history forget <id>`** — delete a record. `data`: `{forgotten}`.
+
+**`reap`** — close finished oneshot units and dead agent panes into history (never frozen move sources). `--dry-run` lists them. `data`: `{reaped:[target], skipped:[{unit, reason}]}`.
+
+### 6.7 Lanes
+
+**`lane <role> <ref>`** — compile a framework role into a start (`frameworks.md`). Options: `--tier T`, `--weight light|heavy`, `--host ID|auto` (default `auto`), `--runtime`, `--model`, `--effort`, `--permissions`, `--set k=v`, `--prompt T`, `--name NAME` (override the name template), plus the role's declared flags (e.g. `--draft`, `--prs 12,15`). The ref is validated against `ref.pattern` (else 2 `invalid_ref`).
+- Unknown role, or framework `none`: 4 `role_not_found`, with hints for `lane run` and `start --worktree`. A broken configured framework: 14 (`framework_missing|framework_invalid|framework_incompatible`).
+- Role hook failure: 14 `framework_hook_failed`. A deliberate `refuse` from the role hook: 6 `role_refused`.
+- A command the role needs (`requires.commands`) missing on the target host: 6 `requirement_missing` with its remedy.
+- `requires_unattended: "required"` on a host not in `unattended`: 6 `needs_unattended`.
+- `data`: as `start`, plus `{role, ref}`. The text launch line ends with `· asks first`, `· auto-review` or `· UNATTENDED`.
+
+**`lane run <name> -- ARGV…`** — run a plain command as a oneshot lane (runtime `null`; activity from the screen). Placement options: `--host`, `--weight`, `--tag`. Never an orchestrator.
+
+**`lane ls|stop|reap`** — aliases of `ls --role lane`, `stop`, `reap --role lane`.
+
+### 6.8 Decide
+
+**`ask`** — file a decision.
+- `--question` (≤200), `--rec` (required, ≤600; must be correct if accepted verbatim), `--option O` (repeatable, ≤6, each ≤200), `--context C` (≤400), `--as LABEL` (`^[a-z0-9][a-z0-9_.-]{0,31}$`).
+- Policy per §4.2. Emits a `decision` event (`tmux-and-decisions.md` §5).
+- `data`: `{decision:<decision>, delivery:"pane"|"poll", hint}`. `hint` for inbox units: "the answer arrives as a message starting with [answer d-…]"; for `--as`: `airship decisions get d-… --wait 3600`.
+
+**`answer <id>`** — operator only.
+- Exactly one of `--text T`, `--accept` (the recommendation, verbatim) or `--choose N` (option N, verbatim). External callers must pass `--operator`. Without a host, the id is looked up locally, then across hosts; found on two hosts: 9 `ambiguous`.
+- Already answered: 6 `already_answered` (follow up with `send`). `moving` decision: 5 `decision_moving` (retry after the move; the app queues it).
+- After the record is written, delivery is tried once at once (`tmux-and-decisions.md` §3.5). `data`: `{decision, delivery:"sent"|"queued"|"poll", reason}` (`queued`: a later channel delivers it; `reason` says why it wasn't sent now).
+
+**`answer --accept-all`** — accept the recommendation on every open decision on the target hosts, or only `--ids`, or only one `--asker`. `data`: `{answered:[id], skipped:[{id, reason}]}`; exit 8 if some failed.
+
+**`dialog <target> --choose N --fingerprint F`** — operator only. Re-captures the screen; types digit N (no Enter) only if the live dialog's fingerprint still equals F, else 5 `dialog_changed`. Confirms the dialog cleared within 3 s, else exit 1 with the screen tail. An `other` row needs an in-place adopt first (6 `not_managed`). `data`: `{unit, chose:N, option, cleared:true}`.
+
+### 6.9 Move
+
+Protocol, check catalogue and app flow: `moves.md`. All targets accept `other` rows (adopt in place first).
+
+**`move <target> --to HOST|auto`**
+
+| Flag | Meaning |
+|---|---|
+| `--when idle\|now` | Default `idle`: wait for the unit's next idle point (up to `moves.idle_wait_s`). `now`: interrupt; the in-flight turn re-runs on the destination. Hard waits (merge, dialog, refresh, irreversible commands) hold either way. |
+| `--after-blockers` | Wait for declared blockers and shared stacks instead of failing. |
+| `--leave ID[,ID]` | Turn leavable fails into warns (recorded in the manifest and the resume prompt). |
+| `--carry auto\|resume\|handoff` | Session strategy. `resume` forces exact resume (handoff becomes a fail). |
+| `--model M`, `--effort E`, `--ctx-limit N` | Override on the destination (needed when an explicit model is missing there). |
+| `--rename NEW` | Destination name when taken. |
+| `--note TEXT` | Added to the resume prompt (forgery-checked). |
+| `--strict` | Every warn becomes a fail. |
+| `--detach` | Return at once with `{move_id, log}`, exit 0. Forced when a unit moves itself. |
+
+- Runs the same preflight as `move check`; any fail → exit 6 with `error.details.report`, nothing touched.
+- The driver always runs detached; the foreground command follows events. Ctrl-C detaches (the move continues).
+- `data` on success: `{move_id, unit, from, to, outcome:"moved", target, session_id, seconds, phases:[{name, ms}], report, notes:[string], left_behind:[{path, why}]}`.
+- Failure exits per §3.3.
+
+**`move check <target> --to HOST|auto|all`** — read-only preflight. See §9.9.
+
+**`move ls`** — `data`: `{moves:[{id, unit, from, to, phase, state:"active|rolled_back|frozen|release_pending|done", outcome, started, updated, hint}]}`. Default shows active and attention records; `--recent` adds the last 7 days.
+
+**`move show <id>`** — `data`: `{id, src_record, dst_record, report, events:[{ts, host, phase, status, msg}], phases:[{name, ms}], recovery:[{label, command}]}`.
+
+**`move wait <id>`** — follow until terminal; exits with the move's terminal code; `--timeout` → 13.
+
+**`move resume <id>`** — idempotent continue-or-finish from the two host records. Another live driver holds the lease (beat younger than 120 s, pid alive) → 13 `move_lease_held` with hint `move wait <id>`, unless `--take-over`.
+
+**`move cancel <id>`** — before freeze only; exit 5 `move_cancelled` for the move's own waiter, 0 for the cancel command. After freeze: 6 `past_freeze` with hint `airship move rollback <id>`.
+
+**`move rollback <id>`** — plain form needs the destination's abort confirmed. `--dest-down=HOST` is operator-only and refused in managed panes; if that host later reports a live copy, a reconciliation decision is filed.
+
+**`evacuate <host>`** — move every movable unit off a host.
+- `--to h1,h2|auto`, `--when idle|now` (`now` is operator-only: refused from units, needs `--operator` from an external caller), `--only a,b`, `--include-orchestrators`, `--after-blockers`, `--parallel N` (default `moves.parallel_per_dest`), `--dry-run` (plan only).
+- `data`: `{plan:[{unit, to|null, reason}], units:[{unit, to, exit, move_id, outcome, hint}]}`. Exit rollup per §3.3.
+
+### 6.10 Runner command: `exec`
+
+Used by framework runners inside lane panes to run one agent turn headless (`frameworks.md` §7.2).
+
+```
+airship exec [--key K] (--prompt-file F | --prompt T) [--access read|write]
+             [--runtime R] [--model M] [--effort E] [--last-message F] [--again] [--json]
+```
+
+- Refused 6 `exec_outside_runner` unless `AIRSHIP_SPEC` is set and points at a live unit's `spec.json`.
+- A key with an unfinished session resumes it; a finished key returns the recorded result unless `--again`.
+- `data`: `{key, runtime, session_id, exit, last_message, denied:[string], resumed:bool}`.
+
+---
+
+## 7. Discovery commands
+
+### 7.1 `guide`
+
+Renders the agent-facing guide (≤ 300 lines) from `airship/data/guide.md.tmpl` with live data: hosts and their permission modes, roles, tiers, configured models, the caller's identity and the rules in §4.2.
+
+- `--for auto` (default) picks from `whoami`: `orchestrator` for inbox units, `lane` for lanes, `external` otherwise.
+- `--format md` (default) markdown; `skill` a `SKILL.md` with frontmatter (what `skill install` writes); `agents-md` a short snippet for an `AGENTS.md`/`GEMINI.md`.
+- Text mode writes the guide to stdout. JSON mode: `data`: `{for, format, text, generated_from:{version, framework}}`.
+- Content is fixed by section: what airship is (3 lines), who you are (whoami), the commands for your role, the rules (use `send`, never raw `tmux send-keys`; lanes end with `BLOCKED:` lines; answers arrive as `[answer <id>]`; never answer decisions), exit codes worth handling (3, 5, 6, 10–13), and where to learn more (`commands --json`, `help <cmd>`).
+
+Managed units learn about it through their brief (all runtimes) and, for hook runtimes, one SessionStart line.
+
+### 7.2 `commands` and `help`
+
+`commands` lists the public catalog; `--all` adds runner and internal commands. `help <command…>` returns one entry (text mode: argparse-style help).
+
+```json
+{"version":"1.0.0","schema":"airship/v1",
+ "global_flags":[{"name":"--json","type":"bool","help":"JSON envelope on stdout"}],
+ "commands":[{
+   "path":["move","check"],"usage":"airship move check <target> --to HOST|auto|all [--when idle|now] [--leave ID,…] [--fresh]",
+   "summary":"Read-only move preflight","group":"move",
+   "args":[{"name":"target","flags":[],"type":"target","required":true,"repeatable":false,"dynamic_choices":"units","help":"[host:]name or pane"},
+           {"name":"to","flags":["--to"],"type":"string","required":true,"dynamic_choices":"hosts+auto+all","help":"destination"}],
+   "effects":"read","agent_safe":true,"operator_only":false,"scope":"controller","streaming":false,"envelope":true,
+   "output_schema":"move-report","exits":[0,4,6,7,9],"internal":false}]}
+```
+
+- `type` ∈ `string int bool target host duration tokens enum json path argv`.
+- `dynamic_choices` ∈ `hosts units panes roles tiers runtimes models decisions moves`; `commands --json` expands them inline as `choices` with the live values.
+- `exits` lists every code the command can return besides 1 and 2.
+
+### 7.3 `schema`
+
+`schema` with no name: `data`: `{schemas:[name]}`. `schema <name>`: `data` is the JSON Schema (draft 2020-12) document; `--raw` prints the bare document with no envelope.
+
+Names: `envelope`, `event`, `error-codes`, `status`, `host`, `unit`, `other`, `decision`, `history`, `blocked`, `check`, `models`, `models-defaults`, `tiers`, `roles`, `framework-describe`, `move-report`, `move-result`, `move-show`, `manifest`, `config`, `framework`, `hook-events`, `commands`, `whoami`, `audit`. Every read command's `output_schema` is one of these; `tests/test_contract.py` validates real outputs against them.
+
+### 7.4 `whoami`
+
+```json
+{"caller":{"kind":"unit","unit":"planner","host":"box-a","role":"orchestrator","source":"pane","pane":"%3","server":"airship","client":"cli"},
+ "caps":{"refresh":true,"inbox":true,"restart":true,"oneshot":false},
+ "may":{"ask":true,"ask_as":false,"answer":false,"start":true,"send":true,"move":true,"change_permissions":false},
+ "host":{"id":"box-a","permissions":{"mode":"ask","label":"Asks first"}},
+ "framework":{"identity":"default@1.0.0+3c9e…","warnings":[]},
+ "guide":"airship guide --for orchestrator"}
+```
+
+- External callers: `caller` = `{kind:"external", host, client, tty, ssh_client, source:"none"}`; `may.ask` false, `may.ask_as` true, `may.answer` "with --operator".
+- `source` ∈ `pane ancestry env forwarded none` (§4.1). `client` ∈ `cli app` (`AIRSHIP_CLIENT`).
+
+---
+
+## 8. Commands outside the envelope
+
+| Command | Output | Exit |
+|---|---|---|
+| `hook <runtime> <event>` | Reads the runtime's native hook JSON on stdin; writes the runtime's native response JSON (block decision, `additionalContext`) or nothing. Inert (no output) unless the session belongs to a unit with hooks. `runtime` ∈ `claude`, `stub`. Claude events: `SessionStart`, `UserPromptSubmit`, `Stop`, `StopFailure`, `Notification`, `PreCompact`, `SessionEnd`. | always 0; errors go to `logs/airship.log` |
+| `attach` | Execs tmux or ssh. Errors before the exec use the normal envelope/stderr rules. | tmux's |
+| `_move send <id>` / `_move recv <id>` | `send` writes the raw tar stream to stdout (errors on stderr). `recv` reads the stream on stdin and prints a normal envelope when it ends. | 0 or non-zero / per envelope |
+| `_stub-tui` | The scripted fake TUI (the `stub` runtime; with `--emulate claude\|codex`, the fake CLIs of the test harness). | its own |
+
+Every other internal command (`tick`, `_clear`, `_finish`, `_rehydrate`, `_host apply`, the other `_move` ops) uses the envelope and `--json`, and is idempotent per id.
+
+---
+
+## 9. Output shapes
+
+All fields optional to readers (§2.3). Timestamps are Unix seconds (int). Sizes in bytes unless the key ends in `_mb`/`_gb`. Token counts are ints.
+
+### 9.1 Shared objects
+
+**unit**
+
+```json
+{"id":"box-a:planner","name":"planner","host":"box-a","role":"orchestrator",
+ "caps":{"refresh":true,"inbox":true,"restart":true,"oneshot":false},
+ "runtime":"claude","server":"airship","socket":"/tmp/tmux-1000/airship","target":"planner:0","pane_id":"%3",
+ "origin":"launched","activity":"working","reason":"running tests","since":1792000000,
+ "blocked":null,"last_message":"Opened PR for the login fix.",
+ "session_id":"5b7e…","model":"<model>","model_source":"config:models.claude.orchestrator","model_warning":null,
+ "effort":"high","tier":"balanced","weight":null,
+ "ctx_tokens":182000,"ctx_window":1000000,"ctx_limit":700000,"ctx_limit_source":"derived:70%",
+ "permissions":{"mode":"ask","source":"host","matches_host":true,"exceeds_host":false,"pending":null,"degraded":null},
+ "pending":null,"auto":true,"parent":null,"dir":"/home/you/.airship/worktrees/app/planner","started":1791990000,
+ "tags":{},"framework":{"chips":[{"text":"3 merged/2h","tone":"ok"}],"data":{}},"result":null,
+ "caps_reason":null,"refresh":{"phase":"","cooldown_until":null},
+ "move":null,"moved_from":null,"moved_at":null,"move_notes":[]}
+```
+
+- `activity` ∈ `starting working needs_you asked idle shell running refreshing stopped done failed moving unknown`. `shell`/`running` occur only for command lanes (`runtime: null`) and `other` rows; `unknown` means nothing readable (degraded, never an error).
+- `origin` ∈ `launched adopted moved`. `role` ∈ `orchestrator lane agent`.
+- `result` (lanes): the runner's `result.json` (`frameworks.md` §7.1).
+- `move`: `{id, role:"source|dest", phase, peer, state:"active|rolled_back|frozen|release_pending|done", outcome, failed_phase, error, hint, warnings:[], since}` (`moves.md` §17.3).
+- `pending`: `{model?, effort?, ctx_limit?, permissions?, apply}` for changes waiting on `--apply idle|next-restart`.
+
+**blocked** (`activity: needs_you` from a dialog)
+
+```json
+{"kind":"permission","text":"Bash(rm -rf dist) — Do you want to proceed?",
+ "options":["Yes","Yes, and don't ask again for rm commands in this project","No"],
+ "fingerprint":"9f2c…","since":1792000123,"source":"hook|session|screen"}
+```
+
+`kind` ∈ `permission question bypass_confirm trust login`.
+
+**other** (a pane airship doesn't manage)
+
+```json
+{"id":"default:%7","server":"default","socket":"/tmp/tmux-1000/default","target":"web:1.0","session":"web","window":1,
+ "pane_id":"%7","pane_pid":4242,"name":"node","command":"node","cwd":"/home/you/src/app",
+ "runtime":null,"session_id":null,"activity":"running","activity_reason":"node","activity_since":1792000000,
+ "last_line":"ready on :3000","blocked":null,"permissions":null,
+ "adoptable":{"in_place":false,"reparent":false,"reason":"no claude or codex process"}}
+```
+
+**decision**
+
+```json
+{"id":"d-7f3a2c91be04","host":"box-a","asker":{"kind":"unit","unit":"planner"},
+ "created":1792000000,"status":"open","moving_from_status":null,"moving_to":null,
+ "question":"Ship the retry change behind a flag?","recommendation":"Yes, default off; flip after one day of green runs.",
+ "options":["Yes, default off","No, ship it on"],"context":"",
+ "answer":null,"answered":null,"answered_by":null,
+ "delivery":"pane","delivered":false,"delivered_at":null,"delivered_via":null,
+ "asker_live":true,"age_s":120}
+```
+
+- `asker` = `{kind:"unit", unit}`, `{kind:"external", label, caller_host, via_unit}` (`via_unit` is set when a plain agent asked with `--as`), or `{kind:"core", label}` (core's own decisions, e.g. move reconciliation).
+- `status` ∈ `open answered moving`. `delivery` (how the answer will reach the asker) ∈ `pane poll`. `delivered_via` (which channel did) ∈ `send hook_stop hook_session_start tick poll`.
+- `answered_by` = `{kind:"operator", client:"app|cli", host, tty?, ssh_client?}`.
+
+**history**
+
+```json
+{"id":"h-0c1d2e3f4a5b","host":"box-a","name":"build-42","role":"lane","runtime":"codex","cwd":"/home/you/.airship/worktrees/app/build-42",
+ "session_id":"01a1…","started":1791990000,"closed":1792000000,"exit":0,"last_line":"PR opened",
+ "model":"<model>","tags":{},"origin":"launched","moved_to":null,"move_id":null,"adopted_as":null,"resumable":true}
+```
+
+**check** — one shape for `doctor`, `host check`, `framework validate` and `move check`. Framework hook results (`{id, status, message, remedy}`) are normalized into it.
+
+```json
+{"id":"dest.permissions","area":"dest","level":"warn","title":"box-b asks before tools",
+ "detail":"This lane ran unattended on box-a. On box-b it will stop at permission prompts (shown as needs-you).",
+ "remedy":"Turn on unattended for box-b, or move to an unattended host.",
+ "command":["airship","host","set","box-b","--permissions","unattended","--confirm","unattended box-b"],
+ "operator_only":true,"leavable":false}
+```
+
+`operator_only` (optional, default false) marks a remedy command an agent may see but cannot run.
+
+`level` ∈ `pass info warn wait fail`. A report's `verdict` is `fail` > `wait` > `warn` > `ok`.
+
+**chip** — `{text, tone:"ok|warn|bad|info|muted", url?, hint?}`.
+
+### 9.2 `status`
+
+```json
+{"ts":1792000200,"hosts":[{
+  "id":"box-a","label":"Box A","reachable":true,"stale_s":0,"ts":1792000199,"version":"1.0.0","os":"linux",
+  "metrics":{"cpus":8,"load1":2.1,"mem_gb":16,"mem_free_pct":41,"disk_free_gb":120.5,"chip":"…"},
+  "capacity":{"slots":4,"used":2,"heavy_slots":2,"heavy_used":1,"reserved":0,"accepts":["orchestrator","lane","agent"],"tags":["docker"],"min_free_pct":15},
+  "permissions":{"mode":"ask","label":"Asks first","changed_at":1791000000,"changed_by":"operator (cli)","previous":"unattended",
+                 "policy_stale":false,"supported":{"claude":["ask","auto","unattended"],"codex":["ask","unattended"]},"degraded":{}},
+  "tmux":{"version":"3.5","server":{"socket":"/tmp/tmux-1000/airship","running":true,"pid":812,"hosted_by":"systemd","service":"airship-tmux","rehost_pending":false},
+          "watched":[{"name":"default","socket":"/tmp/tmux-1000/default","running":true,"panes":6}]},
+  "units":[], "other":[], "decisions":[], "history":[], "moves":[], "events":[],
+  "framework":{"identity":"default@1.0.0+3c9e…","chips":[],"data":{},"errors":[],"warnings":[],"stale_s":0},
+  "roster_at":1791999800,"config_stale":false,"truncated":false,"error":null}]}
+```
+
+- `units[]` are unit objects; `other[]` other rows; `decisions[]` open and moving decisions on that host; `history[]` the 20 newest records; `moves[]` in-flight and attention move records (`move ls` shape); `events[]` the newest notification events (at most 50, each with the host's monotonic `seq`; shape in `tmux-and-decisions.md` §5.1), which clients dedupe by `seq`.
+- `config_stale` is true when the controller holds a config change this host hasn't received (`config.md` §5.2).
+- Unreachable host: `{id, label, reachable:false, stale_s, error:{code, message}}` plus the last cached copy of the other fields when one exists.
+- `--brief`: each host carries only `id, label, reachable, version, metrics, capacity, permissions`.
+
+### 9.3 `ls`
+
+```json
+{"units":[<unit>…],"other":[<other>…]}
+```
+
+- Flattened across hosts (each unit carries `host`), sorted by host order then name.
+- `other` only with `--other`. Dead and stopped units are included unless filtered; `--dead` returns only those.
+- Text mode: one line per unit — `host  name  role  runtime  activity  model·effort  ctx  chips`.
+
+### 9.4 `show`
+
+```json
+{"unit":<unit>,
+ "spec":{"runtime":"codex","role":"lane","cwd":"…","model":"<model>","model_source":"tier:balanced","effort":"medium",
+         "ctx_limit":280000,"mode":"tui","tags":{},"owns_worktree":true,"branch":"airship/build-42","prompt_file":"…"},
+ "decisions":[<decision>…],
+ "exec":{"agent":{"runtime":"codex","session_id":"01a1…","finished":null,"exit":null,"denied":[]}},
+ "result":null,
+ "paths":{"unit_dir":"/home/you/.airship/units/build-42","state":"/home/you/.airship/state/build-42.json","handoff":"/home/you/.airship/units/build-42/handoff.md","log":"…"},
+ "history":[<history>…]}
+```
+
+`decisions` are the open ones this unit asked; `history` are previous sessions with the same name (≤ 5).
+
+### 9.5 `decisions ls` / `decisions get` / `history ls`
+
+- `decisions ls`: `{decisions:[<decision>…]}`, oldest first (the inbox order). With `--host all`, every host's decisions with `host` set.
+- `decisions get`: `{decision:<decision>}`.
+- `history ls`: `{records:[<history>…]}`, newest first.
+
+### 9.6 `models ls` / `models defaults`
+
+```json
+{"hosts":[{"id":"box-a","runtimes":{
+  "codex":{"installed":true,"version":"…","logged_in":true,"roster_at":1791999800,"roster_source":"debug models",
+           "default_model":"<model-a>","default_source":"runtime config",
+           "models":[{"id":"<model-a>","label":"…","window":500000,"max_window":500000,"window_source":"roster","compact_pct":90,
+                      "efforts":["low","medium","high"],"default_effort":"medium","hidden":false,"priority":1,"sources":["roster"],
+                      "default_for":[{"role":"lane","source":"config"}]}]},
+  "claude":{"installed":true,"version":"…","logged_in":true,"roster_at":1791999800,
+            "default_model":null,"default_source":"runtime default",
+            "models":[{"id":"<alias-a>","window":200000,"window_source":"assumed","efforts":["low","medium","high","max"],
+                       "sources":["alias"],"last_seen":null,"default_for":[]}]}}}]}
+```
+
+- `window_source` ∈ `roster config id assumed`. `sources` ⊆ `roster alias settings observed config`.
+- A model configured but absent from the roster still appears, with `sources:["config"]` and a `warnings[]` entry `model_unverified`.
+
+`models defaults`:
+
+```json
+{"host":"box-a","role_runtimes":{"orchestrator":"claude","lane":"codex","agent":"claude"},
+ "runtimes":{"claude":{"orchestrator":{"model":null,"effort":null,"ctx_window":200000,"ctx_limit":140000,
+                                       "sources":{"model":"runtime default","effort":"none","ctx_limit":"derived:70%"}},
+                       "lane":{…},"agent":{…},"default":{…}},
+             "codex":{…}}}
+```
+
+### 9.7 `framework describe`
+
+```json
+{"identity":"default@1.0.0+3c9e…","source":"builtin","extends":[],
+ "roles":[{"name":"build","kind":"lane","summary":"Implement an issue on a fresh branch and open a PR",
+           "ref":{"type":"issue","pattern":"^[0-9]+$","help":"issue number"},
+           "flags":[{"name":"draft","type":"bool","help":"open the PR as draft"}],
+           "default_tier":"balanced","weight":"heavy","runtime":"codex","requires_unattended":"no"}],
+ "tiers":[{"name":"balanced","use":"routine features with a clear spec","effort":{"claude":"medium","codex":"medium"},"model":{"claude":null,"codex":null}}],
+ "settings":[{"key":"merge.mode","type":"string","default":"auto","value":"auto","enum":["auto","ask"],"description":"…"}],
+ "ticks":[{"id":"stall","every_minutes":10,"enabled":true}],
+ "warnings":[]}
+```
+
+Under `none`: `{identity:"none@1.0.0+…", roles:[], tiers:[], settings:[], ticks:[]}`. The same shape appears in `frameworks.md` §11.
+
+### 9.8 Host permissions (in `status`, `host show`)
+
+Shape as `status.hosts[].permissions` (§9.2). Unit-level shape is `unit.permissions` (§9.1); `source` ∈ `host unit observed` (`observed` = read from the argv of adopted units and `other` rows).
+
+### 9.9 `move check`
+
+Single destination:
+
+```json
+{"verdict":"warn","unit":"box-a:fix-login","from":"box-a","to":"box-b","when":"idle",
+ "plan":{"session":{"runtime":"codex","strategy":"resume","id":"01a1…","bytes":2211840},
+         "workspace":{"mode":"git-owned","branch":"fix-login","head":"1a2b3c4d5e6f",
+                      "lands_at":"/home/you/.airship/worktrees/app/fix-login","path_map":{},
+                      "repo":"mirror clone from github.com/you/app","history":"thin","history_mb":0.3,
+                      "carry":{"commits":3,"staged":2,"unstaged":5,"untracked":12,"ignored":4,"mb":1.8,"ignored_examples":[".env",".env.local"]},
+                      "not_carried":[{"path":"web/node_modules","why":"rebuilt"}],"left_behind":[]},
+         "deps":["pnpm install --frozen-lockfile (web/)"],
+         "stops":["pnpm dev (port 3000)"],"waits_for":["idle (up to 4h)"],
+         "model":{"value":"<model>","source":"tier:best","changed":false},
+         "permissions":{"source":"unattended","dest":"ask"},"decisions":0,"estimated_seconds":35},
+ "checks":[<check>…]}
+```
+
+`--to all`: `{"unit":…,"from":…,"source":{"checks":[…]},"hosts":{"box-b":{"verdict","headline","lands_at","checks":[…]},"box-c":{…}}}`. `--to auto`: the single-destination shape plus `considered:[{host, verdict, headline}]`.
+
+`move check` exits 0 whatever the verdict (it is a read); the verdict is in `data`. Exits 4, 7 and 9 apply to the target and hosts themselves.
+
+---
+
+## 10. Catalog invariants (tested)
+
+1. Every command in this spec has exactly one `CommandSpec` and one handler; `test_contract.py` imports every handler.
+2. `help`, `commands --json`, `guide`, argparse and `docs/cli.md` are generated from the catalog; `test_catalog_drift.py` diffs them.
+3. Every read command's output validates against its `output_schema`, in the e2e harness, under frameworks `default`, `none` and a deleted `default`.
+4. Every exit a command returns in tests is in its `exits` list; every `error.code` seen is in §3.2 under the kind matching its exit.
+5. With stdin closed and no TTY, no command blocks waiting for input.
+6. Operator-only commands are refused from a managed pane even with `AIRSHIP_UNIT` unset (ancestry check) and even with `--operator`.

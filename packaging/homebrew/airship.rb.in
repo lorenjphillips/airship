@@ -1,0 +1,30 @@
+cask "airship" do
+  version "@VERSION@"
+  sha256 "@DMG_SHA256@"
+
+  url "https://github.com/@REPO@/releases/download/v#{version}/Airship-#{version}.dmg"
+  name "Airship"
+  desc "Control plane for Claude Code and Codex agents on your own machines (Apple silicon and Intel)"
+  homepage "@HOMEPAGE@"
+
+  livecheck do
+    url :url
+    strategy :github_latest
+  end
+
+  depends_on macos: ">= :sequoia"
+
+  app "Airship.app"
+
+  zap trash: [
+    "~/Library/Application Support/Airship",
+    "~/Library/Logs/Airship",
+    "~/Library/Preferences/party.airship.app.plist",
+    "~/Library/LaunchAgents/party.airship.app.tmux.plist",
+  ]
+
+  caveats <<~EOS
+    Airship.app installs the matching airship CLI into ~/.airship on first run.
+    Run `airship uninstall` before removing ~/.airship to reverse user-level setup.
+  EOS
+end

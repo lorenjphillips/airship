@@ -1,0 +1,45 @@
+{
+  "schema": "airship/v1",
+  "ok": true,
+  "command": "move show",
+  "data": {
+    "id": "mv-example",
+    "events": [
+      {
+        "ts": -120,
+        "phase": "preflight",
+        "msg": "Checks passed"
+      },
+      {
+        "ts": -90,
+        "phase": "transfer",
+        "msg": "Copying 1.8 MB"
+      }
+    ],
+    "phases": [
+      {
+        "name": "quiesce",
+        "ms": 400
+      },
+      {
+        "name": "freeze",
+        "ms": 120
+      },
+      {
+        "name": "snapshot",
+        "ms": 900
+      },
+      {
+        "name": "transfer",
+        "ms": 3400
+      }
+    ],
+    "recovery": [
+      {
+        "label": "resume",
+        "command": "airship move resume mv-example"
+      }
+    ]
+  },
+  "warnings": []
+}

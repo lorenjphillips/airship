@@ -1,0 +1,619 @@
+# Config
+
+This spec covers `config.json`: its schema and defaults, how settings are resolved, the host inventory and the `host.json` push, permission modes (unattended is opt-in), model and context choice, and every file airship writes outside `AIRSHIP_HOME`, along with how `uninstall` reverses them.
+
+Related specs: `00-architecture.md` (layout, controller and hosts), `cli.md` (the command catalog, envelope and exit codes), `runtimes.md` (exact argv per runtime), `frameworks.md` (`framework_overrides`, `framework_settings`, tiers), `moves.md` (`moves` keys used at run time), `tmux-and-decisions.md` (tmux server, `other` rows, decisions), `app.md` (Settings and Permissions sheets).
+
+---
+
+## 1. Files and roles
+
+| File | Lives on | Written by | Read by |
+|---|---|---|---|
+| `$AIRSHIP_HOME/config.json` | the controller (one per install) | `init`, `config set\|unset`, `host add\|set\|rm`, `models use\|ctx`, or a text editor | the controller |
+| `$AIRSHIP_HOME/host.json` | every host, including the controller | the controller's push (§5) | that host |
+| `$AIRSHIP_HOME/state/hosts.json` | the controller | pushes | `doctor`, `status` (push bookkeeping: `pushed_at`, `digest`, `stale`) |
+| `$AIRSHIP_HOME/audit.jsonl` | every host | operator-only commands (§6.6) | `host show`, `doctor` |
+| `$AIRSHIP_HOME/install.json` | every host | `init`, `skill install`, units that pre-trust folders | `uninstall`, `doctor` (§8) |
+
+- `AIRSHIP_HOME` defaults to `~/.airship`.
+- The **controller** is the machine that holds `config.json`. It is usually the operator's laptop or desktop. A host that has only `host.json` is a **worker**. A single-machine install is a controller with an inventory of one, and it never uses ssh.
+- **Effective config** on any machine: `config.json` if it exists, otherwise the `settings` block of `host.json`, otherwise built-in defaults. Commands that change config are refused on a worker with exit 6 `not_controller`, and the hint names the controller.
+- Format: JSON, UTF-8, a single top-level object. Every key is optional. Unknown keys load with a warning in the envelope; `config set` on an unknown key exits 2. The JSON Schema ships as `airship schema config` (`airship/data/schemas/config.json`).
+- Writes are atomic (write tmp, fsync, rename) and serialized under `config.json.lock`. Hand edits are allowed. A file that fails to parse or validate makes every command exit 2 `config_invalid`, with the path, line and key in `error.details`. Only `config get --raw`, `config validate` and `doctor` still run.
+
+---
+
+## 2. Example
+
+A controller (`studio`) plus two workers. Running `init` writes only the keys that differ from the defaults. This example sets more of them to show the shape.
+
+```json
+{
+  "version": 1,
+  "self": "studio",
+  "operator": "you",
+  "framework": "default",
+  "framework_settings": {"merge.mode": "ask"},
+  "framework_overrides": {},
+
+  "defaults": {"orchestrator_runtime": "claude", "lane_runtime": "codex", "agent_runtime": "claude"},
+
+  "models": {
+    "claude": {
+      "default":      {"model": null, "effort": null},
+      "orchestrator": {"model": "<model>", "effort": "high"},
+      "lane":         {"model": null, "effort": null},
+      "agent":        {"model": null, "effort": null},
+      "windows":      {"<model>": 1000000},
+      "extra":        []
+    },
+    "codex": {
+      "default":      {"model": null, "effort": null},
+      "lane":         {"model": "<model>", "effort": null}
+    }
+  },
+  "context": {
+    "claude": {"limit": null, "limit_pct": 70},
+    "codex":  {"limit": null, "limit_pct": null}
+  },
+  "tiers": {"max": {"codex": {"model": "<model>"}}},
+
+  "decisions": {"max_open": 5, "max_open_external": 20},
+  "notify": {"desktop": "auto", "command": null},
+  "tick": {"every_minutes": 10, "fast_seconds": 60, "restart_after_minutes": 30},
+  "history": {"keep": 60},
+  "tmux": {"socket": "airship", "watch": ["default"], "history_limit": 50000},
+  "moves": {"idle_wait_s": 14400, "max_carry_mb": 500},
+
+  "hosts": {
+    "studio": {"label": "Studio", "ssh": "studio", "accepts": ["agent", "lane"], "evacuate_target": false,
+               "slots": 3, "heavy_slots": 1},
+    "box-a":  {"ssh": "box-a", "slots": 4, "heavy_slots": 2, "min_free_pct": 15, "tags": ["docker"],
+               "permissions": {"mode": "unattended", "changed_at": 1792000000,
+                               "changed_by": "operator (cli)", "previous": "ask"},
+               "repos": {"git@github.com:you/app.git": "~/src/app"},
+               "models": {"codex": {"lane": {"model": "<model>"}}}},
+    "box-b":  {"ssh": "box-b", "slots": 2, "heavy_slots": 0, "accepts": ["lane"]}
+  }
+}
+```
+
+**With no config.json at all**, airship behaves as if it had `{"self": "local", "hosts": {"local": {}}}`: one host named `local`, the `default` framework, permission mode `ask`, and no model flags.
+
+---
+
+## 3. Schema and defaults
+
+### 3.1 Top level
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `version` | int | `1` | Config schema major. A newer major than the CLI supports exits 2 `config_version`. |
+| `self` | host id | `"local"` | The inventory entry for this machine (the controller). `init` sets it. |
+| `operator` | string ≤40 | login name | The name shown in briefs (`{{operator}}`) and in `answered_by`. |
+| `framework` | name or path | `"default"` | See `frameworks.md` §3.2. `"none"` drops the framework. |
+| `framework_settings` | object, dotted keys | `{}` | Values for the framework's `settings` schema. |
+| `framework_overrides` | object | `{}` | An inline framework layer (data only). See `frameworks.md` §5. |
+| `defaults` | object | below | The runtime used for each role. |
+| `models` | object | below | Model and effort per runtime and role (§7). |
+| `context` | object | below | Context limit per runtime (§7). |
+| `tiers` | object | `{}` | An overlay on the framework's tiers: `{<tier>: {<runtime>: {model?, effort?}}}`. It is applied after `framework_overrides`. |
+| `decisions` | object | `{"max_open": 5, "max_open_external": 20, "keep_days": 90}` | `max_open`: the cap on open decisions per asker, including each `--as` label. `max_open_external`: the cap across all `--as` askers on one host. `keep_days`: answered and delivered decisions older than this are pruned. Field lengths are fixed (`cli.md` §4.2). |
+| `notify` | object | `{"desktop": "auto", "command": null, "command_level": "normal"}` | `desktop`: `"auto"` (only when no app has read this host's status in the last 60 s), `true` or `false`. `command` is an argv list that gets each event as JSON on stdin, for events at or above `command_level`. See `tmux-and-decisions.md` §5.2. |
+| `tick` | object | `{"every_minutes": 10, "fast_seconds": 60, "restart_after_minutes": 30, "max_restarts": 3}` | Scheduler intervals, the grace period before an exited unit is restarted, and the restart cap per 6 h. |
+| `history` | object | `{"keep": 60}` | How many closed sessions to keep per host. |
+| `tmux` | object | `{"socket": "airship", "watch": ["default"], "history_limit": 50000, "capture_budget": 40}` | See `tmux-and-decisions.md` §2. `watch: []` hides the user's own tmux servers. `capture_budget`: pane captures per status poll. |
+| `moves` | object | see `moves.md` §21 | Move timeouts, caps and retention. |
+| `hosts` | object | `{"local": {}}` | The inventory (§4). |
+
+Allowed values for `defaults.*_runtime`: `claude` and `codex`. Built-in defaults: orchestrator `claude`, lane `codex`, agent `claude`. The `stub` runtime is accepted only when `AIRSHIP_TEST=1` is set or for `tour`.
+
+### 3.2 Env vars
+
+Env overrides config for a fixed list of variables. There is no generic mapping.
+
+| Var | Overrides |
+|---|---|
+| `AIRSHIP_HOME` | the home dir |
+| `AIRSHIP_JSON=1` | JSON output by default |
+| `AIRSHIP_FRAMEWORK` | `framework` |
+| `AIRSHIP_TMUX_SOCKET` | `tmux.socket` (test harnesses, or running next to another install) |
+| `AIRSHIP_CTX_LIMIT` | the context limit for units started by this invocation (same formats as `--ctx-limit`) |
+| `AIRSHIP_MOVE_<KEY>` | `moves.<key>` (lowercased) |
+| `AIRSHIP_TEST=1` | enables `stub` and fault injection |
+
+**Permission modes and models never come from env.**
+
+---
+
+## 4. Host inventory
+
+`hosts` maps a host id (`^[a-z0-9][a-z0-9-]{0,31}$`; `all` and `auto` are reserved) to a host entry. Host ids appear in targets (`box-a:planner`), tmux tags, move ids and confirmation phrases.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `ssh` | string | none | The ssh alias from `~/.ssh/config`. It is ignored on the host whose id equals `self`. A host without `ssh` can be reached only locally. The alias must resolve on every machine that needs to reach the host; `doctor --mesh` checks this. |
+| `label` | string ≤32 | the id | Display name (CLI, app, briefs). |
+| `slots` | int ≥0 | `2` | The maximum number of live lanes and agents. Orchestrators count against slots too. |
+| `heavy_slots` | int ≥0 | `1` | How many of `slots` may be `heavy`. |
+| `min_free_pct` | int 0–90 | `10` | Placement skips the host when free memory is below this. |
+| `min_disk_gb` | number | `5` | Placement skips the host when free disk is below this. |
+| `accepts` | list of roles | `["orchestrator", "lane", "agent"]` | Roles this host will run. |
+| `tags` | list of strings | `[]` | Free-form tags. Roles may require them through `needs.host_tags`; for example, `docker` is preferred for units with owned containers. |
+| `evacuate_target` | bool | `true` | Whether `evacuate` may move units here. |
+| `permissions` | object | `{"mode": "ask"}` | See §6. Only `host set` writes it. |
+| `repos` | object | `{}` | Remote URL to checkout path on this host (`~` allowed). This is optional: moves and roles find repos without it (`moves.md` §8.2). |
+| `worktree_root` | path | `$AIRSHIP_HOME/worktrees` | Where airship creates worktrees. |
+| `extra_path` | list of paths | `[]` | Prepended to PATH for non-login ssh calls and pane commands. |
+| `python` | path | set by `host deploy` | The absolute path of the Python ≥3.12 interpreter used by `~/.airship/bin/airship` on that host. |
+| `models`, `context`, `tiers`, `notify`, `moves` | objects | none | **Host overlays.** They are deep-merged over the global key for units that run on this host. |
+
+Commands (full flags in `cli.md`):
+
+```
+airship host add <id> --ssh <alias> [--label L] [--slots N] [--heavy-slots N] [--tags a,b] [--accepts r,…]
+                 [--permissions ask|auto|unattended --confirm "<mode> <id>"]
+airship host ls | show <id> | check <id> | deploy <id>|all | rm <id> [--force] [--uninstall]
+airship host set <id> [--slots N] [--heavy-slots N] [--tags …] [--accepts …] [--label L] [--evacuate-target on|off]
+airship host set <id> --permissions ask|auto|unattended [--confirm "<mode> <id>"] [--apply next-restart|idle|now]
+airship host permissions [--json]
+```
+
+- `host add` writes the entry, runs `host deploy` (§5), and returns `host check`.
+- `host rm` refuses with exit 6 `host_has_units` while the host has live units (`--force` only forgets the entry). `--uninstall` runs `uninstall` on the host first (§8.2).
+- Editing `hosts.<id>.permissions` through `config set`/`unset` is always refused, for every caller, with exit 6 `protected_key` and the hint `airship host set <id> --permissions …`.
+- Whether a repo's `.airship/` executables may run is decided per host by `airship repo trust` (`frameworks.md` §3.4), not by config.
+
+---
+
+## 5. host.json and the push
+
+### 5.1 Contents
+
+The controller generates one `host.json` per inventory host. It holds the effective config for that host, with overlays applied, plus enough of the inventory to place work and reach other hosts.
+
+```json
+{
+  "schema": "airship/host/v1",
+  "self": "box-a",
+  "controller": "studio",
+  "pushed_at": 1792000500,
+  "airship_version": "1.0.0",
+  "digest": "sha256:…",
+  "host": {"label": "box-a", "slots": 4, "heavy_slots": 2, "min_free_pct": 15, "min_disk_gb": 5,
+           "accepts": ["orchestrator", "lane", "agent"], "tags": ["docker"], "evacuate_target": true,
+           "permissions": {"mode": "unattended", "changed_at": 1792000000, "changed_by": "operator (cli)", "previous": "ask"},
+           "repos": {"git@github.com:you/app.git": "~/src/app"},
+           "worktree_root": "~/.airship/worktrees", "extra_path": [], "python": "/usr/local/bin/python3.12"},
+  "inventory": {
+    "studio": {"ssh": "studio", "label": "Studio", "accepts": ["agent", "lane"], "tags": [], "slots": 3,
+               "heavy_slots": 1, "evacuate_target": false, "permission_mode": "ask"},
+    "box-b":  {"ssh": "box-b", "label": "box-b", "accepts": ["lane"], "tags": [], "slots": 2,
+               "heavy_slots": 0, "evacuate_target": true, "permission_mode": "ask"}
+  },
+  "settings": {"operator": "you", "framework": "default", "framework_settings": {}, "framework_overrides": {},
+               "defaults": {…}, "models": {…}, "context": {…}, "tiers": {…}, "decisions": {…},
+               "notify": {…}, "tick": {…}, "history": {…}, "tmux": {…}, "moves": {…}}
+}
+```
+
+- `digest` is the sha256 of the canonical JSON (sorted keys, no whitespace) of `host`, `inventory` and `settings`.
+- Workers never edit `host.json`. A hand edit on a worker is overwritten by the next push, and `doctor` on that worker reports `digest mismatch`.
+- The controller also writes its own `host.json`. That way every machine resolves policy the same way, and the code path that enforces permissions reads only `host.json` (§6.2).
+
+### 5.2 When the controller pushes
+
+| Trigger | Hosts pushed |
+|---|---|
+| `host add`, `host deploy <id>\|all` | that host (deploy also installs the zipapp, see `cli.md`) |
+| `host set …` | that host, plus every other host (their `inventory` copy changes) |
+| `config set\|unset` | every host whose effective `settings` changed; with `--host H`, that host only |
+| `models use\|ctx` | same as `config set` |
+| `config push [--host H\|all]` | as named. **This is how a hand edit to config.json takes effect.** |
+| `framework use … [--host H\|all]` | as named (the framework chain syncs too; see `frameworks.md` §3.3) |
+
+Mechanism: `ssh <alias> .airship/bin/airship _host apply --json`, with the document on stdin. On the host:
+1. Validate `schema`, `self` (it must equal the host's own id, or the host must be uninitialized) and `digest`.
+2. Write the file atomically.
+3. Apply side effects:
+   - reinstall the scheduler if `tick` intervals changed;
+   - on a permission-mode change, append the change to the local `audit.jsonl` and send the notification (§6.6).
+4. Return `{applied: true, digest, previous_digest}`.
+
+A local target is applied in process.
+
+**Unreachable hosts.**
+- The change still lands in `config.json`.
+- `state/hosts.json` marks that host `stale: true` with the pending digest. The command exits 8 `partial` and lists `stale: ["box-b"]`.
+- The stale host keeps enforcing its last pushed `host.json`. That includes its last-known permission mode.
+- `status` shows `config_stale: true` on the host. `doctor` and the next `config push` or `host deploy` retry the push. The tick on the controller also retries stale hosts.
+
+**Version skew.** A host whose CLI is older than the document's `airship_version` major refuses the push with exit 6 `version_skew`. The remedy is `airship host deploy <id>`.
+
+### 5.3 What workers use the inventory for
+
+- `--host auto` placement and `--host all` fan-out run from any host. Orchestrators on workers launch lanes elsewhere.
+- Move drivers and the tick reach peers through `inventory.<id>.ssh`.
+- Placement on a worker only reads peers' capacity live. Their static fields come from the pushed inventory.
+
+---
+
+## 6. Permission modes and unattended
+
+### 6.1 Modes
+
+Permissions are set per host. **Agents ask before acting unless the operator has turned that off for the host.**
+
+| Mode | Badge | What it means |
+|---|---|---|
+| `ask` (**default**) | "Asks first" | Agents edit files in their working directory and stop to ask before anything else. The question shows in Needs you, with a notification. |
+| `auto` (opt-in, needs confirmation) | "Auto-review" | The runtime's own reviewer approves routine actions and still asks about risky ones. |
+| `unattended` (opt-in, needs confirmation) | "Unattended" (amber) | Agents run any command without asking and with no sandbox. Use it only on a machine you would let a stranger type on. |
+
+- `runtimes.md` owns the exact argv. In short:
+  - `ask` passes Claude `--permission-mode acceptEdits` and Codex `-s workspace-write -a on-request`;
+  - `auto` passes Claude `--permission-mode auto` and Codex `--approve-for-me`;
+  - `unattended` passes `--dangerously-skip-permissions` or `--dangerously-bypass-approvals-and-sandbox`.
+- Headless exec-mode lanes can't show a prompt. In `ask` they run sandboxed and non-interactive: denied commands fail and are reported in the lane's result.
+- **airship always passes the mode explicitly.** A user's own default mode in `~/.claude/settings.json` or `~/.codex/config.toml` therefore can't silently loosen `ask`. The user's allow and deny rules still apply.
+- **Degraded `auto`.** If the installed CLI lacks the `auto` flag, units run in `ask`, and status shows `permissions.degraded`. airship never falls back to a looser mode.
+- **Unit overrides.** `start|lane --permissions <mode>` may only be **stricter** than the host's mode. A looser request exits 6 `permissions_exceed_host`. A unit's effective mode is the stricter of its own request and the host's mode, and it is recomputed at every start, restart, resume and move.
+- **Roles that need unattended.** A framework role marked `requires_unattended: "required"` is refused on a host that isn't `unattended`, with exit 6 `needs_unattended`. The hint carries the exact `host set` command. A role marked `"recommended"` starts anyway, and its launch output includes the explanation block from §6.4.
+
+### 6.2 Where the mode is enforced
+
+- Each runtime adapter builds the permission flags **on the host that runs the unit**, from that host's `host.json` `host.permissions.mode`. The controller never sends permission flags.
+- Moves follow the same rule: the destination host's mode always wins. Preflight warns when the mode changes (`moves.md` §11.6).
+- Adopted-in-place panes keep whatever their own argv says. Status reports them as `source: "observed"` and flags `exceeds_host` when they are looser than the host.
+
+### 6.3 Changing the mode (CLI)
+
+```
+airship host set <id> --permissions ask|auto|unattended [--confirm "<mode> <id>"] [--apply next-restart|idle|now]
+airship host set <id> --unattended on|off            # alias for --permissions unattended|ask
+airship init [--permissions MODE --confirm "<mode> <self>"]
+airship host add <id> --ssh A [--permissions MODE --confirm "<mode> <id>"]
+```
+
+**Confirmation.**
+- Switching **to** `unattended` or `auto` requires `--confirm "<mode> <host-id>"`, for example `--confirm "unattended box-a"`. Because the phrase names the host, a phrase copied for one host can't flip another.
+- Switching to a stricter mode never needs confirmation.
+- Without the right phrase, nothing changes. The command exits 2 `confirmation_required`, prints this block to stderr, and puts the same fields in `error.details`:
+
+```
+box-a would switch from "Asks first" to "Unattended".
+  What it does:  new Claude/Codex sessions on box-a run every command without asking and without a sandbox.
+  Running now:   3 units keep their current mode until they restart (--apply idle restarts them at their next idle point).
+  How to undo:   airship host set box-a --permissions ask
+To confirm, run:
+  airship host set box-a --permissions unattended --confirm "unattended box-a"
+```
+
+```json
+{"schema":"airship/v1","ok":false,"command":"host set","error":{"kind":"usage","code":"confirmation_required",
+ "message":"switching box-a to unattended needs confirmation","hint":"add --confirm \"unattended box-a\"",
+ "details":{"from":"ask","to":"unattended","phrase":"unattended box-a",
+            "affected_units":["builder-1","planner","review-7"],
+            "explanation":"new Claude/Codex sessions on box-a run every command without asking and without a sandbox",
+            "undo":"airship host set box-a --permissions ask"}}}
+```
+
+**Operator only.** These commands are `agent_safe: false`:
+- `host set --permissions` / `--unattended`;
+- `init --permissions`;
+- `host add --permissions` with a non-default mode.
+
+A caller inside a managed or adopted pane is refused with exit 6 `operator_only` before the phrase is checked (caller identity: `tmux-and-decisions.md`). The app always passes the phrase, after the user has typed the host id.
+
+**What happens to running units.** This uses the shared `--apply` vocabulary:
+
+| Apply | Effect |
+|---|---|
+| `next-restart` | Running units keep their mode until they next restart, resume or move. |
+| `idle` | Each affected unit restarts at its next ready point (idle, no dialog, no draft), on the same session id, with the new flags. The tick carries this out. Until then the unit shows `permissions.pending`. |
+| `now` | Interrupt, then restart on the same session. The in-flight turn re-runs. |
+
+- **Stricter** changes default to `idle`. A unit that runs looser than its host is never left running that way.
+- **Looser** changes default to `next-restart`, so nothing is disrupted.
+- Adopted-in-place units are never restarted. They are listed under `skipped`.
+
+A successful change does four things:
+1. writes `hosts.<id>.permissions = {mode, changed_at, changed_by, previous}`;
+2. pushes `host.json` (§5.2);
+3. appends to `audit.jsonl`;
+4. returns `{host, from, to, apply, will_restart: [...], unchanged: [...], skipped: [...], undo, policy_stale}` (`cli.md` §6.2). `--dry-run` returns the same plan plus `affected_units` without the phrase and without changing anything.
+
+If the host is unreachable: exit 8, `policy_stale: true`, and the host keeps its old mode until the next push succeeds.
+
+### 6.4 Seeing the mode (always visible)
+
+| Surface | What it shows |
+|---|---|
+| `status` (text) | A first line per non-`ask` host: `! box-a: UNATTENDED — agents run commands without asking (airship host set box-a --permissions ask)`. |
+| `status --json` | Host `permissions{mode, label, changed_at, changed_by, previous, policy_stale, supported, degraded}`. Unit `permissions{mode, source: host\|unit\|observed, matches_host, exceeds_host, pending}`. |
+| `host permissions` | One table: host, mode, since, changed by, units running looser than the mode, stale. |
+| `host show <id>` | The mode, the explanation line, the undo command, and the last 5 audit entries. |
+| `start`, `lane`, `adopt`, `move` | Every launch line ends with `· asks first`, `· auto-review` or `· UNATTENDED`. JSON adds `data.permissions{mode, label, explanation, undo}`. |
+| `start --role orchestrator` on a host that isn't `unattended`, and `lane` of a role marked `recommended` | The block below (this is the one canonical copy; `frameworks.md` §13.9 refers to it). |
+| `whoami`, `doctor` | The mode of the current host. `doctor` lists every host's mode and any `degraded` or `policy_stale` state. |
+| App | A badge in every host header (text plus icon, never an icon alone): "Asks first", "Auto-review" or amber "Unattended". A footer shows "N hosts unattended" when N > 0. Unit rows show a chip only when the unit differs from its host. See `app.md`. |
+
+The block printed by `start --role orchestrator` on an `ask` host (on an `auto` host the first line reads `AUTO-REVIEW` and the body says the runtime's reviewer decides routine actions):
+
+```
+Permission mode on box-a: ASKS FIRST
+  The orchestrator stops for you on any command outside its allowlist (the role's `permissions.allow`). You get a notification
+  and it shows "needs you" until you answer (airship dialog planner, or airship attach planner).
+  Lanes are unaffected: they run restricted and never stop to ask (denied commands are listed in their result).
+  To run unattended on box-a: airship host set box-a --permissions unattended --confirm "unattended box-a"
+  To undo later:              airship host set box-a --permissions ask
+```
+
+### 6.5 App flow (summary; `app.md` owns the details)
+
+1. Clicking a host badge opens the Permissions sheet. It has three radio cards, each with its one-line explanation, a "Details" disclosure listing the exact flags per runtime, and "What can go wrong".
+2. The sheet lists "Affects running units", with the apply choice preselected: next idle point when going stricter, next restart when going looser.
+3. For Unattended or Auto-review, the confirm button stays disabled until the user types the host id. The button reads "Turn on unattended for box-a", and the app sends the same `--confirm` phrase the CLI requires.
+4. After a change, a toast "box-a is now Unattended · Undo" stays up for 30 s. The sheet keeps "Changed 3 min ago from Asks first by you · Undo" for 24 h. Undoing back to a looser mode asks for the typed host id again.
+
+### 6.6 Audit, notifications, hand edits
+
+- `audit.jsonl` lines: `{ts, command, args, caller: {kind: unit|external, unit?, client, tty?, ssh_client?}, host, from, to, result}` (the `cli.md` §4.2 shape; `from`/`to` only for permission changes). They are appended on the controller and, through `_host apply`, on the target host. `changed_by` in the permission record is a display string: `operator (cli)`, `operator (app)` or `file-edit`.
+- Every mode change notifies on the app and on the desktop notifier: "box-a permission mode changed to Unattended (by operator via cli)".
+- **Hand edits.** `config push` and `host deploy` compare each host's mode with the last pushed mode in `state/hosts.json`.
+  - A change without a matching audit record is pushed with `changed_by: "file-edit"`, recorded in the audit log, and announced: "box-a permission mode changed to unattended by a config file edit".
+  - A hand edit does nothing until it is pushed. Until then `status` shows `config_stale: true` for that host.
+- `docs/security.md` states the boundary plainly. The operator-only guard stops well-meaning agents; it is not a sandbox. An `unattended` agent runs as you, and `ask` is the real boundary.
+
+---
+
+## 7. Models and context
+
+Users choose default models, effort and context limits for each runtime and role, globally or per host. **Nothing shipped names a model.** With an empty config, airship passes no model flag (`--model`/`-m`), and each CLI uses its own default or the user's own CLI setting. It passes no effort flag either, unless a tier sets one. `init` never prompts. It prints: `no default models set: claude and codex will use their own defaults (airship models use …)`.
+
+### 7.1 Keys
+
+```json
+"models": {
+  "<runtime>": {
+    "default":      {"model": null, "effort": null},
+    "orchestrator": {"model": null, "effort": null},
+    "lane":         {"model": null, "effort": null},
+    "agent":        {"model": null, "effort": null},
+    "windows":      {},
+    "extra":        []
+  }
+},
+"context": {
+  "claude": {"limit": null, "limit_pct": 70},
+  "codex":  {"limit": null, "limit_pct": null}
+},
+"tiers": {"<tier>": {"<runtime>": {"model": null, "effort": null}}}
+```
+
+| Key | Meaning |
+|---|---|
+| `models.<rt>.<role>.model` | A model id or alias passed to the runtime. `null` means fall through to the next level of §7.2. |
+| `models.<rt>.<role>.effort` | Claude: `low medium high xhigh max`. Codex: the model's `supported_reasoning_levels`. |
+| `models.<rt>.windows` | `{<model id>: tokens}`. Tells airship a context window it can't discover. Mostly useful for Claude. |
+| `models.<rt>.extra` | Model ids to add to the picker roster. |
+| `context.<rt>.limit` | The absolute token limit at which refresh (Claude) or compaction (Codex) happens. Accepts an int or `"350k"`. |
+| `context.<rt>.limit_pct` | 1–95. The limit is derived as `floor(window × pct / 100)`. |
+| `tiers.<tier>.<rt>` | Model and/or effort for a framework tier. The default framework's tiers set effort only. |
+
+`<rt>` is `claude` or `codex`. `<role>` is `orchestrator`, `lane` or `agent`. All of these keys may also appear under `hosts.<id>` as overlays.
+
+### 7.2 Resolution
+
+Resolution happens per unit and per field, on the host that runs the unit. The first non-null value wins.
+
+```
+model     --model
+          > tier(--tier, else the role's default tier) → tiers.<t>.<rt>.model (host overlay, then global)
+          > hosts.<h>.models.<rt>.<role>.model > models.<rt>.<role>.model
+          > hosts.<h>.models.<rt>.default.model > models.<rt>.default.model
+          > none (no flag; the runtime decides)
+
+effort    --effort > tier effort (config tiers, then the framework tier) > the same chain with .effort > none
+
+ctx_limit --ctx-limit > AIRSHIP_CTX_LIMIT > unit state (restart/resume)
+          > hosts.<h>.context.<rt>.limit > context.<rt>.limit
+          > floor(window(model) × limit_pct/100), limit_pct from the host overlay, then global, then built-in
+            (built-in: claude 70, codex null)
+          > runtime-native: Codex compacts at its own point, and no window flags are passed
+```
+
+- **Unit state sticks.** On restart and resume, the unit keeps its recorded `model`, `effort` and `ctx_limit`. Changing a default never touches a running or restarting unit. Only `airship set <unit>` (§7.4) does.
+- **On a move**, the unit's `model_source` decides (`moves.md` §11.7):
+  - `explicit` is kept; if the destination's roster lacks it, the move warns and launches it unchanged;
+  - `tier:<t>` and `default` are re-resolved there.
+- `window(none)` is the window of the runtime's default model, from the roster (§7.3).
+- **Codex sizing.** With a limit set, airship passes `model_context_window` and `model_auto_compact_token_limit` so compaction lands at the limit. This is the predecessor's window-sizing math, ported exactly (`runtimes.md` §3.3). With no limit, it passes neither.
+- **Claude** refreshes (handoff, then `/clear`, then resume) when the transcript crosses the limit (`runtimes.md` §9).
+- Results are recorded in unit state and tags as `{model, effort, ctx_window, ctx_limit, sources: {model: "config:models.codex.lane", effort: "tier:best", ctx_limit: "derived:70%"}}`. Status shows them as `model`, `effort`, `model_source`, `model_warning`, `ctx_tokens`, `ctx_window`, `ctx_limit` and `ctx_limit_source`.
+
+**Validation.**
+- **Effort** not in the resolved model's list → exit 2 `invalid_effort`, listing the valid values. When the model isn't in the roster, effort is checked against the runtime's general list instead.
+- **`ctx_limit`** must be at least 50,000 tokens.
+  - Claude: at most the window.
+  - Codex: at most `max_window × compact_pct − 30000`.
+  - Out of range → exit 2 `invalid_ctx_limit`, with the valid range.
+- **Input formats** for `--ctx-limit`, `AIRSHIP_CTX_LIMIT` and `models ctx`: `350k`, `350000`, `70%` or `0.7`. A percentage applies to the resolved window.
+- **Unknown model.** A model missing from the roster is **used anyway**, so the CLI can accept or reject it, and is flagged `model_warning: "<id> not in codex roster (fetched <t>)"` in status and `doctor`. `config set` returns the same text in `warnings[]` with exit 0. airship never substitutes a model silently.
+
+### 7.3 Roster (what the pickers offer)
+
+`runtimes.md` owns discovery. In summary:
+- **Codex:** `codex debug models`, falling back to `~/.codex/models_cache.json`. This gives each model's id, label, window, efforts and default effort.
+- **Claude:** no listing exists, so the roster merges four sources:
+  - aliases parsed from `claude --help`;
+  - `~/.claude/settings.json` and `$ANTHROPIC_MODEL`;
+  - models observed in recent transcripts;
+  - `models.claude.extra`.
+- **Claude windows:** `models.claude.windows[id]`, else 1,000,000 for ids ending in `[1m]`, else 200,000, marked `window_source: "assumed"`.
+- The roster is cached in `state/roster.json` for 10 minutes. `--refresh` forces a fetch.
+
+### 7.4 Commands
+
+```
+airship models ls [--runtime claude|codex] [--host ID|all] [--all] [--refresh] [--json]
+airship models defaults [--host ID] [--json]       # effective model/effort/ctx per runtime × role, with sources
+airship models use <claude|codex> <model|default> [--role R] [--tier T] [--effort E] [--host ID]
+airship models ctx <claude|codex> <N|PCT%|auto> [--host ID]
+airship config get [KEY] [--resolved] [--host ID] [--json]
+airship config set KEY VALUE [--host ID]           # VALUE parsed as JSON, else taken as a string
+airship config unset KEY [--host ID]
+airship config push [--host ID|all]
+airship config validate [--json]
+airship set <unit> [--model M] [--effort E] [--ctx-limit N] [--apply next-restart|idle|now]
+```
+
+- `models use` and `models ctx` are shorthand for `config set`:
+  - `models use codex <m> --role lane` sets `models.codex.lane.model`;
+  - `--tier T` sets `tiers.T.codex.model`;
+  - `default` as the model sets `null` (inherit the next non-null value in §7.2);
+  - `models ctx claude 60%` sets `context.claude.limit_pct = 60` and clears `limit`;
+  - `auto` clears `limit` and restores the built-in percentage (Claude 70 %, Codex null for native compaction).
+- `--host ID` writes the `hosts.<ID>` overlay.
+- Changing a default never restarts anything.
+- `set <unit>` changes one live unit:
+  - `--ctx-limit` applies immediately for Claude, because the Stop hook reads unit state;
+  - Codex needs a restart for a new limit;
+  - `--model` and `--effort` restart the unit on the same session id per `--apply` (default `idle`);
+  - the output says what applies when.
+- The app's Settings → Models pane, the create-form chip and the unit "Model & context…" popover all call these commands (`app.md`).
+
+---
+
+## 8. Files outside AIRSHIP_HOME, and uninstall
+
+Reverse-DNS service labels use `party.airship.*`; the Mac app bundle id is
+`party.airship.app` and its tmux helper label is `party.airship.app.tmux`.
+On reinstall, the scheduler retires recorded and recognizable legacy LaunchAgents
+before writing replacements, so old and new jobs cannot run together. An edited
+recorded definition is preserved and blocks reinstall with a remedy; unrelated
+services are untouched. `init --no-scheduler` skips service registration, and a bare
+rerun keeps that choice until `init --scheduler` explicitly changes it. Test mode
+refuses native service mutation regardless of HOME; deploy in test mode always
+passes `--no-scheduler`.
+
+Everything airship owns lives under `AIRSHIP_HOME`, with the exceptions below. Each one is recorded in `$AIRSHIP_HOME/install.json` when it is written. `init` and `host deploy` print the list, `doctor` verifies it, and `uninstall` reverses it.
+
+### 8.1 What is written outside, and why
+
+| Path | When | Why | Uninstall action |
+|---|---|---|---|
+| macOS: `~/Library/LaunchAgents/party.airship.tick.plist` and `party.airship.tick-fast.plist` | `init`, `host deploy` | Runs `airship tick` every `tick.every_minutes` and `tick --fast` every `tick.fast_seconds` | `launchctl bootout`, then delete |
+| Linux: `~/.config/systemd/user/airship-tick.{service,timer}` and `airship-tick-fast.{service,timer}` | same | same | `systemctl --user disable --now`, then delete, then `daemon-reload` |
+| Fallback: lines in the user's crontab tagged `# airship:<host-id>` | same, when there is neither launchd nor systemd | same | remove only the tagged lines |
+| macOS, CLI only: `~/Library/LaunchAgents/party.airship.tmux.plist` | `init` (unless `--no-scheduler`) | Keeps `tmux -L airship -D` owned by a stable parent, so privacy grants stick (`tmux-and-decisions.md`) | bootout, delete |
+| Linux: `~/.config/systemd/user/airship-tmux.service` | `init` | same, for hosts without a GUI | disable, delete |
+| macOS with the app: `~/Library/LaunchAgents/<AIRSHIP_BUNDLE_ID>.tmux.plist` | the app's first run (`server rehost app`) | the app hosts the tmux server | bootout, delete (the CLI removes it if it is listed in `install.json`) |
+| `~/.claude.json` → `projects["<path>"].hasTrustDialogAccepted` | `start`, `lane` and move import, for directories airship itself launches in | Lets a headless Claude start without stopping at the folder-trust dialog | reset to `false` **only** for entries airship flipped from unset or false, and only if they are still `true` |
+| `~/.claude/skills/airship/` | `skill install --claude` | The airship skill for Claude sessions | delete if its digest is unchanged; otherwise keep and report |
+| The Codex skill location (settled by spike 7, `testing.md` §9) | `skill install --codex` | same, for Codex | same |
+| `~/.local/bin/airship` (symlink to `$AIRSHIP_HOME/bin/airship`) | `install.sh`, only if `~/.local/bin` exists and is on PATH | Puts the CLI on PATH. Shell rc files are **never** edited; otherwise install prints the PATH line to add. | delete if it is still that symlink |
+| In user repos: linked-worktree metadata (`.git/worktrees/<name>`), branches `airship/*`, refs `refs/airship/*` | worktree creation, moves (backup and upstream refs) | Owned worktrees and move safety | see §8.2 |
+| `$CLAUDE_CONFIG_DIR` or `~/.claude/projects/<slug>/…`, and `$CODEX_HOME` or `~/.codex/sessions/…` plus `session_index.jsonl` lines | move import on the destination | Carried session transcripts, so the runtime can resume them | **kept**: these are the user's conversations |
+| ssh ControlMaster sockets: `$AIRSHIP_HOME/run/cm-%C`, falling back to `${TMPDIR:-/tmp}/airship-$UID/cm-%C` when that path exceeds 100 bytes | any remote call | Connection reuse | closed with `ssh -O exit`; the directory is removed |
+| tmux socket `${TMUX_TMPDIR:-/tmp}/tmux-$UID/airship` | `server ensure` | the airship tmux server | `kill-server` on the airship socket only |
+
+**Never written:** `~/.claude/settings.json` (hooks are passed per session with `--settings <unit dir>/settings.json`), `~/.codex/config.toml` (overrides are passed as `-c` flags), `~/.ssh/config`, shell rc files, the user's default tmux server (read-only unless a pane is adopted; see `tmux-and-decisions.md`), anything needing sudo. `doctor` reports what an admin must do instead, for example `loginctl enable-linger`.
+
+`~/.claude.json` writes are a read-modify-write of the `projects` key only. If the file's mtime changes during the write, airship re-reads and retries up to 3 times. A file it cannot parse is never rewritten; the start then reports `blocked.kind: "trust"` instead.
+
+`install.json`:
+```json
+{"version": 1, "host": "box-a", "outside": [
+  {"kind": "launchd", "path": "~/Library/LaunchAgents/party.airship.tick.plist", "label": "party.airship.tick", "written_at": 1792000000},
+  {"kind": "claude_trust", "path": "~/.claude.json", "key": "/home/you/.airship/worktrees/app/fix-login", "previous": null},
+  {"kind": "skill", "path": "~/.claude/skills/airship", "digest": "sha256:…"},
+  {"kind": "symlink", "path": "~/.local/bin/airship", "target": "~/.airship/bin/airship"}]}
+```
+
+### 8.2 Uninstall
+
+```
+airship uninstall [--host ID|all] [--keep-data] [--stop-units] [--dry-run] [--json]
+```
+
+Operator only (`agent_safe: false`): exit 6 `operator_only` when the caller resolves to a unit (inside a managed or adopted pane, or a process descended from one). From a plain shell it runs directly; there is no `--operator` flag. It never prompts. `--dry-run` returns the full plan and changes nothing.
+
+Steps on each host, in order:
+1. **Live units.** If any exist and `--stop-units` is absent → exit 6 `units_running`, listing them. With `--stop-units`, each unit is stopped and archived to history (session ids kept).
+2. **Moves.** If any move is not terminal → exit 13 `move_in_progress`, with the move ids and `airship move resume|rollback` hints. This is never overridden.
+3. **tmux.** Kill the airship tmux server (the airship socket only).
+4. **Services.** Remove the scheduler entries and the tmux service.
+5. **Other recorded files.** Reverse every remaining `install.json` entry per the table in §8.1. An entry whose current state no longer matches what airship wrote is kept and reported, never forced.
+6. **Worktrees under `worktree_root`.**
+   - Removed with `git worktree remove` only if clean, with no commits missing from every remote branch, and not checked out by a non-airship pane.
+   - Otherwise kept, listed with the reason (`dirty`, `unpushed`, `in use`).
+7. **Refs.**
+   - A `refs/airship/*` ref is deleted only when its commit is reachable from another ref.
+   - `airship/*` branches are deleted only when airship created them, they are merged or present on a remote, and no worktree has them checked out.
+   - Anything else is kept and reported.
+8. **AIRSHIP_HOME.**
+   - Without `--keep-data`: delete `AIRSHIP_HOME` (kept worktrees are first moved to `~/airship-kept-<host>-<ts>/` and listed).
+   - With `--keep-data`: remove only `bin/`, `lib/` and `run/`. Config, decisions, history, worktrees and audit stay.
+
+**Hosts.**
+- `--host all` uninstalls each worker over ssh first, then the controller.
+- A host that can't be reached is reported under `unreachable` (exit 8), and the controller keeps its inventory entry so the uninstall can be retried.
+- `host rm <id> --uninstall` is the single-host form.
+
+Result:
+```json
+{"hosts": {"box-a": {"removed": ["~/Library/LaunchAgents/party.airship.tick.plist", "…"],
+                     "kept": [{"path": "~/.airship/worktrees/app/fix-login", "reason": "dirty",
+                               "moved_to": "~/airship-kept-box-a-1792000900/fix-login"}],
+                     "stopped_units": ["planner"]}},
+ "unreachable": []}
+```
+
+The e2e gate asserts that after `uninstall` on a fresh harness host, none of the §8.1 paths remains and nothing outside them changed (a snapshot of `$HOME` taken before and after, minus kept session transcripts).
+
+---
+
+## 9. Errors (config-specific codes)
+
+| Exit | `error.code` | When |
+|---|---|---|
+| 2 | `config_invalid` | config.json does not parse or validate |
+| 2 | `config_version` | the config `version` major is newer than this CLI supports |
+| 2 | `unknown_key`, `invalid_value` | `config set` |
+| 2 | `confirmation_required` | a looser permission mode without the exact phrase |
+| 2 | `invalid_effort`, `invalid_ctx_limit` | §7.2 |
+| 6 | `operator_only` | a permission change or `uninstall` from a managed pane |
+| 6 | `protected_key` | `config set|unset hosts.*.permissions…`, for every caller |
+| 6 | `not_controller` | a config-changing command on a worker |
+| 6 | `permissions_exceed_host`, `needs_unattended` | §6.1 |
+| 6 | `version_skew` | a push to an older host |
+| 6 | `host_has_units`, `units_running` | `host rm`, `uninstall` |
+| 13 | `move_in_progress` | `uninstall` while a move is not terminal |
+| 8 | `partial` | a push or uninstall where some host was unreachable (`details.stale` / `details.unreachable`) |
+
+---
+
+## 10. Tests (part of the e2e gate)
+
+- Schema: the example in §2 validates. Every default in §3 and §4 equals `config get --resolved` on an empty home. Unknown keys warn on load, and `config set` on one exits 2.
+- Precedence: a table-driven test over the model, effort and ctx_limit chains (§7.2), including host overlays, tier overlays, unit state stickiness, and re-resolution on a move.
+- Push: `host set` updates every host's `inventory`. With an unreachable host the command exits 8, that host is marked `stale`, and the host keeps enforcing its old mode. `config push` after a hand edit applies it, and a hand-edited permission mode is recorded as `file-edit` with one notification. A worker refuses config writes (`not_controller`).
+- Permissions:
+  - no `--confirm` → exit 2 and config unchanged;
+  - a phrase naming the wrong host is refused;
+  - a managed pane gets `operator_only`;
+  - `config set hosts.x.permissions` is refused;
+  - stricter changes with `--apply idle` restart only after idle, on the same session id;
+  - looser changes leave running units alone with `pending` set;
+  - env cannot set a mode;
+  - a user's own `defaultMode` set to bypass is overridden in `ask`.
+- Models:
+  - an empty config passes no model or effort flags;
+  - an invalid effort exits 2;
+  - a missing model warns and launches unchanged;
+  - `ctx_limit` is derived at 70% of the window and at an `[1m]` window;
+  - Codex window sizing matches the ported predecessor math;
+  - `models use`/`models ctx` write the documented keys.
+- Uninstall: the before and after `$HOME` snapshot (§8.2); a dirty worktree is kept; an edited skill is kept; a pre-existing Claude trust entry is left alone.

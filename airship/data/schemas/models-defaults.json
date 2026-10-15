@@ -1,0 +1,118 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "airship/v1/models-defaults",
+  "title": "`models defaults` data (cli.md §9.6)",
+  "type": "object",
+  "properties": {
+    "host": {
+      "type": "string"
+    },
+    "role_runtimes": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "runtimes": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "object",
+          "properties": {
+            "model": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "effort": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "ctx_window": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "ctx_limit": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "sources": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "data_models_defaults": {
+      "type": "object",
+      "properties": {
+        "host": {
+          "type": "string"
+        },
+        "role_runtimes": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "runtimes": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "model": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "effort": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "ctx_window": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "ctx_limit": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "sources": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "required": [
+        "runtimes"
+      ]
+    }
+  }
+}

@@ -1,0 +1,314 @@
+import Foundation
+
+/// The one long-lived status process (§2.2): `airship status --host all --watch --interval N --json`.
+/// Lines are decoded off the main actor; a host frame is delivered only when it differs from the last.
+
+enum FeedLine {
+    case host(id: String, status: HostStatus, ts: Double?)
+    case beat(id: String, ts: Double?)
+    case hostError(id: String, error: BriefError, ts: Double?)
+    case final(Envelope)
+    case invalid(String)
+}
+
+private struct FeedEvent: Decodable {
+    var type: String?
+    var host: String?
+    var ts: Double?
+    var data: JSONValue?
+    var error: BriefError?
+}
+
+private struct FeedEnvelope: Decodable {
+    var schema: String?
+    var ok: Bool?
+    var host: String?
+    var event: FeedEvent?
+}
+
+enum FeedParser {
+    /// Parse one stdout line. `hash` is the frame's content hash, for the per-host diff.
+    static func parse(_ line: Data) -> (FeedLine, hash: Int?) {
+        guard let env = try? JSONDecoder().decode(FeedEnvelope.self, from: line) else {
+            return (.invalid(String(decoding: line.prefix(120), as: UTF8.self)), nil)
+        }
+        if let schema = env.schema, schema.split(separator: "/").first != Schema.id.split(separator: "/").first
+            || schema.split(separator: "/").last != Schema.id.split(separator: "/").last {
+            return (.invalid("schema \(schema)"), nil)
+        }
+        if env.ok != nil {
+            return (.final((try? JSONDecoder().decode(Envelope.self, from: line)) ?? .local("internal", "unreadable final envelope")), nil)
+        }
+        guard let e = env.event else { return (.invalid("no event"), nil) }
+        let id = e.host ?? env.host ?? ""
+        switch e.type {
+        case "host":
+            guard let data = e.data, var status = data.decode(HostStatus.self) else { return (.invalid("undecodable host frame for \(id)"), nil) }
+            if status.id == nil { status.id = id }
+            var h = Hasher()
+            h.combine(data)
+            return (.host(id: status.id ?? id, status: status, ts: e.ts), h.finalize())
+        case "host_beat":
+            return (.beat(id: id, ts: e.ts), nil)
+        case "host_error":
+            return (.hostError(id: id, error: e.error ?? BriefError(code: "unreachable", message: "no response", hint: nil), ts: e.ts), nil)
+        default:
+            return (.invalid("event type \(e.type ?? "nil")"), nil)
+        }
+    }
+}
+
+/// Restart delays after the feed exits: 1, 2, 5, 10, 10… s.
+enum Backoff {
+    static let steps: [TimeInterval] = [1, 2, 5, 10]
+    static func delay(attempt: Int) -> TimeInterval { steps[min(max(attempt, 0), steps.count - 1)] }
+}
+
+/// 5 s while the window is visible, 15 s hidden or locked; switching restarts the feed at most once per 30 s.
+enum IntervalPolicy {
+    static let minGap: TimeInterval = 30
+    static func desired(visible: Bool, locked: Bool) -> Int { visible && !locked ? 5 : 15 }
+    /// Seconds to wait before a switch may restart the feed (0 = now).
+    static func wait(lastRestart: Date?, now: Date) -> TimeInterval {
+        guard let last = lastRestart else { return 0 }
+        return max(0, minGap - now.timeIntervalSince(last))
+    }
+}
+
+/// Per-host frame hashes: a frame is applied only when its hash differs from that host's last one.
+struct FrameDiff {
+    private(set) var last: [String: Int] = [:]
+    mutating func isNew(_ host: String, _ hash: Int) -> Bool {
+        if last[host] == hash { return false }
+        last[host] = hash
+        return true
+    }
+    mutating func forget(_ host: String) { last.removeValue(forKey: host) }
+}
+
+final class Feed: @unchecked Sendable {
+    typealias Handler = @MainActor (FeedLine) -> Void
+    typealias StateHandler = @MainActor (_ up: Bool) -> Void
+
+    private let path: String?
+    private let fixtures: URL?
+    private let onLine: Handler
+    private let onState: StateHandler
+    private let onInterval: @MainActor (Int) -> Void
+    private let queue = DispatchQueue(label: "airship.feed")
+    private var process: Process?
+    private var stdin: FileHandle?
+    private var buffer = Data()
+    private var diff = FrameDiff()
+    private var attempt = 0
+    private var stopped = true
+    private var generation = 0
+    private(set) var interval = 5
+    private var lastRestart: Date?
+    private var pendingSwitch: DispatchWorkItem?
+    private var mockHosts: [String] = []
+    private var mockTimer: DispatchSourceTimer?
+
+    /// `path`: the CLI; `fixtures`: play back `status.jsonl` instead (mock mode).
+    init(path: String?, fixtures: URL?, onLine: @escaping Handler, onState: @escaping StateHandler, onInterval: @escaping @MainActor (Int) -> Void = { _ in }) {
+        self.path = path
+        self.fixtures = fixtures
+        self.onLine = onLine
+        self.onState = onState
+        self.onInterval = onInterval
+    }
+
+    func start(interval: Int) {
+        queue.async {
+            guard self.stopped else { return }
+            self.interval = interval
+            self.stopped = false
+            self.launch()
+        }
+    }
+
+    func stop() {
+        queue.async {
+            self.stopped = true
+            self.generation += 1
+            self.pendingSwitch?.cancel()
+            self.mockTimer?.cancel()
+            self.process?.terminationHandler = nil
+            self.process?.terminate()
+            self.process = nil
+            self.stdin = nil
+        }
+    }
+
+    /// Restart now (after wake): a fresh process, no backoff.
+    func restart() {
+        queue.async {
+            guard !self.stopped else { return }
+            self.attempt = 0
+            self.relaunch()
+        }
+    }
+
+    /// Ask every host for an immediate frame (after each action).
+    func refresh() {
+        queue.async {
+            if self.fixtures != nil { self.emitMockBeats(); return }
+            try? self.stdin?.write(contentsOf: Data("refresh\n".utf8))
+        }
+    }
+
+    func setInterval(_ desired: Int) {
+        queue.async { [self] in
+            self.pendingSwitch?.cancel()
+            guard desired != self.interval, !self.stopped else { return }
+            let wait = IntervalPolicy.wait(lastRestart: self.lastRestart, now: Date())
+            let work = DispatchWorkItem { [weak self] in
+                guard let self, !self.stopped, self.interval != desired else { return }
+                self.interval = desired
+                self.relaunch()
+            }
+            self.pendingSwitch = work
+            self.queue.asyncAfter(deadline: .now() + wait, execute: work)
+        }
+    }
+
+    // MARK: Process (on `queue`)
+
+    private func relaunch() {
+        generation += 1
+        process?.terminationHandler = nil
+        process?.terminate()
+        process = nil
+        mockTimer?.cancel()
+        launch()
+    }
+
+    private func launch() {
+        let activeInterval = interval, handler = onInterval
+        DispatchQueue.main.async { MainActor.assumeIsolated { handler(activeInterval) } }
+        lastRestart = Date()
+        if let fixtures { return playMock(fixtures) }
+        guard let path else { return deliverState(false) }
+        let gen = generation
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: path)
+        p.arguments = ["status", "--host", "all", "--watch", "--interval", String(interval), "--json"]
+        p.environment = CLIArgs.environment()
+        let inPipe = Pipe(), outPipe = Pipe()
+        p.standardInput = inPipe
+        p.standardOutput = outPipe
+        p.standardError = FileHandle.nullDevice
+        buffer = Data()
+        outPipe.fileHandleForReading.readabilityHandler = { [weak self] fh in
+            let chunk = fh.availableData
+            guard let self else { return }
+            self.queue.async {
+                guard gen == self.generation else { return }
+                if chunk.isEmpty { fh.readabilityHandler = nil; return }
+                self.consume(chunk)
+            }
+        }
+        p.terminationHandler = { [weak self] _ in
+            guard let self else { return }
+            self.queue.async {
+                guard gen == self.generation, !self.stopped else { return }
+                outPipe.fileHandleForReading.readabilityHandler = nil
+                self.process = nil
+                self.stdin = nil
+                self.scheduleRestart(generation: gen)
+            }
+        }
+        do {
+            try p.run()
+            process = p
+            stdin = inPipe.fileHandleForWriting
+        } catch {
+            NSLog("Airship: feed failed to start: \(error.localizedDescription)")
+            outPipe.fileHandleForReading.readabilityHandler = nil
+            scheduleRestart(generation: gen)
+        }
+    }
+
+    private func scheduleRestart(generation gen: Int) {
+        deliverState(false)
+        let delay = Backoff.delay(attempt: attempt)
+        attempt += 1
+        queue.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, gen == self.generation, !self.stopped else { return }
+            self.generation += 1
+            self.launch()
+        }
+    }
+
+    private func consume(_ chunk: Data) {
+        buffer.append(chunk)
+        while let nl = buffer.firstIndex(of: UInt8(ascii: "\n")) {
+            let line = buffer[buffer.startIndex..<nl]
+            buffer.removeSubrange(buffer.startIndex...nl)
+            if !line.isEmpty { handle(Data(line)) }
+        }
+    }
+
+    private func handle(_ line: Data) {
+        let (parsed, hash) = FeedParser.parse(line)
+        switch parsed {
+        case .invalid(let why):
+            NSLog("Airship: feed decode error: \(why)")
+            return
+        case .host(let id, _, _):
+            attempt = 0
+            deliverState(true)
+            if let hash, !diff.isNew(id, hash) { return deliver(.beat(id: id, ts: nil)) }
+        case .beat:
+            attempt = 0
+            deliverState(true)
+        case .hostError(let id, _, _):
+            diff.forget(id)
+            deliverState(true)
+        case .final:
+            break
+        }
+        deliver(parsed)
+    }
+
+    private func deliver(_ line: FeedLine) {
+        let h = onLine
+        DispatchQueue.main.async { MainActor.assumeIsolated { h(line) } }
+    }
+
+    private func deliverState(_ up: Bool) {
+        let h = onState
+        DispatchQueue.main.async { MainActor.assumeIsolated { h(up) } }
+    }
+
+    // MARK: Mock playback
+
+    private func playMock(_ dir: URL) {
+        let url = dir.appendingPathComponent("status.jsonl")
+        guard let text = try? String(contentsOf: url, encoding: .utf8) else {
+            NSLog("Airship: no fixture at \(url.path)")
+            return deliverState(false)
+        }
+        mockHosts = []
+        for raw in text.split(separator: "\n") where !raw.trimmingCharacters(in: .whitespaces).isEmpty {
+            var line = Data(raw.utf8)
+            if let v = try? JSONDecoder().decode(JSONValue.self, from: line),
+               let d = try? JSONEncoder().encode(Fixtures.relativize(v)) { line = d }
+            switch FeedParser.parse(line).0 {
+            case .host(let id, _, _): if !mockHosts.contains(id) { mockHosts.append(id) }
+            case .hostError(let id, _, _): mockHosts.removeAll { $0 == id }   // stays "not reporting"
+            default: break
+            }
+            handle(line)
+        }
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + .seconds(interval), repeating: .seconds(interval))
+        timer.setEventHandler { [weak self] in self?.emitMockBeats() }
+        timer.resume()
+        mockTimer = timer
+    }
+
+    private func emitMockBeats() {
+        for id in mockHosts { deliver(.beat(id: id, ts: Date().timeIntervalSince1970)) }
+    }
+}

@@ -1,0 +1,4 @@
+Trust this folder?
+❯ 1. Yes, proceed
+  2. No, cancel
+Esc to cancel

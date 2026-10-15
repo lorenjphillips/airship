@@ -1,0 +1,333 @@
+import Foundation
+
+/// The app's only way to act: spawn the local `airship` CLI and read its JSON envelope. No ssh, git
+/// or tmux here; remote hosts are the CLI's business (`--host`).
+
+struct ShellResult: Sendable {
+    var status: Int32
+    var out: Data
+    var err: String
+    var timedOut = false
+    var ok: Bool { status == 0 && !timedOut }
+}
+
+enum Shell {
+    /// Single-quote for a POSIX shell.
+    static func q(_ s: String) -> String {
+        if !s.isEmpty, s.allSatisfy({ $0.isLetter || $0.isNumber || "-_./:=@%+,".contains($0) }), s.allSatisfy(\.isASCII) {
+            return s
+        }
+        return "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
+    static func join(_ argv: [String]) -> String { argv.map(q).joined(separator: " ") }
+
+    /// PATH for anything the app spawns: GUI apps start with a bare system PATH.
+    static func path(_ base: String?) -> String {
+        let extra = ["/opt/homebrew/bin", "/usr/local/bin"]
+        let parts = (base ?? "/usr/bin:/bin:/usr/sbin:/sbin").split(separator: ":").map(String.init)
+        return (extra.filter { !parts.contains($0) } + parts).joined(separator: ":")
+    }
+
+    static func run(_ exe: String, _ args: [String], env: [String: String]? = nil, timeout: TimeInterval) async -> ShellResult {
+        await withCheckedContinuation { cont in
+            DispatchQueue.global(qos: .utility).async {
+                cont.resume(returning: runSync(exe, args, env: env, timeout: timeout))
+            }
+        }
+    }
+
+    static func runSync(_ exe: String, _ args: [String], env: [String: String]? = nil, timeout: TimeInterval) -> ShellResult {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: exe)
+        p.arguments = args
+        p.environment = env ?? ProcessInfo.processInfo.environment
+        p.standardInput = FileHandle.nullDevice
+        let outPipe = Pipe(), errPipe = Pipe()
+        p.standardOutput = outPipe
+        p.standardError = errPipe
+        let done = DispatchSemaphore(value: 0)
+        p.terminationHandler = { _ in done.signal() }
+        do { try p.run() } catch {
+            return ShellResult(status: -1, out: Data(), err: error.localizedDescription)
+        }
+        let readers = [outPipe.fileHandleForReading, errPipe.fileHandleForReading]
+        defer { for reader in readers { try? reader.close() } }
+        for reader in readers { _ = fcntl(reader.fileDescriptor, F_SETFL, O_NONBLOCK) }
+        var output = [Data(), Data()], eof = [false, false], exited = false
+        let deadline = ProcessInfo.processInfo.systemUptime + timeout
+        while true {
+            for i in readers.indices where !eof[i] {
+                var bytes = [UInt8](repeating: 0, count: 65536)
+                for _ in 0..<64 {
+                    let count = read(readers[i].fileDescriptor, &bytes, bytes.count)
+                    if count > 0 { output[i].append(contentsOf: bytes.prefix(count)) }
+                    else { if count == 0 || (errno != EAGAIN && errno != EINTR) { eof[i] = true }; break }
+                }
+            }
+            if !exited { exited = done.wait(timeout: .now()) == .success }
+            if exited && eof.allSatisfy({ $0 }) {
+                return ShellResult(status: p.terminationStatus, out: output[0], err: String(decoding: output[1], as: UTF8.self))
+            }
+            if ProcessInfo.processInfo.systemUptime >= deadline {
+                if !exited {
+                    p.terminate()
+                    if done.wait(timeout: .now() + 0.5) == .timedOut { kill(p.processIdentifier, SIGKILL); _ = done.wait(timeout: .now() + 1) }
+                }
+                return ShellResult(status: -2, out: output[0], err: "timed out after \(timeout) s", timedOut: true)
+            }
+            Thread.sleep(forTimeInterval: 0.005)
+        }
+    }
+}
+
+/// Where things live on this Mac.
+enum AirshipPaths {
+    static func home(_ env: [String: String] = ProcessInfo.processInfo.environment) -> String {
+        if let h = env["AIRSHIP_HOME"], !h.isEmpty { return (h as NSString).expandingTildeInPath }
+        return NSHomeDirectory() + "/.airship"
+    }
+
+    static var support: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory() + "/Library/Application Support")
+        return base.appendingPathComponent("Airship")
+    }
+
+    static var jobs: String { home() + "/jobs" }
+}
+
+/// §2.1: `AIRSHIP_CLI`, then the Settings override, then `$AIRSHIP_HOME/bin/airship`. Never PATH.
+enum CLILocator {
+    static let overrideKey = "cliPath"
+
+    static func candidates(env: [String: String], override: String?) -> [String] {
+        var out: [String] = []
+        if let e = env["AIRSHIP_CLI"], !e.isEmpty { out.append((e as NSString).expandingTildeInPath) }
+        if let o = override?.trimmingCharacters(in: .whitespaces), !o.isEmpty { out.append((o as NSString).expandingTildeInPath) }
+        out.append(AirshipPaths.home(env) + "/bin/airship")
+        return out
+    }
+
+    static func locate(env: [String: String], override: String?,
+                       isExecutable: (String) -> Bool = { FileManager.default.isExecutableFile(atPath: $0) }) -> String? {
+        candidates(env: env, override: override).first(where: isExecutable)
+    }
+}
+
+/// Argument and timeout rules shared by the real and mock runners.
+enum CLIArgs {
+    /// Commands that start sessions get the long timeout (§2.3).
+    static func timeout(for args: [String]) -> TimeInterval {
+        let head = args.prefix(2).joined(separator: " ")
+        if ["start", "adopt", "init", "tour"].contains(args.first ?? "") || ["host add", "history resume", "host deploy"].contains(head) {
+            return 120
+        }
+        return 30
+    }
+
+    /// `args` plus `--host <h>` (unless already given) and `--json`.
+    static func full(_ args: [String], host: String?) -> [String] {
+        // Option values may themselves look like globals or the argv separator.
+        let valued: Set<String> = ["--host", "--text", "--prompt", "--cwd", "--model", "--effort", "--ctx-limit", "--runtime", "--role", "--tier", "--apply", "--fingerprint", "--as", "--wait", "--to", "--when", "--leave", "--ssh", "--label", "--permissions", "--confirm", "--dest-down"]
+        var options: [String] = [], tail: [String] = []
+        var hasHost = false, hasJSON = false, i = 0
+        while i < args.count {
+            let arg = args[i]
+            if arg == "--" { tail = Array(args[i...]); break }
+            if arg == "--host" || arg.hasPrefix("--host=") { hasHost = true }
+            if arg == "--json" { hasJSON = true }
+            if valued.contains(arg), i + 1 < args.count {
+                let value = args[i + 1]
+                if value.hasPrefix("-") { options.append(arg + "=" + value) }
+                else { options += [arg, value] }
+                i += 2
+            } else { options.append(arg); i += 1 }
+        }
+        if let host, !hasHost { options += ["--host", host] }
+        if !hasJSON { options.append("--json") }
+        return options + tail
+    }
+
+    static func environment(_ base: [String: String] = ProcessInfo.processInfo.environment) -> [String: String] {
+        var env = base
+        env["AIRSHIP_CLIENT"] = "app"
+        env["AIRSHIP_JSON"] = "1"
+        env["PATH"] = Shell.path(base["PATH"])
+        env.removeValue(forKey: "TMUX")
+        env.removeValue(forKey: "TMUX_PANE")
+        env.removeValue(forKey: "AIRSHIP_UNIT")
+        env.removeValue(forKey: "AIRSHIP_CALLER")
+        env.removeValue(forKey: "AIRSHIP_FORWARDED")
+        return env
+    }
+
+    /// The final envelope in a command's stdout: the last line carrying `ok` (event lines precede it).
+    static func envelope(from out: Data) -> Envelope? {
+        let lines = out.split(separator: UInt8(ascii: "\n"))
+        for line in lines.reversed() {
+            guard let env = try? JSONDecoder().decode(Envelope.self, from: Data(line)), env.ok != nil else { continue }
+            return env
+        }
+        return nil
+    }
+
+    static func command(_ args: [String]) -> String {
+        args.prefix { !$0.hasPrefix("-") }.prefix(2).joined(separator: " ")
+    }
+}
+
+protocol CLIRunner: AnyObject, Sendable {
+    var path: String? { get }
+    func run(_ args: [String], host: String?, timeout: TimeInterval?) async -> Envelope
+    /// Start a long job with its output in `log`, never a pipe, so quitting the app never kills it.
+    func spawnDetached(_ args: [String], host: String?, log: String) -> Envelope
+}
+
+extension CLIRunner {
+    func run(_ args: [String], host: String? = nil) async -> Envelope { await run(args, host: host, timeout: nil) }
+}
+
+/// At most 4 actions at once (§2.3).
+actor ActionGate {
+    private var running = 0
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+    let limit: Int
+    init(limit: Int = 4) { self.limit = limit }
+
+    func enter() async {
+        if running < limit { running += 1; return }
+        await withCheckedContinuation { waiting.append($0) }
+    }
+
+    func leave() {
+        if waiting.isEmpty { running -= 1 } else { waiting.removeFirst().resume() }
+    }
+}
+
+final class CLI: CLIRunner, @unchecked Sendable {
+    let path: String?
+    private let gate = ActionGate()
+
+    init(path: String?) { self.path = path }
+
+    func run(_ args: [String], host: String?, timeout: TimeInterval?) async -> Envelope {
+        let argv = CLIArgs.full(args, host: host)
+        guard let path else {
+            return .local("cli_missing", "airship CLI not found", hint: "install it, then Check again", command: CLIArgs.command(args))
+        }
+        await gate.enter()
+        let r = await Shell.run(path, argv, env: CLIArgs.environment(), timeout: timeout ?? CLIArgs.timeout(for: args))
+        await gate.leave()
+        if r.timedOut { return .local("timeout", "airship \(CLIArgs.command(args)) timed out", command: CLIArgs.command(args)) }
+        if let env = CLIArgs.envelope(from: r.out) { return env }
+        let tail = r.err.split(separator: "\n").last.map(String.init) ?? "exit \(r.status)"
+        return .local("internal", tail, hint: "airship " + Shell.join(argv), command: CLIArgs.command(args))
+    }
+
+    func spawnDetached(_ args: [String], host: String?, log: String) -> Envelope {
+        guard let path else { return .local("cli_missing", "airship CLI not found") }
+        let fm = FileManager.default
+        try? fm.createDirectory(atPath: (log as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+        fm.createFile(atPath: log, contents: nil)
+        guard let fh = FileHandle(forWritingAtPath: log) else { return .local("internal", "can't write \(log)") }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: path)
+        p.arguments = CLIArgs.full(args, host: host)
+        p.environment = CLIArgs.environment()
+        p.standardInput = FileHandle.nullDevice
+        p.standardOutput = fh
+        p.standardError = fh
+        defer { try? fh.close() }
+        do { try p.run() } catch { return .local("internal", error.localizedDescription) }
+        return .success(.object(["log": .string(log)]), command: CLIArgs.command(args))
+    }
+}
+
+/// `AIRSHIP_MOCK=1`: reads come from `Fixtures/<command>.json`, actions return ok and are recorded.
+final class MockCLI: CLIRunner, @unchecked Sendable {
+    let path: String? = "/mock/airship"
+    let fixtures: URL?
+    private let lock = NSLock()
+    private var _calls: [[String]] = []
+    var calls: [[String]] { lock.lock(); defer { lock.unlock() }; return _calls }
+
+    init(fixtures: URL?) { self.fixtures = fixtures }
+
+    private func record(_ argv: [String]) { lock.withLock { _calls.append(argv) } }
+
+    /// Fixture names to try, most specific first: `move check … --to box-b` → `move-check-dest`, `move-check`;
+    /// `move show mv-frozen` → `move-show-mv-frozen`, `move-show`.
+    static func fixtureNames(_ args: [String]) -> [String] {
+        let words = args.prefix { !$0.hasPrefix("-") && !$0.contains(":") }
+        var names: [String] = []
+        if words.count >= 3 { names.append(words.prefix(3).joined(separator: "-")) }
+        if words.count >= 2 {
+            let two = words.prefix(2).joined(separator: "-")
+            if let i = args.firstIndex(of: "--to"), i + 1 < args.count, args[i + 1] != "all" { names.append(two + "-dest") }
+            names.append(two)
+        }
+        if let first = words.first { names.append(first) }
+        return names
+    }
+
+    func run(_ args: [String], host: String?, timeout: TimeInterval?) async -> Envelope {
+        record(CLIArgs.full(args, host: host))
+        for name in Self.fixtureNames(args) {
+            guard let url = fixtures?.appendingPathComponent(name + ".json"),
+                  let data = try? Data(contentsOf: url) else { continue }
+            if var env = try? JSONDecoder().decode(Envelope.self, from: data), env.ok != nil {
+                env.data = env.data.map { Fixtures.relativize($0) }
+                return env
+            }
+            if let value = try? JSONDecoder().decode(JSONValue.self, from: data) {
+                return .success(Fixtures.relativize(value), command: CLIArgs.command(args))
+            }
+        }
+        return .success(command: CLIArgs.command(args))
+    }
+
+    func spawnDetached(_ args: [String], host: String?, log: String) -> Envelope {
+        record(CLIArgs.full(args, host: host))
+        return .success(.object(["log": .string(log)]), command: CLIArgs.command(args))
+    }
+}
+
+/// Synthetic fixtures (app/Fixtures). Times are stored as negative "seconds ago" so renders look live.
+enum Fixtures {
+    static let timeKeys: Set<String> = ["ts", "since", "created", "started", "closed", "changed_at", "activity_since",
+                                        "updated", "moved_at", "self_heal_at", "roster_at", "cooldown_until", "answered", "delivered_at"]
+
+    static func relativize(_ v: JSONValue, now: Double = Date().timeIntervalSince1970) -> JSONValue {
+        switch v {
+        case .object(let o):
+            var out: [String: JSONValue] = [:]
+            for (k, x) in o {
+                if timeKeys.contains(k), case .number(let n) = x, n < 0 { out[k] = .number((now + n).rounded()) }
+                else { out[k] = relativize(x, now: now) }
+            }
+            return .object(out)
+        case .array(let a): return .array(a.map { relativize($0, now: now) })
+        default: return v
+        }
+    }
+
+    /// `AIRSHIP_FIXTURES`, else the nearest `Fixtures/status.jsonl` above the executable or the cwd.
+    static func directory(env: [String: String] = ProcessInfo.processInfo.environment) -> URL? {
+        if let p = env["AIRSHIP_FIXTURES"] { return URL(fileURLWithPath: p) }
+        let fm = FileManager.default
+        let starts = [Bundle.main.executableURL?.resolvingSymlinksInPath().deletingLastPathComponent(),
+                      URL(fileURLWithPath: fm.currentDirectoryPath)].compactMap { $0 }
+        for start in starts {
+            var dir = start
+            for _ in 0..<7 {
+                for sub in ["Fixtures", "app/Fixtures"] {
+                    let f = dir.appendingPathComponent(sub)
+                    if fm.fileExists(atPath: f.appendingPathComponent("status.jsonl").path) { return f }
+                }
+                dir.deleteLastPathComponent()
+            }
+        }
+        return nil
+    }
+}

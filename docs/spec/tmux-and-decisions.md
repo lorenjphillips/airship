@@ -1,0 +1,571 @@
+# tmux, decisions, tick and notifications
+
+This spec covers five things:
+- the tmux substrate: the dedicated server, watched servers, `other` rows, adopt and tags;
+- caller identity and the operator-only guard;
+- the decisions inbox: ask, answer, verbatim relay, outside callers, anti-spoofing and caps;
+- the health tick;
+- notifications.
+
+Related specs:
+- [00-architecture.md](00-architecture.md): the layering;
+- [cli.md](cli.md): the command catalog, envelope and exit codes;
+- [config.md](config.md): config keys and permission modes (§6);
+- [runtimes.md](runtimes.md): adapters, blocked-dialog detection and send timing;
+- [frameworks.md](frameworks.md): refresh policy, tick checks and status extras;
+- [moves.md](moves.md): the lease, parked decisions and move tags;
+- [app.md](app.md): TmuxHost, the inbox UI and the notifier;
+- [testing.md](testing.md).
+
+All code is Python 3.12+ and stdlib only. Library modules raise `AirshipError` and never print. Exit codes and `error.code` strings follow cli.md §3 (the registry there is authoritative). The ones used here are:
+
+| Exit | Meaning |
+|---|---|
+| 2 | usage |
+| 4 | not_found |
+| 5 | not_ready (retryable) |
+| 6 | refused |
+| 7 | unreachable |
+| 8 | partial |
+| 9 | ambiguous |
+
+---
+
+## 1. Caller identity and operator-only commands
+
+Every command resolves its caller once, in `core/policy.py`, and caches the result on `Ctx.caller`. The rules are the ones in cli.md §4.1, restated here with the mechanics. The first rule that matches wins:
+
+1. **Pane option.** This rule applies when `$TMUX` and `$TMUX_PANE` are both set. Take `socket = $TMUX.split(",")[0]`, then run `tmux -S <socket> show-options -pqv -t $TMUX_PANE @airship_unit`. A non-empty value means the caller is that unit. The rule covers managed units and units adopted in place.
+2. **Ancestry.** Walk the ppid chain of the CLI process using one `proc_table()`. If any ancestor equals the `pane_pid` of a unit pane, on the airship server or an adopted foreign pane, the caller is that unit. This defeats `env -u TMUX -u AIRSHIP_UNIT airship …`.
+3. **Launch hint.** `AIRSHIP_UNIT`, which airship sets in every pane it launches. It is only used when rules 1 and 2 find nothing and the named unit's pane is alive. If it disagrees with rule 1 or 2, those rules win and the mismatch goes to `logs/airship.log`.
+4. **Forwarded.** A command forwarded over ssh carries `AIRSHIP_CALLER=<json>`, which the originating CLI resolved. The remote side takes the stricter of that value and its own resolution.
+5. Otherwise the caller is **external**: a plain shell, cron, an agent outside any airship pane, or the app.
+
+```json
+"caller": {"kind": "unit|external", "unit": "planner", "role": "orchestrator", "caps": {"inbox": true},
+           "server": "airship", "pane": "%3", "source": "pane|ancestry|env|forwarded|none",
+           "tty": "/dev/ttys004", "ssh_client": null, "client": "cli|app"}
+```
+
+`airship whoami` prints this object along with what the caller may do (cli.md §7.4). `client` comes from `AIRSHIP_CLIENT`.
+
+**Operator-only commands** (the list in cli.md §4.2)
+- `answer`
+- `dialog --choose`
+- permission changes (config.md §6; loosening takes the typed confirmation phrase instead of `--operator`)
+- `move rollback --dest-down`, `evacuate --when now`, `repo trust`, `uninstall`
+
+They are `agent_safe: false` in `commands --json`. When the caller is a unit they are refused with exit 6 and code `operator_only`. An external caller must also pass `--operator` (except `uninstall`, which has no such flag and is refused only from units); the app always passes it where it exists. Without that flag the command exits 2 with `operator_flag_required`. Every operator action, successful or refused, is appended to `$AIRSHIP_HOME/audit.jsonl`:
+
+```json
+{"ts": 1792000000, "command": "answer", "args": {"id": "d-7f3a2c91be04"}, "caller": {...}, "host": "box-a", "result": "ok"}
+```
+
+`docs/security.md` states the limit plainly. This guard stops well-meaning agents; it is not a sandbox. An agent running unattended runs as you and can reach ssh directly. Ask mode is the real boundary.
+
+---
+
+## 2. tmux model
+
+### 2.1 Servers
+
+| Server | Socket | Writes | Listed as |
+|---|---|---|---|
+| **airship** | `-L airship` for the default home. A nondefault `AIRSHIP_HOME` selects `airship-<home-path hash>` unless config `tmux.socket` or env `AIRSHIP_TMUX_SOCKET` explicitly selects a socket. | airship only | units, plus `other` rows for untagged panes |
+| **watched** | `tmux.watch`, default `["default"]`. Each entry is a socket name under `${TMUX_TMPDIR:-/tmp}/tmux-$UID/`, an absolute path, or `"*"` for every socket in that directory except airship's. `[]` turns watching off. | read-only, except adopted panes | `other` rows |
+
+Rules enforced by `host/tmux.py`:
+- **Every tmux call passes an explicit `-L` or `-S`.** "default" is resolved to `realpath(${TMUX_TMPDIR:-/tmp}/tmux-$UID/default)` and passed with `-S`. A bare `tmux` follows `$TMUX`, so without this rule a CLI running inside an airship pane would talk to the airship server.
+- **`ForeignServer` exposes read verbs only:** `list-panes -a -F`, `capture-pane -p [-e] [-J]`, `display-message -p` and `show-options -pqv`. Writes need an `AdoptedPane` handle, which only `adopt` creates and which is bound to one pane id.
+- **Write verbs never reach a foreign socket** for a pane that hasn't been adopted. The write verbs are `send-keys`, `set-option`, `kill-*`, `respawn-*`, `new-*`, `rename-*`, `resize-*`, `load-buffer` and `paste-buffer`. A test-only argv recorder asserts this.
+- **airship never starts or configures a foreign server.** A dead or missing socket is reported as `running: false`, not as an error.
+- **tmux ≥ 3.2 is required**, for pane options and `display -p` formats. `doctor` fails below that version. Missing tmux is a `doctor` fail, and the app shows a "tmux not found" empty state instead of retrying in a loop.
+
+### 2.2 Who starts the airship server
+
+On macOS, privacy (TCC) checks made inside a pane are charged to the process that started the tmux server. airship therefore starts its server only through a registered service when one exists.
+
+`server ensure` runs before every `new-session` on the airship socket:
+1. If the server answers `list-sessions`, there is nothing to do.
+2. If a server service is registered (recorded in `install.json` by `init` or `server rehost`), kickstart it, then poll `list-sessions` every 100 ms for up to 3 s.
+   - macOS: `launchctl kickstart gui/$UID/<label>`.
+   - Linux: `systemctl --user start airship-tmux`.
+3. Otherwise, double-fork `tmux -L airship -D` with `start_new_session=True` and stdio at `/dev/null`, and record `hosted_by: "cli"`.
+4. After the server starts, set these server options once: `window-size latest`, `aggressive-resize on`, `set-clipboard on`, `allow-passthrough on` and `history-limit` from config `tmux.history_limit` (50000). Also append `terminal-features xterm-256color:clipboard` if it is missing.
+
+| Host | Service | `hosted_by` |
+|---|---|---|
+| macOS with the app installed | LaunchAgent `<AIRSHIP_BUNDLE_ID>.tmux` → `Airship.app/Contents/MacOS/Airship --tmux-server`, which runs `tmux -L airship -D` as a child (not exec). See app.md. | `app` |
+| macOS, CLI only | LaunchAgent `party.airship.tmux` → `tmux -L airship -D` | `launchd` |
+| Linux with systemd user | `~/.config/systemd/user/airship-tmux.service`, `Restart=always`. `doctor` warns when linger is off. | `systemd` |
+| anything else | step 3 above | `cli`. On macOS, `doctor` warns that privacy prompts may repeat. |
+
+`init` and `server rehost <app|launchd|systemd|cli>` write the service file but never reload a running service, because a reload would orphan the server. The service wrapper waits out a server that was started by something else. Until then, status reports `rehost_pending: true`.
+
+### 2.3 Layout and tags
+
+- **One tmux session per unit.**
+  - The session is named exactly after the unit. Unit names match `^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$` and are unique per host across roles.
+  - It holds one window, named after the runtime, with `remain-on-exit on` and `automatic-rename off`.
+  - Attach, stop, rename and move each address that one session.
+- **Tags are pane options** (`set-option -p`) on the unit's pane. A pane the user splits off inside a unit's window has no tags, so it lists as an `other` row with `server: "airship"`.
+- **State lives in `state/<unit>.json`** (locked; see 00-architecture.md §5). Tags are a recoverable index, and `doctor --repair` rebuilds missing state files from them.
+
+| Tag | Value |
+|---|---|
+| `@airship_unit` | unit name |
+| `@airship_role` | `orchestrator`, `lane` or `agent` |
+| `@airship_runtime` | `claude`, `codex` or `stub`. Empty for a command unit (runtimes.md). |
+| `@airship_sid` | session id: known at launch for Claude, discovered for Codex |
+| `@airship_started` | epoch seconds |
+| `@airship_dir` | working directory at launch |
+| `@airship_origin` | `launched`, `adopted` or `moved` |
+| `@airship_host` | host id (also set on adopted foreign panes) |
+| `@airship_parent` | the launching orchestrator, if any |
+| `@airship_perm` | effective permission mode: `ask`, `auto` or `unattended` (config.md) |
+| `@airship_model`, `@airship_effort`, `@airship_weight` | resolved launch values |
+| `@airship_framework` | framework identity `name@version+digest` (frameworks.md) |
+| `@airship_move` | move id while the unit is leased (moves.md) |
+| `@airship_move_failed` | id of a failed move. Cleared after 10 min. |
+| `@airship_moved_from` | source host id |
+| `@airship_tag_<k>` | framework tag `k` |
+
+### 2.4 `other` rows
+
+`status` lists every live pane on the airship server that has no `@airship_unit`, plus every pane on each watched server. Each poll captures at most `tmux.capture_budget` panes (default 40). Panes past the budget get command-based activity only, and the host gets `truncated: true`.
+
+```json
+"other": [{
+  "id": "default:%7", "server": "default", "socket": "/tmp/tmux-1000/default",
+  "target": "web:1.0", "session": "web", "window": 1, "pane_id": "%7", "pane_pid": 4242,
+  "command": "node", "cwd": "/home/you/src/app",
+  "runtime": null, "session_id": null,
+  "activity": "running", "activity_reason": "node", "activity_since": 1792000000,
+  "last_line": "ready on :3000", "blocked": null, "permissions": null,
+  "adoptable": {"in_place": false, "reparent": false, "reason": "no claude or codex process"}
+}]
+```
+
+- `id` is `<server>:<pane_id>`. A pane id is unique for the lifetime of its server.
+- `runtime` is set when `claude` or `codex` is found in the pane's process tree. `session_id` and `permissions` (`source: "observed"`, from argv) are then filled in as well.
+- Activity uses the same `pane_activity` code as units (runtimes.md). A Claude started by hand that is waiting on a dialog therefore shows `needs_you` and notifies (§5).
+- **What `other` rows allow and refuse:**
+  - `attach` works.
+  - `send`, `stop`, `restart`, `rename`, `close`, `set`, `refresh` and `dialog --choose` exit 6 with `not_managed` and the hint `adopt it first: airship adopt default:%7`.
+  - `peek` and `dialog` (read) work.
+  - `move` on an `other` row runs an in-place adopt and then the move, as one operation (moves.md).
+
+### 2.5 Attach
+
+`airship attach <[host:]unit | [host:]server:pane>` is the only interactive command.
+- **Local target:** run `select-window` and `select-pane`, then exec `tmux -L|-S … attach -t <target>`.
+- **Remote target:** exec `ssh -t <alias> .airship/bin/airship attach <target>`.
+- **Already inside tmux (`$TMUX` set):**
+  - same server: `switch-client`;
+  - different server: exit 6 `nested_attach` with the hint `detach first, or pass --nest`. `--nest` attaches with `TMUX` unset.
+- airship sets no options on a foreign pane when attaching to it.
+
+### 2.6 Adopt
+
+```
+airship adopt <[host:]server:pane> [--as NAME] [--role agent|orchestrator]
+              [--in-place | --reparent] [--wait SECONDS] [--force] [--json]
+airship release <unit>          # undo an in-place adopt; nothing is killed
+```
+
+**Session discovery** (shared by both modes; runtimes.md owns the adapter calls):
+- **Claude:** find the claude pid in the pane's process tree and read `<claude config>/sessions/<pid>.json` for `sessionId`, `cwd` and `status`. If that record carries a `tmux` field, cross-check the pane id against it. If there is no record, exit 6 with `not_adoptable`.
+- **Codex:** find the codex pid, then the rollout it holds open: `lsof -a -p <pids> -Fn` on macOS, `readlink /proc/<pid>/fd/*` on Linux. Select the open rollout whose first-line `session_meta` has `thread_source != "subagent"` and the pane's cwd. If none matches, or more than one does, exit 6 with `not_adoptable` and the remedy "send it a first prompt, then retry".
+
+**Mode defaults**
+- `--role agent` (the default role) defaults to `--in-place`.
+- `--role orchestrator` requires `--reparent`, because it needs hooks and a brief. `--in-place --role orchestrator` exits 2 `role_requires_reparent`.
+
+**In place.** The process keeps running where it is.
+- **Needs:** a live claude or codex process and a known session id. Idle is not required.
+- **Writes** pane options on that one pane only: `@airship_unit`, `@airship_origin=adopted` and `@airship_host`.
+- **State records** `{server, socket, pane_id, pane_pid, origin: "adopted", in_place: true}`. Every read checks that `pane_pid` still matches. When it doesn't, the unit becomes `stopped` with the reason "adopted pane is gone" and is archived to history with its session id.
+- **The `AdoptedPane` handle allows:**
+  - `send-keys` through the ready gate (§3.6);
+  - bracketed paste (§3.6);
+  - `capture-pane`;
+  - on `stop`, killing the agent's process tree, leaves first, without touching the user's shell or pane.
+- **What works:** status, activity, `last_message`, `ctx_tokens`, `send`, `wait`, `ask` (identity resolves via §1 rule 1), answer delivery by `send-keys`, history, move and `stop`.
+- **What doesn't work:**
+  - hook-driven refresh;
+  - Codex context sizing and brief;
+  - tick restarts and permission `--apply` restarts.
+
+  Status shows these gaps as `caps: {refresh: false, restart: false}` with `caps_reason: "adopted in place: reparent to enable"`.
+- **`release`** removes the three pane options and the state file. Nothing is killed.
+
+**Reparent.** The unit restarts on the airship server under the same session.
+1. **Wait for the ready gate** (§3.6). `--wait S` polls every 10 s for up to S seconds (cap 4 h). Without `--wait`, a busy pane exits 5 `busy`. `--force` skips the wait, and the in-flight turn is lost.
+2. **Archive** a history record for the old pane, with `adopted_as: NAME`.
+3. **Kill** the agent's process tree only, sending TERM and then KILL, leaves first.
+   - If the agent was the pane's root process, the pane closes on its own server.
+   - Otherwise the user's shell stays, and airship never types into it.
+4. **Restart.** Run `start NAME --runtime R --role ROLE --resume <sid> --cwd <cwd>` on the airship server.
+   - The model, effort and ctx limit come from the old argv when they are readable, and from config defaults otherwise.
+   - Permission flags come from **this host's** policy, never from the old argv.
+5. **Return** `{unit, target, session_id, mode: "reparent", from: {server, pane_id}}` (cli.md §6.6).
+
+Reparenting is the only way to give an in-place unit full capabilities. The app runs `adopt … --wait 14400 --json` detached, with its log at `$AIRSHIP_HOME/jobs/adopt-<ts>.log` (app.md).
+
+### 2.7 Status additions
+
+Host:
+```json
+"tmux": {"version": "3.4",
+         "server": {"socket": "/tmp/tmux-1000/airship", "running": true, "pid": 812,
+                    "hosted_by": "app|launchd|systemd|cli", "service": "party.airship.tmux", "rehost_pending": false},
+         "watched": [{"name": "default", "socket": "/tmp/tmux-1000/default", "running": true, "panes": 6}],
+         "truncated": false}
+```
+
+Every unit gains:
+- `server`: `"airship"`, or the name of a watched server for in-place units;
+- `socket`;
+- `target`: always a valid argument to `attach`.
+
+---
+
+## 3. Decisions inbox
+
+### 3.1 Record
+
+Each decision is one file, `$AIRSHIP_HOME/decisions/<id>.json`, on the host where it was asked. Writes go through `store.update_json` under `decisions/.lock`.
+
+```json
+{"id": "d-7f3a2c91be04", "host": "box-a",
+ "asker": {"kind": "unit", "unit": "planner"},            // or {"kind":"external","label":"nightly-ci","caller_host":"studio","via_unit":null}
+ "created": 1792000000, "status": "open",                 // open | answered | moving
+ "question": "Ship the retry change behind a flag?", "recommendation": "Yes, flag defaults off",
+ "options": ["Yes, flag defaults off", "No, ship on"], "context": "Diff touches the queue worker.",
+ "answer": null, "answered": null, "answered_by": null,   // answered_by: {kind:"operator", client:"app|cli", host, tty?, ssh_client?}
+ "delivery": "pane",                                      // pane | poll
+ "delivered": false, "delivered_at": null, "delivered_via": null,   // send | hook_stop | hook_session_start | tick | poll
+ "moving_from_status": null, "moving_to": null}
+```
+
+The full field list (including `asker_live`, `age_s` and the `core` asker kind) is the `decision` shape in cli.md §9.1.
+
+- The id is `d-<12 hex>` (random), unique across hosts. Ids are not host-qualified, so commands that take an id also accept `--host`.
+- The `asker` is fixed at creation. `rename` rewrites `asker.unit` under the lock.
+
+### 3.2 Who may ask
+
+`airship ask --question Q --rec R [--option O]… [--context C] [--as LABEL] [--json]`
+
+| Caller (§1) | Result |
+|---|---|
+| Unit whose role is `lane` | exit 6 `lane_cannot_ask`, **even with `--as`**. Hint: end with `BLOCKED: <question> — recommend: <answer>`. |
+| Unit with `caps.inbox` (orchestrators, or agents started with `--cap +inbox`) | asker `{kind: "unit"}`. `--as` is ignored with warning `as_ignored`. The answer is typed into its pane. |
+| Unit without `caps.inbox` (a plain agent) | allowed only with `--as`. Asker `{kind: "external", label, via_unit}`. The answer comes back by polling only. |
+| External | `--as LABEL` is required, else exit 2 `as_required`. The answer comes back by polling only. |
+
+- Labels match `^[a-z0-9][a-z0-9._-]{0,31}$`.
+- An external answer is **never** typed into any pane.
+- On success the command returns `{decision, delivery: "pane"|"poll", hint}` (cli.md §6.8) and, in text mode, prints:
+  - for a unit asker: `queued <id>; the answer arrives as a message starting with [answer <id>]`;
+  - for an external asker: `poll with airship decisions get <id> --wait 3600`.
+
+### 3.3 Caps
+
+Every cap is checked before anything is written. A failed check changes nothing.
+
+| Limit | Value | Exit, code |
+|---|---|---|
+| `question` length | 200 characters (fixed) | 2 `field_too_long` (names the field and the cap) |
+| `--rec` length (required, non-empty) | 600 (fixed) | 2 `field_too_long`; empty → 2 `bad_args` |
+| `--context` length | 400 (fixed) | 2 `field_too_long` |
+| options | at most 6, each ≤ 200 (fixed) | 2 `field_too_long` |
+| open decisions per asker key (`unit:<name>` or `label:<label>`) | config `decisions.max_open` (5) | 6 `ask_cap`. Hint: batch related items into one decision, or make the call. |
+| open external decisions per host, across all labels | config `decisions.max_open_external` (20) | 6 `ask_cap_host` |
+| any field matching the forgery pattern (§3.7) | always | 6 `answer_forgery` |
+
+### 3.4 Answer
+
+```
+airship answer <id> (--text T | --accept | --choose N) [--host H] [--operator] [--json]
+airship answer --accept-all [--ids ID,…] [--asker A] [--host H|all] [--operator] [--json]
+```
+
+- **Text:** `--text` is stored verbatim. The only change is stripping trailing whitespace; inner newlines are kept.
+- **Accept:** `--accept` stores the recommendation text exactly.
+- **Choose:** `--choose N` stores `options[N-1]` exactly.
+- **Accept all:** `--accept-all` accepts every open decision on the target hosts (or only `--ids`, or only one `--asker`). Each one is reported as `answered` or `skipped`, with a reason.
+- **Errors:**
+  - an answered decision exits 6 with `already_answered`, and its delivery state is shown. Follow up with `send`.
+  - a `moving` decision exits 5 with `decision_moving`. The app queues the answer and retries it after the move (moves.md).
+- **Routing.** Without `--host`, the decision is looked up locally first, then across hosts. An id found on more than one host exits 9. A remote answer is forwarded with `AIRSHIP_CALLER` set (§1).
+- **Delivery.** After the record is written, delivery is attempted once right away (§3.5). The result reports `delivery: "sent"|"queued"|"poll"` with `reason` when queued (cli.md §6.8).
+
+### 3.5 Verbatim relay
+
+**The message** is `[answer <id>] Q: <question> — A: <answer>`.
+- When several answers are pending for one unit, they are joined in `answered` order by a single newline and delivered together.
+- Nothing is summarized, re-cased or reformatted. Stored text equals delivered text, byte for byte, apart from the transport rules below.
+
+**Channels** (inbox units only). A channel is used only when the ones before it can't deliver.
+
+| # | Channel | When | Runtime |
+|---|---|---|---|
+| 1 | **Send now** | at answer time, if the ready gate passes | any |
+| 2 | **Stop hook** | the unit is mid-turn. Its next Stop returns `{"decision":"block","reason":"Answers arrived while you were working:\n<messages>"}`. This channel beats the refresh request. | hooks (Claude) |
+| 3 | **SessionStart** | the unit was down, or is resuming. The answers are injected under "Answers received while you were away". | hooks (Claude) |
+| 4 | **Tick** | every fast tick (60 s) and every full tick, through the ready gate | any. For Codex this is the main path. |
+
+**Exactly once.** `delivery.claim(unit)` runs under `decisions/.lock`.
+1. It selects answered, undelivered decisions for the unit and marks them `delivered: true` with `delivered_via` and `delivered_at`, all **before** emitting.
+2. If the send fails its post-check (§3.6), it reverts them to `delivered: false`, and the next channel picks them up.
+3. Hooks mark the decisions, then write stdout.
+
+**Transport rules** (`Runtime.send` and `Runtime.submitted`, runtimes.md §10, which owns them):
+- **All typed text**, single- or multi-line: `load-buffer` from stdin and `paste-buffer -p -d` (bracketed paste, so newlines don't submit), wait 0.4 s (Claude) or 0.6 s (Codex), then `Enter`.
+- **Post-check, within 5 s:** the runtime confirms the submit (Claude: UserPromptSubmit after t0; Codex: the input box is empty and a turn started).
+  - If it isn't confirmed, send `Enter` once more and re-check for 5 s.
+  - If it still isn't confirmed, revert the claim and log `not_submitted`. airship never clears what is in the box.
+- **Hook channels** carry the text as JSON strings, unchanged.
+
+**Outside callers.** The answer reaches an external asker only through polling:
+- `decisions get <id> --wait S` blocks, checking every 2 s, until the status is `answered` (exit 0) or S runs out (exit 5 `not_answered`, with the still-open decision in `data`).
+- The first `get` that returns an answer sets `delivered_via: "poll"`.
+
+**Asker lifecycle**
+- **Stopped, exited or in history:** answers stay pending. Channel 3 or 4 delivers them when a unit with that name runs again, including after `history resume`.
+- **Live after a forget:** `decisions ls` marks a decision `asker_live: false` when no unit or history record of that name exists. It can still be answered, and the answer is kept.
+- **Moves:** an orchestrator's open and undelivered decisions travel with it as `moving` (moves.md §12.4).
+
+### 3.6 Ready gate, send and outbox
+
+`delivery.ready(unit) -> ""` means ready. Otherwise it returns the first reason that applies, in this order (the same order as runtimes.md §7; the `error.code` is in brackets):
+
+| Reason | Condition |
+|---|---|
+| `not running` (`not_running`) | dead pane, or exit line |
+| `moving` (`unit_moving`) | `@airship_move` is set |
+| `refreshing` (`refreshing`) | refresh `phase` is non-empty (runtimes.md §9) |
+| `dialog open` (`dialog_open`) | the adapter's `blocked()` returns a dialog (runtimes.md §6.3) |
+| `busy` (`busy`) | the adapter says a turn is active. Claude: hook state is not `idle` or `waiting` with `notify_type` `idle_prompt`. Codex: the rollout turn is open, or the busy indicator is on screen. |
+| `draft in input` (`draft_in_input`) | undimmed text sits in the input box. Dim text is the runtime's suggestion and counts as empty. |
+
+`airship send <[host:]unit> (--text T | --file F | --stdin) [--queue] [--json]` is agent_safe and works for any caller:
+- it runs the forgery check (§3.7) first;
+- if the gate passes it sends, with the §3.5 transport and post-check, and returns `result: "sent"`;
+- if the gate fails and `--queue` is set, it appends to `state.outbox[]` (at most 20 entries, else exit 6 `outbox_full`) and returns `result: "queued"` with the gate's `reason`;
+- if the gate fails without `--queue`, it exits 5 with the reason's code.
+
+The tick flushes the outbox in order through the gate, after answers. `send` never types into a pane that has a draft, and never presses Esc.
+
+### 3.7 Anti-spoofing
+
+Only core's own relay may produce answer messages.
+
+- **The pattern** is `(?i)\[\s*answer\b`, matched anywhere after whitespace is collapsed (cli.md §4.2). This is `policy.forbid_forgery(text)`, and a match raises exit 6 `answer_forgery`.
+- **Checked on:**
+  - `send` text and files, and outbox entries;
+  - `start --prompt` and `--prompt-file`;
+  - `restart --message`;
+  - `move --note`;
+  - every `ask` field;
+  - framework tick-check actions.
+- **Exempt:** answer text is not checked, because the operator wrote it.
+- **The relay path** (`delivery.deliver_answers`) is the only caller allowed to skip the check. It takes a `Decision` list, never free text.
+- **No answers from agents.** Agents can never answer (§1, exit 6 `operator_only`). The briefs say so (frameworks.md).
+
+### 3.8 Read commands and status
+
+```
+airship decisions ls [--host H|all] [--status open|answered|all] [--asker NAME] [--json]   # agent_safe
+airship decisions get <id> [--host H] [--wait S] [--json]                                  # agent_safe
+```
+
+- `ls` defaults to `--status open`, which includes `moving` decisions.
+- `status` carries the open and moving decisions per host as `decisions[]`, with `asker_live` and `age_s`.
+- Files older than `decisions.keep_days` (90) are pruned by the full tick, but only once they are answered and delivered.
+
+---
+
+## 4. Health tick
+
+### 4.1 Schedule
+
+`init` installs two scheduler entries (config.md owns the scheduler):
+- `airship tick --fast` every **60 s**;
+- `airship tick` every `tick.every_minutes` (default **10**).
+
+Both take `state/tick.lock` with a non-blocking flock. If a run already holds it, the new one exits 0 with `skipped: "locked"`.
+
+### 4.2 Per-unit order
+
+For each unit on this host, the tick goes through the steps in order and stops at the first one that acts:
+
+| # | Step | Tick | Rule |
+|---|---|---|---|
+| 1 | skip | both | Leased (`@airship_move`): `moving (<id>)`. Refresh phase set: `refreshing`. |
+| 2 | **restart** | full | The pane is dead or shows the exit line, and `caps.restart` and `auto` are on. The first sighting records `exited_seen`. After `tick.restart_after_minutes` (30) still down, the unit restarts with `--resume <sid>` and the message "Restarted by the airship tick after it exited." At most `tick.max_restarts` (3) per 6 h; after that the unit gets `restart_giveup`, an urgent notification, and no more restarts until `airship restart`. Never restarts in-place adoptees or a leased orchestrator after a reboot. |
+| 3 | **answers** | both | Pending answers through the gate (§3.5, channel 4). |
+| 4 | **outbox** | both | Flush in order (§3.6). |
+| 5 | **pending apply** | fast | `--apply idle` restarts once the gate passes (config.md). |
+| 6 | **blocked** | both | Re-run `blocked()` on units that have no hooks, and fire notifications (§5). |
+| 7 | **framework checks** | full | Covered in §4.3. |
+
+**Host-level steps** (full tick unless noted):
+- **Sweep:** dead oneshot and agent panes past a 60 s grace go to history. Frozen move sources are never swept.
+- **Move GC:** the moves.md §15.2 duties (auto-resume, self-heal, reservation TTL, retention).
+- **Status extras:** `status.collect` refresh when its TTL has expired (frameworks.md).
+- **Watched servers:** `blocked()` on `other` rows that have a runtime. This runs on both ticks.
+- **Pruning:** decisions (§3.8) and `events.jsonl` (§5.4).
+
+`airship auto <unit> off` disables steps 2 and 7 but keeps steps 3–6.
+
+### 4.3 Framework tick checks
+
+- The tick runs each enabled check whose `every_minutes` has elapsed. Each check gets one `tick.check` request covering its `applies_to` units that pass the ready gate.
+- **Limits on what a check may send:**
+  - at most one message per unit per tick;
+  - at least `ticks.min_gap_minutes` between framework messages to a unit, tracked in state as `framework_sent_at`.
+- **Actions** are `{unit, kind, text}`:
+  - `kind: "send"` is delivered as `[airship-tick HH:MM <check-id>] <text>` through the gate and the forgery check. If the gate fails, the action is dropped; it is never queued.
+  - `kind: "notify"` becomes a `framework` event (§5) with the check id as the dedupe key.
+- **A failing check** (crash, timeout, `ok: false`, or a forgery hit) is skipped for this tick. It is added to `status.framework.errors[]` and produces one notification per check per 24 h. Core steps are unaffected.
+
+### 4.4 Output
+
+```json
+{"host": "box-a", "fast": false, "actions": [
+  {"unit": "planner", "step": "answers", "result": "sent", "ids": ["d-7f3a2c91be04"]},
+  {"unit": "fix-login", "step": "restart", "result": "waiting", "detail": "exited 12 min ago; restart at 30"},
+  {"unit": "planner", "step": "framework", "check": "idle", "result": "skipped", "detail": "busy"}]}
+```
+
+`--dry-run` computes these actions and changes nothing.
+
+---
+
+## 5. Notifications
+
+### 5.1 Events
+
+The host where something happens appends one line to `$AIRSHIP_HOME/events.jsonl`:
+
+```json
+{"seq": 1042, "ts": 1792000123, "host": "box-a", "type": "blocked", "level": "urgent",
+ "unit": "planner", "title": "planner needs you", "body": "Bash(rm -rf dist) — Do you want to proceed?",
+ "key": "blocked:planner:9f2c…", "data": {"kind": "permission", "options": ["Yes", "No"], "fingerprint": "9f2c…"}}
+```
+
+- `seq` increases monotonically per host and is assigned under the events lock.
+- **Dedupe:** an event is written only if its `key` isn't already in `state/notified.json`, checked under the same lock. That means whichever path sees a condition first (the hook, the fast tick, `status` or `wait`) is the one that fires it.
+- A key is cleared when its condition clears. For example, a `blocked` key clears when the dialog's fingerprint disappears, so the same dialog showing up again later notifies again.
+
+| type | level | Key | Emitted by |
+|---|---|---|---|
+| `decision` | normal | `decision:<id>` | `ask` |
+| `blocked` | urgent | `blocked:<unit>:<fingerprint>` | the Claude Notification hook (state `waiting`, `notify_type` not `idle_prompt`/`auth_success`), the fast tick, `status`, `wait`. Covers units and agent `other` rows. Kinds: `permission`, `question`, `trust`, `login`, `bypass_confirm` (runtimes.md). |
+| `exited` | normal | `exited:<unit>:<started>` | the tick, on first sighting of an exit |
+| `restarted` | quiet | `restarted:<unit>:<ts>` | the tick |
+| `restart_giveup` | urgent | `giveup:<unit>` | the tick |
+| `refreshed` / `refresh_giveup` | quiet / normal | `refresh:<unit>:<ts>` | refresh (frameworks.md) |
+| `stop_failure` | normal | `stopfail:<unit>:<ts>` | Claude StopFailure hook |
+| `move` | `frozen` urgent; `rolled_back` and `release_pending` normal; `moved` quiet | `move:<id>:<state>` | moves.md |
+| `framework` | normal | `fw:<check>:<unit>:<key>` | tick check `notify` actions |
+| `framework_error` | normal | `fwerr:<check>:<day>` | the tick |
+| `permission_changed` | normal | `perm:<host>:<changed_at>` | config.md (CLI, file edit, another machine) |
+
+**App-only events** come from polling state and are not written by hosts:
+- host unreachable for more than 30 s;
+- low memory below 15 %.
+
+### 5.2 Channels
+
+| Channel | How | When |
+|---|---|---|
+| **App** | reads `events[]` from each host's status (the events after the last `seq` it saw per host) and posts a UNNotification. If notifications are denied it falls back to `osascript` (app.md). | always, while it runs |
+| **Desktop** | `osascript display notification` on macOS, after a GUI session check (`launchctl managername` = `Aqua`); `notify-send` on Linux when a display is available | `notify.desktop: "auto"` (default): only when no app has read this host's status in the last 60 s. `true` always fires; `false` never does. |
+| **Command** | `notify.command` argv, spawned detached with the event JSON on stdin and a 10 s timeout. Failures go to `logs/airship.log`. | each event at or above `notify.command_level` (default `normal`). Pushed to every host through `host.json`, for phone push from headless hosts. |
+
+- **App seen.** Every app spawn sets `AIRSHIP_CLIENT=app`, which the CLI forwards to remote hosts. When a `status` call (including `status --watch` frames) comes from an `app` client, each host it reads records `state/app_seen.json` with the timestamp, and that is how `"auto"` suppresses duplicate desktop popups.
+- **Quiet** events never use the desktop or command channels; the app shows them without sound.
+
+### 5.3 Answering a dialog without a terminal
+
+```
+airship dialog <[host:]unit|server:pane>                                  # agent_safe: returns blocked{} or null
+airship dialog <target> --choose N --fingerprint F --operator             # operator-only (§1)
+```
+
+1. `--choose` re-captures the screen first. It types only if the live fingerprint equals `F`; otherwise it exits 5 `dialog_changed`.
+2. It sends the option digit with `send-keys -l`, without `Enter`.
+3. It confirms the dialog is gone within 3 s. If it isn't, it exits 1 with the current screen's last line.
+4. On a foreign pane it requires an in-place adopt first; otherwise it exits 6 `not_managed`.
+5. The action is written to `audit.jsonl`.
+
+### 5.4 Retention
+
+The full tick trims `events.jsonl` to the last 2,000 lines or 7 days, whichever is fewer. `notified.json` entries are dropped when their condition clears, or after 7 days.
+
+---
+
+## 6. Config keys
+
+All keys are optional. config.md owns the schema.
+
+```json
+"tmux":      {"socket": "airship", "watch": ["default"], "history_limit": 50000, "capture_budget": 40},
+"decisions": {"max_open": 5, "max_open_external": 20, "keep_days": 90},
+"tick":      {"every_minutes": 10, "fast_seconds": 60, "restart_after_minutes": 30, "max_restarts": 3},
+"notify":    {"desktop": "auto", "command": null, "command_level": "normal"}
+```
+
+Field-length limits for `ask` are fixed, not config (cli.md §4.2).
+
+## 7. Code layout
+
+```
+airship/host/tmux.py       Server (airship socket), ForeignServer (read-only), AdoptedPane, socket resolution, argv recorder seam
+airship/host/server.py     ensure / rehost / status; launchd, systemd and cli hosting
+airship/core/policy.py     caller resolution (§1), operator guard, audit.jsonl, forbid_forgery, asker rules
+airship/core/others.py     other-row discovery and capture budget
+airship/core/adopt.py      in-place, reparent, release
+airship/core/decisions.py  record, ask, answer, ls/get/wait, caps, park hooks for moves
+airship/core/delivery.py   ready gate, claim/revert, send, outbox, deliver_answers
+airship/core/tick.py       fast and full tick, per-unit steps, framework check runner
+airship/core/notify.py     events.jsonl, dedupe, channels, app_seen
+```
+
+## 8. Tests (part of the e2e gate; stdin closed; assertions on JSON and exit codes)
+
+**tmux**
+- Per-test `-L` sockets, plus a fake default server at `-S $TMUX_TMPDIR/tmux-$UID/default`.
+- A stub Claude started by hand on the fake default server shows as an `other` row with `runtime: "claude"`. `send` to it exits 6.
+- After an in-place adopt, `send` lands. After `release`, the pane is an `other` row again.
+- `adopt --reparent` keeps the session id and runs on the airship server.
+- The argv recorder sees zero write verbs on a foreign socket before adopt.
+- The CLI run inside an airship pane still reads the real default server.
+- A dead default server reports `running: false` and nothing is started.
+- `server ensure` with no service records `hosted_by: "cli"`.
+
+**Decisions**
+- A lane asking exits 6, with and without `--as`.
+- An agent with no inbox and no `--as` exits 2 `as_required`. With `--as` it gets `delivery: "poll"`.
+- The per-asker cap and the per-host external cap each exit 6, and no file is written.
+- A field matching the forgery pattern (e.g. `[answer d-…`, `[ ANSWER x`) exits 6 on `ask`, `send`, `start --prompt`, `restart --message`, `move --note`, and is dropped from a tick action.
+- `answer` from a managed pane exits 6 `operator_only`, including through `env -u TMUX -u AIRSHIP_UNIT` (the ancestry rule). An external caller without `--operator` exits 2.
+- **Byte-exact delivery** in the stub's received log over all four channels, including a multi-line answer through bracketed paste.
+- **Concurrency:** the Stop hook, the fast tick and `answer` race on one unit, and every answer is delivered exactly once.
+- A post-check failure (the stub `@nosubmit` directive) reverts the claim, and the tick delivers later.
+- An external `ask --as nightly` then `decisions get --wait` round-trips, and no pane receives the text.
+- Answering a `moving` decision exits 5.
+
+**Tick**
+- An exited orchestrator restarts after the grace period with the same session id. After `max_restarts`, `restart_giveup` fires once.
+- `auto off` keeps answer delivery.
+- A framework check that crashes leaves answers and restarts working and fires one `framework_error`.
+- A framework message inside `min_gap` is not sent.
+
+**Notifications**
+- A stub `@dialog permission` produces `needs_you` and exactly one `notify.command` call per fingerprint across the hook, fast tick and status paths. The same dialog reappearing after it clears notifies again.
+- `dialog --choose` with a stale fingerprint exits 5.
+- With `app_seen` fresh, `desktop: "auto"` fires no desktop popup.

@@ -1,0 +1,72 @@
+#!/usr/bin/env python3
+"""Local, byte-transparent sshd substitute; it never invokes OpenSSH."""
+import fcntl
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+
+def main():
+    args = sys.argv[1:]
+    original = args[:]
+    operation = None
+    tty = False
+    while args and args[0].startswith("-"):
+        flag = args.pop(0)
+        if flag in ("-o", "-p", "-l", "-S", "-i", "-F", "-J"):
+            args.pop(0)
+        elif flag == "-O":
+            operation = args.pop(0)
+        elif flag in ("-t", "-tt"):
+            tty = True
+        elif flag not in ("-T", "-q", "-n") and not flag.startswith("-o"):
+            return 255
+    alias = args.pop(0).split("@")[-1] if args else ""
+    root = Path(os.environ["AIRSHIP_E2E_CLUSTER"])
+    hosts = json.loads((root / "cluster.json").read_text())
+    rc, incoming, outgoing = 255, b"", b""
+    if alias not in hosts:
+        sys.stderr.write("ssh: Could not resolve hostname\n")
+    elif operation in ("check", "exit"):
+        rc = 0
+    elif (root / "faults" / ("down-" + alias)).exists():
+        sys.stderr.write("ssh: Connection refused\n")
+    else:
+        env = hosts[alias]
+        if tty:
+            env["AIRSHIP_SHIM_TTY"] = "1"
+        slow = root / "faults" / ("slow-" + alias)
+        if slow.exists():
+            time.sleep(float(slow.read_text()))
+        flaky = root / "faults" / ("flaky-" + alias)
+        fail = False
+        if flaky.exists():
+            with flaky.open("r+") as stream:
+                fcntl.flock(stream, fcntl.LOCK_EX)
+                remaining = int(stream.read())
+                fail = remaining > 0
+                stream.seek(0)
+                stream.write(str(max(remaining - 1, 0)))
+                stream.truncate()
+        if not fail:
+            incoming = sys.stdin.buffer.read()
+            cp = subprocess.run(["/bin/sh", "-c", " ".join(args)], cwd=env["HOME"], env=env,
+                                input=incoming, capture_output=True)
+            outgoing, rc = cp.stdout, cp.returncode
+            sys.stderr.buffer.write(cp.stderr)
+            cut = root / "faults" / ("cut-" + alias)
+            if cut.exists():
+                outgoing, rc = outgoing[:int(cut.read_text())], 255
+            sys.stdout.buffer.write(outgoing)
+    with (root / "ssh.log").open("a") as stream:
+        fcntl.flock(stream, fcntl.LOCK_EX)
+        stream.write(json.dumps({"ts": time.time(), "alias": alias, "argv": original,
+                                 "rc": rc, "in_bytes": len(incoming), "out_bytes": len(outgoing)}) + "\n")
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main())

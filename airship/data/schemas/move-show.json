@@ -1,0 +1,238 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "airship/v1/move-show",
+  "title": "`move show` and `move ls` data (cli.md §6.9)",
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "src_record": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "dst_record": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "report": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "events": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "ts": {
+            "type": "integer"
+          },
+          "host": {
+            "type": "string"
+          },
+          "phase": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "msg": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "phases": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "ms": {
+            "type": "integer"
+          }
+        }
+      }
+    },
+    "recovery": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "command": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  },
+  "required": [
+    "id"
+  ],
+  "$defs": {
+    "move_row": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "unit": {
+          "type": "string"
+        },
+        "from": {
+          "type": "string"
+        },
+        "to": {
+          "type": "string"
+        },
+        "phase": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "enum": [
+            "active",
+            "rolled_back",
+            "frozen",
+            "release_pending",
+            "done"
+          ]
+        },
+        "outcome": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "started": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "updated": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "hint": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id"
+      ]
+    },
+    "data_move_show": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "src_record": {
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "dst_record": {
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "report": {
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "events": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "ts": {
+                "type": "integer"
+              },
+              "host": {
+                "type": "string"
+              },
+              "phase": {
+                "type": "string"
+              },
+              "status": {
+                "type": "string"
+              },
+              "msg": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "phases": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "ms": {
+                "type": "integer"
+              }
+            }
+          }
+        },
+        "recovery": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "label": {
+                "type": "string"
+              },
+              "command": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "required": [
+        "id"
+      ]
+    },
+    "data_move_ls": {
+      "type": "object",
+      "properties": {
+        "moves": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/move_row"
+          }
+        }
+      },
+      "required": [
+        "moves"
+      ]
+    }
+  }
+}

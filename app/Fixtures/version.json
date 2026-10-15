@@ -1,0 +1,10 @@
+{
+  "schema": "airship/v1",
+  "ok": true,
+  "command": "version",
+  "data": {
+    "version": "1.0.0",
+    "schema": "airship/v1"
+  },
+  "warnings": []
+}

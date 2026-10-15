@@ -1,0 +1,13 @@
+# Airship macOS client
+
+Read `../docs/spec/app.md`, `00-architecture.md` and `cli.md`. macOS 15+, SwiftUI, pinned libghostty-spm. The app is a thin client: only `CLI.swift` and `Feed.swift` spawn local airship commands. Set `AIRSHIP_CLIENT=app` for every CLI invocation. Terminal attachment goes through `airship attach`; the only direct tmux caller is `TmuxHost.runServer`, in launchd helper mode.
+
+`Model.swift` tolerates missing and unknown fields. `Store.swift` applies feed frames, caches on-demand reads, and routes actions. Preserve exact answers and persist answers queued during a move. Every failure shows message, hint and a copyable command. Permission badges remain visible in every host header, with amber reserved for attention and unattended. Permission changes use CLI dry runs and typed host confirmation.
+
+Tokens (colour for light and dark, type, spacing, radius, elevation, motion) live in `DesignSystem/Tokens.swift` under the `P` namespace, components in the other `DesignSystem/` files (`docs/design/system.md`); every button comes from `AButton` / `AIconButton` / `AConfirm`, never a stock style. Status shapes live in `Activity.swift`. The Apex brand mark lives in `Icon/Mark.swift` and `brand/`. Render icons from `app/` with `swiftc -O -o .build/render-icon Icon/Mark.swift Icon/render.swift && .build/render-icon`. Keep terminal licenses and notices. Use synthetic fixtures only; regenerate them with `python3 Fixtures/generate.py`.
+
+Checks: `swift build`, `swift test`. GUI clipboard coverage is opt-in with `AIRSHIP_GUI_TESTS=1 swift test --filter TerminalClipboardTests`; normal tests need no window, real host, tmux server or runtime session.
+
+Preview: `AIRSHIP_MOCK=1 AIRSHIP_PREVIEW=1 AIRSHIP_APPEARANCE=dark AIRSHIP_SNAPSHOT=/tmp/airship.png .build/debug/Airship`. Resolve the binary with `swift build --show-bin-path` when the toolchain uses a different build layout. `AIRSHIP_PREVIEW_SCREEN=<name>` picks a screen (`AIRSHIP_PREVIEW_LIST=1` lists them) and `Preview/render-all.sh <dir>` renders all of them light and dark, small and large; the switches are documented in `../docs/spec/app.md` §18. Mock mode must never run an agent session.
+
+Build tests: `AIRSHIP_APP_DEST="$(mktemp -d)" ./build.sh --no-open`. `AIRSHIP_SIGN_ID` defaults to ad-hoc; set it explicitly for stable signing. `AIRSHIP_BUNDLE_ID`, `AIRSHIP_APP_DEST` and `AIRSHIP_APP_NAME` support isolated test bundles. Never replace a real installed app or touch launchd during a test. CLI smoke tests use throwaway `HOME` and `AIRSHIP_HOME`, `init --no-scheduler` and explicit disposable tmux sockets. The app never auto-enables login startup and never installs a helper outside the CLI's recorded install flow.

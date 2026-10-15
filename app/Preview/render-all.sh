@@ -1,0 +1,71 @@
+#!/bin/zsh
+# Render every preview screen × light/dark × small/large into a directory, headlessly, in mock mode.
+#   Preview/render-all.sh [--no-build] [--screens a,b,…] [--appearances light,dark] [--sizes small,large]
+#                         [--jobs N] [--delay SECONDS] <out-dir>
+# Files are named <screen>-<appearance>-<size>.png. Screens come from the app itself
+# (AIRSHIP_PREVIEW_LIST=1); see docs/spec/app.md §18. Mock mode starts no CLI, tmux server or agent.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+build=1 screens= appearances="light,dark" sizes="small,large" jobs=1 delay= out=
+usage() { print -u2 'usage: render-all.sh [--no-build] [--screens a,b] [--appearances light,dark] [--sizes small,large] [--jobs N] [--delay S] <out-dir>'; exit 2; }
+while (( $# )); do
+  case "$1" in
+    --no-build) build=0; shift ;;
+    --screens) [[ $# -ge 2 ]] || usage; screens=$2; shift 2 ;;
+    --appearances) [[ $# -ge 2 ]] || usage; appearances=$2; shift 2 ;;
+    --sizes) [[ $# -ge 2 ]] || usage; sizes=$2; shift 2 ;;
+    --jobs) [[ $# -ge 2 ]] || usage; jobs=$2; shift 2 ;;
+    --delay) [[ $# -ge 2 ]] || usage; delay=$2; shift 2 ;;
+    -*) usage ;;
+    *) [[ -z "$out" ]] || usage; out=$1; shift ;;
+  esac
+done
+[[ -n "$out" ]] || usage
+[[ "$jobs" =~ '^[1-9][0-9]*$' ]] || { print -u2 "invalid --jobs: $jobs"; exit 2; }
+mkdir -p "$out"; out=$(cd "$out" && pwd)
+
+if (( build )); then swift build >/dev/null; fi
+bin="$(swift build --show-bin-path)/Airship"
+[[ -x "$bin" ]] || { print -u2 "no binary at $bin"; exit 1; }
+
+# Previews never touch the user's defaults or support files: a throwaway HOME per run.
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/airship-render.XXXXXXXX")
+trap 'rm -rf "$scratch"' EXIT
+
+if [[ -z "$screens" ]]; then
+  screens=$(AIRSHIP_MOCK=1 AIRSHIP_PREVIEW=1 AIRSHIP_PREVIEW_LIST=1 HOME="$scratch" CFFIXED_USER_HOME="$scratch" AIRSHIP_HOME="$scratch/.airship" "$bin" </dev/null 2>/dev/null | cut -f1 | paste -sd, -)
+fi
+[[ -n "$screens" ]] || { print -u2 'no screens listed'; exit 1; }
+
+render_one() {
+  local screen=$1 appearance=$2 size=$3 file="$out/$1-$2-$3.png"
+  local -a extra=()
+  [[ -n "$delay" ]] && extra=(AIRSHIP_SNAPSHOT_DELAY="$delay")
+  if env AIRSHIP_MOCK=1 AIRSHIP_PREVIEW=1 AIRSHIP_PREVIEW_SCREEN="$screen" AIRSHIP_APPEARANCE="$appearance" AIRSHIP_SIZE="$size" \
+       AIRSHIP_SNAPSHOT="$file" HOME="$scratch" CFFIXED_USER_HOME="$scratch" AIRSHIP_HOME="$scratch/.airship" "${extra[@]}" "$bin" </dev/null >/dev/null 2>&1 && [[ -s "$file" ]]; then
+    print "rendered $screen $appearance $size"
+  else
+    print -u2 "FAILED  $screen $appearance $size"; return 1
+  fi
+}
+
+failed=0 total=0
+typeset -a pids
+for screen in ${(s:,:)screens}; do
+  for appearance in ${(s:,:)appearances}; do
+    for size in ${(s:,:)sizes}; do
+      (( ++total ))
+      if (( jobs > 1 )); then
+        render_one "$screen" "$appearance" "$size" &
+        pids+=($!)
+        if (( ${#pids} >= jobs )); then wait ${pids[1]} || (( ++failed )); pids=(${pids[2,-1]}); fi
+      else
+        render_one "$screen" "$appearance" "$size" || (( ++failed ))
+      fi
+    done
+  done
+done
+for pid in $pids; do wait $pid || (( ++failed )); done
+print "$((total - failed)) of $total renders in $out"
+(( failed == 0 ))

@@ -1,0 +1,40 @@
+{
+  "schema": "airship/v1",
+  "ok": true,
+  "command": "move check",
+  "data": {
+    "unit": "studio:build-auth",
+    "from": "studio",
+    "hosts": {
+      "box-a": {
+        "verdict": "warn",
+        "headline": "Permission mode changes",
+        "checks": [
+          {
+            "id": "dest.permissions",
+            "level": "warn",
+            "title": "Destination reviews tools",
+            "detail": "The destination reviewer may approve routine commands.",
+            "remedy": "Review destination permissions."
+          },
+          {
+            "id": "repo.workspace",
+            "level": "pass",
+            "title": "Workspace ready"
+          }
+        ]
+      },
+      "box-b": {
+        "verdict": "ok",
+        "checks": [
+          {
+            "id": "repo.workspace",
+            "level": "pass",
+            "title": "Workspace ready"
+          }
+        ]
+      }
+    }
+  },
+  "warnings": []
+}

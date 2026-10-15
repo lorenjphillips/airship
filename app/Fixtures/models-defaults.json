@@ -1,0 +1,67 @@
+{
+  "schema": "airship/v1",
+  "ok": true,
+  "command": "models defaults",
+  "data": {
+    "role_runtimes": {
+      "agent": "claude",
+      "lane": "codex",
+      "orchestrator": "claude"
+    },
+    "runtimes": {
+      "claude": {
+        "agent": {
+          "model": "example-model",
+          "effort": "high",
+          "ctx_window": 400000,
+          "ctx_limit": 280000
+        },
+        "lane": {
+          "model": "example-model",
+          "effort": "high",
+          "ctx_window": 400000,
+          "ctx_limit": 280000
+        },
+        "orchestrator": {
+          "model": "example-model",
+          "effort": "high",
+          "ctx_window": 400000,
+          "ctx_limit": 280000
+        },
+        "default": {
+          "model": "example-model",
+          "effort": "high",
+          "ctx_window": 400000,
+          "ctx_limit": 280000
+        }
+      },
+      "codex": {
+        "agent": {
+          "model": "example-model",
+          "effort": "high",
+          "ctx_window": 400000,
+          "ctx_limit": 280000
+        },
+        "lane": {
+          "model": "example-model",
+          "effort": "high",
+          "ctx_window": 400000,
+          "ctx_limit": 280000
+        },
+        "orchestrator": {
+          "model": "example-model",
+          "effort": "high",
+          "ctx_window": 400000,
+          "ctx_limit": 280000
+        },
+        "default": {
+          "model": "example-model",
+          "effort": "high",
+          "ctx_window": 400000,
+          "ctx_limit": 280000
+        }
+      }
+    }
+  },
+  "warnings": []
+}

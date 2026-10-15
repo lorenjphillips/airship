@@ -1,0 +1,68 @@
+{
+  "schema": "airship/v1",
+  "ok": true,
+  "command": "move show mv frozen",
+  "data": {
+    "id": "mv-frozen",
+    "events": [
+      {
+        "ts": -600,
+        "phase": "preflight",
+        "msg": "Checks passed"
+      },
+      {
+        "ts": -540,
+        "phase": "transfer",
+        "msg": "Copied 2.1 MB"
+      },
+      {
+        "ts": -500,
+        "phase": "start",
+        "msg": "Session resumed on box-b"
+      },
+      {
+        "ts": -480,
+        "phase": "verify",
+        "status": "failed",
+        "msg": "Destination unreachable: box-b did not answer within 10 s"
+      }
+    ],
+    "phases": [
+      {
+        "name": "quiesce",
+        "ms": 2100
+      },
+      {
+        "name": "freeze",
+        "ms": 140
+      },
+      {
+        "name": "snapshot",
+        "ms": 1200
+      },
+      {
+        "name": "transfer",
+        "ms": 4800
+      },
+      {
+        "name": "prepare",
+        "ms": 700
+      },
+      {
+        "name": "start",
+        "ms": 2600
+      }
+    ],
+    "recovery": [
+      {
+        "label": "resume",
+        "command": "airship move resume mv-frozen"
+      },
+      {
+        "label": "roll back",
+        "command": "airship move rollback mv-frozen --dest-down=box-b --operator"
+      }
+    ]
+  },
+  "warnings": []
+}

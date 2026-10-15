@@ -1,0 +1,598 @@
+# Airship.app
+
+The macOS app is a thin client over the local `airship` CLI. It answers one question at a glance, "does anything need me?", and lets the operator act without opening a terminal. It has no logic of its own for hosts, tmux, ssh, git or runtimes. Every read and every action is an `airship … --json` call.
+
+Related specs: `00-architecture.md` (parts and data flow), `cli.md` (commands, envelope, exit codes, output shapes), `config.md` (keys the Settings window edits; permission modes and their copy, §6), `tmux-and-decisions.md` (server hosting, other panes, adopt, decisions, dialogs, notification events), `moves.md` (move protocol, preflight report, states), `frameworks.md` (`framework describe`, chips), `runtimes.md` (models roster), `testing.md` (fixtures, app CI leg).
+
+Visual and interaction authority: [docs/design/system.md](../design/system.md). Its tokens, controls, brand, keyboard table and onboarding override the visual descriptions here.
+
+Scope: macOS 15+, distributed as a signed and notarized GitHub Releases DMG or built from source (`app/build.sh`). The CLI supports Linux hosts; the app does not run on Linux.
+
+---
+
+## 1. Principles
+
+1. **Thin client.** The app spawns only the local CLI. It never runs `ssh`, `tmux`, `git` or `gh` itself. The one exception is `Airship --tmux-server`, the launchd helper in §11.
+2. **Small is the feature.** One window: a sidebar list with an optional embedded terminal on the right. A Settings window and sheets. Nothing else.
+3. **Every field is optional.** `Model.swift` decodes `airship/v1` with every property optional and unknown keys ignored. A missing field hides that part of the UI and never fails decoding.
+4. **Branch on strings, not numbers.** The app reacts to `error.code` and `error.details.outcome`, never to numeric exit codes.
+5. **Nothing silent.** Every failed action shows the envelope's `message` and `hint`, with a "Copy command" button whenever the hint contains a command.
+6. **Operator identity.** Every spawn sets `AIRSHIP_CLIENT=app`. Operator-only commands get their explicit flag (`--operator` or `--confirm "<phrase>"`). The audit log records `client: "app"`, and permission records show `changed_by: "operator (app)"`.
+
+---
+
+## 2. Data flow
+
+### 2.1 Locating the CLI
+The app uses the first of these that exists and is executable:
+1. `AIRSHIP_CLI` env;
+2. Settings → General → "CLI path" override;
+3. `$AIRSHIP_HOME/bin/airship`, where `AIRSHIP_HOME` is taken from the env, falling back to `~/.airship`.
+
+It never looks up `PATH`, because GUI apps don't inherit the login shell's PATH. The wrapper at `~/.airship/bin/airship` already pins an absolute Python 3.12+.
+
+At launch, and when the CLI path changes, the app runs `airship version --json`. If `data.schema != "airship/v1"` or `data.version` is below the app's `MIN_CLI` constant, the app shows the "Update the CLI" state (§4).
+
+### 2.2 The status feed (one long-lived process)
+The app keeps exactly one feed process:
+
+```
+airship status --host all --watch --interval 5 --json
+```
+
+- **Output.** The process writes standard event envelopes to stdout, one line per event (`cli.md` §2.4): `{"schema":"airship/v1","command":"status","host":"<invoking host>","event":{…}}`, where `event` is one of:
+  - `{"type":"host","host":"box-a","ts":…,"data":{…one status.hosts[] object…}}`, a full frame for one host, sent only when that host's status changed;
+  - `{"type":"host_beat","host":"box-a","ts":…}`, sent when nothing changed;
+  - `{"type":"host_error","host":"box-a","ts":…,"error":{code,message,hint}}`, for unreachable or failing hosts.
+- **Remote hosts.** For each remote host, the controller's watch holds one long-lived `ssh … .airship/bin/airship status --watch` stream instead of spawning Python per interval. This is a `cli.md` §2.4 contract.
+- **Refresh now.** Writing a line (`refresh\n`) to the feed's stdin asks for an immediate frame from every host. The app does this after every action. EOF on stdin is ignored and does not end the watch.
+- **Restarts.** If the feed exits, the app restarts it with backoff 1, 2, 5, 10, 10… s. While it is down, the header shows "Reconnecting…", and every row keeps its last state drawn as stale (§6.2).
+- **Interval.** The interval is 5 s while the window is visible, and 15 s when it is hidden, or the screen is locked. The feed is restarted with the new interval when this changes, at most once per 30 s.
+- **Decoding.** Frames are decoded off the main actor. A frame is applied only if its hash differs from that host's last frame.
+
+### 2.3 Cost budget
+These budgets are asserted in `testing.md` (the app leg plus the e2e harness with 3 fake hosts and 20 units):
+
+| Item | Budget |
+|---|---|
+| Processes alive in steady state | 1 local `airship` (feed), plus 1 ssh per remote host on the shared ControlMaster |
+| Feed CPU on the app host | ≤ 1 % averaged over 60 s at a 5 s interval |
+| Per-host status work per interval | ≤ 150 ms CPU, ≤ 40 pane captures (the host sets `truncated:true` beyond that) |
+| Frame size | ≤ 256 KB per host; history is capped at the last 20 entries per host in status |
+| App main-thread work per frame | ≤ 4 ms (diff-applied; no full list rebuild) |
+| Actions | one-shot `airship <cmd> --json`, max 4 concurrent, 30 s timeout (120 s for `start`, `adopt`, `host add`, `init`) |
+
+### 2.4 On-demand reads (never in the feed)
+| Read | Command | Cache |
+|---|---|---|
+| Inventory | `airship host ls --json` | until a host command succeeds |
+| Roles, tiers, settings schema | `airship framework describe --json` | until `framework use` or a `status.framework.identity` change |
+| Frameworks | `airship framework ls --json` | when Settings opens |
+| Roster | `airship models ls --host <id> --json` | 60 s, per host |
+| Effective defaults | `airship models defaults --host <id> --json` | 60 s, per host |
+| Preflight | `airship move check <host:unit> --to all --json` | for the duration of a drag |
+| Move detail | `airship move show <id> --json` | on hover, 5 s |
+| Evacuate plan | `airship evacuate <host> --dry-run --json` | when the sheet opens |
+| Doctor | `airship doctor --host <id> --json` | on demand |
+
+### 2.5 Long operations
+Moves, evacuations and adopts that wait (`adopt --wait`) run detached. The app passes `--detach` where the command has it. For `adopt --wait` it spawns the process with output to `$AIRSHIP_HOME/jobs/adopt-<ts>.log`, never a pipe, so quitting the app never kills the job. Progress always comes from the feed: `unit.move{}`, `host.moves[]`, and the adopting state of an `other` row.
+
+### 2.6 Wake and sleep
+- **On `NSWorkspace.didWakeNotification`:** restart the feed, then run `airship tick --json`. This lets a move driver whose host slept resume, per `moves.md` §15.2.
+- **Idle-sleep assertion:** held while any move whose driver is the app's host is in `freeze`, `snapshot` or `transfer`.
+- **No double notifications:** because every spawn carries `AIRSHIP_CLIENT=app`, each host the feed reads records `state/app_seen.json`, and that host's `notify.desktop: "auto"` channel stays quiet while an app has read it in the last 60 s (`tmux-and-decisions.md` §5.2). The app needs no heartbeat file of its own.
+
+---
+
+## 3. Window layout
+
+```
+┌───────────────────────────────┬──────────────────────────────────────┐
+│ Needs you (2)                 │  planner · box-a            ↻  ✕     │
+│  ▸ decision card              │                                      │
+│  ▸ dialog card                │   embedded terminal (Ghostty)        │
+│ studio · this Mac  [Asks first]│   running: airship attach box-a:planner│
+│  ● planner        idle  42%   │                                      │
+│  ◌ build-42       working     │                                      │
+│  Other panes · 3   History · 7│                                      │
+│ box-a  [! Unattended]  ▮▮▯ mem│                                      │
+│  …                            │                                      │
+│ + Orchestrator + Lane + Agent │                                      │
+│ 1 host unattended             │                                      │
+└───────────────────────────────┴──────────────────────────────────────┘
+```
+
+- The title bar is hidden and the list runs up under it. The terminal pane opens on row click and closes with ⌘W; closing only detaches.
+- Text is 13 pt for rows and 11 pt for metadata, with monospaced digits. The only borders are hairlines and the decision card.
+- When the sidebar is narrow, footer labels shorten, then collapse into one "New" menu.
+
+---
+
+## 4. First run and empty states
+
+The app checks these in order and shows the first one that fails as a full-sidebar state. Each state has one primary button and a "Check again" button.
+
+| # | Condition | Screen | Primary action |
+|---|---|---|---|
+| 1 | CLI not found (§2.1) | "Install the airship CLI", showing the install command from the README in a copyable block, and the paths that were searched | Check again |
+| 2 | CLI too old or schema mismatch | "Update the CLI (found 0.9.2, needs ≥ 1.0)" | Copy update command |
+| 3 | `airship doctor --json` reports fail `tmux.missing` or `tmux.version` | "tmux not found" / "tmux 3.2 or newer needed", with the remedy from the check. This replaces the old spin loop. | Check again |
+| 4 | Not set up (`airship doctor --json` reports fail `init.missing`: no `$AIRSHIP_HOME` layout or no scheduler entry) | "Set up this Mac". The body explains that it creates `~/.airship`, installs the tick scheduler, and that agents will **ask before running commands**; unattended stays off. A toggle, on by default, reads "Host the tmux server from Airship.app (stops repeated macOS privacy prompts)". | **Set up** runs `airship init --json`, then `airship server rehost app --json` if the toggle is on. The app combines `init.data.files_outside_home` and `server rehost.data.files_outside_home` to list every file written outside `~/.airship`. |
+| 5 | Initialized, no units on any host | A normal host list, plus an inline card: "Nothing running yet." | **Start an agent** (opens + Agent) · **Take the tour** (`airship tour --json`, using the stub runtime) · **Add a machine** (§5.3) |
+
+Login at startup is off by default. It is a toggle in Settings → General.
+
+---
+
+## 5. Hosts
+
+### 5.1 Host list
+- The section order comes from `host ls --json`, which follows config order. The app's own host is marked "this Mac" and comes first. The legacy alias-to-host mapping is gone; ids and labels come from inventory.
+- Each section shows:
+  1. **Header:** the label (and the id if it differs), the reachability glyph, a memory meter from `metrics.mem_free_pct` that turns red below 15 %, capacity `2/4 · heavy 1/1` from status, and the **permission badge** (§7).
+  2. **Units,** grouped Orchestrators, then Lanes, then Agents (by `role`), each sorted by name.
+  3. **Arriving** rows for moves heading to this host.
+  4. **Other panes · N,** collapsed (§6.4).
+  5. **History · N,** collapsed. Click resumes (`history resume <id> --host h`, then opens the terminal); the trash icon forgets (`history forget <id>`).
+- **Header menu:** Permissions…, Models & context…, Evacuate <host>…, Run doctor, Reap finished lanes (`reap --host h`), Remove host….
+- **Unreachable host:** after 2 missed intervals every glyph turns dashed and the header reads "not reporting · 40 s". The last frame stays visible, dimmed.
+
+### 5.2 Framework banner
+A banner across the list top appears when `status.framework.warnings[]` contains `framework_missing` or `framework_incompatible`: "Framework 'mine' not found on box-a: running core only (no lane roles)". It has an "Open Settings" link.
+
+### 5.3 Add host sheet
+- **Fields:** id (`[a-z0-9-]`), ssh alias, label (optional), and permission mode (radio cards as in §7, default **Asks first**).
+- The sheet runs `airship host add <id> --ssh <alias> [--label L] [--permissions MODE --confirm "<phrase>"] --json` and renders the returned checks with the shared CheckList (§10).
+- Fails stay on the sheet with their remedies; success closes it.
+
+### 5.4 Remove host
+A confirm sheet ("Stops showing box-a. Units on box-a keep running.") runs `airship host rm <id> --force --json` (`--force` only forgets the entry; it never stops remote units).
+
+---
+
+## 6. Rows
+
+### 6.1 Unit row
+`[glyph] name  secondary-text  chips…  ctx meter`
+
+- **Secondary text:** `reason`, or else `last_message` truncated to one line, with an age ("4m") when it is idle.
+- **Chips,** in order:
+  1. framework chips (`unit.framework.chips[]`, rendered generically from `text`, `tone`, optional `url` and `hint`; the app never learns what a PR is);
+  2. a permission chip, only when `permissions.matches_host == false`: "unattended · restarts at idle", "exceeds host" or "degraded";
+  3. a `pending` chip ("model change at idle");
+  4. a `model_warning` chip (amber);
+  5. move chips (§9.4).
+- **Context meter:** shown for units with `caps.refresh`, as `ctx_tokens / ctx_limit` in a thin bar. The tooltip reads "182K of 700K · refresh at limit (derived 70 %)".
+- **Hover tooltip:** activity title and meaning, runtime, `<model> · effort · ctx limit`, session id (copyable), started, cwd.
+- **Context menu:** Open terminal · Send message… · Model & context… · Refresh context (refresh units) · Restart · Rename… · Move to ▸ <hosts> · Auto nudges on/off (refresh units) · Stop · Close to history.
+  - Stop and Close are destructive and confirm inline ("Stop planner? ⏎"); there is no modal.
+- **Command mapping** (all take `--host <h> --json`):
+
+| Action | Command |
+|---|---|
+| Send | `send <unit> --text T`. On `not_ready` the toast offers "Send when ready", which runs `send … --queue`. `answer_forgery` is shown as is. |
+| Refresh | `refresh <unit>` |
+| Restart | `restart <unit>` |
+| Rename | `rename <unit> <new>` (one path for every unit; no app-only labels) |
+| Auto | `auto <unit> on\|off` |
+| Stop / Close | `stop <unit>` / `close <unit>` |
+
+### 6.2 Status glyph
+The glyph is kept from the source app, mapped from `activity`. Shape differs as well as color, so nothing relies on hue alone.
+
+| activity | Glyph |
+|---|---|
+| `working`, `starting` | sky dot with a spinning arc |
+| `refreshing` | sky dot with a spinning dashed arc |
+| `needs_you` | red dot with a still red ring |
+| `asked` | amber dot with a still amber ring |
+| `idle`, `done` | green dot |
+| `running` | sky dot |
+| `shell`, `stopped` | muted dot |
+| `failed` | red dot |
+| `moving` | hollow dot with an arrow (the row is a ghost; §9.4) |
+| `unknown` | muted dot with a dashed ring (nothing readable; never spins) |
+| host stale | the last glyph with a dashed ring; nothing spins on stale data |
+
+The ⌘/ sheet includes `StatusLegend`.
+
+### 6.3 Needs you
+Pinned above the hosts. It lists every open decision, then every `blocked{}` unit or agent `other` row, oldest first.
+
+**Decision card** (from `host.decisions[]`):
+- **Content:** the question; the asker ("planner on box-a", or "external: nightly-check" for `--as` askers); age; context, collapsible; options as chips; a free-text field.
+- **Accept recommendation** is the primary button and shows the recommendation text. It runs `airship answer <id> --accept --operator --host h --json`.
+- An option chip or free text runs `answer <id> --text T --operator`. The text is sent verbatim, never trimmed beyond trailing whitespace.
+- **Accept all N recommendations** appears only when N ≥ 2. It needs a second click and runs `answer --accept-all --operator --host h` per host.
+- **Moving decisions** (`status:"moving"`) are greyed: "moving with planner → box-b".
+  - An answer typed now is stored in the app's answer queue (`~/Library/Application Support/Airship/queued-answers.json`, so it survives a quit), and the card shows "queued; sent after the move".
+  - The app retries on each frame where the decision's status is no longer `moving`. An answer that gets `decision_moving` back is re-queued and is never dropped.
+
+**Dialog card** (from `unit.blocked{}`):
+- **Content:** a kind label (Permission, Question, Trust folder, Login, Bypass confirmation), the dialog text, one button per `options[]`, and "Open terminal".
+- An option button runs `airship dialog <unit> --choose N --fingerprint F --operator --host h --json`.
+  - Options containing "don't ask again" are styled secondary, with the tooltip "Changes this project's settings for the agent".
+  - `dialog_changed` refreshes the card in place.
+- `login` and `trust` kinds offer only "Open terminal".
+
+### 6.4 Other panes
+- **"Other panes · N"** is collapsed by default and styled secondary. Rows come from `host.other[]`.
+- Rows have no ✕ and no rename. Rows with a `runtime` show the full glyph; the rest show the `running`/`shell` glyph and `last_line`.
+- **Context menu:** Attach · Adopt (`adopt <server>:<pane> --in-place --host h`) · Adopt as orchestrator… · Move to ▸ (adopt plus move, one operation, per `moves.md`). The menu items are disabled with `adoptable.reason` as the tooltip when they don't apply.
+- **Adopt as orchestrator…** opens a sheet: "Restarts this Claude on the same conversation inside Airship once it is idle. Anything typed but not sent stays put until then." It has a name field. It runs `adopt … --reparent --role orchestrator --as NAME --wait 14400 --json` detached (§2.5). The row shows "adopting · waiting for idle".
+- The group title shows "40 of N shown" when `tmux.truncated` is set.
+
+---
+
+## 7. Permission modes (unattended badge and sheet)
+
+Modes and copy come from `config.md` §6:
+
+| Mode | Badge | Style |
+|---|---|---|
+| `ask` (default) | lock symbol + "Asks first" | neutral |
+| `auto` | shield symbol + "Auto-review" | neutral |
+| `unattended` | exclamation-shield symbol + "Unattended" | amber text and fill |
+
+- **Visibility.** The badge is in every host header at all times. It is text plus icon, never an icon alone.
+- **Badge dot.** A small dot is added when `permissions.policy_stale` or `permissions.degraded` is set. The tooltip says which: "box-a hasn't received the change yet (unreachable)" or "codex <ver> has no auto-review; running Asks first".
+- **Footer.** It shows "N hosts unattended" in amber whenever N > 0. Clicking it opens Settings → Hosts.
+- **Create forms** always show the target host's mode on one line ("Runs on box-a: Asks first").
+
+**Permissions sheet** (badge click, or header menu → Permissions…):
+1. **Three radio cards**, one per mode. Each has its one-line explanation, "What can go wrong", and a "Details" disclosure listing the exact flags per runtime, taken from `permissions.flags` in `host show <id> --json`.
+2. **"Affects running units"** lists the units the change would affect (`data.affected_units` from a dry run, which needs no phrase: `host set <id> --permissions M --dry-run --json`). The apply choice is a popup: "At their next idle point" (default when going stricter), "When they next restart" (default when going looser), or "Now (interrupts the current turn)".
+3. **Unattended confirmation.** The confirm button reads "Turn on unattended for box-a". It stays disabled until the operator types the host id into the field "Type box-a to confirm". It then runs `airship host set box-a --permissions unattended --confirm "unattended box-a" --apply <choice> --json`. Auto-review uses the phrase `auto box-a` behind the same field. Going stricter needs no typing.
+4. **Footer:** "Changed 3 min ago from Asks first by you · Undo".
+
+**Undo**
+- After a change, a toast "box-a is now Unattended · Undo" stays for 30 s.
+- The sheet's Undo stays available for 24 h. Undo runs `host set <id> --permissions <previous>`. Undoing back to a looser mode asks for the typed confirmation again.
+
+**Results**
+- An `ok` result shows `will_restart[]`, `unchanged[]` and `skipped[]` in the toast ("3 units restart in Asks first at their next idle point").
+- `partial` (host unreachable) shows "Saved; box-a applies it when reachable", and the badge gets its stale dot.
+
+---
+
+## 8. Models and context
+
+The keys and resolution chain are in `config.md` and `runtimes.md`. The app only edits keys through `config set` and `set`.
+
+### 8.1 Settings → Models
+- **Scope:** "All hosts" edits global keys; "This host only: <host>" passes `--host`, which writes the `hosts.<id>` overlay.
+- **Layout:** two columns, Claude and Codex, with rows Orchestrator, Lane and Agent, plus a Default row. Each cell has:
+  - **Model popup.** The first item is "Inherit" (the next non-null configuration value, or the runtime default when the chain is empty).
+    - Codex: the roster sorted by priority, then "Show hidden".
+    - Claude: grouped Aliases / Seen recently / From your settings / Added by you, then "Add model id…".
+  - **Effort** segmented control filled from the selected model's `efforts`, with "Default" first.
+  - **Context:** "Refresh at [70] % of window = 700K".
+    - Codex shows "Codex's own compaction (≈ 450K)" unless overridden.
+    - The window source is shown. "assumed" has a "Set window…" link, which writes `models.<rt>.windows.<id>`.
+- Each change runs `airship config set <key> <value> [--host h] --json`. `warnings[]` (for example "<model> not in box-b's codex roster") show inline in amber under the cell. A `stale` host shows "box-b updates when reachable".
+- Changing a default never touches running units, and the pane says so in its footer.
+
+### 8.2 Per-unit
+- **Create forms** show one summary chip: "<model> · high · 700K". It is dimmed with the tooltip "from Settings" when it shows the defaults. Clicking it opens a popover with the same three pickers. A pick maps to `--model`, `--effort` and `--ctx-limit` on the create command.
+- **Row → Model & context…** opens the same popover.
+  - Under model and effort: "Restarts on the same conversation when it's next idle".
+  - Under context: "applies now" (Claude) or "applies at restart" (Codex).
+  - The apply popup offers next idle (default), next restart, or now.
+  - It runs `airship set <unit> [--model M] [--effort E] [--ctx-limit N] --apply <choice> --host h --json`, and the toast echoes the CLI's "what applies when" message.
+
+---
+
+## 9. Moves
+
+The protocol, preflight report and states are in `moves.md`. The app renders them.
+
+### 9.1 Drag
+- **Draggable rows:** units that are alive, not leased, and not `on_move: refuse`; and `other` rows that have a runtime. The payload is `airship-move\t<host>\t<unit-or-server:pane>`. "Move to ▸" in the context menu is the keyboard path to the same flow.
+- **On drag start** the app runs `airship move check <host:unit> --to all --json` once. Each host section then shows a chip:
+  - "checking…";
+  - "drop to move" (accent);
+  - "drop to move · 2 warnings" (amber);
+  - "waits: merge in progress" (amber);
+  - the first fail title, with the section dimmed to 40 %. Dropping there flashes the reason.
+- The source host shows no chip.
+
+### 9.2 Drop sheet
+- **Header:** "Move fix-login to box-b", subline "box-a → box-b · lands at ~/.airship/worktrees/app/fix-login".
+- **When:** "At next idle (nothing is lost)" or "Now (the current turn is interrupted and re-run)".
+- **Permissions,** always visible:
+  - "box-b: Asks first" or "box-b: Unattended (runs tools without asking)".
+  - When it differs from the source, an amber line is added: "This lane ran unattended on box-a. On box-b it will pause at permission prompts and show as needs-you."
+  - "Change box-b permissions…" opens §7. The sheet re-runs the check when that closes.
+- **Will carry:** the counts line, plus the names of carried ignored files.
+- **Won't carry:** rebuilt dirs, plus left-behind items with reasons. Each leavable fail gets a checkbox, for example "Leave the dirty submodule vendor/x behind", which adds `--leave <id>`.
+- **Plan:** session resume, handoff or fresh; repo source and history size; deps to install; services that will stop; the model used.
+- **Checks** use the shared CheckList (§10): fails first, then waits and warnings, then "17 checks passed" (collapsed).
+- **Button:** "Move", or "Move after it finishes" when there are waits (adds `--after-blockers`). It is disabled while checking, or while any fail is neither leavable-and-ticked nor resolved.
+- **Run:** `airship move <host:unit> --to <dst> --when idle|now [--leave …] [--after-blockers] --detach --json`. The sheet closes on `{move_id}`.
+
+### 9.3 Command argv builder
+`MoveSheetState.argv()` is a pure function with unit tests. It covers every combination of when, leave and waits.
+
+### 9.4 Progress and terminal states
+Progress comes from `unit.move{role, phase, peer, state, outcome, failed_phase, error, hint, warnings[], since}`.
+
+- **Source row:** a ghost with a phase badge "→ box-b · <label>". Labels, by phase:
+
+| Phase | Label |
+|---|---|
+| quiesce | waiting for idle |
+| freeze | stopping |
+| snapshot | packing |
+| transfer | copying |
+| prepare | rebuilding |
+| start | starting |
+| verify | verifying |
+| go | handing over |
+| release | cleaning up |
+
+  Hover shows a phase stepper with timings from `move show <id> --json`.
+- **Destination:** an arriving row, "from box-a · verifying".
+- **Arrived rows** show "from box-a" for 10 min, plus chips from `move_notes[]`: deps, handoff, permissions changed, model changed, worktree kept.
+
+A "Moves" strip appears above the hosts only while a terminal-state move exists:
+
+| `move.state` | Copy | Actions |
+|---|---|---|
+| `rolled_back` | amber: "Move failed at verify: codex not logged in on box-b. Still on box-a, work intact." (`failed_phase`, `error`) | Try again · Try another host · Details |
+| `frozen` | red: "Not running anywhere. Work is safe on box-a. box-b can't be reached to confirm it stopped." Before the fence it adds "box-a brings itself back at 14:32" (`self_heal_at`). | Retry now (`move resume <id>`) · Bring back on box-a… |
+| `release_pending` | amber: "Running on box-b. Cleanup on box-a didn't finish." | Finish (`move resume <id>`) |
+
+- **Bring back on box-a…** opens a confirm sheet:
+  - body: "Only do this if box-b is off or gone. If box-b comes back with a running copy, you'll be asked which to keep.";
+  - button: "box-b is down — bring back on box-a";
+  - it runs `move rollback <id> --dest-down=box-b --operator --json`.
+- **Details** opens `move show` in a sheet: events, phases, and the recovery commands, each with Copy.
+
+### 9.5 Evacuate
+- Host menu → "Evacuate box-a…" opens a sheet with the `--dry-run` plan (unit → host, or "stays: <reason>"), an "Include orchestrators" toggle, and When. The button "Evacuate N units" runs `evacuate box-a [--include-orchestrators] --when idle|now --json` detached (`--when now` is operator-only, so the app adds `--operator` to it).
+- **Evacuate offer** (`moves.md` §20.5), only for the app's own host when it is in inventory and has movable units:
+  - triggers: display sleep on battery, will-sleep, battery ≤ 15 %, or 3 network drops in 10 min;
+  - it shows a banner and a notification. It never acts automatically, and it snoozes for 30 min when dismissed;
+  - its copy: "Evacuate this Mac? Moves take a few minutes and need it awake."
+
+---
+
+## 10. Shared components
+
+- **CheckList** renders any `checks[]` in the `{id, level|status, title|message, detail, remedy, command}` shape. It is used by move check, host add, doctor and framework validate.
+  - Rows are grouped fail, then wait, then warn, then info, then pass (collapsed).
+  - Each row shows its remedy and, when `command` is present, a "Copy fix" button with the argv shell-quoted.
+- **Toast:** one line, auto-dismiss after 6 s, or sticky for errors with "Copy command".
+- **Inline confirm:** a destructive action becomes "<verb>? ⏎" for 4 s; ⏎ or a second click confirms.
+
+---
+
+## 11. Embedded terminal and tmux hosting
+
+### 11.1 Terminal
+- The engine is Ghostty via `libghostty-spm`, pinned exactly in `Package.swift`. The integration is kept unchanged: the PTY, rendering, OSC 52 copy, bracketed paste, font-size persistence and scroll handling.
+- **Command:** `/bin/sh -c '<cli> attach <host>:<id>; touch <exit-file>'`.
+  - `<id>` is a unit name, or `<server>:<pane>` for an `other` row.
+  - For a remote host the CLI itself execs `ssh -t … .airship/bin/airship attach <id>` (`cli.md`), so the app holds no ssh code.
+  - When the exit file appears, a banner at the top of the surface says "Attach ended · the unit keeps running" with one Reconnect; ⌘R re-attaches.
+- **No raw shell.** The app never opens one. That way it can never become the starter of the user's default tmux server.
+- **Env** for the attach process: `TERM=xterm-ghostty`, `AIRSHIP_CLIENT=app`, and `TMUX` unset.
+
+### 11.2 tmux server hosting (TmuxHost.swift)
+macOS charges privacy checks in a pane to the process that started its tmux server. When hosting is enabled:
+- `server rehost app` writes the LaunchAgent `<AIRSHIP_BUNDLE_ID>.tmux`. That agent runs `Airship.app/Contents/MacOS/Airship --tmux-server`, which starts a child (not exec) `tmux -L airship -D` and waits out a server started elsewhere.
+- The log goes to `~/Library/Logs/Airship/tmux-server.log`.
+- `--tmux-server` mode has no UI and exits when tmux exits.
+- Missing tmux is a first-run state (§4), never a retry loop.
+- Settings → General shows `status.tmux.server.hosted_by`, and "switches when the server next starts" when `rehost_pending` is set.
+
+---
+
+## 12. Create forms
+
+⌘N opens the create panel on the last-used type. ⌘N again cycles Orchestrator → Lane → Agent; ⇧⌘N and ⌥⌘N go directly to a type. ⏎ starts and esc cancels, unless the terminal has focus. The cursor lands in the first field. Every form shows the host's permission line (§7) and the model chip (§8.2).
+
+| Form | Fields | Command |
+|---|---|---|
+| + Orchestrator | name, host, runtime (Claude/Codex; default from `models defaults`), goal | `start <name> --role orchestrator --host h --runtime r [--prompt <goal>] [model flags] --json` (the goal is rendered into the framework's kickoff), then open its terminal |
+| + Lane | role (lane roles from `framework describe`), ref (validated against `ref.pattern`, with `ref.help` as placeholder), flags (bool toggles), tier (from `tiers`, default the role's), host (`auto` default) | `lane <role> <ref> [--tier] [--host] [--<flag>] --json` |
+| + Lane, under `none` | name, command | `lane run <name> [--host] -- <argv> --json` |
+| + Agent | runtime, host, folder (NSOpenPanel for the local host; a text field with recent cwds for remote), "new worktree" toggle, optional first prompt | `start <name> --role agent --runtime r --host h --cwd D [--worktree] [--prompt T] [model flags] --json` |
+
+- Names are suggested from the role's name template, or `<runtime>-<n>`, and are editable.
+- `no_capacity` keeps the form open with each host's reason from `details`.
+
+---
+
+## 13. Command palette and shortcuts
+
+- **⌘K** searches sessions, decisions, create actions, the open terminal's actions, unit actions and history (history only when searched), with ranked fuzzy matching.
+  - Typing a value that matches a lane role's `ref.pattern` offers "<Role> <ref>" for each such role (from `framework describe`).
+  - Destructive entries need ⏎ twice.
+- **Shortcuts** are kept from the source app, under one owner (`KeyRouter`):
+
+| Key | Action |
+|---|---|
+| ⌃1–9, ⌥↑↓ | session order |
+| ⌃⇧↑↓ | agents only |
+| ⇧⌘R | rename the open session (`airship rename`) |
+| ⌘/ | the sheet |
+
+- The router never intercepts keys the agent needs (plain keys, esc, ⌃C, ⌃R).
+
+---
+
+## 14. Notifications
+
+`UNUserNotificationCenter`, re-checking permission on each post. If notifications aren't allowed, the app falls back to `osascript display notification`.
+
+**Host events.** Most notifications come from `events[]` in each host frame (`cli.md` §9.2). The event's `type`, `level` and `key` are defined in `tmux-and-decisions.md` §5.1; the app never re-grades them. It posts each event whose `seq` is newer than the last one it saw for that host: `decision`, `blocked` (urgent), `exited`, `restart_giveup` (urgent), `stop_failure`, `move` (`frozen` urgent and time-sensitive; `rolled_back` and `release_pending` normal; `moved` quiet), `refreshed`/`refresh_giveup`, `framework`, `framework_error`, `permission_changed`. Quiet events show in the list without sound.
+
+**App-only notifications** (derived from status; no host writes them):
+
+| Event | Level | Dedupe key |
+|---|---|---|
+| Host unreachable > 30 s, or memory < 15 % | normal | per host, until it recovers |
+| Lane finished (done/failed) | quiet | `(host, unit, started)` |
+| Evacuate offer | normal | trigger + 30 min |
+
+- The last seen `seq` per host and the app-only dedupe keys are persisted in `~/Library/Application Support/Airship/notified.json`, so a relaunch doesn't re-notify.
+- **Dock badge:** open decisions plus blocked units, or `!` when a host is unhealthy.
+- Clicking a notification focuses the row and opens its terminal or card.
+
+---
+
+## 15. Settings window
+
+| Pane | Contents |
+|---|---|
+| General | CLI path and version; "Open at login" (off by default); "Host the tmux server from Airship.app" (§11.2); notification permission state, with "Open System Settings" |
+| Hosts | Table: id, label, ssh, reachability, permission badge, version. Add… (§5.3), Remove…, Permissions… (§7), Update (`host deploy <id> --json`), Doctor (CheckList) |
+| Models | §8.1 |
+| Framework | Active framework, with a `framework use` picker fed by `framework ls`. A settings form generated from `framework describe` `settings[]` (by type: bool toggle, enum popup, number, string), each change running `framework settings <key> <value> --json`. "Validate" shows `framework validate --json` in CheckList. |
+| About | App version, CLI version, `THIRD_PARTY_NOTICES` and `Terminal-Licenses.txt` |
+
+---
+
+## 16. Build and distribution
+
+`app/build.sh` bundles the matching CLI and stages the app. For isolated build tests:
+
+```sh
+app_dest=$(mktemp -d)
+AIRSHIP_APP_DEST="$app_dest" app/build.sh --no-open --stage "$app_dest"
+```
+
+`--stage` leaves an unsigned bundle for `app/dist/` to sign/package; without it,
+the script signs and copies the bundle to `AIRSHIP_APP_DEST`. `--no-open` suppresses
+relaunch. Tests always use a temporary destination and never replace an installed app.
+
+| Env | Default | Use |
+|---|---|---|
+| `AIRSHIP_BUNDLE_ID` | `party.airship.app` | Bundle id; the app tmux helper uses `<id>.tmux`. |
+| `AIRSHIP_APP_DEST` | `~/Applications` | Developer install destination; override for tests. |
+| `AIRSHIP_APP_NAME` | `Airship` | Bundle and executable name. |
+| `AIRSHIP_VERSION` | `airship.VERSION` | App version; stage mode requires the bundled CLI to match. |
+| `AIRSHIP_BUILD_NUMBER` | git commit count | Numeric `CFBundleVersion`; CI uses its run number. |
+| `AIRSHIP_ARCHS` | current architecture | CI uses `arm64 x86_64` for a universal build. |
+| `AIRSHIP_PYTHON` | first usable Python 3.12+ | Interpreter used to build/check the zipapp. |
+| `AIRSHIP_CLI_DIST` | fresh `make zipapp` output | Release CI passes the previously built CLI artifact directory. |
+| `MACOS_SIGN_IDENTITY`, then `AIRSHIP_SIGN_ID` | `-` (ad-hoc) | Developer signing identity. |
+
+The bundle includes the executable, Info.plist, terminal licenses, all SwiftPM resource
+bundles, the default icon and alternate icons, and
+`Resources/cli/{airship.pyz,SHA256SUMS,install.sh}`. CLI checksums and version are checked
+before staging completes. Developer installs use ad-hoc signing unless an identity is set;
+ad-hoc privacy grants can reset on rebuild. Distribution uses Developer ID signing,
+notarytool and stapling; [releasing](../releasing.md) documents credentials and CI.
+
+The app never auto-enables login startup. The tmux helper is installed only through the
+CLI's recorded `server rehost app` flow after the app is copied to Applications.
+
+---
+
+## 17. Icon and palette
+
+### 17.1 Mark
+
+The Apex mark, wordmark, lockups and six app icon variants are specified in
+[the binding design system](../design/system.md#4-brand). Geometry lives in
+`app/Icon/Mark.swift`; compile it together with `app/Icon/render.swift` to generate
+`app/Resources/Airship.icns`, `app/Resources/AppIcons/` and the matching assets in `brand/`.
+The app draws `BrandMarkShape` and `BrandLockup`; the site and README use the SVGs from
+`brand/`. Light and dark appearances have dedicated assets. See `brand/README.md` for usage.
+
+### 17.2 Palette
+
+The light/dark tokens in [the design system](../design/system.md#21-colour) are binding.
+They live in `app/Sources/Airship/DesignSystem/Tokens.swift`; every token has a dedicated
+value for each appearance. The terminal follows the same appearance and tokens. Status
+marks pair hue with shape; amber means attention or unattended. Contrast checks and the
+required screen/size matrix are defined in the design system.
+
+---
+
+## 18. Dev aids and tests
+
+| Env | Effect |
+|---|---|
+| `AIRSHIP_MOCK=1` | No CLI spawn. The feed plays back `Fixtures/status.jsonl`; on-demand reads come from `Fixtures/<command>.json`; actions return `ok`. |
+| `AIRSHIP_PREVIEW=1`, `AIRSHIP_PREVIEW_SCREEN=<name>`, `AIRSHIP_SNAPSHOT=<png>` | render one screen in a borderless window, snapshot it and exit (`PreviewWindow.swift`) |
+| `AIRSHIP_PREVIEW_LIST=1` | print `name	kind	note` for every screen and exit; `Preview/render-all.sh` reads this |
+| `AIRSHIP_APPEARANCE=light\|dark\|system`, `AIRSHIP_SIZE=small\|default\|large`, `AIRSHIP_WIDTH`, `AIRSHIP_HEIGHT`, `AIRSHIP_SNAPSHOT_DELAY=<s>` | appearance and window size; `AIRSHIP_SIDEBAR_WIDTH` / `AIRSHIP_PREVIEW_HEIGHT` are accepted as the older names |
+| `AIRSHIP_KEYS="cmd+k,down,return"` | key playback into the rendered window |
+| `AIRSHIP_TERM=1`, `AIRSHIP_PALETTE=<query>`, `AIRSHIP_SHORTCUTS=1`, `AIRSHIP_NUMBERS=1`, `AIRSHIP_DRAG=<host>:<unit>`, `AIRSHIP_MOVESHEET=1`, `AIRSHIP_EVACUATE_OFFER="<reason>"`, `AIRSHIP_PERMSHEET=<host>` | older switches; each maps onto a screen name below |
+| `AIRSHIP_FIRSTRUN=<1-5>` | first-run gate override in `Store.launch` (the `setup-*` screens set the same state) |
+
+**Preview screens** (`AIRSHIP_PREVIEW_SCREEN`). Window screens use 360×480 (`small`), 440×760 (`default`) or 1440×1000 (`large`); wide ones (terminal) 820×480 / 1180×800 / 1440×1000. Sheets, Settings and pages render at their natural size; sheets at `large` are staged over the main window on a scrim. `AIRSHIP_WIDTH` / `AIRSHIP_HEIGHT` pin any screen.
+
+| Screen | Kind | Shows |
+|---|---|---|
+| `main`, `main-numbers`, `main-stale`, `main-evacuate`, `main-drag`, `main-filter`, `main-selected` | window | the list; number caps; feed down; evacuate banner; a unit being dragged (Needs you and Moves cleared so two hosts fit); the ⌘F filter; the keyboard selection after ↓ ↓ |
+| `decisions`, `empty`, `toast`, `toast-error` | window | Needs you with the first decision focused; nothing running; success toast; error toast with hint and command |
+| `setup-cli`, `setup-update`, `setup-tmux`, `setup-init` | window | the first-run states (CLI missing, CLI too old, tmux missing, init pending) |
+| `terminal`, `terminal-ended` | window (wide) | the terminal pane; the pane after attach ended |
+| `palette`, `palette-query`, `palette-empty` | window | ⌘K with an empty query, a ranked query, no matches |
+| `shortcuts`, `permissions`, `permissions-unattended`, `models-unit` | sheet | ⌘/ reference; Permissions (Asks first host; Unattended host); Model & context for a unit (host defaults live in Settings → Models) |
+| `new-orchestrator`, `new-lane`, `new-agent`, `add-host` | sheet | the create forms; Add a machine |
+| `move-preflight`, `move-progress`, `move-failure`, `evacuate` | sheet | Move sheet with the preflight report; move details of a running move; details of a frozen move; Evacuate |
+| `send`, `rename`, `adopt`, `checks` | sheet | Send message; Rename; Adopt as orchestrator; Doctor checks |
+| `settings-general`, `settings-appearance`, `settings-hosts`, `settings-models`, `settings-framework`, `settings-about` | settings | each Settings pane |
+| `icon-picker`, `design-system`, `states` | page | the app icon picker; every token and component (`DesignSystem/Gallery.swift`); error, empty and loading blocks |
+
+`Preview/render-all.sh <dir>` renders every screen × light/dark × small/large into `<dir>/<screen>-<appearance>-<size>.png` (`--screens`, `--appearances`, `--sizes`, `--jobs`, `--delay`, `--no-build` narrow or speed it up). It runs with a throwaway `HOME` and starts no CLI, tmux server or agent.
+
+- **Fixtures** are synthetic. They are generated by the e2e harness from real CLI output (`testing.md`), use neutral hosts and paths, and cover every activity, every permission mode, and every move state.
+- **Pure tests** (`swift test`, CI-safe):
+  - decoding with every field missing;
+  - the fuzzy-match scoring;
+  - CheckList grouping;
+  - `Decision.isRecommended`;
+  - the argv builders (move, permissions, models, create forms);
+  - the answer queue;
+  - notification dedupe keys;
+  - palette contrast.
+- `TerminalClipboardTests` stays as a GUI-only leg.
+
+---
+
+## 19. Source files: keep, rewrite, cut
+
+The predecessor's sources (`app/Sources/<P>`, written with the `<P>` placeholder convention of `porting-map.md` §0) become `app/Sources/Airship`. The package, product and target are named `Airship`, keeping the `libghostty-spm` exact pin. This table is authoritative for the Swift file layout; `porting-map.md` §6 lists the predecessor's key types per file.
+
+| Source file | Verdict | Airship file | Change |
+|---|---|---|---|
+| `<P>App.swift` | keep | AirshipApp.swift | Rename. Login item becomes opt-in. Add the first-run gate (§4) and wake handling (§2.6). Keep the full-screen enabler. |
+| Shell.swift | rewrite | CLI.swift | `CLI.run(_ args:[String], host:String?, timeout:) async -> Envelope` and `CLI.spawnDetached(args, log:)`. Remove the ssh and ControlMaster code. |
+| (new) | new | Feed.swift | The status watch process: JSONL decode, per-host hash diff, stdin `refresh`, backoff, interval switching (§2.2). |
+| Store.swift | rewrite | Store.swift | State from the Feed. Actions via `CLI.run`. Health and badge logic kept. Removed: external-terminal launchers, the dev-repo opener, the `gh pr list` loop, the usage loop, the labels map and the local tmux paths. |
+| Model.swift | rewrite | Model.swift | Decodable `airship/v1`: envelope, host, unit, other, decision, blocked, history, move, permissions, tmux, framework chips, checks. All optional. |
+| Activity.swift | keep | Activity.swift | Add `starting` and `moving`, drop the old-host fallbacks, use the new palette tokens. |
+| PanelView.swift | keep layout, rewrite bindings | PanelView.swift | Host sections from inventory, role groups, permission badge, generic chips, ctx meter, history block, footer unattended count. |
+| DecisionsView.swift | keep | DecisionsView.swift | `answer … --operator`, asker label, moving state with the answer queue. Add `DialogCard` (§6.3). |
+| (new) | new | OtherPanes.swift | Other panes group, adopt actions, adopt-as-orchestrator sheet. |
+| (new) | new | PermissionsSheet.swift | §7: badge, sheet, typed confirmation, undo toast. |
+| (new) | new | ModelPickers.swift | §8: Settings → Models, chip popover, unit popover. |
+| NewLaneView.swift | rewrite | NewUnitView.swift | One create panel for three types, driven by `framework describe` and `models defaults` (§12). |
+| LocalSessions.swift | cut | — | Local agents are ordinary units on the local host. History lives in the CLI. Keep only the runtime enum, folded into NewUnitView. |
+| Moves.swift | keep UI, rewrite plumbing | Moves.swift | Drag and drop, MoveSheet, MoveBadge, Moves strip, EvacuateBanner, and the evacuate offer (the predecessor's `PowerWatch` type). Uses `move check --to all`, `move … --detach`, `move show`, `move resume`, `move rollback --dest-down`. The host alias map is replaced by inventory. |
+| (new) | new | CheckList.swift | Shared checks renderer (§10). |
+| (new) | new | Onboarding.swift | First-run states and the Add host sheet (§4, §5.3). |
+| (new) | new | SettingsView.swift | §15. |
+| TerminalPane.swift | keep | TerminalPane.swift | Command becomes `<cli> attach <host>:<id>`, wrapped with the exit file. Remove third-party app references. |
+| TmuxHost.swift | keep, generalize | TmuxHost.swift | Label `<AIRSHIP_BUNDLE_ID>.tmux`, socket `airship`, logs under `~/Library/Logs/Airship`. Rehost via the CLI. No spin loop when tmux is missing. |
+| Notifier.swift | keep | Notifier.swift | Policy and persisted dedupe (§14). |
+| DesignSystem/Tokens.swift | keep | DesignSystem/Tokens.swift | Binding light/dark tokens (§17.2; design system §2). |
+| DesignSystem/* | keep | DesignSystem/ | Shared controls, states, marks, info affordances, sheets and icon picker; no stock controls outside the documented native-menu exceptions. |
+| CLIInstall.swift | keep | CLIInstall.swift | Locate Python, verify and install the bundled CLI through the recorded installer flow. |
+| PreviewWindow.swift | keep | PreviewWindow.swift | `AIRSHIP_*` env, new sheet and state renders. |
+| Shortcuts.swift | keep | Shortcuts.swift | Rename. Session order from units. Rename always goes through `airship rename`. |
+| CommandPalette.swift | keep, rework | CommandPalette.swift | Role entries from `framework describe`. Adopt, Permissions and Move entries. |
+| Usage.swift | cut | — | Plan usage is cut. |
+| Tests/…/TerminalClipboardTests.swift | keep | Tests/AirshipTests/ | Plus the pure tests (§18). |
+| Package.swift | keep | Package.swift | Rename to Airship. Same Ghostty pin. |
+| build.sh | rewrite | build.sh | §16. |
+| Icon/*, Resources/*.icns | cut | Icon/Mark.swift, Icon/render.swift, Resources/Airship.icns, Resources/AppIcons/ | Apex mark and alternate icons; design system §4. |
+| Fixtures/*.json | cut | Fixtures/ | Regenerated synthetic fixtures (§18). |
+| AGENTS.md, CLAUDE.md | rewrite | app/AGENTS.md, app/CLAUDE.md (`@AGENTS.md`) | Describe this spec's files, design language, notification policy, build and dev aids. |

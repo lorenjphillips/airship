@@ -1,0 +1,48 @@
+{
+  "schema": "airship/v1",
+  "ok": true,
+  "command": "framework describe",
+  "data": {
+    "identity": "example@1.0.0",
+    "source": "~/.airship/frameworks/example",
+    "roles": [
+      {
+        "name": "review",
+        "kind": "lane",
+        "summary": "Reviews a change by reference",
+        "ref": {
+          "type": "issue",
+          "pattern": "^[A-Z]+-[0-9]+$",
+          "help": "ENG-123"
+        },
+        "default_tier": "standard",
+        "flags": [
+          {
+            "name": "strict",
+            "type": "bool",
+            "help": "Fail on warnings"
+          }
+        ]
+      }
+    ],
+    "tiers": [
+      {
+        "name": "standard",
+        "use": "Everyday changes"
+      },
+      {
+        "name": "deep",
+        "use": "Large or risky changes"
+      }
+    ],
+    "settings": [
+      {
+        "key": "review.max_files",
+        "type": "number",
+        "default": 40,
+        "description": "Largest change a lane will review"
+      }
+    ]
+  },
+  "warnings": []
+}

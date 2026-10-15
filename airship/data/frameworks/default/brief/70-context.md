@@ -1,0 +1,1 @@
+{{#if runtime.claude}}At the limit airship asks for a handoff at {{unit.handoff_path}}. Write it and end the turn; you are cleared and resumed.{{/if}}{{#if runtime.codex}}You compact at the limit and this brief survives. Keep {{unit.handoff_path}} current at every wave boundary.{{/if}} Never restart yourself; use airship refresh {{unit.name}}.

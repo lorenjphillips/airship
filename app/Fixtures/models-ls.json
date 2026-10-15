@@ -1,0 +1,121 @@
+{
+  "schema": "airship/v1",
+  "ok": true,
+  "command": "models ls",
+  "data": {
+    "hosts": [
+      {
+        "id": "studio",
+        "runtimes": {
+          "claude": {
+            "installed": true,
+            "models": [
+              {
+                "id": "example-model",
+                "label": "Example model",
+                "window": 400000,
+                "window_source": "roster",
+                "efforts": [
+                  "low",
+                  "medium",
+                  "high"
+                ]
+              }
+            ]
+          },
+          "codex": {
+            "installed": true,
+            "models": [
+              {
+                "id": "example-model",
+                "label": "Example model",
+                "window": 400000,
+                "window_source": "roster",
+                "efforts": [
+                  "low",
+                  "medium",
+                  "high"
+                ]
+              }
+            ]
+          }
+        }
+      },
+      {
+        "id": "box-a",
+        "runtimes": {
+          "claude": {
+            "installed": true,
+            "models": [
+              {
+                "id": "example-model",
+                "label": "Example model",
+                "window": 400000,
+                "window_source": "roster",
+                "efforts": [
+                  "low",
+                  "medium",
+                  "high"
+                ]
+              }
+            ]
+          },
+          "codex": {
+            "installed": true,
+            "models": [
+              {
+                "id": "example-model",
+                "label": "Example model",
+                "window": 400000,
+                "window_source": "roster",
+                "efforts": [
+                  "low",
+                  "medium",
+                  "high"
+                ]
+              }
+            ]
+          }
+        }
+      },
+      {
+        "id": "box-b",
+        "runtimes": {
+          "claude": {
+            "installed": true,
+            "models": [
+              {
+                "id": "example-model",
+                "label": "Example model",
+                "window": 400000,
+                "window_source": "roster",
+                "efforts": [
+                  "low",
+                  "medium",
+                  "high"
+                ]
+              }
+            ]
+          },
+          "codex": {
+            "installed": true,
+            "models": [
+              {
+                "id": "example-model",
+                "label": "Example model",
+                "window": 400000,
+                "window_source": "roster",
+                "efforts": [
+                  "low",
+                  "medium",
+                  "high"
+                ]
+              }
+            ]
+          }
+        }
+      }
+    ]
+  },
+  "warnings": []
+}

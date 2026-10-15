@@ -1,0 +1,4 @@
+Enable bypass permissions?
+❯ 1. Yes
+  2. No
+Esc to cancel

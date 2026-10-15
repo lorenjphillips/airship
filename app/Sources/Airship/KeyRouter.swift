@@ -1,0 +1,125 @@
+import SwiftUI
+import AppKit
+
+// MARK: Router
+
+/// Routes the list-scoped chords and palette navigation (§8.1 rule 6). Menu-bound chords reach the menu bar
+/// on their own; the router only steps in where AppKit cannot know the context: when the list has the keyboard,
+/// and when the terminal is first responder (so its view never swallows an app chord).
+@MainActor final class KeyRouter {
+    /// `AIRSHIP_DEBUG_KEYS=1` logs every routing decision (the preview harness uses it to verify key scripts).
+    static let debug = ProcessInfo.processInfo.environment["AIRSHIP_DEBUG_KEYS"] == "1"
+    private var eventMonitors: [Any] = []
+    private var observers: [NSObjectProtocol] = []
+    private var commandHeld: Task<Void, Never>?
+    weak var store: AirshipStore?
+
+    init(store: AirshipStore) {
+        self.store = store
+        if let m = NSEvent.addLocalMonitorForEvents(matching: .keyDown, handler: { [weak self] in self?.route($0) ?? $0 }) { eventMonitors.append(m) }
+        if let m = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged, handler: { [weak self] e in self?.flags(e); return e }) { eventMonitors.append(m) }
+        if let m = NSEvent.addLocalMonitorForEvents(matching: [.keyUp, .leftMouseUp, .rightMouseUp], handler: { e in
+            DispatchQueue.main.async { ShellState.shared.refreshFocus() }; return e
+        }) { eventMonitors.append(m) }
+        // Focus rings appear only after keyboard navigation (§2.5): a click hides them, ⇥ or an arrow shows them.
+        if let m = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown], handler: { e in AFocus.keyboard = false; return e }) { eventMonitors.append(m) }
+        for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
+            observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in
+                DispatchQueue.main.async { MainActor.assumeIsolated { ShellState.shared.refreshFocus() } }
+            })
+        }
+    }
+    func stop() {
+        for m in eventMonitors { NSEvent.removeMonitor(m) }
+        for o in observers { NotificationCenter.default.removeObserver(o) }
+        eventMonitors.removeAll(); observers.removeAll(); commandHeld?.cancel()
+    }
+
+    /// ⌘ held for 300 ms shows the ⌘1–9 caps on the first nine units (§8.1 rule 7).
+    private func flags(_ e: NSEvent) {
+        let mods = Mods(e.modifierFlags.intersection(.deviceIndependentFlagsMask))
+        commandHeld?.cancel()
+        if mods == .command {
+            commandHeld = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(300))
+                guard !Task.isCancelled, let s = self?.store, ShellState.shared.listFocused(s) else { return }
+                s.showNumbers = true
+            }
+        } else { store?.showNumbers = false }
+    }
+
+    private func route(_ e: NSEvent) -> NSEvent? {
+        if [48, 123, 124, 125, 126].contains(e.keyCode) { AFocus.keyboard = true }
+        guard let s = store else { return e }
+        let st = ShellState.shared
+        st.refreshFocus()
+        if Self.debug { NSLog("Airship keys: code %d mods %@ key=%d sheet=%d settings=%d field=%d terminal=%d row=%@ responder=%@", e.keyCode, Mods(e.modifierFlags.intersection(.deviceIndependentFlagsMask)).display, st.mainWindowIsKey ? 1 : 0, s.sheet == nil ? 0 : 1, s.settingsOpen ? 1 : 0, st.fieldFocused ? 1 : 0, st.terminalFocused ? 1 : 0, st.focusedRow ?? "none", String(describing: type(of: (NSApp.keyWindow ?? PreviewWindow.window)?.firstResponder as Any))) }
+        if s.paletteOpen { return palette(e, s) }
+        guard st.mainWindowIsKey, s.sheet == nil, !s.settingsOpen, !PreviewWindow.ownsScopedKeys else { return e }
+        let modsOnly = Mods(e.modifierFlags.intersection(.deviceIndependentFlagsMask))
+        if st.fieldFocused {
+            // The field owns everything except the global menu chords, which the menu bar already handles.
+            return e
+        }
+        // AppKit consumes menu equivalents before SwiftUI's row key handlers. Route the table's aliases
+        // once here; text fields returned above and keep ⌘I for their own editing.
+        if !st.terminalFocused {
+            for shortcut in Shortcuts.all where shortcut.scope == .list && shortcut.menuEquivalent != shortcut.chord {
+                if let alias = shortcut.menuEquivalent, alias.match(e) != nil, ShellActions.enabled(shortcut.id, s) {
+                    ShellActions.perform(shortcut.id, s)
+                    return nil
+                }
+            }
+        }
+        if st.terminalFocused {
+            // Every non-⌘ key belongs to the agent; the terminal's own monitor takes ⌘C ⌘V ⌘= ⌘− ⌘0. ⌘. is the
+            // terminal's interrupt, never an app action (§8.4).
+            guard modsOnly.contains(.command), Shortcuts.cancelChord.match(e) == nil else { return e }
+            for sc in Shortcuts.all where sc.scope == .terminal { if let c = sc.chord, c.match(e) != nil { return e } }
+            if let c = Shortcuts.find(.fontBigger).chord, c.match(e) != nil { return e }
+            if let c = Shortcuts.find(.fontSmaller).chord, c.match(e) != nil { return e }
+            if let c = Shortcuts.find(.fontReset).chord, c.match(e) != nil { return e }
+            for sc in Shortcuts.all where (sc.scope == .global || sc.scope == .list || sc.scope == .needsYou) && !sc.system && !sc.reference && sc.id != .escape {
+                if let c = sc.chord, let n = c.match(e), ShellActions.enabled(sc.id, s) || sc.scope == .global { ShellActions.perform(sc.id, s, n: n); return nil }
+            }
+            return e
+        }
+        // The list has the keyboard: list, needs-you and digit chords route here; menu chords stay with the menu bar.
+        // ↑ ↓ ⌘↑ ⌘↓ always route here (rows never bind them). A focused row owns its action keys (⏎, Space, ⌘…), which
+        // SwiftUI delivers to it, so those route only while no row has focus; ⎋ goes to a toast or the filter first.
+        let rowFocused = st.focusedRow != nil
+        let navigation: Set<ShortcutID> = [.selectDown, .selectUp, .selectFirst, .selectLast]
+        // Snooze is global but has no menu item (it lives only while the banner shows), so the router carries it.
+        for sc in Shortcuts.all where (sc.scope == .list || sc.scope == .needsYou || sc.id == .unitN || sc.id == .hostN || sc.id == .escape || sc.id == .snoozeEvacuate) && !sc.reference {
+            if rowFocused && sc.scope == .list && !navigation.contains(sc.id) { continue }
+            // ⌘. cancels wherever ⎋ does (§8.4); a focused row takes both itself.
+            guard let c = sc.chord, let n = c.match(e) ?? (sc.id == .escape ? Shortcuts.cancelChord.match(e) : nil) else { continue }
+            if sc.id == .escape {
+                if s.toast != nil || st.filterOpen { ShellActions.perform(.escape, s); return nil }
+                if rowFocused { return e }
+                if st.selection == nil && s.evacuateOffer == nil { return e }
+                ShellActions.perform(.escape, s); return nil
+            }
+            guard ShellActions.enabled(sc.id, s) || [.selectDown, .selectUp, .selectFirst, .selectLast, .chooseOption].contains(sc.id) else { continue }
+            if Self.debug { NSLog("Airship keys: routed %@ (order %d rows, selection %@)", sc.id.rawValue, st.panel.order.count, st.panel.id ?? "none") }
+            ShellActions.perform(sc.id, s, n: n); return nil
+        }
+        return e
+    }
+
+    /// ⎋ · ↑↓ · ⌘↑ ⌘↓ · ⏎ · ⌘⏎ while the palette is open; everything else types into its field.
+    private func palette(_ e: NSEvent, _ s: AirshipStore) -> NSEvent? {
+        let mods = Mods(e.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting([.numericPad, .function]))
+        if Shortcuts.cancelChord.match(e) != nil { s.paletteOpen = false; return nil }
+        switch (e.keyCode, mods) {
+        case (53, []): s.paletteOpen = false; return nil
+        case (125, []): Palette.move(s, 1); return nil
+        case (126, []): Palette.move(s, -1); return nil
+        case (126, .command): s.paletteIndex = 0; s.paletteArmed = nil; return nil
+        case (125, .command): s.paletteIndex = max(0, Palette.results(s).count - 1); s.paletteArmed = nil; return nil
+        case (36, []): Palette.run(s); return nil
+        case (36, .command): Palette.run(s); if s.sheet == nil { s.paletteOpen = true }; return nil
+        default: return e
+        }
+    }
+}

@@ -1,0 +1,265 @@
+import SwiftUI
+import AppKit
+
+/// The headless preview harness (docs/spec/app.md §18). With `AIRSHIP_MOCK=1 AIRSHIP_PREVIEW=1` the app opens a
+/// borderless window showing one screen, optionally snapshots it to `AIRSHIP_SNAPSHOT=<png>` and exits.
+///
+/// - `AIRSHIP_PREVIEW_SCREEN=<name>` picks a screen from `screens`; `AIRSHIP_PREVIEW_LIST=1` prints the names and exits.
+/// - `AIRSHIP_SIZE=small|default|large` or `AIRSHIP_WIDTH` / `AIRSHIP_HEIGHT` set the window; sheets, Settings and pages take
+///   their natural size, and sheets at `large` are staged over the main window the way the app presents them.
+/// - `AIRSHIP_APPEARANCE=light|dark|system`, `AIRSHIP_SNAPSHOT_DELAY=<s>`, `AIRSHIP_KEYS=cmd+k,down,return`.
+/// - The older switches (`AIRSHIP_TERM`, `AIRSHIP_PALETTE`, `AIRSHIP_PERMSHEET`, …) still map onto screens.
+@MainActor enum PreviewWindow {
+    static var window: NSWindow?
+    static var ownsScopedKeys = false
+
+    enum Kind { case window(wide: Bool), sheet(ASheetWidth), settings, page }
+    enum Size: String { case small, standard = "default", large }
+
+    struct Screen {
+        let name: String
+        let kind: Kind
+        let note: String
+        var settle: TimeInterval = 2
+        var prepare: @MainActor (AirshipStore) async -> Void = { _ in }
+        /// Key events played after the window is up (the `AIRSHIP_KEYS` syntax); the environment overrides it.
+        var keys: String? = nil
+        let make: @MainActor (AirshipStore) -> AnyView
+    }
+
+    static let screens: [Screen] = {
+        @MainActor func unit(_ s: AirshipStore, _ name: String) -> (String, Unit)? { s.units.first { $0.1.name == name } ?? s.units.first }
+        @MainActor func firstHost(_ s: AirshipStore) -> String { s.hosts.first ?? "studio" }
+        @MainActor func clearUnits(_ s: AirshipStore) {
+            for id in s.frames.keys {
+                s.frames[id]?.units = []; s.frames[id]?.decisions = []; s.frames[id]?.moves = []; s.frames[id]?.other = []; s.frames[id]?.history = []
+                s.frames[id]?.capacity?.used = 0; s.frames[id]?.capacity?.heavy_used = 0
+            }
+        }
+        func sheet(_ v: some View) -> AnyView { AnyView(v) }
+        return [
+            // Main window
+            Screen(name: "main", kind: .window(wide: false), note: "the list with every activity, permission mode and move state") { s in AnyView(RootView().environment(s)) },
+            Screen(name: "main-numbers", kind: .window(wide: false), note: "number caps on the first nine units", prepare: { $0.showNumbers = true }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "main-stale", kind: .window(wide: false), note: "status feed down: reconnecting dot, rows keep their last state", prepare: { $0.feedUp = false }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "main-evacuate", kind: .window(wide: false), note: "the evacuate offer banner", prepare: { $0.evacuateOffer = "Battery at 15% or less" }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "main-drag", kind: .window(wide: false), note: "a unit being dragged; host sections show drop state (Needs you and Moves cleared so two hosts fit)", prepare: { s in
+                for id in s.frames.keys { s.frames[id]?.decisions = []; s.frames[id]?.moves = []; s.frames[id]?.history = [] }
+                if let (h, u) = unit(s, "build-auth") { s.beginDrag(MoveSource(host: h, name: u.displayName)) }
+            }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "main-filter", kind: .window(wide: false), note: "⌘F filter narrowing the list", prepare: { _ in ShellState.shared.filterOpen = true; ShellState.shared.filterText = "build" }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "main-selected", kind: .window(wide: false), note: "keyboard selection after ↓ ↓ through the router", settle: 3, keys: "down,down") { s in AnyView(RootView().environment(s)) },
+            Screen(name: "decisions", kind: .window(wide: false), note: "Needs you with the first decision focused", prepare: { s in s.focusedDecision = s.decisions.first?.1.id }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "empty", kind: .window(wide: false), note: "initialized, nothing running", prepare: { clearUnits($0) }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "toast", kind: .window(wide: false), note: "a success toast", prepare: { $0.toast = Toast(message: "Restarted planner", error: false) }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "toast-error", kind: .window(wide: false), note: "an error toast with hint and command", prepare: { s in
+                s.toast = Toast(message: "Move failed at verify", hint: "Destination unreachable. Still on box-a, work intact.", command: "airship move resume mv-frozen", error: true, retry: {}, retryLabel: "Retry")
+            }) { s in AnyView(RootView().environment(s)) },
+            // Setup / onboarding (the five first-run states of app.md §4; `setup-*` names stay when Setup.swift lands)
+            Screen(name: "setup-python", kind: .window(wide: false), note: "Python missing", prepare: { s in setenv("AIRSHIP_SETUP", "python", 1); s.onboarding = 1 }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "setup-location", kind: .window(wide: false), note: "app needs to move to Applications", prepare: { s in setenv("AIRSHIP_SETUP", "app", 1); s.onboarding = 4 }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "setup-cli", kind: .window(wide: false), note: "CLI not installed", prepare: { $0.onboarding = 1 }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "setup-update", kind: .window(wide: false), note: "CLI too old", prepare: { $0.onboarding = 2 }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "setup-tmux", kind: .window(wide: false), note: "tmux missing or too old", prepare: { $0.onboarding = 3 }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "setup-init", kind: .window(wide: false), note: "init pending", prepare: { $0.onboarding = 4 }) { s in AnyView(RootView().environment(s)) },
+            // Terminal
+            Screen(name: "terminal", kind: .window(wide: true), note: "the terminal pane (Ghostty in-memory backend)", settle: 3.5, prepare: { s in if let (h, u) = unit(s, "planner") { s.openTerminal(h, u.displayName) } }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "terminal-ended", kind: .window(wide: true), note: "the terminal pane after attach ended", settle: 3.5, prepare: { s in if let (h, u) = unit(s, "planner") { s.openTerminal(h, u.displayName); s.termEnded = true } }) { s in AnyView(RootView().environment(s)) },
+            // Palette
+            Screen(name: "palette", kind: .window(wide: false), note: "⌘K with an empty query", prepare: { $0.paletteOpen = true }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "palette-query", kind: .window(wide: false), note: "⌘K ranking a query", prepare: { $0.paletteQuery = "plan"; $0.paletteOpen = true }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "palette-empty", kind: .window(wide: false), note: "⌘K with no matches", prepare: { $0.paletteQuery = "qzx"; $0.paletteOpen = true }) { s in AnyView(RootView().environment(s)) },
+            // Sheets
+            Screen(name: "shortcuts", kind: .sheet(.wide), note: "⌘/ keyboard reference and the status legend") { s in sheet(ShortcutsSheet().environment(s)) },
+            Screen(name: "permissions", kind: .sheet(.standard), note: "Permissions for a host on Asks first") { s in let h = firstHost(s); return sheet(PermissionsSheet(host: h, mode: s.permissions(h)?.mode).environment(s)) },
+            Screen(name: "permissions-unattended", kind: .sheet(.standard), note: "Permissions for an unattended host") { s in let h = s.hosts.first { s.permissions($0)?.mode == "unattended" } ?? firstHost(s); return sheet(PermissionsSheet(host: h, mode: s.permissions(h)?.mode).environment(s)) },
+            Screen(name: "models-unit", kind: .sheet(.narrow), note: "Model & context for one unit") { s in let (h, u) = unit(s, "planner") ?? (firstHost(s), Unit()); return sheet(ModelPickers(host: h, unit: u).environment(s)) },
+            Screen(name: "new-orchestrator", kind: .sheet(.standard), note: "New orchestrator") { s in sheet(NewUnitView(kind: "orchestrator").environment(s)) },
+            Screen(name: "new-lane", kind: .sheet(.standard), note: "New lane") { s in sheet(NewUnitView(kind: "lane").environment(s)) },
+            Screen(name: "new-agent", kind: .sheet(.standard), note: "New agent") { s in sheet(NewUnitView(kind: "agent").environment(s)) },
+            Screen(name: "add-host", kind: .sheet(.standard), note: "Add a machine") { s in sheet(AddHostSheet().environment(s)) },
+            Screen(name: "move-preflight", kind: .sheet(.wide), note: "Move sheet with the preflight report") { s in
+                let (h, u) = unit(s, "build-auth") ?? (firstHost(s), Unit())
+                let to = s.hosts.first { $0 != h } ?? h
+                return sheet(MoveSheet(pending: PendingMove(source: MoveSource(host: h, name: u.displayName), to: to)).environment(s))
+            },
+            Screen(name: "move-progress", kind: .sheet(.wide), note: "Move details while a move runs") { s in sheet(MoveDetailView(id: "mv-example").environment(s)) },
+            Screen(name: "move-failure", kind: .sheet(.wide), note: "Move details of a frozen move") { s in sheet(MoveDetailView(id: "mv-frozen").environment(s)) },
+            Screen(name: "evacuate", kind: .sheet(.standard), note: "Evacuate this Mac") { s in sheet(EvacuateSheet(host: firstHost(s)).environment(s)) },
+            Screen(name: "send", kind: .sheet(.narrow), note: "Send a message to a unit") { s in let (h, u) = unit(s, "planner") ?? (firstHost(s), Unit()); return sheet(UnitTextSheet(host: h, unit: u, rename: false).environment(s)) },
+            Screen(name: "rename", kind: .sheet(.narrow), note: "Rename a unit") { s in let (h, u) = unit(s, "planner") ?? (firstHost(s), Unit()); return sheet(UnitTextSheet(host: h, unit: u, rename: true).environment(s)) },
+            Screen(name: "adopt", kind: .sheet(.narrow), note: "Adopt a pane as orchestrator") { s in
+                let h = firstHost(s); let pane = s.frames[h]?.other?.first ?? OtherPane()
+                return sheet(AdoptSheet(host: h, pane: pane).environment(s))
+            },
+            Screen(name: "remove-host", kind: .sheet(.narrow), note: "Remove a machine") { s in sheet(RemoveHostSheet(host: s.inventory.first { !$0.isLocal } ?? InventoryHost(id: "box-a")).environment(s)) },
+            Screen(name: "bring-back", kind: .sheet(.narrow), note: "Confirm a frozen move rollback") { s in
+                let move = s.frames.values.flatMap { $0.moves ?? [] }.first { $0.state == "frozen" } ?? MoveRecord()
+                return sheet(BringBackSheet(move: move).environment(s))
+            },
+            Screen(name: "checks", kind: .sheet(.standard), note: "Doctor sheet with a failing and a warning check", prepare: { s in let e = await s.cli.run(["doctor"]); s.doctorChecks = e.data(as: CheckReport.self)?.checks ?? [] }) { s in
+                sheet(ChecksSheet(checks: s.doctorChecks).environment(s))
+            },
+            // Settings
+            Screen(name: "settings-general", kind: .settings, note: "Settings · General", prepare: { $0.settingsTab = "General" }) { s in AnyView(SettingsView().environment(s)) },
+            Screen(name: "settings-appearance", kind: .settings, note: "Settings · Appearance (theme and app icon)", prepare: { $0.settingsTab = "Appearance" }) { s in AnyView(SettingsView().environment(s)) },
+            Screen(name: "settings-hosts", kind: .settings, note: "Settings · Hosts", prepare: { $0.settingsTab = "Hosts" }) { s in AnyView(SettingsView().environment(s)) },
+            Screen(name: "settings-models", kind: .settings, note: "Settings · Models", prepare: { $0.settingsTab = "Models" }) { s in AnyView(SettingsView().environment(s)) },
+            Screen(name: "settings-framework", kind: .settings, note: "Settings · Framework", prepare: { $0.settingsTab = "Framework" }) { s in AnyView(SettingsView().environment(s)) },
+            Screen(name: "settings-about", kind: .settings, note: "Settings · About", prepare: { $0.settingsTab = "About" }) { s in AnyView(SettingsView().environment(s)) },
+            // Design system pages
+            Screen(name: "icon-picker", kind: .page, note: "the app icon picker on its own") { _ in AnyView(AppIconPicker().padding(Space.x24).background(P.canvas)) },
+            Screen(name: "design-system", kind: .page, note: "every token and component", settle: 1.5) { _ in AnyView(DesignSystemGallery()) },
+            Screen(name: "states", kind: .page, note: "error, empty and loading blocks") { _ in
+                AnyView(VStack(alignment: .leading, spacing: Space.x16) {
+                    ErrorBlock(message: "Preflight failed", hint: "The destination did not answer within 10 s.", command: "airship move check studio:build-auth --to box-a", retry: {})
+                    EmptyBlock(title: "Nothing running", detail: "Start an agent, or take the tour with a stub runtime", actions: [AEmptyAction("New agent", key: "⌥⌘N") {}, AEmptyAction("Take the tour") {}, AEmptyAction("Add a machine", key: "⌥⇧⌘N") {}], inset: false)
+                    LoadingBlock(delay: 0, inset: false)
+                }.padding(Space.x24).frame(maxWidth: .infinity, alignment: .leading).background(P.canvas))
+            },
+        ]
+    }()
+
+    static func screen(named name: String) -> Screen? { screens.first { $0.name == name } }
+
+    /// The screen the environment asks for: `AIRSHIP_PREVIEW_SCREEN`, else the older switches, else `main`.
+    static func requestedScreen(env: [String: String]) -> String {
+        if let name = env["AIRSHIP_PREVIEW_SCREEN"], !name.isEmpty { return name }
+        if env["AIRSHIP_PERMSHEET"] != nil { return "permissions" }
+        if env["AIRSHIP_MOVESHEET"] == "1" { return "move-preflight" }
+        if env["AIRSHIP_SHORTCUTS"] == "1" { return "shortcuts" }
+        if env["AIRSHIP_TERM"] == "1" { return "terminal" }
+        if env["AIRSHIP_PALETTE"] != nil { return "palette-query" }
+        if env["AIRSHIP_NUMBERS"] == "1" { return "main-numbers" }
+        if env["AIRSHIP_EVACUATE_OFFER"] != nil { return "main-evacuate" }
+        if env["AIRSHIP_DRAG"] != nil { return "main-drag" }
+        return "main"
+    }
+
+    /// Window size for a screen: explicit `AIRSHIP_WIDTH`/`AIRSHIP_HEIGHT` win; otherwise the size class, and `nil` means "fit the content".
+    static func windowSize(for kind: Kind, size: Size, env: [String: String]) -> CGSize? {
+        let w = env["AIRSHIP_WIDTH"].flatMap(Double.init) ?? env["AIRSHIP_SIDEBAR_WIDTH"].flatMap(Double.init)
+        let h = env["AIRSHIP_HEIGHT"].flatMap(Double.init) ?? env["AIRSHIP_PREVIEW_HEIGHT"].flatMap(Double.init)
+        func pick(_ small: CGSize, _ standard: CGSize, _ large: CGSize) -> CGSize {
+            let base: CGSize = size == .small ? small : size == .large ? large : standard
+            return CGSize(width: w ?? base.width, height: h ?? base.height)
+        }
+        switch kind {
+        case .window(let wide): return wide ? pick(CGSize(width: 820, height: 480), CGSize(width: 1180, height: 800), CGSize(width: 1440, height: 1000))
+                                            : pick(CGSize(width: 360, height: 480), CGSize(width: 440, height: 760), CGSize(width: 1440, height: 1000))
+        case .sheet: return size != .standard ? pick(CGSize(width: 360, height: 480), .zero, CGSize(width: 1440, height: 1000)) : (w != nil || h != nil ? CGSize(width: w ?? 480, height: h ?? 600) : nil)
+        case .settings: return pick(CGSize(width: 720, height: 480), CGSize(width: 720, height: 560), CGSize(width: 720, height: 800))   // the window's height range (§6.10)
+        case .page: return w != nil || h != nil ? CGSize(width: w ?? 820, height: h ?? 1000) : nil   // natural size
+        }
+    }
+
+    static func showIfRequested(store: AirshipStore) {
+        let env = ProcessInfo.processInfo.environment
+        guard env["AIRSHIP_PREVIEW"] == "1" else { return }
+        if env["AIRSHIP_PREVIEW_LIST"] == "1" {
+            for s in screens {
+                let kind: String
+                switch s.kind { case .window(let wide): kind = wide ? "window-wide" : "window"; case .sheet: kind = "sheet"; case .settings: kind = "settings"; case .page: kind = "page" }
+                print("\(s.name)\t\(kind)\t\(s.note)")
+            }
+            exit(0)
+        }
+        let name = requestedScreen(env: env)
+        guard let screen = screen(named: name) else {
+            NSLog("Airship preview: unknown screen %@ (AIRSHIP_PREVIEW_LIST=1 lists them)", name)
+            exit(2)
+        }
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(0.3))
+            applyLegacy(env: env, store: store)
+            await screen.prepare(store)
+            render(screen, store: store, env: env)
+        }
+    }
+
+    private static func applyLegacy(env: [String: String], store: AirshipStore) {
+        if let width = env["AIRSHIP_SIDEBAR_WIDTH"].flatMap(Double.init) { UserDefaults.standard.set(width, forKey: "sidebarWidth") }
+        if let query = env["AIRSHIP_PALETTE"] { store.paletteQuery = query }
+        if let reason = env["AIRSHIP_EVACUATE_OFFER"] { store.evacuateOffer = reason }
+        if let source = env["AIRSHIP_DRAG"], let colon = source.firstIndex(of: ":") { store.beginDrag(MoveSource(host: String(source[..<colon]), name: String(source[source.index(after: colon)...]))) }
+    }
+
+    private static func render(_ screen: Screen, store: AirshipStore, env: [String: String]) {
+        let size = env["AIRSHIP_SIZE"].flatMap(Size.init(rawValue:)) ?? .standard
+        switch screen.kind { case .sheet, .settings: ownsScopedKeys = true; default: ownsScopedKeys = false }
+        let appearance = Appearance.stored(env: env)
+        var root = screen.make(store)
+        // A sheet at `large`, or at an explicit window size, is staged over the main window the way the app
+        // presents it, so it clamps to that window's width (§3.12); otherwise it renders at its natural size.
+        let explicitSize = env["AIRSHIP_WIDTH"] != nil || env["AIRSHIP_HEIGHT"] != nil
+        if case .sheet = screen.kind, size != .standard || explicitSize {
+            root = AnyView(ZStack { RootView().environment(store); ASheetStage { root } })
+        }
+        let host = NSHostingView(rootView: root)
+        // An explicit size pins the window; otherwise the hosting view sizes it to the content (sheets, Settings, pages).
+        let explicit = windowSize(for: screen.kind, size: size, env: env)
+        if explicit != nil { host.sizingOptions = [] }
+        // Sheets open at 640 pt so their inner scroll areas lay out, then the hosting view shrinks the window to fit.
+        var isSheet = false
+        if case .sheet = screen.kind { isSheet = true }
+        let frame = explicit ?? CGSize(width: max(200, host.fittingSize.width), height: max(isSheet ? 640 : 120, host.fittingSize.height))
+        let w = PreviewKeyWindow(contentRect: NSRect(x: 160, y: 100, width: frame.width, height: frame.height), styleMask: [.borderless], backing: .buffered, defer: false)
+        w.contentView = host
+        w.appearance = appearance.nsAppearance ?? NSApp.effectiveAppearance
+        w.backgroundColor = P.nsColor("canvas")
+        w.makeKeyAndOrderFront(nil)
+        window = w
+        // Retire the launch window so one rendered row owns focus and each key is exercised once.
+        for other in NSApp.windows where other !== w { other.close() }
+        NSApp.activate(ignoringOtherApps: true)
+        if let keys = env["AIRSHIP_KEYS"] ?? screen.keys { playKeys(keys) }
+        if let out = env["AIRSHIP_SNAPSHOT"] {
+            let delay = env["AIRSHIP_SNAPSHOT_DELAY"].flatMap(Double.init) ?? screen.settle
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                host.layoutSubtreeIfNeeded()
+                if let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
+                    host.cacheDisplay(in: host.bounds, to: rep)
+                    do { try rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: out)); NSLog("Airship snapshot: %@", out) } catch { NSLog("Airship snapshot failed: %@", error.localizedDescription) }
+                }
+                // Layout assertions (§10): a component wider than its slot fails the render after the snapshot is written.
+                if !LayoutAssert.violations.isEmpty {
+                    for v in LayoutAssert.violations { NSLog("Airship preview %@: layout violation: %@", screen.name, v) }
+                    exit(3)
+                }
+                if case .settings = screen.kind, abs(host.bounds.width - 720) > 0.5 {
+                    NSLog("Airship preview %@: Settings is %.0f pt wide, expected 720", screen.name, host.bounds.width); exit(3)
+                }
+                NSApp.terminate(nil)
+            }
+        }
+    }
+
+    private final class PreviewKeyWindow: NSWindow {
+        override var canBecomeKey: Bool { true }
+        override var canBecomeMain: Bool { true }
+    }
+
+    private static func playKeys(_ script: String) {
+        let codes: [String: UInt16] = ["a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9,
+            "b": 11, "q": 12, "w": 13, "e": 14, "r": 15, "y": 16, "t": 17, "1": 18, "2": 19, "3": 20, "4": 21, "6": 22,
+            "5": 23, "=": 24, "9": 25, "7": 26, "-": 27, "8": 28, "0": 29, "o": 31, "u": 32, "i": 34, "p": 35,
+            "return": 36, "l": 37, "j": 38, "k": 40, ";": 41, ",": 43, "/": 44, "n": 45, "m": 46, ".": 47,
+            "tab": 48, "space": 49, "delete": 51, "esc": 53, "left": 123, "right": 124, "up": 126, "down": 125]
+
+        for (i, step) in script.split(separator: ",").map(String.init).enumerated() {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5 + Double(i) * 0.5) {
+                if step.hasPrefix("t:") {
+                    for ch in step.dropFirst(2) {
+                        if let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window?.windowNumber ?? 0, context: nil, characters: String(ch), charactersIgnoringModifiers: String(ch), isARepeat: false, keyCode: 0) { NSApp.postEvent(e, atStart: false) }
+                    }
+                    return
+                }
+                let parts = step.split(separator: "+").map(String.init); var mods: NSEvent.ModifierFlags = []
+                for m in parts.dropLast() { switch m { case "cmd": mods.insert(.command); case "ctrl": mods.insert(.control); case "shift": mods.insert(.shift); case "opt": mods.insert(.option); default: break } }
+                let key = parts.last ?? ""
+                let chars = ["return": "\r", "esc": "\u{1b}", "up": "\u{F700}", "down": "\u{F701}", "left": "\u{F702}", "right": "\u{F703}", "space": " ", "tab": "\t", "delete": "\u{7f}"][key] ?? key
+                if let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: mods, timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window?.windowNumber ?? 0, context: nil, characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: codes[key] ?? 0) { NSApp.postEvent(e, atStart: false) }
+            }
+        }
+    }
+}

@@ -1,0 +1,84 @@
+import concurrent.futures
+import copy
+from unittest.mock import patch
+
+from airship import errors, paths, store
+from airship.core import placement, state
+from airship.model import Capacity, Unit, HostConfig
+from tests.unit.test_units import UnitFixture
+
+
+class TestPlacement(UnitFixture):
+    def cap(self, **kw):
+        return Capacity(mem_free_pct=80, disk_free_gb=100, **kw)
+
+    def test_fit_all_constraints(self):
+        self.assertEqual(placement.fits(self.cap(), 'agent', None), '')
+        for cap, weight, reason in ((self.cap(slots=1, used=1), None, 'no free slots'),
+                                    (self.cap(slots=1, reserved=1), None, 'no free slots'),
+                                    (self.cap(heavy_slots=0), 'heavy', 'no heavy slots'),
+                                    (self.cap(accepts=['lane']), None, 'role agent not accepted')):
+            self.assertEqual(placement.fits(cap, 'agent', weight), reason)
+        cap = self.cap()
+        cap.mem_free_pct = 0
+        self.assertIn('memory', placement.fits(cap, 'agent', None))
+        cap.mem_free_pct = 80
+        cap.disk_free_gb = 0
+        self.assertIn('disk', placement.fits(cap, 'agent', None))
+
+    def test_capacity_counts_all_roles_dead_and_reservations(self):
+        first = self.launch('first', role='orchestrator', weight='heavy')
+        second = self.launch('second', role='lane')
+        self.server.rows[second.pane_id].pane_dead = True
+        rec = placement.reserve(self.ctx, 'local', role='agent', weight='heavy', name='reserved')
+        cap = placement.capacity(self.ctx, 'local')
+        self.assertEqual((cap.used, cap.reserved, cap.heavy_used), (1, 1, 2))
+        placement.release_reservation(self.ctx, 'local', rec['id'])
+        self.assertEqual(placement.capacity(self.ctx, 'local').reserved, 0)
+
+    def test_reservation_expiry_idempotence_and_launch_consumes_it(self):
+        rec = placement.reserve(self.ctx, 'local', role='agent', weight=None, name='worker', move_id='move-token')
+        again = placement.reserve(self.ctx, 'local', role='agent', weight=None, name='worker', move_id='move-token')
+        self.assertEqual(rec, again)
+        self.host.slots = 1
+        u = self.launch(settings={"move_id": "move-token"})
+        self.assertEqual(placement.capacity(self.ctx, 'local').reserved, 0)
+        store.write_json(paths.state_dir() / 'reservations.json', [{'id': 'expired', 'expires': 1}])
+        self.assertEqual(placement.capacity(self.ctx, 'local').reserved, 0)
+
+    def test_competing_reservations_never_overbook(self):
+        self.host.slots = 1
+        def reserve(i):
+            try:
+                return placement.reserve(self.ctx, 'local', role='agent', weight=None, name='worker-' + str(i))
+            except errors.AirshipError as e:
+                return e.code
+        with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+            results = list(pool.map(reserve, range(6)))
+        self.assertEqual(sum(isinstance(r, dict) for r in results), 1)
+        self.assertEqual(results.count('no_capacity'), 5)
+
+    def test_place_tags_preference_score_and_failure_details(self):
+        hosts = [HostConfig('box-a'), HostConfig('box-b')]
+        caps = {'box-a': self.cap(slots=3, tags=['docker']), 'box-b': self.cap(slots=4)}
+        with patch('airship.inventory.hosts', return_value=hosts), patch.object(placement, 'capacity', side_effect=lambda ctx, h: caps[h]):
+            self.assertEqual(placement.place(self.ctx, 'agent', None), 'box-b')
+            self.assertEqual(placement.place(self.ctx, 'agent', None, prefer=['box-a']), 'box-a')
+            self.assertEqual(placement.place(self.ctx, 'agent', None, need_tags=['docker']), 'box-a')
+            err = self.assertCode('no_capacity', placement.place, self.ctx, 'agent', None, need_tags=['gpu'])
+            self.assertEqual(set(err.details['hosts']), {'box-a', 'box-b'})
+
+    def test_evacuation_is_pure_heavy_first_and_reserves_as_it_plans(self):
+        caps = {'box-a': self.cap(slots=1, heavy_slots=1), 'box-b': self.cap(slots=1, heavy_slots=0)}
+        original = copy.deepcopy(caps)
+        us = [Unit('light', 'local'), Unit('heavy', 'local', weight='heavy')]
+        with patch('airship.inventory.hosts', return_value=[HostConfig('box-a'), HostConfig('box-b')]):
+            plan = placement.plan_evacuation(us, caps, 'local', self.cfg)
+        self.assertEqual([(p['unit'], p['to']) for p in plan], [('local:heavy', 'box-a'), ('local:light', 'box-b')])
+        self.assertEqual(caps, original)
+
+    def test_capacity_has_no_screen_captures(self):
+        self.launch()
+        self.server.calls.clear()
+        placement.capacity(self.ctx, 'local')
+        self.assertFalse(any(verb == 'capture-pane' for verb, _ in self.server.calls))

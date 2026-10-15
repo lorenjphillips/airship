@@ -1,0 +1,5 @@
+{
+  "name": "airship",
+  "version": "1.0.0",
+  "description": "Start, steer and inspect agents through the airship CLI."
+}

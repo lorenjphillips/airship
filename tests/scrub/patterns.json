@@ -1,0 +1,104 @@
+{
+ "version": 1,
+ "note": "Generic patterns that reveal nothing. exempt: path globs the pattern does not apply to.",
+ "patterns": [
+  {
+   "id": "model_slug",
+   "kind": "model_id",
+   "flags": "i",
+   "exempt": [
+    "tests/fixtures/**"
+   ],
+   "regex": "\\bclaude-(?:opus|sonnet|haiku|instant|fable)[a-z0-9.-]*|\\bclaude-[0-9][a-z0-9.-]*|\\bgpt-[0-9][a-z0-9.-]*|\\bo[1-9](?:-mini|-pro|-preview)\\b|\\bgemini-[0-9][a-z0-9.-]*"
+  },
+  {
+   "id": "dated_model_slug",
+   "kind": "model_id",
+   "flags": "",
+   "exempt": [
+    "tests/fixtures/**"
+   ],
+   "regex": "\\b[a-z]+(?:-[a-z0-9.]+)*-20[0-9]{6}\\b"
+  },
+  {
+   "id": "home_path",
+   "kind": "path",
+   "flags": "",
+   "exempt": [],
+   "regex": "/Users/(?!(?:you|alice|bob|Shared)\\b)[A-Za-z0-9._-]+|/home/(?!(?:you|alice|bob)\\b)[a-z][a-z0-9._-]*"
+  },
+  {
+   "id": "decision_id_digits",
+   "kind": "dated_history",
+   "flags": "",
+   "exempt": [],
+   "regex": "\\bd-[0-9]{10}\\b"
+  },
+  {
+   "id": "issue_ref",
+   "kind": "private_issue",
+   "flags": "",
+   "exempt": [
+    "CHANGELOG*",
+    "tests/fixtures/**"
+   ],
+   "regex": "(?<![\\w&#/])#[0-9]{3,}\\b"
+  },
+  {
+   "id": "bundle_id",
+   "kind": "brand",
+   "flags": "",
+   "exempt": [],
+   "regex": "(?<![\\w.])(?!party\\.airship\\.|com\\.apple\\.)(?:com|dev|io|org|net|ai|party)\\.[a-z0-9-]+\\.[a-z0-9][a-z0-9-]*"
+  },
+  {
+   "id": "decided_date",
+   "kind": "dated_history",
+   "flags": "i",
+   "exempt": [],
+   "regex": "\\bdecided\\s+(?:on\\s+)?(?:[0-9]{4}-[0-9]{2}-[0-9]{2}|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\\.?\\s+[0-9])"
+  },
+  {
+   "id": "github_token",
+   "kind": "secret",
+   "flags": "",
+   "exempt": [],
+   "regex": "\\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{30,}\\b|\\bgithub_pat_[A-Za-z0-9_]{30,}"
+  },
+  {
+   "id": "anthropic_key",
+   "kind": "secret",
+   "flags": "",
+   "exempt": [],
+   "regex": "\\bsk-ant-[A-Za-z0-9_-]{20,}"
+  },
+  {
+   "id": "openai_key",
+   "kind": "secret",
+   "flags": "",
+   "exempt": [],
+   "regex": "\\bsk-(?:proj-)?[A-Za-z0-9]{32,}"
+  },
+  {
+   "id": "private_key",
+   "kind": "secret",
+   "flags": "",
+   "exempt": [],
+   "regex": "-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----"
+  },
+  {
+   "id": "aws_key_id",
+   "kind": "secret",
+   "flags": "",
+   "exempt": [],
+   "regex": "\\b(?:AKIA|ASIA)[0-9A-Z]{16}\\b"
+  },
+  {
+   "id": "oauth_credentials",
+   "kind": "secret",
+   "flags": "",
+   "exempt": [],
+   "regex": "\\\"claudeAiOauth\\\"|\\\"refreshToken\\\"\\s*:\\s*\\\"[^\\\"]{16,}"
+  }
+ ]
+}

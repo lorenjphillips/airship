@@ -1,0 +1,203 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "airship/v1/decision",
+  "title": "a decision (cli.md §9.1), and inbox read outputs",
+  "$ref": "#/$defs/decision",
+  "$defs": {
+    "decision": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^d-[0-9a-f]{12}$"
+        },
+        "host": {
+          "type": "string"
+        },
+        "asker": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "enum": [
+                "unit",
+                "external",
+                "core"
+              ]
+            },
+            "unit": {
+              "type": "string"
+            },
+            "label": {
+              "type": "string"
+            },
+            "caller_host": {
+              "type": "string"
+            },
+            "via_unit": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        "created": {
+          "type": "integer"
+        },
+        "status": {
+          "enum": [
+            "open",
+            "answered",
+            "moving"
+          ]
+        },
+        "moving_from_status": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "moving_to": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "question": {
+          "type": "string"
+        },
+        "recommendation": {
+          "type": "string"
+        },
+        "options": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "context": {
+          "type": "string"
+        },
+        "answer": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "answered": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "answered_by": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "operator"
+                  ]
+                },
+                "client": {
+                  "enum": [
+                    "app",
+                    "cli"
+                  ]
+                },
+                "host": {
+                  "type": "string"
+                },
+                "tty": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "ssh_client": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "delivery": {
+          "enum": [
+            "pane",
+            "poll"
+          ]
+        },
+        "delivered": {
+          "type": "boolean"
+        },
+        "delivered_at": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "delivered_via": {
+          "enum": [
+            "send",
+            "hook_stop",
+            "hook_session_start",
+            "tick",
+            "poll",
+            null
+          ]
+        },
+        "asker_live": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "age_s": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "status"
+      ]
+    },
+    "data_decisions_ls": {
+      "type": "object",
+      "properties": {
+        "decisions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/decision"
+          }
+        }
+      },
+      "required": [
+        "decisions"
+      ]
+    },
+    "data_decisions_get": {
+      "type": "object",
+      "properties": {
+        "decision": {
+          "$ref": "#/$defs/decision"
+        }
+      },
+      "required": [
+        "decision"
+      ]
+    }
+  }
+}

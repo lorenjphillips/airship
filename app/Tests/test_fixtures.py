@@ -1,0 +1,44 @@
+"""Validate synthetic app fixtures against the CLI's published JSON Schemas."""
+import json
+from pathlib import Path
+import sys
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+from airship import util
+from airship.cli import catalog
+
+FIXTURES = ROOT / "app" / "Fixtures"
+
+
+class FixtureTests(unittest.TestCase):
+    def test_status_and_all_notification_permission_activity_shapes(self):
+        frames = [json.loads(line)["event"]["data"]
+                  for line in (FIXTURES / "status.jsonl").read_text().splitlines()]
+        schema = catalog.load_schema("status")
+        self.assertEqual(util.schema_errors(schema, {"hosts": frames}), [])
+        self.assertEqual({h["permissions"]["mode"] for h in frames}, {"ask", "auto", "unattended"})
+
+    def test_read_fixtures_match_catalog_data_shapes(self):
+        commands = {
+            "host-ls": "host ls", "version": "version", "doctor": "doctor",
+            "framework-describe": "framework describe", "framework-ls": "framework ls",
+            "models-ls": "models ls", "models-defaults": "models defaults",
+            "host-show": "host show", "move-show": "move show",
+            "move-check": "move check", "move-check-dest": "move check",
+        }
+        for fixture, name in commands.items():
+            with self.subTest(fixture=fixture):
+                spec = next(s for s in catalog.COMMANDS if s.name == name)
+                schema = catalog.load_schema(spec.output_schema)
+                definition = "data_" + "_".join(spec.path)
+                if definition in schema.get("$defs", {}):
+                    schema = {"$defs": schema["$defs"], "$ref": f"#/$defs/{definition}"}
+                envelope = json.loads((FIXTURES / f"{fixture}.json").read_text())
+                self.assertEqual(envelope["command"], name)
+                self.assertEqual(util.schema_errors(schema, envelope["data"]), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

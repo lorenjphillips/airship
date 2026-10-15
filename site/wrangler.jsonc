@@ -1,0 +1,16 @@
+// Cloudflare Worker serving airship.party as static assets (no Worker script: assets only).
+// Deploy with `wrangler deploy` from this directory; `_redirects` handles /install.sh.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "airship-site",
+  "compatibility_date": "2025-09-01",
+  "assets": {
+    "directory": "./",
+    "html_handling": "auto-trailing-slash",
+    "not_found_handling": "404-page"
+  },
+  "routes": [
+    { "pattern": "airship.party", "custom_domain": true },
+    { "pattern": "www.airship.party", "custom_domain": true }
+  ]
+}

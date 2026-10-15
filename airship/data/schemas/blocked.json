@@ -1,0 +1,84 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "airship/v1/blocked",
+  "title": "a blocking dialog (cli.md §9.1)",
+  "$ref": "#/$defs/blocked",
+  "$defs": {
+    "blocked": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "enum": [
+            "permission",
+            "question",
+            "bypass_confirm",
+            "trust",
+            "login",
+            "picker"
+          ]
+        },
+        "text": {
+          "type": "string"
+        },
+        "options": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "fingerprint": {
+          "type": "string"
+        },
+        "since": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "source": {
+          "enum": [
+            "hook",
+            "session",
+            "screen"
+          ]
+        }
+      },
+      "required": [
+        "kind"
+      ]
+    },
+    "data_dialog": {
+      "type": "object",
+      "properties": {
+        "unit": {
+          "type": "string"
+        },
+        "blocked": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/blocked"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "chose": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "option": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cleared": {
+          "type": "boolean"
+        }
+      }
+    }
+  }
+}

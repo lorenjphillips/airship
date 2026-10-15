@@ -1,0 +1,6 @@
+# airship.party static redirects (Cloudflare Workers static assets).
+# The installer lives on the latest GitHub release; the site only points at it.
+/install.sh   https://github.com/marker-ai/airship/releases/latest/download/install.sh   302
+/install      https://github.com/marker-ai/airship/releases/latest/download/install.sh   302
+/releases     https://github.com/marker-ai/airship/releases/latest                       302
+/github       https://github.com/marker-ai/airship                                       302

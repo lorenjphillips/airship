@@ -1,0 +1,119 @@
+import SwiftUI
+import AppKit
+
+// MARK: Hosts
+
+/// Settings → Hosts: a table of Host · SSH · Permissions · Status · Version with a hover `more` menu, "Add…" beneath.
+struct HostsSettings: View {
+    @Environment(AirshipStore.self) var store
+    @State private var removing: InventoryHost?
+    @State private var doctorBusy: String?
+    var body: some View {
+        let hosts = store.inventory.filter { $0.id != nil }
+        VStack(alignment: .leading, spacing: Space.x16) {
+            if hosts.isEmpty {
+                EmptyBlock(title: "No machines", detail: "Add a machine over SSH; Airship deploys itself there.",
+                           actions: [AEmptyAction("Add…", key: "⌥⇧⌘N") { store.sheet = .addHost }], inset: false)
+            } else {
+                VStack(spacing: 0) {
+                    HStack(spacing: Space.x8) {
+                        header("Host").frame(maxWidth: .infinity, alignment: .leading)
+                        header("SSH").frame(width: HostColumns.ssh, alignment: .leading)
+                        header("Permissions").frame(width: HostColumns.permissions, alignment: .leading)
+                        header("Status").frame(width: HostColumns.status, alignment: .leading)
+                        header("Version").frame(width: HostColumns.version, alignment: .leading)
+                        Color.clear.frame(width: 22, height: 1)
+                    }
+                    .padding(.horizontal, Space.x4)
+                    .frame(height: Space.groupH)
+                    Hairline()
+                    ForEach(hosts, id: \.id) { h in
+                        HostTableRow(host: h, doctorBusy: doctorBusy == h.id, onRemove: { removing = h }, onDoctor: { Task { await doctor(h.id ?? "") } })
+                        Hairline()
+                    }
+                }
+                AButton("Add…", kind: .secondary, key: "⌥⇧⌘N", help: "Add a machine") { store.sheet = .addHost }
+            }
+        }
+        .sheet(item: $removing) { RemoveHostSheet(host: $0).environment(store) }
+    }
+    private func header(_ text: String) -> some View { Text(text).textStyle(.micro).foregroundStyle(P.text3).lineLimit(1) }
+    private func doctor(_ id: String) async {
+        doctorBusy = id
+        let e = await store.action(["doctor"], host: id)
+        doctorBusy = nil
+        store.sheet = .checks(e.data(as: CheckReport.self)?.checks ?? [])
+    }
+}
+
+private enum HostColumns {
+    static let ssh: CGFloat = 68, permissions: CGFloat = 100, status: CGFloat = 80, version: CGFloat = 52
+}
+
+private struct HostTableRow: View {
+    @Environment(AirshipStore.self) var store
+    let host: InventoryHost
+    let doctorBusy: Bool
+    let onRemove: () -> Void
+    let onDoctor: () -> Void
+    @State private var hover = false
+    @State private var menuOpen = false
+    var body: some View {
+        let id = host.id ?? ""
+        let frame = store.frames[id]
+        let status: (String, Color) = frame?.reachable == false ? ("unreachable", P.badFg) : frame == nil ? ("not reporting", P.text3) : store.isStale(id) ? ("stale", P.warnFg) : ("reporting", P.okFg)
+        HStack(spacing: Space.x8) {
+            HStack(spacing: Space.x6) {
+                Text(host.label ?? id).textStyle(.bodyMedium).foregroundStyle(P.text).lineLimit(1).truncationMode(.tail).layoutPriority(1)
+                    .help(host.label == nil || host.label == id ? id : "\(host.label ?? "") · \(id)")
+                if host.isLocal { AChip("this Mac") }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+            Text(host.ssh ?? "—").textStyle(host.ssh == nil ? .caption : .mono).foregroundStyle(host.ssh == nil ? P.text3 : P.text2).lineLimit(1).truncationMode(.middle).frame(width: HostColumns.ssh, alignment: .leading)
+            PermissionBadge(host: id, permissions: store.permissions(id)) { store.sheet = .permissions(id) }.frame(width: HostColumns.permissions, alignment: .leading)
+            HStack(spacing: Space.x6) {
+                if frame?.reachable == false || (frame != nil && store.isStale(id)) {
+                    Circle().stroke(status.1, style: StrokeStyle(lineWidth: 1.25, dash: [2, 2])).frame(width: 6, height: 6)
+                } else { ADot(color: frame == nil ? P.text4 : P.okDot, size: 6) }
+                Text(status.0).textStyle(.caption).foregroundStyle(status.1).lineLimit(1)
+            }.frame(width: HostColumns.status, alignment: .leading)
+            Text(frame?.version ?? "—").textStyle(.caption).foregroundStyle(P.text3).lineLimit(1).frame(width: HostColumns.version, alignment: .leading)
+            AIconButton(.more, help: "More") { menuOpen.toggle() }
+                .opacity(hover || menuOpen ? 1 : 0)
+                .popover(isPresented: $menuOpen, arrowEdge: .bottom) { AMenu(items: items) { menuOpen = false } }
+        }
+        .frame(height: Space.rowH1)
+        .padding(.horizontal, Space.x4)
+        .background(hover ? P.hover : .clear, in: RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
+        .contentShape(Rectangle())
+        .onHover { hover = $0 }
+        .animation(Motion.hover, value: hover)
+        .contextMenu { PanelMenuItems(items: items) }
+        .accessibilityElement(children: .combine)
+    }
+    private var items: [AMenuItem] {
+        let id = host.id ?? ""
+        return [
+            AMenuItem("Permissions…", key: "⌥⌘P") { store.sheet = .permissions(id) },
+            AMenuItem("Update", disabledReason: host.isLocal ? "This Mac runs the app's own CLI" : nil) { store.perform(["host", "deploy", id]) },
+            AMenuItem("Doctor", key: "⇧⌘D", disabledReason: doctorBusy ? "Running…" : nil, action: onDoctor),
+            AMenuItem("Remove…", destructive: true, disabledReason: host.isLocal ? "This Mac cannot be removed" : nil, separatorBefore: true, action: onRemove),
+        ]
+    }
+}
+
+/// Remove host (`narrow`, §6.8): "Stops showing box-a · units keep running", Cancel · `destructiveFilled` "Remove" ⌘⏎.
+struct RemoveHostSheet: View {
+    @Environment(AirshipStore.self) var store
+    @Environment(\.dismiss) var dismiss
+    let host: InventoryHost
+    var body: some View {
+        let id = host.id ?? ""
+        ASheet("Remove \(host.label ?? id)?", width: .narrow, onCancel: { dismiss() }) {
+            Text("Stops showing \(id) · units keep running").textStyle(.small).foregroundStyle(P.text)
+        } footer: {
+            ASheetActions(primary: "Remove", primaryKind: .destructiveFilled, disabled: host.isLocal, disabledReason: "This Mac cannot be removed", onCancel: { dismiss() }) {
+                store.perform(["host", "rm", id, "--force"]); dismiss()
+            }
+        }
+    }
+}

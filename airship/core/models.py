@@ -1,0 +1,215 @@
+"""Model, effort and context resolution without provider policy."""
+from __future__ import annotations
+
+
+import argparse
+from typing import TYPE_CHECKING
+
+from .. import config, errors, paths, runtimes, store, util
+from ..model import ROLES
+from ..runtimes.base import ModelInfo
+from .notify import _conf, _dig, _raw
+from .policy import _environment
+
+if TYPE_CHECKING:
+    from ..context import Ctx
+
+
+def roster(ctx, runtime: str, refresh: bool = False) -> list:
+    rt = runtimes.get(runtime)
+    result = [ModelInfo.from_json(m.to_json()) for m in rt.roster(refresh=refresh)]
+    configured = _conf(ctx.cfg, f"models.{runtime}", {}, host=ctx.host_id)
+    ids = list(configured.get("extra") or [])
+    for role in (*ROLES, "default"):
+        for location in (f"models.{runtime}.{role}.model", f"hosts.{ctx.host_id}.models.{runtime}.{role}.model"):
+            value = _dig(_raw(ctx.cfg), location)
+            if value:
+                ids.append(value)
+    tiers = {**(_raw(ctx.cfg).get("tiers") or {}),
+             **(_dig(_raw(ctx.cfg), f"hosts.{ctx.host_id}.tiers") or {})}
+    for tier in tiers.values():
+        value = (tier.get(runtime) or {}).get("model")
+        if value:
+            ids.append(value)
+    windows = {**(_dig(_raw(ctx.cfg), f"models.{runtime}.windows") or {}),
+               **(_dig(_raw(ctx.cfg), f"hosts.{ctx.host_id}.models.{runtime}.windows") or {})}
+    existing = {m.id for m in result}
+    for id in dict.fromkeys(ids):
+        if id not in existing:
+            result.append(ModelInfo(id=id, label=id, window=windows.get(id) or rt.context_window(id), sources=["config"]))
+    for m in result:
+        if m.id in windows:
+            m.window, m.window_source = windows[m.id], "config"
+    return result
+
+
+def validate_effort(ctx, runtime: str, model: str | None, effort: str | None) -> str | None:
+    if effort is None:
+        return None
+    rt = runtimes.get(runtime)
+    entry = next((m for m in roster(ctx, runtime) if m.id == model and m.sources != ["config"]), None)
+    valid = entry.efforts if entry else rt.efforts(model)
+    if not valid:
+        valid = rt.efforts(None)
+    if valid and effort not in valid:
+        raise errors.usage(f"invalid effort {effort!r}; valid values: {', '.join(valid)}", "invalid_effort", details={"valid": valid})
+    return effort
+
+
+def parse_ctx_limit(value, window: int | None = None) -> int:
+    kind, number = util.parse_tokens(value)
+    if kind == "pct" and window is None:
+        raise errors.usage("a percentage requires a known context window", "invalid_ctx_limit")
+    tokens = int(window * number / 100) if kind == "pct" else int(number)
+    if tokens < 50000 or window is not None and tokens > window:
+        raise errors.usage(f"context limit must be between 50000 and {window or 'the model window'}", "invalid_ctx_limit",
+                           hint=f"valid range 50000..{window or '<window>'} tokens; or pass a share (70%, 0.7) or auto")
+    return tokens
+
+
+def resolve(ctx, role: str, runtime: str, flags: dict) -> dict:
+    rt = runtimes.get(runtime)
+    cfg, host = ctx.cfg, ctx.host_id
+    fw = ctx.fw
+    tier = flags.get("tier")
+    if not tier and flags.get("framework_role") in fw.roles:
+        tier = fw.roles[flags["framework_role"]].tier
+    if not tier:
+        tier = fw.tiers.default
+    level = fw.tiers.get(tier) if tier else None
+    if tier and not level and not _conf(cfg, f"tiers.{tier}", None, host=host):
+        raise errors.not_found(f"no tier {tier}", "tier_not_found")
+    sources, values = {}, {}
+    recorded = flags.get("state") or flags.get("unit_state") or {}
+    for field in ("model", "effort"):
+        candidates = [(flags.get(field), "explicit"), (recorded.get(field), "unit")]
+        if tier:
+            candidates.append((_conf(cfg, f"tiers.{tier}.{runtime}.{field}", None, host=host), f"tier:{tier}"))
+            if level:
+                table = getattr(level, field)
+                candidates.append((table.get(runtime, table.get("*")), f"tier:{tier}"))
+        for key in (f"models.{runtime}.{role}.{field}", f"models.{runtime}.default.{field}"):
+            candidates.extend([(_dig(_raw(cfg), f"hosts.{host}.{key}"), f"config:hosts.{host}.{key}"),
+                               (_dig(_raw(cfg), key), f"config:{key}")])
+        values[field], sources[field] = next(((v, src) for v, src in candidates if v is not None),
+                                             (None, "runtime default" if field == "model" else "none"))
+    models = roster(ctx, runtime)
+    entry = next((m for m in models if m.id == values["model"]), None)
+    window = entry.window if entry and entry.window else rt.context_window(values["model"])
+    warning = None
+    if values["model"] and (not entry or entry.sources == ["config"]):
+        warning = f"{values['model']} not in {runtime} roster"
+        ctx.warn("model_unverified", warning)
+    values["effort"] = validate_effort(ctx, runtime, values["model"], values["effort"])
+    candidates = [(flags.get("ctx_limit"), "explicit"), (_environment("AIRSHIP_CTX_LIMIT"), "env:AIRSHIP_CTX_LIMIT"),
+                  (recorded.get("ctx_limit"), "unit"), (_conf(cfg, f"context.{runtime}.limit", None, host=host), f"config:context.{runtime}.limit")]
+    limit, source = next(((v, s) for v, s in candidates if v is not None), (None, "runtime native"))
+    if limit is None:
+        pct = _conf(cfg, f"context.{runtime}.limit_pct", 70 if rt.caps.refresh_mode == "handoff" else None, host=host)
+        if pct is not None and window:
+            limit, source = f"{pct}%", f"derived:{pct}%"
+    if limit is not None:
+        limit = parse_ctx_limit(limit, window)
+        if entry and entry.max_window and entry.compact_pct:
+            maximum = int(entry.max_window * entry.compact_pct) - 30000
+            if limit > maximum:
+                raise errors.usage(f"context limit must be at most {maximum}", "invalid_ctx_limit")
+    sources["ctx_limit"] = source
+    return {**values, "ctx_window": window, "ctx_limit": limit, "sources": sources,
+            "model_source": sources["model"], "model_warning": warning, "ctx_limit_source": source}
+
+
+def cmd_models_ls(ctx: Ctx, a: argparse.Namespace) -> dict:
+    result = {}
+    for name in [a.runtime] if a.runtime else runtimes.names():
+        rt = runtimes.get(name)
+        check = rt.check()
+        result[name] = {**check.to_json(), "roster_at": util.now(), "roster_source": rt.caps.roster_source,
+                        "default_model": None, "default_source": "runtime default",
+                        "models": [m.to_json() for m in roster(ctx, name, a.refresh) if a.all or not m.hidden]}
+    return {"hosts": [{"id": ctx.host_id, "runtimes": result}]}
+
+
+def cmd_models_defaults(ctx: Ctx, a: argparse.Namespace) -> dict:
+    result = {"host": ctx.host_id, "role_runtimes": {role: config.resolved(ctx.cfg, ctx.host_id)["defaults"].get(f"{role}_runtime") for role in ROLES},
+              "runtimes": {}, "problems": {}}
+    for rt in runtimes.names():
+        try:
+            result["runtimes"][rt] = {role: resolve(ctx, role, rt, {}) for role in (*ROLES, "default")}
+        except errors.AirshipError as exc:
+            if exc.code != "invalid_ctx_limit":
+                raise
+            # A stored limit the current window no longer admits must not hide the other runtimes.
+            result["runtimes"][rt] = {}
+            result["problems"][rt] = f"ctx_limit: invalid ({exc.message}); run airship models ctx {rt} auto"
+            ctx.warn("config_stale", f"{rt}: {exc.message}", f"airship models ctx {rt} auto")
+    if not result["problems"]:
+        del result["problems"]
+    return result
+
+
+def _save_changes(ctx, changes, host):
+    if paths.host_file().exists() and not paths.config_file().exists():
+        raise errors.refused("configuration changes require the controller", "not_controller")
+    if ctx.dry_run:
+        return
+    with store.locked(store.lock_path(paths.config_file())):
+        fresh = config.Config(raw=store.read_json(paths.config_file(), ctx.cfg.raw), implicit=False)
+        for key, value in changes.items():
+            config.set_(fresh, f"hosts.{host}.{key}" if host else key, value)
+        config.save(fresh)
+        ctx.cfg.raw = fresh.raw
+    config.cmd_config_push(ctx, argparse.Namespace(host=host or "all"))
+
+
+def cmd_models_use(ctx: Ctx, a: argparse.Namespace) -> dict:
+    model = None if a.model == "default" else a.model
+    validate_effort(ctx, a.runtime, model, a.effort)
+    prefix = f"tiers.{a.tier}.{a.runtime}" if a.tier else f"models.{a.runtime}.{a.role}"
+    changes = {prefix + ".model": model}
+    if a.effort is not None:
+        changes[prefix + ".effort"] = a.effort
+    _save_changes(ctx, changes, getattr(a, "host", None))
+    return {"changed": changes, **cmd_models_defaults(ctx, a)}
+
+
+def _window(ctx, runtime: str) -> int | None:
+    """The context window of `runtime`'s configured default model (None when unknown)."""
+    try:
+        rt = runtimes.get(runtime)
+        model = (_dig(_raw(ctx.cfg), f"hosts.{ctx.host_id}.models.{runtime}.default.model")
+                 or _dig(_raw(ctx.cfg), f"models.{runtime}.default.model"))
+        entry = next((m for m in roster(ctx, runtime) if m.id == model), None)
+        return entry.window if entry and entry.window else rt.context_window(model)
+    except errors.AirshipError:
+        return None
+
+
+def cmd_models_ctx(ctx: Ctx, a: argparse.Namespace) -> dict:
+    limit = None
+    pct = 70 if runtimes.get(a.runtime).caps.refresh_mode == "handoff" else None
+    if a.limit != "auto":
+        kind, value = util.parse_tokens(a.limit)
+        if kind == "tokens" and value <= 100 and str(a.limit).strip().isdigit():
+            kind = "pct"  # `70` means 70%: a limit of 70 tokens could never be meant
+        if kind == "pct":
+            if not 1 <= value <= 95:
+                raise errors.usage("percentage must be between 1 and 95", "invalid_ctx_limit",
+                                   hint="use a share between 1% and 95%, a token count, or auto")
+            pct = int(round(value))
+        else:
+            # Validate against the model window before anything is written.
+            limit, pct = parse_ctx_limit(a.limit, _window(ctx, a.runtime)), None
+    changes = {f"context.{a.runtime}.limit": limit, f"context.{a.runtime}.limit_pct": pct}
+    host = getattr(a, "host", None)
+    previous = {key: _conf(ctx.cfg, key, None, host=host) for key in changes}
+    _save_changes(ctx, changes, host)
+    try:
+        defaults = cmd_models_defaults(ctx, a)
+    except errors.AirshipError:
+        _save_changes(ctx, previous, host)
+        raise
+    if (defaults.get("problems") or {}).get(a.runtime):
+        _save_changes(ctx, previous, host)
+        raise errors.usage(defaults["problems"][a.runtime], "invalid_ctx_limit", hint=f"airship models ctx {a.runtime} auto")
+    return {"changed": changes, **defaults}
