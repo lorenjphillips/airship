@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import shlex
+import signal
 import stat
 import uuid
 from pathlib import Path
@@ -27,7 +28,7 @@ ARGV_HOOK: Callable[[list[str], list[str]], None] | None = None
 _TAGS = ("unit", "role", "runtime", "sid", "started", "dir", "origin", "host", "parent",
          "perm", "model", "effort", "weight", "framework", "move", "move_failed", "moved_from")
 PANE_FIELDS = ("session_name", "window_index", "window_name", "pane_id", "pane_pid", "pane_dead",
-               "pane_dead_status", "pane_current_command", "pane_start_command", "pane_current_path",
+               "pane_dead_status", "pane_dead_signal", "pane_current_command", "pane_start_command", "pane_current_path",
                "pane_title", "pane_active", "pane_width", "pane_height", "window_activity") + tuple(TAG_PREFIX + t for t in _TAGS)
 
 
@@ -85,13 +86,41 @@ def _running(sock: list[str]) -> bool:
     return p.ok or (p.rc == 1 and p.err.strip() == "no sessions")
 
 
-def _panes(sock: list[str], name: str, path: str) -> list[PaneRow]:
+def _panes(sock: list[str], name: str, path: str, *, reap: bool = False) -> list[PaneRow]:
+    # PTY EOF (pane_dead) can precede SIGCHLD (pane_dead_status), notably on 3.4.
+    # Re-read the entire snapshot: merging by pane id could retain a previous
+    # process's status across a concurrent respawn. One budget covers all panes.
+    # Signal deaths legitimately have no exit status; pane_dead_signal is absent
+    # on 3.2, so bound the wait even when that distinction is unavailable.
+    rows, pending = _pane_snapshot(sock, name, path)
+    if pending and reap:
+        # tmux -D with libutempter can lose SIGCHLD during PTY cleanup.
+        # Retrying alone leaves the child a zombie indefinitely.
+        # Mirror upstream's fix: ask the owned server to reap again. Resolve its
+        # PID through this exact socket; never signal a foreign server or pane.
+        p = _invoke(sock, ["display-message", "-p", "#{pid}"])
+        pid = _int(p.out.strip()) if p.ok else None
+        if pid is not None and pid > 1:
+            try:
+                os.kill(pid, signal.SIGCHLD)
+            except OSError:
+                pass  # The server may have exited between the two observations.
+    for _ in range(10):
+        if not pending:
+            break
+        util.sleep(0.03)
+        rows, pending = _pane_snapshot(sock, name, path)
+    return rows
+
+
+def _pane_snapshot(sock, name, path):
     # q escapes delimiters/newlines in names, paths and titles. Unescape each field separately.
     fmt = "\t".join("#{q:" + f + "}" for f in PANE_FIELDS)
     p = _invoke(sock, ["list-panes", "-a", "-F", fmt])
     rows = []
+    pending = False
     if not p.ok:
-        return rows
+        return rows, pending
     for line in p.out.splitlines():
         parts = line.split("\t")
         if len(parts) != len(PANE_FIELDS):
@@ -103,6 +132,8 @@ def _panes(sock: list[str], name: str, path: str) -> list[PaneRow]:
             except (ValueError, IndexError):
                 return value
         f = dict(zip(PANE_FIELDS, map(decode, parts)))
+        if f["pane_dead"] == "1" and not f["pane_dead_status"] and not f["pane_dead_signal"]:
+            pending = True
         tags = {t: f[TAG_PREFIX + t] for t in _TAGS if f[TAG_PREFIX + t]}
         if f["window_activity"]:
             tags["window_activity"] = f["window_activity"]
@@ -113,7 +144,7 @@ def _panes(sock: list[str], name: str, path: str) -> list[PaneRow]:
                             command=f["pane_current_command"], start_command=_unquote(f["pane_start_command"]),
                             cwd=f["pane_current_path"], title=f["pane_title"], active=f["pane_active"] == "1",
                             width=_int(f["pane_width"]), height=_int(f["pane_height"]), tags=tags))
-    return rows
+    return rows, pending
 
 
 def _capture(sock, pane_id, lines, escapes, join):
@@ -209,7 +240,7 @@ class Server:
         return server._ensure(self)
 
     def panes(self) -> list[PaneRow]:
-        return _panes(self._sock, "airship", self.socket_path)
+        return _panes(self._sock, "airship", self.socket_path, reap=True)
 
     def pane(self, pane_id: str) -> PaneRow | None:
         return next((p for p in self.panes() if p.pane_id == pane_id), None)

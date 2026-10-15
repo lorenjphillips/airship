@@ -79,6 +79,7 @@ Rules enforced by `host/tmux.py`:
 - **`ForeignServer` exposes read verbs only:** `list-panes -a -F`, `capture-pane -p [-e] [-J]`, `display-message -p` and `show-options -pqv`. Writes need an `AdoptedPane` handle, which only `adopt` creates and which is bound to one pane id.
 - **Write verbs never reach a foreign socket** for a pane that hasn't been adopted. The write verbs are `send-keys`, `set-option`, `kill-*`, `respawn-*`, `new-*`, `rename-*`, `resize-*`, `load-buffer` and `paste-buffer`. A test-only argv recorder asserts this.
 - **airship never starts or configures a foreign server.** A dead or missing socket is reported as `running: false`, not as an error.
+- Pane reads briefly retry a dead pane whose exit status is not yet recorded: PTY closure can precede child reaping. On the managed server only, a missing status also triggers a fresh `SIGCHLD` to recover lost child notifications in older tmux builds with libutempter ([upstream issue](https://github.com/tmux/tmux/issues/4559)). The retry budget is shared across the snapshot; signal exits and statuses still unavailable after the bounded wait retain a null exit status, never an assumed success.
 - **tmux ≥ 3.2 is required**, for pane options and `display -p` formats. `doctor` fails below that version. Missing tmux is a `doctor` fail, and the app shows a "tmux not found" empty state instead of retrying in a loop.
 
 ### 2.2 Who starts the airship server
