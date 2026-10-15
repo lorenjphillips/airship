@@ -6,18 +6,34 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
+import socketserver
 import ssl
 import subprocess
 import sys
 import tempfile
 import threading
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 _spec = importlib.util.spec_from_file_location("airship_test_builder", ROOT / "packaging/build_zipapp.py")
 _builder = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_builder)
+
+
+class _LoopbackHTTPServer(http.server.ThreadingHTTPServer):
+    def server_bind(self):
+        # HTTPServer.server_bind does reverse DNS, which can hang on hosted macOS.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name = "127.0.0.1"
+        self.server_port = self.server_address[1]
+
+
+class _QuietHandler(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
 
 
 class TestBootstrap(unittest.TestCase):
@@ -146,18 +162,18 @@ class TestBootstrap(unittest.TestCase):
         certs.mkdir(exist_ok=True)
         if not (certs / "cert.pem").exists():
             self._mint(certs)
-        handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(directory))
-        handler.log_message = lambda *a, **k: None
-        httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        handler = functools.partial(_QuietHandler, directory=str(directory))
+        with mock.patch("socket.getfqdn", side_effect=AssertionError("local HTTPS must not resolve DNS")):
+            httpd = _LoopbackHTTPServer(("127.0.0.1", 0), handler)
+        self.addCleanup(httpd.server_close)
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(str(certs / "cert.pem"), str(certs / "key.pem"))
         httpd.socket = context.wrap_socket(httpd.socket, server_side=True)
         thread = threading.Thread(target=httpd.serve_forever, daemon=True)
         thread.start()
-        self.addCleanup(httpd.server_close)
         self.addCleanup(thread.join, 5)
         self.addCleanup(httpd.shutdown)
-        return f"https://localhost:{httpd.server_address[1]}", str(certs / "cert.pem")
+        return f"https://127.0.0.1:{httpd.server_address[1]}", str(certs / "cert.pem")
 
     def _mint(self, certs):
         cp = subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=localhost",
@@ -169,7 +185,16 @@ class TestBootstrap(unittest.TestCase):
     @unittest.skipUnless(shutil.which("curl") and shutil.which("openssl"), "needs curl and openssl")
     def test_https_release_url_is_downloaded_and_verified(self):
         base, ca = self._https_server(self.release)
-        env = {**self.env, "AIRSHIP_RELEASE_URL": base, "CURL_CA_BUNDLE": ca}
+        # Exercise real curl with an explicit private trust anchor on every TLS backend.
+        # Ignore user curlrc/proxies and bound network waits; never change a system keychain.
+        curl = shutil.which("curl")
+        shim = self.localbin / "curl"
+        shim.write_text("#!/bin/sh\nexec " + shlex.join([
+            curl, "--disable", "--cacert", ca, "--noproxy", "*",
+            "--connect-timeout", "5", "--max-time", "10",
+        ]) + ' "$@"\n')
+        shim.chmod(0o755)
+        env = {**self.env, "AIRSHIP_RELEASE_URL": base}
         cp = subprocess.run(["/bin/sh", str(ROOT / "install.sh"), "--python", sys.executable, "--no-init"], env=env,
                             stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
         self.assertEqual(cp.returncode, 0, cp.stderr)
@@ -190,7 +215,7 @@ class TestBootstrap(unittest.TestCase):
         shutil.copy(self.release / "airship.pyz", bad / "airship.pyz")
         (bad / "SHA256SUMS").write_text("0" * 64 + "  airship.pyz\n")
         base, ca = self._https_server(bad)
-        env.update(AIRSHIP_RELEASE_URL=base, CURL_CA_BUNDLE=ca, AIRSHIP_HOME=str(self.root / "third"))
+        env.update(AIRSHIP_RELEASE_URL=base, AIRSHIP_HOME=str(self.root / "third"))
         cp = subprocess.run(["/bin/sh", str(ROOT / "install.sh"), "--python", sys.executable, "--no-init"], env=env,
                             stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
         self.assertNotEqual(cp.returncode, 0)

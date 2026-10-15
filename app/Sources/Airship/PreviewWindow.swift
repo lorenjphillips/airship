@@ -203,7 +203,8 @@ import AppKit
         var isSheet = false
         if case .sheet = screen.kind { isSheet = true }
         let frame = explicit ?? CGSize(width: max(200, host.fittingSize.width), height: max(isSheet ? 640 : 120, host.fittingSize.height))
-        let w = PreviewKeyWindow(contentRect: NSRect(x: 160, y: 100, width: frame.width, height: frame.height), styleMask: [.borderless], backing: .buffered, defer: false)
+        // An empty AppKit style mask gives the preview no window decorations.
+        let w = PreviewKeyWindow(contentRect: NSRect(x: 160, y: 100, width: frame.width, height: frame.height), styleMask: [], backing: .buffered, defer: false)
         w.contentView = host
         w.appearance = appearance.nsAppearance ?? NSApp.effectiveAppearance
         w.backgroundColor = P.nsColor("canvas")

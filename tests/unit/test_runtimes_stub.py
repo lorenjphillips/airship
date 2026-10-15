@@ -198,11 +198,25 @@ class TestStub(_RuntimeTest):
         try:
             with mock.patch.object(util, "run", side_effect=util._system_run):
                 pane = server.panes()[0].pane_id
-                text = "@reply Ready?\n@tokens 43\n\n  keep spacing λ  "
+                # The initial state file precedes raw mode and bracketed-paste setup.
+                end = time.monotonic() + 5
+                while "Type a message" not in server.capture(pane) and time.monotonic() < end:
+                    time.sleep(.02)
+                self.assertIn("Type a message", server.capture(pane))
+                text = "@busy 0.3\n@reply Ready?\n@tokens 43\n\n  keep spacing λ  "
                 self.rt.send(server, pane, text)
+                # send acknowledges submission, not completion. The stub saves busy state
+                # before processing directives; Ubuntu's tmux 3.4 exposes that race.
+                end = time.monotonic() + 5
+                state = store.read_json(statefile)
+                while (state["received"] != 1 or state["status"] != "idle") and time.monotonic() < end:
+                    time.sleep(.02)
+                    state = store.read_json(statefile)
                 received = store.read_jsonl(paths.unit_dir("sample") / "stub-received.jsonl")
-                self.assertEqual(received[-1]["text"], text)
-                self.assertEqual(store.read_json(statefile)["tokens"], 43)
+                self.assertEqual(received, [{"text": text}])
+                self.assertEqual(state["received"], 1)
+                self.assertEqual(state["status"], "idle")
+                self.assertEqual(state["tokens"], 43)
         finally:
             util.set_clock(prev_clock)
 

@@ -93,7 +93,10 @@ app/dist/verify.sh --unsigned dist/Airship-unsigned.dmg
 ```
 
 A native local build verifies the current architecture; CI sets
-`AIRSHIP_ARCHS="arm64 x86_64"` and verifies both slices. This check does not install
+`AIRSHIP_ARCHS="arm64 x86_64"` and verifies both slices. `app/build.sh` builds each
+architecture with SwiftPM's native driver in a separate `.build/dist/<arch>` scratch
+directory, then combines the executables with `lipo` before signing. A single
+architecture setting also cross-compiles that requested slice. This check does not install
 or open the app, register login helpers or touch an existing tmux server.
 
 Once the reviewed change is merged, a maintainer creates and pushes the matching

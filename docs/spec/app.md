@@ -475,7 +475,7 @@ relaunch. Tests always use a temporary destination and never replace an installe
 | `AIRSHIP_APP_NAME` | `Airship` | Bundle and executable name. |
 | `AIRSHIP_VERSION` | `airship.VERSION` | App version; stage mode requires the bundled CLI to match. |
 | `AIRSHIP_BUILD_NUMBER` | git commit count | Numeric `CFBundleVersion`; CI uses its run number. |
-| `AIRSHIP_ARCHS` | current architecture | CI uses `arm64 x86_64` for a universal build. |
+| `AIRSHIP_ARCHS` | current architecture | Space-separated `arm64` / `x86_64` slices. Each builds in its own SwiftPM native scratch directory; `lipo` combines a universal executable before signing. CI verifies both slices. |
 | `AIRSHIP_PYTHON` | first usable Python 3.12+ | Interpreter used to build/check the zipapp. |
 | `AIRSHIP_CLI_DIST` | fresh `make zipapp` output | Release CI passes the previously built CLI artifact directory. |
 | `MACOS_SIGN_IDENTITY`, then `AIRSHIP_SIGN_ID` | `-` (ad-hoc) | Developer signing identity. |

@@ -47,17 +47,38 @@ python=$(find_python) || { print -u2 'need Python 3.12+ (set AIRSHIP_PYTHON=/pat
 
 if (( render_icon )); then mkdir -p .build && swiftc -O -o .build/render-icon Icon/Mark.swift Icon/render.swift && .build/render-icon; fi
 
-# 1. Build: thin for the host by default, universal when AIRSHIP_ARCHS names both slices (needs Xcode).
-arch_flags=()
-if [[ " $archs " == *" arm64 "* && " $archs " == *" x86_64 "* ]]; then arch_flags=(--arch arm64 --arch x86_64); fi
-swift build -c release "${arch_flags[@]}"
-bin_dir="$(swift build -c release "${arch_flags[@]}" --show-bin-path)"
+# 1. Build each requested slice with SwiftPM's native driver. Multiple --arch flags
+# select XCBuild, whose generated package graph can produce duplicate output tasks.
+# Separate scratch directories also keep cross-compilation artifacts from colliding.
+target_archs=(${=archs})
+(( ${#target_archs} > 0 )) || { print -u2 'AIRSHIP_ARCHS must name at least one architecture'; exit 2; }
+executables=()
+seen_archs=()
+bin_dir=
+for arch in "${target_archs[@]}"; do
+  case "$arch" in arm64|x86_64) ;; *) print -u2 "unsupported architecture: $arch"; exit 2 ;; esac
+  [[ " ${seen_archs[*]} " != *" $arch "* ]] || { print -u2 "duplicate architecture: $arch"; exit 2; }
+  seen_archs+=("$arch")
+done
+for arch in "${target_archs[@]}"; do
+  build_flags=(-c release --build-system native --product Airship --arch "$arch" --scratch-path "$PWD/.build/dist/$arch")
+  swift build "${build_flags[@]}"
+  slice_dir="$(swift build "${build_flags[@]}" --show-bin-path)"
+  executables+=("$slice_dir/Airship")
+  # Resource bundles contain data and are identical for each architecture.
+  if [[ -z "${bin_dir:-}" ]]; then bin_dir="$slice_dir"; fi
+done
 
 # 2. Stage the bundle.
 if [[ "$mode" == stage ]]; then mkdir -p "$stage_dir"; stage="$(cd "$stage_dir" && pwd)/$app_name.app"; else stage="$PWD/.build/$app_name.app"; fi
 rm -rf "$stage"
 mkdir -p "$stage/Contents/MacOS" "$stage/Contents/Resources/cli"
-cp "$bin_dir/Airship" "$stage/Contents/MacOS/$app_name"
+if (( ${#executables} == 1 )); then
+  cp "${executables[1]}" "$stage/Contents/MacOS/$app_name"
+else
+  lipo -create "${executables[@]}" -output "$stage/Contents/MacOS/$app_name"
+fi
+lipo "$stage/Contents/MacOS/$app_name" -verify_arch "${target_archs[@]}"
 cp Resources/Airship.icns Resources/Terminal-Licenses.txt Resources/THIRD_PARTY_NOTICES.txt "$stage/Contents/Resources/"
 for resource_bundle in "$bin_dir"/*.bundle(N); do
   cp -R "$resource_bundle" "$stage/Contents/Resources/"
