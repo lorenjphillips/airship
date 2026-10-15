@@ -25,6 +25,10 @@ The other specs in `docs/spec/` go deeper on one area each. The wire contract fo
 
 ## Commands
 
+The marketing website is maintained in a separate private project. Do not add website
+source or Cloudflare configuration here, or deploy `airship.party` from this repository.
+The product's installer and release links remain stable public interfaces.
+
 ```sh
 make test            # all tests (python3.12+)
 make lint-boundary   # layering and policy-free core

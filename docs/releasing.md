@@ -123,32 +123,12 @@ Until then users can install the downloaded release cask by local file path. Nev
 advertise a tap command before the tap exists. Published non-prerelease assets are
 what `releases/latest/download` serves to the installer.
 
-## Deploy the website
+## Website ownership
 
-`site/` is a Cloudflare Worker with static assets, configured by
-`site/wrangler.jsonc`; it serves `airship.party` and `www.airship.party`. The installer
-is a redirect in `site/_redirects` to the latest published GitHub release. Publish the
-release before advertising the installer or DMG. No app or CLI build is needed to
-deploy the static page.
+The marketing website and its hosting configuration are maintained in a separate
+private project. Do not add or deploy website source from this product repository.
+Product release workflows do not deploy Cloudflare resources.
 
-With Node.js and Wrangler available, authenticate to the Cloudflare account that owns
-the domain, then deploy from `site/`:
-
-```sh
-cd site
-npx wrangler login
-npx wrangler deploy --dry-run
-npx wrangler deploy
-```
-
-For noninteractive deployment set `CLOUDFLARE_ACCOUNT_ID` and
-`CLOUDFLARE_API_TOKEN` in the deployment environment. Create an account-scoped token
-with Workers Scripts edit permission and the zone permissions needed to manage the
-configured custom domains; use Cloudflare's Workers deployment token template and
-restrict it to the account/domain. Find the account id in the Cloudflare dashboard.
-Never store the token in `wrangler.jsonc`. See
-[Cloudflare's deployment authentication guide](https://developers.cloudflare.com/workers/ci-cd/external-cicd/github-actions/).
-
-After deployment, check both hostnames, light/dark presentation, favicon, release
-links and the `/install.sh` HTTPS redirect. Site deployment is currently manual;
-the GitHub release workflow does not deploy Cloudflare resources.
+Keep `https://airship.party/install.sh` pointing to the latest published installer,
+and keep the release/download links compatible. Publish a release before advertising
+its installer or DMG. Coordinate website changes with its separate owner.
