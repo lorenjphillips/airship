@@ -41,6 +41,7 @@
         "stub_disabled",
         "config_invalid",
         "config_version",
+        "upload_source_missing",
         "unit_not_found",
         "host_not_found",
         "pane_not_found",
@@ -92,6 +93,7 @@
         "no_refresh_cap",
         "host_has_units",
         "units_running",
+        "upload_too_large",
         "no_capacity",
         "unreachable",
         "partial",
@@ -147,7 +149,8 @@
       "role_requires_reparent",
       "stub_disabled",
       "config_invalid",
-      "config_version"
+      "config_version",
+      "upload_source_missing"
     ],
     "not_found": [
       "unit_not_found",
@@ -204,7 +207,8 @@
       "already_answered",
       "no_refresh_cap",
       "host_has_units",
-      "units_running"
+      "units_running",
+      "upload_too_large"
     ],
     "no_capacity": [
       "no_capacity"

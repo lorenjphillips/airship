@@ -37,6 +37,21 @@ import AppKit
             }
         }
         func sheet(_ v: some View) -> AnyView { AnyView(v) }
+        /// A small synthetic project for the Explorer preview: under the throwaway HOME that render-all.sh sets
+        /// (`CFFIXED_USER_HOME`), else under the temporary directory, never in a real home folder.
+        func explorerTree() -> String {
+            let env = ProcessInfo.processInfo.environment
+            let base = env["CFFIXED_USER_HOME"] ?? (NSTemporaryDirectory() as NSString).appendingPathComponent("airship-explorer-preview")
+            let project = (base as NSString).appendingPathComponent("src/example")
+            let fm = FileManager.default
+            for d in ["docs", "src/api", "src/web", "tests"] { try? fm.createDirectory(atPath: (project as NSString).appendingPathComponent(d), withIntermediateDirectories: true) }
+            for f in ["README.md", "Makefile", "src/api/server.py", "src/api/routes.py", "src/web/app.tsx", "tests/test_api.py"] {
+                let path = (project as NSString).appendingPathComponent(f)
+                if !fm.fileExists(atPath: path) { fm.createFile(atPath: path, contents: Data()) }
+            }
+            try? fm.createDirectory(atPath: (base as NSString).appendingPathComponent("Documents"), withIntermediateDirectories: true)
+            return (project as NSString).appendingPathComponent("src")
+        }
         return [
             // Main window
             Screen(name: "main", kind: .window(wide: false), note: "the list with every activity, permission mode and move state") { s in AnyView(RootView().environment(s)) },
@@ -64,6 +79,14 @@ import AppKit
             Screen(name: "setup-init", kind: .window(wide: false), note: "init pending", prepare: { $0.onboarding = 4 }) { s in AnyView(RootView().environment(s)) },
             // Terminal
             Screen(name: "terminal", kind: .window(wide: true), note: "the terminal pane (Ghostty in-memory backend)", settle: 3.5, prepare: { s in if let (h, u) = unit(s, "planner") { s.openTerminal(h, u.displayName) } }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "terminal-explorer", kind: .window(wide: true), note: "the Explorer (⇧⌘E) open on the unit's folder", settle: 3.5, prepare: { s in
+                guard let (h, u) = unit(s, "planner") else { return }
+                // Read first: `frames[h]?.units = <expr reading frames>` begins the write before the read (exclusivity).
+                let dir = explorerTree()
+                let units = s.frames[h]?.units?.map { x -> Unit in var x = x; if x.name == u.name { x.dir = dir }; return x }
+                s.frames[h]?.units = units
+                s.explorerOpen = true; s.openTerminal(h, u.displayName)
+            }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "terminal-ended", kind: .window(wide: true), note: "the terminal pane after attach ended", settle: 3.5, prepare: { s in if let (h, u) = unit(s, "planner") { s.openTerminal(h, u.displayName); s.termEnded = true } }) { s in AnyView(RootView().environment(s)) },
             // Palette
             Screen(name: "palette", kind: .window(wide: false), note: "⌘K with an empty query", prepare: { $0.paletteOpen = true }) { s in AnyView(RootView().environment(s)) },

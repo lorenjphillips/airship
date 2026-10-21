@@ -528,7 +528,8 @@ RENDERERS.update({"status": _status, "ls": _units, "lane ls": _units,
                   "models defaults": _models_defaults, "models use": _models_defaults,
                   "models ctx": _models_defaults, "models ls": _models_ls, "runtimes ls": _runtimes_ls,
                   "tiers ls": _tiers, "role ls": _role_ls, "framework describe": _framework_describe,
-                  "history ls": _history_ls, "host set": _host_set})
+                  "history ls": _history_ls, "host set": _host_set,
+                  "upload": lambda d: "\n".join(d.get("paths") or [])})
 _VERBOSE.update({"doctor": lambda d: _doctor(d, verbose=True)})
 QUIET.update({"models use": _models_changed, "models ctx": _models_changed,
               "rename": _rename_line, "close": _close_line,

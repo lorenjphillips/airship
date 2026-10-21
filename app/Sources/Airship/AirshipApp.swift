@@ -152,6 +152,7 @@ struct ShellMenus: Commands {
                 }
             }
             item(.toggleTerminal, title: store.terminal == nil ? "Show Terminal" : "Hide Terminal")
+            item(.toggleExplorer, title: store.explorerOpen ? "Hide Explorer" : "Show Explorer")
             item(.reconnect)
             Divider()
             item(.fontBigger)
@@ -291,10 +292,16 @@ struct RootView: View {
                     }
                 } else if let terminal = store.terminal {
                     // The sidebar keeps its width until the terminal would drop below 516; then it yields down to 300.
-                    let room: Double = Double(geo.size.width) - 517
+                    // The Explorer (⇧⌘E) shows only while the terminal keeps its 516 beside a 300 sidebar.
+                    let explorer = store.explorerOpen && Double(geo.size.width) >= 817 + Double(ExplorerPane.width) + 1
+                    let room: Double = Double(geo.size.width) - 517 - (explorer ? Double(ExplorerPane.width) + 1 : 0)
                     let width: Double = min(sidebarWidth, max(Self.sidebarRange.lowerBound, room))
                     PanelView().frame(width: width)
                     divider
+                    if explorer {
+                        ExplorerPane().transition(.opacity)
+                        Hairline(axis: .vertical)
+                    }
                     TerminalPane(term: terminal).frame(maxWidth: .infinity)
                 } else {
                     PanelView().frame(maxWidth: .infinity)

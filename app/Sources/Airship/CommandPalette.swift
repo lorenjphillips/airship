@@ -111,6 +111,7 @@ enum PaletteScoring {
             c.append(PaletteCommand(id: "reconnect", group: "Airship", title: "Reconnect terminal", key: Shortcuts.key(.reconnect), mark: .info) { s.reconnectTerminal() })
             c.append(PaletteCommand(id: "close-terminal", group: "Airship", title: "Close terminal", subtitle: "the session keeps running", key: Shortcuts.key(.close), mark: .info) { s.closeTerminal() })
         } else if !s.units.isEmpty {
+            c.append(PaletteCommand(id: "toggle-explorer", group: "Airship", title: s.explorerOpen ? "Hide Explorer" : "Show Explorer", keywords: "files folder tree finder drag upload", key: Shortcuts.key(.toggleExplorer), mark: .info) { ShellActions.perform(.toggleExplorer, s) })
             c.append(PaletteCommand(id: "show-terminal", group: "Airship", title: "Show terminal", keywords: "pane attach", searchOnly: true, key: Shortcuts.key(.toggleTerminal), mark: .info) { ShellActions.perform(.toggleTerminal, s) })
         }
         c.append(PaletteCommand(id: "refresh-status", group: "Airship", title: "Refresh status", keywords: "feed reload", searchOnly: true, key: Shortcuts.key(.reconnect), mark: .info) { s.refresh() })

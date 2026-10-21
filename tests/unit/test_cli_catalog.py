@@ -11,10 +11,10 @@ config push|config validate|repo ls|repo trust|repo untrust|skill install|server
 server ensure|server rehost|runtimes ls|models ls|models defaults|models use|models ctx|tiers ls|
 role ls|framework ls|framework show|framework describe|framework use|framework new|
 framework eject|framework diff|framework validate|framework settings|status|ls|show|peek|wait|
-history ls|decisions ls|decisions get|dialog|start|adopt|release|send|attach|stop|restart|
+history ls|decisions ls|decisions get|dialog|start|adopt|release|send|upload|attach|stop|restart|
 refresh|close|rename|auto|set|history resume|history forget|reap|lane|lane run|lane ls|lane stop|
 lane reap|ask|answer|move|move check|move ls|move show|move wait|move resume|move cancel|
-move rollback|evacuate|exec|hook|tick|_clear|_finish|_rehydrate|_host apply|_move check-source|
+move rollback|evacuate|exec|hook|tick|_clear|_finish|_rehydrate|_host apply|_upload|_move check-source|
 _move check-dest|_move reserve|_move export|_move send|_move recv|_move prepare|_move fence|
 _move commit|_move release|_move finalize|_move abort|_move rollback|_move cancel|_move show|
 _move units|_move gc|_stub-tui

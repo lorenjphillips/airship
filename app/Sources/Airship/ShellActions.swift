@@ -43,7 +43,7 @@ import AppKit
         case .tour: return s.onboarding == nil
         case .snoozeEvacuate: return s.evacuateOffer != nil
         case .undoPermission: return st.undoLive && !st.fieldFocused
-        case .focusTerminal: return s.terminal != nil
+        case .focusTerminal, .toggleExplorer: return s.terminal != nil
         case .copyCommand: return s.toast?.command != nil
         case .nextUnit, .previousUnit, .unitN: return s.sheet == nil && !s.settingsOpen && !PreviewWindow.ownsScopedKeys && !s.units.isEmpty
         case .hostN: return s.sheet == nil && !s.settingsOpen && !PreviewWindow.ownsScopedKeys && !s.hosts.isEmpty
@@ -109,6 +109,7 @@ import AppKit
             if s.terminal != nil { s.closeTerminal() }
             else if let last = st.lastTerminal { s.openTerminal(last.host, last.target, title: last.title) }
             else if let (h, u) = visualUnits(s).first { s.openTerminal(h, u.displayName) }
+        case .toggleExplorer: if s.terminal != nil { s.toggleExplorer() }
         case .fontBigger: adjustFont(1)
         case .fontSmaller: adjustFont(-1)
         case .fontReset: UserDefaults.standard.set(12.0, forKey: "terminalFontSize")

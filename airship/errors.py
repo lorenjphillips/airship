@@ -34,7 +34,7 @@ CODES: dict[str, tuple[str, ...]] = {
         "bad_args", "confirmation_required", "operator_flag_required", "as_required",
         "invalid_effort", "invalid_ctx_limit", "invalid_name", "invalid_ref", "reserved_name",
         "field_too_long", "no_tty", "unknown_key", "invalid_value", "role_requires_reparent",
-        "stub_disabled", "config_invalid", "config_version",
+        "stub_disabled", "config_invalid", "config_version", "upload_source_missing",
     ),
     "not_found": (
         "unit_not_found", "host_not_found", "pane_not_found", "decision_not_found",
@@ -53,7 +53,7 @@ CODES: dict[str, tuple[str, ...]] = {
         "preflight_failed", "single_host", "past_freeze", "nested_attach", "protected_key",
         "not_controller", "version_skew", "runtime_logged_out", "exec_outside_runner",
         "already_exists", "already_answered", "no_refresh_cap", "host_has_units",
-        "units_running",
+        "units_running", "upload_too_large",
     ),
     "no_capacity": ("no_capacity",),
     "unreachable": ("unreachable",),

@@ -1189,6 +1189,23 @@ Exits: 0, 1, 2, 4, 5, 6, 7, 9.
 | `--file` | message from a file (- = stdin) |
 | `--stdin` | message from stdin |
 | `--queue` | if not ready, deliver at the next ready point |
+### `upload`
+
+Copy local files to a host and print their paths there.
+
+```text
+airship upload <file>…
+```
+
+Effects: write. Agent safe: yes. Scope: controller.
+
+Exits: 0, 1, 2, 4, 6, 7, 9.
+
+`--host`: host id. `--dry-run`: accepted.
+
+| Argument | Meaning |
+|---|---|
+| `files` | local files or directories |
 ### `attach`
 
 Attach a terminal to a unit or pane (the only interactive command).
@@ -1884,6 +1901,19 @@ airship _host apply
 Effects: write. Agent safe: yes. Scope: local.
 
 Exits: 0, 1, 2.
+
+`--host`: unsupported. `--dry-run`: accepted.
+### `_upload`
+
+Extract an upload tar stream from stdin into uploads/.
+
+```text
+airship _upload
+```
+
+Effects: write. Agent safe: yes. Scope: local.
+
+Exits: 0, 1, 2, 6.
 
 `--host`: unsupported. `--dry-run`: accepted.
 ### `_move check-source`

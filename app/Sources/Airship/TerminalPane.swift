@@ -31,7 +31,8 @@ struct TerminalPane: View {
                     .padding(.top, Space.x8)
                     .transition(Motion.row)
             }
-            TerminalHost(term: term, cli: store.cli.path, mock: store.mock, fontSize: $fontSize, onEnded: { if store.terminal == term { store.termEnded = true } })
+            TerminalHost(term: term, cli: store.cli.path, mock: store.mock, fontSize: $fontSize, onEnded: { if store.terminal == term { store.termEnded = true } },
+                         onDrop: { store.dropFiles($0) })
                 .id("\(term.id)#\(store.termGeneration)")
                 .padding(.leading, Space.x12).padding(.top, Space.x8)
         }
@@ -51,6 +52,7 @@ struct TerminalPane: View {
             Text(store.label(term.host)).textStyle(.caption).foregroundStyle(P.text2).lineLimit(1).truncationMode(.middle)
             Spacer(minLength: Space.x8)
             // Once the attach has ended the banner carries the state and the one Reconnect (§5.3).
+            AIconButton(.sidebar, tint: store.explorerOpen ? P.accent : nil, help: Shortcuts.help(store.explorerOpen ? "Hide Explorer" : "Explorer · drag files into the session", .toggleExplorer)) { store.toggleExplorer() }
             if !store.termEnded { AIconButton(.refresh, help: Shortcuts.help("Reconnect", .reconnect)) { store.reconnectTerminal() } }
             AIconButton(.close, help: Shortcuts.help("Close", .close) + " · the session keeps running") { store.closeTerminal() }
         }
@@ -87,6 +89,29 @@ enum AirshipTerminal {
 }
 
 final class AirshipGhosttyView: AppTerminalView {
+    /// Files dropped from Finder or the Explorer; the store types their paths in (uploading first for a remote unit).
+    var onDropFiles: (([URL]) -> Void)?
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        registerForDraggedTypes([.fileURL])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    private func droppedURLs(_ info: NSDraggingInfo) -> [URL] {
+        info.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+    }
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { droppedURLs(sender).isEmpty ? [] : .copy }
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation { droppedURLs(sender).isEmpty ? [] : .copy }
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        let urls = droppedURLs(sender)
+        guard !urls.isEmpty, let onDropFiles else { return false }
+        onDropFiles(urls)
+        return true
+    }
+
     override func scrollWheel(with event: NSEvent) {
         // A wheel event can arrive without mouseMoved (after focus/attachment or
         // with a stationary trackpad pointer). Give Ghostty its current position
@@ -135,12 +160,14 @@ private struct TerminalHost: NSViewRepresentable {
     let mock: Bool
     @Binding var fontSize: Double
     let onEnded: () -> Void
+    let onDrop: ([URL]) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(fontSize: $fontSize, onEnded: onEnded) }
 
     func makeNSView(context: Context) -> AppTerminalView {
         let view = AirshipGhosttyView(frame: .zero)
         view.delegate = context.coordinator
+        view.onDropFiles = onDrop
         if mock {
             let session = InMemoryTerminalSession(write: { _ in }, resize: { _ in })
             context.coordinator.mockSession = session
@@ -178,6 +205,8 @@ private struct TerminalHost: NSViewRepresentable {
         if let monitor = coordinator.keyMonitor { NSEvent.removeMonitor(monitor) }
         coordinator.stopWatchingExit()
         if let o = coordinator.focusObserver { NotificationCenter.default.removeObserver(o) }
+        if let o = coordinator.pasteObserver { NotificationCenter.default.removeObserver(o) }
+        (view as? AirshipGhosttyView)?.onDropFiles = nil
         view.delegate = nil
         view.controller = nil // Detach without stopping the unit.
     }
@@ -190,6 +219,7 @@ private struct TerminalHost: NSViewRepresentable {
         var mockSession: InMemoryTerminalSession?
         var onEnded: () -> Void
         var focusObserver: Any?
+        var pasteObserver: Any?
         private let exitMarker = FileManager.default.temporaryDirectory
             .appendingPathComponent("airship-term-\(UUID().uuidString)")
         private var exitTimer: Timer?
@@ -201,6 +231,10 @@ private struct TerminalHost: NSViewRepresentable {
             super.init()
             focusObserver = NotificationCenter.default.addObserver(forName: .airshipFocusTerminal, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { _ = self?.view?.acquireProgrammaticFocus() }
+            }
+            pasteObserver = NotificationCenter.default.addObserver(forName: .airshipPasteTerminal, object: nil, queue: .main) { [weak self] n in
+                guard let text = n.object as? String else { return }
+                MainActor.assumeIsolated { self?.view?.paste(text: text) }
             }
             keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
                 guard let self, let view = self.view, view.window?.firstResponder === view,
