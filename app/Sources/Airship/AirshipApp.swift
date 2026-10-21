@@ -224,6 +224,10 @@ struct ShellMenus: Commands {
         }
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+    /// A ⌘Q that reached Quit anyway (a view took it as a key equivalent) still has to be held (system.md §3.19).
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        HoldToQuit.shared.shouldTerminate(NSApp.currentEvent) ? .terminateNow : .terminateCancel
+    }
     /// Clicking the Dock icon with the window closed brings it back.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
         if !hasVisibleWindows, let w = ShellState.shared.mainWindow ?? NSApp.windows.first(where: { $0.canBecomeMain }) { w.makeKeyAndOrderFront(nil) }
@@ -298,16 +302,14 @@ struct RootView: View {
                     let width: Double = min(sidebarWidth, max(Self.sidebarRange.lowerBound, room))
                     PanelView().frame(width: width)
                     divider
-                    if explorer {
-                        ExplorerPane().transition(.opacity)
-                        Hairline(axis: .vertical)
-                    }
+                    if explorer { ExplorerPane().transition(ExplorerDrawer.transition) }
                     TerminalPane(term: terminal).frame(maxWidth: .infinity)
                 } else {
                     PanelView().frame(maxWidth: .infinity)
                 }
             }
             .frame(width: geo.size.width, height: geo.size.height)
+            .animation(Motion.panel, value: store.explorerOpen)
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { windowWidth = $0 }
         }
         .background(P.canvas)
@@ -471,6 +473,8 @@ struct ShellWindowAccessor: NSViewRepresentable {
     }
 
     private func show(_ store: AirshipStore) {
+        // Already open: front it without rebuilding (the pane keeps its scroll and fields).
+        if let window, window.isVisible { window.makeKeyAndOrderFront(nil); return }
         @Bindable var store = store
         let root = SettingsView().environment(store)
             .sheet(item: $store.sheet) { sheet in appSheetView(sheet, store: store).environment(store) }

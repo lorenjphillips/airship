@@ -25,7 +25,7 @@ struct ExplorerPane: View {
             header
             Hairline()
             ScrollViewReader { proxy in
-                ScrollView {
+                ScrollView(.vertical, showsIndicators: false) {
                     LazyVStack(alignment: .leading, spacing: 0) { rows(of: root, depth: 0) }
                         .padding(.vertical, Space.x4)
                 }
@@ -100,6 +100,24 @@ struct ExplorerPane: View {
             children[dir] = FileEntry.list(dir, hidden: showHidden, keep: cwd)
         }
     }
+}
+
+/// The Explorer opens as a drawer from the list's divider (system.md §5.4): its width grows 0 → full while the pane
+/// keeps its full width, leading-aligned and clipped, so nothing slides over the list and no text reflows mid-way.
+/// The hairline is the drawer's trailing edge.
+struct ExplorerDrawer: ViewModifier, Animatable {
+    var progress: CGFloat
+    var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+    func body(content: Content) -> some View {
+        HStack(spacing: 0) {
+            content.frame(width: ExplorerPane.width * progress, alignment: .leading).clipped()
+            Hairline(axis: .vertical)
+        }
+    }
+    static var transition: AnyTransition { .modifier(active: ExplorerDrawer(progress: 0), identity: ExplorerDrawer(progress: 1)) }
 }
 
 struct FileEntry: Identifiable, Equatable {

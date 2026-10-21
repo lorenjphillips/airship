@@ -16,9 +16,12 @@ import AppKit
 
     init(store: AirshipStore) {
         self.store = store
-        if let m = NSEvent.addLocalMonitorForEvents(matching: .keyDown, handler: { [weak self] in self?.route($0) ?? $0 }) { eventMonitors.append(m) }
-        if let m = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged, handler: { [weak self] e in self?.flags(e); return e }) { eventMonitors.append(m) }
+        // `route` returns nil for a key it consumed; that nil must reach AppKit (a `?? event` fallback would hand the
+        // key on to the menu bar and the terminal, so an action could run twice and ⌘Q would quit on a tap).
+        if let m = NSEvent.addLocalMonitorForEvents(matching: .keyDown, handler: { [weak self] e in self.map { $0.route(e) } ?? e }) { eventMonitors.append(m) }
+        if let m = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged, handler: { [weak self] e in HoldToQuit.shared.flagsChanged(e); self?.flags(e); return e }) { eventMonitors.append(m) }
         if let m = NSEvent.addLocalMonitorForEvents(matching: [.keyUp, .leftMouseUp, .rightMouseUp], handler: { e in
+            if e.type == .keyUp { HoldToQuit.shared.keyUp(e) }
             DispatchQueue.main.async { ShellState.shared.refreshFocus() }; return e
         }) { eventMonitors.append(m) }
         // Focus rings appear only after keyboard navigation (§2.5): a click hides them, ⇥ or an arrow shows them.
@@ -49,12 +52,16 @@ import AppKit
     }
 
     private func route(_ e: NSEvent) -> NSEvent? {
+        // Before every other check: ⌘Q is held to quit even with no window, a sheet or Settings in front.
+        if HoldToQuit.shared.keyDown(e) { return nil }
         if [48, 123, 124, 125, 126].contains(e.keyCode) { AFocus.keyboard = true }
         guard let s = store else { return e }
         let st = ShellState.shared
         st.refreshFocus()
         if Self.debug { NSLog("Airship keys: code %d mods %@ key=%d sheet=%d settings=%d field=%d terminal=%d row=%@ responder=%@", e.keyCode, Mods(e.modifierFlags.intersection(.deviceIndependentFlagsMask)).display, st.mainWindowIsKey ? 1 : 0, s.sheet == nil ? 0 : 1, s.settingsOpen ? 1 : 0, st.fieldFocused ? 1 : 0, st.terminalFocused ? 1 : 0, st.focusedRow ?? "none", String(describing: type(of: (NSApp.keyWindow ?? PreviewWindow.window)?.firstResponder as Any))) }
         if s.paletteOpen { return palette(e, s) }
+        // ⌘, opens (or fronts) Settings from anywhere, before the terminal's view can take it as a key equivalent.
+        if Shortcuts.find(.settings).chord?.match(e) != nil, s.sheet == nil { ShellActions.perform(.settings, s); return nil }
         guard st.mainWindowIsKey, s.sheet == nil, !s.settingsOpen, !PreviewWindow.ownsScopedKeys else { return e }
         let modsOnly = Mods(e.modifierFlags.intersection(.deviceIndependentFlagsMask))
         if st.fieldFocused {

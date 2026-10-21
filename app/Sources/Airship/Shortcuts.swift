@@ -242,7 +242,7 @@ enum Shortcuts {
         Shortcut(id: .fullScreen, title: "Enter Full Screen", chord: Chord("F", [.control, .command]), scope: .global, bindsInMenu: false, system: true),
         Shortcut(id: .minimize, title: "Minimize", chord: Chord("M"), scope: .global, bindsInMenu: false, system: true),
         Shortcut(id: .hide, title: "Hide Airship", chord: Chord("H"), scope: .global, bindsInMenu: false, system: true),
-        Shortcut(id: .quit, title: "Quit Airship", chord: Chord("Q"), scope: .global, bindsInMenu: false, system: true),
+        Shortcut(id: .quit, title: "Quit Airship (hold)", chord: Chord("Q"), scope: .global, bindsInMenu: false, system: true),
     ]
 
     /// ⌘.: the system's Cancel. Sheets, the palette, toasts, armed confirms and the selection all treat it as ⎋.

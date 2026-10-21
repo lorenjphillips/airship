@@ -155,7 +155,7 @@ Always `.continuous`.
 |---|---|---|
 | `m.hover` | 120 ms ease-out | hover fills, text colour, segmented pill slide |
 | `m.fast` | 160 ms ease-out | chips, row insert/remove (opacity + 4 pt y), disclosure chevron |
-| `m.panel` | 200 ms ease-out | terminal pane width; palette and popover (opacity 0→1, scale 0.98→1, y −4→0); toast (y +8→0) |
+| `m.panel` | 200 ms ease-out | terminal pane width; the Explorer drawer (§5.4); palette and popover (opacity 0→1, scale 0.98→1, y −4→0); toast (y +8→0) |
 | `m.exit` | 120 ms ease-in | everything leaving |
 | `m.spin` | 1.2 s linear, repeating | working arc |
 | `m.pulse` | 1.6 s ease-in-out, opacity 0.5↔1 | reconnecting dot; Reduce-Motion spinner |
@@ -289,6 +289,10 @@ Width min(560, window − 32), top offset 48, `raised`, `r4`, `shadow.float`, 1p
 
 ---
 
+### 3.19 Quit HUD (`HoldToQuit.swift`)
+
+A ⌘Q tap never quits (app.md §13). It shows a borderless, non-activating panel centred on the key window's screen, above full-screen apps and on every Space, ignoring the mouse: 248 × 76, `r4`, behind-window `hudWindow` blur, 1px `border`, the system shadow. "Hold ⌘Q to Quit" `title` `text`, 12 pt above a 176 × 4 capsule bar (`border` track, `accent` fill) that fills linearly over 1 s while ⌘Q is held. Holding to the end quits. Letting go of Q or ⌘ (or the app losing focus) first empties the bar with `m.exit` and the panel fades out 1.5 s later; a new press restarts it. Fades in over 120 ms and out over 200 ms (halved under Reduce Motion). Key repeats never reach the menu bar. Quit chosen with the mouse (Airship › Quit, the Dock) quits at once. Settings → General → "Hold ⌘Q to quit" (on by default) turns it off.
+
 ## 4. Brand
 
 The dirigible is removed everywhere: `Icon/mark.svg` (deleted), `Icon/render.swift` (rewritten), `Resources/Airship.icns`, the `airplane` symbol in onboarding, `app.md` §17.1. The app never ships a PNG of its own logo. The mark's geometry lives in one table in `Icon/Mark.swift`; the icon renderer compiles it, the app draws it through `BrandMarkShape` (the file is symlinked at `DesignSystem/BrandMark.swift`), and the hand-authored SVGs in `brand/` carry the same paths. Usage rules are in `brand/README.md`.
@@ -374,7 +378,7 @@ Header 44 h: unit status mark + name `bodyMedium` + host `caption` `text2`; righ
 
 ### 5.4 Explorer
 
-248 wide between the list's divider and the terminal, `sidebar` background, a 1px hairline on its right; it drops out (state kept) when the window is narrower than 300 + 1 + 248 + 1 + 516. Header 44 h: "Explorer" `bodyMedium` + root path `caption` `text2` (head-truncated); right: `more` (an `AMenu`: Show hidden files ✓, Reveal the unit's folder) and `close` ("Close Explorer  ⇧⌘E"). Rows 24 h, `r2`, inset 4 pt, 12 pt indent per level: `chevronRight`/`chevronDown` `sm` `text3` (folders only), `folder`/`file` `sm` `text2`, name `caption` (`text` for folders and the unit's path, `text2` for files), middle-truncated. The unit's folder: `accentSoft` fill, glyph `accent`, name `captionMedium`, an `info` chip with the unit's name. Selected `active`, hover `hover`. A file drag shows the system drag image; the terminal accepts it as a copy. Copy per app.md §11.3.
+248 wide between the list's divider and the terminal, `sidebar` background, a 1px hairline on its right. It opens and closes as a drawer with `m.panel`: its width grows from the divider while the pane keeps its full width, leading-aligned and clipped, so nothing slides over the list and no text reflows; the hairline travels as its edge. No scroll indicators; it drops out (state kept) when the window is narrower than 300 + 1 + 248 + 1 + 516. Header 44 h: "Explorer" `bodyMedium` + root path `caption` `text2` (head-truncated); right: `more` (an `AMenu`: Show hidden files ✓, Reveal the unit's folder) and `close` ("Close Explorer  ⇧⌘E"). Rows 24 h, `r2`, inset 4 pt, 12 pt indent per level: `chevronRight`/`chevronDown` `sm` `text3` (folders only), `folder`/`file` `sm` `text2`, name `caption` (`text` for folders and the unit's path, `text2` for files), middle-truncated. The unit's folder: `accentSoft` fill, glyph `accent`, name `captionMedium`, an `info` chip with the unit's name. Selected `active`, hover `hover`. A file drag shows the system drag image; the terminal accepts it as a copy. Copy per app.md §11.3.
 
 ---
 
@@ -474,7 +478,7 @@ Evacuate offer: `ABanner(warn)` above Needs-you: "Evacuate this Mac?" `small` wi
 
 720 wide, 480–800 tall (the rail and the pane's scroll view take the window's height). Left rail 180 pt, `sidebar`: General ⌘1 · Appearance ⌘2 · Hosts ⌘3 · Models ⌘4 · Framework ⌘5 · About ⌘6 as 32 h rows (selected `active` + accent bar). Right: `canvas`, 24 pt padding, pane title `title`, hairline, then rows: label column 180 pt `small` `text2` right-aligned, control column fills and never widens the pane (previews assert it); an `Info` after any label that needs explanation. Host › Models… opens this window on Models; there is no host-defaults sheet.
 
-- **General**: CLI — `mono` path + version, `sm` `secondary` "Reinstall" (`Info` "Airship bundles its own copy of the CLI and installs it to ~/.airship/bin"); "Advanced ›" disclosure with the path override field. "Open at login" `ASwitch`. "Host tmux from Airship" `ASwitch` + `Info` ("Stops repeated macOS privacy prompts by making Airship the process that owns the tmux server") + `caption` status "hosted by app" / "switches when the server next starts". Notifications: state `caption` + `sm` `secondary` "Enable" / "Open System Settings". "Files written outside ~/.airship" disclosure with `mono` paths.
+- **General**: CLI — `mono` path + version, `sm` `secondary` "Reinstall" (`Info` "Airship bundles its own copy of the CLI and installs it to ~/.airship/bin"); "Advanced ›" disclosure with the path override field. "Open at login" `ASwitch`. "Hold ⌘Q to quit" `ASwitch` + `Info` (on by default, §3.19). "Host tmux from Airship" `ASwitch` + `Info` ("Stops repeated macOS privacy prompts by making Airship the process that owns the tmux server") + `caption` status "hosted by app" / "switches when the server next starts". Notifications: state `caption` + `sm` `secondary` "Enable" / "Open System Settings". "Files written outside ~/.airship" disclosure with `mono` paths.
 - **Appearance**: every row `stacked` (label above its control at the pane's left edge; one pane never mixes a stacked row with the label column), 20 pt apart. Theme `ASegmented` System · Light · Dark (⌃⌘1–3 anywhere). App icon picker (§4.4), the well spanning the pane, with one `Info` on the label ("Dock, ⌘-Tab and window icon while Airship runs. Finder and Launchpad keep the default…"). Terminal font size stepper 8–28 (same store as ⌘+/−). "Reduce Motion" row showing "On · from System" / "Off · from System" with an `Info`.
 - **Hosts**: a table: Host · SSH · Permissions · Status · Version, 32 h rows with hairlines; hover reveals `more` (Permissions…, Update, Doctor, ─, Remove…). Status cell: dot + "reporting" `okFg` / "stale" `warnFg` / "unreachable" `badFg`. `md` `secondary` "Add…" beneath.
 - **Models**: scope `ASegmented` "All hosts" / "Host ⌄"; a 2 × 4 grid (Claude, Codex × Orchestrator, Lane, Agent, Default): model `APopup`, effort `ASegmented`, "Refresh at [70 %  = 700K]" with `Info` (the unit and the computed limit are trailing captions inside the field; "auto" and absolute counts show no "%"); warnings inline `warnFg`. Saves on commit with `okFg` "Saved" for 2 s; no save button. Footer `caption` "Applies to new units" + `Info`.
@@ -483,7 +487,7 @@ Evacuate offer: `ABanner(warn)` above Needs-you: "Evacuate this Mac?" `small` wi
 
 ### 6.11 Menu bar
 
-- **Airship**: About · Settings… ⌘, · Services · Hide ⌘H · Hide Others ⌥⌘H · Quit ⌘Q.
+- **Airship**: About · Settings… ⌘, · Services · Hide ⌘H · Hide Others ⌥⌘H · Quit ⌘Q (the key is held to quit, §3.19; a click quits at once).
 - **File**: New Agent ⌥⌘N · New Orchestrator ⇧⌘N · New Lane ⌃⌘N · ─ · Add Machine… ⌥⇧⌘N · ─ · Close ⌘W · Close Window ⇧⌘W.
 - **Edit**: standard, with one Undo item ⌘Z: it reads "Undo Permission Change" and undoes the last permission change for 30 s while no field is focused, and is plain "Undo" (the field's own) otherwise; Redo ⇧⌘Z; Copy Command ⇧⌘C.
 - **Unit**: Open Terminal ⌘O (⏎ in the list) · Send Message… ⌘⏎ · Details ⌘I (Space in the list) · Model & Context… ⌥⌘, · Refresh Context ⌥⌘R · Auto Nudges ⌥⌘A (check mark when on) · Restart ⌃⌘R · Rename… ⇧⌘R · Move… ⇧⌘M · Move To › · Copy Name ⌘C · ─ · Stop ⌃⌘. · Close to History ⌘⌫. Open Terminal and Details carry a `menuChord` (the ⌘ equivalent the menu bar binds while the list keeps ⏎ and Space); Copy Name is router-scoped (Edit › Copy owns ⌘C in the menu bar), so it is the one item without a key equivalent.
@@ -570,7 +574,7 @@ After setup the screen becomes the normal list with the "Nothing running" `Empty
 |---|---|
 | ⌘K | Command palette (also from the terminal) |
 | ⌘/ | Keyboard shortcuts |
-| ⌘, | Settings |
+| ⌘, | Settings: opens or fronts the Settings window from anywhere, the terminal included |
 | ⌘N | New (last-used type; cycles the segment while the sheet is open) |
 | ⇧⌘N / ⌃⌘N / ⌥⌘N | New orchestrator / lane / agent |
 | ⌥⇧⌘N | Add machine… |
@@ -593,7 +597,8 @@ After setup the screen becomes the normal list with the "Nothing running" `Empty
 | ⌃⌘1 / ⌃⌘2 / ⌃⌘3 | Appearance System / Light / Dark (View › Appearance) |
 | ⌥⇧⌘E | Snooze the evacuate offer for 30 minutes (while its banner shows; no menu item, the router and the palette carry it) |
 | ⎋ · ⌘. | Dismiss toast, popover or filter; disarm a confirm; clear selection; dismiss the evacuate banner (in that order). ⌘. is macOS's Cancel and only ever cancels here |
-| ⌃⌘F · ⌘M · ⌘H · ⌘Q | Full screen · minimize · hide · quit (system) |
+| ⌃⌘F · ⌘M · ⌘H | Full screen · minimize · hide (system) |
+| ⌘Q | Quit: hold for 1 s; a tap shows the Quit HUD (§3.19). Seen first by `KeyRouter`, before any window, sheet or terminal |
 
 ### 8.3 Scoped
 

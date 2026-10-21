@@ -85,7 +85,7 @@ import AppKit
         switch id {
         case .palette: s.paletteOpen.toggle()
         case .shortcuts: s.sheet = .shortcuts
-        case .settings: s.settingsOpen = true
+        case .settings: s.settingsOpen = true; ShellSettingsWindow.shared.set(open: true, store: s)
         case .new:
             if case .new(let kind)? = s.sheet { let order = ["orchestrator", "lane", "agent"]; s.sheet = .new(order[((order.firstIndex(of: kind) ?? 0) + 1) % 3]) }
             else { s.sheet = .new(UserDefaults.standard.string(forKey: "newKind") ?? "agent") }

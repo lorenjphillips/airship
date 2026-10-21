@@ -131,6 +131,11 @@ import AppKit
             Screen(name: "settings-framework", kind: .settings, note: "Settings · Framework", prepare: { $0.settingsTab = "Framework" }) { s in AnyView(SettingsView().environment(s)) },
             Screen(name: "settings-about", kind: .settings, note: "Settings · About", prepare: { $0.settingsTab = "About" }) { s in AnyView(SettingsView().environment(s)) },
             // Design system pages
+            // The Quit HUD mid-hold, on `raised` (behind-window blur can't be cached into a snapshot).
+            Screen(name: "quit-hud", kind: .page, note: "the Hold ⌘Q to Quit HUD, 60 % held") { _ in
+                let m = QuitHUDModel(); m.progress = 0.6
+                return AnyView(QuitHUD(model: m).frame(width: 248, height: 76).background(P.raised, in: RoundedRectangle(cornerRadius: Radius.r4, style: .continuous)).padding(Space.x24).background(P.canvas))
+            },
             Screen(name: "icon-picker", kind: .page, note: "the app icon picker on its own") { _ in AnyView(AppIconPicker().padding(Space.x24).background(P.canvas)) },
             Screen(name: "design-system", kind: .page, note: "every token and component", settle: 1.5) { _ in AnyView(DesignSystemGallery()) },
             Screen(name: "states", kind: .page, note: "error, empty and loading blocks") { _ in

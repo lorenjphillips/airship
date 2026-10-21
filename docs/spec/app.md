@@ -424,6 +424,8 @@ macOS charges privacy checks in a pane to the process that started its tmux serv
 | ⌃⇧↑↓ | agents only |
 | ⇧⌘R | rename the open session (`airship rename`) |
 | ⌘/ | the sheet |
+| ⌘, | Settings, from anywhere (the router takes it before the terminal's view can) |
+| ⌘Q | quit, held for 1 s; a tap shows "Hold ⌘Q to Quit" and does nothing else (system.md §3.19). A menu or Dock Quit quits at once. Settings → General can turn the hold off |
 
 - The router never intercepts keys the agent needs (plain keys, esc, ⌃C, ⌃R).
 
@@ -453,7 +455,7 @@ macOS charges privacy checks in a pane to the process that started its tmux serv
 
 | Pane | Contents |
 |---|---|
-| General | CLI path and version; "Open at login" (off by default); "Host the tmux server from Airship.app" (§11.2); notification permission state, with "Open System Settings" |
+| General | CLI path and version; "Open at login" (off by default); "Hold ⌘Q to quit" (on by default); "Host the tmux server from Airship.app" (§11.2); notification permission state, with "Open System Settings" |
 | Hosts | Table: id, label, ssh, reachability, permission badge, version. Add… (§5.3), Remove…, Permissions… (§7), Update (`host deploy <id> --json`), Doctor (CheckList) |
 | Models | §8.1 |
 | Framework | Active framework, with a `framework use` picker fed by `framework ls`. A settings form generated from `framework describe` `settings[]` (by type: bool toggle, enum popup, number, string), each change running `framework settings <key> <value> --json`. "Validate" shows `framework validate --json` in CheckList. |
@@ -546,6 +548,7 @@ required screen/size matrix are defined in the design system.
 | `move-preflight`, `move-progress`, `move-failure`, `evacuate` | sheet | Move sheet with the preflight report; move details of a running move; details of a frozen move; Evacuate |
 | `send`, `rename`, `adopt`, `checks` | sheet | Send message; Rename; Adopt as orchestrator; Doctor checks |
 | `settings-general`, `settings-appearance`, `settings-hosts`, `settings-models`, `settings-framework`, `settings-about` | settings | each Settings pane |
+| `quit-hud` | page | the Hold ⌘Q to Quit HUD mid-hold (system.md §3.19), on `raised` since the blur can't be snapshotted |
 | `icon-picker`, `design-system`, `states` | page | the app icon picker; every token and component (`DesignSystem/Gallery.swift`); error, empty and loading blocks |
 
 `Preview/render-all.sh <dir>` renders every screen × light/dark × small/large into `<dir>/<screen>-<appearance>-<size>.png` (`--screens`, `--appearances`, `--sizes`, `--jobs`, `--delay`, `--no-build` narrow or speed it up). It runs with a throwaway `HOME` and starts no CLI, tmux server or agent.
@@ -558,6 +561,7 @@ required screen/size matrix are defined in the design system.
   - `Decision.isRecommended`;
   - the argv builders (move, permissions, models, create forms);
   - the Explorer's listing, ancestor expansion, drop-path escaping and per-host recent folders;
+  - the hold-to-quit state (only plain ⌘Q, repeats swallowed, letting go cancels);
   - the answer queue;
   - notification dedupe keys;
   - palette contrast.
