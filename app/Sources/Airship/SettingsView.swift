@@ -18,6 +18,7 @@ struct SettingsView: View {
     @State private var frameworksLoaded = false
     @State private var theme = Appearance.stored()
     @AppStorage("terminalFontSize") private var terminalFontSize: Double = 12
+    @AppStorage(QuitHold.defaultsKey) private var holdToQuit = true
     static let panes = ["General", "Appearance", "Hosts", "Models", "Framework", "About"]
 
     var body: some View {
@@ -92,6 +93,9 @@ struct SettingsView: View {
                         .disabled(!store.mock && !AppIdentity.canHostServer())
                     Text(!store.mock && !AppIdentity.canHostServer() ? "Move Airship to Applications" : tmuxStatus(server)).textStyle(.caption).foregroundStyle(P.text3).lineLimit(1)
                 }
+            }
+            ASettingsRow("Hold ⌘Q to quit", info: "A tap of ⌘Q shows a reminder instead of quitting; hold it for a second to quit. Quit from the menu or the Dock quits at once.", alignment: .center) {
+                ASwitch(holdToQuit ? "On" : "Off", isOn: $holdToQuit)
             }
             ASettingsRow("Notifications", alignment: .center) {
                 HStack(spacing: Space.x8) {
