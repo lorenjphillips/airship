@@ -90,6 +90,7 @@ final class ShellShortcutTests: XCTestCase {
         XCTAssertEqual(Shortcuts.key(.copyCommand), "⇧⌘C", "⌥⌘C is Copy Style")
         XCTAssertEqual(KeyCap.copyCommand, Shortcuts.key(.copyCommand), "the design system's Copy caps follow the table")
         XCTAssertEqual(Shortcuts.key(.toggleTerminal), "⌃⌘T", "⌥⌘T is Show/Hide Toolbar")
+        XCTAssertEqual(Shortcuts.key(.toggleExplorer), "⇧⌘E", "⌘E is Use Selection for Find")
         XCTAssertEqual(Shortcuts.key(.nextDecision), "⌥⌘J", "⌘J is Jump to Selection")
         XCTAssertEqual(Shortcuts.key(.previousDecision), "⌥⇧⌘J")
         XCTAssertFalse(Shortcuts.find(.accept).bindsInMenu, "Accept shares ⌘⏎ with Send Message; the router scopes it")

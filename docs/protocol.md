@@ -123,10 +123,10 @@ fields `x-exit`, `x-codes`, `x-warnings`):
 
 | Kind | Codes |
 |---|---|
-| `usage` | `bad_args` `confirmation_required` `operator_flag_required` `as_required` `invalid_effort` `invalid_ctx_limit` `invalid_name` `invalid_ref` `reserved_name` `field_too_long` `no_tty` `unknown_key` `invalid_value` `role_requires_reparent` `stub_disabled` `config_invalid` `config_version` |
+| `usage` | `bad_args` `confirmation_required` `operator_flag_required` `as_required` `invalid_effort` `invalid_ctx_limit` `invalid_name` `invalid_ref` `reserved_name` `field_too_long` `no_tty` `unknown_key` `invalid_value` `role_requires_reparent` `stub_disabled` `config_invalid` `config_version` `upload_source_missing` |
 | `not_found` | `unit_not_found` `host_not_found` `pane_not_found` `decision_not_found` `move_not_found` `history_not_found` `role_not_found` `tier_not_found` `runtime_not_installed` |
 | `not_ready` | `busy` `dialog_open` `draft_in_input` `not_running` `not_submitted` `starting` `refreshing` `unit_moving` `decision_moving` `idle_timeout` `blocked_wait` `move_cancelled` `dialog_changed` `timeout` `not_answered` |
-| `refused` | `operator_only` `lane_cannot_ask` `ask_cap` `ask_cap_host` `answer_forgery` `outbox_full` `not_managed` `not_adoptable` `permissions_exceed_host` `needs_unattended` `requirement_missing` `role_refused` `role_not_accepted` `preflight_failed` `single_host` `past_freeze` `nested_attach` `protected_key` `not_controller` `version_skew` `runtime_logged_out` `exec_outside_runner` `already_exists` `already_answered` `no_refresh_cap` `host_has_units` `units_running` |
+| `refused` | `operator_only` `lane_cannot_ask` `ask_cap` `ask_cap_host` `answer_forgery` `outbox_full` `not_managed` `not_adoptable` `permissions_exceed_host` `needs_unattended` `requirement_missing` `role_refused` `role_not_accepted` `preflight_failed` `single_host` `past_freeze` `nested_attach` `protected_key` `not_controller` `version_skew` `runtime_logged_out` `exec_outside_runner` `already_exists` `already_answered` `no_refresh_cap` `host_has_units` `units_running` `upload_too_large` |
 | `no_capacity` | `no_capacity` |
 | `unreachable` | `unreachable` |
 | `partial` | `partial` `stale_hosts` |

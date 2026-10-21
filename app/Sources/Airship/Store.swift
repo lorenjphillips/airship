@@ -77,6 +77,10 @@ struct Toast {
     var dropChecks: [String: HostCheck] = [:]
     var evacuateOffer: String?
     var showNumbers = false
+    /// ⇧⌘E: the Explorer between the list and the terminal (Explorer.swift). Remembered across launches.
+    var explorerOpen: Bool
+    /// Set by the Explorer's "New Agent Here…": the New sheet starts on this host and folder, then clears it.
+    var newPrefill: (host: String, cwd: String)?
     var cli: any CLIRunner
     let mock: Bool
     let fixtures: URL?
@@ -92,6 +96,7 @@ struct Toast {
 
     init(env: [String: String] = ProcessInfo.processInfo.environment) {
         mock = env["AIRSHIP_MOCK"] == "1"
+        explorerOpen = env["AIRSHIP_EXPLORER"] == "1" || (!mock && UserDefaults.standard.bool(forKey: "explorerOpen"))
         fixtures = mock ? Fixtures.directory(env: env) : nil
         cli = mock ? MockCLI(fixtures: fixtures) : CLI(path: CLILocator.locate(env: env, override: UserDefaults.standard.string(forKey: CLILocator.overrideKey)))
         answers = AnswerQueue(url: mock ? nil : AirshipPaths.support.appendingPathComponent("queued-answers.json"))
@@ -246,6 +251,37 @@ struct Toast {
     }
     func openTerminal(_ host: String, _ target: String, title: String? = nil) { terminal = TermTarget(host: host, target: target, title: title ?? target); termEnded = false }
     func closeTerminal() { terminal = nil; termEnded = false }
+    func toggleExplorer() { explorerOpen.toggle(); if !mock { UserDefaults.standard.set(explorerOpen, forKey: "explorerOpen") } }
+    /// The open unit's folder when it runs on this Mac; the Explorer marks it.
+    var terminalFolder: String? {
+        guard let t = terminal, inventory.first(where: { $0.id == t.host })?.isLocal == true else { return nil }
+        return units.first { $0.0 == t.host && $0.1.displayName == t.target }?.1.dir
+    }
+    func newAgent(in dir: String) {
+        newPrefill = (inventory.first(where: \.isLocal)?.id ?? hosts.first ?? "local", dir)
+        sheet = .new("agent")
+    }
+    /// Files dropped on (or inserted into) the open terminal: their paths are typed in, Terminal-style. A unit
+    /// on another host can't read this Mac's disk, so `airship upload` copies them there first (app.md §11.3).
+    func dropFiles(_ urls: [URL]) {
+        guard let t = terminal, !urls.isEmpty else { return }
+        let paste = { (paths: [String]) in
+            NotificationCenter.default.post(name: .airshipPasteTerminal, object: DropPaths.typed(paths))
+            NotificationCenter.default.post(name: .airshipFocusTerminal, object: nil)
+        }
+        if inventory.first(where: { $0.id == t.host })?.isLocal == true { paste(urls.map(\.path)); return }
+        let what = urls.count == 1 ? urls[0].lastPathComponent : "\(urls.count) files"
+        setToast(Toast(message: "Uploading \(what) to \(label(t.host))…", error: false))
+        Task {
+            let args = ["upload"] + urls.map(\.path)
+            let e = await cli.run(args, host: t.host, timeout: 660)   // the CLI allows 120 s + 1 s per MiB, up to 512 MiB
+            guard e.succeeded else { show(e, args: args, host: t.host); return }
+            let paths = (e.data?["paths"]?.array ?? []).compactMap(\.string)
+            guard paths.count == urls.count else { setToast(Toast(message: "Upload returned no paths", error: true)); return }
+            toast = nil
+            if terminal == t { paste(paths) } else { setToast(Toast(message: "Uploaded to \(label(t.host)); that terminal is no longer open", error: false)) }
+        }
+    }
     func reconnectTerminal() { termGeneration += 1; termEnded = false }
     func revealDecision(_ id: String) { focusedDecision = id; if !mock { NSApp.activate(ignoringOtherApps: true) } }
     func focus(host: String, unit: String?) { if let unit { openTerminal(host, unit) }; NSApp.activate(ignoringOtherApps: true) }

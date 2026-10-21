@@ -3,7 +3,7 @@ import SwiftUI
 /// The hairline glyph set (§2.8): paths at 1.5 pt with round caps in a 12 pt (`sm`) or 16 pt (`md`) box.
 /// No SF Symbols anywhere; these appear only in icon buttons, inputs and list affordances.
 enum Glyph: String, CaseIterable, Identifiable {
-    case chevronRight, chevronDown, chevronLeft, close, more, search, plus, minus, check, arrowRight, arrowUp, arrowDown, info, refresh, folder, external, clock
+    case chevronRight, chevronDown, chevronLeft, close, more, search, plus, minus, check, arrowRight, arrowUp, arrowDown, info, refresh, folder, file, sidebar, external, clock
 
     var id: String { rawValue }
 
@@ -32,6 +32,8 @@ enum Glyph: String, CaseIterable, Identifiable {
             p.addArc(center: pt(0.5, 0.5), radius: 0.32 * box.width, startAngle: .degrees(-30), endAngle: .degrees(250), clockwise: false)
             poly([(0.62, 0.12), (0.78, 0.32), (0.56, 0.4)])
         case .folder: poly([(0.12, 0.3), (0.12, 0.8), (0.88, 0.8), (0.88, 0.38), (0.5, 0.38), (0.42, 0.24), (0.16, 0.24), (0.12, 0.3)])
+        case .file: poly([(0.24, 0.12), (0.58, 0.12), (0.78, 0.32), (0.78, 0.88), (0.24, 0.88), (0.24, 0.12)]); poly([(0.58, 0.12), (0.58, 0.32), (0.78, 0.32)])
+        case .sidebar: p.addRoundedRect(in: CGRect(x: box.minX + 0.12 * box.width, y: box.minY + 0.2 * box.height, width: 0.76 * box.width, height: 0.6 * box.height), cornerSize: CGSize(width: 0.08 * box.width, height: 0.08 * box.width)); line((0.4, 0.2), (0.4, 0.8))
         case .external: poly([(0.55, 0.2), (0.8, 0.2), (0.8, 0.45)]); line((0.8, 0.2), (0.45, 0.55)); poly([(0.42, 0.28), (0.2, 0.28), (0.2, 0.8), (0.72, 0.8), (0.72, 0.58)])
         case .clock: circle(0.5, 0.5, 0.4); poly([(0.5, 0.26), (0.5, 0.5), (0.68, 0.6)])
         }

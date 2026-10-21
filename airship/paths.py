@@ -18,7 +18,7 @@ HOME_MODE = 0o700
 LAYOUT_DIRS: tuple[str, ...] = (
     "run", "bin", "lib", "lib/frameworks", "frameworks", "frameworks/.synced",
     "state", "state/framework", "state/plugins", "units", "decisions", "history",
-    "moves", "moves/retained", "repos", "worktrees", "workspaces", "jobs", "logs",
+    "moves", "moves/retained", "repos", "worktrees", "workspaces", "uploads", "jobs", "logs",
 )
 
 
@@ -121,6 +121,11 @@ def worktrees_dir() -> Path:
 
 def workspaces_dir() -> Path:
     return home() / "workspaces"
+
+
+def uploads_dir() -> Path:
+    """Files copied here by `airship upload` (one `<UTC stamp>-<hex>/` dir per upload)."""
+    return home() / "uploads"
 
 
 def mirrors_dir() -> Path:

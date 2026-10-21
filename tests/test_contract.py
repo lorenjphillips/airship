@@ -56,6 +56,7 @@ LAYOUT: frozenset[str] = frozenset({
     "airship.core.placement", "airship.core.policy", "airship.core.permissions",
     "airship.core.models", "airship.core.decisions", "airship.core.delivery",
     "airship.core.hooks", "airship.core.refresh", "airship.core.tick", "airship.core.notify",
+    "airship.core.uploads",
     "airship.moves", "airship.moves.api", "airship.moves.records", "airship.moves.checks",
     "airship.moves.facts", "airship.moves.workspace", "airship.moves.carry",
     "airship.moves.deps", "airship.moves.freeze", "airship.moves.hostops",

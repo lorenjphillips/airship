@@ -253,6 +253,7 @@ a path under the home.
   repos/<host>/<owner>/<repo>.git   airship-owned bare mirrors
   worktrees/<repo>/<unit>/    airship-owned worktrees (same absolute path on every host for the same user)
   workspaces/<unit>/          landed non-git workspaces when the home-relative path is taken
+  uploads/<UTC stamp>-<hex>/  files copied here by `airship upload` (one dir per upload; removed after 7 days)
   jobs/                       app-managed logs of detached client jobs (adopt --wait, …)
   logs/airship.log  logs/framework.log  logs/clear-<unit>.log
 ```
@@ -356,7 +357,7 @@ airship/
 | Module | Public interface |
 |---|---|
 | `errors.py` | `EXIT: dict[str,int]`; `class AirshipError(kind, message, *, code=None, hint=None, details=None)` with `.exit_code`, `.to_json()`; helpers `usage() not_found() not_ready() refused() no_capacity() unreachable() ambiguous() internal() confirmation_required()` |
-| `paths.py` | `home() config_file() host_file() state_dir() unit_dir(name) decisions_dir() history_dir() moves_dir() logs_dir() frameworks_dir() builtin_frameworks_dir() worktrees_dir() mirrors_dir() repos_index() events_file() audit_file() bin_wrapper() zipapp() self_argv() ensure_layout()` |
+| `paths.py` | `home() config_file() host_file() state_dir() unit_dir(name) decisions_dir() history_dir() moves_dir() logs_dir() frameworks_dir() builtin_frameworks_dir() worktrees_dir() uploads_dir() mirrors_dir() repos_index() events_file() audit_file() bin_wrapper() zipapp() self_argv() ensure_layout()` |
 | `util.py` | `Proc(rc,out,err)`; `run(argv,*,timeout,input,env,cwd)`, `run_to(argv,path)`, `spawn_detached(argv,log_path)`, `now()`, `sleep(s)`, `log(msg)`, `one_line`, `safe_name`, `parse_tokens("350k"\|"70%")`, `iso_epoch`, `ago`, `version_tuple`, `sha256_file`, `path_digest` (content + mode, or `link:`), `tail_text` |
 | `store.py` | `read_json(path, default)`, `write_json(path, data)` (fsync'd), `locked(path)` ctx manager, `update_json(path, fn)` (locked read-modify-write), `append_jsonl(path, obj)` |
 | `model.py` | dataclasses shared by every module (each with `to_json/from_json`): `Caps`, `ROLE_PRESETS`, `PaneRow`, `Unit`, `UnitSpec`, `LaunchSpec`, `LaunchPlan`, `PaneView`, `Observation`, `Blocked`, `Activity`, `Decision`, `HistoryRecord`, `Check`, `Report`, `Capacity`, `Caller`, `HostConfig`, `Envelope`; constants `ROLES`, `ACTIVITIES`, `PERMISSION_MODES = ("ask","auto","unattended")` |
@@ -426,6 +427,7 @@ a `RuntimeCaps` flag.
 | `core/hooks.py` | `handle(runtime, event, payload) -> dict\|None`; `cmd_hook` (no envelope, exit 0) |
 | `core/refresh.py` | `on_session_start(name, payload)`, `on_stop(name, payload)`, `request(ctx, name)`, `clear_watch(name)`, `busy(name)`; built-in handoff/resume text; `cmd_refresh cmd__clear` |
 | `core/tick.py` | `tick(ctx, fast=False, dry=False) -> list[dict]`; `cmd_tick` |
+| `core/uploads.py` | `upload(cfg, host, files, dry_run)` (local host: absolute inputs, nothing copied; remote: one tar stream to `_upload`), `pack(sources, names)`, `receive(stream)` (safe extract into a new `uploads/<stamp>-<hex>/`), `sweep(now)` (7-day retention); `cmd_upload cmd__upload` |
 | `core/notify.py` | `emit(kind, title, body, *, unit, host, fingerprint, quiet)` (dedupe → `events.jsonl` → desktop → `notify.command`) |
 
 ### L5 services: moves (detail in `moves.md`)

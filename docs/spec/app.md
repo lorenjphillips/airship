@@ -12,7 +12,7 @@ Scope: macOS 15+, distributed as a signed and notarized GitHub Releases DMG or b
 
 ## 1. Principles
 
-1. **Thin client.** The app spawns only the local CLI. It never runs `ssh`, `tmux`, `git` or `gh` itself. The one exception is `Airship --tmux-server`, the launchd helper in §11.
+1. **Thin client.** The app spawns only the local CLI. It never runs `ssh`, `tmux`, `git` or `gh` itself. The one exception is `Airship --tmux-server`, the launchd helper in §11. The Explorer (§11.3) reads this Mac's own disk to draw a file tree; it never lists or copies anything on another host (uploads go through `airship upload`).
 2. **Small is the feature.** One window: a sidebar list with an optional embedded terminal on the right. A Settings window and sheets. Nothing else.
 3. **Every field is optional.** `Model.swift` decodes `airship/v1` with every property optional and unknown keys ignored. A missing field hides that part of the UI and never fails decoding.
 4. **Branch on strings, not numbers.** The app reacts to `error.code` and `error.details.outcome`, never to numeric exit codes.
@@ -387,6 +387,12 @@ macOS charges privacy checks in a pane to the process that started its tmux serv
 - Missing tmux is a first-run state (§4), never a retry loop.
 - Settings → General shows `status.tmux.server.hosted_by`, and "switches when the server next starts" when `rehost_pending` is set.
 
+### 11.3 Explorer and file drops
+- **⇧⌘E** (View › Show Explorer, the terminal header's `sidebar` button, the palette) toggles a file tree of this Mac between the list and the terminal, 248 pt wide. It is remembered across launches and shows only while the window is wide enough for a 300 pt sidebar, the Explorer and a 516 pt terminal.
+- It is rooted at the home folder (or `/` when the open unit's `dir` lies outside it). When the open unit runs on the local host, the folders from the root down to its `dir` are expanded, that row is highlighted with a chip carrying the unit's name and scrolled to the middle; hidden folders on that path always show. Other hidden items show on "Show hidden files" (the header's `more` menu); `.git` and `.DS_Store` never do. Expanded folders re-list every 3 s while the Explorer shows.
+- Click a folder to expand it, double-click a file to open it. Every row drags out as a file URL. The row menu: Insert Path in Session · New Agent Here… (the New sheet on the local host with this folder) · Open · Reveal in Finder · Copy Path.
+- **Drops.** The terminal surface accepts file URLs from the Explorer or Finder. For a unit on the local host the paths are typed into the session the way Terminal types a drop (shell-special characters backslash-escaped, space-separated, a trailing space). For a unit on another host the app runs `airship upload <files…> --host <h> --json` first and types the returned `paths` (on the host, under `$AIRSHIP_HOME/uploads/`); "Uploading <file> to <host>…" shows meanwhile and a failure toasts with its hint and command.
+
 ---
 
 ## 12. Create forms
@@ -398,7 +404,7 @@ macOS charges privacy checks in a pane to the process that started its tmux serv
 | + Orchestrator | name, host, runtime (Claude/Codex; default from `models defaults`), goal | `start <name> --role orchestrator --host h --runtime r [--prompt <goal>] [model flags] --json` (the goal is rendered into the framework's kickoff), then open its terminal |
 | + Lane | role (lane roles from `framework describe`), ref (validated against `ref.pattern`, with `ref.help` as placeholder), flags (bool toggles), tier (from `tiers`, default the role's), host (`auto` default) | `lane <role> <ref> [--tier] [--host] [--<flag>] --json` |
 | + Lane, under `none` | name, command | `lane run <name> [--host] -- <argv> --json` |
-| + Agent | runtime, host, folder (NSOpenPanel for the local host; a text field with recent cwds for remote), "new worktree" toggle, optional first prompt | `start <name> --role agent --runtime r --host h --cwd D [--worktree] [--prompt T] [model flags] --json` |
+| + Agent | runtime, host, folder (a text field; the `clock` button lists the last 8 folders started on that host, kept per host in the app's defaults; the `folder` button opens NSOpenPanel for the local host), "new worktree" toggle, optional first prompt; the Explorer's "New Agent Here…" opens it filled in | `start <name> --role agent --runtime r --host h --cwd D [--worktree] [--prompt T] [model flags] --json` |
 
 - Names are suggested from the role's name template, or `<runtime>-<n>`, and are editable.
 - `no_capacity` keeps the form open with each host's reason from `details`.
@@ -524,6 +530,7 @@ required screen/size matrix are defined in the design system.
 | `AIRSHIP_KEYS="cmd+k,down,return"` | key playback into the rendered window |
 | `AIRSHIP_TERM=1`, `AIRSHIP_PALETTE=<query>`, `AIRSHIP_SHORTCUTS=1`, `AIRSHIP_NUMBERS=1`, `AIRSHIP_DRAG=<host>:<unit>`, `AIRSHIP_MOVESHEET=1`, `AIRSHIP_EVACUATE_OFFER="<reason>"`, `AIRSHIP_PERMSHEET=<host>` | older switches; each maps onto a screen name below |
 | `AIRSHIP_FIRSTRUN=<1-5>` | first-run gate override in `Store.launch` (the `setup-*` screens set the same state) |
+| `AIRSHIP_EXPLORER=1` | start with the Explorer open (§11.3) |
 
 **Preview screens** (`AIRSHIP_PREVIEW_SCREEN`). Window screens use 360×480 (`small`), 440×760 (`default`) or 1440×1000 (`large`); wide ones (terminal) 820×480 / 1180×800 / 1440×1000. Sheets, Settings and pages render at their natural size; sheets at `large` are staged over the main window on a scrim. `AIRSHIP_WIDTH` / `AIRSHIP_HEIGHT` pin any screen.
 
@@ -532,7 +539,7 @@ required screen/size matrix are defined in the design system.
 | `main`, `main-numbers`, `main-stale`, `main-evacuate`, `main-drag`, `main-filter`, `main-selected` | window | the list; number caps; feed down; evacuate banner; a unit being dragged (Needs you and Moves cleared so two hosts fit); the ⌘F filter; the keyboard selection after ↓ ↓ |
 | `decisions`, `empty`, `toast`, `toast-error` | window | Needs you with the first decision focused; nothing running; success toast; error toast with hint and command |
 | `setup-cli`, `setup-update`, `setup-tmux`, `setup-init` | window | the first-run states (CLI missing, CLI too old, tmux missing, init pending) |
-| `terminal`, `terminal-ended` | window (wide) | the terminal pane; the pane after attach ended |
+| `terminal`, `terminal-ended`, `terminal-explorer` | window (wide) | the terminal pane; the pane after attach ended; the Explorer open on the unit's folder (a synthetic project under the throwaway HOME) |
 | `palette`, `palette-query`, `palette-empty` | window | ⌘K with an empty query, a ranked query, no matches |
 | `shortcuts`, `permissions`, `permissions-unattended`, `models-unit` | sheet | ⌘/ reference; Permissions (Asks first host; Unattended host); Model & context for a unit (host defaults live in Settings → Models) |
 | `new-orchestrator`, `new-lane`, `new-agent`, `add-host` | sheet | the create forms; Add a machine |
@@ -550,6 +557,7 @@ required screen/size matrix are defined in the design system.
   - CheckList grouping;
   - `Decision.isRecommended`;
   - the argv builders (move, permissions, models, create forms);
+  - the Explorer's listing, ancestor expansion, drop-path escaping and per-host recent folders;
   - the answer queue;
   - notification dedupe keys;
   - palette contrast.

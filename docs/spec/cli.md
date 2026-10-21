@@ -17,7 +17,7 @@ This doc and `00-architecture.md` are the authorities for command names, flags, 
 - `airship --version` is an alias for `airship version`; both accept `--json`.
 - One binary: `~/.airship/bin/airship` (a sh wrapper that runs `dist/airship.pyz` with an absolute Python ≥ 3.12). `python -m airship` is equivalent.
 - Remote calls run `ssh -o BatchMode=yes <alias> .airship/bin/airship <args> --json` over a shared ControlMaster, with `AIRSHIP_FORWARDED=1`. The path is relative because ssh starts in `$HOME` and a quoted `~` does not expand. A forwarded call never forwards or fans out again.
-- **Nothing prompts.** No command reads stdin unless a flag asks it to (`--stdin`, `--file -`, `hook`, `_move recv`). `attach` is the only interactive command. Every place that would need a human is either an exit code with a hint, or a decision in the inbox.
+- **Nothing prompts.** No command reads stdin unless a flag asks it to (`--stdin`, `--file -`, `hook`, `_move recv`, `_upload`). `attach` is the only interactive command. Every place that would need a human is either an exit code with a hint, or a decision in the inbox.
 
 ### 1.2 Names and targets
 
@@ -156,10 +156,10 @@ Each code belongs to exactly one kind. Tests assert the mapping.
 
 | Kind | Codes |
 |---|---|
-| `usage` | `bad_args`, `confirmation_required`, `operator_flag_required`, `as_required`, `invalid_effort`, `invalid_ctx_limit`, `invalid_name`, `invalid_ref`, `reserved_name`, `field_too_long`, `no_tty`, `unknown_key`, `invalid_value`, `role_requires_reparent`, `stub_disabled`, `config_invalid`, `config_version` |
+| `usage` | `bad_args`, `confirmation_required`, `operator_flag_required`, `as_required`, `invalid_effort`, `invalid_ctx_limit`, `invalid_name`, `invalid_ref`, `reserved_name`, `field_too_long`, `no_tty`, `unknown_key`, `invalid_value`, `role_requires_reparent`, `stub_disabled`, `config_invalid`, `config_version`, `upload_source_missing` |
 | `not_found` | `unit_not_found`, `host_not_found`, `pane_not_found`, `decision_not_found`, `move_not_found`, `history_not_found`, `role_not_found`, `tier_not_found`, `runtime_not_installed` |
 | `not_ready` | `busy`, `dialog_open`, `draft_in_input`, `not_running`, `not_submitted`, `starting`, `refreshing`, `unit_moving`, `decision_moving`, `idle_timeout`, `blocked_wait`, `move_cancelled`, `dialog_changed`, `timeout`, `not_answered` |
-| `refused` | `operator_only`, `lane_cannot_ask`, `ask_cap`, `ask_cap_host`, `answer_forgery`, `outbox_full`, `not_managed`, `not_adoptable`, `permissions_exceed_host`, `needs_unattended`, `requirement_missing`, `role_refused`, `role_not_accepted`, `preflight_failed`, `single_host`, `past_freeze`, `nested_attach`, `protected_key`, `not_controller`, `version_skew`, `runtime_logged_out`, `exec_outside_runner`, `already_exists`, `already_answered`, `no_refresh_cap`, `host_has_units`, `units_running` |
+| `refused` | `operator_only`, `lane_cannot_ask`, `ask_cap`, `ask_cap_host`, `answer_forgery`, `outbox_full`, `not_managed`, `not_adoptable`, `permissions_exceed_host`, `needs_unattended`, `requirement_missing`, `role_refused`, `role_not_accepted`, `preflight_failed`, `single_host`, `past_freeze`, `nested_attach`, `protected_key`, `not_controller`, `version_skew`, `runtime_logged_out`, `exec_outside_runner`, `already_exists`, `already_answered`, `no_refresh_cap`, `host_has_units`, `units_running`, `upload_too_large` |
 | `no_capacity` | `no_capacity` |
 | `unreachable` | `unreachable` |
 | `partial` | `partial`, `stale_hosts` |
@@ -334,6 +334,7 @@ Sessions
                [--wait S] [--force]                                                    [W] remote  streaming(--wait)
   release <target>                                                                     [W] remote
   send <target> (--text T | --file F | --stdin) [--queue]                              [W] remote
+  upload <file>… [--host ID]                                                           [W] controller
   attach <target> [--nest]                                                             [I]* remote(ssh -t)  (--dry-run prints the argv)
   stop <target>                                                                        [W] remote
   restart <target> [--message T] [--fresh]                                             [W] remote
@@ -376,7 +377,7 @@ Runner (inside lane panes)
 Internal (hidden from help; listed by `commands --all`)
   hook <runtime> <event>                    no envelope (§8)
   tick [--fast] [--dry-run]
-  _clear <unit> · _finish <unit> · _rehydrate <dir> · _host apply (host.json on stdin)
+  _clear <unit> · _finish <unit> · _rehydrate <dir> · _host apply (host.json on stdin) · _upload (tar on stdin)
   _move check-source|check-dest|reserve|export|send|recv|prepare|fence|commit|release|finalize|abort|rollback|cancel|show|units|gc  <id> …
   _stub-tui [--emulate claude|codex]        no envelope (§8)
 ```
@@ -573,6 +574,12 @@ Full contract: `frameworks.md`.
 - Refused 6 `answer_forgery` if the text matches the forgery pattern (§4.2).
 - `data`: `{unit, result:"sent"|"queued", reason, bytes}` (`reason` is the gate's reason when queued).
 
+**`upload <file>…`** — copy local files or directories to a host so a unit there can read them (the app uses it for files dropped on a remote unit's terminal). It runs on the invoking host: `--host` names the destination (default: the local host) and is never forwarded.
+- Local destination: nothing is copied; the inputs come back as absolute paths and `dir` is `null`.
+- Remote destination: the inputs are sent as one tar stream to `_upload` on that host, which extracts them into a new `$AIRSHIP_HOME/uploads/<UTC yyyymmddThhmmssZ>-<6 hex>/`. Top-level names are kept (`drop test.txt` arrives as `<dir>/drop test.txt`); a repeated name gets ` (2)`, ` (3)` before its suffix. Inside directories only regular files and directories are carried (symlinks and special files are skipped); a top-level symlink is followed. `_upload` refuses absolute names, `..`, links, devices and anything resolving outside the new dir (exit 2 `invalid_value`; nothing is kept). Each `_upload` first removes upload dirs older than 7 days.
+- A missing input: 2 `upload_source_missing` (`details.path`). More than 512 MiB in total: 6 `upload_too_large` (`details.bytes`, `details.limit`); nothing is sent. Host down: 7 `unreachable`.
+- `data`: `{host, dir, paths:[path]}`: `dir` is the absolute upload dir on the host (or `null`), `paths` the absolute path on the host of each input, in input order. `--dry-run` validates and sizes the inputs and returns `{host, dir:null, paths:[], bytes, names}`.
+
 **`attach <target>`** — exec `tmux attach` (local) or `ssh -t <alias> .airship/bin/airship attach …` (remote). Inside tmux on the same server it uses `switch-client`; on a different server it exits 6 `nested_attach` unless `--nest` (attaches with `TMUX` unset). No TTY: exit 2 `no_tty`. Works on `other` rows. No envelope on success (it execs). `--dry-run` returns `{argv, env}` in an envelope instead of exec'ing (tests).
 
 **`stop <target>`** — kill the unit's process tree; the unit stays (pane dead, `activity: stopped`) and `restart` resumes it. In-place adopted units: only the agent's process tree is killed, never the user's shell. Refused 5 `unit_moving` while leased by a move. `data`: `{unit, history_id}`.
@@ -742,7 +749,7 @@ Names: `envelope`, `event`, `error-codes`, `status`, `host`, `unit`, `other`, `d
 | `_move send <id>` / `_move recv <id>` | `send` writes the raw tar stream to stdout (errors on stderr). `recv` reads the stream on stdin and prints a normal envelope when it ends. | 0 or non-zero / per envelope |
 | `_stub-tui` | The scripted fake TUI (the `stub` runtime; with `--emulate claude\|codex`, the fake CLIs of the test harness). | its own |
 
-Every other internal command (`tick`, `_clear`, `_finish`, `_rehydrate`, `_host apply`, the other `_move` ops) uses the envelope and `--json`, and is idempotent per id.
+Every other internal command (`tick`, `_clear`, `_finish`, `_rehydrate`, `_host apply`, `_upload`, the other `_move` ops) uses the envelope and `--json`, and is idempotent per id.
 
 ---
 

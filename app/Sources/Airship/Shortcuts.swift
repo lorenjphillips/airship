@@ -9,6 +9,8 @@ extension Notification.Name {
     static let airshipFocusTerminal = Notification.Name("airshipFocusTerminal")
     static let airshipFocusList = Notification.Name("airshipFocusList")
     static let airshipFocusFilter = Notification.Name("airshipFocusFilter")
+    /// Type `object` (a String) into the open terminal as a paste: dropped or inserted file paths.
+    static let airshipPasteTerminal = Notification.Name("airshipPasteTerminal")
 }
 
 // MARK: Chords
@@ -103,7 +105,7 @@ enum ShortcutMenu: String, CaseIterable {
 
 enum ShortcutID: String, CaseIterable {
     // Global
-    case palette, shortcuts, settings, new, newOrchestrator, newLane, newAgent, addHost, reconnect, close, closeWindow, toggleTerminal
+    case palette, shortcuts, settings, new, newOrchestrator, newLane, newAgent, addHost, reconnect, close, closeWindow, toggleTerminal, toggleExplorer
     case filter, focusList, focusTerminal, unitN, hostN, nextUnit, previousUnit, nextDecision, previousDecision, acceptAll, copyCommand
     case fontBigger, fontSmaller, fontReset, escape, undoPermission, tour, appearance, snoozeEvacuate
     // List (unit)
@@ -166,6 +168,7 @@ enum Shortcuts {
         Shortcut(id: .undoPermission, title: "Undo Permission Change", chord: Chord("Z"), scope: .list, menu: .edit, bindsInMenu: false),   // the one Edit › Undo item; a focused field keeps ⌘Z
         Shortcut(id: .reconnect, title: "Reconnect", chord: Chord("R"), scope: .global, menu: .view),
         Shortcut(id: .toggleTerminal, title: "Show Terminal", chord: Chord("T", [.control, .command]), scope: .global, menu: .view),   // ⌥⌘T is Show/Hide Toolbar (§8.4)
+        Shortcut(id: .toggleExplorer, title: "Show Explorer", chord: Chord("E", [.shift, .command]), scope: .global, menu: .view),   // ⌘E is Use Selection for Find (§8.4)
         Shortcut(id: .filter, title: "Filter", chord: Chord("F"), scope: .global, menu: .go),
         Shortcut(id: .fontBigger, title: "Bigger", chord: Chord("="), scope: .global, menu: .view),
         Shortcut(id: .fontSmaller, title: "Smaller", chord: Chord("-"), scope: .global, menu: .view),

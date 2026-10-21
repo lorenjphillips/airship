@@ -54,7 +54,7 @@ class Arg:
     help: str = ""
     default: Any = None
     metavar: str | None = None
-    nargs: str | None = None               # positionals: "?" or "*"
+    nargs: str | None = None               # positionals: "?", "*" or "+"
     group: str | None = None               # mutually exclusive group
     operator_only: bool = False            # passing it makes the call operator-only
     operator_only_values: tuple[str, ...] = ()   # ... or only these values (`--when now`)
@@ -526,6 +526,10 @@ C("send", "Type a message into a unit through the ready gate", [
     B("--queue", "if not ready, deliver at the next ready point"),
 ], "airship.core.delivery:cmd_send", effects="write", scope="remote", exits=(4, 5, 6, 7, 9),
   reads_stdin=True, required_groups=("input",))
+C("upload", "Copy local files to a host and print their paths there", [
+    P("files", "local files or directories", type="path", nargs="+", metavar="file"),
+], "airship.core.uploads:cmd_upload", effects="write", scope="controller", exits=(4, 6, 7, 9),
+  host_flag="param")
 C("attach", "Attach a terminal to a unit or pane (the only interactive command)", [
     TARGET,
     B("--nest", "attach inside another tmux (TMUX unset)"),
@@ -739,6 +743,8 @@ C("_rehydrate", "Rebuild dependencies in a workspace", [P("dir", "workspace root
   "airship.moves.deps:cmd__rehydrate", effects="write", **I)
 C("_host apply", "Apply host.json pushed on stdin", [],
   "airship.config:cmd__host_apply", effects="write", reads_stdin=True, **I)
+C("_upload", "Extract an upload tar stream from stdin into uploads/", [],
+  "airship.core.uploads:cmd__upload", effects="write", reads_stdin=True, exits=(6,), **I)
 _MOVE_OPS = ("check-source", "check-dest", "reserve", "export", "send", "recv", "prepare",
              "fence", "commit", "release", "finalize", "abort", "rollback", "cancel", "show",
              "units", "gc")
@@ -926,6 +932,8 @@ def usage(spec: CommandSpec) -> str:
     for a in spec.args:
         if a.positional:
             tok = f"<{a.metavar or a.name}>" if a.type != "argv" else "-- ARGV…"
+            if a.nargs == "+":
+                tok += "…"
             if not a.required and a.type != "argv":
                 tok = f"[{tok}]" + ("…" if a.nargs == "*" else "")
             order.append(tok)

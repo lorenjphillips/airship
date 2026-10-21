@@ -165,7 +165,7 @@ Reduce Motion: no translation or scale; durations halve; `m.spin` → `m.pulse`.
 
 ### 2.8 Glyphs
 
-No SF Symbols. A hairline glyph set drawn as `Path`s, 1.5 pt stroke, round caps, in a 12 pt box (`sm`) or 16 pt (`md`): `chevronRight`, `chevronDown`, `close`, `more` (three 2 pt dots), `search`, `plus`, `check`, `arrowRight`, `arrowUp`, `info` (ring + dot + stem), `refresh` (open arc + head), `folder`, `external`. Colour `text2`, hover `text`. They appear only in icon buttons, inputs and list affordances, never as decoration.
+No SF Symbols. A hairline glyph set drawn as `Path`s, 1.5 pt stroke, round caps, in a 12 pt box (`sm`) or 16 pt (`md`): `chevronRight`, `chevronDown`, `close`, `more` (three 2 pt dots), `search`, `plus`, `check`, `arrowRight`, `arrowUp`, `info` (ring + dot + stem), `refresh` (open arc + head), `folder`, `file` (page with a folded corner), `sidebar` (rounded panel with a left column), `external`. Colour `text2`, hover `text`. They appear only in icon buttons, inputs and list affordances, never as decoration.
 
 ---
 
@@ -370,7 +370,11 @@ Picker (`DesignSystem/AppIconPicker.swift`): 48 pt tiles with names in `caption`
 
 ### 5.3 Terminal pane
 
-Header 44 h: unit status mark + name `bodyMedium` + host `caption` `text2`; right: `refresh` ("Reconnect  ⌘R") while attached, `close` ("Close  ⌘W · the session keeps running"). Hairline below. Surface inset 12 pt left, 8 pt top. Focus: clicking the surface or ⌥⌘→ focuses it; the list's selection bar drops to 50 % and the terminal cursor becomes solid; ⌥⌘← returns. Disconnected: one `ABanner(warn)` at the top of the surface "Attach ended · the unit keeps running" with `quiet` "Reconnect ⌘R" says it once; the header's `refresh` button hides while it shows, and the last output stays visible beneath. Mock mode renders the synthetic text unchanged.
+Header 44 h: unit status mark + name `bodyMedium` + host `caption` `text2`; right: `sidebar` ("Explorer  ⇧⌘E", `accent` tint while the Explorer shows), `refresh` ("Reconnect  ⌘R") while attached, `close` ("Close  ⌘W · the session keeps running"). Hairline below. Surface inset 12 pt left, 8 pt top. Focus: clicking the surface or ⌥⌘→ focuses it; the list's selection bar drops to 50 % and the terminal cursor becomes solid; ⌥⌘← returns. Disconnected: one `ABanner(warn)` at the top of the surface "Attach ended · the unit keeps running" with `quiet` "Reconnect ⌘R" says it once; the header's `refresh` button hides while it shows, and the last output stays visible beneath. Mock mode renders the synthetic text unchanged.
+
+### 5.4 Explorer
+
+248 wide between the list's divider and the terminal, `sidebar` background, a 1px hairline on its right; it drops out (state kept) when the window is narrower than 300 + 1 + 248 + 1 + 516. Header 44 h: "Explorer" `bodyMedium` + root path `caption` `text2` (head-truncated); right: `more` (an `AMenu`: Show hidden files ✓, Reveal the unit's folder) and `close` ("Close Explorer  ⇧⌘E"). Rows 24 h, `r2`, inset 4 pt, 12 pt indent per level: `chevronRight`/`chevronDown` `sm` `text3` (folders only), `folder`/`file` `sm` `text2`, name `caption` (`text` for folders and the unit's path, `text2` for files), middle-truncated. The unit's folder: `accentSoft` fill, glyph `accent`, name `captionMedium`, an `info` chip with the unit's name. Selected `active`, hover `hover`. A file drag shows the system drag image; the terminal accepts it as a copy. Copy per app.md §11.3.
 
 ---
 
@@ -486,7 +490,7 @@ Evacuate offer: `ABanner(warn)` above Needs-you: "Evacuate this Mac?" `small` wi
 - **Host**: Permissions… ⌥⌘P · Models… ⌥⇧⌘, · Doctor ⇧⌘D · Reap Finished Lanes ⌥⌘⌫ · ─ · Evacuate… ⌥⌘E · Remove….
 - **Needs You**: Accept ⌘⏎ (router-scoped: Send Message owns the menu equivalent) · Accept All ⇧⌘A · Next ⌥⌘J · Previous ⌥⇧⌘J.
 - **Go**: Search ⌘K · Filter ⌘F · Focus List ⌥⌘← · Focus Terminal ⌥⌘→ · Next Unit ⌥⌘↓ · Previous Unit ⌥⌘↑ · Unit 1–9 ⌘1–9 · Host 1–7 ⌥⌘1–7.
-- **View**: Appearance › System ⌃⌘1 / Light ⌃⌘2 / Dark ⌃⌘3 · Show Terminal ⌃⌘T · Reconnect ⌘R · Bigger ⌘= · Smaller ⌘− · Actual Size ⌘0 · ─ · Enter Full Screen ⌃⌘F.
+- **View**: Appearance › System ⌃⌘1 / Light ⌃⌘2 / Dark ⌃⌘3 · Show Terminal ⌃⌘T · Show Explorer ⇧⌘E · Reconnect ⌘R · Bigger ⌘= · Smaller ⌘− · Actual Size ⌘0 · ─ · Enter Full Screen ⌃⌘F.
 - **Window**: Minimize ⌘M · Zoom · ─ · Settings… ⌘, (standard list).
 - **Help**: Keyboard Shortcuts ⌘/ · Take the Tour ⌘T · Airship Help (airship.party/docs).
 
@@ -575,6 +579,7 @@ After setup the screen becomes the normal list with the "Nothing running" `Empty
 | ⌘W | Close the terminal pane; with none open, close the window |
 | ⇧⌘W | Close the window |
 | ⌃⌘T | Show / hide the terminal pane (reopens the last unit) |
+| ⇧⌘E | Show / hide the Explorer (while a terminal is open; ⌘E is Use Selection for Find) |
 | ⌥⌘← / ⌥⌘→ | Focus the list / the terminal |
 | ⌘1–⌘9 | Open unit n's terminal |
 | ⌥⌘1–⌥⌘7 | Jump to host section n (⌥⌘8 is Zoom) |

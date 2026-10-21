@@ -42,6 +42,7 @@ struct NewUnitView: View {
     @State private var runtimeInitialized = false
     @State private var refTouched = false
     @State private var failure: Envelope?
+    @State private var recentsOpen = false
     private static let kinds = ["orchestrator", "lane", "agent"]
     init(kind: String) { _state = State(initialValue: CreateState(kind: kind)) }
 
@@ -67,6 +68,7 @@ struct NewUnitView: View {
         }
         .task {
             state.host = state.kind == "lane" ? "auto" : store.hosts.first ?? "local"
+            if let prefill = store.newPrefill { state.host = prefill.host; state.cwd = prefill.cwd; store.newPrefill = nil }
             state.role = store.framework.laneRoles.first?.name ?? ""
             state.name = Self.defaultName(kind: state.kind, taken: store.units.map { $0.1.displayName })
             await load()
@@ -126,6 +128,13 @@ struct NewUnitView: View {
         if state.kind == "agent" {
             HStack(alignment: .bottom, spacing: Space.x8) {
                 AField("Folder", text: $state.cwd, placeholder: "~/", mono: true, info: "Where the agent works. Empty means the home folder.")
+                let recents = RecentFolders.list(host: state.host)
+                if !recents.isEmpty {
+                    AIconButton(.clock, size: .md, help: "Recent folders on \(store.label(state.host))") { recentsOpen = true }
+                        .popover(isPresented: $recentsOpen, arrowEdge: .bottom) {
+                            AMenu(items: recents.map { d in AMenuItem(FileEntry.abbreviated(d), id: d) { state.cwd = d } }, selected: state.cwd) { recentsOpen = false }
+                        }
+                }
                 if local { AIconButton(.folder, size: .md, help: "Choose a folder…", action: chooseFolder) }
             }
             ACheck("New worktree", isOn: $state.worktree, info: "Starts in a fresh git worktree of the folder's repository, so the agent's changes stay on their own branch.")
@@ -218,6 +227,7 @@ struct NewUnitView: View {
         let e = await store.action(state.argv())
         busy = false
         if e.succeeded {
+            if state.kind != "lane", !state.cwd.isEmpty { RecentFolders.use(state.cwd, host: state.host) }
             let result = e.data?["unit"]
             let qualified = result?.string ?? result?["id"]?.string
             let parts = qualified?.split(separator: ":", maxSplits: 1).map(String.init)
@@ -226,5 +236,18 @@ struct NewUnitView: View {
             if let host, let name { store.openTerminal(host, name) }
             dismiss()
         } else { failure = e }
+    }
+}
+
+/// Folders new agents started in, per host, most recent first (app.md §12): the Folder field's recents menu.
+enum RecentFolders {
+    static let keep = 8
+    private static func key(_ host: String) -> String { "recentFolders." + host }
+
+    static func list(host: String, defaults: UserDefaults = .standard) -> [String] { defaults.stringArray(forKey: key(host)) ?? [] }
+
+    static func use(_ dir: String, host: String, defaults: UserDefaults = .standard) {
+        let list = [dir] + Self.list(host: host, defaults: defaults).filter { $0 != dir }
+        defaults.set(Array(list.prefix(keep)), forKey: key(host))
     }
 }
