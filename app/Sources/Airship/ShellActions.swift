@@ -188,6 +188,8 @@ import AppKit
     private static func stepDecision(_ s: AirshipStore, _ delta: Int) {
         let ds = s.decisions.compactMap(\.1.id); guard !ds.isEmpty else { return }
         let st = ShellState.shared
+        // In the split shell the decisions live on the Overview pane: detach the terminal so it shows.
+        if st.isSplit, s.terminal != nil { s.closeTerminal() }
         var i = 0
         if case .decision(let id)? = st.selection, let j = ds.firstIndex(of: id) { i = (j + delta + ds.count) % ds.count }
         else if delta < 0 { i = ds.count - 1 }

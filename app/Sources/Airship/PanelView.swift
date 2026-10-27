@@ -2,6 +2,14 @@ import SwiftUI
 import AppKit
 import UniformTypeIdentifiers
 
+/// How the shell lays PanelView out: `.list` (window narrower than 820: list only, the terminal overlays it) or
+/// `.sidebar` (split: the list is a sidebar beside the content pane, which carries Needs you and Moves).
+enum PanelLayout { case list, sidebar }
+private struct PanelLayoutKey: EnvironmentKey { static let defaultValue = PanelLayout.list }
+extension EnvironmentValues {
+    var panelLayout: PanelLayout { get { self[PanelLayoutKey.self] } set { self[PanelLayoutKey.self] = newValue } }
+}
+
 /// The list column (system.md §6.1): 44 pt header, the scrolling list (banners, Needs you, Moves, host sections,
 /// empty state) and the 40 pt footer. Width classes: narrow < 380, regular 380–520, wide > 520.
 struct PanelView: View {
@@ -14,6 +22,8 @@ struct PanelView: View {
     @State private var listID = UUID()
     @State private var scrollPosition = ScrollPosition()
     @State private var visible = CGRect.zero
+    @State private var contentHeight: CGFloat = 0
+    @Environment(\.panelLayout) private var layout
     /// The selection token the last row reveal in this list carried (`revealRow` falls back when none arrives).
     @State private var revealedToken = -1
     private var selection: PanelSelection { shell.panel }
@@ -45,10 +55,9 @@ struct PanelView: View {
     /// The header's content tracks the list column like the footer's (§5.2), so wide windows keep one grid; the
     /// wordmark still clears the traffic lights when the column starts under them.
     private func header(width: CGFloat) -> some View {
-        let column = columnWidth(width)
-        let columnLeft = (width - column) / 2
-        let leading = trafficLights ? max(Space.gutter, 78 - columnLeft) : Space.gutter
+        let leading = trafficLights ? 78 : Space.gutter
         return HStack(spacing: Space.x8) {
+            if layout == .sidebar { AIconButton(.sidebar, size: .md, help: "Hide Sidebar  ⌃⌘S") { shell.toggleSidebar() } }
             PanelWordmark()
             Spacer(minLength: Space.x8)
             if !store.feedUp {
@@ -62,8 +71,6 @@ struct PanelView: View {
             }
         }
         .padding(.leading, leading).padding(.trailing, Space.x12)
-        .frame(maxWidth: column)
-        .frame(maxWidth: .infinity, alignment: .center)
         .frame(height: Space.headerH)
         .overlay(alignment: .bottom) { if scrolled || shell.filterOpen { Hairline() } }
         .animation(Motion.hover, value: scrolled)
@@ -76,9 +83,6 @@ struct PanelView: View {
             .focused($filterFocused)
             .onExitCommand { shell.filterText = ""; shell.filterOpen = false }
             .padding(.horizontal, Space.gutter).padding(.vertical, Space.x8)
-            // The field tracks the list column it filters (centred at 720 on wide windows, §5.2).
-            .frame(maxWidth: columnWidth(width))
-            .frame(maxWidth: .infinity, alignment: .center)
             .transition(Motion.row)
             .onAppear { filterFocused = true }
             .onReceive(NotificationCenter.default.publisher(for: .airshipFocusFilter)) { _ in filterFocused = true }
@@ -97,9 +101,13 @@ struct PanelView: View {
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0, pinnedViews: height >= 560 ? [.sectionHeaders] : []) {
-                    if let reason = store.evacuateOffer { EvacuateBanner(reason: reason).padding(.bottom, Space.sectionGap) }
-                    DecisionsSection()
-                    MovesStrip()
+                    if layout == .sidebar {
+                        needsYouRow
+                    } else {
+                        if let reason = store.evacuateOffer { EvacuateBanner(reason: reason).padding(.bottom, Space.sectionGap) }
+                        DecisionsSection()
+                        MovesStrip()
+                    }
                     if store.hosts.isEmpty {
                         EmptyBlock(title: "No machines", detail: "Set up this Mac to start running agents", actions: [AEmptyAction("Set up this Mac") { store.onboarding = 1 }])
                     }
@@ -109,20 +117,24 @@ struct PanelView: View {
                         Text("No units match “\(shell.filterText)”").textStyle(.small).foregroundStyle(P.text3).padding(.leading, Space.textEdge).frame(height: Space.rowH1)
                     }
                 }
-                // Wide windows without a terminal centre the list at 720 (§5.2), the way a capped column reads best;
-                // rows read the column's width, not the window's.
-                .environment(\.panelWidth, columnWidth(width))
-                .frame(maxWidth: width > 520 && store.terminal == nil ? 720 : .infinity, alignment: .leading)
-                .frame(maxWidth: .infinity, alignment: .center)
-                .padding(.top, Space.x4)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.top, Space.x4).padding(.bottom, Space.x16)
                 // This list's scroll view is the key its rows reveal through.
                 .background(ListScrollViewProbe(register: { sv in selection.revealers[ObjectIdentifier(sv)] = { rect in revealRect(rect) } },
                                                 unregister: { sv in selection.revealers[ObjectIdentifier(sv)] = nil }))
             }
             .scrollPosition($scrollPosition)
             .onScrollGeometryChange(for: CGRect.self) { $0.visibleRect } action: { _, v in visible = v; scrolled = v.minY > 1 }
+            .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, h in contentHeight = h }
+            .overlay(alignment: .bottom) {
+                // A 16 pt fade over the list's foot while more content sits below the visible rect.
+                if contentHeight > 0, visible.maxY < contentHeight - 1 {
+                    LinearGradient(colors: [P.sidebar.opacity(0), P.sidebar], startPoint: .top, endPoint: .bottom)
+                        .frame(height: Space.x16).allowsHitTesting(false).transition(.opacity)
+                }
+            }
             .onChange(of: store.focusedDecision) { _, id in
-                if let id { withAnimation(Motion.reduced ? nil : Motion.panel) { proxy.scrollTo("decision-" + id, anchor: .top) }; store.focusedDecision = nil }
+                if layout == .list, let id { withAnimation(Motion.reduced ? nil : Motion.panel) { proxy.scrollTo("decision-" + id, anchor: .top) }; store.focusedDecision = nil }
             }
             .onAppear { selection.scrollers[listID] = { id in revealRow(id, proxy) }; selection.order = order }
             .onDisappear { selection.scrollers[listID] = nil }
@@ -141,8 +153,21 @@ struct PanelView: View {
         withAnimation(Motion.reduced ? nil : Motion.panel) { scrollPosition.scrollTo(y: max(0, y)) }
     }
 
-    /// The list column's width: the window's, capped at 720 when no terminal is open (§5.2).
-    private func columnWidth(_ width: CGFloat) -> CGFloat { width > 520 && store.terminal == nil ? min(width, 720) : width }
+    /// Sidebar mode's first row: the Overview pane (decisions and moves) lives in the content pane, so the
+    /// sidebar carries one nav row with the decision count. Selected while no terminal is open.
+    private var needsYouRow: some View {
+        let count = DecisionsSection.items(store).count
+        let moves = PanelNav.moveCount(store)
+        return ARow(title: "Needs you", selected: store.terminal == nil, action: { if store.terminal != nil { store.closeTerminal() } }) {
+            ADot(color: count > 0 ? P.warnDot : P.text3, size: 7)
+        } trailing: {
+            HStack(spacing: Space.x6) {
+                Badge(count)
+                if moves > 0 { Text(count > 0 ? " · Moves \(moves)" : "Moves \(moves)").textStyle(.caption).foregroundStyle(P.text3) }
+            }
+        }
+        .padding(.bottom, Space.x8)
+    }
 
     /// Brings a selected row into view. A built row reveals itself (`reveal(when:)`, through `revealRect`); when
     /// none has reported within a turn, its host section is not built yet, so the proxy scrolls that section's
@@ -211,8 +236,6 @@ struct PanelView: View {
             AButton("Settings", kind: .quiet, size: .sm, help: "Settings  ⌘,") { store.settingsOpen = true }
         }
         .padding(.horizontal, Space.x12)
-        .frame(maxWidth: columnWidth(width))
-        .frame(maxWidth: .infinity, alignment: .center)
         .frame(height: Space.footerH)
         .hairline(.top)
     }

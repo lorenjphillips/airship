@@ -20,7 +20,7 @@ struct AirshipApp: App {
                 .task { delegate.store = store; await store.launch(); delegate.install(); PreviewWindow.showIfRequested(store: store) }
         }
         .windowStyle(.hiddenTitleBar)
-        .defaultSize(width: 440, height: 760)
+        .defaultSize(width: 1100, height: 760)
         .commands { ShellMenus(store: store) }
     }
 }
@@ -266,13 +266,13 @@ struct ShellMenus: Commands {
 
 struct RootView: View {
     @Environment(AirshipStore.self) var store
-    @AppStorage("sidebarWidth") private var storedSidebarWidth = 400.0
+    @AppStorage("sidebarWidth") private var storedSidebarWidth = 360.0
     @State private var resizeStart: Double?
     /// Previews ignore the persisted width (UserDefaults are not isolated by `HOME`) unless the harness sets one.
     private var sidebarWidth: Double {
         get {
             let env = ProcessInfo.processInfo.environment
-            if env["AIRSHIP_PREVIEW"] == "1" { return env["AIRSHIP_SIDEBAR_WIDTH"].flatMap(Double.init) ?? 400 }
+            if env["AIRSHIP_PREVIEW"] == "1" { return env["AIRSHIP_SIDEBAR_WIDTH"].flatMap(Double.init) ?? 360 }
             return storedSidebarWidth
         }
         nonmutating set { storedSidebarWidth = newValue }
@@ -280,34 +280,37 @@ struct RootView: View {
     @State private var shell = ShellState.shared
     @State private var windowWidth: CGFloat?
 
-    private static let sidebarRange: ClosedRange<Double> = 300...600
+    private static let sidebarRange: ClosedRange<Double> = 300...560
     private static let overlayBelow: CGFloat = 820
 
     var body: some View {
         @Bindable var store = store
         GeometryReader { geo in
-            let overlay = store.terminal != nil && geo.size.width < Self.overlayBelow
+            let split = geo.size.width >= Self.overlayBelow
+            let sidebarW = sidebarColumn(geo.size.width)
+            let explorer = explorerShown(geo.size.width)
             HStack(spacing: 0) {
-                if let terminal = store.terminal, overlay {
-                    if shell.listOverTerminal {
-                        PanelView().frame(maxWidth: .infinity)
+                if !split {
+                    if let terminal = store.terminal {
+                        if shell.listOverTerminal { PanelView().frame(maxWidth: .infinity) }
+                        else { TerminalPane(term: terminal, showsListButton: true) }
                     } else {
-                        TerminalPane(term: terminal, showsListButton: true)
+                        PanelView().frame(maxWidth: .infinity)
                     }
-                } else if let terminal = store.terminal {
-                    // The sidebar keeps its width until the terminal would drop below 516; then it yields down to 300.
-                    // The Explorer (⇧⌘E) shows only while the terminal keeps its 516 beside a 300 sidebar.
-                    let explorer = store.explorerOpen && Double(geo.size.width) >= 817 + Double(ExplorerPane.width) + 1
-                    let room: Double = Double(geo.size.width) - 517 - (explorer ? Double(ExplorerPane.width) + 1 : 0)
-                    let width: Double = min(sidebarWidth, max(Self.sidebarRange.lowerBound, room))
-                    PanelView().frame(width: width)
-                    divider
-                    if explorer { ExplorerPane().transition(ExplorerDrawer.transition) }
-                    TerminalPane(term: terminal).frame(maxWidth: .infinity)
                 } else {
-                    PanelView().frame(maxWidth: .infinity)
+                    if sidebarW > 0 {
+                        PanelView().frame(width: sidebarW)
+                        divider
+                    }
+                    if let terminal = store.terminal {
+                        if explorer { ExplorerPane().transition(ExplorerDrawer.transition) }
+                        TerminalPane(term: terminal).frame(maxWidth: .infinity)
+                    } else {
+                        HomePane().frame(maxWidth: .infinity)
+                    }
                 }
             }
+            .environment(\.panelLayout, split ? .sidebar : .list)
             .frame(width: geo.size.width, height: geo.size.height)
             .animation(Motion.panel, value: store.explorerOpen)
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { windowWidth = $0 }
@@ -329,12 +332,28 @@ struct RootView: View {
         }
     }
 
-    /// 1px hairline with an 8 pt grab zone; double-click resets the sidebar to 400 (§5.1).
+    /// The Explorer sits between the divider and the terminal; it shows only while the terminal keeps its 516.
+    private func explorerShown(_ width: CGFloat) -> Bool {
+        guard store.terminal != nil, store.explorerOpen, width >= Self.overlayBelow else { return false }
+        let sidebar: Double = shell.sidebarHidden ? 0 : 300 + 1
+        return Double(width) >= sidebar + Double(ExplorerPane.width) + 1 + 516
+    }
+
+    /// The sidebar's width in the split shell (0 when hidden or below the split): it keeps its width until the
+    /// terminal would drop below 516, then yields down to 300.
+    private func sidebarColumn(_ width: CGFloat) -> CGFloat {
+        guard width >= Self.overlayBelow, !shell.sidebarHidden else { return 0 }
+        guard store.terminal != nil else { return CGFloat(min(sidebarWidth, Self.sidebarRange.upperBound)) }
+        let room = Double(width) - 517 - (explorerShown(width) ? Double(ExplorerPane.width) + 1 : 0)
+        return CGFloat(min(sidebarWidth, max(Self.sidebarRange.lowerBound, room)))
+    }
+
+    /// 1px hairline with an 8 pt grab zone; double-click resets the sidebar to 360 (§5.1).
     private var divider: some View {
         Hairline(axis: .vertical).overlay {
             Rectangle().fill(.clear).frame(width: 8).contentShape(Rectangle())
                 .onHover { inside in if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() } }
-                .onTapGesture(count: 2) { withAnimation(Motion.panel) { sidebarWidth = 400 } }
+                .onTapGesture(count: 2) { withAnimation(Motion.panel) { sidebarWidth = 360 } }
                 .gesture(DragGesture(minimumDistance: 1).onChanged { value in
                     if resizeStart == nil { resizeStart = sidebarWidth }
                     sidebarWidth = min(Self.sidebarRange.upperBound, max(Self.sidebarRange.lowerBound, (resizeStart ?? sidebarWidth) + value.translation.width))
@@ -344,22 +363,24 @@ struct RootView: View {
 
     /// The ⌘K palette over a scrim; clicking the scrim closes it (§3.18).
     private var paletteStage: some View {
-        ZStack(alignment: .top) {
-            P.scrim.ignoresSafeArea().contentShape(Rectangle()).onTapGesture { store.paletteOpen = false }
-            CommandPaletteView().padding(.top, 48).padding(.horizontal, Space.gutter).transition(Motion.enter)
-        }
+        // The palette draws its own scrim and sizes its card to min(560, width - 32); it gets the whole window,
+        // with no horizontal padding, so the scrim runs edge to edge.
+        CommandPaletteView().padding(.top, 48).frame(maxWidth: .infinity, maxHeight: .infinity).transition(Motion.enter)
     }
 
-    /// Bottom-centre of the list column, 12 pt above the footer (§3.14).
+    /// Bottom-centre of the content pane (split) or the list (list mode), 480 wide at most (§3.14).
     @ViewBuilder private var toast: some View {
         if let t = store.toast {
+            let split = (windowWidth ?? 0) >= Self.overlayBelow
+            let lead = split ? sidebarColumn(windowWidth ?? 0) + (shell.sidebarHidden ? 0 : 1) : 0
             // Errors `bad`; an armed two-step confirm `warn`; everything else is a success in `ok` (§3.14).
             AToast(tone: t.error ? .bad : ShellState.shared.armed != nil ? .warn : .ok, message: t.message, hint: t.hint, command: t.command,
                    actions: t.retry.map { [AToastAction(t.retryLabel, key: t.retryLabel == "Undo" ? Shortcuts.key(.undoPermission) : nil, action: $0)] } ?? [],
                    onClose: { store.toast = nil; ShellState.shared.armed = nil })
-                .frame(maxWidth: store.terminal == nil ? .infinity : sidebarWidth, alignment: .center)
-                .padding(.horizontal, Space.gutter).padding(.bottom, Space.footerH + Space.x12)
-                .frame(maxWidth: .infinity, alignment: store.terminal == nil ? .center : .leading)
+                .frame(maxWidth: 480)
+                .padding(.horizontal, Space.gutter).padding(.bottom, split ? Space.x16 : Space.footerH + Space.x12)
+                .frame(maxWidth: .infinity)
+                .padding(.leading, lead)
         }
     }
 
@@ -436,7 +457,7 @@ struct ShellWindowAccessor: NSViewRepresentable {
     private static var isPreview: Bool { ProcessInfo.processInfo.environment["AIRSHIP_PREVIEW"] == "1" }
 
     static func terminalOpened() {
-        guard !isPreview, let w = ShellState.shared.mainWindow, !w.styleMask.contains(.fullScreen) else { return }
+        guard !isPreview, let w = ShellState.shared.mainWindow, !w.styleMask.contains(.fullScreen), w.frame.width < ShellState.splitFrom else { return }
         let screen = w.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         w.minSize = NSSize(width: min(820, screen.width), height: 480)
         let target = min(max(w.frame.width, 1040), screen.width)
