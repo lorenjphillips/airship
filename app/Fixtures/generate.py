@@ -24,6 +24,8 @@ def generate():
         indices = range(0, 4) if i == 0 else range(4, 8) if i == 1 else range(8, 13)
         for n in indices:
             u = {"id": f"{host}:{names[n]}", "host": host, "name": names[n], "role": "orchestrator" if n in (0, 4) else "lane" if n in (1, 2, 5, 7, 8, 11, 12) else "agent", "runtime": "claude" if n % 2 == 0 else "codex", "activity": activities[n], "model": "example-model", "effort": "high", "ctx_tokens": 92000, "ctx_limit": 280000, "ctx_limit_source": "derived:70%", "caps": {"refresh": n % 2 == 0}, "reason": ["Checking the test suite", "Waiting for the next task", "Permission needed", "Question in last turn"][n % 4], "since": -120, "started": -3600, "permissions": {"mode": h["permissions"]["mode"], "matches_host": True}, "framework": {"chips": [{"text": "checks pass", "tone": "ok"}]}, "dir": "/home/you/src/example"}
+            # Lanes the host's orchestrator started nest under it in the sidebar.
+            u["parent"] = {1: "planner", 2: "planner", 5: "test-queue", 7: "test-queue"}.get(n)
             if n == 2:
                 u["blocked"] = {"kind": "permission", "text": "Allow the agent to write build output?", "options": ["Yes", "No"], "fingerprint": "synthetic-dialog", "since": -85}
             if n == 6:
