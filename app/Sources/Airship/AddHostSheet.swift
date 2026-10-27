@@ -27,7 +27,7 @@ struct AddHostSheet: View {
                 ALabel("Permissions", info: "What agents on this machine may do without asking. Asks first is the default; looser modes need the host id typed to confirm.")
                 ForEach(PermissionMode.allCases) { m in
                     ARadioRow(m.label, detail: m.explanation, info: "What can go wrong: \(m.risk)", selected: mode == m,
-                              mark: { PermissionMark(m.rawValue, showLabel: false) }) { mode = m; typed = "" }
+                              tint: m == .unattended ? P.warnFg : P.text) { mode = m; typed = "" }
                 }
             }
             if mode != .ask {

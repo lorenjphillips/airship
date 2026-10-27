@@ -72,7 +72,7 @@ struct NeedsYouPane: View {
                             .id(item.id)
                         }
                     }
-                    .frame(maxWidth: 760, alignment: .leading)
+                    .frame(maxWidth: 1080, alignment: .leading)
                     .padding(20)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }

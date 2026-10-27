@@ -131,9 +131,9 @@ struct DesignSystemGallery: View {
                 AStepper(label: "Terminal font", value: $fontSize, range: 8...28)
             }
             VStack(spacing: 0) {
-                ARadioRow("Asks first", detail: "Agents ask before running tools", selected: radio == "ask", mark: { PermissionMark("ask", showLabel: false) }) { radio = "ask" }
-                ARadioRow("Auto-review", detail: "The runtime approves routine actions, asks about risky ones", info: "What can go wrong: a routine action may be approved that you would have declined.", code: "--permission-mode auto", selected: radio == "auto", mark: { PermissionMark("auto", showLabel: false) }) { radio = "auto" }
-                ARadioRow("Unattended", detail: "Any command, no sandbox, no questions", selected: radio == "unattended", tint: P.warnFg, mark: { PermissionMark("unattended", showLabel: false) }) { radio = "unattended" }
+                ARadioRow("Asks first", detail: "Agents ask before running tools", selected: radio == "ask") { radio = "ask" }
+                ARadioRow("Auto-review", detail: "The runtime approves routine actions, asks about risky ones", info: "What can go wrong: a routine action may be approved that you would have declined.", code: "--permission-mode auto", selected: radio == "auto") { radio = "auto" }
+                ARadioRow("Unattended", detail: "Any command, no sandbox, no questions", selected: radio == "unattended", tint: P.warnFg) { radio = "unattended" }
             }.frame(width: 456)
         }
     }

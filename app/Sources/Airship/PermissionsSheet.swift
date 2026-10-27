@@ -103,7 +103,7 @@ struct PermissionsSheet: View {
                 ForEach(PermissionMode.allCases) { mode in
                     ARadioRow(mode.label, detail: mode.explanation, info: "What can go wrong: \(mode.risk)", code: flagsText(mode),
                                   selected: change.mode == mode,
-                                  mark: { PermissionMark(mode.rawValue, showLabel: false) }) { select(mode) }
+                                  tint: mode == .unattended ? P.warnFg : P.text) { select(mode) }
                 }
             }
             ALabelled("Affects") { affects }
@@ -229,7 +229,3 @@ struct PermissionsSheet: View {
         dismiss()
     }
 }
-
-/// A radio row for the permission pickers (Permissions, Add machine): a grid of radio (16) | label (`body`, mode
-/// glyph before it, info right after) with the description (`caption` `text2`) beneath at the label's edge. The
-/// selected and hover pills fill exactly the form body's width; the label stays `text` (amber lives on the glyph).

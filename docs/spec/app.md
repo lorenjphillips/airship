@@ -199,7 +199,7 @@ The glyph is kept from the source app, mapped from `activity`. Shape differs as 
 The ⌘/ sheet includes `StatusLegend`.
 
 ### 6.3 Needs you
-The sidebar's first page (badge = open items) and the detail when nothing else is selected: a leading-aligned column of cards (max 760 pt). It lists every open decision, then every `blocked{}` unit or agent `other` row, oldest first. The current card (the selected decision, ⌥⌘J / ⌥⇧⌘J, else the first) answers ⌘⏎ and the digit keys.
+The sidebar's first page (badge = open items) and the detail when nothing else is selected: a leading-aligned column of cards (max 1080 pt). It lists every open decision, then every `blocked{}` unit or agent `other` row, oldest first. The current card (the selected decision, ⌥⌘J / ⌥⇧⌘J, else the first) answers ⌘⏎ and the digit keys.
 
 **Decision card** (from `host.decisions[]`):
 - **Content:** the question; the asker ("planner on box-a", or "external: nightly-check" for `--as` askers); age; context, collapsible; options as chips; a free-text field.
