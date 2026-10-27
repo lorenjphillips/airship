@@ -47,7 +47,7 @@ private final class WeakTourView { weak var view: NSView?; init(_ view: NSView) 
             previousPalette = store.paletteOpen; previousQuery = store.paletteQuery
             previousColumns = ShellState.shared.columns
             previousResponder = nil
-            if let responder = (NSApp.keyWindow ?? PreviewWindow.window)?.firstResponder as? NSView { previousResponder = WeakTourView(responder) }
+            if let responder = (NSApp?.keyWindow ?? PreviewWindow.window)?.firstResponder as? NSView { previousResponder = WeakTourView(responder) }
         }
         invitation = false
         store.sheet = nil
@@ -66,7 +66,7 @@ private final class WeakTourView { weak var view: NSView?; init(_ view: NSView) 
         else if index != 5 {
             // The coach mark owns the keyboard. Keep an existing terminal attached without sending
             // tutorial keystrokes into it; finish restores the saved responder.
-            (ShellState.shared.mainWindow ?? PreviewWindow.window ?? NSApp.keyWindow)?.makeFirstResponder(nil)
+            (ShellState.shared.mainWindow ?? PreviewWindow.window ?? NSApp?.keyWindow)?.makeFirstResponder(nil)
         }
         if index == 5 {
             store.settingsTab = "Appearance"

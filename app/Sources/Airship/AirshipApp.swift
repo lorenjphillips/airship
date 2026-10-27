@@ -283,7 +283,7 @@ struct ShellMenus: Commands {
 // MARK: Root layout (system.md §5)
 
 /// The main window: a `NavigationSplitView` with the source-list sidebar and a detail driven by its selection,
-/// a unified toolbar carrying the selected unit's actions, New and Search, and the sidebar's search field (⌘F).
+/// a unified toolbar carrying the selected unit's actions, New and Search, and the sidebar's filter field (⌘F).
 /// First-run setup takes the whole window until it is done.
 struct RootView: View {
     @Environment(AirshipStore.self) var store
@@ -303,11 +303,10 @@ struct RootView: View {
                 SettingsView()
             } else {
                 NavigationSplitView(columnVisibility: $shell.columns) {
-                    SidebarView()
-                        .searchable(text: $shell.filterText, placement: .sidebar, prompt: "Filter")
-                        .searchFocused($searchFocused)
+                    SidebarView(filterFocus: $searchFocused)
                         .safeAreaPadding(.top, 8)
                         .safeAreaPadding(.horizontal, 8)
+                        .background(P.sidebar)
                         .navigationSplitViewColumnWidth(min: 220, ideal: 260, max: 380)
                 } detail: {
                     DetailView()

@@ -10,6 +10,7 @@ struct SidebarView: View {
     @Environment(AirshipStore.self) private var store
     @State private var shell = ShellState.shared
     @State private var listID = UUID()
+    var filterFocus: FocusState<Bool>.Binding
 
     var body: some View {
         let order = SidebarTree.order(store)
@@ -45,7 +46,10 @@ struct SidebarView: View {
             .onDisappear { shell.panel.scrollers[listID] = nil }
             .onChange(of: order) { _, o in shell.panel.order = o }
         }
-        .hairline(.trailing)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            SidebarFilter(text: $shell.filterText, focused: filterFocus)
+                .padding(.horizontal, 16).padding(.bottom, 4)
+        }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if !store.feedUp { reconnecting }
         }
@@ -666,5 +670,45 @@ struct SidebarDisclosure: View {
         .onKeyPress(.rightArrow) { if !open { action() }; return .handled }
         .accessibilityLabel((open ? "Collapse " : "Expand ") + label)
         .help((open ? "Collapse " : "Expand ") + label)
+    }
+}
+
+/// The sidebar's filter (⌘F): a plain SwiftUI field drawn entirely from theme tokens, so it never inherits
+/// AppKit search-field bezels, insets or clipping (Increase Contrast included). ⎋ clears it, then leaves it.
+struct SidebarFilter: View {
+    @Binding var text: String
+    var focused: FocusState<Bool>.Binding
+    @Environment(\.aIncreasedContrast) private var increasedContrast
+    @State private var hover = false
+
+    var body: some View {
+        HStack(spacing: 6) {
+            GlyphView(glyph: .search, size: .sm, color: P.text3)
+            TextField("", text: $text, prompt: Text("Filter").foregroundStyle(P.text3))
+                .textFieldStyle(.plain)
+                .font(.system(size: 13))
+                .foregroundStyle(P.text)
+                .focused(focused)
+                .onExitCommand { if text.isEmpty { focused.wrappedValue = false } else { text = "" } }
+            if !text.isEmpty {
+                Button { text = "" } label: {
+                    Image(systemName: "xmark.circle.fill").font(.system(size: 11)).foregroundStyle(P.text3)
+                }
+                .buttonStyle(.plain).help("Clear")
+            }
+        }
+        .padding(.horizontal, 8)
+        .frame(height: 28)
+        .background(hover || focused.wrappedValue ? P.hover : P.inset, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .strokeBorder(focused.wrappedValue ? P.accent.opacity(0.7) : increasedContrast ? P.borderStrong : P.border,
+                              lineWidth: focused.wrappedValue || increasedContrast ? 1 : 0.5)
+        }
+        .contentShape(Rectangle())
+        .onTapGesture { focused.wrappedValue = true }
+        .onHover { hover = $0 }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Filter")
     }
 }

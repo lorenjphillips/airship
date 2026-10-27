@@ -120,7 +120,7 @@ final class DesignSystemTests: XCTestCase {
         let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources/Airship")
         func read(_ name: String) throws -> String { try String(contentsOf: sources.appendingPathComponent(name), encoding: .utf8) }
         let app = try read("AirshipApp.swift"), sidebar = try read("Sidebar.swift")
-        XCTAssertTrue(app.contains("NavigationSplitView(") && app.contains("SidebarCommands()") && app.contains(".searchable("), "the window is a NavigationSplitView with the system sidebar commands and search")
+        XCTAssertTrue(app.contains("NavigationSplitView(") && app.contains("SidebarCommands()") && app.contains("SidebarView(filterFocus:"), "the window is a NavigationSplitView with the system sidebar commands and the sidebar filter")
         XCTAssertFalse(app.contains(".hiddenTitleBar"), "the window keeps its title bar and toolbar")
         XCTAssertTrue(sidebar.contains("List(selection:") && sidebar.contains(".listStyle(.sidebar)"), "the sidebar is a source list")
         let files = try FileManager.default.subpathsOfDirectory(atPath: sources.path).filter { $0.hasSuffix(".swift") }
