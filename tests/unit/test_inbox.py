@@ -7,6 +7,7 @@ import copy
 import fcntl
 import json
 import os
+import sys
 import tempfile
 import threading
 import unittest
@@ -818,6 +819,22 @@ class TestIntegrationEdges(InboxCase):
         with mock.patch.object(util, "run", return_value=Proc(0, "Aqua\n", "")) as run:
             self.assertFalse(self.desktop_channel(self.cfg, {"title": "Title", "body": "Body"}))
             run.assert_not_called()
+
+    def test_auto_desktop_hands_off_to_installed_app(self):
+        from airship.util import Proc
+        ev = {"title": "Title", "body": "Body"}
+        with mock.patch.object(sys, "platform", "darwin"), \
+             mock.patch.object(notify, "_installed_app", return_value=Path("/Applications/Airship.app")), \
+             mock.patch.object(util, "run", return_value=Proc(0, "Aqua\n", "")) as run:
+            self.assertTrue(self.desktop_channel(self.cfg, ev))
+        argvs = [c.args[0] for c in run.call_args_list]
+        self.assertIn(["open", "-g", "-j", "-b", notify.APP_BUNDLE_ID], argvs)
+        self.assertFalse(any(a[0] == "osascript" for a in argvs))
+        with mock.patch.object(sys, "platform", "darwin"), \
+             mock.patch.object(notify, "_installed_app", return_value=None), \
+             mock.patch.object(util, "run", return_value=Proc(0, "Aqua\n", "")) as run:
+            self.assertTrue(self.desktop_channel(self.cfg, ev))
+        self.assertEqual(run.call_args_list[-1].args[0][0], "osascript")
 
     def test_notifier_preserves_seq_from_other_event_writer(self):
         store.append_jsonl(paths.events_file(), {"seq": 30, "ts": util.now()})

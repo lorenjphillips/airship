@@ -39,6 +39,7 @@ enum NotificationState: String {
     private let enabled: Bool
     private var focus: [String: () -> Void] = [:]
     private let persistence = DispatchQueue(label: "airship.notification-state")
+    private var asked = false
     init(url: URL?, enabled: Bool) {
         self.url = url; self.enabled = enabled
         if let url, let data = try? Data(contentsOf: url) { ledger = (try? JSONDecoder().decode(NotificationLedger.self, from: data)) ?? NotificationLedger() }
@@ -48,7 +49,12 @@ enum NotificationState: String {
     func checkAuthorization() {
         guard enabled, Bundle.main.bundleIdentifier != nil else { return }
         UNUserNotificationCenter.current().getNotificationSettings { [weak self] settings in
-            Task { @MainActor in self?.state = NotificationState(settings.authorizationStatus) }
+            Task { @MainActor in
+                guard let self else { return }
+                self.state = NotificationState(settings.authorizationStatus)
+                // Ask once, on the first launch: macOS shows its own prompt and remembers the answer.
+                if settings.authorizationStatus == .notDetermined, !self.asked { self.asked = true; self.requestAuthorization() }
+            }
         }
     }
     func requestAuthorization() {
@@ -100,7 +106,7 @@ enum NotificationState: String {
     func flush() { persistence.sync {} }
     private func post(id: String, title: String, body: String, urgent: Bool, quiet: Bool) {
         guard enabled else { return }
-        guard Bundle.main.bundleIdentifier != nil else { if !quiet { fallback(title, body) }; return }
+        guard Bundle.main.bundleIdentifier != nil else { return }
         let center = UNUserNotificationCenter.current()
         center.getNotificationSettings { [weak self] settings in
             Task { @MainActor in
@@ -111,14 +117,10 @@ enum NotificationState: String {
                     if !quiet { content.sound = .default }
                     content.interruptionLevel = quiet ? .passive : urgent ? .timeSensitive : .active
                     do { try await center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil)) }
-                    catch { if !quiet { self.fallback(title, body) } }
-                } else if !quiet { self.fallback(title, body) }
+                    catch { NSLog("Airship: notification failed: %@", error.localizedDescription) }
+                }
             }
         }
-    }
-    private func fallback(_ title: String, _ body: String) {
-        func quote(_ s: String) -> String { "\"" + s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"").replacingOccurrences(of: "\n", with: "\\n") + "\"" }
-        Task { _ = await Shell.run("/usr/bin/osascript", ["-e", "display notification \(quote(body)) with title \(quote(title))"], timeout: 5) }
     }
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler completionHandler: @escaping () -> Void) {
         Task { @MainActor in focus[response.notification.request.identifier]?(); completionHandler() }

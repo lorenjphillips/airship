@@ -484,7 +484,7 @@ The host where something happens appends one line to `$AIRSHIP_HOME/events.jsonl
 | Channel | How | When |
 |---|---|---|
 | **App** | reads `events[]` from each host's status (the events after the last `seq` it saw per host) and posts a UNNotification. If notifications are denied it falls back to `osascript` (app.md). | always, while it runs |
-| **Desktop** | `osascript display notification` on macOS, after a GUI session check (`launchctl managername` = `Aqua`); `notify-send` on Linux when a display is available | `notify.desktop: "auto"` (default): only when no app has read this host's status in the last 60 s. `true` always fires; `false` never does. |
+| **Desktop** | macOS, after a GUI session check (`launchctl managername` = `Aqua`): when the Airship app is installed (`~/Applications` or `/Applications`), start it hidden (`open -g -j -b party.airship.app`) so it posts the event under its own name; otherwise `osascript display notification`. Linux: `notify-send` when a display is available | `notify.desktop: "auto"` (default): only when no app has read this host's status in the last 60 s. `true` always fires; `false` never does. |
 | **Command** | `notify.command` argv, spawned detached with the event JSON on stdin and a 10 s timeout. Failures go to `logs/airship.log`. | each event at or above `notify.command_level` (default `normal`). Pushed to every host through `host.json`, for phone push from headless hosts. |
 
 - **App seen.** Every app spawn sets `AIRSHIP_CLIENT=app`, which the CLI forwards to remote hosts. When a `status` call (including `status --watch` frames) comes from an `app` client, each host it reads records `state/app_seen.json` with the timestamp, and that is how `"auto"` suppresses duplicate desktop popups.

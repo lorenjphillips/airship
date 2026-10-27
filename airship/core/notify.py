@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sys
+from pathlib import Path
 from typing import Any
 
 from .. import paths, store, util
@@ -19,6 +20,7 @@ EVENTS_KEEP = 2000
 EVENTS_MAX_AGE_S = 7 * 86400
 NOTIFIED_MAX_AGE_S = 7 * 86400
 APP_SEEN_FRESH_S = 60
+APP_BUNDLE_ID = "party.airship.app"
 COMMAND_TIMEOUT_S = 10
 
 # type -> default level (tmux-and-decisions.md §5.1).
@@ -209,6 +211,14 @@ def _app_recent() -> bool:
 # Channels
 
 
+def _installed_app() -> Path | None:
+    """The macOS app bundle installed for this user, which posts notifications under its own name."""
+    for root in (Path.home() / "Applications", Path("/Applications")):
+        if (root / "Airship.app").is_dir():
+            return root / "Airship.app"
+    return None
+
+
 def _desktop(cfg: Any, ev: dict) -> bool:
     mode = _conf(cfg, "notify.desktop", "auto")
     if mode is False or mode == "false":
@@ -219,6 +229,10 @@ def _desktop(cfg: Any, ev: dict) -> bool:
     if sys.platform == "darwin":
         if util.run(["launchctl", "managername"], timeout=5).out.strip() != "Aqua":
             return False
+        # With the app installed, start it hidden: it reads the event from status and posts it
+        # itself, so the popup carries Airship's name and opens the unit when clicked.
+        if _installed_app() is not None and util.run(["open", "-g", "-j", "-b", APP_BUNDLE_ID], timeout=10).ok:
+            return True
         script = f"display notification {json.dumps(body)} with title {json.dumps(title)}"
         return util.run(["osascript", "-e", script], timeout=10).ok
     if sys.platform.startswith("linux"):

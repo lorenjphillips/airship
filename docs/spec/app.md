@@ -434,7 +434,7 @@ macOS charges privacy checks in a pane to the process that started its tmux serv
 
 ## 14. Notifications
 
-`UNUserNotificationCenter`, re-checking permission on each post. If notifications aren't allowed, the app falls back to `osascript display notification`.
+`UNUserNotificationCenter`, re-checking permission on each post. The first launch asks macOS for permission once. Every popup carries Airship's name and icon and opens its unit or decision when clicked. The app never posts through `osascript`: if notifications aren't allowed, events stay in Needs You and Settings › General offers Enable (or Open System Settings once denied).
 
 **Host events.** Most notifications come from `events[]` in each host frame (`cli.md` §9.2). The event's `type`, `level` and `key` are defined in `tmux-and-decisions.md` §5.1; the app never re-grades them. It posts each event whose `seq` is newer than the last one it saw for that host: `decision`, `blocked` (urgent), `exited`, `restart_giveup` (urgent), `stop_failure`, `move` (`frozen` urgent and time-sensitive; `rolled_back` and `release_pending` normal; `moved` quiet), `refreshed`/`refresh_giveup`, `framework`, `framework_error`, `permission_changed`. Quiet events show in the list without sound.
 
