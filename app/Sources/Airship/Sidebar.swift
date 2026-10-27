@@ -258,6 +258,7 @@ struct SidebarHostSection: View {
                     ACount(count: panes.count, suffix: truncated ? "+" : "")
                 }
                     .frame(minHeight: 32).textStyle(.body)
+                    .modifier(ASidebarRow(selected: false))
                     .foregroundStyle(P.text2)
                     .help(truncated ? "tmux panes Airship does not manage · the host listed the first \(panes.count)" : "tmux panes Airship does not manage")
             }
@@ -276,7 +277,7 @@ struct SidebarHostHeader: View {
         let stale = store.isStale(host)
         HStack(spacing: 6) {
             Text(label).textStyle(.captionMedium).foregroundStyle(P.text2).lineLimit(1).truncationMode(.tail).layoutPriority(1)
-            HostModeIndicator(mode: store.permissions(host)?.mode, note: staleNote)
+            HostModeIndicator(mode: store.permissions(host)?.mode, note: staleNote).layoutPriority(2)
             Spacer(minLength: 0)
         }
         .textCase(nil).frame(minHeight: 28)

@@ -18,8 +18,10 @@ struct AddHostSheet: View {
     var body: some View {
         // The standard width keeps every permission clause on one line (§6.8).
         ASheet("Add a machine", subtitle: "Reached over SSH · Airship installs itself there", width: .standard, busy: busy, onCancel: { dismiss() }) {
-            AField("Host id", text: $id, placeholder: "box-a", mono: true, error: idError, info: "Lowercase letters, digits and hyphens · not `all` or `auto`")
-            AField("SSH alias", text: $ssh, placeholder: "box-a", mono: true, info: "An alias from ~/.ssh/config · Airship deploys itself over it")
+            HStack(alignment: .top, spacing: Space.x12) {
+                AField("Host id", text: $id, placeholder: "box-a", mono: true, error: idError, info: "Lowercase letters, digits and hyphens · not `all` or `auto`")
+                AField("SSH alias", text: $ssh, placeholder: "box-a", mono: true, info: "An alias from ~/.ssh/config · Airship deploys itself over it")
+            }
             AField("Label", text: $label, placeholder: "Optional")
             VStack(alignment: .leading, spacing: Space.x4) {
                 ALabel("Permissions", info: "What agents on this machine may do without asking. Asks first is the default; looser modes need the host id typed to confirm.")

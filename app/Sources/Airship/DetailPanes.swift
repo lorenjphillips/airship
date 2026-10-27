@@ -166,7 +166,12 @@ struct MovesPane: View {
                     }
                     .width(min: 90, ideal: 110)
                     TableColumn("Route") { r in
-                        Text("\(store.label(r.move.from ?? "?")) →\n\(store.label(r.move.to ?? "?"))").font(.system(size: 12)).foregroundStyle(P.text2).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                        ViewThatFits(in: .horizontal) {
+                            Text("\(store.label(r.move.from ?? "?")) → \(store.label(r.move.to ?? "?"))").fixedSize()
+                            Text("\(store.label(r.move.from ?? "?")) →\n\(store.label(r.move.to ?? "?"))").lineLimit(2)
+                        }
+                        .font(.system(size: 12)).foregroundStyle(P.text2)
+                        .help("\(store.label(r.move.from ?? "?")) → \(store.label(r.move.to ?? "?"))")
                     }
                     .width(min: 90, ideal: 100)
                     TableColumn("State") { r in

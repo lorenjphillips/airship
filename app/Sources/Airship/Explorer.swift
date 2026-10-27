@@ -27,15 +27,11 @@ struct ExplorerPane: View {
                     HStack(spacing: 6) {
                         Text(FileEntry.abbreviated(root)).lineLimit(1).truncationMode(.head)
                         Spacer(minLength: 4)
-                        Menu {
+                        AIconMenu(help: "Explorer options") {
                             Button((showHidden ? "✓ " : "") + "Show Hidden Files") { showHidden.toggle() }
                             Button("Reveal the Unit’s Folder") { selection = cwd; expandAncestors(); if let cwd { proxy.scrollTo(cwd, anchor: .center) } }
                                 .disabled(cwd == nil)
-                        } label: {
-                            AToolbarMenuLabel(symbol: "ellipsis")
                         }
-                        .menuStyle(.borderlessButton).menuIndicator(.hidden).controlSize(.small).fixedSize()
-                        .help("Explorer options")
                     }
                 }
             }
@@ -83,7 +79,8 @@ struct ExplorerPane: View {
     }
 
     private func row(_ e: FileEntry) -> some View {
-        ExplorerRow(entry: e, isCwd: e.path == cwd, unit: store.terminal?.title).tag(e.path).id(e.path)
+        ExplorerRow(entry: e, isCwd: e.path == cwd, unit: store.terminal?.title)
+            .modifier(ASidebarRow(selected: selection == e.path)).tag(e.path).id(e.path)
     }
 
     private func isDir(_ path: String) -> Bool {

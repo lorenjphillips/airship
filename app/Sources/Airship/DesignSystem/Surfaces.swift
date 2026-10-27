@@ -100,6 +100,10 @@ struct AListChrome: NSViewRepresentable {
                     if table.rowHeight != (sidebar ? 32 : 36) { table.rowHeight = sidebar ? 32 : 36 }
                     if sidebar { if table.selectionHighlightStyle != .none { table.selectionHighlightStyle = .none } }
                     else {
+                        for column in table.tableColumns {
+                            column.headerCell.font = .systemFont(ofSize: 11, weight: .medium)
+                            column.headerCell.textColor = colors[5]
+                        }
                         for row in 0..<table.numberOfRows { table.rowView(atRow: row, makeIfNecessary: false)?.isEmphasized = false }
                         let width = tableWidth ?? table.enclosingScrollView?.contentSize.width ?? frame.width
                         let id = ObjectIdentifier(table)

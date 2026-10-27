@@ -12,6 +12,7 @@ import AppKit
 @MainActor enum PreviewWindow {
     static var window: NSWindow?
     static var ownsScopedKeys = false
+    private static var pageContentSize: CGSize?
 
     enum Kind { case window, sheet(ASheetWidth), settings, page }
     enum Size: String { case small, standard = "default", large }
@@ -155,6 +156,14 @@ import AppKit
             }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "controls-states", kind: .page, note: "custom controls: rest, hover, pressed, disabled and keyboard focus") { _ in AnyView(ControlStatesPreview()) },
             Screen(name: "main-collapsed", kind: .window, note: "all hosts collapsed; every permission mode remains visible", prepare: { s in ShellState.shared.collapsedHosts = Set(s.hosts) }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "sidebar-long-labels", kind: .window, note: "long host labels yield to the complete permission mode", prepare: { s in
+                let labels = ["Development workstation", "Background workers", "Remote build environment"]
+                for index in s.inventory.indices {
+                    let label = labels[index % labels.count]
+                    s.inventory[index].label = label
+                    if let id = s.inventory[index].id { s.frames[id]?.label = label }
+                }
+            }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "main-hover", kind: .window, note: "forced sidebar hover") { s in AnyView(RootView().environment(s).environment(\.aPreviewState, .hover)) },
             Screen(name: "palette-themes", kind: .window, note: "searchable theme commands", prepare: { s in s.paletteQuery = "Theme:"; s.paletteOpen = true }) { s in AnyView(RootView().environment(s)) },
             // Design system pages
@@ -267,6 +276,14 @@ import AppKit
         if case .sheet = screen.kind, size != .standard || explicitSize {
             root = AnyView(ZStack { RootView().environment(store); ASheetStage { root } })
         }
+        var isPage = false
+        if case .page = screen.kind {
+            isPage = true
+            // Measure after width is known. NSHostingView's initial fittingSize can overestimate a
+            // wrapping page by thousands of points, leaving empty bands in an otherwise valid PNG.
+            root = AnyView(root.fixedSize(horizontal: false, vertical: true)
+                .onGeometryChange(for: CGSize.self) { $0.size } action: { pageContentSize = $0 })
+        }
         let host = NSHostingView(rootView: root)
         // An explicit size pins the window; otherwise the hosting view sizes it to the content (sheets, Settings, pages).
         let explicit = windowSize(for: screen.kind, size: size, env: env)
@@ -299,6 +316,10 @@ import AppKit
             let delay = env["AIRSHIP_SNAPSHOT_DELAY"].flatMap(Double.init) ?? screen.settle
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
                 host.layoutSubtreeIfNeeded()
+                if isPage, explicit == nil, let measured = pageContentSize, measured.height > 0 {
+                    w.setContentSize(CGSize(width: frame.width, height: measured.height.rounded(.up)))
+                    host.layoutSubtreeIfNeeded()
+                }
                 // A titled window is captured with its frame view, so the title bar, toolbar and traffic lights show.
                 let target: NSView = isWindow ? (w.contentView?.superview ?? host) : host
                 if let rep = target.bitmapImageRepForCachingDisplay(in: target.bounds) {
