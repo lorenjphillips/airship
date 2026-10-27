@@ -4,6 +4,7 @@ Mock mode starts no CLI, tmux server or agent, and `HOME` is a throwaway directo
 from tests import bootstrap  # noqa: F401
 from pathlib import Path
 import os
+import json
 import shutil
 import subprocess
 import tempfile
@@ -72,6 +73,42 @@ class MenuAuditTests(unittest.TestCase):
                 self.assertEqual(len(opened), 1 if opens else 0, run.stderr[-4000:])
                 if not opens:
                     self.assertIn("field=1", run.stderr, "the filter field must actually own focus")
+
+
+    def test_guided_tour_keyboard_paths_need_no_runtime_actions(self):
+        exe = binary()
+        if exe is None:
+            self.skipTest("no built Airship binary")
+        cases = [
+            ("main", "cmd+t", 0, False),
+            ("main", "cmd+t,return,return", 2, True),
+            ("main", "cmd+t,return,return,left", 1, False),
+            ("main", "cmd+t,return,return,esc", -1, False),
+            ("main", "cmd+k,t:tour,return", 0, False),
+            ("main", "cmd+t,return,return,return,return,return", 5, False),
+            ("main", "cmd+t,return,return,return,return,return,return", -1, False),
+            ("terminal", "cmd+t,return,return,return", 3, False),
+        ]
+        for screen, keys, step, palette in cases:
+            with self.subTest(keys=keys), tempfile.TemporaryDirectory(prefix="airship-tour-keys-") as home:
+                image = Path(home) / "tour.png"
+                env = {**os.environ, "HOME": home, "CFFIXED_USER_HOME": home, "AIRSHIP_HOME": home + "/.airship",
+                       "AIRSHIP_MOCK": "1", "AIRSHIP_PREVIEW": "1", "AIRSHIP_PREVIEW_SCREEN": screen,
+                       "AIRSHIP_APPEARANCE": "dark", "AIRSHIP_PREVIEW_CONTRAST": "high", "AIRSHIP_SIZE": "small",
+                       "AIRSHIP_KEYS": keys, "AIRSHIP_SNAPSHOT_DELAY": "6", "AIRSHIP_PREVIEW_TRACE": "1",
+                       "AIRSHIP_SNAPSHOT": str(image)}
+                run = subprocess.run([str(exe)], cwd=APP, env=env, stdin=subprocess.DEVNULL,
+                                     capture_output=True, text=True, timeout=30)
+                self.assertEqual(run.returncode, 0, run.stderr[-2000:])
+                trace = json.loads(image.with_suffix(".json").read_text())
+                self.assertEqual(trace["tourStep"], step)
+                self.assertEqual(trace["paletteOpen"], palette)
+                self.assertFalse(any(c and c[0] in {"tour", "start", "lane", "attach", "answer", "send"}
+                                     for c in trace["mockCalls"]))
+                if step == 5:
+                    self.assertEqual(trace["settingsTab"], "Appearance")
+                if screen == "terminal":
+                    self.assertEqual(trace["terminal"], "planner")
 
 
 if __name__ == "__main__":

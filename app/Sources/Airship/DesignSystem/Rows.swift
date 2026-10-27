@@ -2,7 +2,7 @@ import SwiftUI
 
 // Disclosures and Settings rows (§3.11).
 
-/// `ADisclosure("Other panes", count: 3, isExpanded: $open) { … }`: 28 h quiet row with a rotating chevron;
+/// `ADisclosure("Shells", count: 3, isExpanded: $open) { … }`: 28 h quiet row with a rotating chevron;
 /// content indents to the text edge.
 struct ADisclosure<Content: View>: View {
     let title: String
@@ -63,8 +63,8 @@ struct ASettingsRow<Content: View>: View {
         if stacked {
             VStack(alignment: .leading, spacing: Space.x8) {
                 HStack(spacing: Space.x4) {
-                    Text(label).textStyle(.small).foregroundStyle(P.text2).lineLimit(1)
-                    if let info { Info(info, code: code, size: .sm) }
+                    Text(label).textStyle(.small).foregroundStyle(P.text2).lineLimit(1).help(info ?? label)
+                    if let info, InfoPurpose.isRisk(info) { Info(info, code: code, size: .sm) }
                 }
                 content
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -76,8 +76,8 @@ struct ASettingsRow<Content: View>: View {
         } else {
             HStack(alignment: alignment, spacing: Space.x12) {
                 HStack(spacing: Space.x4) {
-                    Text(label).textStyle(.small).foregroundStyle(P.text2).lineLimit(1).multilineTextAlignment(.leading)
-                    if let info { Info(info, code: code, size: .sm) }
+                    Text(label).textStyle(.small).foregroundStyle(P.text2).lineLimit(1).help(info ?? label).multilineTextAlignment(.leading)
+                    if let info, InfoPurpose.isRisk(info) { Info(info, code: code, size: .sm) }
                 }.frame(width: Self.labelWidth, alignment: .leading)
                 content
                     .frame(maxWidth: .infinity, alignment: .leading)

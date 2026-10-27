@@ -98,7 +98,7 @@ struct PermissionsSheet: View {
 
     var body: some View {
         let pending = reviewed == nil && error == nil
-        ASheet("Permissions", subtitle: subtitle, width: .standard, busy: busy, onCancel: { dismiss() }) {
+        ASheet("Permissions · \(store.label(host))", subtitle: subtitle, width: .standard, busy: busy, onCancel: { dismiss() }) {
             VStack(alignment: .leading, spacing: Space.x2) {
                 ForEach(PermissionMode.allCases) { mode in
                     ARadioRow(mode.label, detail: mode.explanation, info: "What can go wrong: \(mode.risk)", code: flagsText(mode),

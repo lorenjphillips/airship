@@ -71,6 +71,7 @@ struct AButton: View {
 
 struct AButtonStyle: ButtonStyle {
     let kind: AButtonKind
+    @Environment(\.aIncreasedContrast) private var increasedContrast
     var size: AButtonSize = .md
     var hover = false
     var loading = false
@@ -129,6 +130,7 @@ struct AButtonStyle: ButtonStyle {
         }
     }
     private func border(pressed: Bool) -> Color {
+        if increasedContrast && kind != .link { return P.borderStrong }
         if dimmed { return kind == .secondary ? P.border : .clear }
         switch kind {
         case .secondary: return P.border
@@ -158,7 +160,7 @@ struct AIconButton: View {
     var body: some View {
         Button(action: action) {
             if let symbol { Image(systemName: symbol).font(.system(size: 14, weight: .regular)) }
-            else { GlyphView(glyph: glyph, size: size == .sm ? .sm : .md, color: tint ?? P.text2) }
+            else { GlyphView(glyph: glyph, size: .md, color: tint ?? P.text2, lineWidth: 1.25).scaleEffect(0.875) }
         }
         .buttonStyle(AIconStyle(size: size, tint: tint, active: active))
         .focused($focused).focusEffectDisabled().focusRing(focused)
@@ -170,6 +172,7 @@ struct AIconStyle: ButtonStyle {
     var size: AButtonSize = .md
     var tint: Color? = nil
     var active = false
+    @Environment(\.aIncreasedContrast) private var increasedContrast
     @State private var hover = false
     @Environment(\.isEnabled) private var enabled
     @Environment(\.isFocused) private var focused
@@ -182,6 +185,7 @@ struct AIconStyle: ButtonStyle {
             .frame(width: size == .sm ? 24 : 28, height: size == .sm ? 24 : 28)
             .background(enabled && (pressed || active) ? P.active : enabled && hovering ? P.hover : .clear,
                         in: RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
+            .stroked(increasedContrast ? P.borderStrong : .clear)
             .opacity(enabled ? 1 : 0.4)
             .contentShape(RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
             .onHover { hover = $0 }

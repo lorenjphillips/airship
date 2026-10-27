@@ -143,6 +143,35 @@ import AppKit
             Screen(name: "checks", kind: .sheet(.standard), note: "Doctor sheet with a failing and a warning check", prepare: { s in let e = await s.cli.run(["doctor"]); s.doctorChecks = e.data(as: CheckReport.self)?.checks ?? [] }) { s in
                 sheet(ChecksSheet(checks: s.doctorChecks).environment(s))
             },
+            // In-app tour: every stop, plus the first-setup invitation and a zero-unit path.
+            Screen(name: "tour-sidebar", kind: .window, note: "Guided tour step 1; no runtimes or CLI actions", prepare: { s in
+                clearUnits(s); GuidedTour.shared.start(s, at: 0)
+            }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "tour-new", kind: .window, note: "Guided tour step 2; no runtimes or CLI actions", prepare: { s in
+                clearUnits(s); GuidedTour.shared.start(s, at: 1)
+            }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "tour-palette", kind: .window, note: "Guided tour step 3; no runtimes or CLI actions", prepare: { s in
+                clearUnits(s); GuidedTour.shared.start(s, at: 2)
+            }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "tour-terminal", kind: .window, note: "Guided tour step 4; no runtimes or CLI actions", prepare: { s in
+                clearUnits(s); GuidedTour.shared.start(s, at: 3)
+            }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "tour-details", kind: .window, note: "Guided tour step 5; no runtimes or CLI actions", prepare: { s in
+                clearUnits(s); GuidedTour.shared.start(s, at: 4)
+            }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "tour-appearance", kind: .settings, note: "Guided tour step 6; no runtimes or CLI actions", prepare: { s in
+                clearUnits(s); GuidedTour.shared.start(s, at: 5)
+            }) { s in AnyView(SettingsView().environment(s)) },
+            Screen(name: "tour-invitation", kind: .window, note: "One-time offer after setup", prepare: { s in
+                clearUnits(s); GuidedTour.shared.invitation = true
+            }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "tour-live-terminal", kind: .window, note: "Tour highlights an already open mock terminal", prepare: { s in
+                openUnit(s, "planner"); GuidedTour.shared.start(s, at: 3)
+            }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "settings-self-test", kind: .settings, note: "General with partial self-test results and a copyable failure remedy", prepare: { $0.settingsTab = "General" }) { s in AnyView(SettingsView().environment(s)) },
+            Screen(name: "settings-appearance-sync", kind: .settings, note: "Appearance with optional OS sync enabled", prepare: { s in
+                s.settingsTab = "Appearance"; ThemeState.shared.choose("sync")
+            }) { s in AnyView(SettingsView().environment(s)) },
             // Settings
             Screen(name: "settings-general", kind: .settings, note: "Settings · General", prepare: { $0.settingsTab = "General" }) { s in AnyView(SettingsView().environment(s)) },
             Screen(name: "settings-appearance", kind: .settings, note: "Settings · Appearance (theme and app icon)", prepare: { $0.settingsTab = "Appearance" }) { s in AnyView(SettingsView().environment(s)) },
@@ -193,9 +222,16 @@ import AppKit
     /// draw as the active app, since a headless launch can never become frontmost.
     static func prepareProcess() {
         let env = ProcessInfo.processInfo.environment
+        // Process-local accessibility probe: NSAppearance's accessibility names alias Aqua on some SDKs
+        // unless this flag is set. Never write the machine's accessibility preferences.
+        if env["AIRSHIP_PREVIEW_CONTRAST"] == "high",
+           let method = class_getInstanceMethod(NSWorkspace.self, #selector(getter: NSWorkspace.accessibilityDisplayShouldIncreaseContrast)) {
+            let increased: @convention(block) (AnyObject) -> Bool = { _ in true }
+            method_setImplementation(method, imp_implementationWithBlock(increased))
+        }
         UserDefaults.standard.setVolatileDomain([
             "AppleAccentColor": 4, "AppleHighlightColor": "0.698039 0.843137 1.000000 Blue",
-            "theme": env["AIRSHIP_THEME"] ?? "sync", "lightTheme": "airship-light", "darkTheme": "airship-dark",
+            "theme": env["AIRSHIP_THEME"] ?? (env["AIRSHIP_APPEARANCE"] == "light" ? "airship-light" : "airship-dark"), "lightTheme": "airship-light", "darkTheme": "airship-dark",
             "appearance": env["AIRSHIP_APPEARANCE"] ?? "system", "terminalFontSize": 12,
             "paletteRecents": [], "appIcon": env["AIRSHIP_ICON"] ?? "ink", "explorerHidden": false,
         ], forName: UserDefaults.argumentDomain)
@@ -268,7 +304,11 @@ import AppKit
     private static func render(_ screen: Screen, store: AirshipStore, env: [String: String]) {
         let size = env["AIRSHIP_SIZE"].flatMap(Size.init(rawValue:)) ?? .standard
         switch screen.kind { case .sheet, .settings: ownsScopedKeys = true; default: ownsScopedKeys = false }
-        let appearance = ThemeState.shared.nsAppearance
+        let base = ThemeState.shared.nsAppearance
+        let dark = base?.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let appearance = env["AIRSHIP_PREVIEW_CONTRAST"] == "high"
+            ? NSAppearance(named: dark ? .accessibilityHighContrastDarkAqua : .accessibilityHighContrastAqua) : base
+        NSApp.appearance = appearance
         var root = screen.make(store)
         // A sheet at `large`, or at an explicit window size, is staged over the main window the way the app
         // presents it, so it clamps to that window's width (§3.12); otherwise it renders at its natural size.
@@ -284,6 +324,9 @@ import AppKit
             root = AnyView(root.fixedSize(horizontal: false, vertical: true)
                 .onGeometryChange(for: CGSize.self) { $0.size } action: { pageContentSize = $0 })
         }
+        // The public contrast value is read-only. Its SDK-exposed writable backing key is used only by
+        // this mock harness; shipping controls always read colorSchemeContrast supplied by macOS.
+        if env["AIRSHIP_PREVIEW_CONTRAST"] == "high" { root = AnyView(root.environment(\._colorSchemeContrast, .increased)) }
         let host = NSHostingView(rootView: root)
         // An explicit size pins the window; otherwise the hosting view sizes it to the content (sheets, Settings, pages).
         let explicit = windowSize(for: screen.kind, size: size, env: env)
@@ -326,6 +369,33 @@ import AppKit
                     target.cacheDisplay(in: target.bounds, to: rep)
                     do { try rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: out)); NSLog("Airship snapshot: %@", out) } catch { NSLog("Airship snapshot failed: %@", error.localizedDescription) }
                 }
+                if env["AIRSHIP_PREVIEW_TRACE"] == "1" {
+                    var views: [[String: Any]] = []
+                    func walk(_ view: NSView) {
+                        if view is NSSearchField || view is NSTableView {
+                            let r = view.convert(view.bounds, to: host)
+                            views.append(["type": String(describing: type(of: view)), "x": r.minX, "y": r.minY, "width": r.width, "height": r.height])
+                            if let table = view as? NSTableView, table.numberOfRows > 0 {
+                                for index in 0..<min(3, table.numberOfRows) {
+                                    if let cell = table.view(atColumn: 0, row: index, makeIfNecessary: false) {
+                                        let r = cell.convert(cell.bounds, to: host)
+                                        views.append(["type": "cell-\(index)", "x": r.minX, "y": r.minY, "width": r.width, "height": r.height])
+                                    }
+                                }
+                            }
+                        }
+                        for child in view.subviews { walk(child) }
+                    }
+                    walk(host)
+                    let trace: [String: Any] = ["screen": screen.name, "appearance": w.effectiveAppearance.name.rawValue,
+                        "nativeAppearance": w.appearance?.name.rawValue ?? "system", "appAppearance": NSApp.appearance?.name.rawValue ?? "system",
+                        "highContrast": env["AIRSHIP_PREVIEW_CONTRAST"] == "high", "accessibilityContrast": NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast, "tourStep": GuidedTour.shared.step ?? -1,
+                        "paletteOpen": store.paletteOpen, "settingsTab": store.settingsTab, "terminal": store.terminal?.target ?? "", "views": views,
+                        "mockCalls": (store.cli as? MockCLI)?.calls ?? []]
+                    if let data = try? JSONSerialization.data(withJSONObject: trace, options: [.prettyPrinted, .sortedKeys]) {
+                        try? data.write(to: URL(fileURLWithPath: out).deletingPathExtension().appendingPathExtension("json"))
+                    }
+                }
                 // Layout assertions (§10): a component wider than its slot fails the render after the snapshot is written.
                 if !LayoutAssert.violations.isEmpty {
                     for v in LayoutAssert.violations { NSLog("Airship preview %@: layout violation: %@", screen.name, v) }
@@ -340,6 +410,14 @@ import AppKit
     }
 
     private final class PreviewKeyWindow: NSWindow {
+        override var appearance: NSAppearance? {
+            get { super.appearance }
+            set {
+                guard ProcessInfo.processInfo.environment["AIRSHIP_PREVIEW_CONTRAST"] == "high" else { super.appearance = newValue; return }
+                let dark = ThemeState.shared.nsAppearance?.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+                super.appearance = NSAppearance(named: dark ? .accessibilityHighContrastDarkAqua : .accessibilityHighContrastAqua)
+            }
+        }
         override var canBecomeKey: Bool { true }
         override var canBecomeMain: Bool { true }
         // A headless render cannot activate the app; draw the window as the frontmost one, the way it is used.

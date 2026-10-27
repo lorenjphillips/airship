@@ -29,6 +29,9 @@ final class ThemeTests: XCTestCase {
         let suite = "airship.tests.themes.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
+        let fresh = ThemeState(defaults: defaults, env: [:])
+        XCTAssertEqual(fresh.selection, "airship-dark")
+        defaults.set("sync", forKey: ThemeState.key)
         let sync = ThemeState(defaults: defaults, env: [:])
         XCTAssertEqual(sync.resolved(dark: false).id, "airship-light")
         XCTAssertEqual(sync.resolved(dark: true).id, "airship-dark")
@@ -38,7 +41,7 @@ final class ThemeTests: XCTestCase {
         defaults.set("missing", forKey: "lightTheme")
         XCTAssertEqual(ThemeState(defaults: defaults, env: [:]).resolved(dark: false).id, "airship-light")
         defaults.set("cyber-wave", forKey: ThemeState.key)
-        XCTAssertEqual(ThemeState(defaults: defaults, env: ["AIRSHIP_PREVIEW": "1"]).selection, "sync")
+        XCTAssertEqual(ThemeState(defaults: defaults, env: ["AIRSHIP_PREVIEW": "1"]).selection, "airship-dark")
         let explicit = ThemeState(defaults: defaults, env: ["AIRSHIP_THEME": "cyber-wave"])
         XCTAssertEqual(explicit.resolved(dark: false).id, "cyber-wave")
         XCTAssertEqual(explicit.resolved(dark: true).id, "cyber-wave")

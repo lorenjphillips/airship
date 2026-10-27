@@ -88,23 +88,26 @@ Moves, evacuations and adopts that wait (`adopt --wait`) run detached. The app p
 ## 3. Window layout
 
 ```
-┌ ● ● ●  ▯ ─────────────┬ planner ──────────────── ▯ ⓘ ↻ ⇥ ◼   + ⌄  ⌕ ┐
-│ ⌕ Filter              │ Studio · Working 2m · Checking the test suite │
-│ ▤ Needs You         3 │                                               │
-│ ⇄ Moves             3 │   embedded terminal (Ghostty)                 │
-│ ⟲ History             │   running: airship attach studio:planner      │
-│ Studio ✋ Asks first   │                                               │
-│ ⌄ ◐ planner         1 │                                               │
-│     ● build-auth   2m │                                               │
-│   ◎ docs-agent     2m │                                               │
-│ › ⬚ Other Panes     1 │                                               │
-│ Box B ⚠ Unattended    │                                               │
-└───────────────────────┴───────────────────────────────────────────────┘
+┌ ● ● ●  ▯ ─────────────┬ planner ─────────── ▯ ⓘ ↻ ⇥ ◼  New  ⌕ ┐
+│                       │                                       │
+│ Filter                │   embedded terminal (Ghostty)          │
+│                       │                                       │
+│ Needs You           3 │                                       │
+│ Moves               3 │                                       │
+│ History             3 │                                       │
+│                       │                                       │
+│ Studio              ⌄ │                                       │
+│ ● planner        ⌄  1 │                                       │
+│   ● build-auth     2m │                                       │
+│ ● docs-agent       2m │                                       │
+│ Shells           ›  1 │                                       │
+│ Box B  Unattended   ⌄ │                                       │
+└───────────────────────┴───────────────────────────────────────┘
 ```
 
-- A `NavigationSplitView` with a unified toolbar. The sidebar (220–380 pt, ideal 260) lists Needs You, Moves and History, then one collapsible section per host whose header carries the permission mode; units are one line each, lanes nested under the orchestrator that started them (`unit.parent`). View › Show/Hide Sidebar is ⌃⌘S.
-- The selection drives the detail. A unit or other pane opens its terminal (closing it, ⌘W, only detaches); a page shows the inbox or a table. The window title is the selection's name, the subtitle its host and state.
-- The toolbar carries the open unit's actions (Explorer, Details, Restart, Move, Stop), New (⌘N, with a menu of kinds) and Search (⌘K). The sidebar's search field (⌘F) narrows everything by name.
+- A `NavigationSplitView` with a unified toolbar. The sidebar (220–380 pt, ideal 260) lists Needs You, Moves and History, then one collapsible section per host whose header carries only nondefault permission text; units are one line each, lanes nested under the orchestrator that started them (`unit.parent`). View › Show/Hide Sidebar is ⌃⌘S.
+- The selection drives the detail. A unit or other pane opens its terminal (closing it, ⌘W, only detaches); a page shows the inbox or a table. The window title is the selection's name, there is no subtitle. Host and state appear in Details and tooltips.
+- The toolbar carries the open unit's actions (Explorer, Details, Restart, Move, Stop), New (⌘N; choose the kind in its sheet) and Search (⌘K). The sidebar's search field (⌘F) narrows everything by name.
 - System text styles and semantic colours throughout (13 pt body, 11 pt metadata, monospaced digits). Orange means attention or unattended; detail pages are leading-aligned with 20 pt margins (system.md §5).
 
 ---
@@ -119,7 +122,7 @@ The app checks these in order and shows the first one that fails as a full-windo
 | 2 | CLI too old or schema mismatch | "Update the CLI (found 0.9.2, needs ≥ 1.0)" | Copy update command |
 | 3 | `airship doctor --json` reports fail `tmux.missing` or `tmux.version` | "tmux not found" / "tmux 3.2 or newer needed", with the remedy from the check. This replaces the old spin loop. | Check again |
 | 4 | Not set up (`airship doctor --json` reports fail `init.missing`: no `$AIRSHIP_HOME` layout or no scheduler entry) | "Set up this Mac". The body explains that it creates `~/.airship`, installs the tick scheduler, and that agents will **ask before running commands**; unattended stays off. A toggle, on by default, reads "Host the tmux server from Airship.app (stops repeated macOS privacy prompts)". | **Set up** runs `airship init --json`, then `airship server rehost app --json` if the toggle is on. The app combines `init.data.files_outside_home` and `server rehost.data.files_outside_home` to list every file written outside `~/.airship`. |
-| 5 | Initialized, no units on any host | A normal host list in the sidebar; the detail shows "Nothing Running". | **New Agent** · **Take the Tour** (`airship tour --json`, using the stub runtime) · **Add a Machine** (§5.3) |
+| 5 | Initialized, no units on any host | A normal host list in the sidebar; the detail shows "Nothing Running". | **New Agent** · **Take the Tour** (six in-app coach marks; no CLI calls or runtime) · **Add a Machine** (§5.3) |
 
 Login at startup is off by default. It is a toggle in Settings → General.
 
@@ -130,13 +133,13 @@ Login at startup is off by default. It is a toggle in Settings → General.
 ### 5.1 Host list
 - The section order comes from `host ls --json`, which follows config order. The app's own host is marked "this Mac" and comes first. The legacy alias-to-host mapping is gone; ids and labels come from inventory.
 - Each section shows:
-  1. **Header:** the label and the **permission mode** (§7) as a symbol and word, always visible; the id, "this Mac", memory free (`metrics.mem_free_pct`) and capacity (`2/4 · heavy 1/1`) are its tooltip.
+  1. **Header:** the host name, plus a quiet Auto-review label or amber Unattended label when nondefault; Asks first is omitted from the header; the id, "this Mac", memory free (`metrics.mem_free_pct`) and capacity (`2/4 · heavy 1/1`) are its tooltip.
   2. **Units,** each orchestrator followed by the units it started (`parent`, nested), then the remaining lanes and agents, each sorted by name.
   3. **Arriving** rows for moves heading to this host.
-  4. **Other Panes · N,** collapsed (§6.4).
+  4. **Shells · N,** collapsed (§6.4).
 - **History** is a sidebar page: every host's closed units in a table, newest first. Resume runs `history resume <id> --host h`, then opens the terminal; Forget (a second press confirms) runs `history forget <id>`.
 - **Header menu** (right-click): Permissions…, Models…, Doctor, Reap finished lanes (`reap --host h`), Evacuate…, Remove host….
-- **Unreachable host:** after 2 missed intervals every glyph turns dashed and the section shows "Not reporting · 40 s". The last frame stays visible, dimmed.
+- **Unreachable host:** after 2 missed intervals every status dot dims and stops pulsing and the section shows "Not reporting · 40 s". The last frame stays visible, dimmed.
 
 ### 5.2 Framework banner
 A banner across the list top appears when `status.framework.warnings[]` contains `framework_missing` or `framework_incompatible`: "Framework 'mine' not found on box-a: running core only (no lane roles)". It has an "Open Settings" link.
@@ -217,8 +220,8 @@ The sidebar's first page (badge = open items) and the detail when nothing else i
   - `dialog_changed` refreshes the card in place.
 - `login` and `trust` kinds offer only "Open terminal".
 
-### 6.4 Other panes
-- **"Other Panes · N"** is a collapsed disclosure under the host's units. Rows come from `host.other[]`; selecting one attaches.
+### 6.4 Shells
+- **"Shells · N"** is a collapsed disclosure under the host's units. Rows come from `host.other[]`; selecting one attaches.
 - Rows have no ✕ and no rename. Rows with a `runtime` show the full glyph; the rest show the `running`/`shell` glyph and `last_line`.
 - **Context menu:** Attach · Adopt (`adopt <server>:<pane> --in-place --host h`) · Adopt as orchestrator… · Move to ▸ (adopt plus move, one operation, per `moves.md`). The menu items are disabled with `adoptable.reason` as the tooltip when they don't apply.
 - **Adopt as orchestrator…** opens a sheet: "Restarts this Claude on the same conversation inside Airship once it is idle. Anything typed but not sent stays put until then." It has a name field. It runs `adopt … --reparent --role orchestrator --as NAME --wait 14400 --json` detached (§2.5). The row shows "adopting · waiting for idle".
@@ -526,6 +529,8 @@ required screen/size matrix are defined in the design system.
 
 | Env | Effect |
 |---|---|
+| `AIRSHIP_PREVIEW_CONTRAST=high` | Native accessibility Aqua/Dark Aqua appearance and SwiftUI increased contrast, without changing OS settings. |
+| `AIRSHIP_PREVIEW_TRACE=1` | JSON sidecar with effective appearance, tour state and mock calls. |
 | `AIRSHIP_MOCK=1` | No CLI spawn. The feed plays back `Fixtures/status.jsonl`; on-demand reads come from `Fixtures/<command>.json`; actions return `ok`. |
 | `AIRSHIP_PREVIEW=1`, `AIRSHIP_PREVIEW_SCREEN=<name>`, `AIRSHIP_SNAPSHOT=<png>` | render one screen in a borderless window, snapshot it and exit (`PreviewWindow.swift`) |
 | `AIRSHIP_PREVIEW_LIST=1` | print `name	kind	note` for every screen and exit; `Preview/render-all.sh` reads this |
@@ -550,15 +555,15 @@ required screen/size matrix are defined in the design system.
 | `new-orchestrator`, `new-lane`, `new-agent`, `add-host` | sheet | the create forms; Add a machine |
 | `move-preflight`, `move-progress`, `move-failure`, `evacuate` | sheet | Move sheet with the preflight report; move details of a running move; details of a frozen move; Evacuate |
 | `send`, `rename`, `adopt`, `remove-host`, `bring-back`, `checks` | sheet | Send message; Rename; Adopt as orchestrator; Remove a machine; confirm a frozen move's rollback; Doctor checks |
-| `settings-general`, `settings-appearance`, `settings-hosts`, `settings-models`, `settings-framework`, `settings-about` | settings | each Settings pane |
+| `settings-general`, `settings-appearance`, `settings-appearance-sync`, `settings-hosts`, `settings-models`, `settings-framework`, `settings-about` | settings | each Settings pane |
 | `theme-<id>-main`, `theme-<id>-terminal` | window | inbox and Ghostty terminal in each theme below; these are listed automatically |
 | `controls-states`, `main-hover`, `main-collapsed`, `sidebar-long-labels`, `theme-live`, `palette-themes` | page/window | forced rest/hover/press/disabled/keyboard states; sidebar hover; collapsed hosts and long host labels with visible permissions; live recolouring of an existing terminal; searchable theme commands |
 | `quit-hud` | page | the Hold ⌘Q to Quit HUD mid-hold (system.md §3.19), on `raised` since the blur can't be snapshotted |
 | `icon-picker`, `design-system`, `states` | page | the app icon picker; every token and component (`DesignSystem/Gallery.swift`); error, empty and loading blocks |
 
-`Preview/render-all.sh <dir>` renders every screen × light/dark × small/large into `<dir>/<screen>-<appearance>-<size>.png` (`--screens`, `--appearances`, `--sizes`, `--jobs`, `--delay`, `--no-build` narrow or speed it up). Each capture uses a throwaway `HOME`; preview theme preferences are in memory and never persist. It starts no CLI, tmux server or agent. Builds use `nice -n 10` and `-j 4`. `--themes all` or `--themes id,id` defaults to the `main,terminal` screens and adds the theme id to each filename. An externally supplied `AIRSHIP_THEME` also applies to any ordinary screen. Explicit themes keep their authored appearance even when `--appearances` contains both values.
+`Preview/render-all.sh <dir>` renders every screen × light/dark × small/large into `<dir>/<screen>-<appearance>-<size>.png` (`--screens`, `--appearances`, `--sizes`, `--contrasts normal,high`, `--jobs`, `--delay`, `--no-build` narrow or speed it up). Each capture uses a throwaway `HOME`; preview theme preferences are in memory and never persist. It starts no CLI, tmux server or agent. Builds use `nice -n 10` and `-j 4`. `--themes all` or `--themes id,id` defaults to the `main,terminal` screens and adds the theme id to each filename. An externally supplied `AIRSHIP_THEME` also applies to any ordinary screen. Explicit themes keep their authored appearance even when `--appearances` contains both values.
 
-Theme ids: `airship-dark`, `airship-light`, `midnight`, `graphite`, `velvet`, `fjord`, `solar-dark`, `solar-light`, `grove`, `cyber-wave`. These are original MIT palettes: familiar colour families, with complete chrome and terminal tokens. Settings › Appearance shows a grid of miniature sidebar/card/terminal previews, applies choices live and stores them in `theme`. Sync with OS uses independently stored `lightTheme` / `darkTheme` ids. Existing Appearance shortcuts and the View › Appearance menu remain; they return to the configured pair. View › Theme and ⌘K “Theme: <name>” select the same presets.
+Theme ids: `airship-dark`, `airship-light`, `midnight`, `graphite`, `velvet`, `fjord`, `solar-dark`, `solar-light`, `grove`, `cyber-wave`. These are original MIT palettes: familiar colour families, with complete chrome and terminal tokens. Settings › Appearance shows a grid of miniature sidebar/card/terminal previews, applies choices live and stores them in `theme`. First launch selects neutral Airship Dark with OS sync off. Saved choices are retained. Sync with OS uses independently stored `lightTheme` / `darkTheme` ids. Existing Appearance shortcuts and the View › Appearance menu remain; they return to the configured pair. View › Theme and ⌘K “Theme: <name>” select the same presets.
 
 ```sh
 cd app
@@ -624,3 +629,11 @@ The predecessor's sources (`app/Sources/<P>`, written with the `<P>` placeholder
 | Icon/*, Resources/*.icns | cut | Icon/Mark.swift, Icon/render.swift, Resources/Airship.icns, Resources/AppIcons/ | Apex mark and alternate icons; design system §4. |
 | Fixtures/*.json | cut | Fixtures/ | Regenerated synthetic fixtures (§18). |
 | AGENTS.md, CLAUDE.md | rewrite | app/AGENTS.md, app/CLAUDE.md (`@AGENTS.md`) | Describe this spec's files, design language, notification policy, build and dev aids. |
+
+### In-app tour and self-test
+
+Help › Take the Tour, ⌘T, palette and empty-state actions show six theme-aware coach marks anchored to Needs You/sidebar, New, ⌘K, terminal, Details/Explorer, and Settings › Appearance. Back, Next, Skip and Esc are available; Return/→ advance and ← goes back. No CLI command or runtime is needed. With zero units, a labeled example spotlights the empty detail area; it never enters the store. Offer once after first setup via a modeless invitation. Restore window/tab, palette, sidebar visibility and keyboard focus after dismissal. All existing shell shortcuts remain.
+
+The CLI smoke test is reachable only as General › Run self-test. It calls `airship tour --runtime stub --json`, explains the two-slot requirement, and displays each returned result inline with duration/detail. Partial failure results, failure hint and a copyable command remain available. Framework data is loaded only when the Framework pane opens.
+
+Additional preview screens: `tour-sidebar`, `tour-new`, `tour-palette`, `tour-terminal`, `tour-details`, `tour-appearance`, `tour-invitation`, `tour-live-terminal`, `settings-self-test`. High contrast captures have a `-high.png` suffix. Each custom control exposes a visible increased-contrast boundary. Sidebar content has an explicit positive safe-area gap below the toolbar; native search stays 28 pt high at 13 pt with comfortable insets, matching the selection-pill width. Navigation is text-only; status is a single dot, counts share one right-aligned column and disclosure buttons trail. Headers, toolbar and sheets have no subtitles. See the binding design system for precise tokens and geometry.

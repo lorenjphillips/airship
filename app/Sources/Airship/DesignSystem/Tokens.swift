@@ -128,10 +128,15 @@ enum P {
         _ = state.revision
         let light = state.resolved(dark: false), dark = state.resolved(dark: true)
         let token = token(name)
+        let increasedSystem = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast || ProcessInfo.processInfo.environment["AIRSHIP_PREVIEW_CONTRAST"] == "high"
         return NSColor(name: nil) { appearance in
             let theme = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
             let alpha = name == "selection" ? 1 : theme.isDark ? token.darkAlpha : token.lightAlpha
-            return ns(theme.chrome[name]!).withAlphaComponent(alpha)
+            let high = appearance.bestMatch(from: [.accessibilityHighContrastDarkAqua, .accessibilityHighContrastAqua, .darkAqua, .aqua])
+            let increased = increasedSystem || high == .accessibilityHighContrastDarkAqua || high == .accessibilityHighContrastAqua
+            let value = increased && ["border", "borderStrong", "pillBorder"].contains(name)
+                ? AppTheme.mix(theme.chrome["surface"]!, theme.chrome["text"]!, 0.55) : theme.chrome[name]!
+            return ns(value).withAlphaComponent(alpha)
         }
     }
 
@@ -311,7 +316,7 @@ struct FocusRing: ViewModifier {
 extension View {
     /// A continuous rounded rectangle with a 1px stroke; the system's only border style.
     func stroked(_ color: Color = P.border, radius: CGFloat = Radius.r2) -> some View {
-        overlay(RoundedRectangle(cornerRadius: radius, style: .continuous).strokeBorder(color, lineWidth: P.hairline))
+        modifier(ControlBoundary(color: color, radius: radius))
     }
     /// The 2 pt accent focus ring outside the control with a 1px canvas gap (§2.5).
     func focusRing(_ on: Bool, radius: CGFloat = Radius.r2) -> some View { modifier(FocusRing(radius: radius, on: on)) }
@@ -368,4 +373,24 @@ enum Motion {
     }
     static var toast: AnyTransition { reduced ? .opacity : .opacity.combined(with: .offset(y: 8)) }
     static var row: AnyTransition { reduced ? .opacity : .opacity.combined(with: .offset(y: 4)) }
+}
+
+/// Increased contrast uses a full point boundary; focus rings remain a distinct keyboard affordance.
+private struct ControlBoundary: ViewModifier {
+    let color: Color
+    let radius: CGFloat
+    @Environment(\.aIncreasedContrast) private var increasedContrast
+    func body(content: Content) -> some View {
+        content.overlay {
+            RoundedRectangle(cornerRadius: radius, style: .continuous)
+                .strokeBorder(color, lineWidth: increasedContrast ? 1 : P.hairline)
+                .allowsHitTesting(false)
+        }
+    }
+}
+
+extension EnvironmentValues {
+    var aIncreasedContrast: Bool {
+        colorSchemeContrast == .increased || ProcessInfo.processInfo.environment["AIRSHIP_PREVIEW_CONTRAST"] == "high"
+    }
 }

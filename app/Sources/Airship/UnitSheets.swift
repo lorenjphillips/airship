@@ -9,7 +9,7 @@ struct AdoptSheet: View {
     @State private var name = ""
     @State private var error: Envelope?
     var body: some View {
-        ASheet("Adopt as orchestrator", subtitle: "\(pane.title) · \(store.label(host))", width: .narrow, onCancel: { dismiss() }) {
+        ASheet("Adopt \(pane.title)", subtitle: "\(pane.title) · \(store.label(host))", width: .narrow, onCancel: { dismiss() }) {
             HStack(spacing: Space.x4) {
                 Text("Restarts this agent inside Airship at its next idle").textStyle(.small).foregroundStyle(P.text2)
                 Info("Same conversation · anything typed but not sent stays put", size: .sm)

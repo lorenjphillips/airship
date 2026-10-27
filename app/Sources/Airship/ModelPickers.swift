@@ -188,7 +188,7 @@ struct ModelPickers: View {
     private var changed: Bool { !selection.changedFlags(from: original).isEmpty }
 
     var body: some View {
-        ASheet("Model & context", subtitle: "\(unit.displayName) · \(store.label(host))", width: .narrow, busy: busy, onCancel: { dismiss() }) {
+        ASheet("Model & context · \(unit.displayName)", subtitle: "\(unit.displayName) · \(store.label(host))", width: .narrow, busy: busy, onCancel: { dismiss() }) {
             if !loaded {
                 LoadingBlock(inset: false)
             } else {
@@ -312,7 +312,7 @@ private struct DefaultModelCell: View {
         VStack(alignment: .leading, spacing: Space.x6) {
             HStack(spacing: Space.x8) {
                 Text(role.capitalized).textStyle(.captionMedium).foregroundStyle(P.text2)
-                if role == "default" { Info("Used by any role without its own setting.", size: .sm) }
+
                 Spacer(minLength: 0)
                 ASavedMark(shown: saved)
             }

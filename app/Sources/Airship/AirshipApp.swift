@@ -299,17 +299,20 @@ struct RootView: View {
                 Onboarding(step: step)
                     .navigationTitle("Set Up Airship")
                     .frame(minWidth: 640, minHeight: 440)
+            } else if store.mock && GuidedTour.shared.step == 5 {
+                SettingsView()
             } else {
                 NavigationSplitView(columnVisibility: $shell.columns) {
                     SidebarView()
                         .searchable(text: $shell.filterText, placement: .sidebar, prompt: "Filter")
                         .searchFocused($searchFocused)
+                        .safeAreaPadding(.top, 8)
+                        .safeAreaPadding(.horizontal, 8)
                         .navigationSplitViewColumnWidth(min: 220, ideal: 260, max: 380)
                 } detail: {
                     DetailView()
                         .frame(minWidth: 440)
                         .navigationTitle(title)
-                        .navigationSubtitle(subtitle)
                         .toolbar { ShellToolbar() }
                         .overlay(alignment: .bottom) { toast }
                 }
@@ -323,6 +326,11 @@ struct RootView: View {
         .toolbarBackground(.visible, for: .windowToolbar)
         .background(ShellWindowAccessor())
         .overlay { if store.paletteOpen { paletteStage } }
+        .overlay(alignment: .bottom) { if GuidedTour.shared.invitation { TourInvitation().padding(20) } }
+        .overlay { if GuidedTour.shared.active && GuidedTour.shared.step != 5 { TourStage().ignoresSafeArea() } }
+        .onChange(of: store.onboarding) { old, new in
+            if old != nil && new == nil && !store.mock { GuidedTour.shared.offer() }
+        }
         .sheet(item: Binding(get: { store.settingsOpen ? nil : store.sheet }, set: { store.sheet = $0 })) { sheet in appSheetView(sheet, store: store).environment(store) }
         // Sheets clamp to the window they are attached to (§3.12).
         .environment(\.sheetPresenterWidth, windowWidth)
@@ -344,28 +352,10 @@ struct RootView: View {
         }
     }
 
-    /// The window title is what the detail shows; the subtitle where it runs and what it is doing.
+    /// The single window title names what the detail shows; state stays in Details and tooltips.
     private var title: String {
         if let t = store.terminal { return t.title }
         return shell.page.title
-    }
-    private var subtitle: String {
-        if let t = store.terminal {
-            guard let u = store.units.first(where: { $0.0 == t.host && $0.1.displayName == t.target })?.1 else { return store.label(t.host) }
-            let info = ActivityInfo(u.activity, reason: u.reason, since: u.since, runtime: u.runtime)
-            let age = Fmt.elapsed(since: u.since)
-            return [store.label(t.host), info.activity.title + (age.isEmpty || ![.working, .idle, .asked].contains(info.activity) ? "" : " \(age)"), u.reason].compactMap { $0 }.joined(separator: " · ")
-        }
-        switch shell.page {
-        case .needsYou:
-            let n = NeedsYou.items(store).count
-            return n == 0 ? "All clear" : n == 1 ? "1 item" : "\(n) items"
-        case .moves:
-            let n = PanelNav.moveCount(store)
-            return n == 0 ? "" : n == 1 ? "1 needs attention" : "\(n) need attention"
-        case .history:
-            return ""
-        }
     }
 
     /// The sidebar's outline view (the first table view down the leading edge).
@@ -405,7 +395,7 @@ struct ShellToolbar: ToolbarContent {
         let shell = ShellState.shared
         if let t = store.terminal, let u = store.units.first(where: { $0.0 == t.host && $0.1.displayName == t.target })?.1 {
             ToolbarItemGroup(placement: .primaryAction) {
-                AIconButton("sidebar.right", active: store.explorerOpen, help: Shortcuts.help("Explorer", .toggleExplorer)) { store.toggleExplorer() }
+                AIconButton("sidebar.right", active: store.explorerOpen, help: Shortcuts.help("Explorer", .toggleExplorer)) { store.toggleExplorer() }.tourAnchor(.details)
                 UnitDetailsButton(host: t.host, unit: u).buttonStyle(AIconStyle())
                 AIconButton("arrow.clockwise", help: Shortcuts.help("Restart", .restart)) { store.perform(["restart", u.displayName], host: t.host) }
                 AIconMenu(symbol: "arrow.right.square", help: Shortcuts.help("Move to another host", .move)) {
@@ -424,13 +414,13 @@ struct ShellToolbar: ToolbarContent {
             }
         }
         ToolbarItem(placement: .primaryAction) {
-            HStack(spacing: 0) {
-                AIconButton(.plus, size: .md, help: Shortcuts.help("New", .new)) { ShellActions.perform(.new, store) }
-                AIconMenu(symbol: "chevron.down", width: 20, help: "Choose what to create") { PanelMenuItems(items: NewMenu.items(store)) }
+            AButton("New", kind: .secondary, size: .md, help: Shortcuts.help("New", .new)) {
+                ShellActions.perform(.new, store)
             }
+            .tourAnchor(.new)
         }
         ToolbarItem(placement: .primaryAction) {
-            AIconButton(.search, size: .md, help: Shortcuts.help("Search and commands", .palette)) { store.paletteOpen = true }
+            AIconButton(.search, size: .md, help: Shortcuts.help("Search and commands", .palette)) { store.paletteOpen = true }.tourAnchor(.palette)
         }
     }
 

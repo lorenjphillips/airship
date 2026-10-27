@@ -64,7 +64,7 @@ struct ActivityInfo {
     var reason: String = ""
     var since: Double?
     var runtime: String?
-    /// Set while the host isn't reporting: the mark freezes with a dashed ring and nothing spins.
+    /// Set while the host isn't reporting: the dot dims and stops pulsing.
     var staleNote: String?
 
     init(activity: Activity, reason: String = "", since: Double? = nil, runtime: String? = nil, staleNote: String? = nil) {
@@ -94,59 +94,23 @@ struct ActivityInfo {
     }
 }
 
-/// `StatusGlyph(info:)`: the 16 × 16 status mark with a 7 pt dot (§3.9). Working: dot + spinning arc. Refreshing:
-/// dashed arc. Needs you / asked: dot + still ring. Moving: a hollow 14 pt ring with the arrow inside. Unknown: dot + dashed ring.
-/// Stale: the last mark at 45 % under a dashed ring, never spinning.
+/// One status dot in a fixed column. Meaning lives in the tooltip, never in a competing shape.
 struct StatusGlyph: View {
     let info: ActivityInfo
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var working: Bool { info.staleNote == nil && [.working, .starting, .refreshing].contains(info.activity) }
 
     var body: some View {
-        ZStack {
-            if info.staleNote != nil {
-                glyph(still: true).opacity(0.45)
-                dashedRing
-            } else {
-                glyph(still: false)
-            }
+        TimelineView(.animation(minimumInterval: 0.1, paused: !working || reduceMotion || Motion.reduced)) { context in
+            let phase = context.date.timeIntervalSinceReferenceDate * .pi / 1.6
+            Circle().fill(info.activity.color)
+                .frame(width: 6, height: 6)
+                .opacity(info.staleNote != nil ? 0.45 : working && !reduceMotion && !Motion.reduced ? 0.75 + 0.25 * sin(phase) : 1)
+                .frame(width: 16, height: 16)
         }
-        .frame(width: 16, height: 16)
         .contentShape(Rectangle())
         .help(info.tooltip)
         .accessibilityLabel(info.tooltip)
-    }
-
-    @ViewBuilder private func glyph(still: Bool) -> some View {
-        let c = info.activity.color
-        switch info.activity {
-        case .working, .starting:
-            ADot(color: c)
-            if !still { ASpinner(size: 16, color: c) }
-        case .refreshing:
-            ADot(color: c)
-            if !still { ASpinner(size: 16, color: c, dashed: true) }
-        case .needsYou:
-            ADot(color: c)
-            Circle().stroke(c, lineWidth: 1.5).frame(width: 16, height: 16)
-        case .asked:
-            ADot(color: c)
-            Circle().stroke(c, lineWidth: 1.25).frame(width: 16, height: 16)
-        case .moving:
-            // One mark, centred like every other: a hollow 14 pt ring with the arrow inside it.
-            Circle().stroke(c, lineWidth: 1.25).frame(width: 14, height: 14)
-            Glyph.arrowRight.path(in: CGRect(x: 0, y: 0, width: 10, height: 10))
-                .stroke(c, style: StrokeStyle(lineWidth: 1.25, lineCap: .round, lineJoin: .round)).frame(width: 10, height: 10)
-        case .unknown:
-            ADot(color: c.opacity(0.6))
-            dashedRing
-        case .stopped, .shell:
-            ADot(color: c.opacity(0.6))
-        case .idle, .done, .running, .failed:
-            ADot(color: c)
-        }
-    }
-
-    private var dashedRing: some View {
-        Circle().stroke(P.text3, style: StrokeStyle(lineWidth: 1.25, dash: [1.6, 2.2])).frame(width: 16, height: 16)
     }
 }
 

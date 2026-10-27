@@ -70,7 +70,7 @@ enum PaletteLayout {
 /// Every action as a palette entry with its key cap (§3.18). Groups, in the order shown with an empty query:
 /// CREATE · NEEDS YOU · UNITS · HOSTS · OTHER PANES · HISTORY (search only) · AIRSHIP.
 @MainActor enum Palette {
-    static let groups = ["Create", "Needs you", "Units", "Hosts", "Other panes", "History", "Airship"]
+    static let groups = ["Create", "Needs you", "Units", "Hosts", "Shells", "History", "Airship"]
 
     static func commands(_ s: AirshipStore) -> [PaletteCommand] {
         var c: [PaletteCommand] = []
@@ -127,9 +127,9 @@ enum PaletteLayout {
             }
             for pane in s.frames[host]?.other ?? [] {
                 if pane.adoptable?.in_place == true {
-                    c.append(PaletteCommand(id: "adopt-\(host):\(pane.paneRef)", group: "Other panes", title: "Adopt — \(pane.title)", subtitle: label, searchOnly: true, key: Shortcuts.key(.sendMessage)) { s.perform(["adopt", pane.paneRef, "--in-place"], host: host) })
+                    c.append(PaletteCommand(id: "adopt-\(host):\(pane.paneRef)", group: "Shells", title: "Adopt — \(pane.title)", subtitle: label, searchOnly: true, key: Shortcuts.key(.sendMessage)) { s.perform(["adopt", pane.paneRef, "--in-place"], host: host) })
                 }
-                c.append(PaletteCommand(id: "attach-pane-\(host):\(pane.paneRef)", group: "Other panes", title: "Attach — \(pane.title)", subtitle: label, keywords: pane.last_line ?? "", searchOnly: true, key: "⏎") { s.openTerminal(host, pane.paneRef) })
+                c.append(PaletteCommand(id: "attach-pane-\(host):\(pane.paneRef)", group: "Shells", title: "Attach — \(pane.title)", subtitle: label, keywords: pane.last_line ?? "", searchOnly: true, key: "⏎") { s.openTerminal(host, pane.paneRef) })
             }
             for e in s.frames[host]?.history ?? [] where e.isResumable {
                 guard let id = e.id else { continue }
@@ -167,7 +167,7 @@ enum PaletteLayout {
         if ShellState.shared.undoLive, let u = ShellState.shared.permissionUndo {
             c.append(PaletteCommand(id: "undo-permission", group: "Airship", title: u.label, keywords: "undo permissions", key: Shortcuts.key(.undoPermission), mark: .info) { ShellActions.perform(.undoPermission, s) })
         }
-        if s.units.isEmpty { c.append(PaletteCommand(id: "tour", group: "Airship", title: "Take the tour", subtitle: "stub runtime", keywords: "demo", key: Shortcuts.key(.tour), mark: .info) { s.perform(["tour"]) }) }
+        c.append(PaletteCommand(id: "tour", group: "Airship", title: "Take the Tour", keywords: "demo walkthrough help", key: Shortcuts.key(.tour)) { GuidedTour.shared.start(s) })
         if s.evacuateOffer != nil {
             c.append(PaletteCommand(id: "snooze-evacuate", group: "Airship", title: "Snooze evacuate offer", subtitle: "30 minutes", keywords: "evacuate banner dismiss later", key: Shortcuts.key(.snoozeEvacuate), mark: .info) { ShellActions.perform(.snoozeEvacuate, s) })
         }
@@ -210,7 +210,7 @@ struct CommandPaletteView: View {
                 Rectangle().fill(P.scrim).padding(.top, -Space.headerH - 4).ignoresSafeArea()
                     .contentShape(Rectangle())
                     .onTapGesture { store.paletteOpen = false }
-                card(width: min(560, max(240, geo.size.width - 32)), availableHeight: geo.size.height).frame(width: min(560, max(240, geo.size.width - 32)))
+                card(width: min(560, max(240, geo.size.width - 32)), availableHeight: geo.size.height).frame(width: min(560, max(240, geo.size.width - 32))).tourAnchor(.palettePanel)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
@@ -220,7 +220,7 @@ struct CommandPaletteView: View {
         @Bindable var store = store
         let rows = Palette.results(store)
         // Chrome: input 44 + 2 hairlines + footer 28; 96 stays clear of the window.
-        let listH = PaletteLayout.listHeight(content: PaletteLayout.contentHeight(rows), available: availableHeight - 96 - 44 - 28 - 2)
+        let listH = PaletteLayout.listHeight(content: PaletteLayout.contentHeight(rows), available: GuidedTour.shared.step == 2 ? min(122, availableHeight - 360) : availableHeight - 96 - 44 - 28 - 2)
         let compact = width < 420
         return VStack(spacing: 0) {
             HStack(spacing: Space.x8) {
@@ -319,7 +319,7 @@ struct PaletteRow: View {
         switch cmd.mark {
         case .none: Color.clear
         case .plus: GlyphView(glyph: .plus, size: .md, color: P.text3)
-        case .info: GlyphView(glyph: .info, size: .md, color: P.text3, lineWidth: 1.25)
+        case .info: Color.clear.frame(width: 16, height: 16)
         case .status(let info): StatusGlyph(info: info)
         case .permission(let mode): PermissionMark(mode, showLabel: false)
         case .decision: ZStack { ADot(color: P.warnDot); Circle().stroke(P.warnDot, lineWidth: 1.25).frame(width: 16, height: 16) }

@@ -157,7 +157,7 @@ struct DesignSystemGallery: View {
     }
 
     private var rows: some View {
-        ADisclosure("Other panes", count: 3, isExpanded: $expanded) {
+        ADisclosure("Shells", count: 3, isExpanded: $expanded) {
             Text("default:%7").textStyle(.body).foregroundStyle(P.text2)
         }
     }

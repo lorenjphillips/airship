@@ -84,7 +84,12 @@ import AppKit
     static func perform(_ id: ShortcutID, _ s: AirshipStore, n: Int = 0) {
         let st = ShellState.shared
         switch id {
-        case .palette: s.paletteOpen.toggle()
+        case .palette:
+            if s.settingsOpen {
+                s.settingsOpen = false
+                if !s.mock { ShellSettingsWindow.shared.set(open: false, store: s); st.mainWindow?.makeKeyAndOrderFront(nil) }
+            }
+            s.paletteOpen.toggle()
         case .shortcuts: s.sheet = .shortcuts
         case .settings: s.settingsOpen = true; ShellSettingsWindow.shared.set(open: true, store: s)
         case .new:
@@ -131,7 +136,7 @@ import AppKit
             else if !st.filterText.isEmpty { st.filterText = "" }
             else if st.selection != nil { st.selection = nil }
             else if s.evacuateOffer != nil { s.evacuateOffer = nil }
-        case .tour: if s.onboarding == nil { s.perform(["tour"]) }
+        case .tour: GuidedTour.shared.start(s)
         case .snoozeEvacuate: if s.evacuateOffer != nil { PowerWatch.snooze(store: s) }
         case .appearance: if n >= 1, n <= Appearance.allCases.count { Appearance.current = Appearance.allCases[n - 1] }
         case .openTerminal:

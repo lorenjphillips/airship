@@ -10,34 +10,20 @@ struct SidebarView: View {
     @Environment(AirshipStore.self) private var store
     @State private var shell = ShellState.shared
     @State private var listID = UUID()
-    @FocusState private var newFocused: Bool
 
     var body: some View {
         let order = SidebarTree.order(store)
         let hosts = store.hosts.filter { !store.filterActive || store.hostMatchesFilter($0) }
         ScrollViewReader { proxy in
             List(selection: Binding<String?>(get: { shell.shownKey(store) }, set: { shell.activate($0, store) })) {
-                Section {
-                    Button { ShellActions.perform(.new, store) } label: {
-                        HStack(spacing: 8) {
-                            Image(systemName: "square.and.pencil").frame(width: 16)
-                            Text("New").textStyle(.bodyMedium)
-                            Spacer(minLength: 4)
-                            KeyCap(Shortcuts.key(.new) ?? "⌘N", dim: true)
-                        }
-                    }
-                    .buttonStyle(.plain)
-                    .modifier(ASidebarRow(selected: false))
-                    .focused($newFocused).focusEffectDisabled().focusRing(newFocused)
-                    .help(Shortcuts.help("New", .new))
-                    pageRow(.needsYou, count: NeedsYou.items(store).count)
+                Group {
+                    pageRow(.needsYou, count: NeedsYou.items(store).count).padding(.top, 8).tourAnchor(.sidebar)
                     pageRow(.moves, count: PanelNav.moveCount(store))
-                    pageRow(.history, count: 0)
+                    pageRow(.history, count: store.frames.values.reduce(0) { $0 + ($1.history?.count ?? 0) })
                 }
                 if store.hosts.isEmpty {
-                    Section("Machines") {
-                        Text("No machines yet").foregroundStyle(P.text2)
-                    }
+                    Text("No machines yet").font(.system(size: 11)).foregroundStyle(P.text2)
+                        .listRowInsets(EdgeInsets(top: 12, leading: 0, bottom: 0, trailing: 0))
                 }
                 ForEach(hosts, id: \.self) { SidebarHostSection(host: $0) }
                 if store.filterActive, hosts.isEmpty, !store.hosts.isEmpty {
@@ -48,6 +34,8 @@ struct SidebarView: View {
             .buttonStyle(.plain)
             .environment(\.defaultMinListRowHeight, 32)
             .scrollContentBackground(.hidden)
+            .contentMargins(.horizontal, 0, for: .scrollContent)
+            .contentMargins(.top, 8, for: .scrollContent)
             .background(P.sidebar)
             .background(AListChrome())
             .onAppear {
@@ -57,6 +45,7 @@ struct SidebarView: View {
             .onDisappear { shell.panel.scrollers[listID] = nil }
             .onChange(of: order) { _, o in shell.panel.order = o }
         }
+        .hairline(.trailing)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if !store.feedUp { reconnecting }
         }
@@ -64,10 +53,9 @@ struct SidebarView: View {
 
     private func pageRow(_ page: SidebarPage, count: Int) -> some View {
         HStack(spacing: 8) {
-            Image(systemName: page.symbol).foregroundStyle(P.text2).frame(width: 16)
             Text(page.title).font(.system(size: 13, weight: .regular))
             Spacer(minLength: 4)
-            if count > 0 { ACount(count: count) }
+            ACount(count: count, tone: page != .history && count > 0 ? .warn : .neutral)
         }
         .modifier(ASidebarRow(selected: shell.shownKey(store) == RowID.page(page).key))
         .tag(RowID.page(page).key)
@@ -111,6 +99,30 @@ struct SidebarNode: Identifiable {
         return nodes
     }
 
+    static func disclose(_ expanded: Bool, _ s: AirshipStore) -> Bool {
+        let shell = ShellState.shared
+        switch shell.selection {
+        case .host(let host)?:
+            if expanded { shell.collapsedHosts.remove(host) } else { shell.collapsedHosts.insert(host) }
+            return true
+        case .unit(let host, let name)?:
+            if let node = nodes(host, s).first(where: { $0.unit.displayName == name }), !node.children.isEmpty {
+                let key = host + ":" + name
+                if expanded { shell.collapsedParents.remove(key) } else { shell.collapsedParents.insert(key) }
+                return true
+            }
+            if !expanded, let parent = nodes(host, s).first(where: { $0.children.contains { $0.displayName == name } }) {
+                shell.activate(RowID.unit(host: host, name: parent.unit.displayName).key, s, focusTerminal: false)
+                return true
+            }
+        case .pane(let host, _)?:
+            if expanded { shell.openPanes.insert(host) } else { shell.openPanes.remove(host) }
+            return true
+        default: break
+        }
+        return false
+    }
+
     static func byRole(_ units: [Unit]) -> [Unit] {
         roles.flatMap { r in units.filter { $0.roleName == r }.sorted { $0.displayName < $1.displayName } }
     }
@@ -140,7 +152,7 @@ struct SidebarNode: Identifiable {
 // MARK: Host section
 
 /// One host: its header (label and permission mode, the host menu), notices (not reporting, framework
-/// unavailable, drop state), its units, arriving moves and the collapsed "Other Panes" group.
+/// unavailable, drop state), its units, arriving moves and the collapsed "Shells" group.
 struct SidebarHostSection: View {
     @Environment(AirshipStore.self) private var store
     let host: String
@@ -148,8 +160,12 @@ struct SidebarHostSection: View {
     var body: some View {
         let shell = ShellState.shared
         let status = store.frames[host]
-        Section(isExpanded: Binding(get: { !shell.collapsedHosts.contains(host) || store.filterActive },
-                                    set: { open in if open { shell.collapsedHosts.remove(host) } else { shell.collapsedHosts.insert(host) } })) {
+        Group {
+            SidebarHostHeader(host: host)
+                .padding(.top, 12)
+                .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+                .listRowBackground(Color.clear)
+            if !shell.collapsedHosts.contains(host) || store.filterActive {
             notices(status)
             if status == nil {
                 HStack(spacing: 6) { ProgressView().controlSize(.small); Text("Loading…").foregroundStyle(P.text2) }
@@ -159,11 +175,16 @@ struct SidebarHostSection: View {
                         unitRow(node.unit)
                     } else {
                         let key = host + ":" + node.unit.displayName
-                        DisclosureGroup(isExpanded: Binding(get: { !shell.collapsedParents.contains(key) || store.filterActive },
-                                                            set: { open in if open { shell.collapsedParents.remove(key) } else { shell.collapsedParents.insert(key) } })) {
-                            ForEach(node.children, id: \.displayName) { unitRow($0) }
-                        } label: {
-                            unitRow(node.unit)
+                        unitRow(node.unit)
+                            .overlay(alignment: .trailing) {
+                                SidebarDisclosure(open: !shell.collapsedParents.contains(key), label: node.unit.displayName) {
+                                    if !shell.collapsedParents.insert(key).inserted { shell.collapsedParents.remove(key) }
+                                }.padding(.trailing, 36)
+                            }
+                            .onKeyPress(.leftArrow) { shell.collapsedParents.insert(key); return .handled }
+                            .onKeyPress(.rightArrow) { shell.collapsedParents.remove(key); return .handled }
+                        if !shell.collapsedParents.contains(key) || store.filterActive {
+                            ForEach(node.children, id: \.displayName) { unitRow($0, child: true) }
                         }
                     }
                 }
@@ -175,7 +196,7 @@ struct SidebarHostSection: View {
                             Text(MovePhase.label(move.phase)).font(.subheadline).foregroundStyle(P.text3).lineLimit(1)
                         }
                     } icon: {
-                        Circle().stroke(.secondary, lineWidth: 1.25).frame(width: 9, height: 9).frame(width: 16, height: 16)
+                        StatusGlyph(info: ActivityInfo(activity: .moving))
                     }
                     .foregroundStyle(P.text2)
                     .help("Arriving from \(move.from ?? "another host") · \(MovePhase.label(move.phase))")
@@ -186,14 +207,14 @@ struct SidebarHostSection: View {
                 }
                 panes(status)
             }
-        } header: {
-            SidebarHostHeader(host: host)
+            }
         }
     }
 
-    private func unitRow(_ unit: Unit) -> some View {
+    private func unitRow(_ unit: Unit, child: Bool = false) -> some View {
         let key = RowID.unit(host: host, name: unit.displayName).key
         return UnitSidebarRow(host: host, unit: unit)
+            .padding(.leading, child ? 16 : 0)
             .modifier(ASidebarRow(selected: ShellState.shared.shownKey(store) == key)).tag(key).id(key)
     }
 
@@ -244,23 +265,28 @@ struct SidebarHostSection: View {
         let panes = (status?.other ?? []).filter { store.matchesFilter($0.title) }
         if !panes.isEmpty {
             let truncated = status?.truncated == true || status?.tmux?.truncated == true
-            DisclosureGroup(isExpanded: Binding(get: { shell.openPanes.contains(host) || store.filterActive },
-                                                set: { open in if open { shell.openPanes.insert(host) } else { shell.openPanes.remove(host) } })) {
+            Button {
+                if !shell.openPanes.insert(host).inserted { shell.openPanes.remove(host) }
+            } label: {
+            HStack(spacing: 8) {
+                Text("Shells").foregroundStyle(P.text2)
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.right").font(.system(size: 9, weight: .medium))
+                    .rotationEffect(.degrees(shell.openPanes.contains(host) ? 90 : 0)).foregroundStyle(P.text3)
+                    .frame(width: 20, height: 24)
+                ACount(count: panes.count, suffix: truncated ? "+" : "")
+            }
+            }
+            .buttonStyle(.plain)
+            .modifier(ASidebarRow(selected: false))
+            .help("Terminal sessions outside Airship")
+            if shell.openPanes.contains(host) || store.filterActive {
                 ForEach(panes, id: \.paneRef) { pane in
                     let key = RowID.pane(host: host, ref: pane.paneRef).key
                     PaneSidebarRow(host: host, pane: pane)
+                        .padding(.leading, 16)
                         .modifier(ASidebarRow(selected: shell.shownKey(store) == key)).tag(key).id(key)
                 }
-            } label: {
-                HStack(spacing: 8) {
-                    Label("Other Panes", systemImage: "rectangle.dashed")
-                    Spacer(minLength: 4)
-                    ACount(count: panes.count, suffix: truncated ? "+" : "")
-                }
-                    .frame(minHeight: 32).textStyle(.body)
-                    .modifier(ASidebarRow(selected: false))
-                    .foregroundStyle(P.text2)
-                    .help(truncated ? "tmux panes Airship does not manage · the host listed the first \(panes.count)" : "tmux panes Airship does not manage")
             }
         }
     }
@@ -276,9 +302,12 @@ struct SidebarHostHeader: View {
         let label = store.label(host)
         let stale = store.isStale(host)
         HStack(spacing: 6) {
-            Text(label).textStyle(.captionMedium).foregroundStyle(P.text2).lineLimit(1).truncationMode(.tail).layoutPriority(1)
+            Text(label).font(.system(size: 11, weight: .semibold)).foregroundStyle(P.text2).lineLimit(1).truncationMode(.tail).layoutPriority(1)
             HostModeIndicator(mode: store.permissions(host)?.mode, note: staleNote).layoutPriority(2)
             Spacer(minLength: 0)
+            SidebarDisclosure(open: !ShellState.shared.collapsedHosts.contains(host), label: label) {
+                if !ShellState.shared.collapsedHosts.insert(host).inserted { ShellState.shared.collapsedHosts.remove(host) }
+            }
         }
         .textCase(nil).frame(minHeight: 28)
         .opacity(stale ? 0.7 : 1)
@@ -320,18 +349,15 @@ struct HostModeIndicator: View {
     var note: String? = nil
 
     var body: some View {
-        let unattended = mode == "unattended"
-        HStack(spacing: 3) {
-            Image(systemName: symbol).imageScale(.small)
-            Text(PermissionMark.label(mode)).lineLimit(1).fixedSize()
-            if note != nil { Image(systemName: "exclamationmark.circle").imageScale(.small).foregroundStyle(P.warnFg) }
+        if mode == "auto" || mode == "unattended" {
+            Text(PermissionMark.label(mode))
+                .font(.system(size: 11, weight: .regular))
+                .foregroundStyle(mode == "unattended" || note != nil ? P.warnFg : P.text3)
+                .lineLimit(1).fixedSize()
+                .help(note ?? "Permissions: \(PermissionMark.label(mode))")
+        } else if let note {
+            ADot(color: P.warnDot, size: 4).help(note)
         }
-        .font(.system(size: 11, weight: .regular))
-        .foregroundStyle(unattended ? P.warnFg : P.text3)
-        .help(note ?? "Permissions: \(PermissionMark.label(mode))")
-    }
-    private var symbol: String {
-        switch mode { case "auto": return "checkmark.shield"; case "unattended": return "exclamationmark.triangle.fill"; default: return "hand.raised" }
     }
 }
 
@@ -364,21 +390,20 @@ struct UnitSidebarRow: View {
     var body: some View {
         let stale = store.isStale(host)
         let index = store.showNumbers ? SidebarTree.visibleUnits(store).firstIndex { $0.0 == host && $0.1.displayName == unit.displayName } : nil
-        Label {
+        HStack(spacing: 8) {
+            StatusGlyph(info: ActivityInfo(unit.activity, reason: unit.reason, since: unit.since, runtime: unit.runtime, staleNote: stale ? "Host not reporting" : nil))
             HStack(spacing: 6) {
                 Text(unit.displayName).font(.system(size: 13, weight: .regular)).lineLimit(1).truncationMode(.tail)
                     .foregroundStyle(stale ? AnyShapeStyle(P.text2) : AnyShapeStyle(P.text))
-                Spacer(minLength: 4)
+                Spacer(minLength: 24)
                 if let index, index < 9 {
-                    Text("⌘\(index + 1)").font(.subheadline).foregroundStyle(P.text2)
+                    Text("⌘\(index + 1)").font(.system(size: 11)).foregroundStyle(P.text2)
                 } else if attention > 0 {
                     AttentionBadge(count: attention)
                 } else if let age {
-                    Text(age).textStyle(.caption).foregroundStyle(P.text3)
+                    Text(age).font(.system(size: 11, design: .monospaced)).foregroundStyle(P.text3).frame(width: 28, alignment: .trailing)
                 }
             }
-        } icon: {
-            StatusGlyph(info: ActivityInfo(unit.activity, reason: unit.reason, since: unit.since, runtime: unit.runtime, staleNote: stale ? "Host not reporting" : nil))
         }
         .opacity(unit.activity == "moving" || store.drag == source ? 0.55 : 1)
         .help(tooltip)
@@ -539,7 +564,7 @@ struct UnitDetailsButton: View {
     @State private var open = false
     var body: some View {
         let id = RowID.unit(host: host, name: unit.displayName)
-        Button { open.toggle() } label: { Label("Details", systemImage: "info.circle") }
+        Button { open.toggle() } label: { Image(systemName: "info.circle").font(.system(size: 14, weight: .regular)) }
             .help(Shortcuts.help("Details", .details).replacingOccurrences(of: "Space", with: "⌘I"))
             .popover(isPresented: $open, arrowEdge: .bottom) { PanelUnitDetails(host: host, unit: unit) }
             .onChange(of: ShellState.shared.detailsRequest) { _, r in if r == id { ShellState.shared.detailsRequest = nil; open = true } }
@@ -620,5 +645,26 @@ struct PaneSidebarRow: View {
          AMenuItem("Lane…", key: Shortcuts.key(.newLane)) { store.sheet = .new("lane") },
          AMenuItem("Agent…", key: Shortcuts.key(.newAgent)) { store.sheet = .new("agent") },
          AMenuItem("Add Machine…", key: Shortcuts.key(.addHost), separatorBefore: true) { store.sheet = .addHost }]
+    }
+}
+
+/// Trailing disclosure occupies a fixed slot and never changes the leading text edge.
+struct SidebarDisclosure: View {
+    let open: Bool
+    let label: String
+    let action: () -> Void
+    @FocusState private var focused: Bool
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "chevron.right").font(.system(size: 9, weight: .medium))
+                .rotationEffect(.degrees(open ? 90 : 0))
+                .foregroundStyle(P.text3).frame(width: 20, height: 24)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).focused($focused).focusEffectDisabled().focusRing(focused)
+        .onKeyPress(.leftArrow) { if open { action() }; return .handled }
+        .onKeyPress(.rightArrow) { if !open { action() }; return .handled }
+        .accessibilityLabel((open ? "Collapse " : "Expand ") + label)
+        .help((open ? "Collapse " : "Expand ") + label)
     }
 }

@@ -60,9 +60,7 @@ struct ASheet<Content: View, Footer: View>: View {
                     HStack(spacing: Space.x12) { titleLabel; Spacer(minLength: 0); titleTrailing.fixedSize() }
                     VStack(alignment: .leading, spacing: Space.x8) { titleLabel; titleTrailing }
                 }
-                if let subtitle {
-                    Text(subtitle).textStyle(.caption).foregroundStyle(P.text2).lineLimit(1).truncationMode(.middle)
-                }
+
             }
             .padding(.horizontal, Space.sheetPad).padding(.top, Space.x16).padding(.bottom, Space.x12)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerHeight = $0 }
@@ -118,8 +116,7 @@ struct ASheet<Content: View, Footer: View>: View {
 
     private var titleLabel: some View {
         HStack(spacing: Space.x6) {
-            Text(title).textStyle(.title).foregroundStyle(P.text).lineLimit(1)
-            if let info { Info(info) }
+            Text(title).textStyle(.title).foregroundStyle(P.text).lineLimit(1).help(subtitle ?? title)
         }
         .fixedSize(horizontal: false, vertical: true)
     }

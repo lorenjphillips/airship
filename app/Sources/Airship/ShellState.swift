@@ -10,9 +10,6 @@ enum SidebarPage: String, CaseIterable, Identifiable {
     var title: String {
         switch self { case .needsYou: return "Needs You"; case .moves: return "Moves"; case .history: return "History" }
     }
-    var symbol: String {
-        switch self { case .needsYou: return "tray.full"; case .moves: return "arrow.left.arrow.right"; case .history: return "clock.arrow.circlepath" }
-    }
 }
 
 /// A row the keyboard can select (§10): pages, units, other panes, history entries, decisions and hosts. `key`
@@ -82,7 +79,7 @@ enum RowID: Hashable {
     var permissionUndo: (label: String, expires: Date, action: () -> Void)?
     /// Whether the next terminal to open takes the keyboard: a click does, arrowing through the sidebar does not.
     var terminalAutofocus = true
-    /// Collapsed host sections, collapsed orchestrators and expanded "Other Panes" groups in the sidebar.
+    /// Collapsed host sections, collapsed orchestrators and expanded "Shells" groups in the sidebar.
     var collapsedHosts: Set<String> = []
     var collapsedParents: Set<String> = []
     var openPanes: Set<String> = []

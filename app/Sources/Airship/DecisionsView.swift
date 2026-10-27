@@ -59,6 +59,7 @@ struct DecisionCard: View {
     @State private var busy = false
     @State private var contextOpen = false
     @State private var more = false
+    @State private var replyOpen = false
 
     static func meta(_ d: Decision, host: String, store: AirshipStore) -> String {
         let who = d.asker?.unit ?? d.asker?.label.map { "\($0) (external)" } ?? "operator"
@@ -74,10 +75,10 @@ struct DecisionCard: View {
         InboxCard(current: current, dimmed: decision.isMoving) {
             VStack(alignment: .leading, spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(question).font(.headline).lineLimit(more ? nil : 4).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                    Text(question).textStyle(.heading).lineLimit(more ? nil : 4).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                     if question.count > 200 { Button(more ? "Show Less" : "Show More") { more.toggle() }.buttonStyle(.airship(.link, size: .sm)).controlSize(.small) }
                     Text(Self.meta(decision, host: host, store: store) + (decision.isMoving ? " · moving to \(decision.moving_to ?? "another host")" : ""))
-                        .font(.subheadline).foregroundStyle(P.text2).lineLimit(1)
+                        .textStyle(.caption).foregroundStyle(P.text2).lineLimit(1)
                         .help(decision.isMoving ? "Answers are queued until the move finishes" : "")
                 }
                 if let context = decision.context, !context.isEmpty {
@@ -87,31 +88,31 @@ struct DecisionCard: View {
                     }
                     .font(.subheadline)
                 }
-                if let r = decision.recommendation, !r.isEmpty {
-                    (Text("Recommended: ").foregroundStyle(P.text2) + Text(r))
-                        .fixedSize(horizontal: false, vertical: true)
-                        .help("The asker's recommendation; Accept sends it")
-                }
-                if recommended || !alternatives.isEmpty {
+                if recommended || !alternatives.isEmpty || !replyOpen {
                     AFlow(spacing: 8) {
                         if recommended {
                             // Prominent on the current card only: that is where ⌘⏎ goes.
-                            AButton(decision.isMoving ? "Queue" : "Accept", kind: current ? .primary : .secondary, key: current ? "⌘⏎" : nil) { answer(accept: true) }
+                            AButton(recommendedLabel, kind: .primary, key: current ? "⌘⏎" : nil) { answer(accept: true) }
                                 .modifier(DefaultChord(enabled: current, key: .return, modifiers: .command))
-                                .help(decision.isMoving ? "Queue the recommendation  ⌘⏎" : "Accept the recommendation  ⌘⏎")
+                                .help((decision.recommendation ?? "Accept recommendation") + (decision.isMoving ? " · queues until the move finishes" : "") + "  ⌘⏎")
                         }
                         ForEach(Array(alternatives.prefix(9).enumerated()), id: \.offset) { i, option in
                             Button(option) { answer(text: option) }
                                 .buttonStyle(.airship())
                                 .help("Answer “\(option)”" + (current ? "  \(i + 1)" : ""))
                         }
+                        if !replyOpen {
+                            AButton("Reply…", kind: .quiet, size: .sm, help: "Write a different answer") { replyOpen = true }
+                        }
                     }
                 }
+                if replyOpen {
                 HStack(spacing: 8) {
-                    AField(text: $text, placeholder: decision.isMoving ? "Answer after the move…" : "Answer…", onSubmit: { answer(text: text) })
+                    AField(text: $text, placeholder: decision.isMoving ? "Answer after the move…" : "Answer…", autofocus: true, onSubmit: { answer(text: text) })
                     if !text.isEmpty {
                         Button(decision.isMoving ? "Queue" : "Send") { answer(text: text) }.buttonStyle(.airship()).help("Send this answer  ⏎")
                     }
+                }
                 }
                 if queued {
                     Label("Queued · sent when the move finishes", systemImage: "clock").font(.subheadline).foregroundStyle(P.warnFg)
@@ -126,6 +127,12 @@ struct DecisionCard: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(question)
+    }
+
+    private var recommendedLabel: String {
+        let option = (decision.options ?? []).first { decision.isRecommended($0) } ?? decision.recommendation ?? "Accept"
+        let label = option.count <= 48 ? option : "Accept recommendation"
+        return decision.isMoving ? "Queue: " + label : label
     }
 
     private func answer(text: String? = nil, accept: Bool = false) {
@@ -154,13 +161,12 @@ struct DialogCard: View {
         InboxCard(current: current) {
             VStack(alignment: .leading, spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Label(blocked.kindLabel, systemImage: "exclamationmark.bubble.fill")
-                        .font(.headline).foregroundStyle(P.warnFg)
+                    Text(blocked.text ?? "Open the terminal to continue").textStyle(.heading)
+                        .lineLimit(6).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                     Text("\(target) · \(store.label(host))" + (blocked.since.map { " · \(Fmt.elapsed(since: $0)) ago" } ?? "") + (adoptFirst ? " · adopts the pane first" : ""))
-                        .font(.subheadline).foregroundStyle(P.text2).lineLimit(1)
+                        .textStyle(.caption).foregroundStyle(P.text2).lineLimit(1)
                         .help(adoptFirst ? "Airship takes over the pane in place; nothing restarts" : "")
                 }
-                Text(blocked.text ?? "Open the terminal to continue").lineLimit(6).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                 AFlow(spacing: 8) {
                     ForEach(Array(options.prefix(9).enumerated()), id: \.offset) { index, option in
                         let quiet = option.lowercased().contains("don't ask again")

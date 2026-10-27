@@ -38,8 +38,10 @@ struct SettingsView: View {
         .frame(maxHeight: .infinity)
         .background(P.canvas)
         .foregroundStyle(P.text)
+        .overlay { if GuidedTour.shared.step == 5 { TourStage(settings: true) } }
         .background { ForEach(Array(Self.panes.enumerated()), id: \.offset) { i, pane in ShortcutKey(KeyEquivalent(Character(String(i + 1)))) { store.settingsTab = pane } } }
-        .task {
+        .task(id: store.settingsTab) {
+            guard store.settingsTab == "Framework", !frameworksLoaded else { return }
             let e = await store.cli.run(["framework", "ls"])
             frameworks = e.data(as: FrameworkList.self) ?? FrameworkList(); frameworksLoaded = true
             if !e.succeeded { store.show(e, args: ["framework", "ls"]) }
@@ -109,6 +111,8 @@ struct SettingsView: View {
                     }
                 }
             }
+            Hairline()
+            SelfTestView()
             if !store.writtenFiles.isEmpty {
                 ASettingsRow("Also wrote", info: "Files setup created outside ~/.airship.", alignment: .top) {
                     VStack(alignment: .leading, spacing: Space.x4) {
@@ -157,7 +161,9 @@ private struct RailRow: View {
     let selected: Bool
     let action: () -> Void
     @State private var hover = false
+    @FocusState private var focused: Bool
     var body: some View {
+        Button(action: action) {
         HStack(spacing: Space.x8) {
             Text(title).textStyle(selected ? .bodyMedium : .body).foregroundStyle(selected ? P.text : P.text2).lineLimit(1)
             Spacer(minLength: 0)
@@ -168,10 +174,11 @@ private struct RailRow: View {
 
         .contentShape(Rectangle())
         .onHover { hover = $0 }
-        .onTapGesture(perform: action)
         .animation(Motion.hover, value: hover)
         .help(KeyCap.help(title, key))
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+        }
+        .buttonStyle(.plain).focused($focused).focusEffectDisabled().focusRing(focused)
     }
 }
 

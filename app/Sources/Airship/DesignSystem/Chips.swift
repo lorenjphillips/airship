@@ -5,6 +5,7 @@ import AppKit
 /// With `url` it gains a trailing 10 pt `external` glyph and opens in the browser. Max width 160, never wraps.
 struct AChip: View {
     let text: String
+    @Environment(\.aIncreasedContrast) private var increasedContrast
     var tone: Tone = .neutral
     var hint: String? = nil
     var url: URL? = nil
@@ -28,6 +29,7 @@ struct AChip: View {
         .foregroundStyle(t.fg)
         .padding(.horizontal, Space.x6).frame(height: 18)
         .background(t.soft.opacity(url != nil && hover ? 0.8 : 1), in: RoundedRectangle(cornerRadius: Radius.r1, style: .continuous))
+        .stroked(increasedContrast ? P.borderStrong : .clear, radius: Radius.r1)
         .frame(maxWidth: 160, alignment: .leading)
         .fixedSize(horizontal: !flexible, vertical: true)
         .help(hint ?? (url?.absoluteString ?? text))
