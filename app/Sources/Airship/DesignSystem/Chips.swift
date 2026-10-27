@@ -61,9 +61,11 @@ struct AChipRow: View {
     }
     let items: [Item]
     var limit = 3
+    /// Inline mode (a unit row's second line): chips yield width and truncate instead of pushing the row wider.
+    var compact = false
     var body: some View {
         HStack(spacing: Space.x4) {
-            ForEach(items.prefix(limit)) { AChip($0.text, tone: $0.tone, hint: $0.hint, url: $0.url) }
+            ForEach(items.prefix(limit)) { AChip($0.text, tone: $0.tone, hint: $0.hint, url: $0.url, flexible: compact) }
             if items.count > limit { AChip("+\(items.count - limit)", hint: items.dropFirst(limit).map(\.text).joined(separator: " · ")) }
         }
     }

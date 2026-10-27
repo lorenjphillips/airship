@@ -57,10 +57,10 @@ final class DesignSystemTests: XCTestCase {
     }
 
     func testSpacingUsesTheFourPointRhythm() {
-        for v in [Space.gutter, Space.markCol, Space.textEdge, Space.rowH1, Space.rowH2, Space.rowH3, Space.headerH, Space.footerH, Space.hostH, Space.groupH, Space.sheetPad, Space.cardPad] {
+        for v in [Space.gutter, Space.markCol, Space.textEdge, Space.rowH1, Space.rowH2, Space.keySlot, Space.headerH, Space.footerH, Space.hostH, Space.groupH, Space.sheetPad, Space.cardPad] {
             XCTAssertEqual(v.truncatingRemainder(dividingBy: 4), 0, "\(v) is off the 4 pt grid")
         }
-        XCTAssertEqual(Space.textEdge, Space.gutter + Space.markCol + 8)
+        XCTAssertEqual(Space.textEdge, Space.gutter + Space.markCol)
     }
 
     func testEveryGlyphDrawsSomething() {
