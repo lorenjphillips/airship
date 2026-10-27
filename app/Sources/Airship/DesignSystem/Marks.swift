@@ -69,28 +69,3 @@ struct PermissionMark: View {
     }
 }
 
-/// The memory meter from the host header: 5 bars 3 × 9, `text4` track, `text2` fill, `badDot` below 15 %.
-struct AMeterBars: View {
-    let fraction: Double
-    var body: some View {
-        let lit = Int((fraction * 5).rounded())
-        HStack(spacing: Space.x2) {
-            ForEach(0..<5, id: \.self) { i in
-                RoundedRectangle(cornerRadius: 1, style: .continuous).fill(i < lit ? (fraction < 0.15 ? P.badDot : P.text2) : P.text4).frame(width: 3, height: 9)
-            }
-        }.accessibilityLabel("\(Int(fraction * 100)) percent")
-    }
-}
-
-/// The context meter (§6.5): 36 × 3, `border` track, `accent` fill; `warnDot` above 85 %, `badDot` at the limit.
-struct AMeter: View {
-    let fraction: Double
-    var width: CGFloat = 36
-    var body: some View {
-        let f = min(1, max(0, fraction))
-        ZStack(alignment: .leading) {
-            RoundedRectangle(cornerRadius: Radius.r1, style: .continuous).fill(P.border)
-            RoundedRectangle(cornerRadius: Radius.r1, style: .continuous).fill(f >= 1 ? P.badDot : f > 0.85 ? P.warnDot : P.accent).frame(width: max(2, width * f))
-        }.frame(width: width, height: 3)
-    }
-}

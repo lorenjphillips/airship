@@ -152,35 +152,13 @@ struct DesignSystemGallery: View {
             }
             HStack(spacing: Space.x16) {
                 PermissionMark("ask"); PermissionMark("auto"); PermissionMark("unattended"); PermissionMark("unattended", stale: "Policy changed · applies at next idle")
-                AMeterBars(fraction: 0.65); AMeterBars(fraction: 0.1)
-                AMeter(fraction: 0.3); AMeter(fraction: 0.9); AMeter(fraction: 1)
             }
         }
     }
 
     private var rows: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            AGroupHeader("Orchestrators")
-            ARow(title: "planner", secondary: "Checking the test suite", age: "12m", key: "⌘1", mark: { ZStack { ADot(color: P.accent, size: 7); ASpinner(size: 14) } }, trailing: { AMeter(fraction: 0.3) })
-            AGroupHeader("Lanes")
-            ARow(title: "build-auth", secondary: "Waiting for the next task", age: "4m", chips: [.init("checks pass", tone: .ok), .init("unattended · restarts at idle", tone: .warn), .init("from box-a")], selected: true, mark: { ADot(color: P.okDot) })
-            ARow(title: "review-api-with-a-very-long-name-that-truncates", secondary: "Permission needed", mark: { ZStack { ADot(color: P.badDot); Circle().stroke(P.badDot, lineWidth: 1.5).frame(width: 14, height: 14) } })
-            ARow(title: "cache-agent", secondary: "not reporting · 40 s", stale: true, mark: { ADot(color: P.text3.opacity(0.6)) })
-            ARow(title: "sync-worker", secondary: "from box-a · verifying", ghost: true, mark: { Circle().stroke(P.text3, lineWidth: 1.25).frame(width: 7, height: 7) })
-            ADisclosure("Other panes", count: 3, isExpanded: $expanded) {
-                ARow(title: "default:%7", secondary: "$ make test", mark: { ADot(color: P.text3) })
-            }
-            ACard(selected: true) {
-                VStack(alignment: .leading, spacing: Space.x8) {
-                    Text("Enable the new retry path behind a flag?").textStyle(.heading)
-                    Text("planner · studio · 3m").textStyle(.caption).foregroundStyle(P.text2)
-                    AQuote("Yes, default off")
-                    HStack(spacing: Space.controlGap) { AButton("Accept", kind: .primary, key: "⌘⏎") {}; AButton("Ship it on", key: "1") {}; AButton("Remove it", key: "2") {} }
-                }
-            }.padding(.horizontal, Space.gutter).padding(.top, Space.x8)
-            ACard(attention: true) {
-                HStack(spacing: Space.x8) { AChip("Permission", tone: .bad); Text("review-api · studio").textStyle(.caption).foregroundStyle(P.text2) }
-            }.padding(.horizontal, Space.gutter).padding(.top, Space.x8)
+        ADisclosure("Other panes", count: 3, isExpanded: $expanded) {
+            Text("default:%7").textStyle(.body).foregroundStyle(P.text2)
         }
     }
 

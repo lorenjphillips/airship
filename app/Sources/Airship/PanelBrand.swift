@@ -59,7 +59,3 @@ struct BrandLockup: View {
     }
 }
 
-/// Mark + wordmark lockup for the main header (§4.2): the horizontal `BrandLockup` with a 14 pt mark.
-struct PanelWordmark: View {
-    var body: some View { BrandLockup(unit: 0.875) }
-}
