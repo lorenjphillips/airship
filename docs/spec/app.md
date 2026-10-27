@@ -533,9 +533,11 @@ required screen/size matrix are defined in the design system.
 | `AIRSHIP_KEYS="cmd+k,down,return"` | key playback into the rendered window |
 | `AIRSHIP_TERM=1`, `AIRSHIP_PALETTE=<query>`, `AIRSHIP_SHORTCUTS=1`, `AIRSHIP_NUMBERS=1`, `AIRSHIP_DRAG=<host>:<unit>`, `AIRSHIP_MOVESHEET=1`, `AIRSHIP_EVACUATE_OFFER="<reason>"`, `AIRSHIP_PERMSHEET=<host>` | older switches; each maps onto a screen name below |
 | `AIRSHIP_FIRSTRUN=<1-5>` | first-run gate override in `Store.launch` (the `setup-*` screens set the same state) |
+| `AIRSHIP_THEME=<id>` | Force a curated theme for chrome and terminal; an explicit preset also chooses the native light/dark appearance. |
+| `AIRSHIP_THEME_AUDIT=1` with `AIRSHIP_PREVIEW=1` | Validate all ten palettes (complete chrome, sixteen ANSI colours, AA text/button contrast) and exit; no window or runtime is needed. |
 | `AIRSHIP_EXPLORER=1` | start with the Explorer open (§11.3) |
 
-**Preview screens** (`AIRSHIP_PREVIEW_SCREEN`). Window screens render the whole window (title bar, toolbar, sidebar and detail) at 820×540 (`small`), 1180×760 (`default`) or 1440×1000 (`large`), drawn as the active window with the default blue accent whatever the rendering Mac is set to. Sheets, Settings and pages render at their natural size; sheets at `large` are staged over the main window on a scrim. `AIRSHIP_WIDTH` / `AIRSHIP_HEIGHT` pin any screen; `AIRSHIP_SIDEBAR_HIDDEN=1` starts with the sidebar hidden.
+**Preview screens** (`AIRSHIP_PREVIEW_SCREEN`). Window screens render the whole window (title bar, toolbar, sidebar and detail) at 820×540 (`small`), 1180×760 (`default`) or 1440×1000 (`large`), drawn as the active window using the chosen theme regardless of the rendering Mac's accent. Sheets, Settings and pages render at their natural size; sheets at `large` are staged over the main window on a scrim. `AIRSHIP_WIDTH` / `AIRSHIP_HEIGHT` pin any screen; `AIRSHIP_SIDEBAR_HIDDEN=1` starts with the sidebar hidden.
 
 | Screen | Kind | Shows |
 |---|---|---|
@@ -549,10 +551,23 @@ required screen/size matrix are defined in the design system.
 | `move-preflight`, `move-progress`, `move-failure`, `evacuate` | sheet | Move sheet with the preflight report; move details of a running move; details of a frozen move; Evacuate |
 | `send`, `rename`, `adopt`, `remove-host`, `bring-back`, `checks` | sheet | Send message; Rename; Adopt as orchestrator; Remove a machine; confirm a frozen move's rollback; Doctor checks |
 | `settings-general`, `settings-appearance`, `settings-hosts`, `settings-models`, `settings-framework`, `settings-about` | settings | each Settings pane |
+| `theme-<id>-main`, `theme-<id>-terminal` | window | inbox and Ghostty terminal in each theme below; these are listed automatically |
+| `controls-states`, `main-hover`, `main-collapsed`, `sidebar-long-labels`, `theme-live`, `palette-themes` | page/window | forced rest/hover/press/disabled/keyboard states; sidebar hover; collapsed hosts and long host labels with visible permissions; live recolouring of an existing terminal; searchable theme commands |
 | `quit-hud` | page | the Hold ⌘Q to Quit HUD mid-hold (system.md §3.19), on `raised` since the blur can't be snapshotted |
 | `icon-picker`, `design-system`, `states` | page | the app icon picker; every token and component (`DesignSystem/Gallery.swift`); error, empty and loading blocks |
 
-`Preview/render-all.sh <dir>` renders every screen × light/dark × small/large into `<dir>/<screen>-<appearance>-<size>.png` (`--screens`, `--appearances`, `--sizes`, `--jobs`, `--delay`, `--no-build` narrow or speed it up). It runs with a throwaway `HOME` and starts no CLI, tmux server or agent.
+`Preview/render-all.sh <dir>` renders every screen × light/dark × small/large into `<dir>/<screen>-<appearance>-<size>.png` (`--screens`, `--appearances`, `--sizes`, `--jobs`, `--delay`, `--no-build` narrow or speed it up). Each capture uses a throwaway `HOME`; preview theme preferences are in memory and never persist. It starts no CLI, tmux server or agent. Builds use `nice -n 10` and `-j 4`. `--themes all` or `--themes id,id` defaults to the `main,terminal` screens and adds the theme id to each filename. An externally supplied `AIRSHIP_THEME` also applies to any ordinary screen. Explicit themes keep their authored appearance even when `--appearances` contains both values.
+
+Theme ids: `airship-dark`, `airship-light`, `midnight`, `graphite`, `velvet`, `fjord`, `solar-dark`, `solar-light`, `grove`, `cyber-wave`. These are original MIT palettes: familiar colour families, with complete chrome and terminal tokens. Settings › Appearance shows a grid of miniature sidebar/card/terminal previews, applies choices live and stores them in `theme`. Sync with OS uses independently stored `lightTheme` / `darkTheme` ids. Existing Appearance shortcuts and the View › Appearance menu remain; they return to the configured pair. View › Theme and ⌘K “Theme: <name>” select the same presets.
+
+```sh
+cd app
+nice -n 10 swift build -j 4
+Preview/render-all.sh --no-build --themes all --appearances light,dark --sizes small,large ../.renders/themes
+Preview/render-all.sh --no-build --screens settings-appearance,controls-states,main-collapsed,theme-live ../.renders/review
+AIRSHIP_THEME=cyber-wave Preview/render-all.sh --no-build --screens main,terminal ../.renders/cyber
+```
+
 
 - **Fixtures** are synthetic. They are generated by the e2e harness from real CLI output (`testing.md`), use neutral hosts and paths, and cover every activity, every permission mode, and every move state.
 - **Pure tests** (`swift test`, CI-safe):
