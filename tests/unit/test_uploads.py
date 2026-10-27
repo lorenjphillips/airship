@@ -94,6 +94,33 @@ class TestUpload(UploadTest):
         self.assertEqual(default.data["host"], "desk")
         self.assertFalse((self.controller / "uploads").exists())
 
+    def test_local_dry_run_returns_the_plan_shape(self):
+        (self.src / "a.txt").write_text("hello")
+        (self.src / "folder").mkdir()
+        (self.src / "folder" / "b.txt").write_text("xy")
+        with mock.patch.object(transport, "call", self.no_call):
+            env = self.upload("a.txt", "folder", "--host", "desk", "--dry-run")
+        self.assertTrue(env.ok, env.error)
+        self.assertEqual(env.data, {"host": "desk", "dir": None, "paths": [], "bytes": 7,
+                                    "names": ["a.txt", "folder"]})
+
+    def test_local_dry_run_over_the_limit_is_refused(self):
+        (self.src / "big.bin").write_bytes(b"x" * 64)
+        with mock.patch.object(uploads, "MAX_BYTES", 32):
+            env = self.upload("big.bin", "--host", "desk", "--dry-run")
+        self.assertEqual((env.exit_code, env.error["code"]), (6, "upload_too_large"))
+
+    def test_dry_run_text_is_a_readable_plan(self):
+        from airship.cli import text
+        out = text.RENDERERS["upload"]({"host": "desk", "dir": None, "paths": [], "bytes": 2048,
+                                        "names": ["a.txt", "folder"]})
+        self.assertEqual(out, "would send 2 files, 2.0 KB to desk\na.txt\nfolder")
+        one = text.RENDERERS["upload"]({"host": "desk", "dir": None, "paths": [], "bytes": 5,
+                                        "names": ["a.txt"]})
+        self.assertEqual(one.splitlines()[0], "would send 1 file, 5 B to desk")
+        real = text.RENDERERS["upload"]({"host": "desk", "dir": None, "paths": ["/x/a", "/x/b"]})
+        self.assertEqual(real, "/x/a\n/x/b")
+
     def test_round_trip_through_upload_on_the_host(self):
         (self.src / "drop test.txt").write_text("first")
         proj = self.src / "proj"
