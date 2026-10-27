@@ -298,6 +298,7 @@ struct APopup: View {
     /// The control's widest point; the Model row widens it so a model id, effort, context and chip fit.
     var maxWidth: CGFloat = 240
     var custom: AnyView? = nil
+    @Environment(\.aFormFill) private var fill
     @State private var open = false
     @State private var hover = false
     @FocusState private var focused: Bool
@@ -331,13 +332,13 @@ struct APopup: View {
                 }
                 .foregroundStyle(muted ? P.text2 : P.text)
                 .padding(.horizontal, size.pad).frame(height: size.height)
-                .frame(minWidth: 96, maxWidth: maxWidth)
+                .frame(minWidth: 96, maxWidth: fill ? .infinity : maxWidth)
                 .background(open ? P.active : hover ? P.hover : P.surface, in: RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
                 .stroked(P.borderStrong, radius: Radius.r2)
                 .contentShape(RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
             }
             .buttonStyle(.plain)
-            .fixedSize()
+            .fixedSize(horizontal: !fill, vertical: true)
             .focused($focused).focusEffectDisabled().focusRing(focused)
             .onHover { hover = $0 }
             .help(help ?? label ?? value)
@@ -367,6 +368,32 @@ struct AStepper: View {
             .padding(.horizontal, Space.x2).frame(height: 28)
             .background(P.surface, in: RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
             .stroked(P.borderStrong, radius: Radius.r2)
+        }
+    }
+}
+
+// MARK: Form column
+
+/// Set inside a sheet body: popups fill the field column so every control shares both edges.
+private struct AFormFillKey: EnvironmentKey { static let defaultValue = false }
+extension EnvironmentValues {
+    var aFormFill: Bool { get { self[AFormFillKey.self] } set { self[AFormFillKey.self] = newValue } }
+}
+
+/// One form row: the label with an optional accessory (permission mark, info) immediately after it, then the
+/// control filling the field column.
+struct AFormRow<Content: View, Accessory: View>: View {
+    let label: String
+    var info: String? = nil
+    @ViewBuilder var accessory: Accessory
+    @ViewBuilder var content: Content
+    init(_ label: String, info: String? = nil, @ViewBuilder accessory: () -> Accessory = { EmptyView() }, @ViewBuilder content: () -> Content) {
+        self.label = label; self.info = info; self.accessory = accessory(); self.content = content()
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.x4) {
+            HStack(spacing: Space.x6) { ALabel(label, info: info); accessory }
+            content.frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 }

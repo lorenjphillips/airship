@@ -1,10 +1,13 @@
 import SwiftUI
 
-/// Sheet widths (§3.12): `narrow` 400, `default` 480, `wide` 560; `ASheet` clamps them to the presenting
-/// window − 32 (never below 280).
+/// Sheet widths: two sizes only. `form` 480 for create and settings-like sheets, `wide` 600 for move and
+/// details; `ASheet` clamps them to the presenting window − 32 (never below 280). `narrow` and `standard` are
+/// the old names and both map to `form`.
 enum ASheetWidth {
-    case narrow, standard, wide
-    var points: CGFloat { switch self { case .narrow: return 400; case .standard: return 480; case .wide: return 560 } }
+    case form, wide
+    static let narrow = ASheetWidth.form
+    static let standard = ASheetWidth.form
+    var points: CGFloat { switch self { case .form: return 480; case .wide: return 600 } }
     static let minimum: CGFloat = 280
 }
 
@@ -19,13 +22,13 @@ extension EnvironmentValues {
 
 /// `ASheet("Permissions", subtitle: "Studio · studio", width: .standard, busy: false) { body } footer: { … }`:
 /// title row (one `title` per sheet, optional `Info`), optional one-line subtitle, hairline, scrolling body
-/// with 20 pt padding, hairline, footer. ⎋ cancels through `onCancel`. Errors render in the body as an
+/// with gutter (16 pt) padding, hairline, footer. ⎋ cancels through `onCancel`. Errors render in the body as an
 /// `ErrorBlock`, never as a toast while the sheet is open.
 struct ASheet<Content: View, Footer: View>: View {
     let title: String
     var subtitle: String? = nil
     var subtitleMono = false
-    var width: ASheetWidth = .standard
+    var width: ASheetWidth = .form
     var info: String? = nil
     var busy = false
     var onCancel: (() -> Void)? = nil
@@ -37,8 +40,10 @@ struct ASheet<Content: View, Footer: View>: View {
     @Environment(\.sheetPresenterHeight) private var presenterHeight
     @State private var headerHeight: CGFloat = 56
     @State private var footerHeight: CGFloat = 52
+    @State private var moreBelow = false
+    @Environment(\.colorScheme) private var scheme
 
-    init<TitleTrailing: View>(_ title: String, subtitle: String? = nil, subtitleMono: Bool = false, width: ASheetWidth = .standard, info: String? = nil, busy: Bool = false, onCancel: (() -> Void)? = nil, @ViewBuilder titleTrailing: () -> TitleTrailing = { EmptyView() }, @ViewBuilder content: () -> Content, @ViewBuilder footer: () -> Footer) {
+    init<TitleTrailing: View>(_ title: String, subtitle: String? = nil, subtitleMono: Bool = false, width: ASheetWidth = .form, info: String? = nil, busy: Bool = false, onCancel: (() -> Void)? = nil, @ViewBuilder titleTrailing: () -> TitleTrailing = { EmptyView() }, @ViewBuilder content: () -> Content, @ViewBuilder footer: () -> Footer) {
         self.title = title; self.subtitle = subtitle; self.subtitleMono = subtitleMono; self.width = width; self.info = info; self.busy = busy; self.onCancel = onCancel; self.titleTrailing = AnyView(titleTrailing()); self.content = content(); self.footer = footer()
     }
 
@@ -56,26 +61,34 @@ struct ASheet<Content: View, Footer: View>: View {
                     VStack(alignment: .leading, spacing: Space.x8) { titleLabel; titleTrailing }
                 }
                 if let subtitle {
-                    Text(subtitle).textStyle(subtitleMono ? .monoCaption : .small).foregroundStyle(P.text2).lineLimit(1).truncationMode(.middle)
+                    Text(subtitle).textStyle(.caption).foregroundStyle(P.text2).lineLimit(1).truncationMode(.middle)
                 }
             }
-            .padding(.horizontal, Space.sheetPad).padding(.top, Space.x16).padding(.bottom, Space.x12)
+            .padding(.horizontal, Space.gutter).padding(.top, Space.x16).padding(.bottom, Space.x12)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerHeight = $0 }
             Hairline()
             // Keep 40 pt clear above and below; only the body scrolls.
             let limit = max(Space.x40, (presenterHeight ?? Self.presenterWindow?.contentLayoutRect.height ?? 760) - 80 - headerHeight - footerHeight - 2)
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.formGap) { content }
-                    .padding(Space.sheetPad)
+                    .padding(Space.gutter)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .environment(\.aFormFill, true)
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bodyHeight = $0 }
+            }
+            .onScrollGeometryChange(for: Bool.self) { $0.contentSize.height - $0.contentOffset.y - $0.containerSize.height > 1 } action: { _, v in moreBelow = v }
+            .overlay(alignment: .bottom) {
+                // A 16 pt fade above the pinned footer while more content is below.
+                LinearGradient(colors: [P.canvas.opacity(0), P.canvas], startPoint: .top, endPoint: .bottom)
+                    .frame(height: Space.gutter).opacity(moreBelow ? 1 : 0).allowsHitTesting(false)
+                    .animation(Motion.hover, value: moreBelow)
             }
             .frame(height: bodyHeight.map { min($0, limit) })
             .frame(maxHeight: bodyHeight == nil ? limit : nil)
             .opacity(busy ? 0.6 : 1)
             Hairline()
             HStack(spacing: Space.controlGap) { footer }
-                .padding(.horizontal, Space.sheetPad).padding(.vertical, Space.x12)
+                .padding(.horizontal, Space.gutter).padding(.vertical, Space.x12)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { footerHeight = $0 }
         }
         .frame(width: frameWidth)
@@ -83,6 +96,10 @@ struct ASheet<Content: View, Footer: View>: View {
         .background(P.canvas)
         .foregroundStyle(P.text)
         .clipShape(RoundedRectangle(cornerRadius: Radius.r4, style: .continuous))
+        .overlay {
+            // Dark canvas is close to the scrim: a 1 px stroke keeps the edge readable.
+            if scheme == .dark { RoundedRectangle(cornerRadius: Radius.r4, style: .continuous).strokeBorder(P.borderStrong, lineWidth: 1).allowsHitTesting(false) }
+        }
         .onExitCommand { onCancel?() }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(title)
@@ -101,7 +118,7 @@ struct ASheet<Content: View, Footer: View>: View {
 
     private var titleLabel: some View {
         HStack(spacing: Space.x6) {
-            Text(title).textStyle(.title).foregroundStyle(P.text).lineLimit(1)
+            Text(title).textStyle(.bodyMedium).foregroundStyle(P.text).lineLimit(1)
             if let info { Info(info) }
         }
         .fixedSize(horizontal: false, vertical: true)
