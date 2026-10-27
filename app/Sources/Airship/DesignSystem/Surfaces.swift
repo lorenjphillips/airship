@@ -25,15 +25,18 @@ struct ASectionHeader: View {
 struct ASidebarRow: ViewModifier {
     let selected: Bool
     @State private var hover = false
+    @Environment(\.aIncreasedContrast) private var increasedContrast
     @Environment(\.aPreviewState) private var preview
     func body(content: Content) -> some View {
         content.textStyle(.body).foregroundStyle(P.text)
             .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading).padding(.horizontal, 8)
             .background(selected ? P.active : hover || preview == .hover ? P.hover : .clear,
                         in: RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
+            .stroked(selected && increasedContrast ? P.borderStrong : .clear)
             .contentShape(RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
+            .focusRing(selected && ShellState.shared.mainWindowIsKey && !ShellState.shared.terminalFocused && !ShellState.shared.fieldFocused)
             .onHover { hover = $0 }.animation(Motion.hover, value: hover)
-            .listRowInsets(EdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 8)).listRowBackground(Color.clear)
+            .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)).listRowBackground(Color.clear)
     }
 }
 
@@ -43,9 +46,9 @@ struct ACount: View {
     var tone: Tone = .neutral
     var suffix = ""
     var body: some View {
-        Text((count > 99 ? "99+" : String(count)) + suffix).textStyle(.captionMedium).monospacedDigit()
-            .foregroundStyle(P.tone(tone).fg).padding(.horizontal, 6).frame(minWidth: 20, minHeight: 18)
-            .background(P.tone(tone).soft, in: Capsule()).fixedSize()
+        Text((count > 99 ? "99+" : String(count)) + suffix).font(.system(size: 11, design: .monospaced))
+            .foregroundStyle(tone == .neutral ? P.text3 : P.tone(tone).fg)
+            .frame(width: 28, height: 18, alignment: .trailing)
     }
 }
 
@@ -75,6 +78,7 @@ struct AListChrome: NSViewRepresentable {
         var passes = 0
         var widths: [ObjectIdentifier: CGFloat] = [:]
         var observers: [NSObjectProtocol] = []
+        static let emptySearchImage = NSImage(size: NSSize(width: 16, height: 16))
         deinit { for o in observers { NotificationCenter.default.removeObserver(o) } }
         func start() {
             // SwiftUI installs search and table views after the first hosting-view layout.
@@ -98,7 +102,12 @@ struct AListChrome: NSViewRepresentable {
                     table.backgroundColor = colors[sidebar ? 0 : 1]
                     if table.usesAlternatingRowBackgroundColors { table.usesAlternatingRowBackgroundColors = false }
                     if table.rowHeight != (sidebar ? 32 : 36) { table.rowHeight = sidebar ? 32 : 36 }
-                    if sidebar { if table.selectionHighlightStyle != .none { table.selectionHighlightStyle = .none } }
+                    if sidebar {
+                        if table.selectionHighlightStyle != .none { table.selectionHighlightStyle = .none }
+                        if table.intercellSpacing != .zero { table.intercellSpacing = .zero }
+                        if let outline = table as? NSOutlineView, outline.indentationPerLevel != 0 { outline.indentationPerLevel = 0 }
+                        table.focusRingType = .none
+                    }
                     else {
                         for column in table.tableColumns {
                             column.headerCell.font = .systemFont(ofSize: 11, weight: .medium)
@@ -122,19 +131,35 @@ struct AListChrome: NSViewRepresentable {
                     }
                 }
                 if sidebar, let field = view as? NSSearchField {
+                    // Keep SwiftUI's native search field AND cell, including its keyboard/focus routing.
+                    // Its editor frame outsets the native row slot; clip only the custom chrome to that slot.
                     field.isBezeled = false; field.isBordered = false; field.drawsBackground = false
                     field.focusRingType = .none; field.font = .systemFont(ofSize: 13); field.textColor = colors[3]
                     field.placeholderAttributedString = NSAttributedString(string: field.placeholderString ?? "Filter", attributes: [
                         .foregroundColor: colors[5], .font: NSFont.systemFont(ofSize: 13),
                     ])
-                    field.wantsLayer = true; field.layer?.cornerRadius = 7
+                    field.wantsLayer = true
+                    let areaInField = anchor.convert(anchor.bounds, to: field)
+                    let slot = NSRect(x: max(0, areaInField.minX + 16), y: 0,
+                                      width: max(0, areaInField.width - 32), height: field.bounds.height)
+                    let mask = CAShapeLayer()
+                    mask.path = CGPath(roundedRect: slot, cornerWidth: 7, cornerHeight: 7, transform: nil)
+                    field.layer?.mask = mask
                     field.layer?.backgroundColor = colors[2].cgColor
-                    field.layer?.borderWidth = field.currentEditor() != nil ? 1.5 : 0
-                    field.layer?.borderColor = colors[4].cgColor
+                    field.layer?.borderWidth = 0
+                    let border = (field.layer?.sublayers?.first { $0.name == "airship-search-border" } as? CAShapeLayer) ?? CAShapeLayer()
+                    if border.superlayer == nil { border.name = "airship-search-border"; field.layer?.addSublayer(border) }
+                    let increased = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast || ProcessInfo.processInfo.environment["AIRSHIP_PREVIEW_CONTRAST"] == "high"
+                    let width: CGFloat = field.currentEditor() != nil ? 1.5 : increased ? 1 : 1 / window.backingScaleFactor
+                    border.path = CGPath(roundedRect: slot.insetBy(dx: width / 2, dy: width / 2), cornerWidth: 7, cornerHeight: 7, transform: nil)
+                    border.fillColor = nil; border.lineWidth = width
+                    border.strokeColor = (field.currentEditor() != nil ? colors[4] : P.nsColor("borderStrong")).cgColor
+                    // A transparent image preserves the native search cell's text/clear-button layout.
+                    // The filter needs no decorative magnifier; the toolbar owns the search action.
                     if let cell = field.cell as? NSSearchFieldCell {
-                        cell.searchButtonCell?.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: "Filter")?
-                            .withSymbolConfiguration(.init(paletteColors: [colors[3]]))
+                        cell.searchButtonCell?.image = Self.emptySearchImage
                     }
+
                 }
                 for child in view.subviews { walk(child) }
             }
@@ -161,12 +186,14 @@ struct ATableFinish: ViewModifier {
 struct AToolbarMenuLabel: View {
     let symbol: String
     var width: CGFloat = 28
+    @Environment(\.aIncreasedContrast) private var increasedContrast
     @State private var hover = false
     @Environment(\.isEnabled) private var enabled
     var body: some View {
         Image(systemName: symbol).font(.system(size: width == 20 ? 10 : 14))
             .foregroundStyle(hover ? P.text : P.text2).frame(width: width, height: 28)
             .background(hover && enabled ? P.hover : .clear, in: RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
+            .stroked(increasedContrast ? P.borderStrong : .clear)
             .opacity(enabled ? 1 : 0.4).onHover { hover = $0 }
     }
 }

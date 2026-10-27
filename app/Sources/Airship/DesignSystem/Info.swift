@@ -87,8 +87,16 @@ struct ALabel: View {
     }
     var body: some View {
         HStack(spacing: Space.x4) {
-            Text(text).textStyle(style).foregroundStyle(color).lineLimit(1)
-            if let info { Info(info, code: code, size: .after(style)) }
+            Text(text).textStyle(style).foregroundStyle(color).lineLimit(1).help(info ?? text)
+            if let info, InfoPurpose.isRisk(info) { Info(info, code: code, size: .after(style)) }
         }
+    }
+}
+
+/// Explanations belong in help; a visible info control is reserved for consequential side effects.
+enum InfoPurpose {
+    static func isRisk(_ text: String) -> Bool {
+        let value = text.lowercased()
+        return ["interrupt", "restart", "stops ", "remove", "delete", "unattended", "sandbox", "cannot undo", "discard", "privacy", "signature", "permission", "overrid", "approve", "refused"].contains { value.contains($0) }
     }
 }

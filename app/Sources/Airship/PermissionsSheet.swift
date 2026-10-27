@@ -48,7 +48,7 @@ struct PermissionChange: Equatable {
     }
 }
 
-/// The permission pill of a host header, Settings row or sheet: a `PermissionMark` with its label on an `APill`
+/// The permission pill of a Settings row or sheet: a `PermissionMark` with its label on an `APill`
 /// that opens the Permissions sheet. Stale or degraded policy adds the warn dot with the reason as tooltip (§3.9).
 struct PermissionBadge: View {
     let host: String
@@ -98,7 +98,7 @@ struct PermissionsSheet: View {
 
     var body: some View {
         let pending = reviewed == nil && error == nil
-        ASheet("Permissions", subtitle: subtitle, width: .standard, busy: busy, onCancel: { dismiss() }) {
+        ASheet("Permissions · \(store.label(host))", subtitle: subtitle, width: .standard, busy: busy, onCancel: { dismiss() }) {
             VStack(alignment: .leading, spacing: Space.x2) {
                 ForEach(PermissionMode.allCases) { mode in
                     ARadioRow(mode.label, detail: mode.explanation, info: "What can go wrong: \(mode.risk)", code: flagsText(mode),

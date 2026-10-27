@@ -4,6 +4,7 @@ Mock mode starts no CLI, tmux server or agent, and `HOME` is a throwaway directo
 from tests import bootstrap  # noqa: F401
 from pathlib import Path
 import os
+import json
 import shutil
 import subprocess
 import tempfile
@@ -72,6 +73,81 @@ class MenuAuditTests(unittest.TestCase):
                 self.assertEqual(len(opened), 1 if opens else 0, run.stderr[-4000:])
                 if not opens:
                     self.assertIn("field=1", run.stderr, "the filter field must actually own focus")
+
+
+    def test_answer_keys_match_visible_buttons(self):
+        exe = binary()
+        if exe is None:
+            self.skipTest("no built Airship binary")
+        for screen, keys, command, value in [("main", "1", "answer", "Ship it on"),
+                                               ("search", "1", "dialog", "1"),
+                                               ("search", "cmd+return", "dialog", "1")]:
+            with self.subTest(screen=screen, keys=keys), tempfile.TemporaryDirectory(prefix="airship-answer-keys-") as home:
+                image = Path(home) / "answer.png"
+                env = {**os.environ, "HOME": home, "CFFIXED_USER_HOME": home, "AIRSHIP_HOME": home + "/.airship",
+                       "AIRSHIP_MOCK": "1", "AIRSHIP_PREVIEW": "1", "AIRSHIP_PREVIEW_SCREEN": screen,
+                       "AIRSHIP_APPEARANCE": "dark", "AIRSHIP_SIZE": "small", "AIRSHIP_KEYS": keys,
+                       "AIRSHIP_SNAPSHOT_DELAY": "3", "AIRSHIP_PREVIEW_TRACE": "1", "AIRSHIP_SNAPSHOT": str(image)}
+                run = subprocess.run([str(exe)], cwd=APP, env=env, stdin=subprocess.DEVNULL,
+                                     capture_output=True, text=True, timeout=15)
+                self.assertEqual(run.returncode, 0, run.stderr[-2000:])
+                trace = json.loads(image.with_suffix(".json").read_text())
+                calls = [c for c in trace["mockCalls"] if c and c[0] in {"answer", "dialog"}]
+                self.assertEqual(len(calls), 1)
+                self.assertEqual(calls[0][0], command)
+                flag = "--text" if command == "answer" else "--choose"
+                self.assertEqual(calls[0][calls[0].index(flag) + 1], value)
+
+    def _assert_tour(self, screen, keys, step, palette):
+        exe = binary()
+        if exe is None:
+            self.skipTest("no built Airship binary")
+        with tempfile.TemporaryDirectory(prefix="airship-tour-keys-") as home:
+            image = Path(home) / "tour.png"
+            env = {**os.environ, "HOME": home, "CFFIXED_USER_HOME": home, "AIRSHIP_HOME": home + "/.airship",
+                   "AIRSHIP_MOCK": "1", "AIRSHIP_PREVIEW": "1", "AIRSHIP_PREVIEW_SCREEN": screen,
+                   "AIRSHIP_APPEARANCE": "dark", "AIRSHIP_PREVIEW_CONTRAST": "high", "AIRSHIP_SIZE": "small",
+                   "AIRSHIP_KEYS": keys, "AIRSHIP_SNAPSHOT_DELAY": "6", "AIRSHIP_PREVIEW_TRACE": "1",
+                   "AIRSHIP_SNAPSHOT": str(image)}
+            run = subprocess.run([str(exe)], cwd=APP, env=env, stdin=subprocess.DEVNULL,
+                                 capture_output=True, text=True, timeout=25)
+            self.assertEqual(run.returncode, 0, run.stderr[-2000:])
+            trace = json.loads(image.with_suffix(".json").read_text())
+            self.assertEqual(trace["tourStep"], step)
+            self.assertEqual(trace["paletteOpen"], palette)
+            self.assertFalse(any(c and c[0] in {"tour", "start", "lane", "attach", "answer", "send"}
+                                 for c in trace["mockCalls"]))
+            if step == 5:
+                self.assertEqual(trace["settingsTab"], "Appearance")
+            if screen == "terminal":
+                self.assertEqual(trace["terminal"], "planner")
+
+    def test_tour_shortcut(self):
+        self._assert_tour("main", "cmd+t", 0, False)
+
+    def test_tour_next(self):
+        self._assert_tour("main", "cmd+t,return,return", 2, True)
+
+    def test_tour_back(self):
+        self._assert_tour("main", "cmd+t,return,return,left", 1, False)
+
+    def test_tour_escape(self):
+        self._assert_tour("main", "cmd+t,return,return,esc", -1, False)
+
+    def test_tour_from_palette(self):
+        self._assert_tour("main", "cmd+k,t:tour,return", 0, False)
+
+    def test_tour_appearance(self):
+        self._assert_tour("main", "cmd+t,return,return,return,return,return", 5, False)
+
+    def test_tour_back_from_appearance(self):
+        self._assert_tour("main", "cmd+t,return,return,return,return,return,left", 4, False)
+
+    def test_tour_done(self):
+        self._assert_tour("main", "cmd+t,return,return,return,return,return,return", -1, False)
+
+    def test_tour_preserves_live_terminal(self):
+        self._assert_tour("terminal", "cmd+t,return,return,return", 3, False)
 
 
 if __name__ == "__main__":

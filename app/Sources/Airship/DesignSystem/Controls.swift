@@ -118,9 +118,10 @@ struct ASwitch: View {
                 Capsule(style: .continuous).fill(isOn ? P.accent : P.borderStrong).frame(width: 26, height: 16)
                 Circle().fill(.white).frame(width: 12, height: 12).padding(Space.x2).shadow(color: .black.opacity(0.15), radius: 1, y: 0.5)
             }
+            .stroked(P.borderStrong, radius: 8)
             .focusRing(focused, radius: 8)
             Text(label).textStyle(.body).foregroundStyle(P.text).lineLimit(1)
-            if let info { Info(info) }
+            if let info, InfoPurpose.isRisk(info) { Info(info) }
         }
         .opacity(enabled ? 1 : 0.4)
         .contentShape(Rectangle())
@@ -159,7 +160,7 @@ struct ACheck: View {
             .frame(width: 14, height: 14)
             .focusRing(focused, radius: Radius.r1)
             Text(label).textStyle(.body).foregroundStyle(P.text).lineLimit(1)
-            if let info { Info(info, code: code) }
+            if let info, InfoPurpose.isRisk(info) { Info(info, code: code) }
         }
         .opacity(enabled ? 1 : 0.4)
         .contentShape(Rectangle())
@@ -204,7 +205,7 @@ struct ARadioRow<Mark: View>: View {
                 HStack(spacing: Space.x6) {
                     mark
                     Text(title).textStyle(.bodyMedium).foregroundStyle(tint).lineLimit(1)
-                    if let info { Info(info, code: code) }
+                    if let info, InfoPurpose.isRisk(info) { Info(info, code: code) }
                 }
                 if let detail { Text(detail).textStyle(.small).foregroundStyle(P.text2).lineLimit(2) }
             }

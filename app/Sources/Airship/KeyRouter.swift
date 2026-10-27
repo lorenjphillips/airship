@@ -60,11 +60,30 @@ import AppKit
         let st = ShellState.shared
         st.refreshFocus()
         if Self.debug { NSLog("Airship keys: code %d mods %@ key=%d sheet=%d settings=%d field=%d terminal=%d row=%@ responder=%@", e.keyCode, Mods(e.modifierFlags.intersection(.deviceIndependentFlagsMask)).display, st.mainWindowIsKey ? 1 : 0, s.sheet == nil ? 0 : 1, s.settingsOpen ? 1 : 0, st.fieldFocused ? 1 : 0, st.terminalFocused ? 1 : 0, st.panel.id ?? "none", String(describing: type(of: (NSApp.keyWindow ?? PreviewWindow.window)?.firstResponder as Any))) }
+        // These global entry points must work before a menu has ever been opened, including immediately
+        // after setup and while a text field or Settings owns focus. Consume the event once here.
+        for id: ShortcutID in [.tour, .palette] {
+            if Shortcuts.find(id).chord?.match(e) != nil, ShellActions.enabled(id, s) {
+                ShellActions.perform(id, s); return nil
+            }
+        }
+        if GuidedTour.shared.active {
+            if e.keyCode == 53 || Shortcuts.cancelChord.match(e) != nil { GuidedTour.shared.finish(s); return nil }
+            let mods = e.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting([.numericPad, .function])
+            if mods.isEmpty, let step = GuidedTour.shared.step {
+                if e.keyCode == 36 || e.keyCode == 124 { GuidedTour.shared.go(step + 1, s); return nil }
+                if e.keyCode == 123 { GuidedTour.shared.go(max(0, step - 1), s); return nil }
+                // Tab/Space stay with the coach controls; ordinary keys never reach list actions or a terminal.
+                if !s.paletteOpen { return e }
+            }
+        }
         if s.paletteOpen { return palette(e, s) }
         // ⌘, opens (or fronts) Settings from anywhere, before the terminal's view can take it as a key equivalent.
         if Shortcuts.find(.settings).chord?.match(e) != nil, s.sheet == nil { ShellActions.perform(.settings, s); return nil }
         guard st.mainWindowIsKey, s.sheet == nil, !s.settingsOpen, !PreviewWindow.ownsScopedKeys else { return e }
         let modsOnly = Mods(e.modifierFlags.intersection(.deviceIndependentFlagsMask))
+        if !st.fieldFocused && !st.terminalFocused && modsOnly.isEmpty && [123, 124].contains(e.keyCode),
+           SidebarTree.disclose(e.keyCode == 124, s) { return nil }
         if st.fieldFocused {
             // The field owns everything except the global menu chords, which the menu bar already handles.
             return e

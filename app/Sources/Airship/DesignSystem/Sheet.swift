@@ -20,7 +20,8 @@ extension EnvironmentValues {
     var sheetPresenterWidth: CGFloat? { get { self[SheetPresenterWidthKey.self] } set { self[SheetPresenterWidthKey.self] = newValue } }
 }
 
-/// `ASheet("Permissions", subtitle: "Studio · studio", width: .standard, busy: false) { body } footer: { … }`:
+/// `ASheet("Permissions · Studio", width: .standard, busy: false) { body } footer: { … }`:
+/// Legacy subtitle arguments remain title help only; the visible header contains one title.
 /// title row (one `title` per sheet, optional `Info`), optional one-line subtitle, hairline, scrolling body
 /// with gutter (16 pt) padding, hairline, footer. ⎋ cancels through `onCancel`. Errors render in the body as an
 /// `ErrorBlock`, never as a toast while the sheet is open.
@@ -60,9 +61,7 @@ struct ASheet<Content: View, Footer: View>: View {
                     HStack(spacing: Space.x12) { titleLabel; Spacer(minLength: 0); titleTrailing.fixedSize() }
                     VStack(alignment: .leading, spacing: Space.x8) { titleLabel; titleTrailing }
                 }
-                if let subtitle {
-                    Text(subtitle).textStyle(.caption).foregroundStyle(P.text2).lineLimit(1).truncationMode(.middle)
-                }
+
             }
             .padding(.horizontal, Space.sheetPad).padding(.top, Space.x16).padding(.bottom, Space.x12)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerHeight = $0 }
@@ -118,8 +117,7 @@ struct ASheet<Content: View, Footer: View>: View {
 
     private var titleLabel: some View {
         HStack(spacing: Space.x6) {
-            Text(title).textStyle(.title).foregroundStyle(P.text).lineLimit(1)
-            if let info { Info(info) }
+            Text(title).textStyle(.title).foregroundStyle(P.text).lineLimit(1).help(subtitle ?? title)
         }
         .fixedSize(horizontal: false, vertical: true)
     }

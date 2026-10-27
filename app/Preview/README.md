@@ -19,3 +19,14 @@ AIRSHIP_SNAPSHOT="$PWD/Preview/Mock-dark.png" "$(swift build --show-bin-path)/Ai
 `AIRSHIP_PREVIEW_LIST=1` prints the screen names; the full table and the size classes are in `../docs/spec/app.md` §18. `AIRSHIP_WIDTH` / `AIRSHIP_HEIGHT` override the size, `AIRSHIP_APPEARANCE=light|dark|system` the theme.
 
 The window structure is native; controls and chrome use DesignSystem tokens. `--themes all` renders `main` and `terminal` for each curated theme; `--themes midnight,cyber-wave` narrows that list. `AIRSHIP_THEME=<id>` forces a theme for any screen. The manifest also includes `theme-<id>-main` and `theme-<id>-terminal`. Use `settings-appearance`, `controls-states`, `main-hover`, `main-collapsed`, `theme-live` and `palette-themes` to review the theme grid, interaction states, permissions and live Ghostty updates. See `docs/spec/app.md` §18.
+
+Increase Contrast uses the native accessibility Aqua/Dark Aqua appearance, plus SwiftUI increased contrast. It never changes System Settings:
+
+```sh
+Preview/render-all.sh --no-build --contrasts normal,high --screens main,terminal,empty,tour-sidebar --sizes small,large /path/to/out
+AIRSHIP_PREVIEW_CONTRAST=high AIRSHIP_MOCK=1 AIRSHIP_PREVIEW=1 AIRSHIP_PREVIEW_SCREEN=main AIRSHIP_APPEARANCE=dark AIRSHIP_SNAPSHOT=/tmp/contrast.png .build/debug/Airship
+```
+
+High-contrast captures append `-high.png`. Normal captures retain their old names. `AIRSHIP_PREVIEW_RESUME=1` skips existing frames; `AIRSHIP_PREVIEW_BINARY` can pin a baseline binary while working on the next round. Use at most two render jobs on a small host. A theme without an appearance override defaults to Airship Dark; explicit `AIRSHIP_APPEARANCE=light|dark` still renders the configured pair.
+
+Tour screens: `tour-sidebar`, `tour-new`, `tour-palette`, `tour-terminal`, `tour-details`, `tour-appearance`, `tour-invitation`, `tour-live-terminal`. `settings-appearance-sync` covers the opt-in OS pair controls. The first six tour screens use zero units; all are purely in-app. `settings-self-test` shows partial results and a failure hint without executing the CLI test. For keyboard QA, `AIRSHIP_KEYS=cmd+t,return,return,esc` exercises the actual Help shortcut and tour navigation. `AIRSHIP_PREVIEW_TRACE=1` writes a JSON sidecar with effective appearance, tour state and mock CLI calls for each screenshot.

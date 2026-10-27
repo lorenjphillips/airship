@@ -41,6 +41,8 @@ struct DetailView: View {
                 }
             }
         }
+        .tourAnchor(.terminal)
+        .overlay { if GuidedTour.shared.usesExample && store.terminal == nil { TourTerminalExample() } }
         .background { ThemeBackdrop() }
     }
 }
@@ -72,7 +74,7 @@ struct NeedsYouPane: View {
                             .id(item.id)
                         }
                     }
-                    .frame(maxWidth: 1080, alignment: .leading)
+                    .frame(maxWidth: 760, alignment: .leading)
                     .padding(20)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -97,42 +99,20 @@ struct EmptyPane: View {
     @Environment(AirshipStore.self) private var store
 
     var body: some View {
-        if store.hosts.isEmpty {
-            ContentUnavailableView {
-                Label("No Machines", systemImage: "desktopcomputer")
-            } description: {
-                Text("Set up this Mac to start running agents.")
-            } actions: {
-                Button("Set Up This Mac") { store.onboarding = 1 }.buttonStyle(.airship(.primary))
-            }
-        } else if store.allHostsEmpty {
-            let runtimeDetected = !store.doctorChecks.contains { c in ["claude", "codex"].contains { (c.id ?? "").hasPrefix($0) } && c.grade == "fail" }
-            ContentUnavailableView {
-                Label("Nothing Running", systemImage: "sparkles")
-            } description: {
-                Text(runtimeDetected ? "Start an agent, or take the tour with a stub runtime." : "No Claude Code or Codex found. The tour uses a stub runtime.")
-            } actions: {
-                HStack(spacing: 8) {
-                    if runtimeDetected {
-                        Button("New Agent") { store.sheet = .new("agent") }.buttonStyle(.airship(.primary)).help(Shortcuts.help("New Agent", .newAgent))
-                        Button("Take the Tour") { store.perform(["tour"]) }.buttonStyle(.airship()).help(Shortcuts.help("Take the Tour", .tour))
-                    } else {
-                        Button("Take the Tour") { store.perform(["tour"]) }.buttonStyle(.airship(.primary)).help(Shortcuts.help("Take the Tour", .tour))
-                        Button("New Agent") { store.sheet = .new("agent") }.buttonStyle(.airship()).help(Shortcuts.help("New Agent", .newAgent))
-                    }
-                    Button("Add a Machine…") { store.sheet = .addHost }.buttonStyle(.airship()).help(Shortcuts.help("Add Machine", .addHost))
+        VStack(alignment: .leading, spacing: 16) {
+            Text(store.hosts.isEmpty ? "Set up this Mac to get started." : store.allHostsEmpty ? "Ready for your first agent." : "You’re all caught up.")
+                .textStyle(.body).foregroundStyle(P.text2)
+            AFlow(spacing: 8) {
+                if store.hosts.isEmpty {
+                    AButton("Set up this Mac", kind: .primary) { store.onboarding = 1 }
+                } else {
+                    AButton("New agent", kind: .primary, help: Shortcuts.help("New agent", .newAgent)) { store.sheet = .new("agent") }
+                    AButton("Take the tour", kind: .quiet, help: Shortcuts.help("Take the Tour", .tour)) { GuidedTour.shared.start(store) }
+                    if store.allHostsEmpty { AButton("Add machine…", kind: .quiet) { store.sheet = .addHost } }
                 }
-                .fixedSize()
-            }
-        } else {
-            ContentUnavailableView {
-                Label("Nothing Needs You", systemImage: "checkmark.circle")
-            } description: {
-                Text("Decisions and dialogs from your agents show up here. Select a unit to open its terminal.")
-            } actions: {
-                Button("New Agent") { store.sheet = .new("agent") }.buttonStyle(.airship()).help(Shortcuts.help("New Agent", .newAgent))
             }
         }
+        .padding(32).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 }
 
@@ -151,8 +131,8 @@ struct MovesPane: View {
         let rows = PanelNav.moves(store).enumerated().map { Row(id: $1.id ?? "move-\($0)", move: $1) }
         Group {
             if rows.isEmpty {
-                ContentUnavailableView("No Moves", systemImage: "arrow.left.arrow.right",
-                                       description: Text("Drag a unit onto another host to move it. Moves that stop part-way wait here for you."))
+                Text("Drag a unit to another machine to move it.").textStyle(.body).foregroundStyle(P.text2)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).padding(12)
             } else {
                 Table(rows, selection: $selection) {
                     TableColumn("Unit") { r in
@@ -308,8 +288,8 @@ struct HistoryPane: View {
         let rows = store.hosts.flatMap { h in (store.frames[h]?.history ?? []).filter { store.matchesFilter($0.name ?? $0.id ?? "") }.map { Row(id: "\(h):\($0.id ?? $0.name ?? "")", host: h, entry: $0) } }
             .sorted { ($0.entry.closed ?? 0) > ($1.entry.closed ?? 0) }
         if rows.isEmpty {
-            ContentUnavailableView("No History", systemImage: "clock.arrow.circlepath",
-                                   description: Text("Units you close to history can be resumed from here."))
+            Text("Closed units appear here.").textStyle(.body).foregroundStyle(P.text2)
+                .padding(32).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         } else {
             Table(rows, selection: $selection) {
                 TableColumn("Name") { r in

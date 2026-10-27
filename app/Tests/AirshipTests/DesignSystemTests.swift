@@ -81,7 +81,7 @@ final class DesignSystemTests: XCTestCase {
         let suite = "airship.tests.appearance.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
-        XCTAssertEqual(Appearance.stored(defaults: defaults, env: [:]), .system)
+        XCTAssertEqual(Appearance.stored(defaults: defaults, env: [:]), .dark)
         defaults.set("dark", forKey: Appearance.key)
         XCTAssertEqual(Appearance.stored(defaults: defaults, env: [:]), .dark)
         XCTAssertEqual(Appearance.stored(defaults: defaults, env: ["AIRSHIP_APPEARANCE": "light"]), .light)

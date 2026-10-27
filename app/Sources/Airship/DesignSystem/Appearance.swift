@@ -27,7 +27,7 @@ enum Appearance: String, CaseIterable, Identifiable {
     /// The effective choice: the environment override, else the stored setting, else System.
     static func stored(defaults: UserDefaults = .standard, env: [String: String] = ProcessInfo.processInfo.environment) -> Appearance {
         if let raw = env["AIRSHIP_APPEARANCE"], let a = Appearance(rawValue: raw) { return a }
-        return defaults.string(forKey: key).flatMap(Appearance.init(rawValue:)) ?? .system
+        return defaults.string(forKey: key).flatMap(Appearance.init(rawValue:)) ?? .dark
     }
 
     @MainActor static var current: Appearance {

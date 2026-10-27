@@ -14,6 +14,7 @@ struct ThemePicker: View {
                 Text(themes.selection == "sync" ? "Automatic" : themes.resolved(dark: scheme == .dark).name)
                     .textStyle(.caption).foregroundStyle(P.text2)
             }
+            .tourAnchor(.appearance)
             if themes.selection == "sync" {
                 HStack(spacing: 12) {
                     pair(dark: false)

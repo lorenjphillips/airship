@@ -1,3 +1,86 @@
+# macOS UX audit — round 2
+
+Baseline captures: `.renders/beta-round-1/`. All 81 baseline screens were captured in both appearances, both sizes and native high-contrast appearances: 648 frames. A pinned audit binary preserved the baseline while source changes were developed. Values below are points from the 820 × 540 small capture and source layout constants; raster coordinates are 1× on this preview display. The previous audit follows for historical context.
+
+| Screen | Element / concrete problem | Measured baseline | Target |
+|---|---|---|---|
+| Main, every window | Default greys carry a visible violet bias | Canvas 0x101115, sidebar 0x16171C; channel spread 5–6 | Achromatic 0x111111 canvas, 0x181818 sidebar; 1 px divider |
+| First launch | Appearance follows OS automatically | theme defaults to `sync` | `airship-dark`; OS sync opt-in; retain saved choices |
+| Main sidebar | Search and selection have different leading edges | Search x17–252 (235 w); selected pill x33–236 (203 w) | Shared x24 native gutter and 212 pt visual width at the 260 pt sidebar |
+| Main sidebar | Search has no resting boundary | 28 h, 13 regular, 0 border | 28 h, 13 regular, native text/clear-button insets; one visual hairline; contrast border |
+| Main sidebar / contrast | Toolbar safe area has no explicit breathing room | Search y52; 8 pt native gap only; full-size content window | 8 pt safe-area clearance below the 52 pt toolbar; outline contained below toolbar |
+| Main sidebar | New occupies a navigation row | 32 h; pencil + label + shortcut | Compact 28 h toolbar button, text only |
+| Main sidebar | Navigation consumes a symbol column | 16 pt tray/arrows/clock, text x65 | Text-only pages with counts at one trailing edge |
+| Main sidebar | Unit text shifts when parent has children | Root text x65; nested x78; leading disclosure x14 | Fixed 16 pt child indent; trailing chevrons; fixed status column |
+| Main sidebar | Status shape changes by state | 7 pt dots, 14–16 pt arcs/rings/dashes | One 6 pt dot, 16 pt slot; subtle working pulse |
+| Main sidebar | Counts compete with selection | 18 h filled capsules, min 20 w; ages have no fixed width | 28 pt right-aligned column, 11 pt SF Mono; amber attention |
+| Main sidebar | Host labels mix glyphs and modes | 11 medium host + 11 regular mode, even Asks first | 11 semibold host; only Auto-review/Unattended as 11 pt text |
+| Main sidebar | Shell group is jargon and a decorative icon | Other Panes + dashed 16 pt rectangle | Shells, count and trailing disclosure only |
+| Main sidebar | Too many type styles | 13 regular rows; 11 medium host/count; subheadline key | 13 regular rows, 11 semibold headers, 11 regular secondary |
+| Main toolbar | Redundant second line | Title y20, “3 items” y34; terminal host/state subtitle | Single 13 pt semibold title, vertically centered |
+| Main toolbar | New is an unexplained plus with a second trigger | 28 pt plus and 20 pt chevron | Labeled New, one primary hit target; type choice in sheet |
+| Needs You | Recommendation adds an extra paragraph | “Recommended:” line + Accept button | Recommendation is primary action; full answer in tooltip if long |
+| Needs You | Cards repeat non-question labels | Permission glyph/title + meta + dialog paragraph | Question first, one 11 pt meta line, actions |
+| Needs You | Wide cards read like forms | 1080 max width; permanent free-answer field | 760 max readable width; custom answer behind “Reply…” |
+| Empty | Oversized stock symbols, title and explanation | Native unavailable view; 3 lines and stub-runtime jargon | One short 13 pt line and clear actions; no illustration |
+| Sheets | Header repeats context as subtitle | 15 pt title + 11 pt subtitle + hairline | One title; essential destination/name in title or labeled body |
+| Forms / Settings | Info rings repeat labels | Info after most labels | Help tooltips; visible Info only for real risk/side effects |
+| Palette | Generic info mark on every utility command | 16 pt ring per row | No decorative info glyph; consistent row title edge |
+| Settings | Navigation is mouse-only | Rail onTapGesture; no actual Button | Native keyboard-focusable buttons with shared focus ring |
+| Tour | Walkthrough has no app UI | Calls CLI `tour`, requires 2 free slots | Six anchored in-app steps; zero CLI calls, zero runtime requirement |
+| General | No visible self-test results | Tour emits hidden CLI smoke test | Run self-test, inline step results, hint and copyable command |
+| Custom controls / contrast | Boundaries ignore increased contrast | Low-contrast token hairlines / no outline for quiet controls | Explicit increased-contrast boundaries and preserved focus ring |
+
+Icon-by-icon inventory: [icon-inventory.md](icon-inventory.md). The critique log below records the refinement rounds; final measurements are recorded after the last capture.
+
+
+## Render critique log
+
+Every round includes light/dark, small/large and Increase Contrast, contact sheets, and full-size sidebar-top/toolbar crops. Baseline references are pinned to the original executable. All data is synthetic.
+
+| Round / directory | Captures | Critique and resulting fix |
+|---|---:|---|
+| `beta-round-1` | 648 | All 81 baseline screens. Violet-grey chrome, mismatched leading edges, ring/arc status family, decorative navigation, repeated toolbar/sheet text and invisible CLI “tour”. Rebuilt the shell/theme and added the in-app tour and separate self-test. |
+| `beta-round-2` | 96 | Reduced text reveals alignment errors more clearly. Search and pills still differ by 16 pt; Reply occupies an unnecessary line. Palette coach obscures search. Inlined Reply, narrowed card measure, shortened the tour palette and placed its coach below. |
+| `beta-round-3` | 64 | High-contrast boundaries are visible, but native list margins still disagree. Terminal spotlight is too broad; Appearance spotlight covers the entire grid. Tightened spotlights to terminal output and the theme/OS-sync row. |
+| `beta-round-4` | 72 | Full-width AppKit style exposes doubled native disclosures and clips the search border. Rejected that style; flattened host containers into native list rows, with trailing disclosures and explicit keyboard routing. |
+| `beta-round-5` | 56 | Process-local accessibility flag now reproduces native outlines. Titlebar clearance is correct; first row needs an explicit 8 pt gap. Remaining 8 pt search/row mismatch comes from native alignment outsets. |
+| `beta-round-6` | 8 | Rejected plain table styling: it changes native row spacing and still fails to align the field. Kept the source-list structure and removed its unused leading outline column. |
+| `beta-round-7` | 8 | Geometry trace identifies search header cell x24 / 212 w versus editor frame x16 / 228 w. Removed extra row padding; preserved fixed 32 pt rows and the count column. |
+| `beta-round-8` | 8 | Direct frame clamping is reset by native alignment layout. Rejected frame mutation. The explicit first-row gap works; chrome and search cell content must use the positive alignment rect instead. |
+| `beta-round-9` | 8 | Drawing inside the row slot aligns the border. The cell experiment regresses ⌘F, so the native search cell is restored and the decorative magnifier removed without changing its routing. |
+| `beta-round-10` | 728 | Full 91-screen matrix, including all six tour stops, the invitation, live terminal, optional OS sync, self-test results, all ten themes and control states. 11 menu/keyboard tests pass. Found a partial tour-palette row and copy left over in the component gallery. |
+| `beta-round-11` | 48 | Final main, terminal, adoption, gallery, empty-state samples and tour-palette pass in all eight combinations. Whole palette rows and measured coach height fit the minimum window; keyboard focus leaves the retained terminal during the guide. Answer keys now use the visible alternatives and filtered dialog card. Back from Appearance returns to the main window even when the tour began in Settings; dismissal restores the original Settings pane. All 13 menu/keyboard tests pass. |
+
+The accessibility appearance names alias ordinary Aqua/Dark Aqua on this SDK unless the accessibility trait is supplied. After discovering this, the pinned original executable also receives the process-local trait in `.renders/beta-baseline-contrast/`; all 81 original screens in both sizes and appearances (324 frames) provide the true outlined-control before images. The harness requests the named appearance, supplies a process-local `NSWorkspace.accessibilityDisplayShouldIncreaseContrast` getter and the SwiftUI contrast trait. It changes no machine preferences. JSON traces record the flag and geometry; native outlined SidebarCommands controls prove the trait is active.
+
+
+## Final measurements and verification
+
+| Surface / element | Final value / evidence |
+|---|---|
+| Sidebar width / canvas separator | 260 pt; one native hairline |
+| Shared search / selection / header leading edge | x24; visual field and pill width 212 pt |
+| Search | y60, height 28; 13 pt regular; native text starts x44 (20 pt inset), native clear target retained |
+| Safe area / first row | Toolbar bottom y52; 8 pt gap to field; 8 pt gap to first pill at y96 |
+| Page and unit rows | 32 pt; first native cell is 40 pt including the explicit 8 pt gap |
+| Host header | 28 pt minimum, 12 pt group separation; 11 pt semibold |
+| Unit text / nesting | Root x56, child x72; fixed 16 pt step; 6 pt dot in 16 pt slot |
+| Count / age column | 28 pt, right edge x228; 11 pt SF Mono; attention amber, ordinary counts tertiary |
+| Toolbar | One 13 pt semibold title; 14 pt regular functional glyphs; 28 pt action hit targets |
+| Needs You | 20 pt canvas inset; 760 pt maximum card width; 13 pt semibold question, 11 pt metadata |
+| Card density | First baseline card 208 pt → 140 pt; second 174 pt → 106 pt; all three primary action rows fit the small window |
+| Resting field boundary | Hairline in normal contrast, 1 pt under Increase Contrast; one boundary, no clipped top edge |
+| Minimum window | 700 × 440; eight additional main/tour-palette captures; no cut-off controls or coach actions |
+| Default palette | Neutral canvas/sidebar; three text levels; restrained steel accent; all ten theme audits pass |
+| Tour | Six stops; zero-unit and existing-terminal paths; Back, Next, Done, Skip, Esc, ⌘T and palette entry verified |
+
+Round 10 contains the complete 91-screen × two appearances × two sizes × two contrasts matrix (728 frames). Round 11 repeats the six affected surfaces after final corrections (48 frames). Contact sheets and full-size sidebar/toolbar crops are beside the captures. The minimum-window set and eight captured keyboard walkthroughs supplement the eleven critique rounds. The before/after selection is in `LANE-REPORT.md` at the repository root.
+
+Validation: debug and isolated ad-hoc app-bundle builds pass; 13 executable mock menu/keyboard tests pass; the ten-theme audit has zero failures; boundary checks pass (9 tests); all Swift test sources parse; working-tree scrub and whitespace checks pass. XCTest is unavailable on this machine, so the Swift suite must run on another machine. The real CLI self-test was deliberately not run: validation uses mock results and never starts runtimes or services. Full-history scrub still reports 14 identity findings from seven pre-existing commits; this lane does not rewrite history. Protected notification and Python files, and Store/Model/CLI/Feed, are unchanged.
+
+---
+
 # macOS UX audit
 
 Baseline: `swift build -j 4` passed. All 55 preview screens rendered in light/dark at small/large (220 PNGs in `.renders/round-1`). Reviewed contact sheets and full-size shell, form and Settings renders. The comparison standard is the quiet hierarchy, soft controls and deliberate rhythm of contemporary conversational desktop apps.

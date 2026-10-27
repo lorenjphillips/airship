@@ -49,7 +49,7 @@ struct AppTheme: Identifiable {
             c[key] = value
         }
         chrome = c
-        terminal = TerminalPalette(background: sidebar, foreground: text, cursor: c["accent"]!,
+        terminal = TerminalPalette(background: canvas, foreground: text, cursor: c["accent"]!,
                                    selection: Self.mix(sidebar, accent, dark ? 0.28 : 0.18), ansi: ansi)
     }
 
@@ -83,11 +83,11 @@ struct TerminalPalette {
 
 enum AppThemes {
     static let all: [AppTheme] = [
-        AppTheme("airship-dark", "Airship Dark", "Quiet indigo", dark: true, canvas: 0x101115, sidebar: 0x16171C, surface: 0x1B1C22, inset: 0x24252D,
-                 text: 0xECEEF3, secondary: 0xAAADB8, muted: 0x9397A3, accent: 0x9AA5FF,
+        AppTheme("airship-dark", "Airship Dark", "Neutral charcoal", dark: true, canvas: 0x111111, sidebar: 0x181818, surface: 0x1B1B1B, inset: 0x222222,
+                 text: 0xEBEBEB, secondary: 0xABABAB, muted: 0x909090, accent: 0x9CB5CE,
                  ansi: [0x171820,0xE9767B,0x68BD91,0xD9B16C,0x8F9CF1,0xBF94DD,0x73C2CD,0xD9DDE7,0x737989,0xFF9B9E,0x91D5B1,0xF0CF93,0xB2BCFF,0xD9B8F2,0x9BDCE4,0xF5F6FA]),
-        AppTheme("airship-light", "Airship Light", "Soft porcelain", dark: false, canvas: 0xFCFCFD, sidebar: 0xF3F3F5, surface: 0xFFFFFF, inset: 0xEDEDF1,
-                 text: 0x202127, secondary: 0x60626E, muted: 0x6B6D78, accent: 0x4D59CD,
+        AppTheme("airship-light", "Airship Light", "Neutral paper", dark: false, canvas: 0xFCFCFC, sidebar: 0xF2F2F2, surface: 0xFFFFFF, inset: 0xEBEBEB,
+                 text: 0x202020, secondary: 0x606060, muted: 0x6B6B6B, accent: 0x3F647F,
                  ansi: [0x282A35,0xAD3546,0x28734D,0x92651C,0x4D59CD,0x8953AC,0x216E83,0xCBD0DA,0x747887,0xC34255,0x36875F,0xA5782D,0x616DDE,0xA16ABF,0x37869A,0xE6E9F0]),
         AppTheme("midnight", "Midnight", "Deep blue", dark: true, canvas: 0x0C1220, sidebar: 0x111A2C, surface: 0x172239, inset: 0x1B2942,
                  text: 0xE3EBF9, secondary: 0xA7B8D3, muted: 0x8D9FBF, accent: 0x91B8FA,
@@ -150,10 +150,11 @@ enum AppThemes {
     init(defaults: UserDefaults = .standard, env: [String: String] = ProcessInfo.processInfo.environment) {
         self.defaults = defaults
         preview = env["AIRSHIP_PREVIEW"] == "1"
-        selection = env["AIRSHIP_THEME"] ?? (preview ? nil : defaults.string(forKey: Self.key)) ?? "sync"
+        let legacy = preview ? nil : defaults.string(forKey: Appearance.key).flatMap(Appearance.init(rawValue:)).map { $0 == .system ? "sync" : $0 == .light ? "airship-light" : "airship-dark" }
+        selection = env["AIRSHIP_THEME"] ?? (preview ? nil : defaults.string(forKey: Self.key)) ?? legacy ?? (preview && env["AIRSHIP_APPEARANCE"] == "light" ? "airship-light" : "airship-dark")
         lightID = (preview ? nil : defaults.string(forKey: "lightTheme")) ?? "airship-light"
         darkID = (preview ? nil : defaults.string(forKey: "darkTheme")) ?? "airship-dark"
-        if selection != "sync", AppThemes.find(selection) == nil { selection = "sync" }
+        if selection != "sync", AppThemes.find(selection) == nil { selection = "airship-dark" }
         if AppThemes.find(lightID)?.isDark != false { lightID = "airship-light" }
         if AppThemes.find(darkID)?.isDark != true { darkID = "airship-dark" }
     }
@@ -186,7 +187,10 @@ enum AppThemes {
 
     @MainActor func apply() {
         revision += 1
-        let a = nsAppearance
+        let base = nsAppearance
+        let highContrast = ProcessInfo.processInfo.environment["AIRSHIP_PREVIEW_CONTRAST"] == "high"
+        let dark = base?.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let a = highContrast ? NSAppearance(named: dark ? .accessibilityHighContrastDarkAqua : .accessibilityHighContrastAqua) : base
         let app = NSApplication.shared
         app.appearance = a
         for window in app.windows {
