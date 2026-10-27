@@ -1,0 +1,42 @@
+import SwiftUI
+
+/// Compact interaction matrix, captured without moving the pointer or stealing keyboard focus.
+struct ControlStatesPreview: View {
+    private let states: [(String, APreviewState)] = [("Rest", .normal), ("Hover", .hover), ("Pressed", .pressed), ("Disabled", .normal), ("Keyboard", .focus)]
+    private let rows = ["Primary", "Secondary", "Ghost", "Destructive", "Icon", "Field", "Multiline", "Select", "Tabs", "Switch", "Checkbox", "Radio"]
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Controls").textStyle(.title).foregroundStyle(P.text)
+            HStack {
+                Color.clear.frame(width: 88, height: 1)
+                ForEach(states.indices, id: \.self) { i in Text(states[i].0).textStyle(.captionMedium).foregroundStyle(P.text2).frame(width: 110) }
+            }
+            ForEach(rows, id: \.self) { row in
+                HStack(spacing: 8) {
+                    Text(row).textStyle(.small).foregroundStyle(P.text2).frame(width: 88, alignment: .leading)
+                    ForEach(states.indices, id: \.self) { i in
+                        sample(row).frame(width: 110, alignment: .leading)
+                            .environment(\.aPreviewState, states[i].1).disabled(i == 3)
+                    }
+                }
+            }
+        }
+        .padding(24).background(P.canvas)
+    }
+    @ViewBuilder private func sample(_ row: String) -> some View {
+        switch row {
+        case "Primary": AButton("Run", kind: .primary, key: "⌘⏎") {}
+        case "Secondary": AButton("Check", kind: .secondary) {}
+        case "Ghost": AButton("Details", kind: .ghost) {}
+        case "Destructive": AButton("Stop", kind: .destructive) {}
+        case "Icon": AIconButton(.plus, size: .md, help: "New") {}
+        case "Field": AField(text: .constant("planner"))
+        case "Multiline": ATextArea(text: .constant("A short goal"), lines: 2...2)
+        case "Select": APopup(value: "Studio", items: [AMenuItem("Studio") {}])
+        case "Tabs": ASegmented(["One", "Two"], selection: .constant("One"))
+        case "Switch": ASwitch("On", isOn: .constant(true))
+        case "Checkbox": ACheck("Keep", isOn: .constant(true))
+        default: ARadioRow("Ask", selected: true) {}
+        }
+    }
+}

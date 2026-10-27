@@ -41,6 +41,7 @@ struct DetailView: View {
                 }
             }
         }
+        .background { ThemeBackdrop() }
     }
 }
 
@@ -165,7 +166,7 @@ struct MovesPane: View {
                     }
                     .width(min: 90, ideal: 110)
                     TableColumn("Route") { r in
-                        Text("\(store.label(r.move.from ?? "?")) → \(store.label(r.move.to ?? "?"))").foregroundStyle(P.text2).lineLimit(1)
+                        Text("\(store.label(r.move.from ?? "?")) →\n\(store.label(r.move.to ?? "?"))").font(.system(size: 12)).foregroundStyle(P.text2).lineLimit(2).fixedSize(horizontal: false, vertical: true)
                     }
                     .width(min: 90, ideal: 100)
                     TableColumn("State") { r in
@@ -174,8 +175,8 @@ struct MovesPane: View {
                             .help(MovePhase.explanation(r.move))
                     }
                     .width(min: 120, ideal: 160)
-                    TableColumn("Updated") { r in
-                        Text(Self.updated(r.move)).foregroundStyle(P.text2).monospacedDigit().lineLimit(1)
+                    TableColumn("When") { r in
+                        Text(Self.updated(r.move)).font(.system(size: 11)).foregroundStyle(P.text2).monospacedDigit().lineLimit(2)
                     }
                     .width(min: 50, ideal: 56, max: 120)
                     TableColumn("Actions") { r in actions(r.move) }

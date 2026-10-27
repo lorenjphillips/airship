@@ -31,7 +31,7 @@ struct TerminalPane: View {
                 .hairline(.bottom)
                 .transition(.move(edge: .top).combined(with: .opacity))
             }
-            TerminalHost(term: term, cli: store.cli.path, mock: store.mock, fontSize: $fontSize, autofocus: ShellState.shared.terminalAutofocus,
+            TerminalHost(term: term, cli: store.cli.path, mock: store.mock, fontSize: $fontSize, themeRevision: ThemeState.shared.revision, autofocus: ShellState.shared.terminalAutofocus,
                          onEnded: { if store.terminal == term { store.termEnded = true } },
                          onDrop: { store.dropFiles($0) })
                 .id("\(term.id)#\(store.termGeneration)")
@@ -140,6 +140,7 @@ private struct TerminalHost: NSViewRepresentable {
     let cli: String?
     let mock: Bool
     @Binding var fontSize: Double
+    let themeRevision: Int
     var autofocus = true
     let onEnded: () -> Void
     let onDrop: ([URL]) -> Void
@@ -167,6 +168,8 @@ private struct TerminalHost: NSViewRepresentable {
         if let session = context.coordinator.mockSession {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
                 session.receive("\u{1b}[2J\u{1b}[H\u{1b}[36mAirship synthetic terminal\u{1b}[0m\r\n\r\nAttached to \(term.host):\(term.target) (fixture)\r\nNo agent session or shell is running.\r\n\r\nWaiting for your next instruction…\r\n")
+                let swatches = (0..<16).map { "\u{1b}[48;5;\($0)m  " }.joined() + "\u{1b}[0m"
+                session.receive("\r\nANSI palette · normal and bright\r\n" + swatches + "\r\n")
             }
         }
         // A click opens the terminal ready to type; arrowing through the sidebar leaves the keyboard there.
@@ -177,6 +180,11 @@ private struct TerminalHost: NSViewRepresentable {
     func updateNSView(_ view: AppTerminalView, context: Context) {
         context.coordinator.fontSize = $fontSize
         context.coordinator.onEnded = onEnded
+        if context.coordinator.appliedThemeRevision != themeRevision {
+            // Update the existing Ghostty surface. Palette changes never detach or restart an agent.
+            view.controller?.setTheme(P.terminalTheme)
+            context.coordinator.appliedThemeRevision = themeRevision
+        }
         if context.coordinator.appliedFontSize != fontSize {
             // Update the live surface, not its identity: no SSH reconnect on zoom.
             view.controller?.setTerminalConfiguration(TerminalConfiguration().fontSize(Float(fontSize)))
@@ -198,6 +206,7 @@ private struct TerminalHost: NSViewRepresentable {
         weak var view: AppTerminalView?
         var fontSize: Binding<Double>
         var appliedFontSize: Double
+        var appliedThemeRevision = ThemeState.shared.revision
         var keyMonitor: Any?
         var mockSession: InMemoryTerminalSession?
         var onEnded: () -> Void
@@ -217,7 +226,7 @@ private struct TerminalHost: NSViewRepresentable {
             }
             pasteObserver = NotificationCenter.default.addObserver(forName: .airshipPasteTerminal, object: nil, queue: .main) { [weak self] n in
                 guard let text = n.object as? String else { return }
-                MainActor.assumeIsolated { self?.view?.paste(text: text) }
+                _ = MainActor.assumeIsolated { self?.view?.paste(text: text) }
             }
             keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
                 guard let self, let view = self.view, view.window?.firstResponder === view,

@@ -17,3 +17,5 @@ AIRSHIP_SNAPSHOT="$PWD/Preview/Mock-dark.png" "$(swift build --show-bin-path)/Ai
 ```
 
 `AIRSHIP_PREVIEW_LIST=1` prints the screen names; the full table and the size classes are in `../docs/spec/app.md` §18. `AIRSHIP_WIDTH` / `AIRSHIP_HEIGHT` override the size, `AIRSHIP_APPEARANCE=light|dark|system` the theme.
+
+The window structure is native; controls and chrome use DesignSystem tokens. `--themes all` renders `main` and `terminal` for each curated theme; `--themes midnight,cyber-wave` narrows that list. `AIRSHIP_THEME=<id>` forces a theme for any screen. The manifest also includes `theme-<id>-main` and `theme-<id>-terminal`. Use `settings-appearance`, `controls-states`, `main-hover`, `main-collapsed`, `theme-live` and `palette-themes` to review the theme grid, interaction states, permissions and live Ghostty updates. See `docs/spec/app.md` §18.

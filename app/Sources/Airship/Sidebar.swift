@@ -10,6 +10,7 @@ struct SidebarView: View {
     @Environment(AirshipStore.self) private var store
     @State private var shell = ShellState.shared
     @State private var listID = UUID()
+    @FocusState private var newFocused: Bool
 
     var body: some View {
         let order = SidebarTree.order(store)
@@ -27,6 +28,7 @@ struct SidebarView: View {
                     }
                     .buttonStyle(.plain)
                     .modifier(ASidebarRow(selected: false))
+                    .focused($newFocused).focusEffectDisabled().focusRing(newFocused)
                     .help(Shortcuts.help("New", .new))
                     pageRow(.needsYou, count: NeedsYou.items(store).count)
                     pageRow(.moves, count: PanelNav.moveCount(store))
@@ -49,7 +51,7 @@ struct SidebarView: View {
             .background(P.sidebar)
             .background(AListChrome())
             .onAppear {
-                shell.panel.scrollers[listID] = { key in withAnimation(Motion.reduced ? nil : Motion.panel) { proxy.scrollTo(key) } }
+                shell.panel.scrollers[listID] = { key in DispatchQueue.main.async { withAnimation(Motion.reduced ? nil : Motion.panel) { proxy.scrollTo(key) } } }
                 shell.panel.order = order
             }
             .onDisappear { shell.panel.scrollers[listID] = nil }
@@ -524,6 +526,7 @@ struct PanelUnitDetails: View {
         }
         .padding(14)
         .frame(width: 300, alignment: .leading)
+        .foregroundStyle(P.text).modifier(ASurface(floating: true)).presentationBackground(P.raised)
     }
 }
 
@@ -603,6 +606,7 @@ struct PaneSidebarRow: View {
         }
         .padding(14)
         .frame(width: 300, alignment: .leading)
+        .foregroundStyle(P.text).modifier(ASurface(floating: true)).presentationBackground(P.raised)
     }
 }
 

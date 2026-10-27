@@ -284,6 +284,7 @@ struct ASegmented<T: Hashable>: View {
     let segments: [ASegment<T>]
     @Binding var selection: T
     var size: AButtonSize = .md
+    @Environment(\.aPreviewState) private var preview
     @Environment(\.isEnabled) private var enabled
     @State private var hovered: T?
     @Namespace private var pill
@@ -322,7 +323,7 @@ struct ASegmented<T: Hashable>: View {
         .background(P.inset, in: RoundedRectangle(cornerRadius: Radius.r3, style: .continuous))
         .opacity(enabled ? 1 : 0.4)
         .fixedSize(horizontal: false, vertical: true)
-        .focusable().focused($focused).focusEffectDisabled().focusRing(focused)
+        .focusable().focused($focused).focusEffectDisabled().focusRing(focused || preview == .focus)
         .onKeyPress(.leftArrow) { step(-1) }
         .onKeyPress(.rightArrow) { step(1) }
         .onKeyPress(characters: .decimalDigits) { press in

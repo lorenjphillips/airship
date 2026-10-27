@@ -16,7 +16,6 @@ struct SettingsView: View {
     @State private var login = SMAppService.mainApp.status == .enabled
     @State private var frameworks = FrameworkList()
     @State private var frameworksLoaded = false
-    @State private var theme = Appearance.stored()
     @AppStorage("terminalFontSize") private var terminalFontSize: Double = 12
     @AppStorage(QuitHold.defaultsKey) private var holdToQuit = true
     static let panes = ["General", "Appearance", "Hosts", "Models", "Framework", "About"]
@@ -131,10 +130,8 @@ struct SettingsView: View {
     /// pane never mixes a stacked row with the 180 pt label column.
     private var appearance: some View {
         VStack(alignment: .leading, spacing: Space.x20) {
-            ASettingsRow("Theme", info: "System follows macOS. Light and Dark apply to every window, sheet and the terminal.", stacked: true) {
-                ASegmented(Appearance.allCases.map { ASegment($0, $0.label) }, selection: $theme).frame(width: 240)
-                    .onChange(of: theme) { _, value in Appearance.current = value }
-            }
+            ThemePicker()
+            Hairline()
             ASettingsRow("App icon", info: "Dock, ⌘-Tab and window icon while Airship runs. Finder and Launchpad keep the default: the app bundle is never modified, so its signature stays valid.", stacked: true) {
                 AppIconPicker()
             }

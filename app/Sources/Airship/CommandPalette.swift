@@ -155,6 +155,11 @@ enum PaletteLayout {
             let key = Shortcuts.find(.appearance).chord.map { "\($0.mods.display)\(i + 1)" }
             c.append(PaletteCommand(id: "appearance-\(a.rawValue)", group: "Airship", title: "Appearance: \(a.label)", keywords: "theme light dark system", searchOnly: true, key: key, mark: .info) { Appearance.current = a })
         }
+        c.append(PaletteCommand(id: "theme-sync", group: "Airship", title: "Theme: Sync with OS", keywords: "theme appearance automatic", searchOnly: true, mark: .info) { ThemeState.shared.choose("sync") })
+        for theme in AppThemes.all {
+            c.append(PaletteCommand(id: "theme-\(theme.id)", group: "Airship", title: "Theme: \(theme.name)", subtitle: theme.family,
+                                    keywords: "theme appearance colors", searchOnly: true, mark: .info) { ThemeState.shared.choose(theme.id) })
+        }
         for icon in AppIconManager.all {
             c.append(PaletteCommand(id: "icon-\(icon.id)", group: "Airship", title: "App icon: \(icon.name)", keywords: "dock icon", searchOnly: true, mark: .info) { AppIconManager.select(icon.id) })
         }

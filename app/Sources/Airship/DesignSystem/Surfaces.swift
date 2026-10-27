@@ -53,19 +53,23 @@ struct ACount: View {
 /// the field editor, accessibility or keyboard handling. The window structure stays native.
 struct AListChrome: NSViewRepresentable {
     var sidebar = true
+    var tableWidth: CGFloat? = nil
     func makeCoordinator() -> Coordinator { Coordinator() }
     func makeNSView(context: Context) -> NSView {
         let anchor = NSView(); context.coordinator.anchor = anchor; context.coordinator.sidebar = sidebar
         context.coordinator.start(); return anchor
     }
     func updateNSView(_ view: NSView, context: Context) {
-        context.coordinator.colors = [P.nsColor("sidebar"), P.nsColor("canvas"), P.nsColor("inset"), P.nsColor("text"), P.nsColor("accent")]
-        context.coordinator.polish()
+        context.coordinator.tableWidth = tableWidth
+        context.coordinator.colors = [P.nsColor("sidebar"), P.nsColor("canvas"), P.nsColor("inset"), P.nsColor("text"), P.nsColor("accent"), P.nsColor("text3")]
+        let coordinator = context.coordinator
+        DispatchQueue.main.async { [weak coordinator] in coordinator?.polish() }
     }
     static func dismantleNSView(_ view: NSView, coordinator: Coordinator) { coordinator.timer?.invalidate() }
     final class Coordinator {
         weak var anchor: NSView?
         var sidebar = true
+        var tableWidth: CGFloat?
         var colors: [NSColor] = []
         var timer: Timer?
         var passes = 0
@@ -86,26 +90,28 @@ struct AListChrome: NSViewRepresentable {
             }
         }
         func polish() {
-            guard let anchor, let window = anchor.window, colors.count == 5 else { return }
+            guard let anchor, let window = anchor.window, colors.count == 6 else { return }
             let area = anchor.convert(anchor.bounds, to: nil)
             func walk(_ view: NSView) {
                 let frame = view.convert(view.bounds, to: nil)
                 if let table = view as? NSTableView, abs(frame.minX - area.minX) < 40 || area.intersects(frame) {
                     table.backgroundColor = colors[sidebar ? 0 : 1]
-                    table.usesAlternatingRowBackgroundColors = false
+                    if table.usesAlternatingRowBackgroundColors { table.usesAlternatingRowBackgroundColors = false }
                     if table.rowHeight != (sidebar ? 32 : 36) { table.rowHeight = sidebar ? 32 : 36 }
-                    if sidebar { table.selectionHighlightStyle = .none }
+                    if sidebar { if table.selectionHighlightStyle != .none { table.selectionHighlightStyle = .none } }
                     else {
                         for row in 0..<table.numberOfRows { table.rowView(atRow: row, makeIfNecessary: false)?.isEmphasized = false }
-                        let width = table.enclosingScrollView?.contentSize.width ?? frame.width
+                        let width = tableWidth ?? table.enclosingScrollView?.contentSize.width ?? frame.width
                         let id = ObjectIdentifier(table)
-                        if width > 0, widths[id] != width {
+                        if width > 0, widths[id] != width || passes < 8 {
                             widths[id] = width
                             let fractions: [CGFloat] = table.tableColumns.count == 5 ? [0.23, 0.19, 0.26, 0.12, 0.20] : [0.30, 0.17, 0.17, 0.36]
                             if table.tableColumns.count == fractions.count {
                                 table.columnAutoresizingStyle = .noColumnAutoresizing
+                                // The inset table adds 16 pt between content columns and 16 pt at each edge.
+                                let contentWidth = max(240, width - 32 - CGFloat(fractions.count - 1) * 16)
                                 for (column, fraction) in zip(table.tableColumns, fractions) {
-                                    column.minWidth = 32; column.maxWidth = 10000; column.width = floor(width * fraction) - 3
+                                    column.minWidth = 32; column.maxWidth = 10000; column.width = floor(contentWidth * fraction)
                                 }
                             }
                         }
@@ -114,6 +120,9 @@ struct AListChrome: NSViewRepresentable {
                 if sidebar, let field = view as? NSSearchField {
                     field.isBezeled = false; field.isBordered = false; field.drawsBackground = false
                     field.focusRingType = .none; field.font = .systemFont(ofSize: 13); field.textColor = colors[3]
+                    field.placeholderAttributedString = NSAttributedString(string: field.placeholderString ?? "Filter", attributes: [
+                        .foregroundColor: colors[5], .font: NSFont.systemFont(ofSize: 13),
+                    ])
                     field.wantsLayer = true; field.layer?.cornerRadius = 7
                     field.layer?.backgroundColor = colors[2].cgColor
                     field.layer?.borderWidth = field.currentEditor() != nil ? 1.5 : 0
@@ -132,11 +141,15 @@ struct AListChrome: NSViewRepresentable {
 
 struct ATableFinish: ViewModifier {
     func body(content: Content) -> some View {
-        content.textStyle(.body).foregroundStyle(P.text)
-            .scrollContentBackground(.hidden).background(P.surface)
-            .background(AListChrome(sidebar: false))
-            .clipShape(RoundedRectangle(cornerRadius: Radius.r3, style: .continuous))
-            .stroked(P.border, radius: Radius.r3).padding(20)
+        GeometryReader { geometry in
+            content.textStyle(.body).foregroundStyle(P.text)
+                .frame(width: geometry.size.width, height: geometry.size.height)
+                .scrollContentBackground(.hidden).background(P.surface)
+                .background(AListChrome(sidebar: false, tableWidth: geometry.size.width))
+                .clipShape(RoundedRectangle(cornerRadius: Radius.r3, style: .continuous))
+                .stroked(P.border, radius: Radius.r3)
+        }
+        .padding(20)
     }
 }
 
@@ -157,6 +170,7 @@ struct AToolbarMenuLabel: View {
 struct AIconMenu<Content: View>: View {
     var symbol = "ellipsis"
     var width: CGFloat = 28
+    @FocusState private var focused: Bool
     let help: String
     @ViewBuilder var content: Content
     var body: some View {
@@ -165,8 +179,9 @@ struct AIconMenu<Content: View>: View {
                 Menu { content } label: { Label(help, systemImage: symbol) }
                     .menuStyle(.borderlessButton).menuIndicator(.hidden)
                     .frame(width: width, height: 28).opacity(0.01)
+                    .focused($focused).focusEffectDisabled()
                     .accessibilityLabel(help)
             }
-            .help(help)
+            .focusRing(focused).help(help)
     }
 }

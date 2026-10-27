@@ -21,6 +21,7 @@ struct AField: View {
     /// Takes focus when it appears (the one field of a sheet).
     var autofocus = false
     var onSubmit: (() -> Void)? = nil
+    @Environment(\.aPreviewState) private var preview
     @FocusState private var focused: Bool
     @Environment(\.isEnabled) private var enabled
 
@@ -50,8 +51,8 @@ struct AField: View {
             }
             .padding(.horizontal, Space.x8).frame(height: 28)
             .background(P.inset, in: RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
-            .stroked(error != nil ? P.badFg : focused ? P.accent : P.border, radius: Radius.r2)
-            .focusRing(focused)
+            .stroked(error != nil ? P.badFg : (focused || preview == .focus) ? P.accent : P.border, radius: Radius.r2)
+            .focusRing(focused || preview == .focus)
             .animation(Motion.hover, value: focused)
             if let error { Text(error).textStyle(.caption).foregroundStyle(P.badFg).lineLimit(2) }
         }
@@ -69,6 +70,7 @@ struct ATextArea: View {
     var mono = false
     var info: String? = nil
     var lines: ClosedRange<Int> = 2...6
+    @Environment(\.aPreviewState) private var preview
     @FocusState private var focused: Bool
     @Environment(\.isEnabled) private var enabled
 
@@ -91,8 +93,8 @@ struct ATextArea: View {
                     if text.isEmpty { Text(placeholder).textStyle(mono ? .mono : .body).foregroundStyle(P.text3).padding(.horizontal, Space.x8).padding(.vertical, Space.x6).allowsHitTesting(false) }
                 }
                 .background(P.inset, in: RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
-                .stroked(focused ? P.accent : P.border, radius: Radius.r2)
-                .focusRing(focused)
+                .stroked((focused || preview == .focus) ? P.accent : P.border, radius: Radius.r2)
+                .focusRing(focused || preview == .focus)
         }
         .accessibilityLabel(label ?? placeholder)
         .opacity(enabled ? 1 : 0.45)
@@ -104,6 +106,7 @@ struct ASwitch: View {
     let label: String
     @Binding var isOn: Bool
     var info: String? = nil
+    @Environment(\.aPreviewState) private var preview
     @FocusState private var focused: Bool
     @Environment(\.isEnabled) private var enabled
 
@@ -140,6 +143,7 @@ struct ACheck: View {
     @Binding var isOn: Bool
     var info: String? = nil
     var code: String? = nil
+    @Environment(\.aPreviewState) private var preview
     @FocusState private var focused: Bool
     @Environment(\.isEnabled) private var enabled
 
@@ -183,6 +187,7 @@ struct ARadioRow<Mark: View>: View {
     let action: () -> Void
     @Environment(\.isEnabled) private var enabled
     @State private var hover = false
+    @Environment(\.aPreviewState) private var preview
     @FocusState private var focused: Bool
 
     init(_ title: String, detail: String? = nil, info: String? = nil, code: String? = nil, selected: Bool, tint: Color = P.text, @ViewBuilder mark: () -> Mark, action: @escaping () -> Void) {
@@ -206,11 +211,11 @@ struct ARadioRow<Mark: View>: View {
             Spacer(minLength: 0)
         }
         .padding(.horizontal, Space.x8).padding(.vertical, Space.x6).frame(minHeight: 36)
-        .background(hover ? P.hover : .clear, in: RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
+        .background(selected ? P.active : hover ? P.hover : .clear, in: RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
         .contentShape(Rectangle())
         .onHover { hover = $0 }
         .onTapGesture { if enabled { action() } }
-        .focusable().focused($focused).focusEffectDisabled().focusRing(focused)
+        .focusable().focused($focused).focusEffectDisabled().focusRing(focused || preview == .focus)
         .onKeyPress(.space) { guard enabled else { return .ignored }; action(); return .handled }
         .accessibilityElement(children: .ignore)
         .opacity(enabled ? 1 : 0.4)
@@ -267,6 +272,7 @@ private struct AMenuRow: View {
     let selected: Bool
     let action: () -> Void
     @State private var hover = false
+    @Environment(\.aPreviewState) private var preview
     @FocusState private var focused: Bool
     var body: some View {
         let disabled = item.disabledReason != nil
@@ -286,7 +292,7 @@ private struct AMenuRow: View {
         .onHover { hover = $0 }
         }
         .buttonStyle(.plain).disabled(disabled)
-        .focused($focused).focusEffectDisabled().focusRing(focused)
+        .focused($focused).focusEffectDisabled().focusRing(focused || preview == .focus)
         .help(item.disabledReason ?? KeyCap.help(item.title, item.key))
         .accessibilityAddTraits(.isButton)
     }
@@ -315,6 +321,7 @@ struct APopup: View {
     @Environment(\.aFormFill) private var fill
     @State private var open = false
     @State private var hover = false
+    @Environment(\.aPreviewState) private var preview
     @FocusState private var focused: Bool
 
     init(label: String? = nil, value: String, items: [AMenuItem], selected: String? = nil, size: AButtonSize = .md, info: String? = nil, help: String? = nil, stacked: Bool = true, muted: Bool = false, badge: String? = nil) {
@@ -355,7 +362,7 @@ struct APopup: View {
             }
         }
         .fixedSize(horizontal: !fill, vertical: true)
-        .focused($focused).focusEffectDisabled().focusRing(focused)
+        .focused($focused).focusEffectDisabled().focusRing(focused || preview == .focus)
         .onHover { hover = $0 }
         .opacity(enabled ? 1 : 0.4)
         .help(help ?? label ?? value)

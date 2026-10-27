@@ -6,6 +6,12 @@ import Network
     @MainActor static func main() {
         if CommandLine.arguments.contains(TmuxHost.flag) { TmuxHost.runServer() }
         if ProcessInfo.processInfo.environment["AIRSHIP_PREVIEW"] == "1" { PreviewWindow.prepareProcess() }
+        if ProcessInfo.processInfo.environment["AIRSHIP_PREVIEW"] == "1", ProcessInfo.processInfo.environment["AIRSHIP_THEME_AUDIT"] == "1" {
+            let failures = AppThemes.validationFailures()
+            for failure in failures { print(failure) }
+            print("\(AppThemes.all.count) themes · \(failures.count) palette failures")
+            exit(failures.isEmpty ? 0 : 3)
+        }
         Appearance.applyStored()
         AppIconManager.applyStored()
         AirshipApp.main()
@@ -154,6 +160,13 @@ struct ShellMenus: Commands {
                 ForEach(Array(Appearance.allCases.enumerated()), id: \.element) { i, a in
                     Button(a.label) { ShellActions.perform(.appearance, store, n: i + 1) }
                         .keyboardShortcut(KeyEquivalent(Character("\(i + 1)")), modifiers: Shortcuts.find(.appearance).chord?.mods.event ?? [.control, .command])
+                }
+            }
+            Menu("Theme") {
+                Button("Sync with OS") { ThemeState.shared.choose("sync") }
+                Divider()
+                ForEach(AppThemes.all) { theme in
+                    Button(theme.name) { ThemeState.shared.choose(theme.id) }
                 }
             }
             item(.toggleTerminal, title: store.terminal == nil ? "Show Terminal" : "Hide Terminal")
@@ -307,6 +320,7 @@ struct RootView: View {
         .foregroundStyle(P.text)
         .background(P.canvas)
         .toolbarBackground(P.canvas, for: .windowToolbar)
+        .toolbarBackground(.visible, for: .windowToolbar)
         .background(ShellWindowAccessor())
         .overlay { if store.paletteOpen { paletteStage } }
         .sheet(item: Binding(get: { store.settingsOpen ? nil : store.sheet }, set: { store.sheet = $0 })) { sheet in appSheetView(sheet, store: store).environment(store) }
@@ -475,12 +489,14 @@ struct ShellWindowAccessor: NSViewRepresentable {
         DispatchQueue.main.async {
             guard let w = v.window else { return }
             w.collectionBehavior.insert(.fullScreenPrimary)
+            w.titlebarAppearsTransparent = true
+            w.backgroundColor = P.nsColor("canvas")
             ShellState.shared.mainWindow = w
             ShellState.shared.refreshFocus()
         }
         return v
     }
-    func updateNSView(_ view: NSView, context: Context) {}
+    func updateNSView(_ view: NSView, context: Context) { view.window?.backgroundColor = P.nsColor("canvas") }
 }
 
 /// Settings in its own window (§5.1, §6.10): 720 wide, height 480–800, reopens on the last pane. Secondary
@@ -518,7 +534,7 @@ struct ShellWindowAccessor: NSViewRepresentable {
             if w.frame.origin == .zero { w.center() }
             window = w
         }
-        window?.appearance = Appearance.current.nsAppearance
+        window?.appearance = ThemeState.shared.nsAppearance
         window?.makeKeyAndOrderFront(nil)
     }
 

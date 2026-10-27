@@ -32,13 +32,15 @@ enum Appearance: String, CaseIterable, Identifiable {
 
     @MainActor static var current: Appearance {
         get { stored() }
-        set { UserDefaults.standard.set(newValue.rawValue, forKey: key); newValue.apply() }
+        set {
+            if ProcessInfo.processInfo.environment["AIRSHIP_PREVIEW"] != "1" { UserDefaults.standard.set(newValue.rawValue, forKey: key) }
+            ThemeState.shared.followAppearance(newValue)
+        }
     }
 
     /// Sets the app-wide appearance. Safe to call before the first window exists.
     @MainActor func apply() {
-        NSApplication.shared.appearance = nsAppearance
-        for window in NSApplication.shared.windows { window.appearance = nsAppearance }
+        ThemeState.shared.apply()
     }
 
     /// Applies the stored (or overridden) appearance; called once at launch before the first window.

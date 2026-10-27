@@ -73,39 +73,39 @@ enum P {
         return t
     }
 
-    static let canvas = color("canvas")
-    static let sidebar = color("sidebar")
-    static let surface = color("surface")
-    static let inset = color("inset")
-    static let raised = color("raised")
-    static let hover = color("hover")
-    static let active = color("active")
-    static let border = color("border")
-    static let borderStrong = color("borderStrong")
-    static let pill = color("pill")
-    static let pillBorder = color("pillBorder")
-    static let text = color("text")
-    static let text2 = color("text2")
-    static let text3 = color("text3")
-    static let text4 = color("text4")
-    static let accent = color("accent")
-    static let accentHover = color("accentHover")
-    static let accentActive = color("accentActive")
-    static let accentText = color("accentText")
-    static let accentSoft = color("accentSoft")
-    static let onAccent = color("onAccent")
-    static let okFg = color("okFg")
-    static let okDot = color("okDot")
-    static let okSoft = color("okSoft")
-    static let warnFg = color("warnFg")
-    static let warnDot = color("warnDot")
-    static let warnSoft = color("warnSoft")
-    static let badFg = color("badFg")
-    static let badDot = color("badDot")
-    static let badSoft = color("badSoft")
-    static let onBad = color("onBad")
-    static let selection = color("selection")
-    static let scrim = color("scrim")
+    static var canvas: Color { color("canvas") }
+    static var sidebar: Color { color("sidebar") }
+    static var surface: Color { color("surface") }
+    static var inset: Color { color("inset") }
+    static var raised: Color { color("raised") }
+    static var hover: Color { color("hover") }
+    static var active: Color { color("active") }
+    static var border: Color { color("border") }
+    static var borderStrong: Color { color("borderStrong") }
+    static var pill: Color { color("pill") }
+    static var pillBorder: Color { color("pillBorder") }
+    static var text: Color { color("text") }
+    static var text2: Color { color("text2") }
+    static var text3: Color { color("text3") }
+    static var text4: Color { color("text4") }
+    static var accent: Color { color("accent") }
+    static var accentHover: Color { color("accentHover") }
+    static var accentActive: Color { color("accentActive") }
+    static var accentText: Color { color("accentText") }
+    static var accentSoft: Color { color("accentSoft") }
+    static var onAccent: Color { color("onAccent") }
+    static var okFg: Color { color("okFg") }
+    static var okDot: Color { color("okDot") }
+    static var okSoft: Color { color("okSoft") }
+    static var warnFg: Color { color("warnFg") }
+    static var warnDot: Color { color("warnDot") }
+    static var warnSoft: Color { color("warnSoft") }
+    static var badFg: Color { color("badFg") }
+    static var badDot: Color { color("badDot") }
+    static var badSoft: Color { color("badSoft") }
+    static var onBad: Color { color("onBad") }
+    static var selection: Color { color("selection") }
+    static var scrim: Color { color("scrim") }
 
     /// Chip and banner tones: foreground on its soft fill.
     static func tone(_ t: Tone) -> (fg: Color, soft: Color, dot: Color) {
@@ -124,10 +124,14 @@ enum P {
     /// A dynamic colour that resolves per effective appearance, so the in-app Appearance setting,
     /// sheets and popovers all pick the right value.
     static func nsColor(_ name: String) -> NSColor {
-        let t = token(name)
+        let state = ThemeState.shared
+        _ = state.revision
+        let light = state.resolved(dark: false), dark = state.resolved(dark: true)
+        let token = token(name)
         return NSColor(name: nil) { appearance in
-            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-                ? ns(t.dark).withAlphaComponent(t.darkAlpha) : ns(t.light).withAlphaComponent(t.lightAlpha)
+            let theme = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
+            let alpha = name == "selection" ? 1 : theme.isDark ? token.darkAlpha : token.lightAlpha
+            return ns(theme.chrome[name]!).withAlphaComponent(alpha)
         }
     }
 
@@ -144,23 +148,9 @@ enum P {
     // MARK: Terminal theme (§2.1)
 
     static var terminalTheme: TerminalTheme {
-        func hex(_ v: UInt32) -> String { String(format: "%06X", v) }
-        func lighten(_ v: UInt32, _ amount: Double) -> UInt32 {
-            func ch(_ c: UInt32) -> UInt32 { UInt32(min(255, Double(c) + (255 - Double(c)) * amount)) }
-            return ch((v >> 16) & 0xFF) << 16 | ch((v >> 8) & 0xFF) << 8 | ch(v & 0xFF)
-        }
-        func configure(dark: Bool) -> TerminalConfiguration {
-            func v(_ name: String) -> UInt32 { let t = token(name); return dark ? t.dark : t.light }
-            let black: UInt32 = dark ? 0x0E0F12 : 0x17171B
-            let ansi: [UInt32] = [black, v("badDot"), v("okDot"), v("warnDot"), v("accent"), v("ansiMagenta"), v("ansiCyan"), v("ansiWhite")]
-            var c = TerminalConfiguration().background(hex(v("sidebar"))).foreground(hex(v("text"))).cursorColor(hex(v("accent")))
-                .selectionBackground(hex(dark ? 0x2A2F5C : 0xCDD2F6)).selectionForeground(hex(v("text")))
-            for (i, colour) in ansi.enumerated() {
-                c = c.palette(i, color: hex(colour)).palette(i + 8, color: hex(lighten(colour, 0.12)))
-            }
-            return c
-        }
-        return TerminalTheme(light: configure(dark: false), dark: configure(dark: true))
+        let state = ThemeState.shared
+        return TerminalTheme(light: state.resolved(dark: false).terminal.configuration,
+                             dark: state.resolved(dark: true).terminal.configuration)
     }
 
     // MARK: Contrast (WCAG 2.x)
@@ -306,9 +296,10 @@ struct FocusRing: ViewModifier {
     let radius: CGFloat
     let on: Bool
     @State private var focus = AFocus.shared
+    @Environment(\.aPreviewState) private var preview
     func body(content: Content) -> some View {
         content.overlay {
-            if on && focus.viaKeyboard {
+            if (on && focus.viaKeyboard) || preview == .focus {
                 RoundedRectangle(cornerRadius: radius + 2, style: .continuous)
                     .inset(by: -3).stroke(P.accent, lineWidth: 2)
                     .overlay(RoundedRectangle(cornerRadius: radius + 1, style: .continuous).inset(by: -1).stroke(P.canvas, lineWidth: P.hairline))

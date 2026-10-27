@@ -149,6 +149,14 @@ import AppKit
             Screen(name: "settings-models", kind: .settings, note: "Settings · Models", prepare: { $0.settingsTab = "Models" }) { s in AnyView(SettingsView().environment(s)) },
             Screen(name: "settings-framework", kind: .settings, note: "Settings · Framework", prepare: { $0.settingsTab = "Framework" }) { s in AnyView(SettingsView().environment(s)) },
             Screen(name: "settings-about", kind: .settings, note: "Settings · About", prepare: { $0.settingsTab = "About" }) { s in AnyView(SettingsView().environment(s)) },
+            Screen(name: "theme-live", kind: .window, note: "theme changes on the existing Ghostty surface", settle: 4, prepare: { s in
+                ThemeState.shared.choose("airship-dark"); openUnit(s, "planner")
+                Task { @MainActor in try? await Task.sleep(for: .seconds(1.5)); ThemeState.shared.choose("cyber-wave") }
+            }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "controls-states", kind: .page, note: "custom controls: rest, hover, pressed, disabled and keyboard focus") { _ in AnyView(ControlStatesPreview()) },
+            Screen(name: "main-collapsed", kind: .window, note: "all hosts collapsed; every permission mode remains visible", prepare: { s in ShellState.shared.collapsedHosts = Set(s.hosts) }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "main-hover", kind: .window, note: "forced sidebar hover") { s in AnyView(RootView().environment(s).environment(\.aPreviewState, .hover)) },
+            Screen(name: "palette-themes", kind: .window, note: "searchable theme commands", prepare: { s in s.paletteQuery = "Theme:"; s.paletteOpen = true }) { s in AnyView(RootView().environment(s)) },
             // Design system pages
             // The Quit HUD mid-hold, on `raised` (behind-window blur can't be cached into a snapshot).
             Screen(name: "quit-hud", kind: .page, note: "the Hold ⌘Q to Quit HUD, 60 % held") { _ in
@@ -164,7 +172,10 @@ import AppKit
                     LoadingBlock(delay: 0, inset: false)
                 }.padding(Space.x24).frame(maxWidth: .infinity, alignment: .leading).background(P.canvas))
             },
-        ]
+        ] + AppThemes.all.flatMap { theme in
+            [Screen(name: "theme-\(theme.id)-main", kind: .window, note: "\(theme.name) · inbox", prepare: { _ in ThemeState.shared.choose(theme.id) }) { s in AnyView(RootView().environment(s)) },
+             Screen(name: "theme-\(theme.id)-terminal", kind: .window, note: "\(theme.name) · Ghostty palette", settle: 3.5, prepare: { s in ThemeState.shared.choose(theme.id); openUnit(s, "planner") }) { s in AnyView(RootView().environment(s)) }]
+        }
     }()
 
     static func screen(named name: String) -> Screen? { screens.first { $0.name == name } }
@@ -172,7 +183,13 @@ import AppKit
     /// Before the app starts: renders use the system's default (blue) accent whatever this Mac is set to, and
     /// draw as the active app, since a headless launch can never become frontmost.
     static func prepareProcess() {
-        UserDefaults.standard.setVolatileDomain(["AppleAccentColor": 4, "AppleHighlightColor": "0.698039 0.843137 1.000000 Blue"], forName: UserDefaults.argumentDomain)
+        let env = ProcessInfo.processInfo.environment
+        UserDefaults.standard.setVolatileDomain([
+            "AppleAccentColor": 4, "AppleHighlightColor": "0.698039 0.843137 1.000000 Blue",
+            "theme": env["AIRSHIP_THEME"] ?? "sync", "lightTheme": "airship-light", "darkTheme": "airship-dark",
+            "appearance": env["AIRSHIP_APPEARANCE"] ?? "system", "terminalFontSize": 12,
+            "paletteRecents": [], "appIcon": env["AIRSHIP_ICON"] ?? "ink", "explorerHidden": false,
+        ], forName: UserDefaults.argumentDomain)
         if let m = class_getInstanceMethod(NSApplication.self, #selector(getter: NSApplication.isActive)) {
             let active: @convention(block) (AnyObject) -> Bool = { _ in true }
             method_setImplementation(m, imp_implementationWithBlock(active))
@@ -242,7 +259,7 @@ import AppKit
     private static func render(_ screen: Screen, store: AirshipStore, env: [String: String]) {
         let size = env["AIRSHIP_SIZE"].flatMap(Size.init(rawValue:)) ?? .standard
         switch screen.kind { case .sheet, .settings: ownsScopedKeys = true; default: ownsScopedKeys = false }
-        let appearance = Appearance.stored(env: env)
+        let appearance = ThemeState.shared.nsAppearance
         var root = screen.make(store)
         // A sheet at `large`, or at an explicit window size, is staged over the main window the way the app
         // presents it, so it clamps to that window's width (§3.12); otherwise it renders at its natural size.
@@ -269,8 +286,9 @@ import AppKit
             w.title = "Airship"
         }
         w.contentView = host
-        w.appearance = appearance.nsAppearance ?? NSApp.effectiveAppearance
-        if !isWindow { w.backgroundColor = P.nsColor("canvas") }
+        w.appearance = appearance ?? NSApp.effectiveAppearance
+        w.backgroundColor = P.nsColor("canvas")
+        if isWindow { w.titlebarAppearsTransparent = true }
         w.makeKeyAndOrderFront(nil)
         window = w
         // Retire the launch window so one rendered row owns focus and each key is exercised once.
