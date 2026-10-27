@@ -22,21 +22,25 @@ struct AToast: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
-            RoundedRectangle(cornerRadius: 1.5).fill(P.tone(tone).dot).frame(width: 3).padding(.vertical, Space.x8)
+            Rectangle().fill(P.tone(tone).dot).frame(width: 3)
             VStack(alignment: .leading, spacing: Space.x4) {
-                HStack(alignment: .firstTextBaseline, spacing: Space.x8) {
+                HStack(alignment: .center, spacing: Space.x8) {
                     Text(message).textStyle(.small).foregroundStyle(P.text).lineLimit(2).layoutPriority(1)
                     Spacer(minLength: Space.x8)
-                    ForEach(actions) { a in AButton(a.label, kind: .quiet, size: .sm, key: a.key, action: a.action) }
-                    if let onClose { AIconButton(.close, help: "Dismiss  ⎋", action: onClose) }
+                    HStack(spacing: Space.x8) {
+                        ForEach(actions) { a in AButton(a.label, kind: .quiet, size: .sm, key: a.key, action: a.action) }
+                        if let onClose { AIconButton(.close, help: "Dismiss  ⎋", action: onClose) }
+                    }
                 }
                 if let hint { Text(hint).textStyle(.caption).foregroundStyle(P.text2).fixedSize(horizontal: false, vertical: true).textSelection(.enabled) }
                 if let command {
-                    HStack(spacing: Space.x8) {
+                    HStack(alignment: .center, spacing: Space.x8) {
                         Text(command).textStyle(.mono).foregroundStyle(P.text).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
                         Spacer(minLength: 0)
-                        AButton("Copy", kind: .quiet, size: .sm, key: KeyCap.copyCommand) { copyText(command) }
-                            .chord(KeyCap.copyCommand)
+                        HStack(spacing: Space.x8) {
+                            AButton("Copy", kind: .quiet, size: .sm, key: KeyCap.copyCommand) { copyText(command) }
+                                .chord(KeyCap.copyCommand)
+                        }
                     }
                 }
             }
@@ -44,7 +48,8 @@ struct AToast: View {
         }
         .frame(minWidth: 240, maxWidth: 480)
         .fixedSize(horizontal: false, vertical: true)
-        .background(P.raised, in: RoundedRectangle(cornerRadius: Radius.r3, style: .continuous))
+        .background(P.raised)
+        .clipShape(RoundedRectangle(cornerRadius: Radius.r3, style: .continuous))
         .stroked(P.border, radius: Radius.r3)
         .elevation(.raised)
         .transition(Motion.toast)

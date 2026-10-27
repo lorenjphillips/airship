@@ -10,7 +10,11 @@ struct ShortcutsSheet: View {
     @State private var filter = ""
     /// The body's width; below `oneColumnBelow` the groups stack in one column (a sheet clamped to a narrow window).
     @State private var bodyWidth: CGFloat = 520
-    private static let oneColumnBelow: CGFloat = 440
+    private static let oneColumnBelow: CGFloat = 720
+    private static let capColumn: CGFloat = 104
+    @State private var atBottom = true
+    @State private var contentHeight: CGFloat = 0
+    @Environment(\.sheetPresenterHeight) private var presenterHeight
 
     private struct Group: Identifiable { let id: String; let rows: [Shortcut] }
 
@@ -51,18 +55,31 @@ struct ShortcutsSheet: View {
             AField(text: $filter, placeholder: "Filter", leading: .search, clearable: true)
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { bodyWidth = $0 }
             let gs = groups
-            if gs.isEmpty {
-                Text("No matches").textStyle(.small).foregroundStyle(P.text3).frame(maxWidth: .infinity, minHeight: 80, alignment: .center)
-            } else if bodyWidth < Self.oneColumnBelow {
-                column(gs)
-            } else {
-                let (left, right) = balanced(gs)
-                HStack(alignment: .top, spacing: Space.x24) {
-                    column(left)
-                    column(right)
+            // The sheet's own scroller would clip mid-row without a fade; scroll here with one instead.
+            let limit = max(160, (presenterHeight ?? 760) - 80 - 56 - 52 - 2 - 2 * Space.sheetPad - 28 - Space.formGap)
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.x16) {
+                    if gs.isEmpty {
+                        Text("No matches").textStyle(.small).foregroundStyle(P.text3).frame(maxWidth: .infinity, minHeight: 80, alignment: .center)
+                    } else if bodyWidth < Self.oneColumnBelow {
+                        column(gs)
+                    } else {
+                        let (left, right) = balanced(gs)
+                        HStack(alignment: .top, spacing: Space.x24) {
+                            column(left)
+                            column(right)
+                        }
+                    }
+                    if filter.isEmpty { legend }
                 }
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
             }
-            if filter.isEmpty { legend }
+            .frame(height: contentHeight > 0 ? min(contentHeight, limit) : limit)
+            .onScrollGeometryChange(for: Bool.self) { g in g.contentOffset.y + g.containerSize.height >= g.contentSize.height - 1 } action: { _, v in atBottom = v }
+            .overlay(alignment: .bottom) {
+                LinearGradient(colors: [P.canvas.opacity(0), P.canvas], startPoint: .top, endPoint: .bottom)
+                    .frame(height: 16).allowsHitTesting(false).opacity(atBottom ? 0 : 1)
+            }
         } footer: {
             Spacer(minLength: 0)
             AButton("Done", kind: .primary, key: "⎋") { dismiss() }
@@ -90,7 +107,8 @@ struct ShortcutsSheet: View {
                         HStack(spacing: Space.x8) {
                             Text(sc.title).textStyle(.small).foregroundStyle(sc.destructive ? P.badFg : sc.system ? P.text2 : P.text).lineLimit(1).truncationMode(.tail)
                             Spacer(minLength: Space.x8)
-                            if sc.keys.isEmpty { Text("menu").textStyle(.caption).foregroundStyle(P.text3) } else { KeyCaps(keys: sc.keys) }
+                            SwiftUI.Group { if sc.keys.isEmpty { Text("menu only").textStyle(.caption).foregroundStyle(P.text3) } else { KeyCaps(keys: sc.keys) } }
+                                .frame(width: Self.capColumn, alignment: .trailing)
                         }
                         .frame(height: 28)
                     }
@@ -106,7 +124,7 @@ struct ShortcutsSheet: View {
             ForEach(Activity.allCases) { a in legendRow(ActivityInfo(activity: a), a.title, a.meaning) }
             legendRow(ActivityInfo(activity: .working, staleNote: ""), "Host not reporting", "The last known state, frozen; nothing spins on stale data")
         }
-        .padding(.top, Space.x8)
+
     }
     private func legendRow(_ info: ActivityInfo, _ title: String, _ meaning: String) -> some View {
         HStack(alignment: .top, spacing: Space.x8) {
