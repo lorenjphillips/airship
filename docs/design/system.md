@@ -27,7 +27,7 @@ All tokens live in `DesignSystem/Tokens.swift` (replacing `Palette.swift`; the `
 
 ### 2.1 Colour
 
-The default palettes are achromatic: Airship Dark uses #111111 canvas, #181818 sidebar, #1B1B1B surface and #222222 inset; text #EBEBEB / #ABABAB / #909090 with one restrained steel-blue accent #9CB5CE. Airship Light uses neutral paper surfaces. The legacy reference token pair below remains for contrast contracts; the shipped theme dictionaries are authoritative. Elevation order in both appearances: `canvas` (terminal) → `sidebar` (list) → `surface` (cards, inputs) → `raised` (floating). Never derive a token with opacity; use the `*Soft` tokens.
+The default palettes are achromatic: Airship Dark uses 0x111111 canvas, 0x181818 sidebar, #1B1B1B surface and 0x222222 inset; text #EBEBEB / #ABABAB / 0x909090 with one restrained steel-blue accent #9CB5CE. Airship Light uses neutral paper surfaces. The legacy reference token pair below remains for contrast contracts; the shipped theme dictionaries are authoritative. Elevation order in both appearances: `canvas` (terminal) → `sidebar` (list) → `surface` (cards, inputs) → `raised` (floating). Never derive a token with opacity; use the `*Soft` tokens.
 
 | Token | Light | Dark | Use |
 |---|---|---|---|
@@ -588,7 +588,7 @@ After setup the screen becomes the normal list with the "Nothing running" `Empty
 | ⌥⌘B · ⇧⌘M | Move row: Bring back… (frozen) · Another host… (rolled back; the move chord) |
 | ⌘⏎ | Send message… (unit) · Accept / Queue (decision) · first option (dialog) · Adopt (pane) |
 | ⇧⌘⏎ | Adopt as orchestrator… (pane) |
-| 1–9 | Choose option n on the focused decision or dialog card |
+| 1–9 | Choose visible alternative n on the focused decision card (recommendation is ⌘⏎), or option n on the focused dialog card |
 | ⌥⌘, | Model & context… |
 | ⌥⌘R | Refresh context |
 | ⌥⌘A | Auto nudges on / off |

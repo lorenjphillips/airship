@@ -48,7 +48,7 @@ struct PermissionChange: Equatable {
     }
 }
 
-/// The permission pill of a host header, Settings row or sheet: a `PermissionMark` with its label on an `APill`
+/// The permission pill of a Settings row or sheet: a `PermissionMark` with its label on an `APill`
 /// that opens the Permissions sheet. Stale or degraded policy adds the warn dot with the reason as tooltip (§3.9).
 struct PermissionBadge: View {
     let host: String

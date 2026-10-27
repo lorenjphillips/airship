@@ -63,6 +63,11 @@ private final class WeakTourView { weak var view: NSView?; init(_ view: NSView) 
         guard Self.stops.indices.contains(index) else { finish(store); return }
         store.paletteOpen = index == 2
         if index == 2 { store.paletteQuery = "" }
+        else if index != 5 {
+            // The coach mark owns the keyboard. Keep an existing terminal attached without sending
+            // tutorial keystrokes into it; finish restores the saved responder.
+            (ShellState.shared.mainWindow ?? PreviewWindow.window ?? NSApp.keyWindow)?.makeFirstResponder(nil)
+        }
         if index == 5 {
             store.settingsTab = "Appearance"
             // Preview Settings is hosted in the snapshot window, not a second off-screen window.
@@ -70,8 +75,9 @@ private final class WeakTourView { weak var view: NSView?; init(_ view: NSView) 
                 store.settingsOpen = true
                 ShellSettingsWindow.shared.set(open: true, store: store)
             }
-        } else if step == 5 && !previousSettings {
+        } else if step == 5 {
             store.settingsOpen = false
+            if !store.mock { ShellSettingsWindow.shared.set(open: false, store: store) }
             ShellState.shared.mainWindow?.makeKeyAndOrderFront(nil)
         }
         step = index
@@ -113,6 +119,7 @@ struct TourStage: View {
     @Environment(AirshipStore.self) private var store
     @State private var tour = GuidedTour.shared
     @State private var root: NSView?
+    @State private var coachHeight: CGFloat = 220
     var settings = false
     var body: some View {
         GeometryReader { geo in
@@ -132,6 +139,7 @@ struct TourStage: View {
                             .position(x: spotlight.midX, y: spotlight.midY)
                         coach(step, stop)
                             .frame(width: min(316, geo.size.width - 32))
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { coachHeight = $0 }
                             .offset(cardOrigin(spotlight, geo.size))
                     }
                     .contentShape(Rectangle())
@@ -171,7 +179,7 @@ struct TourStage: View {
         else if r.maxX + width + 16 <= size.width { x = r.maxX + 12; y = r.minY }
         else if r.minX - width - 12 >= 16 { x = r.minX - width - 12; y = r.minY }
         else { x = r.midX - width / 2; y = r.maxY + 12 < size.height - 220 ? r.maxY + 12 : r.minY - 230 }
-        return CGSize(width: max(16, min(x, size.width - width - 16)), height: max(16, min(y, size.height - 244)))
+        return CGSize(width: max(16, min(x, size.width - width - 16)), height: max(16, min(y, size.height - coachHeight - 16)))
     }
     private func fallback(_ step: Int, _ size: CGSize) -> CGRect {
         switch step {

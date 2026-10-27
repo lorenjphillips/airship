@@ -50,7 +50,7 @@ import AppKit
         case .hostN: return s.sheet == nil && !s.settingsOpen && !PreviewWindow.ownsScopedKeys && !s.hosts.isEmpty
         case .nextDecision, .previousDecision: return !s.decisions.isEmpty
         case .acceptAll: return recommendations(s).count >= 2
-        case .accept: return listLive && s.sheet == nil && currentDecision(s).map { $0.1.recommendation?.isEmpty == false } == true && !isUnitSelected
+        case .accept: return listLive && s.sheet == nil && canAcceptCurrent(s) && !isUnitSelected
         case .details:
             let pane: Bool = { if case .pane? = st.selection { return true }; return false }()
             return listLive && !st.fieldFocused && s.sheet == nil && (pane || currentUnit(s) != nil)
@@ -67,6 +67,41 @@ import AppKit
     }
     private static var isUnitSelected: Bool { if case .unit? = ShellState.shared.selection { return true }; return false }
     static func recommendations(_ s: AirshipStore) -> [(String, Decision)] { s.decisions.filter { !$0.1.isMoving && $0.1.recommendation?.isEmpty == false } }
+
+    /// Keys answer the same visible card and alternative order as the buttons. A recommendation has ⌘⏎;
+    /// digit 1 is the first remaining answer, never an invisible original-array entry.
+    private static func currentAnswerItem(_ s: AirshipStore) -> NeedsItem? {
+        guard s.terminal == nil, ShellState.shared.page == .needsYou, s.sheet == nil, !s.settingsOpen,
+              !s.paletteOpen, let id = currentItemID(s) else { return nil }
+        return NeedsYou.items(s).first { $0.id == id }
+    }
+    private static func canAcceptCurrent(_ s: AirshipStore) -> Bool {
+        switch currentAnswerItem(s) {
+        case .decision(_, let d)?: return d.recommendation?.isEmpty == false
+        case .dialog(_, _, let blocked, _, let canAnswer)?:
+            return canAnswer && !blocked.terminalOnly && blocked.fingerprint != nil && blocked.options?.isEmpty == false
+        default: return false
+        }
+    }
+    private static func answerCurrent(_ s: AirshipStore, option: Int? = nil) {
+        guard let item = currentAnswerItem(s) else { return }
+        switch item {
+        case .decision(let host, let decision):
+            if let option {
+                let choices = (decision.options ?? []).filter { !decision.isRecommended($0) }
+                guard option > 0, option <= choices.count else { return }
+                let text = choices[option - 1]
+                Task { await s.answer(decision, host: host, text: text) }
+            } else if decision.recommendation?.isEmpty == false {
+                Task { await s.answer(decision, host: host, accept: true) }
+            }
+        case .dialog(let host, let target, let blocked, let adoptFirst, let canAnswer):
+            let choice = option ?? 1
+            guard canAnswer, !blocked.terminalOnly, blocked.fingerprint != nil,
+                  choice > 0, choice <= (blocked.options?.count ?? 0) else { return }
+            Task { await s.chooseDialog(host: host, target: target, blocked: blocked, choice: choice, adoptFirst: adoptFirst) }
+        }
+    }
 
     /// Two-step destructive actions (§3.1): the first call arms and shows a toast with the verb; the same action
     /// within `Motion.arm` seconds, or the toast's button, confirms.
@@ -168,9 +203,8 @@ import AppKit
         case .reap: if let h = currentHost(s) { s.perform(["reap"], host: h) }
         case .evacuate: if let h = currentHost(s) { s.sheet = .evacuate(h) }
         case .removeHost: if let h = currentHost(s) { s.sheet = .removeHost(h) }
-        case .accept: if let (h, d) = currentDecision(s), d.recommendation?.isEmpty == false { Task { await s.answer(d, host: h, accept: true) } }
-        case .chooseOption:
-            if let (h, d) = currentDecision(s), let options = d.options, n >= 1, n <= options.count { Task { await s.answer(d, host: h, text: options[n - 1]) } }
+        case .accept: answerCurrent(s)
+        case .chooseOption: answerCurrent(s, option: n)
         default: break
         }
     }

@@ -292,8 +292,8 @@ struct SidebarHostSection: View {
     }
 }
 
-/// The section header: the host's label and its permission mode, always visible (orange only when
-/// unattended). Right-click for the host menu; drop a unit on it to move the unit here.
+/// The host header: its label plus a nondefault permission mode (amber for unattended).
+/// Default policy remains in help and the Permissions sheet. Right-click for the host menu; drop a unit on it to move the unit here.
 struct SidebarHostHeader: View {
     @Environment(AirshipStore.self) private var store
     let host: String
@@ -342,8 +342,8 @@ struct SidebarHostHeader: View {
     }
 }
 
-/// A host's permission mode as a compact symbol and word (app.md §7): secondary for Asks first and Auto-review,
-/// orange for Unattended. A pending or degraded policy adds a small warning symbol carrying the reason.
+/// Nondefault host policy as quiet text; Unattended is amber. Default policy is omitted, with a small
+/// warning dot only when a pending or degraded policy needs attention.
 struct HostModeIndicator: View {
     let mode: String?
     var note: String? = nil

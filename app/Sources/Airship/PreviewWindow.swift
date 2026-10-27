@@ -184,7 +184,7 @@ import AppKit
                 Task { @MainActor in try? await Task.sleep(for: .seconds(1.5)); ThemeState.shared.choose("cyber-wave") }
             }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "controls-states", kind: .page, note: "custom controls: rest, hover, pressed, disabled and keyboard focus") { _ in AnyView(ControlStatesPreview()) },
-            Screen(name: "main-collapsed", kind: .window, note: "all hosts collapsed; every permission mode remains visible", prepare: { s in ShellState.shared.collapsedHosts = Set(s.hosts) }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "main-collapsed", kind: .window, note: "all hosts collapsed; nondefault permission modes remain visible", prepare: { s in ShellState.shared.collapsedHosts = Set(s.hosts) }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "sidebar-long-labels", kind: .window, note: "long host labels yield to the complete permission mode", prepare: { s in
                 let labels = ["Development workstation", "Background workers", "Remote build environment"]
                 for index in s.inventory.indices {
@@ -206,7 +206,7 @@ import AppKit
             Screen(name: "states", kind: .page, note: "error, empty and loading blocks") { _ in
                 AnyView(VStack(alignment: .leading, spacing: Space.x16) {
                     ErrorBlock(message: "Preflight failed", hint: "The destination did not answer within 10 s.", command: "airship move check studio:build-auth --to box-a", retry: {})
-                    EmptyBlock(title: "Nothing running", detail: "Start an agent, or take the tour with a stub runtime", actions: [AEmptyAction("New agent", key: "⌥⌘N") {}, AEmptyAction("Take the tour") {}, AEmptyAction("Add a machine", key: "⌥⇧⌘N") {}], inset: false)
+                    EmptyBlock(title: "Ready for your first agent.", actions: [AEmptyAction("New agent", key: "⌥⌘N") {}, AEmptyAction("Take the tour") {}, AEmptyAction("Add a machine", key: "⌥⇧⌘N") {}], inset: false)
                     LoadingBlock(delay: 0, inset: false)
                 }.padding(Space.x24).frame(maxWidth: .infinity, alignment: .leading).background(P.canvas))
             },

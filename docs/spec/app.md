@@ -207,7 +207,7 @@ The sidebar's first page (badge = open items) and the detail when nothing else i
 **Decision card** (from `host.decisions[]`):
 - **Content:** the question; the asker ("planner on box-a", or "external: nightly-check" for `--as` askers); age; context, collapsible; options as chips; a free-text field.
 - **Accept recommendation** is the primary button and shows the recommendation text. It runs `airship answer <id> --accept --operator --host h --json`.
-- An option chip or free text runs `answer <id> --text T --operator`. The text is sent verbatim, never trimmed beyond trailing whitespace.
+- An option chip or free text runs `answer <id> --text T --operator`. The text is sent verbatim, never trimmed beyond trailing whitespace. Number keys follow the visible alternative order after the recommendation is removed; ⌘⏎ accepts the recommendation. Dialog number keys and ⌘⏎ use the currently visible filtered card, with the same fingerprint and capability guards as its buttons.
 - **Accept all N recommendations** appears only when N ≥ 2. It needs a second click and runs `answer --accept-all --operator --host h` per host.
 - **Moving decisions** (`status:"moving"`) are greyed: "moving with planner → box-b".
   - An answer typed now is stored in the app's answer queue (`~/Library/Application Support/Airship/queued-answers.json`, so it survives a quit), and the card shows "queued; sent after the move".

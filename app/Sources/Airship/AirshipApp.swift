@@ -370,7 +370,7 @@ struct RootView: View {
     private var paletteStage: some View {
         // The palette draws its own scrim and sizes its card to min(560, width - 32); it gets the whole window,
         // with no horizontal padding, so the scrim runs edge to edge.
-        CommandPaletteView().padding(.top, 48).frame(maxWidth: .infinity, maxHeight: .infinity).transition(Motion.enter)
+        CommandPaletteView().padding(.top, GuidedTour.shared.step == 2 ? 44 : 48).frame(maxWidth: .infinity, maxHeight: .infinity).transition(Motion.enter)
     }
 
     /// Bottom-centre of the detail, 480 wide at most (§3.14).
@@ -433,7 +433,7 @@ struct ShellToolbar: ToolbarContent {
     case .permissions(let h): PermissionsSheet(host: h, mode: store.permissions(h)?.mode)
     case .permissionUndo(let h, let mode): PermissionsSheet(host: h, mode: mode, currentMode: store.permissions(h)?.mode)
     case .models(let h, let u): ModelPickers(host: h, unit: u)
-    case .new(let kind): NewUnitView(kind: kind).onAppear { UserDefaults.standard.set(kind, forKey: "newKind") }
+    case .new(let kind): NewUnitView(kind: kind).onAppear { if !store.mock { UserDefaults.standard.set(kind, forKey: "newKind") } }
     case .addHost: AddHostSheet()
     case .move(let pending): MoveSheet(pending: pending)
     case .evacuate(let h): EvacuateSheet(host: h)

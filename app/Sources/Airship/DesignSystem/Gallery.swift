@@ -175,7 +175,7 @@ struct DesignSystemGallery: View {
     private var states: some View {
         VStack(alignment: .leading, spacing: Space.x12) {
             ErrorBlock(message: "Preflight failed", hint: "The destination did not answer within 10 s.", command: "airship move check studio:build-auth --to box-a", retry: {})
-            EmptyBlock(title: "Nothing running", detail: "Start an agent, or take the tour with a stub runtime", actions: [AEmptyAction("New agent", key: "⌥⌘N") {}, AEmptyAction("Take the tour") {}, AEmptyAction("Add a machine", key: "⌥⇧⌘N") {}], inset: false)
+            EmptyBlock(title: "Ready for your first agent.", actions: [AEmptyAction("New agent", key: "⌥⌘N") {}, AEmptyAction("Take the tour") {}, AEmptyAction("Add a machine", key: "⌥⇧⌘N") {}], inset: false)
             LoadingBlock(delay: 0, inset: false).frame(width: 320)
         }
     }

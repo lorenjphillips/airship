@@ -149,7 +149,8 @@ struct AListChrome: NSViewRepresentable {
                     field.layer?.borderWidth = 0
                     let border = (field.layer?.sublayers?.first { $0.name == "airship-search-border" } as? CAShapeLayer) ?? CAShapeLayer()
                     if border.superlayer == nil { border.name = "airship-search-border"; field.layer?.addSublayer(border) }
-                    let width: CGFloat = field.currentEditor() != nil ? 1.5 : 1 / window.backingScaleFactor
+                    let increased = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast || ProcessInfo.processInfo.environment["AIRSHIP_PREVIEW_CONTRAST"] == "high"
+                    let width: CGFloat = field.currentEditor() != nil ? 1.5 : increased ? 1 : 1 / window.backingScaleFactor
                     border.path = CGPath(roundedRect: slot.insetBy(dx: width / 2, dy: width / 2), cornerWidth: 7, cornerHeight: 7, transform: nil)
                     border.fillColor = nil; border.lineWidth = width
                     border.strokeColor = (field.currentEditor() != nil ? colors[4] : P.nsColor("borderStrong")).cgColor

@@ -73,6 +73,8 @@ import AppKit
             if mods.isEmpty, let step = GuidedTour.shared.step {
                 if e.keyCode == 36 || e.keyCode == 124 { GuidedTour.shared.go(step + 1, s); return nil }
                 if e.keyCode == 123 { GuidedTour.shared.go(max(0, step - 1), s); return nil }
+                // Tab/Space stay with the coach controls; ordinary keys never reach list actions or a terminal.
+                if !s.paletteOpen { return e }
             }
         }
         if s.paletteOpen { return palette(e, s) }

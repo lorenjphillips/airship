@@ -64,7 +64,10 @@ enum PaletteLayout {
         guard let a = defaults.object(forKey: recentsKey) as? [Any] else { return [] }
         return a.compactMap { $0 as? String }
     }
-    static func saveRecents(_ ids: [String], _ defaults: UserDefaults = .standard) { defaults.set(ids, forKey: recentsKey) }
+    static func saveRecents(_ ids: [String], _ defaults: UserDefaults = .standard) {
+        guard ProcessInfo.processInfo.environment["AIRSHIP_PREVIEW"] != "1" || defaults !== UserDefaults.standard else { return }
+        defaults.set(ids, forKey: recentsKey)
+    }
 }
 
 /// Every action as a palette entry with its key cap (§3.18). Groups, in the order shown with an empty query:
@@ -220,7 +223,7 @@ struct CommandPaletteView: View {
         @Bindable var store = store
         let rows = Palette.results(store)
         // Chrome: input 44 + 2 hairlines + footer 28; 96 stays clear of the window.
-        let listH = PaletteLayout.listHeight(content: PaletteLayout.contentHeight(rows), available: GuidedTour.shared.step == 2 ? min(122, availableHeight - 360) : availableHeight - 96 - 44 - 28 - 2)
+        let listH = PaletteLayout.listHeight(content: PaletteLayout.contentHeight(rows), available: GuidedTour.shared.step == 2 ? PaletteLayout.headerH + PaletteLayout.rowH * 2 + PaletteLayout.listPad : availableHeight - 96 - 44 - 28 - 2)
         let compact = width < 420
         return VStack(spacing: 0) {
             HStack(spacing: Space.x8) {

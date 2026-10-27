@@ -20,7 +20,8 @@ extension EnvironmentValues {
     var sheetPresenterWidth: CGFloat? { get { self[SheetPresenterWidthKey.self] } set { self[SheetPresenterWidthKey.self] = newValue } }
 }
 
-/// `ASheet("Permissions", subtitle: "Studio · studio", width: .standard, busy: false) { body } footer: { … }`:
+/// `ASheet("Permissions · Studio", width: .standard, busy: false) { body } footer: { … }`:
+/// Legacy subtitle arguments remain title help only; the visible header contains one title.
 /// title row (one `title` per sheet, optional `Info`), optional one-line subtitle, hairline, scrolling body
 /// with gutter (16 pt) padding, hairline, footer. ⎋ cancels through `onCancel`. Errors render in the body as an
 /// `ErrorBlock`, never as a toast while the sheet is open.

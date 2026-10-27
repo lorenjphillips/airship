@@ -41,6 +41,28 @@ final class GuidedTourTests: XCTestCase {
         store.shutdown()
     }
 
+    @MainActor func testBackFromAppearanceReturnsToMainAndFinishRestoresOriginalSettings() {
+        let store = AirshipStore(env: ["AIRSHIP_MOCK": "1"])
+        store.onboarding = nil
+        let cli = MockCLI(fixtures: nil)
+        store.cli = cli
+        store.settingsOpen = true
+        store.settingsTab = "Models"
+        let tour = GuidedTour()
+        tour.start(store)
+        tour.go(5, store)
+        // Mock previews host Settings in their snapshot window; simulate the real window state.
+        store.settingsOpen = true
+        tour.go(4, store)
+        XCTAssertFalse(store.settingsOpen)
+        XCTAssertEqual(tour.step, 4)
+        tour.finish(store)
+        XCTAssertTrue(store.settingsOpen)
+        XCTAssertEqual(store.settingsTab, "Models")
+        XCTAssertTrue(cli.calls.isEmpty)
+        store.shutdown()
+    }
+
     func testSelfTestPreservesPartialFailureResults() throws {
         let data = Data(#"{"steps":[{"name":"start lane","ok":true,"ms":12},{"name":"verify delivery","ok":false,"detail":"Timed out"}]}"#.utf8)
         let result = try JSONDecoder().decode(SelfTestResult.self, from: data)
