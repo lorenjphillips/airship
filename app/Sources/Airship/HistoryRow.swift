@@ -7,6 +7,7 @@ import AppKit
 struct HistoryRow: View {
     @Environment(AirshipStore.self) var store
     @Environment(PanelSelection.self) private var selection
+    @Environment(\.panelWidth) private var width
     let host: String
     let entry: HistoryEntry
     @State private var hover = false
@@ -19,15 +20,20 @@ struct HistoryRow: View {
     var body: some View {
         let selected = selection.id == id
         let closed = entry.closed.map { "closed \(Fmt.elapsed(since: $0)) ago" } ?? entry.last_line
-        ARow(title: entry.name ?? entry.id ?? "Session", secondary: forgetArmed ? "Forget this session?  ⏎ confirm · esc cancel" : closed, selected: selected, action: { selection.id = id; resume() }) {
+        ARow(title: entry.name ?? entry.id ?? "Session", selected: selected, action: { selection.id = id; forgetArmed ? forget() : resume() }) {
             ADot(color: entry.failed ? P.badDot : P.text4)
         } trailing: {
-            if hover || selected {
-                HStack(spacing: Space.x4) {
+            HStack(spacing: Space.controlGap) {
+                if let meta = forgetArmed ? "Forget this session?  ⏎ confirm · esc cancel" : closed {
+                    Text(meta).textStyle(.caption).foregroundStyle(forgetArmed ? P.badFg : P.text3).lineLimit(1).truncationMode(.tail)
+                        .frame(maxWidth: width / (hover || selected ? 6 : 3), alignment: .trailing).help(meta)
+                }
+                if hover || selected {
                     AButton("Resume", kind: .secondary, size: .sm, help: entry.isResumable ? "Resume  ⏎" : "Not resumable") { resume() }.disabled(!entry.isResumable)
                     AButton("Forget", kind: forgetArmed ? .destructiveFilled : .destructive, size: .sm, help: forgetArmed ? "Press again to confirm · ⎋ cancels" : "Forget  ⌘⌫") { forgetArmed ? forget() : arm() }
                 }
             }
+            .padding(.vertical, -Space.x2)
         }
         .id(id)
         .reveal(when: selection.id == id ? selection.revealKey : nil, id: id)

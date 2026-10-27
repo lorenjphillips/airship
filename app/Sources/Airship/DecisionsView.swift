@@ -28,7 +28,7 @@ struct DecisionsSection: View {
             // The ⌘F filter narrows this section too; "Accept N" counts only what is shown.
             let shown = items.compactMap { item -> (String, Decision)? in if case .decision(let h, let d) = item { return (h, d) } else { return nil } }
             let recommendations = shown.filter { !$0.1.isMoving && $0.1.recommendation?.isEmpty == false }
-            VStack(alignment: .leading, spacing: Space.cardGap) {
+            VStack(alignment: .leading, spacing: 0) {
                 ASectionTitle("Needs you", count: items.count) {
                     if recommendations.count >= 2 {
                         AConfirm("Accept \(recommendations.count)", armedLabel: "Accept all \(recommendations.count)", size: .sm, key: "⇧⌘A", help: "Accept every recommendation  ⇧⌘A") {
@@ -39,17 +39,20 @@ struct DecisionsSection: View {
                 ForEach(items) { item in
                     Group {
                         if expanded == item.id {
-                            switch item {
-                            case .decision(let host, let decision): DecisionCard(host: host, decision: decision)
-                            case .dialog(let host, let target, let blocked, let adoptFirst, let canAnswer): DialogCard(host: host, target: target, blocked: blocked, adoptFirst: adoptFirst, canAnswer: canAnswer)
+                            Group {
+                                switch item {
+                                case .decision(let host, let decision): DecisionCard(host: host, decision: decision)
+                                case .dialog(let host, let target, let blocked, let adoptFirst, let canAnswer): DialogCard(host: host, target: target, blocked: blocked, adoptFirst: adoptFirst, canAnswer: canAnswer)
+                                }
                             }
+                            .padding(.horizontal, Space.x8)
+                            .padding(.bottom, Space.cardGap)
                         } else {
                             NeedsRow(item: item) { withAnimation(Motion.fast) { expanded = item.id } }
                         }
                     }
                     .id(item.id)
                     .reveal(when: expanded == item.id ? item.id : nil)
-                    .padding(.horizontal, Space.gutter)
                 }
             }
             .padding(.bottom, Space.sectionGap)
@@ -94,36 +97,38 @@ struct NeedsRow: View {
     let item: NeedsItem
     let expand: () -> Void
     @State private var hover = false
+    @State private var more = false
     @FocusState private var focused: Bool
 
-    /// Below 400 pt the row is the question alone: the meta moves into the tooltip (§5.2).
+    /// Meta yields before the title, then moves into the tooltip below 400 pt.
     private var showsMeta: Bool { width >= 400 }
 
     var body: some View {
         HStack(spacing: 0) {
-            mark.frame(width: 16, height: 16).frame(width: Space.markCol, alignment: .leading)
-            // The question is sized first (layout priority), so the meta falls back to the age before the title
-            // loses a word (§5.2); the trailing group still never takes more than 36 % of the column, and the
-            // quick action joins at ≥ 440 pt.
-            Text(title).textStyle(.body).foregroundStyle(P.text).lineLimit(showsMeta ? 1 : 2).truncationMode(.tail).layoutPriority(1)
+            mark.frame(width: Space.x16, height: Space.x16).frame(width: Space.markCol, alignment: .leading)
+                .padding(.trailing, Space.textEdge - Space.gutter - Space.markCol)
+            Text(title).textStyle(.bodyMedium).foregroundStyle(P.text).lineLimit(1).truncationMode(.tail).layoutPriority(1)
             Spacer(minLength: Space.x8)
             if showsMeta {
-                HStack(spacing: Space.x8) {
-                    ViewThatFits(in: .horizontal) {
-                        Text(meta).textStyle(.caption).foregroundStyle(P.text3).lineLimit(1).fixedSize()
-                        Text(shortMeta).textStyle(.caption).foregroundStyle(P.text3).lineLimit(1).fixedSize()
-                    }
-                    if width >= 440, let (label, action) = quickAction {
-                        AButton(label, kind: .secondary, size: .sm, help: label, action: action)
-                    }
-                }
-                .frame(maxWidth: max(100, width * 0.36), alignment: .trailing)
+                Text(meta).textStyle(.caption).foregroundStyle(P.text3).lineLimit(1).truncationMode(.tail)
+                    .frame(maxWidth: width / 3, alignment: .trailing).layoutPriority(-1)
+                    .padding(.trailing, Space.controlGap)
             }
+            HStack(spacing: Space.controlGap) {
+                if width >= 420, let (label, action) = quickAction {
+                    AButton(label, kind: .secondary, size: .sm, help: label, action: action)
+                }
+                AIconButton(.more, help: "Actions") { more = true }
+                    .popover(isPresented: $more, arrowEdge: .bottom) { AMenu(items: menuItems) { more = false } }
+            }
+            .fixedSize()
         }
-        .padding(.leading, Space.x8).padding(.trailing, Space.x8)
-        .frame(minHeight: showsMeta ? Space.hostH : Space.rowH2)
+        .padding(.leading, Space.gutter - Space.x8).padding(.trailing, Space.gutter - Space.x8)
+        .frame(height: Space.hostH)
         .background(hover ? P.hover : .clear, in: RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
-        .overlay(alignment: .leading) { if focused { RoundedRectangle(cornerRadius: 1).fill(P.accent).frame(width: 2).padding(.vertical, Space.x2) } }
+        .overlay(alignment: .bottom) { Hairline().padding(.leading, Space.textEdge - Space.x8).padding(.trailing, Space.gutter - Space.x8) }
+        .overlay(alignment: .leading) { if focused { RoundedRectangle(cornerRadius: Radius.r1).fill(P.accent).frame(width: Space.x2).padding(.vertical, Space.x2) } }
+        .padding(.horizontal, Space.x8)
         .contentShape(Rectangle())
         .onHover { hover = $0 }
         .onTapGesture(perform: expand)
@@ -133,15 +138,15 @@ struct NeedsRow: View {
         .onChord("⏎", expand)
         .onChord("Space", expand)
         .help(showsMeta ? "Expand  ⏎" : "\(meta)\nExpand  ⏎")
-        .accessibilityElement(children: .ignore)
+        .accessibilityElement(children: .contain)
         .accessibilityLabel("\(title), \(meta)")
         .accessibilityAddTraits(.isButton)
     }
 
     @ViewBuilder private var mark: some View {
         switch item {
-        case .decision: ZStack { ADot(color: P.warnDot); Circle().stroke(P.warnDot, lineWidth: 1.25).frame(width: 16, height: 16) }
-        case .dialog: ZStack { ADot(color: P.badDot); Circle().stroke(P.badDot, lineWidth: 1.5).frame(width: 16, height: 16) }
+        case .decision: ZStack { ADot(color: P.warnDot); Circle().stroke(P.warnDot, lineWidth: P.hairline).frame(width: Space.x16, height: Space.x16) }
+        case .dialog: ZStack { ADot(color: P.badDot); Circle().stroke(P.badDot, lineWidth: P.hairline).frame(width: Space.x16, height: Space.x16) }
         }
     }
     private var title: String {
@@ -156,24 +161,38 @@ struct NeedsRow: View {
         case .dialog(let host, let target, let b, _, _): return "\(target) · \(store.label(host))" + (b.since.map { " · \(Fmt.elapsed(since: $0))" } ?? "")
         }
     }
-    /// Narrow columns show only the age.
-    private var shortMeta: String {
-        switch item {
-        case .decision(_, let d): return Fmt.elapsed(since: d.created)
-        case .dialog(_, _, let b, _, _): return Fmt.elapsed(since: b.since)
-        }
-    }
     private var quickAction: (String, () -> Void)? {
         switch item {
         case .decision(let host, let d):
-            guard d.recommendation?.isEmpty == false else { return nil }
-            return (d.isMoving ? "Queue" : "Accept", { Task { await store.answer(d, host: host, accept: true) } })
+            if d.recommendation?.isEmpty == false {
+                return (d.isMoving ? "Queue" : "Accept", { Task { await store.answer(d, host: host, accept: true) } })
+            }
+            return ("Answer…", expand)
         case .dialog(let host, let target, let b, let adoptFirst, let canAnswer):
             if !b.terminalOnly, canAnswer, b.fingerprint != nil, let first = b.options?.first {
                 return (first, { Task { await store.chooseDialog(host: host, target: target, blocked: b, choice: 1, adoptFirst: adoptFirst) } })
             }
             return ("Terminal", { store.openTerminal(host, target) })
         }
+    }
+    private var menuItems: [AMenuItem] {
+        var items = [AMenuItem("Expand", key: "⏎", action: expand)]
+        if width < 420, let (label, action) = quickAction { items.append(AMenuItem(label, action: action)) }
+        switch item {
+        case .decision(let host, let d):
+            let alternatives = (d.options ?? []).filter { !d.isRecommended($0) }
+            for (index, option) in alternatives.enumerated() {
+                items.append(AMenuItem(option, id: "answer-\(index)") { Task { await store.answer(d, host: host, text: option) } })
+            }
+        case .dialog(let host, let target, let b, let adoptFirst, let canAnswer):
+            if !b.terminalOnly, canAnswer, b.fingerprint != nil {
+                for (index, option) in (b.options ?? []).enumerated().dropFirst() {
+                    items.append(AMenuItem(option, id: "choice-\(index)", subtitle: option.lowercased().contains("don't ask again") ? "Changes this project's settings for the agent" : nil) { Task { await store.chooseDialog(host: host, target: target, blocked: b, choice: index + 1, adoptFirst: adoptFirst) } })
+                }
+                items.append(AMenuItem("Terminal") { store.openTerminal(host, target) })
+            }
+        }
+        return items
     }
 }
 
@@ -228,6 +247,7 @@ struct DecisionCard: View {
                 }
                 if queued { AChip("queued", tone: .warn, hint: "Sent when the move finishes · kept across restarts") }
             }
+            .padding(.leading, Space.textEdge - Space.x8 - Space.cardPad)
         }
         .disabled(busy)
         .focusable().focused($focused).focusEffectDisabled()
@@ -296,6 +316,7 @@ struct DialogCard: View {
                     AButton("Terminal", kind: .quiet, key: "⏎", help: "Open the terminal  ⏎") { store.openTerminal(host, target) }
                 }
             }
+            .padding(.leading, Space.textEdge - Space.x8 - Space.cardPad)
         }
         .disabled(busy)
         .focusable().focused($focused).focusEffectDisabled()
