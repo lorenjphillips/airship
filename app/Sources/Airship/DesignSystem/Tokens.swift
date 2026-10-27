@@ -263,7 +263,7 @@ enum Space {
 }
 
 enum Radius {
-    static let r1: CGFloat = 3, r2: CGFloat = 5, r3: CGFloat = 8, r4: CGFloat = 10, full: CGFloat = 999
+    static let r1: CGFloat = 3, r2: CGFloat = 7, r3: CGFloat = 8, r4: CGFloat = 10, full: CGFloat = 999
 }
 
 /// A 1px divider in `border`.

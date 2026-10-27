@@ -70,7 +70,7 @@ struct APopoverBody<Content: View>: View {
             .padding(.vertical, 10).padding(.horizontal, Space.x12)
             .frame(maxWidth: maxWidth, alignment: .leading)
             .fixedSize(horizontal: false, vertical: true)
-            .background(P.raised)
+            .modifier(ASurface(floating: true))
             .presentationBackground(P.raised)
     }
 }

@@ -2,7 +2,8 @@ import SwiftUI
 
 // Buttons (§3.1–3.3). Every button in the app is one of these; no stock macOS button style is used.
 
-enum AButtonKind { case primary, secondary, quiet, destructive, destructiveFilled, link }
+enum AButtonKind { case primary, secondary, quiet, destructive, destructiveFilled, link
+    static let ghost = AButtonKind.quiet }
 
 enum AButtonSize {
     case sm, md, lg
@@ -70,15 +71,18 @@ struct AButton: View {
 
 struct AButtonStyle: ButtonStyle {
     let kind: AButtonKind
-    let size: AButtonSize
-    let hover: Bool
-    let loading: Bool
+    var size: AButtonSize = .md
+    var hover = false
+    var loading = false
+    @State private var localHover = false
+    @Environment(\.isFocused) private var focused
+    @Environment(\.aPreviewState) private var preview
     @Environment(\.isEnabled) private var enabled
 
     func makeBody(configuration: Configuration) -> some View {
         let dimmed = !enabled && !loading
-        let pressed = configuration.isPressed && !dimmed
-        let hovering = hover && !dimmed
+        let pressed = (configuration.isPressed || preview == .pressed) && !dimmed
+        let hovering = (hover || localHover || preview == .hover) && !dimmed
         let fg = foreground(pressed: pressed, hovering: hovering)
         ZStack {
             configuration.label.opacity(loading ? 0 : 1)
@@ -93,6 +97,9 @@ struct AButtonStyle: ButtonStyle {
         .stroked(border(pressed: pressed), radius: Radius.r2)
         .underline(kind == .link && hovering)
         .contentShape(RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
+        .focusEffectDisabled()
+        .focusRing(focused || preview == .focus, radius: Radius.r2)
+        .onHover { localHover = $0 }
         .animation(Motion.hover, value: hovering)
     }
 
@@ -114,7 +121,7 @@ struct AButtonStyle: ButtonStyle {
         if dimmed { return kind == .quiet || kind == .link ? .clear : P.hover }
         switch kind {
         case .primary: return pressed ? P.accentActive : hovering ? P.accentHover : P.accent
-        case .secondary: return pressed ? P.active : hovering ? P.hover : P.surface
+        case .secondary: return pressed ? P.active : hovering ? P.hover : P.inset
         case .quiet: return pressed ? P.active : hovering ? P.hover : .clear
         case .destructive: return pressed || hovering ? P.badSoft : .clear
         case .destructiveFilled: return P.badFg.opacity(pressed ? 0.9 : hovering ? 0.94 : 1)
@@ -124,41 +131,68 @@ struct AButtonStyle: ButtonStyle {
     private func border(pressed: Bool) -> Color {
         if dimmed { return kind == .secondary ? P.border : .clear }
         switch kind {
-        case .secondary: return P.borderStrong
+        case .secondary: return P.border
         case .destructive: return P.badFg.opacity(pressed ? 1 : 0.4)
         default: return .clear
         }
     }
 }
 
-/// `AIconButton(.close, help: "Close  ⌘W") { … }`: 22 × 22 (`sm`) or 28 × 28 (`md`), glyph `text2` → `text` on hover.
+/// Shared icon control for the custom glyph set and the toolbar's SF Symbols.
 struct AIconButton: View {
-    let glyph: Glyph
+    var glyph: Glyph = .info
+    var symbol: String? = nil
     var size: AButtonSize = .sm
     var tint: Color? = nil
+    var active = false
     let help: String
     let action: () -> Void
-    @State private var hover = false
     @FocusState private var focused: Bool
 
-    init(_ glyph: Glyph, size: AButtonSize = .sm, tint: Color? = nil, help: String, action: @escaping () -> Void) {
-        self.glyph = glyph; self.size = size; self.tint = tint; self.help = help; self.action = action
+    init(_ glyph: Glyph, size: AButtonSize = .sm, tint: Color? = nil, active: Bool = false, help: String, action: @escaping () -> Void) {
+        self.glyph = glyph; self.size = size; self.tint = tint; self.active = active; self.help = help; self.action = action
     }
-
+    init(_ symbol: String, size: AButtonSize = .md, tint: Color? = nil, active: Bool = false, help: String, action: @escaping () -> Void) {
+        self.symbol = symbol; self.size = size; self.tint = tint; self.active = active; self.help = help; self.action = action
+    }
     var body: some View {
-        let side: CGFloat = size == .sm ? 22 : 28
         Button(action: action) {
-            GlyphView(glyph: glyph, size: size == .sm ? .sm : .md, color: hover ? P.text : tint ?? P.text2)
-                .frame(width: side, height: side)
-                .background(hover ? P.hover : .clear, in: RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
-                .contentShape(RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
-                .animation(Motion.hover, value: hover)
+            if let symbol { Image(systemName: symbol).font(.system(size: 14, weight: .regular)) }
+            else { GlyphView(glyph: glyph, size: size == .sm ? .sm : .md, color: tint ?? P.text2) }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(AIconStyle(size: size, tint: tint, active: active))
         .focused($focused).focusEffectDisabled().focusRing(focused)
-        .onHover { hover = $0 }
-        .help(help)
-        .accessibilityLabel(help)
+        .help(help).accessibilityLabel(help)
+    }
+}
+
+struct AIconStyle: ButtonStyle {
+    var size: AButtonSize = .md
+    var tint: Color? = nil
+    var active = false
+    @State private var hover = false
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.isFocused) private var focused
+    @Environment(\.aPreviewState) private var preview
+    func makeBody(configuration: Configuration) -> some View {
+        let pressed = configuration.isPressed || preview == .pressed
+        let hovering = hover || preview == .hover
+        configuration.label
+            .foregroundStyle(tint ?? (hovering || active ? P.text : P.text2))
+            .frame(width: size == .sm ? 24 : 28, height: size == .sm ? 24 : 28)
+            .background(enabled && (pressed || active) ? P.active : enabled && hovering ? P.hover : .clear,
+                        in: RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
+            .opacity(enabled ? 1 : 0.4)
+            .contentShape(RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
+            .onHover { hover = $0 }
+            .focusEffectDisabled().focusRing(focused || preview == .focus)
+            .animation(Motion.hover, value: hover)
+    }
+}
+
+extension ButtonStyle where Self == AButtonStyle {
+    static func airship(_ kind: AButtonKind = .secondary, size: AButtonSize = .md) -> AButtonStyle {
+        AButtonStyle(kind: kind, size: size)
     }
 }
 
@@ -250,6 +284,8 @@ struct ASegmented<T: Hashable>: View {
     let segments: [ASegment<T>]
     @Binding var selection: T
     var size: AButtonSize = .md
+    @Environment(\.isEnabled) private var enabled
+    @State private var hovered: T?
     @Namespace private var pill
     @FocusState private var focused: Bool
 
@@ -261,7 +297,7 @@ struct ASegmented<T: Hashable>: View {
         HStack(spacing: 0) {
             ForEach(segments) { seg in
                 let selected = seg.value == selection
-                Text(seg.label).lineLimit(1)
+                Button { select(seg.value) } label: { Text(seg.label).lineLimit(1)
                     .textStyle(size == .sm ? .captionMedium : .bodyMedium)
                     .foregroundStyle(selected ? P.text : P.text2)
                     .padding(.horizontal, 10)
@@ -275,13 +311,16 @@ struct ASegmented<T: Hashable>: View {
                                 .matchedGeometryEffect(id: "pill", in: pill, properties: Motion.reduced ? [] : .frame)
                         }
                     }
-                    .contentShape(Rectangle())
-                    .onTapGesture { select(seg.value) }
+                    .background(!selected && hovered == seg.value ? P.hover : .clear, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .onHover { hovered = $0 ? seg.value : nil }
                     .accessibilityAddTraits(selected ? [.isSelected, .isButton] : .isButton)
             }
         }
         .padding(Space.x2)
-        .background(P.inset, in: RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
+        .background(P.inset, in: RoundedRectangle(cornerRadius: Radius.r3, style: .continuous))
+        .opacity(enabled ? 1 : 0.4)
         .fixedSize(horizontal: false, vertical: true)
         .focusable().focused($focused).focusEffectDisabled().focusRing(focused)
         .onKeyPress(.leftArrow) { step(-1) }
@@ -292,7 +331,7 @@ struct ASegmented<T: Hashable>: View {
         }
         .accessibilityElement(children: .contain)
     }
-    private func select(_ v: T) { withAnimation(Motion.hover) { selection = v } }
+    private func select(_ v: T) { guard enabled else { return }; withAnimation(Motion.hover) { selection = v } }
     private func step(_ delta: Int) -> KeyPress.Result {
         guard let i = segments.firstIndex(where: { $0.value == selection }) else { return .ignored }
         let j = i + delta

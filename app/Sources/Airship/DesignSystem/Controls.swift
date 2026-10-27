@@ -22,6 +22,7 @@ struct AField: View {
     var autofocus = false
     var onSubmit: (() -> Void)? = nil
     @FocusState private var focused: Bool
+    @Environment(\.isEnabled) private var enabled
 
     init(_ label: String? = nil, text: Binding<String>, placeholder: String = "", mono: Bool = false, error: String? = nil, info: String? = nil, leading: Glyph? = nil, clearable: Bool = false, trailing: String? = nil, selectAllOnFocus: Bool = false, autofocus: Bool = false, onSubmit: (() -> Void)? = nil) {
         self.label = label; _text = text; self.placeholder = placeholder; self.mono = mono; self.error = error; self.info = info; self.leading = leading; self.clearable = clearable; self.trailing = trailing; self.selectAllOnFocus = selectAllOnFocus; self.autofocus = autofocus; self.onSubmit = onSubmit
@@ -48,14 +49,15 @@ struct AField: View {
                 if clearable, !text.isEmpty { AIconButton(.close, help: "Clear") { text = "" } }
             }
             .padding(.horizontal, Space.x8).frame(height: 28)
-            .background(P.surface, in: RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
-            .stroked(error != nil ? P.badFg : focused ? P.accent : P.borderStrong, radius: Radius.r2)
+            .background(P.inset, in: RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
+            .stroked(error != nil ? P.badFg : focused ? P.accent : P.border, radius: Radius.r2)
             .focusRing(focused)
             .animation(Motion.hover, value: focused)
             if let error { Text(error).textStyle(.caption).foregroundStyle(P.badFg).lineLimit(2) }
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(label ?? placeholder)
+        .opacity(enabled ? 1 : 0.45)
     }
 }
 
@@ -68,6 +70,7 @@ struct ATextArea: View {
     var info: String? = nil
     var lines: ClosedRange<Int> = 2...6
     @FocusState private var focused: Bool
+    @Environment(\.isEnabled) private var enabled
 
     init(_ label: String? = nil, text: Binding<String>, placeholder: String = "", mono: Bool = false, info: String? = nil, lines: ClosedRange<Int> = 2...6) {
         self.label = label; _text = text; self.placeholder = placeholder; self.mono = mono; self.info = info; self.lines = lines
@@ -87,11 +90,12 @@ struct ATextArea: View {
                 .overlay(alignment: .topLeading) {
                     if text.isEmpty { Text(placeholder).textStyle(mono ? .mono : .body).foregroundStyle(P.text3).padding(.horizontal, Space.x8).padding(.vertical, Space.x6).allowsHitTesting(false) }
                 }
-                .background(P.surface, in: RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
-                .stroked(focused ? P.accent : P.borderStrong, radius: Radius.r2)
+                .background(P.inset, in: RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
+                .stroked(focused ? P.accent : P.border, radius: Radius.r2)
                 .focusRing(focused)
         }
         .accessibilityLabel(label ?? placeholder)
+        .opacity(enabled ? 1 : 0.45)
     }
 }
 
@@ -124,6 +128,7 @@ struct ASwitch: View {
         .accessibilityLabel(label)
         .accessibilityValue(isOn ? "on" : "off")
         .accessibilityAddTraits(.isToggle)
+        .accessibilityAction { toggle() }
     }
     private func toggle() { guard enabled else { return }; withAnimation(Motion.hover) { isOn.toggle() } }
 }
@@ -160,6 +165,8 @@ struct ACheck: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(label)
         .accessibilityValue(isOn ? "checked" : "unchecked")
+        .accessibilityAddTraits(.isToggle)
+        .accessibilityAction { toggle() }
     }
     private func toggle() { guard enabled else { return }; withAnimation(Motion.hover) { isOn.toggle() } }
 }
@@ -174,6 +181,7 @@ struct ARadioRow<Mark: View>: View {
     var tint: Color = P.text
     @ViewBuilder var mark: Mark
     let action: () -> Void
+    @Environment(\.isEnabled) private var enabled
     @State private var hover = false
     @FocusState private var focused: Bool
 
@@ -201,10 +209,12 @@ struct ARadioRow<Mark: View>: View {
         .background(hover ? P.hover : .clear, in: RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
         .contentShape(Rectangle())
         .onHover { hover = $0 }
-        .onTapGesture(perform: action)
+        .onTapGesture { if enabled { action() } }
         .focusable().focused($focused).focusEffectDisabled().focusRing(focused)
-        .onKeyPress(.space) { action(); return .handled }
+        .onKeyPress(.space) { guard enabled else { return .ignored }; action(); return .handled }
         .accessibilityElement(children: .ignore)
+        .opacity(enabled ? 1 : 0.4)
+        .accessibilityAction { if enabled { action() } }
         .accessibilityLabel(title)
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
     }
@@ -257,9 +267,10 @@ private struct AMenuRow: View {
     let selected: Bool
     let action: () -> Void
     @State private var hover = false
+    @FocusState private var focused: Bool
     var body: some View {
         let disabled = item.disabledReason != nil
-        HStack(spacing: Space.x8) {
+        Button(action: action) { HStack(spacing: Space.x8) {
             GlyphView(glyph: .check, size: .sm, color: P.text2).opacity(selected || item.checked ? 1 : 0)
             VStack(alignment: .leading, spacing: 1) {
                 Text(item.title).textStyle(.small).lineLimit(1)
@@ -273,7 +284,9 @@ private struct AMenuRow: View {
         .background(hover && !disabled ? P.hover : .clear, in: RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
         .contentShape(Rectangle())
         .onHover { hover = $0 }
-        .onTapGesture { if !disabled { action() } }
+        }
+        .buttonStyle(.plain).disabled(disabled)
+        .focused($focused).focusEffectDisabled().focusRing(focused)
         .help(item.disabledReason ?? KeyCap.help(item.title, item.key))
         .accessibilityAddTraits(.isButton)
     }
@@ -298,6 +311,7 @@ struct APopup: View {
     /// The control's widest point; the Model row widens it so a model id, effort, context and chip fit.
     var maxWidth: CGFloat = 240
     var custom: AnyView? = nil
+    @Environment(\.isEnabled) private var enabled
     @Environment(\.aFormFill) private var fill
     @State private var open = false
     @State private var hover = false
@@ -322,32 +336,42 @@ struct APopup: View {
         }
     }
 
-    private var control: some View {
-            Button { open.toggle() } label: {
-                HStack(spacing: Space.x6) {
-                    Text(value).textStyle(size.type).lineLimit(1).truncationMode(.middle)
-                    if let badge { AChip(badge) }
-                    Spacer(minLength: 0)
-                    GlyphView(glyph: .chevronDown, size: .sm, color: P.text2)
-                }
-                .foregroundStyle(muted ? P.text2 : P.text)
-                .padding(.horizontal, size.pad).frame(height: size.height)
-                .frame(minWidth: 96, maxWidth: fill ? .infinity : maxWidth)
-                .background(open ? P.active : hover ? P.hover : P.surface, in: RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
-                .stroked(P.borderStrong, radius: Radius.r2)
-                .contentShape(RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
+    @ViewBuilder private var control: some View {
+        Group {
+            if let custom {
+                Button { open.toggle() } label: { trigger }
+                    .buttonStyle(.plain)
+                    .popover(isPresented: $open, arrowEdge: .bottom) { custom }
+            } else {
+                Menu { PanelMenuItems(items: items.map { item in
+                    var copy = item; copy.checked = item.checked || item.id == selected; return copy
+                }) } label: { trigger }
+                    .menuStyle(.borderlessButton).menuIndicator(.hidden)
             }
-            .buttonStyle(.plain)
-            .fixedSize(horizontal: !fill, vertical: true)
-            .focused($focused).focusEffectDisabled().focusRing(focused)
-            .onHover { hover = $0 }
-            .help(help ?? label ?? value)
-            .popover(isPresented: $open, arrowEdge: .bottom) {
-                if let custom { custom } else { AMenu(items: items, selected: selected) { open = false } }
-            }
-            .accessibilityLabel(label ?? "Choose")
-            .accessibilityValue(value)
+        }
+        .fixedSize(horizontal: !fill, vertical: true)
+        .focused($focused).focusEffectDisabled().focusRing(focused)
+        .onHover { hover = $0 }
+        .opacity(enabled ? 1 : 0.4)
+        .help(help ?? label ?? value)
+        .accessibilityLabel(label ?? "Choose").accessibilityValue(value)
     }
+
+    private var trigger: some View {
+        HStack(spacing: Space.x6) {
+            Text(value).textStyle(size.type).lineLimit(1).truncationMode(.middle)
+            if let badge { AChip(badge) }
+            Spacer(minLength: 0)
+            GlyphView(glyph: .chevronDown, size: .sm, color: P.text2)
+        }
+        .foregroundStyle(muted ? P.text2 : P.text)
+        .padding(.horizontal, size.pad).frame(height: size.height)
+        .frame(minWidth: 96, maxWidth: fill ? .infinity : maxWidth)
+        .background(open ? P.active : hover ? P.hover : P.inset, in: RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
+        .stroked(P.border, radius: Radius.r2)
+        .contentShape(RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
+    }
+
 }
 
 /// A compact numeric stepper (terminal font size): `mono` value with −/+ icon buttons.
@@ -366,7 +390,7 @@ struct AStepper: View {
                 AIconButton(.plus, help: "Bigger") { value = min(range.upperBound, value + step) }.disabled(value >= range.upperBound)
             }
             .padding(.horizontal, Space.x2).frame(height: 28)
-            .background(P.surface, in: RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
+            .background(P.inset, in: RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
             .stroked(P.borderStrong, radius: Radius.r2)
         }
     }

@@ -1,0 +1,100 @@
+import SwiftUI
+import AppKit
+
+/// Deterministic interaction states for mock previews; never changes application actions.
+enum APreviewState { case normal, hover, pressed, focus }
+private struct APreviewStateKey: EnvironmentKey { static let defaultValue = APreviewState.normal }
+extension EnvironmentValues {
+    var aPreviewState: APreviewState { get { self[APreviewStateKey.self] } set { self[APreviewStateKey.self] = newValue } }
+}
+
+struct ASurface: ViewModifier {
+    var selected = false
+    var floating = false
+    func body(content: Content) -> some View {
+        content.background(floating ? P.raised : P.surface, in: RoundedRectangle(cornerRadius: Radius.r3, style: .continuous))
+            .stroked(selected ? P.borderStrong : P.border, radius: Radius.r3)
+    }
+}
+
+struct ASectionHeader: View {
+    let title: String
+    var body: some View { Text(title).textStyle(.captionMedium).foregroundStyle(P.text3).textCase(nil).frame(minHeight: 24, alignment: .leading) }
+}
+
+struct ASidebarRow: ViewModifier {
+    let selected: Bool
+    @State private var hover = false
+    @Environment(\.aPreviewState) private var preview
+    func body(content: Content) -> some View {
+        content.textStyle(.body).foregroundStyle(P.text)
+            .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading).padding(.horizontal, 8)
+            .background(selected ? P.active : hover || preview == .hover ? P.hover : .clear,
+                        in: RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
+            .onHover { hover = $0 }.animation(Motion.hover, value: hover)
+            .listRowInsets(EdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 8)).listRowBackground(Color.clear)
+    }
+}
+
+/// A quiet count, shared by navigation, disclosure rows and attention indicators.
+struct ACount: View {
+    let count: Int
+    var tone: Tone = .neutral
+    var suffix = ""
+    var body: some View {
+        Text((count > 99 ? "99+" : String(count)) + suffix).textStyle(.captionMedium).monospacedDigit()
+            .foregroundStyle(P.tone(tone).fg).padding(.horizontal, 6).frame(minWidth: 20, minHeight: 18)
+            .background(P.tone(tone).soft, in: Capsule()).fixedSize()
+    }
+}
+
+/// Styles the existing list/table and `.searchable` editor without replacing delegates, selection,
+/// the field editor, accessibility or keyboard handling. The window structure stays native.
+struct AListChrome: NSViewRepresentable {
+    var sidebar = true
+    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeNSView(context: Context) -> NSView {
+        let anchor = NSView(); context.coordinator.anchor = anchor; context.coordinator.sidebar = sidebar
+        context.coordinator.start(); return anchor
+    }
+    func updateNSView(_ view: NSView, context: Context) {
+        context.coordinator.colors = [P.nsColor("sidebar"), P.nsColor("canvas"), P.nsColor("inset"), P.nsColor("text"), P.nsColor("accent")]
+        context.coordinator.polish()
+    }
+    static func dismantleNSView(_ view: NSView, coordinator: Coordinator) { coordinator.timer?.invalidate() }
+    final class Coordinator {
+        weak var anchor: NSView?
+        var sidebar = true
+        var colors: [NSColor] = []
+        var timer: Timer?
+        func start() {
+            // SwiftUI installs search and table views after the first hosting-view layout.
+            timer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in self?.polish() }
+        }
+        func polish() {
+            guard let anchor, let window = anchor.window, colors.count == 5 else { return }
+            let area = anchor.convert(anchor.bounds, to: nil)
+            func walk(_ view: NSView) {
+                let frame = view.convert(view.bounds, to: nil)
+                if let table = view as? NSTableView, abs(frame.minX - area.minX) < 40 || area.intersects(frame) {
+                    table.backgroundColor = colors[sidebar ? 0 : 1]
+                    table.usesAlternatingRowBackgroundColors = false
+                    table.rowHeight = sidebar ? 32 : 36
+                    if sidebar { table.selectionHighlightStyle = .none }
+                    else { for row in 0..<table.numberOfRows { table.rowView(atRow: row, makeIfNecessary: false)?.isEmphasized = false } }
+                }
+                if sidebar, let field = view as? NSSearchField {
+                    field.isBezeled = false; field.isBordered = false; field.drawsBackground = false
+                    field.focusRingType = .none; field.font = .systemFont(ofSize: 13); field.textColor = colors[3]
+                    field.wantsLayer = true; field.layer?.cornerRadius = 7
+                    field.layer?.backgroundColor = colors[2].cgColor
+                    field.layer?.borderWidth = field.currentEditor() != nil ? 1.5 : 0
+                    field.layer?.borderColor = colors[4].cgColor
+                }
+                for child in view.subviews { walk(child) }
+            }
+            if let root = window.contentView { walk(root) }
+        }
+    }
+}
