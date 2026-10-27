@@ -11,13 +11,13 @@ Notation: sizes are points. "1px" is one device pixel (`1 / displayScale`). Keys
 1. **One question, answered in a glance.** The window exists to answer "does anything need me?" Needs-you is the only thing allowed to be loud; everything else is quieter than it.
 2. **Hairlines, not boxes.** Structure comes from 1px dividers, spacing and type weight. Filled surfaces are reserved for things that float (sheet, palette, popover, toast) and for one inline card: a Needs-you card.
 3. **One accent, three state hues.** Indigo is the only chromatic colour that is not a status. Green, amber and red are states, never decoration. Amber always means "attention or unattended"; the accent is never amber.
-4. **Typography is the system.** Hierarchy comes from size, weight and colour. Tabular numerals wherever a number can change. No SF Symbols; the only marks are the hairline glyph set (§2.8), the status mark, the permission mark and the brand mark.
+4. **Typography is the system.** Hierarchy comes from the system text styles (`.body` 13 pt, `.headline`, `.subheadline`, `.caption`), weight and semantic colour (`.primary`, `.secondary`, `.tint`, separators). Tabular numerals wherever a number can change. SF Symbols label navigation, toolbar items and notices; the status mark, the permission mark and the brand mark stay custom. No uppercase tracked labels in the main window.
 5. **Short labels, deep ⓘ.** Labels are one to three words and fit on one line at the narrowest width. Any sentence longer than one short clause lives behind an `Info` affordance (tooltip on hover, popover on click).
 6. **Keyboard first, shown quietly.** Every action has a shortcut (§8), a menu item and a palette entry, all generated from one table so the four surfaces cannot disagree.
-7. **Both appearances are first-class.** Every token has a hand-chosen light and dark value. Every screen is verified in both at 360×480 and 1440×1000.
+7. **Both appearances are first-class.** Every token has a hand-chosen light and dark value. Every screen is verified in both at 820×540 and 1440×1000.
 8. **States are designed.** Every list, card, sheet and pane has an explicit empty, loading, error and stale state (§9).
 9. **Fast, subtle motion.** 120–200 ms, ease-out, opacity and ≤ 4 pt translation. Nothing bounces. Reduce Motion removes translation and turns spinners into pulses.
-10. **Design-system only.** Every control comes from `DesignSystem/`. No stock button, toggle, picker, disclosure, progress or alert anywhere else (enforced by a test, §10).
+10. **Native first.** The main window is built from the system's own pieces: `NavigationSplitView`, a `.sidebar` `List`, the unified toolbar, `.searchable`, `.inspector`, `Table`, `DisclosureGroup`, `ContentUnavailableView` and stock button styles (`.borderedProminent` for the one primary action of a card or screen, `.bordered` for the rest). `DesignSystem/` serves what has no native equivalent (sheets, toasts, the ⌘K palette, status marks, Settings rows). No modal alerts (enforced by a test, §10).
 
 ---
 
@@ -110,7 +110,7 @@ Rules: one `title` per sheet; body copy is never bold; never two weights on one 
 | `gutter` | 16 | list left/right inset; Settings and sheet side padding is 20 |
 | `markCol` | 24 | leading column holding the 16 pt status mark; text starts at `gutter + markCol + 8 = 48` |
 | `rowH1` / `rowH2` / `rowH3` | 32 / 44 / 60 | one line / two lines / two lines + one chip row |
-| `headerH` / `footerH` | 44 / 40 | main window header and footer; terminal header is also 44 |
+| `headerH` | 44 | palette input row and sheet title rows |
 | `hostH` | 36 | host header row |
 | `groupH` | 24 | ORCHESTRATORS / LANES / AGENTS label row |
 | `sectionGap` | 12 | between host sections; between Needs-you and the first host |
@@ -175,7 +175,7 @@ Files: `Tokens`, `Glyphs`, `Buttons`, `Controls`, `Rows`, `Chips`, `Marks`, `Inf
 
 ### 3.1 `AButton(label, kind:, size:, key:, loading:)`
 
-Sizes: `sm` 24 h / 8 pad / `captionMedium`; `md` 28 / 12 / `bodyMedium`; `lg` 32 / 16 / `bodyMedium`. Min width 64 for `md`/`lg`. Radius `r2`. Label never wraps. Optional trailing `KeyCap` at 60 % opacity at every size (the 14 pt `compact` cap at `sm`, so a toast's Undo ⌘Z, a Copy ⇧⌘C and an inline Send ⏎ show their keys); hidden only below a 360 pt column. Optional leading `glyph` from §2.8 in the label colour (the footer's `+ New` uses `plus`; a typed "+" is never a glyph).
+Sizes: `sm` 24 h / 8 pad / `captionMedium`; `md` 28 / 12 / `bodyMedium`; `lg` 32 / 16 / `bodyMedium`. Min width 64 for `md`/`lg`. Radius `r2`. Label never wraps. Optional trailing `KeyCap` at 60 % opacity at every size (the 14 pt `compact` cap at `sm`, so a toast's Undo ⌘Z, a Copy ⇧⌘C and an inline Send ⏎ show their keys); hidden only below a 360 pt column. Optional leading `glyph` from §2.8 in the label colour (a typed "+" is never a glyph).
 
 | Kind | Rest | Hover | Pressed |
 |---|---|---|---|
@@ -222,7 +222,7 @@ Native `NSMenu` for the context menu and the menu bar (they are a discoverabilit
 
 - **`StatusMark(activity)`**: 16 × 16 box, 7 pt dot. Working: dot + 100° arc 1.5 pt in `accent`, `m.spin`. Refreshing: dashed arc. Needs you: `badDot` + still 1.5 pt ring. Asked: `warnDot` + 1.25 pt ring. Idle/done: `okDot`. Running: `accent` dot. Shell/stopped: `text3` at 60 %. Failed: `badDot`. Moving: one centred mark, a hollow 14 pt `text3` ring with a 7 pt `arrowRight` inside it (never two shapes side by side). Unknown: `text3` dot + dashed ring. Stale: last mark at 45 % + dashed ring, never spinning. Tooltip: the two-line `ActivityInfo.tooltip`. The legend is generated from `Activity.allCases`.
 - **`PermissionMark(mode)`**: a 7 pt mark, always paired with its label (`captionMedium`): `ask` = 1.25 pt ring `text3`, "Asks first"; `auto` = filled dot `text3`, "Auto-review"; `unattended` = filled dot `warnFg`, "Unattended", on a `warnSoft` pill (20 h, `r2`, 6 pt padding) with `warnFg` text. Stale or degraded policy appends a 4 pt `warnDot` whose tooltip says which. Wherever it is clickable it sits on an `APill` (below) that opens the Permissions sheet. The label is never dropped, even at narrow width.
-- **`APill(help:, key:) { … }`**: the clickable pill around a mark or a short label: 20 h, `r2`, hover `hover`, pressed `active`, focus ring, mandatory tooltip with the key. The host header's permission pill, Settings' permission cells (`PermissionBadge`) and the footer's "N hosts unattended" are all `APill`s; nothing in the app is a bare `Button`.
+- **`APill(help:, key:) { … }`**: the clickable pill around a mark or a short label: 20 h, `r2`, hover `hover`, pressed `active`, focus ring, mandatory tooltip with the key. Settings' and sheets' permission cells (`PermissionBadge`) are `APill`s; the main window's host headers show the mode natively (§6.4).
 - **`CheckMark(grade)`**: 14 pt rings: fail `badFg` + `close`; wait `warnFg` + clock hand; warn `warnFg` + dot; info `text3` ring; pass `okFg` + `check`.
 - **`Badge(count)`**: 16 h pill `full`, `badFg` fill, `onBad` `captionMedium`; Needs-you count and the Dock badge mirror.
 
@@ -230,21 +230,11 @@ Native `NSMenu` for the context menu and the menu bar (they are a discoverabilit
 
 The `info` glyph in `text3` (`text2` on hover), placed 4 pt after the label it explains, centred on the x-height. Two sizes, chosen by the text it follows: `md` (14 pt ring, 1.25 pt stroke) after `body`, `bodyMedium`, `heading` and `title`; `sm` (12 pt ring, 1 pt stroke) after `small`, `caption`, `captionMedium`, `micro` and mono text, where the 14 pt ring would be taller than the cap height and the heaviest thing on the line. `ALabel`, `ABlockLabel`, `ANote`, `ABanner` and the Settings row label pick `sm` themselves (`InfoSize.after(style)`); both sizes keep an 18 pt hit box. Hover 400 ms → tooltip; click or ⏎ → `raised` popover (`r3`, `shadow.raised`, 10 × 12 padding, max width 280, `small` `text`, optional `monoCaption` block, optional "Learn more" link). ⎋ or click-outside closes. VoiceOver: "info, <text>". Rule: any sentence over ~60 characters that is not a card's primary content moves into an `Info`.
 
-### 3.11 `ARow`
+### 3.11 Rows and disclosures
 
-```
-[mark 16 in 24 col] [name bodyMedium] [age caption text3] ······ [meter 36×3] [⌘n]
-                    [secondary small text2, one line]
-                    [chips, flow, one row max; "+N" chip beyond]
-```
+The main window's rows are native (§6.4–6.6): sidebar `List` rows, `Table` rows and `DisclosureGroup`s; there is no custom row, host header, group header or card component.
 
-Heights per §2.3. Hover `hover` `r2`, inset 8 pt from the column edges. Selected (keyboard): `active` + a 2 pt `accent` bar at x = 0, full height, radius 1. Stale: text in `text3` (still ≈ 4.6:1; `text4` is never the sole carrier of a name), chips and the context meter at 60 % so the row fades as one unit, the dashed mark carries the state, no hover. Ghost (moving/arriving): 55 % opacity. Click opens the terminal; ⌘-click selects without opening; right-click or the hover-revealed `more` button opens the context menu. The `⌘n` key cap (first nine rows, visual order) appears while ⌘ is held for 300 ms.
-
-`AHostHeader` (36 h, sticky): reachability dot 6 pt `accent` (dashed `text4` when stale) in the same 16 pt box inside the 24 pt mark column as a row's mark (so dot and status marks share one centre, x = 32), label `heading` starting at the text edge (x = 48), id `monoCaption` `text3` when different, "this Mac" `AChip(neutral)`; right group: `PermissionMark` + label, memory meter (5 bars 3 × 9, `text4` track, `text2` fill, `badDot` below 15 %), capacity `caption` `text3` tabular ("4/8 · heavy 1/2", tooltip "4 of 8 slots · heavy 1 of 2"), `more`. Below 380 pt the capacity label hides first, then the meter, then "this Mac"; the permission label never hides. A second 20 h line appears only for "not reporting · 40 s" (`caption` `warnFg`) or a drop hint.
-
-`AGroupHeader`: `micro` `text3`, 24 h, at x = 48, only when the group is non-empty.
-
-`ADisclosure`: 28 h `quiet` row, 10 pt `chevronRight` rotating 90° (`m.fast`), `small` `text2` label ("Other panes · 3"), trailing count tabular. ←/→ collapse/expand when selected; ⌥-click toggles all siblings. Content indents to x = 48. `PanelDisclosure` (a card's "Context") is the inline form without the row fill: focusable the same way (← → Space), and the focused decision card routes ← → to it.
+`ADisclosure` (setup screen, check lists): 28 h `quiet` row, 10 pt `chevronRight` rotating 90° (`m.fast`), `small` `text2` label ("Files written · 3"), trailing count tabular. ←/→ collapse/expand when selected. Content indents to x = 48.
 
 ### 3.12 `ASheet(title, subtitle:, width:)`
 
@@ -263,11 +253,11 @@ Widths: `narrow` 400, `default` 480, `wide` 560; `ASheet` itself clamps to the p
 
 ### 3.13 `KeyCap`
 
-`captionMedium` in a 16 h box (min 16 w), `r1`, `inset` fill, 1px `border`, `text3`; the `compact` form is a 14 h box with 3 pt side padding, used by `sm` buttons. Modifier order ⌃ ⌥ ⇧ ⌘, then the key. Escape is written **esc** (U+238B renders as a circled arrow in SF Pro and reads as reload), space "Space", tab "Tab"; the table keeps the symbols and the spoken form says "escape". Appears in menus (system-drawn), palette rows (right column), tooltips (as text, two spaces before the key), sheet action rows (60 %), the ⌘/ reference and the footer's `+ New`. Never in body copy.
+`captionMedium` in a 16 h box (min 16 w), `r1`, `inset` fill, 1px `border`, `text3`; the `compact` form is a 14 h box with 3 pt side padding, used by `sm` buttons. Modifier order ⌃ ⌥ ⇧ ⌘, then the key. Escape is written **esc** (U+238B renders as a circled arrow in SF Pro and reads as reload), space "Space", tab "Tab"; the table keeps the symbols and the spoken form says "escape". Appears in menus (system-drawn), palette rows (right column), tooltips (as text, two spaces before the key), sheet action rows (60 %), the ⌘/ reference. Never in body copy.
 
 ### 3.14 `AToast`
 
-Bottom-centre of the list column, 12 pt above the footer, width min(480, column − 32), `raised`, `r3`, `shadow.raised`, 10 × 12 padding, a 3 pt left bar in `okDot` / `warnDot` / `badDot`: errors are `bad`, an armed two-step confirm is `warn`, every other toast is a success in `ok`. One `small` line; errors add a `caption` `text2` hint and a `mono` command with "Copy ⇧⌘C" (the chord is bound on the button itself, as on an `ErrorBlock` and a check row, so it fires wherever the button is). Trailing `sm` `quiet` actions ("Undo ⌘Z", "Send when ready") with their compact caps, and `close`. The component owns its height (`fixedSize` vertical). Auto-dismiss 6 s; 30 s for Undo; never for errors. One toast at a time, the newer replaces with `m.fast`. ⎋ or ⌘. dismisses when nothing else is focused. Copy rule: verb first, no trailing period ("Restarted planner"; "Saved · box-a applies it when reachable"); a success with no message shows nothing, and `Store.action` shows no bare "Done" at all while a sheet is open or when the caller passes `silent` (sheets load their previews through `cli.run`, never `action`).
+Bottom-centre of the detail column, 16 pt above its edge, width min(480, column − 40), `raised`, `r3`, `shadow.raised`, 10 × 12 padding, a 3 pt left bar in `okDot` / `warnDot` / `badDot`: errors are `bad`, an armed two-step confirm is `warn`, every other toast is a success in `ok`. One `small` line; errors add a `caption` `text2` hint and a `mono` command with "Copy ⇧⌘C" (the chord is bound on the button itself, as on an `ErrorBlock` and a check row, so it fires wherever the button is). Trailing `sm` `quiet` actions ("Undo ⌘Z", "Send when ready") with their compact caps, and `close`. The component owns its height (`fixedSize` vertical). Auto-dismiss 6 s; 30 s for Undo; never for errors. One toast at a time, the newer replaces with `m.fast`. ⎋ or ⌘. dismisses when nothing else is focused. Copy rule: verb first, no trailing period ("Restarted planner"; "Saved · box-a applies it when reachable"); a success with no message shows nothing, and `Store.action` shows no bare "Done" at all while a sheet is open or when the caller passes `silent` (sheets load their previews through `cli.run`, never `action`).
 
 ### 3.15 `ABanner(tone:)`
 
@@ -285,7 +275,7 @@ Rows 28 h min: `CheckMark` at x = 0, heading `small` `text`, detail `small` `tex
 
 ### 3.18 `CommandPalette` (⌘K)
 
-Width min(560, window − 32), top offset 48, `raised`, `r4`, `shadow.float`, 1px `border`, `scrim`. Input row 44 h: `search` glyph `text3`, the field in `search` (15 / 20 regular), placeholder "Search or type a command…", trailing `⎋` cap. Results: up to 8 visible rows of 32 h; with an empty query, grouped under `micro` headers CREATE · NEEDS YOU · UNITS · HOSTS · OTHER PANES · HISTORY (search only) · AIRSHIP; with a query, one ranked list. Row: leading 16 pt mark (status mark, permission mark, `plus`, or `info`), title `body`, subtitle `caption` `text2` after `·`, right: group `micro` `text3` then key caps. A cap names only a chord that runs that exact command: Needs-you rows carry none (⌥⌘J is "Next decision", not a chord to one decision). Selected: `hover` + the accent bar. Destructive entries draw `badFg`; armed, the right side reads "⏎ again to confirm". A query matching a role's `ref.pattern` puts "<Role> <ref>" entries first with an `info` chip "lane". Footer 28 h `caption` `text3`: `↑↓` · `⏎ run` · `⌘⏎ run and keep open` · `⎋`. ⎋ or ⌘. closes. Empty: "No matches" centred in 80 h. Every §8 action is a palette entry with its key cap, including Appearance: System / Light / Dark (⌃⌘1–3) and App icon: <name>.
+Width min(560, window − 32), top offset 48, `raised`, `r4`, `shadow.float`, 1px `border`, `scrim`. Input row 44 h: `search` glyph `text3`, the field in `search` (15 / 20 regular), placeholder "Search or type a command…", trailing `⎋` cap. Results: up to 8 visible rows of 32 h; with an empty query, grouped under sentence-case `.subheadline` semibold `.secondary` headers Create · Needs you · Units · Hosts · Other panes · History (search only) · Airship; with a query, one ranked list. Row: leading 16 pt mark (status mark, permission mark, `plus`, or `info`), title `body`, subtitle `caption` `text2` after `·`, right: group `micro` `text3` then key caps. A cap names only a chord that runs that exact command: Needs-you rows carry none (⌥⌘J is "Next decision", not a chord to one decision). Selected: `hover` + the accent bar. Destructive entries draw `badFg`; armed, the right side reads "⏎ again to confirm". A query matching a role's `ref.pattern` puts "<Role> <ref>" entries first with an `info` chip "lane". Footer 28 h `caption` `text3`: `↑↓` · `⏎ run` · `⌘⏎ run and keep open` · `⎋`. ⎋ or ⌘. closes. Empty: "No matches" centred in 80 h. Every §8 action is a palette entry with its key cap, including Appearance: System / Light / Dark (⌃⌘1–3) and App icon: <name>.
 
 ---
 
@@ -319,7 +309,7 @@ The band between the cut and the notch is the A's crossbar; the cut is the signa
 
 Brand surfaces (site, README, DMG, About, social) use `brand/wordmark.svg`: a hand-drawn geometric monoline "airship" (x-height 10, ascender 14, descender 4, stroke 2.5, flat terminals, single-storey a, square i-dots floating 1.7 u above the x-height so they rhyme with the lifted apex). No font is embedded or required. Lockups: horizontal (mark 16 u tall on the baseline, gap 5.2 u) and stacked (mark 26 u, gap 7 u, centred), both in `brand/`. The wordmark is never set in the accent and never uppercase.
 
-In-app the wordmark is never typeset: `Icon/Mark.swift` carries the wordmark's path data (`BrandWordmark`, verbatim from `brand/wordmark.svg`) beside the mark's geometry, and one component, `BrandLockup`, draws both lockups in `P.text`. The main header shows the horizontal lockup at 0.875 pt per unit (mark 14 pt tall on the wordmark's baseline, x-height 8.75, gap 4.5); About shows the stacked lockup with the mark 48 pt tall (26 units, so 1.85 pt per unit); the setup screen shows the mark alone at 24 pt. Nowhere else; no watermarks in empty states.
+In-app the wordmark is never typeset: `Icon/Mark.swift` carries the wordmark's path data (`BrandWordmark`, verbatim from `brand/wordmark.svg`) beside the mark's geometry, and one component, `BrandLockup`, draws both lockups in `P.text`. The main window carries no wordmark (its title is the selection's name); About shows the stacked lockup with the mark 48 pt tall (26 units, so 1.85 pt per unit); the setup screen shows the mark alone at 24 pt. Nowhere else; no watermarks in empty states.
 
 ### 4.3 App icon: Ink (default)
 
@@ -354,102 +344,88 @@ Picker (`DesignSystem/AppIconPicker.swift`): 48 pt tiles with names in `caption`
 
 ### 5.1 Window
 
-- One main window, `.hiddenTitleBar`, full-size content view, traffic lights at (12, 12). The header starts its content at x = 78 when the window is key (x = 16 in full screen).
-- Minimum 360 × 480 (list only); with the terminal pane 820 × 480 (sidebar 300 + hairline + terminal 520). Default 440 × 760. Opening the terminal grows the window to max(current, 1040) wide if the screen allows, `m.panel`, and restores the previous width on close if the user has not resized since.
-- Sidebar 300–600, default 400, persisted. Divider: 1px hairline with an 8 pt invisible grab zone, cursor `resizeLeftRight`, double-click resets to 400.
-- Below 820 wide with a terminal open, the terminal overlays the list full-width with a `quiet` "‹ List" button in its header (⌥⌘← also returns). The window never forces itself wider than the screen.
+- One main window with a standard title bar and a **unified toolbar** (`WindowGroup` + `.windowToolbarStyle(.unified)`), split by a `NavigationSplitView`: the sidebar (min 220, ideal 260, max 380, system vibrancy) and the detail its selection drives. View › Show/Hide Sidebar (⌃⌘S) and the toolbar's sidebar button come from `SidebarCommands`; the state persists. ⌘B stays with text editing (§8.4).
+- The window title is the selected item's name (`.navigationTitle`) and the subtitle where it runs and what it is doing (`.navigationSubtitle`: "Studio · Working 2m · Checking the test suite"; "3 items" for Needs You).
+- Minimum 700 × 440; default 1180 × 760. No custom header or footer bars, no wordmark bar, nothing centred in a capped column.
 - Settings: its own window, 720 × 560, fixed width, height 480–800, reopens on the last pane.
-- Sheets per §3.12; popovers max width 320, flip to stay on screen; palette per §3.18.
+- Sheets per §3.12; popovers flip to stay on screen; palette per §3.18.
 
-### 5.2 Column rules
+### 5.2 Content rules
 
-- The list is one `ScrollView` + `LazyVStack(pinnedViews:)`: banners, Needs you, Moves, host sections (sticky headers), empty state. Header and footer are pinned.
-- Nothing is wider than the column. Rows truncate, chips flow to one row then "+N", cards wrap. Never a horizontal scrollbar.
-- Width classes: **narrow** < 380, **regular** 380–520, **wide** > 520.
-  - narrow: header shows mark + wordmark + `search` only; host header shows permission label + `more`; footer keeps `+ New` and `quiet` "Settings" (the ⌘N cap goes) and the unattended warning drops the word "host" ("1 unattended") but keeps its count and a 16 pt gap before Settings; chips 2 + "+N"; compact Needs-you rows drop their action button below 440 (⏎ expands) and their meta falls back to the age before the question loses words (the trailing group never exceeds 36 % of the column), and below 400 the meta leaves the row for the tooltip so the question has the whole line; move rows fold Retry / Finish / Bring back… / Another host into one `more` menu below 420 and the state chip truncates before the unit name.
-  - wide (no terminal): content keeps a max width of 720 and is centred in the window (a capped column reads best centred; the header's content, the toast, the ⌘F filter field and the footer's content centre with it, so the whole window reads on one grid; the header's wordmark still clears the traffic lights when the column starts under them); rows read the column's width, not the window's. The Setup column centres too and sits above the middle (top padding 18 % of the height).
-- Height < 560: Needs-you shows compact rows only until ⏎; section headers stop being sticky.
-- Empty space below the content stays `sidebar`; the `EmptyBlock` anchors after the last host, never centred in the void.
-- Every label has `lineLimit(1)` and either `fixedSize` or `layoutPriority` so a long host label cannot push the `more` button off-screen (label priority 1, right group fixed).
+- Detail pages are **leading-aligned** with the standard 20 pt margins; readable content (the Needs-you cards) caps at 760 and stays on the leading edge. Empty pages use `ContentUnavailableView`, which centres itself as the system does.
+- Nothing is wider than its column. Labels are one line and truncate (tail for names, middle for paths); tables shrink their columns to their minimums.
+- Every row in the sidebar is one line (§6.4).
 
 ### 5.3 Terminal pane
 
-Header 44 h: unit status mark + name `bodyMedium` + host `caption` `text2`; right: `sidebar` ("Explorer  ⇧⌘E", `accent` tint while the Explorer shows), `refresh` ("Reconnect  ⌘R") while attached, `close` ("Close  ⌘W · the session keeps running"). Hairline below. Surface inset 12 pt left, 8 pt top. Focus: clicking the surface or ⌥⌘→ focuses it; the list's selection bar drops to 50 % and the terminal cursor becomes solid; ⌥⌘← returns. Disconnected: one `ABanner(warn)` at the top of the surface "Attach ended · the unit keeps running" with `quiet` "Reconnect ⌘R" says it once; the header's `refresh` button hides while it shows, and the last output stays visible beneath. Mock mode renders the synthetic text unchanged.
+The selected unit's session fills the detail edge to edge on the terminal's own background, inset 10 pt left and 6 pt top so text never touches the window edge. There is no header: the unit's actions are toolbar items (§6.1). A click on a sidebar row opens the terminal ready to type; ↑ ↓ through the sidebar open it without taking the keyboard; ⌥⌘→ focuses it, ⌥⌘← returns to the sidebar. Disconnected: one bar at the top of the surface (`.bar` material, an orange `bolt.horizontal.circle`, "Attach ended · the unit keeps running", a "Reconnect" button, ⌘R); the last output stays visible beneath. Mock mode renders the synthetic text unchanged.
 
 ### 5.4 Explorer
 
-248 wide between the list's divider and the terminal, `sidebar` background, a 1px hairline on its right. It opens and closes as a drawer with `m.panel`: its width grows from the divider while the pane keeps its full width, leading-aligned and clipped, so nothing slides over the list and no text reflows; the hairline travels as its edge. No scroll indicators; it drops out (state kept) when the window is narrower than 300 + 1 + 248 + 1 + 516. Header 44 h: "Explorer" `bodyMedium` + root path `caption` `text2` (head-truncated); right: `more` (an `AMenu`: Show hidden files ✓, Reveal the unit's folder) and `close` ("Close Explorer  ⇧⌘E"). Rows 24 h, `r2`, inset 4 pt, 12 pt indent per level: `chevronRight`/`chevronDown` `sm` `text3` (folders only), `folder`/`file` `sm` `text2`, name `caption` (`text` for folders and the unit's path, `text2` for files), middle-truncated. The unit's folder: `accentSoft` fill, glyph `accent`, name `captionMedium`, an `info` chip with the unit's name. Selected `active`, hover `hover`. A file drag shows the system drag image; the terminal accepts it as a copy. Copy per app.md §11.3.
+The window's **inspector** column (`.inspector`, min 200, ideal 260, max 420), toggled by the toolbar's `sidebar.right` toggle and View › Show Explorer (⇧⌘E). A `.sidebar` `List`: a section headed by the root path (head-truncated) with an `ellipsis.circle` menu (Show Hidden Files ✓, Reveal the Unit's Folder), then the tree as native `DisclosureGroup`s with `folder` / `doc` symbols, names middle-truncated, files in `.secondary`. The unit's folder is selected, bold, and carries the unit's name in `.secondary`. Double-click opens a file or folder; every row drags out as a file; the terminal accepts it as a copy. Copy per app.md §11.3.
 
 ---
 
 ## 6. Screens
 
-Each section gives structure, final copy, what moved into `Info`, and keys. Behaviour not mentioned is unchanged from `app.md`.
+Each section gives structure, final copy and keys. Behaviour not mentioned is unchanged from `app.md`.
 
 ### 6.1 Main window
 
 ```
-┌ 44 header ─────────────────────────────────────────────┐
-│ ▬ airship                                 ◌   ⌕ ⌘K     │  mark 16 + wordmark · reconnecting dot · search
-├────────────────────────────────────────────────────────┤
-│ NEEDS YOU · 3                             Accept 2 ⇧⌘A │  micro + count · AConfirm sm (≥ 2 recommendations)
-│ ┃ Enable the new retry path behind a flag?            │  expanded card (focused)
-│ ┃ planner · studio · 3m                      Context › │
-│ ┃ ┃ Yes, default off                                   │  recommendation block
-│ ┃ [Accept ⌘⏎] [Ship it on] [Remove it]                 │
-│ ┃ [Answer…                                        ⏎ ]  │
-│ ◉ Permission · review-api · studio          Yes   No   │  compact dialog row
-│ ◉ Keep the larger cache?  moving → box-b    Queue      │  compact decision row
-│ MOVES                                                  │
-│ ▲ build-retry  frozen  box-a → box-b  ⓘ  Retry · Bring back… │
-├────────────────────────────────────────────────────────┤
-│ ● Studio  THIS MAC          ○ Asks first ▮▮▯▯ 4/8  ⋯   │  host header (sticky 36)
-│   ORCHESTRATORS                                        │
-│   ◐ planner           12m   Checking the test suite ▬▬ │
-│   LANES                                                │
-│   ● build-auth         4m   Waiting for the next task  │
-│   ◉ review-api              Permission needed          │
-│   › Other panes · 3          › History · 7             │
-├ 40 footer ─────────────────────────────────────────────┤
-│ + New ⌘N              1 host unattended      Settings  │
-└────────────────────────────────────────────────────────┘
+┌ ● ● ●  ▯   │ planner                       ▯ ⓘ ↻ ⇥ ◼  + ⌄  ⌕ ┐  unified toolbar: title + subtitle, unit actions, New, Search
+│ ⌕ Filter    │ Studio · Working 2m · Checking the test suite     │
+│ ▤ Needs You 3│                                                  │
+│ ⇄ Moves     3│   embedded terminal (Ghostty), edge to edge      │
+│ ⟲ History    │                                                  │
+│ Studio ✋ Asks first                                            │
+│ ⌄ ◐ planner  1│                                                  │  one line: mark · name · attention badge or age
+│     ● build-auth 2m                                             │  lanes nest under their orchestrator
+│     ◉ review-api 1                                              │
+│   ◎ docs-agent 2m                                               │
+│ › ⬚ Other Panes 1                                               │
+│ Box B ⚠ Unattended                                              │  orange only when unattended
+└─────────────┴───────────────────────────────────────────────────┘
 ```
 
-**Header.** Left: mark + wordmark. Right: a 6 pt `warnDot` pulsing (`m.pulse`) while the feed is down, tooltip "Reconnecting · last frame 12 s ago · rows show their last state"; the `search` icon button with a `⌘K` cap (cap hidden narrow), tooltip "Search and commands  ⌘K". Hairline below appears only once the list is scrolled (`m.hover`).
+**Toolbar.** With a unit's terminal showing: Explorer (`sidebar.right` toggle, ⇧⌘E) · Details (`info.circle`, ⌘I, the unit's popover) · Restart (`arrow.clockwise`, ⌃⌘R) · Move (`arrow.right.square`, a menu of hosts, ⇧⌘M) · Stop (`stop.circle`, ⌃⌘., a second press confirms). On Needs You with two or more acceptable recommendations: "Accept All (N)" (⇧⌘A). Always: New (`plus`; a click does what ⌘N does, the menu picks Orchestrator ⇧⌘N · Lane ⌃⌘N · Agent ⌥⌘N · Add Machine… ⌥⇧⌘N) and Search (`magnifyingglass`, ⌘K).
 
-**Footer.** Left: `+ New` `secondary` `sm` (the `plus` glyph, not a typed "+") with cap ⌘N: a click does what ⌘N does, open the New sheet for the last-used kind; a `chevronDown` icon button beside it (and a right-click on the button) opens the kind menu: Orchestrator ⇧⌘N · Lane ⌃⌘N · Agent ⌥⌘N · ─ · Add machine… ⌥⇧⌘N. Middle: "1 host unattended" as an `APill` (`warnDot` + `caption` `warnFg`; opens Settings → Hosts; hidden when 0; "1 unattended" below 380, never a bare dot), with a 16 pt gap before Settings. Right: "Settings" `quiet` `sm` with tooltip "Settings  ⌘,", at every width. No gear glyph.
+**Search (⌘F).** The sidebar's `.searchable` field ("Filter") narrows unit and pane rows by name, Needs-you items (question, asker, unit, host), moves (unit, hosts) and history; groups expand while it holds text and the tree flattens to matches. ⌘F focuses it (showing the sidebar if hidden); ⎋ clears it.
 
-**Filter (⌘F).** An `AField` with the `search` glyph slides in under the header; it narrows unit, pane and history rows by name, Needs-you items (question, asker, unit, host) and move rows (unit, hosts) as you type, so the first screenful is all matches; esc clears and closes it, ⌘F again focuses or clears it. The keyboard selection follows the filtered order.
+**Sidebar footer.** While the status feed is down: a small spinner and "Reconnecting…" (rows keep their last state). Nothing else; Settings is ⌘, and the app menu.
 
 ### 6.2 Needs you
 
-- Section title `micro` `text3` "NEEDS YOU" with the count as a `Badge`. Right: "Accept N" `AConfirm` `sm` when ≥ 2 recommendations are acceptable (⇧⌘A).
-- **Compact by default.** Only the focused item is expanded; the first is focused on arrival. Others are 36 h rows: mark (`badDot` ring for dialogs, `warnDot` ring for decisions), question or dialog kind tail-truncated, meta `caption` `text3` ("planner · studio · 3m"), and the single most likely action as a `secondary` `sm` button (Accept, or the first dialog option). ⏎ or click expands; ⌥⌘J / ⌥⇧⌘J move focus.
-- **Decision card** (`surface`, 1px `border`, `r3`, `cardPad`; focused: `borderStrong` + accent bar): question `heading` (≤ 3 lines + "more"); meta `caption` `text2` ("planner · studio · 3m"; externals "nightly-check (external) · box-a"); `ADisclosure` "Context" when present; the recommendation as a quoted block (3 pt `accent` bar, `body`); action row: `primary` `md` "Accept" (⌘⏎), alternatives as `secondary` `md` in a flow with `1`–`9` caps; `AField` "Answer…" sends on ⏎. Never "Accept recommendation": the block above says what it is. Moving decision: card at 70 %, `AChip(neutral)` "moving → box-b", primary "Queue", field placeholder "Answer after the move…", then `AChip(warn)` "queued" with tooltip "Sent when the move finishes · kept across restarts".
-- **Dialog card** (attention outline): `AChip(bad)` "Permission" + `caption` `text2` "review-api · studio"; dialog text `body` (≤ 4 lines + more); options as `secondary` `md` with digit caps; "don't ask again" options are `quiet` with tooltip "Changes this project's settings for the agent"; `quiet` "Terminal ⏎". `login` / `trust` kinds show only "Terminal" and the chip "Login" / "Trust folder". Other-pane dialogs add `AChip(neutral)` "adopts first" with the `Info` "Airship takes over the pane in place; nothing restarts".
+- The detail page for the sidebar's "Needs You" (`tray.full`, badge = open items). A leading-aligned scrolling column (20 pt margins, max 760, 12 pt between cards); the evacuate offer banner sits on top when there is one.
+- **Cards** (`InboxCard`: `controlBackgroundColor`, 1 px separator border, 10 pt radius, 16 pt padding). The **current** card (the selected decision, else the first item) carries an accent border; its primary button is `.borderedProminent` and answers ⌘⏎, and the digits 1–9 choose its alternatives. Every other primary is `.bordered`.
+- **Decision card**: question `.headline` (4 lines, then "Show More"); meta `.subheadline` `.secondary` ("planner · Studio · 3m ago", "nightly-check (external) · …", "· moving to box-b"); a native `DisclosureGroup` "Context"; "Recommended: <text>"; answers as buttons in a flow ("Accept" / "Queue" while moving, then the alternatives); a rounded `TextField` "Answer…" that sends on ⏎ with a "Send" button once typed. A moving decision draws at 70 %; a queued answer shows "Queued · sent when the move finishes" in orange.
+- **Dialog card**: an orange `exclamationmark.bubble.fill` label with the kind ("Permission"), meta "review-api · Studio · 1m ago" (+ "adopts the pane first" for other panes), the dialog text, its options as `.bordered` buttons (a "don't ask again" option's tooltip: "Changes this project's settings for the agent") and "Open Terminal". Login and trust dialogs offer only the terminal.
+- Nothing to answer: `ContentUnavailableView` "Nothing Needs You" with "New Agent"; nothing running: "Nothing Running" with New Agent (prominent) · Take the Tour · Add a Machine… (Take the Tour is prominent when no runtime is found); no hosts: "No Machines" with "Set Up This Mac".
 
-### 6.3 Moves strip
+### 6.3 Moves
 
-Only with terminal-state moves. `micro` "MOVES", then 36 h rows: `warnDot` / `badDot` mark, name `bodyMedium`, state `AChip` ("frozen" bad, "rolled back" warn, "cleanup pending" warn), `caption` `text2` "box-a → box-b · verify", a `sm` `Info` holding the full explanation (the `app.md` §9.4 sentences verbatim), and `sm` `quiet` actions: rolled back → "Retry" · "Another host ⌄" (⇧⌘M, the move chord); frozen → "Retry" · "Bring back…" (⌥⌘B; plus "returns by itself at 14:32" in `caption` when `self_heal_at`); release pending → "Finish". Rows are focusable: ⏎ runs the primary (Retry / Finish), Space or ⌘I opens Details. "Details" is in the row's context menu, Space, and the palette; "Copy remedy" carries ⇧⌘C; the row's menus show every key. The stepper in Move details draws pending phase labels in `text3` (rings stay `text4`); the phase of the last non-terminal event is the one in progress (arc) even when it already has a timing entry. "Bring back…" opens a `narrow` sheet (§6.12), not an alert.
+The detail page for "Moves" (`arrow.left.arrow.right`, badge = moves that need you). A native `Table`: **Unit** (an orange `exclamationmark.triangle.fill`, red `exclamationmark.octagon.fill` when frozen, `arrow.right.circle` while running; the app.md §9.4 explanation as tooltip) · **Route** ("Box A → Box B") · **State** ("Frozen at verifying" red, "Rolled back at starting" / "Cleanup pending" orange, "Moving · copying") · **Updated** ("4m ago", "back at 14:32" for a self-healing frozen move) · **Actions**, one small `.bordered` control per row, a pull-down whose click runs the primary action: rolled back → Retry (menu: Another Host ›, Details); frozen → Retry (menu: Bring Back…, a `narrow` sheet §6.8, and Details); cleanup pending → Finish; running → Details. Stuck moves sort first. Double-click or ⏎ opens Details; the row menu adds Copy Remedy (⇧⌘C). Empty: "No Moves".
 
-### 6.4 Host section
+### 6.4 Sidebar: hosts and units
 
-Header per §3.11. `more` menu (also right-click): Permissions… ⌥⌘P · Models… ⌥⇧⌘, · Doctor ⇧⌘D · Reap finished lanes ⌥⌘⌫ · ─ · Evacuate… ⌥⌘E · Remove host…. Framework warning: `ABanner(warn)` under the header: "Framework unavailable · core only" + `Info` ("'mine' was not found on box-a, so lane roles are off until it is installed or compatible") + `quiet` "Settings". Drop state: the header gains an `AChip` on the right: "checking…" (neutral + 10 pt arc), "drop to move" (info), "drop to move · 2 warnings" (warn), "waits: merge in progress" (warn), or the first fail title (bad) with the section at 40 %; the section fill becomes `accentSoft` while targeted. Arriving rows are ghosts with a hollow mark and `caption` "from box-a · verifying". Unreachable: dashed dot, "not reporting · 40 s", rows stale. Empty host among busy ones: one `caption` `text3` row "No units" at x = 48; when every host is empty the single `EmptyBlock` (§6.7) speaks for all of them and no host prints "No units".
+- Top section: Needs You · Moves · History, each a `Label` with an SF Symbol and a `.badge`.
+- Then one collapsible `Section` per host (order from inventory). **Header**: the host's label and its permission mode as a symbol and word, always visible: `hand.raised` "Asks first", `checkmark.shield` "Auto-review" (`.secondary`), `exclamationmark.triangle.fill` "Unattended" (orange). A pending or degraded policy adds an orange `exclamationmark.circle` with the reason. Tooltip: id, "this Mac", memory free, slots. Right-click: Permissions… ⌥⌘P · Models… ⌥⇧⌘, · Doctor ⇧⌘D · Reap Finished Lanes ⌥⌘⌫ · ─ · Evacuate… ⌥⌘E · Remove Host…. Dropping a unit on the header (or a row) moves it there.
+- Notices under the header, each one line: "Not reporting · 40s" (orange, only while the feed itself is up), the host's error, "Framework unavailable" (tooltip with the reason; right-click opens Framework settings), and while a unit is dragged the drop verdict ("Drop to move · 1 warning" orange, "Cannot move here" red, "Waits: …", "Checking…").
+- Units: each orchestrator, with the lanes and agents it started (`unit.parent`) nested in a `DisclosureGroup`, then the remaining lanes and agents, each by name. Arriving moves show as secondary rows with a hollow mark. "No units" marks an empty host among busy ones. Then "Other Panes" (`rectangle.dashed`, collapsed, badge = count, "40+" when truncated).
 
 ### 6.5 Unit row
 
-Per §3.11. Line 2 = `reason` or `last_message`; idle age appended only when there is no reason. Right block: context meter when `caps.refresh` (36 × 3, `border` track, `accent` fill, `warnDot` above 85 %, `badDot` at the limit; tooltip "182K of 700K · refresh at limit (derived 70 %)") and age `caption` `text3`. Chips in order: framework chips (generic), permission ("unattended · restarts at idle", "exceeds host", "degraded"; warn), "model change at idle" (info), `model_warning` (warn), move badge (warn/bad; hover popover is the §6.12 phase stepper), "from box-a" (neutral, 10 min), `move_notes[]` (info). Hover popover after 600 ms: activity title + meaning, runtime · model · effort · ctx, session id (`mono`, click copies), started, cwd (middle-truncated), and every chip that did not fit.
+One line: the status mark (§3.9) as the row's icon, the name (`.primary`, `.secondary` while the host is stale, 55 % while moving or dragged), and on the right either an orange count of what it waits on you for (its open decisions plus a blocking dialog) or its age in `.secondary` monospaced digits; ⌘ held shows ⌘1–⌘9 there instead. Reason, last message, runtime · model · effort · context and every chip (framework, permission mismatch, pending model change, model warning, move, arrival) live in the tooltip and the Details popover (⌘I, the toolbar's ⓘ): activity and meaning, specs, a context meter, the session id (Copy), started, folder and the chips.
 
-Context menu: Open terminal ⏎ · Send message… ⌘⏎ · Details Space · Model & context… ⌥⌘, · Refresh context ⌥⌘R · Auto nudges ✓ ⌥⌘A · Restart ⌃⌘R · Rename… ⇧⌘R · Move to › ⇧⌘M · Copy name ⌘C · ─ · Stop ⌃⌘. · Close to history ⌘⌫. Stop and Close arm the row's inline confirm: line 2 becomes "Stop planner?  ⏎ confirm · ⎋ cancel" in `badFg` for `m.arm`; ⌘. disarms like ⎋ and never arms anything (§8.4).
+Context menu: Open Terminal ⌘O · Send Message… ⌘⏎ · Details ⌘I · Model & Context… ⌥⌘, · Refresh Context ⌥⌘R · Auto Nudges ✓ ⌥⌘A · ─ · Restart ⌃⌘R · Rename… ⇧⌘R · Move To › · Move Details · Copy Name · ─ · Host Permissions… ⌥⌘P · ─ · Stop ⌃⌘. · Close to History ⌘⌫. Stop and Close confirm with a second press (the toast names the verb, §3.1); ⌘. only cancels (§8.4).
 
 ### 6.6 Other panes and history
 
-`ADisclosure`s "Other panes · 3" (suffix "· 40 of 61" when truncated) and "History · 7", side by side when both exist and the column is ≥ 380. Pane rows: mark, title `body`, `last_line` `monoCaption` `text3`; menu: Attach ⏎ · Adopt ⌘⏎ · Adopt as orchestrator… ⇧⌘⏎ · Move to › ⇧⌘M; disabled items carry `adoptable.reason` as tooltip. History rows: name `text2`, "closed 2h ago" `caption` `text3`; hover reveals "Resume" `sm` `secondary` (⏎; disabled with the entry's tooltip when not resumable) and "Forget" `sm` `AConfirm` (⌘⌫).
+Pane rows (under "Other Panes"): mark, title, `last_line` in `.secondary` monospaced; selecting one attaches. Menu: Attach · Adopt · Adopt as Orchestrator… · Move To › · Details; disabled items carry `adoptable.reason`. **History** is a page: a `Table` of closed units on every host, newest first — Name (✓ or a red ✗ for a failed exit; the last line as tooltip) · Host · Closed · Actions (Resume, disabled when not resumable; Forget, a second press confirms). Double-click resumes. Empty: "No History".
 
 ### 6.7 Empty states
 
-- Initialized, no units: hosts render (without "No units" rows), then an `EmptyBlock` after the last host: "Nothing running" / "Start an agent, or take the tour with a stub runtime" / `primary` "New agent ⌥⌘N" · `secondary` "Take the tour ⌘T" · `secondary` "Add a machine ⌥⇧⌘N", in one row from ~520 pt. With no runtime detected, "Take the tour" is the primary. The tour streams its `check` events into a `CheckList` in a `default` sheet with "Keep" and "Done".
-- No hosts (defensive): "No machines" / "Set up this Mac" `primary` (runs the setup screen).
+Per §6.2: `ContentUnavailableView` in the detail; the sidebar still lists every host (without "No units" rows when all are empty).
 
 ### 6.8 Sheets
 
@@ -494,7 +470,7 @@ Evacuate offer: `ABanner(warn)` above Needs-you: "Evacuate this Mac?" `small` wi
 - **Host**: Permissions… ⌥⌘P · Models… ⌥⇧⌘, · Doctor ⇧⌘D · Reap Finished Lanes ⌥⌘⌫ · ─ · Evacuate… ⌥⌘E · Remove….
 - **Needs You**: Accept ⌘⏎ (router-scoped: Send Message owns the menu equivalent) · Accept All ⇧⌘A · Next ⌥⌘J · Previous ⌥⇧⌘J.
 - **Go**: Search ⌘K · Filter ⌘F · Focus List ⌥⌘← · Focus Terminal ⌥⌘→ · Next Unit ⌥⌘↓ · Previous Unit ⌥⌘↑ · Unit 1–9 ⌘1–9 · Host 1–7 ⌥⌘1–7.
-- **View**: Appearance › System ⌃⌘1 / Light ⌃⌘2 / Dark ⌃⌘3 · Show Terminal ⌃⌘T · Show Explorer ⇧⌘E · Reconnect ⌘R · Bigger ⌘= · Smaller ⌘− · Actual Size ⌘0 · ─ · Enter Full Screen ⌃⌘F.
+- **View**: Show/Hide Sidebar ⌃⌘S (`SidebarCommands`) · Appearance › System ⌃⌘1 / Light ⌃⌘2 / Dark ⌃⌘3 · Show Terminal ⌃⌘T · Show Explorer ⇧⌘E · Reconnect ⌘R · Bigger ⌘= · Smaller ⌘− · Actual Size ⌘0 · ─ · Enter Full Screen ⌃⌘F.
 - **Window**: Minimize ⌘M · Zoom · ─ · Settings… ⌘, (standard list).
 - **Help**: Keyboard Shortcuts ⌘/ · Take the Tour ⌘T · Airship Help (airship.party/docs).
 
@@ -515,7 +491,7 @@ Goal: downloaded DMG → first running agent in three clicks when Python and a l
 
 ### 7.2 The screen
 
-Replaces the list content (header and footer hidden); max width 400, top inset 40, left-aligned.
+Replaces the whole window (no sidebar or toolbar; the title reads "Set Up Airship"); a leading-aligned column, max width 520, 20 pt margins, native buttons (`.borderedProminent` primary ⌘⏎, Check Again ⌘R).
 
 ```
 ▬  (mark 24)
@@ -704,12 +680,12 @@ Resolutions:
 
 - Files: `DesignSystem/` (§3, including `AppIconManager.swift` and `AppIconPicker.swift`), `Icon/Mark.swift` (symlinked as `DesignSystem/BrandMark.swift`), `Icon/render.swift`, `Resources/AppIcons/`, `brand/`, `Resources/cli/{airship.pyz,SHA256SUMS,install.sh}` staged by `build.sh` from `dist/`, `Setup.swift` (replaces `Onboarding.swift`), a `Settings` scene with `AppearancePane`.
 - Appearance: `UserDefaults("appearance")` ∈ {system, light, dark} → `NSApp.appearance = nil | .aqua | .darkAqua`, applied before the first window; `AIRSHIP_APPEARANCE` overrides it in previews; the terminal theme follows.
-- Selection model: one `PanelSelection` owned by `ShellState.shared.panel`; `ShellState.selection: RowID?` is a view of it (`RowID.key` round-trips to the rows' string ids), so the rows, the router and the menu bar move and read the same selection. `KeyRouter` owns ↑↓ ⌘↑ ⌘↓ and checks `window.firstResponder` and the focused row before routing action keys; the terminal and text fields never see list keys. Previews: `main-selected` plays ↓ ↓ through the router and must differ from `main`.
+- Selection model: one `PanelSelection` owned by `ShellState.shared.panel`; `ShellState.selection: RowID?` is a view of it (`RowID.key` round-trips: units, panes, history, decisions, hosts and the sidebar pages). The sidebar's `List(selection:)` shows what the detail shows (`ShellState.shownKey`) and selecting a row calls `ShellState.activate`, which drives the detail (a unit or pane opens its terminal, a page shows it). `KeyRouter` routes ↑↓ ⌘↑ ⌘↓ through `PanelSelection.order` (unit and pane rows in visual order) unless the sidebar's outline view is first responder, which moves its own selection; it checks `window.firstResponder` before routing action keys, so the terminal and text fields never see list keys. Previews: `main-selected` plays ↓ ↓ through the router and must differ from `main`.
 - `KeyRouter` holds the single `[Shortcut: Action]` table; menus, context menus, palette caps, tooltips and the ⌘/ sheet are generated from it.
 - Identifiers: bundle id `party.airship.app`; every reverse-DNS label derives from it (`party.airship.app.tmux`).
 - Previews: `AIRSHIP_SETUP=<row>`, `AIRSHIP_ICON=<id>`, `AIRSHIP_APPEARANCE`, `AIRSHIP_WIDTH`.
-- Tests: `PaletteTests` asserts every pair in §2.1; `DesignSystemTests` greps `app/Sources` and fails on `.bordered`, `.borderedProminent`, `.borderless`, `.link`, `.roundedBorder`, `Picker(`, `Toggle(`, `DisclosureGroup(`, `ProgressView(`, `.alert(`, `Image(systemName:` outside `DesignSystem/` (a `Toggle` inside a native context menu in `PanelKeys.swift` is AppKit's check-mark item and is allowed), and fails on any raw `Button` outside `DesignSystem/` except the menu bar, native context-menu items and `ShortcutKey`; `ShellShortcutTests` asserts the table has no duplicate keys per scope, no duplicate menu equivalents, none from §8.4, the audit's resolutions and a key for every action; `Tests/test_menu.py` runs `AIRSHIP_DUMP_MENU=1` against the built binary; previews fail on `LayoutAssert` violations (a Settings control wider than its column) and when Settings is not 720 wide; an icon test loads all six `Resources/AppIcons/*.icns` and asserts that applying one never touches the bundle (§4.4 explains why Finder keeps the default).
-- Acceptance: every screen in §6 and §7 rendered light and dark at 360×480, 440×760, 1040×760 and 1440×1000 with the synthetic fixtures — no clipped text, no horizontal scroll, no stock control, no SF Symbol, no emoji; the fresh-machine run (throwaway `HOME`, Python present) reaches a terminal in three clicks; the icon picker survives relaunch.
+- Tests: `PaletteTests` asserts every pair in §2.1; `DesignSystemTests.testShellUsesNativeChrome` asserts the window is a `NavigationSplitView` with `SidebarCommands` and `.searchable`, keeps its title bar, the sidebar is a `.sidebar` `List(selection:)`, and nothing uses `.alert(`; `ShellShortcutTests` asserts the table has no duplicate keys per scope, no duplicate menu equivalents, none from §8.4, the audit's resolutions and a key for every action; `Tests/test_menu.py` runs `AIRSHIP_DUMP_MENU=1` against the built binary; previews fail on `LayoutAssert` violations (a Settings control wider than its column) and when Settings is not 720 wide; an icon test loads all six `Resources/AppIcons/*.icns` and asserts that applying one never touches the bundle (§4.4 explains why Finder keeps the default).
+- Acceptance: every screen in §6 and §7 rendered light and dark at 820×540 and 1440×1000 with the synthetic fixtures — native sidebar, toolbar and controls, one-line sidebar rows, nothing centred but empty states, 16–20 pt margins, no clipped text, no horizontal scroll, no emoji; the fresh-machine run (throwaway `HOME`, Python present) reaches a terminal in three clicks; the icon picker survives relaunch.
 
 ---
 

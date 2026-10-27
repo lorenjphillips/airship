@@ -13,7 +13,7 @@ Scope: macOS 15+, distributed as a signed and notarized GitHub Releases DMG or b
 ## 1. Principles
 
 1. **Thin client.** The app spawns only the local CLI. It never runs `ssh`, `tmux`, `git` or `gh` itself. The one exception is `Airship --tmux-server`, the launchd helper in §11. The Explorer (§11.3) reads this Mac's own disk to draw a file tree; it never lists or copies anything on another host (uploads go through `airship upload`).
-2. **Small is the feature.** One window: a sidebar list with an optional embedded terminal on the right. A Settings window and sheets. Nothing else.
+2. **Small is the feature.** One native window: a source-list sidebar and a detail its selection drives (a unit's embedded terminal, or the Needs You, Moves and History pages). A Settings window and sheets. Nothing else.
 3. **Every field is optional.** `Model.swift` decodes `airship/v1` with every property optional and unknown keys ignored. A missing field hides that part of the UI and never fails decoding.
 4. **Branch on strings, not numbers.** The app reacts to `error.code` and `error.details.outcome`, never to numeric exit codes.
 5. **Nothing silent.** Every failed action shows the envelope's `message` and `hint`, with a "Copy command" button whenever the hint contains a command.
@@ -88,30 +88,30 @@ Moves, evacuations and adopts that wait (`adopt --wait`) run detached. The app p
 ## 3. Window layout
 
 ```
-┌───────────────────────────────┬──────────────────────────────────────┐
-│ Needs you (2)                 │  planner · box-a            ↻  ✕     │
-│  ▸ decision card              │                                      │
-│  ▸ dialog card                │   embedded terminal (Ghostty)        │
-│ studio · this Mac  [Asks first]│   running: airship attach box-a:planner│
-│  ● planner        idle  42%   │                                      │
-│  ◌ build-42       working     │                                      │
-│  Other panes · 3   History · 7│                                      │
-│ box-a  [! Unattended]  ▮▮▯ mem│                                      │
-│  …                            │                                      │
-│ + Orchestrator + Lane + Agent │                                      │
-│ 1 host unattended             │                                      │
-└───────────────────────────────┴──────────────────────────────────────┘
+┌ ● ● ●  ▯ ─────────────┬ planner ──────────────── ▯ ⓘ ↻ ⇥ ◼   + ⌄  ⌕ ┐
+│ ⌕ Filter              │ Studio · Working 2m · Checking the test suite │
+│ ▤ Needs You         3 │                                               │
+│ ⇄ Moves             3 │   embedded terminal (Ghostty)                 │
+│ ⟲ History             │   running: airship attach studio:planner      │
+│ Studio ✋ Asks first   │                                               │
+│ ⌄ ◐ planner         1 │                                               │
+│     ● build-auth   2m │                                               │
+│   ◎ docs-agent     2m │                                               │
+│ › ⬚ Other Panes     1 │                                               │
+│ Box B ⚠ Unattended    │                                               │
+└───────────────────────┴───────────────────────────────────────────────┘
 ```
 
-- The title bar is hidden and the list runs up under it. The terminal pane opens on row click and closes with ⌘W; closing only detaches.
-- Text is 13 pt for rows and 11 pt for metadata, with monospaced digits. The only borders are hairlines and the decision card.
-- When the sidebar is narrow, footer labels shorten, then collapse into one "New" menu.
+- A `NavigationSplitView` with a unified toolbar. The sidebar (220–380 pt, ideal 260) lists Needs You, Moves and History, then one collapsible section per host whose header carries the permission mode; units are one line each, lanes nested under the orchestrator that started them (`unit.parent`). View › Show/Hide Sidebar is ⌃⌘S.
+- The selection drives the detail. A unit or other pane opens its terminal (closing it, ⌘W, only detaches); a page shows the inbox or a table. The window title is the selection's name, the subtitle its host and state.
+- The toolbar carries the open unit's actions (Explorer, Details, Restart, Move, Stop), New (⌘N, with a menu of kinds) and Search (⌘K). The sidebar's search field (⌘F) narrows everything by name.
+- System text styles and semantic colours throughout (13 pt body, 11 pt metadata, monospaced digits). Orange means attention or unattended; detail pages are leading-aligned with 20 pt margins (system.md §5).
 
 ---
 
 ## 4. First run and empty states
 
-The app checks these in order and shows the first one that fails as a full-sidebar state. Each state has one primary button and a "Check again" button.
+The app checks these in order and shows the first one that fails as a full-window setup screen. Each state has one primary button and a "Check again" button.
 
 | # | Condition | Screen | Primary action |
 |---|---|---|---|
@@ -119,7 +119,7 @@ The app checks these in order and shows the first one that fails as a full-sideb
 | 2 | CLI too old or schema mismatch | "Update the CLI (found 0.9.2, needs ≥ 1.0)" | Copy update command |
 | 3 | `airship doctor --json` reports fail `tmux.missing` or `tmux.version` | "tmux not found" / "tmux 3.2 or newer needed", with the remedy from the check. This replaces the old spin loop. | Check again |
 | 4 | Not set up (`airship doctor --json` reports fail `init.missing`: no `$AIRSHIP_HOME` layout or no scheduler entry) | "Set up this Mac". The body explains that it creates `~/.airship`, installs the tick scheduler, and that agents will **ask before running commands**; unattended stays off. A toggle, on by default, reads "Host the tmux server from Airship.app (stops repeated macOS privacy prompts)". | **Set up** runs `airship init --json`, then `airship server rehost app --json` if the toggle is on. The app combines `init.data.files_outside_home` and `server rehost.data.files_outside_home` to list every file written outside `~/.airship`. |
-| 5 | Initialized, no units on any host | A normal host list, plus an inline card: "Nothing running yet." | **Start an agent** (opens + Agent) · **Take the tour** (`airship tour --json`, using the stub runtime) · **Add a machine** (§5.3) |
+| 5 | Initialized, no units on any host | A normal host list in the sidebar; the detail shows "Nothing Running". | **New Agent** · **Take the Tour** (`airship tour --json`, using the stub runtime) · **Add a Machine** (§5.3) |
 
 Login at startup is off by default. It is a toggle in Settings → General.
 
@@ -130,13 +130,13 @@ Login at startup is off by default. It is a toggle in Settings → General.
 ### 5.1 Host list
 - The section order comes from `host ls --json`, which follows config order. The app's own host is marked "this Mac" and comes first. The legacy alias-to-host mapping is gone; ids and labels come from inventory.
 - Each section shows:
-  1. **Header:** the label (and the id if it differs), the reachability glyph, a memory meter from `metrics.mem_free_pct` that turns red below 15 %, capacity `2/4 · heavy 1/1` from status, and the **permission badge** (§7).
-  2. **Units,** grouped Orchestrators, then Lanes, then Agents (by `role`), each sorted by name.
+  1. **Header:** the label and the **permission mode** (§7) as a symbol and word, always visible; the id, "this Mac", memory free (`metrics.mem_free_pct`) and capacity (`2/4 · heavy 1/1`) are its tooltip.
+  2. **Units,** each orchestrator followed by the units it started (`parent`, nested), then the remaining lanes and agents, each sorted by name.
   3. **Arriving** rows for moves heading to this host.
-  4. **Other panes · N,** collapsed (§6.4).
-  5. **History · N,** collapsed. Click resumes (`history resume <id> --host h`, then opens the terminal); the trash icon forgets (`history forget <id>`).
-- **Header menu:** Permissions…, Models & context…, Evacuate <host>…, Run doctor, Reap finished lanes (`reap --host h`), Remove host….
-- **Unreachable host:** after 2 missed intervals every glyph turns dashed and the header reads "not reporting · 40 s". The last frame stays visible, dimmed.
+  4. **Other Panes · N,** collapsed (§6.4).
+- **History** is a sidebar page: every host's closed units in a table, newest first. Resume runs `history resume <id> --host h`, then opens the terminal; Forget (a second press confirms) runs `history forget <id>`.
+- **Header menu** (right-click): Permissions…, Models…, Doctor, Reap finished lanes (`reap --host h`), Evacuate…, Remove host….
+- **Unreachable host:** after 2 missed intervals every glyph turns dashed and the section shows "Not reporting · 40 s". The last frame stays visible, dimmed.
 
 ### 5.2 Framework banner
 A banner across the list top appears when `status.framework.warnings[]` contains `framework_missing` or `framework_incompatible`: "Framework 'mine' not found on box-a: running core only (no lane roles)". It has an "Open Settings" link.
@@ -154,19 +154,20 @@ A confirm sheet ("Stops showing box-a. Units on box-a keep running.") runs `airs
 ## 6. Rows
 
 ### 6.1 Unit row
-`[glyph] name  secondary-text  chips…  ctx meter`
+`[glyph] name ………… age | attention count` — one line.
 
-- **Secondary text:** `reason`, or else `last_message` truncated to one line, with an age ("4m") when it is idle.
+- **Right:** the number of things the unit waits on you for (its open decisions and its blocking dialog) in orange, else its age ("4m") while working, idle or asked.
+- **Tooltip and Details popover (⌘I, the toolbar's ⓘ):** `reason` or `last_message`, then the specs and chips below; the row draws none of them.
 - **Chips,** in order:
   1. framework chips (`unit.framework.chips[]`, rendered generically from `text`, `tone`, optional `url` and `hint`; the app never learns what a PR is);
   2. a permission chip, only when `permissions.matches_host == false`: "unattended · restarts at idle", "exceeds host" or "degraded";
   3. a `pending` chip ("model change at idle");
   4. a `model_warning` chip (amber);
   5. move chips (§9.4).
-- **Context meter:** shown for units with `caps.refresh`, as `ctx_tokens / ctx_limit` in a thin bar. The tooltip reads "182K of 700K · refresh at limit (derived 70 %)".
+- **Context meter:** in the Details popover for units with `caps.refresh`, as `ctx_tokens / ctx_limit`: "182K of 700K · refresh at limit (derived 70 %)".
 - **Hover tooltip:** activity title and meaning, runtime, `<model> · effort · ctx limit`, session id (copyable), started, cwd.
 - **Context menu:** Open terminal · Send message… · Model & context… · Refresh context (refresh units) · Restart · Rename… · Move to ▸ <hosts> · Auto nudges on/off (refresh units) · Stop · Close to history.
-  - Stop and Close are destructive and confirm inline ("Stop planner? ⏎"); there is no modal.
+  - Stop and Close are destructive and confirm with a second press ("Stop planner?" in a toast); there is no modal.
 - **Command mapping** (all take `--host <h> --json`):
 
 | Action | Command |
@@ -198,7 +199,7 @@ The glyph is kept from the source app, mapped from `activity`. Shape differs as 
 The ⌘/ sheet includes `StatusLegend`.
 
 ### 6.3 Needs you
-Pinned above the hosts. It lists every open decision, then every `blocked{}` unit or agent `other` row, oldest first.
+The sidebar's first page (badge = open items) and the detail when nothing else is selected: a leading-aligned column of cards (max 760 pt). It lists every open decision, then every `blocked{}` unit or agent `other` row, oldest first. The current card (the selected decision, ⌥⌘J / ⌥⇧⌘J, else the first) answers ⌘⏎ and the digit keys.
 
 **Decision card** (from `host.decisions[]`):
 - **Content:** the question; the asker ("planner on box-a", or "external: nightly-check" for `--as` askers); age; context, collapsible; options as chips; a free-text field.
@@ -217,7 +218,7 @@ Pinned above the hosts. It lists every open decision, then every `blocked{}` uni
 - `login` and `trust` kinds offer only "Open terminal".
 
 ### 6.4 Other panes
-- **"Other panes · N"** is collapsed by default and styled secondary. Rows come from `host.other[]`.
+- **"Other Panes · N"** is a collapsed disclosure under the host's units. Rows come from `host.other[]`; selecting one attaches.
 - Rows have no ✕ and no rename. Rows with a `runtime` show the full glyph; the rest show the `running`/`shell` glyph and `last_line`.
 - **Context menu:** Attach · Adopt (`adopt <server>:<pane> --in-place --host h`) · Adopt as orchestrator… · Move to ▸ (adopt plus move, one operation, per `moves.md`). The menu items are disabled with `adoptable.reason` as the tooltip when they don't apply.
 - **Adopt as orchestrator…** opens a sheet: "Restarts this Claude on the same conversation inside Airship once it is idle. Anything typed but not sent stays put until then." It has a name field. It runs `adopt … --reparent --role orchestrator --as NAME --wait 14400 --json` detached (§2.5). The row shows "adopting · waiting for idle".
@@ -388,8 +389,8 @@ macOS charges privacy checks in a pane to the process that started its tmux serv
 - Settings → General shows `status.tmux.server.hosted_by`, and "switches when the server next starts" when `rehost_pending` is set.
 
 ### 11.3 Explorer and file drops
-- **⇧⌘E** (View › Show Explorer, the terminal header's `sidebar` button, the palette) toggles a file tree of this Mac between the list and the terminal, 248 pt wide. It is remembered across launches and shows only while the window is wide enough for a 300 pt sidebar, the Explorer and a 516 pt terminal.
-- It is rooted at the home folder (or `/` when the open unit's `dir` lies outside it). When the open unit runs on the local host, the folders from the root down to its `dir` are expanded, that row is highlighted with a chip carrying the unit's name and scrolled to the middle; hidden folders on that path always show. Other hidden items show on "Show hidden files" (the header's `more` menu); `.git` and `.DS_Store` never do. Expanded folders re-list every 3 s while the Explorer shows.
+- **⇧⌘E** (View › Show Explorer, the toolbar's Explorer toggle, the palette) toggles a file tree of this Mac in the window's inspector column (200–420 pt, ideal 260) beside the terminal. It is remembered across launches.
+- It is rooted at the home folder (or `/` when the open unit's `dir` lies outside it). When the open unit runs on the local host, the folders from the root down to its `dir` are expanded, that row is highlighted with a chip carrying the unit's name and scrolled to the middle; hidden folders on that path always show. Other hidden items show on "Show Hidden Files" (the root's `…` menu); `.git` and `.DS_Store` never do. Expanded folders re-list every 3 s while the Explorer shows.
 - Click a folder to expand it, double-click a file to open it. Every row drags out as a file URL. The row menu: Insert Path in Session · New Agent Here… (the New sheet on the local host with this folder) · Open · Reveal in Finder · Copy Path.
 - **Drops.** The terminal surface accepts file URLs from the Explorer or Finder. For a unit on the local host the paths are typed into the session the way Terminal types a drop (shell-special characters backslash-escaped, space-separated, a trailing space). For a unit on another host the app runs `airship upload <files…> --host <h> --json` first and types the returned `paths` (on the host, under `$AIRSHIP_HOME/uploads/`); "Uploading <file> to <host>…" shows meanwhile and a failure toasts with its hint and command.
 
@@ -534,19 +535,19 @@ required screen/size matrix are defined in the design system.
 | `AIRSHIP_FIRSTRUN=<1-5>` | first-run gate override in `Store.launch` (the `setup-*` screens set the same state) |
 | `AIRSHIP_EXPLORER=1` | start with the Explorer open (§11.3) |
 
-**Preview screens** (`AIRSHIP_PREVIEW_SCREEN`). Window screens use 360×480 (`small`), 440×760 (`default`) or 1440×1000 (`large`); wide ones (terminal) 820×480 / 1180×800 / 1440×1000. Sheets, Settings and pages render at their natural size; sheets at `large` are staged over the main window on a scrim. `AIRSHIP_WIDTH` / `AIRSHIP_HEIGHT` pin any screen.
+**Preview screens** (`AIRSHIP_PREVIEW_SCREEN`). Window screens render the whole window (title bar, toolbar, sidebar and detail) at 820×540 (`small`), 1180×760 (`default`) or 1440×1000 (`large`), drawn as the active window with the default blue accent whatever the rendering Mac is set to. Sheets, Settings and pages render at their natural size; sheets at `large` are staged over the main window on a scrim. `AIRSHIP_WIDTH` / `AIRSHIP_HEIGHT` pin any screen; `AIRSHIP_SIDEBAR_HIDDEN=1` starts with the sidebar hidden.
 
 | Screen | Kind | Shows |
 |---|---|---|
-| `main`, `main-numbers`, `main-stale`, `main-evacuate`, `main-drag`, `main-filter`, `main-selected` | window | the list; number caps; feed down; evacuate banner; a unit being dragged (Needs you and Moves cleared so two hosts fit); the ⌘F filter; the keyboard selection after ↓ ↓ |
-| `decisions`, `empty`, `toast`, `toast-error` | window | Needs you with the first decision focused; nothing running; success toast; error toast with hint and command |
-| `setup-cli`, `setup-update`, `setup-tmux`, `setup-init` | window | the first-run states (CLI missing, CLI too old, tmux missing, init pending) |
-| `terminal`, `terminal-ended`, `terminal-explorer` | window (wide) | the terminal pane; the pane after attach ended; the Explorer open on the unit's folder (a synthetic project under the throwaway HOME) |
+| `main`, `decisions`, `main-numbers`, `main-stale`, `main-evacuate`, `main-drag`, `search`, `main-selected` | window | Needs You beside the sidebar; the second decision selected (its card answers ⌘⏎); ⌘ held; feed down; the evacuate offer; a unit being dragged; the sidebar search narrowing everything; ↓ ↓ through the router selecting a unit and showing its terminal |
+| `moves`, `history`, `empty`, `all-clear`, `toast`, `toast-error` | window | the Moves table; the History table; nothing running; nothing needs you; success toast; error toast with hint and command |
+| `setup-python`, `setup-location`, `setup-cli`, `setup-update`, `setup-tmux`, `setup-init` | window | the first-run states (Python missing, app outside Applications, CLI missing, CLI too old, tmux missing, init pending) |
+| `terminal`, `terminal-explorer`, `sidebar-hidden`, `terminal-ended` | window | a unit's terminal with its toolbar actions; the Explorer inspector open on the unit's folder (a synthetic project under the throwaway HOME); the sidebar hidden; the terminal after attach ended |
 | `palette`, `palette-query`, `palette-empty` | window | ⌘K with an empty query, a ranked query, no matches |
 | `shortcuts`, `permissions`, `permissions-unattended`, `models-unit` | sheet | ⌘/ reference; Permissions (Asks first host; Unattended host); Model & context for a unit (host defaults live in Settings → Models) |
 | `new-orchestrator`, `new-lane`, `new-agent`, `add-host` | sheet | the create forms; Add a machine |
 | `move-preflight`, `move-progress`, `move-failure`, `evacuate` | sheet | Move sheet with the preflight report; move details of a running move; details of a frozen move; Evacuate |
-| `send`, `rename`, `adopt`, `checks` | sheet | Send message; Rename; Adopt as orchestrator; Doctor checks |
+| `send`, `rename`, `adopt`, `remove-host`, `bring-back`, `checks` | sheet | Send message; Rename; Adopt as orchestrator; Remove a machine; confirm a frozen move's rollback; Doctor checks |
 | `settings-general`, `settings-appearance`, `settings-hosts`, `settings-models`, `settings-framework`, `settings-about` | settings | each Settings pane |
 | `quit-hud` | page | the Hold ⌘Q to Quit HUD mid-hold (system.md §3.19), on `raised` since the blur can't be snapshotted |
 | `icon-picker`, `design-system`, `states` | page | the app icon picker; every token and component (`DesignSystem/Gallery.swift`); error, empty and loading blocks |
@@ -581,9 +582,9 @@ The predecessor's sources (`app/Sources/<P>`, written with the `<P>` placeholder
 | Store.swift | rewrite | Store.swift | State from the Feed. Actions via `CLI.run`. Health and badge logic kept. Removed: external-terminal launchers, the dev-repo opener, the `gh pr list` loop, the usage loop, the labels map and the local tmux paths. |
 | Model.swift | rewrite | Model.swift | Decodable `airship/v1`: envelope, host, unit, other, decision, blocked, history, move, permissions, tmux, framework chips, checks. All optional. |
 | Activity.swift | keep | Activity.swift | Add `starting` and `moving`, drop the old-host fallbacks, use the new palette tokens. |
-| PanelView.swift | keep layout, rewrite bindings | PanelView.swift | Host sections from inventory, role groups, permission badge, generic chips, ctx meter, history block, footer unattended count. |
+| PanelView.swift | rewrite | Sidebar.swift, DetailPanes.swift | The native shell: a `.sidebar` `List` (pages, host sections from inventory with the permission mode, one-line unit rows nested by `parent`, other panes) and the detail pages (Needs You inbox, Moves and History tables, empty states). |
 | DecisionsView.swift | keep | DecisionsView.swift | `answer … --operator`, asker label, moving state with the answer queue. Add `DialogCard` (§6.3). |
-| (new) | new | OtherPanes.swift | Other panes group, adopt actions, adopt-as-orchestrator sheet. |
+| (new) | new | UnitSheets.swift | Adopt-as-orchestrator, Send and Rename sheets (pane rows live in Sidebar.swift). |
 | (new) | new | PermissionsSheet.swift | §7: badge, sheet, typed confirmation, undo toast. |
 | (new) | new | ModelPickers.swift | §8: Settings → Models, chip popover, unit popover. |
 | NewLaneView.swift | rewrite | NewUnitView.swift | One create panel for three types, driven by `framework describe` and `models defaults` (§12). |
