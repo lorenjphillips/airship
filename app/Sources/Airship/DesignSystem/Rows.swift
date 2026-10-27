@@ -49,7 +49,7 @@ struct ADisclosure<Content: View>: View {
 /// pushes the pane wider (previews assert it through `LayoutAssert`). `stacked` puts the label above a control
 /// that needs the whole pane (the app-icon picker's six tiles in one row).
 struct ASettingsRow<Content: View>: View {
-    static var labelWidth: CGFloat { 180 }
+    static var labelWidth: CGFloat { 160 }
     let label: String
     var info: String? = nil
     /// A `monoCaption` block in the Info popover (a framework setting's raw key).
@@ -76,10 +76,9 @@ struct ASettingsRow<Content: View>: View {
         } else {
             HStack(alignment: alignment, spacing: Space.x12) {
                 HStack(spacing: Space.x4) {
-                    Spacer(minLength: 0)
-                    Text(label).textStyle(.small).foregroundStyle(P.text2).lineLimit(1).multilineTextAlignment(.trailing)
+                    Text(label).textStyle(.small).foregroundStyle(P.text2).lineLimit(1).multilineTextAlignment(.leading)
                     if let info { Info(info, code: code, size: .sm) }
-                }.frame(width: Self.labelWidth, alignment: .trailing)
+                }.frame(width: Self.labelWidth, alignment: .leading)
                 content
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { w in

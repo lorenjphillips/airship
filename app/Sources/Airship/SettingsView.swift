@@ -49,7 +49,7 @@ struct SettingsView: View {
 
     private var rail: some View {
         VStack(alignment: .leading, spacing: Space.x2) {
-            Text("Settings").textStyle(.micro).foregroundStyle(P.text3).padding(.horizontal, Space.x12).frame(height: Space.groupH).padding(.top, Space.x12)
+            Text("Settings").textStyle(.captionMedium).foregroundStyle(P.text3).padding(.horizontal, Space.x12).frame(height: Space.groupH).padding(.top, Space.x12)
             ForEach(Array(Self.panes.enumerated()), id: \.offset) { i, pane in
                 RailRow(title: pane, key: "⌘\(i + 1)", selected: store.settingsTab == pane) { store.settingsTab = pane }
             }
@@ -168,7 +168,7 @@ private struct RailRow: View {
         }
         .padding(.horizontal, Space.x12).frame(height: Space.rowH1)
         .background(selected ? P.active : hover ? P.hover : .clear, in: RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
-        .overlay(alignment: .leading) { if selected { RoundedRectangle(cornerRadius: 1).fill(P.accent).frame(width: 2).padding(.vertical, Space.x8) } }
+
         .contentShape(Rectangle())
         .onHover { hover = $0 }
         .onTapGesture(perform: action)

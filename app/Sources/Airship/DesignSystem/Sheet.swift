@@ -64,14 +64,14 @@ struct ASheet<Content: View, Footer: View>: View {
                     Text(subtitle).textStyle(.caption).foregroundStyle(P.text2).lineLimit(1).truncationMode(.middle)
                 }
             }
-            .padding(.horizontal, Space.gutter).padding(.top, Space.x16).padding(.bottom, Space.x12)
+            .padding(.horizontal, Space.sheetPad).padding(.top, Space.x16).padding(.bottom, Space.x12)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerHeight = $0 }
             Hairline()
             // Keep 40 pt clear above and below; only the body scrolls.
             let limit = max(Space.x40, (presenterHeight ?? Self.presenterWindow?.contentLayoutRect.height ?? 760) - 80 - headerHeight - footerHeight - 2)
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.formGap) { content }
-                    .padding(Space.gutter)
+                    .padding(Space.sheetPad)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .environment(\.aFormFill, true)
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bodyHeight = $0 }
@@ -88,7 +88,7 @@ struct ASheet<Content: View, Footer: View>: View {
             .opacity(busy ? 0.6 : 1)
             Hairline()
             HStack(spacing: Space.controlGap) { footer }
-                .padding(.horizontal, Space.gutter).padding(.vertical, Space.x12)
+                .padding(.horizontal, Space.sheetPad).padding(.vertical, Space.x12)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { footerHeight = $0 }
         }
         .frame(width: frameWidth)
@@ -118,7 +118,7 @@ struct ASheet<Content: View, Footer: View>: View {
 
     private var titleLabel: some View {
         HStack(spacing: Space.x6) {
-            Text(title).textStyle(.bodyMedium).foregroundStyle(P.text).lineLimit(1)
+            Text(title).textStyle(.title).foregroundStyle(P.text).lineLimit(1)
             if let info { Info(info) }
         }
         .fixedSize(horizontal: false, vertical: true)

@@ -28,8 +28,6 @@ struct SidebarView: View {
                     .buttonStyle(.plain)
                     .modifier(ASidebarRow(selected: false))
                     .help(Shortcuts.help("New", .new))
-                }
-                Section {
                     pageRow(.needsYou, count: NeedsYou.items(store).count)
                     pageRow(.moves, count: PanelNav.moveCount(store))
                     pageRow(.history, count: 0)
@@ -45,6 +43,7 @@ struct SidebarView: View {
                 }
             }
             .listStyle(.sidebar)
+            .buttonStyle(.plain)
             .environment(\.defaultMinListRowHeight, 32)
             .scrollContentBackground(.hidden)
             .background(P.sidebar)
@@ -64,7 +63,7 @@ struct SidebarView: View {
     private func pageRow(_ page: SidebarPage, count: Int) -> some View {
         HStack(spacing: 8) {
             Image(systemName: page.symbol).foregroundStyle(P.text2).frame(width: 16)
-            Text(page.title)
+            Text(page.title).font(.system(size: 13, weight: .regular))
             Spacer(minLength: 4)
             if count > 0 { ACount(count: count) }
         }
@@ -278,7 +277,7 @@ struct SidebarHostHeader: View {
             HostModeIndicator(mode: store.permissions(host)?.mode, note: staleNote)
             Spacer(minLength: 0)
         }
-        .textCase(nil).frame(minHeight: 28).padding(.top, 8)
+        .textCase(nil).frame(minHeight: 28)
         .opacity(stale ? 0.7 : 1)
         .help(tooltip)
         .contentShape(Rectangle())
@@ -364,7 +363,7 @@ struct UnitSidebarRow: View {
         let index = store.showNumbers ? SidebarTree.visibleUnits(store).firstIndex { $0.0 == host && $0.1.displayName == unit.displayName } : nil
         Label {
             HStack(spacing: 6) {
-                Text(unit.displayName).lineLimit(1).truncationMode(.tail)
+                Text(unit.displayName).font(.system(size: 13, weight: .regular)).lineLimit(1).truncationMode(.tail)
                     .foregroundStyle(stale ? AnyShapeStyle(P.text2) : AnyShapeStyle(P.text))
                 Spacer(minLength: 4)
                 if let index, index < 9 {

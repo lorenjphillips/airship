@@ -68,9 +68,22 @@ struct AListChrome: NSViewRepresentable {
         var sidebar = true
         var colors: [NSColor] = []
         var timer: Timer?
+        var passes = 0
+        var widths: [ObjectIdentifier: CGFloat] = [:]
+        var observers: [NSObjectProtocol] = []
+        deinit { for o in observers { NotificationCenter.default.removeObserver(o) } }
         func start() {
             // SwiftUI installs search and table views after the first hosting-view layout.
-            timer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in self?.polish() }
+            timer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] timer in
+                guard let self else { timer.invalidate(); return }
+                self.polish(); self.passes += 1
+                if self.passes >= 8 { timer.invalidate() }
+            }
+            for name in [NSText.didBeginEditingNotification, NSText.didEndEditingNotification, NSTableView.selectionDidChangeNotification, NSWindow.didResizeNotification] {
+                observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                    DispatchQueue.main.async { self?.polish() }
+                })
+            }
         }
         func polish() {
             guard let anchor, let window = anchor.window, colors.count == 5 else { return }
@@ -80,9 +93,23 @@ struct AListChrome: NSViewRepresentable {
                 if let table = view as? NSTableView, abs(frame.minX - area.minX) < 40 || area.intersects(frame) {
                     table.backgroundColor = colors[sidebar ? 0 : 1]
                     table.usesAlternatingRowBackgroundColors = false
-                    table.rowHeight = sidebar ? 32 : 36
+                    if table.rowHeight != (sidebar ? 32 : 36) { table.rowHeight = sidebar ? 32 : 36 }
                     if sidebar { table.selectionHighlightStyle = .none }
-                    else { for row in 0..<table.numberOfRows { table.rowView(atRow: row, makeIfNecessary: false)?.isEmphasized = false } }
+                    else {
+                        for row in 0..<table.numberOfRows { table.rowView(atRow: row, makeIfNecessary: false)?.isEmphasized = false }
+                        let width = table.enclosingScrollView?.contentSize.width ?? frame.width
+                        let id = ObjectIdentifier(table)
+                        if width > 0, widths[id] != width {
+                            widths[id] = width
+                            let fractions: [CGFloat] = table.tableColumns.count == 5 ? [0.23, 0.19, 0.26, 0.12, 0.20] : [0.30, 0.17, 0.17, 0.36]
+                            if table.tableColumns.count == fractions.count {
+                                table.columnAutoresizingStyle = .noColumnAutoresizing
+                                for (column, fraction) in zip(table.tableColumns, fractions) {
+                                    column.minWidth = 32; column.maxWidth = 10000; column.width = floor(width * fraction) - 3
+                                }
+                            }
+                        }
+                    }
                 }
                 if sidebar, let field = view as? NSSearchField {
                     field.isBezeled = false; field.isBordered = false; field.drawsBackground = false
@@ -91,6 +118,10 @@ struct AListChrome: NSViewRepresentable {
                     field.layer?.backgroundColor = colors[2].cgColor
                     field.layer?.borderWidth = field.currentEditor() != nil ? 1.5 : 0
                     field.layer?.borderColor = colors[4].cgColor
+                    if let cell = field.cell as? NSSearchFieldCell {
+                        cell.searchButtonCell?.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: "Filter")?
+                            .withSymbolConfiguration(.init(paletteColors: [colors[3]]))
+                    }
                 }
                 for child in view.subviews { walk(child) }
             }
@@ -120,5 +151,22 @@ struct AToolbarMenuLabel: View {
             .foregroundStyle(hover ? P.text : P.text2).frame(width: width, height: 28)
             .background(hover && enabled ? P.hover : .clear, in: RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
             .opacity(enabled ? 1 : 0.4).onHover { hover = $0 }
+    }
+}
+
+struct AIconMenu<Content: View>: View {
+    var symbol = "ellipsis"
+    var width: CGFloat = 28
+    let help: String
+    @ViewBuilder var content: Content
+    var body: some View {
+        AToolbarMenuLabel(symbol: symbol, width: width)
+            .overlay {
+                Menu { content } label: { Label(help, systemImage: symbol) }
+                    .menuStyle(.borderlessButton).menuIndicator(.hidden)
+                    .frame(width: width, height: 28).opacity(0.01)
+                    .accessibilityLabel(help)
+            }
+            .help(help)
     }
 }

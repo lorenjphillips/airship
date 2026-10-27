@@ -28,11 +28,11 @@ struct ExplorerPane: View {
                         Text(FileEntry.abbreviated(root)).lineLimit(1).truncationMode(.head)
                         Spacer(minLength: 4)
                         Menu {
-                            Toggle("Show Hidden Files", isOn: $showHidden)
+                            Button((showHidden ? "✓ " : "") + "Show Hidden Files") { showHidden.toggle() }
                             Button("Reveal the Unit’s Folder") { selection = cwd; expandAncestors(); if let cwd { proxy.scrollTo(cwd, anchor: .center) } }
                                 .disabled(cwd == nil)
                         } label: {
-                            Image(systemName: "ellipsis.circle")
+                            AToolbarMenuLabel(symbol: "ellipsis")
                         }
                         .menuStyle(.borderlessButton).menuIndicator(.hidden).controlSize(.small).fixedSize()
                         .help("Explorer options")
@@ -40,6 +40,8 @@ struct ExplorerPane: View {
                 }
             }
             .listStyle(.sidebar)
+            .scrollContentBackground(.hidden).background(P.sidebar)
+            .background(AListChrome())
             .contextMenu(forSelectionType: String.self) { paths in
                 if let path = paths.first { PanelMenuItems(items: items(for: path)) }
             } primaryAction: { paths in

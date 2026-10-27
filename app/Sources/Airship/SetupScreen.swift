@@ -17,7 +17,7 @@ struct SetupScreen: View {
                 VStack(alignment: .leading, spacing: Space.x8) {
                     PanelMarkView(size: 24)
                     Text("Set Up This Mac").font(.title.weight(.semibold))
-                    Text(subtitle(rows)).foregroundStyle(.secondary).lineLimit(2)
+                    Text(subtitle(rows)).foregroundStyle(P.text2).lineLimit(2)
                 }
                 if model.needsAppMove {
                     ABanner(tone: .info, text: "Move Airship to Applications", info: "Drag Airship to Applications, then reopen it there to finish setup. macOS cannot keep the tmux helper running from a disk image or a temporary app location.", inset: false)
@@ -45,13 +45,7 @@ struct SetupScreen: View {
                 }
                 VStack(alignment: .leading, spacing: Space.x12) {
                     HStack(spacing: Space.x8) {
-                        Button { Task { await model.run(store, step: step) } } label: {
-                            HStack(spacing: 6) {
-                                if model.busy { ProgressView().controlSize(.small) }
-                                Text(primaryLabel(rows))
-                            }
-                        }
-                        .buttonStyle(.borderedProminent)
+                        AButton(primaryLabel(rows), kind: .primary, key: "⌘⏎", loading: model.busy) { Task { await model.run(store, step: step) } }
                         .disabled(primaryBlock(rows) != nil || model.busy)
                         .keyboardShortcut(.return, modifiers: .command)
                         .help(primaryBlock(rows) ?? "\(primaryLabel(rows))  ⌘⏎")
@@ -63,12 +57,12 @@ struct SetupScreen: View {
                             Button("Choose Python…") { choosePython() }.help("Choose a Python 3.12 or newer executable")
                         }
                     }
-                    .controlSize(.large)
+                    .buttonStyle(.airship())
                     // Why the primary waits, inline, with somewhere for the copied fix to go (§7.3).
                     if let reason = primaryBlock(rows), rows.contains(where: { $0.state == .fail && ($0.kind == .tmux || $0.kind == .python) }) {
                         HStack(spacing: Space.x8) {
                             Text(reason).textStyle(.caption).foregroundStyle(P.text2).lineLimit(2)
-                            Button("Open Terminal") { openTerminalApp() }.buttonStyle(.link).help("Opens Terminal to run the copied fix")
+                            Button("Open Terminal") { openTerminalApp() }.buttonStyle(.airship(.link)).help("Opens Terminal to run the copied fix")
                         }
                     }
                 }
@@ -174,11 +168,11 @@ private struct SetupRowView: View {
     @ViewBuilder private var action: some View {
         switch (row.kind, row.state) {
         case (.python, .fail):
-            Button("Get Python") { if let url = URL(string: PythonLocator.downloadURL) { NSWorkspace.shared.open(url) } }.controlSize(.small).help("Opens python.org/downloads")
+            Button("Get Python") { if let url = URL(string: PythonLocator.downloadURL) { NSWorkspace.shared.open(url) } }.buttonStyle(.airship(size: .sm)).help("Opens python.org/downloads")
         case (.tmux, .fail):
-            Button("Copy Fix") { if let c = row.code { copyText(c) } }.controlSize(.small).help(row.code ?? "")
+            Button("Copy Fix") { if let c = row.code { copyText(c) } }.buttonStyle(.airship(size: .sm)).help(row.code ?? "")
         case (.claude, .warn), (.codex, .warn):
-            Button("Copy") { if let c = row.code { copyText(c) } }.controlSize(.small).help(row.code.map { "Copy `\($0)`" } ?? "Copy the login command")
+            Button("Copy") { if let c = row.code { copyText(c) } }.buttonStyle(.airship(size: .sm)).help(row.code.map { "Copy `\($0)`" } ?? "Copy the login command")
         default: EmptyView()
         }
     }

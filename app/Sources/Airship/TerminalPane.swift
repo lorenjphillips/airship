@@ -21,14 +21,14 @@ struct TerminalPane: View {
         VStack(spacing: 0) {
             if store.termEnded {
                 HStack(spacing: 8) {
-                    Image(systemName: "bolt.horizontal.circle").foregroundStyle(.orange)
+                    Image(systemName: "bolt.horizontal.circle").foregroundStyle(P.warnFg)
                     Text("Attach ended · the unit keeps running")
                     Spacer(minLength: 8)
-                    Button("Reconnect") { store.reconnectTerminal() }.help(Shortcuts.help("Reconnect", .reconnect))
+                    AButton("Reconnect", kind: .secondary, size: .sm, key: Shortcuts.key(.reconnect)) { store.reconnectTerminal() }.help(Shortcuts.help("Reconnect", .reconnect))
                 }
                 .padding(.horizontal, 16).padding(.vertical, 8)
-                .background(.bar)
-                .overlay(alignment: .bottom) { Divider() }
+                .background(P.warnSoft)
+                .hairline(.bottom)
                 .transition(.move(edge: .top).combined(with: .opacity))
             }
             TerminalHost(term: term, cli: store.cli.path, mock: store.mock, fontSize: $fontSize, autofocus: ShellState.shared.terminalAutofocus,

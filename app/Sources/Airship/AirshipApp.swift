@@ -304,7 +304,6 @@ struct RootView: View {
             }
         }
         .tint(P.accent)
-        .buttonStyle(.airship())
         .foregroundStyle(P.text)
         .background(P.canvas)
         .toolbarBackground(P.canvas, for: .windowToolbar)
@@ -395,12 +394,11 @@ struct ShellToolbar: ToolbarContent {
                 AIconButton("sidebar.right", active: store.explorerOpen, help: Shortcuts.help("Explorer", .toggleExplorer)) { store.toggleExplorer() }
                 UnitDetailsButton(host: t.host, unit: u).buttonStyle(AIconStyle())
                 AIconButton("arrow.clockwise", help: Shortcuts.help("Restart", .restart)) { store.perform(["restart", u.displayName], host: t.host) }
-                Menu {
+                AIconMenu(symbol: "arrow.right.square", help: Shortcuts.help("Move to another host", .move)) {
                     ForEach(store.hosts.filter { $0 != t.host }, id: \.self) { h in
                         Button(store.label(h)) { store.sheet = .move(PendingMove(source: MoveSource(host: t.host, name: u.displayName), to: h)) }
                     }
-                } label: { AToolbarMenuLabel(symbol: "arrow.right.square") }
-                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                }
                 .disabled(!u.isDraggable || store.hosts.count < 2)
                 .help(Shortcuts.help("Move to another host", .move))
                 AIconButton("stop.circle", help: Shortcuts.help("Stop", .stop) + " · press again to confirm") { UnitActions.stop(t.host, u, store) }
@@ -414,8 +412,7 @@ struct ShellToolbar: ToolbarContent {
         ToolbarItem(placement: .primaryAction) {
             HStack(spacing: 0) {
                 AIconButton(.plus, size: .md, help: Shortcuts.help("New", .new)) { ShellActions.perform(.new, store) }
-                Menu { PanelMenuItems(items: NewMenu.items(store)) } label: { AToolbarMenuLabel(symbol: "chevron.down", width: 20) }
-                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Choose what to create")
+                AIconMenu(symbol: "chevron.down", width: 20, help: "Choose what to create") { PanelMenuItems(items: NewMenu.items(store)) }
             }
         }
         ToolbarItem(placement: .primaryAction) {

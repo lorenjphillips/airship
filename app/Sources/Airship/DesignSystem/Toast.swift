@@ -35,7 +35,7 @@ struct AToast: View {
                 if let hint { Text(hint).textStyle(.caption).foregroundStyle(P.text2).fixedSize(horizontal: false, vertical: true).textSelection(.enabled) }
                 if let command {
                     HStack(alignment: .center, spacing: Space.x8) {
-                        Text(command).textStyle(.mono).foregroundStyle(P.text).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+                        Text(command).textStyle(.mono).foregroundStyle(P.text).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                         Spacer(minLength: 0)
                         HStack(spacing: Space.x8) {
                             AButton("Copy", kind: .quiet, size: .sm, key: KeyCap.copyCommand) { copyText(command) }

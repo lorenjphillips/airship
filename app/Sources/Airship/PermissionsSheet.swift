@@ -241,6 +241,7 @@ struct SheetRadioRow<Mark: View>: View {
     let selected: Bool
     @ViewBuilder var mark: Mark
     let action: () -> Void
+    @Environment(\.isEnabled) private var enabled
     @State private var hover = false
     @FocusState private var focused: Bool
 
@@ -269,10 +270,12 @@ struct SheetRadioRow<Mark: View>: View {
         .background(selected ? P.selection : hover ? P.hover : .clear, in: RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
         .contentShape(Rectangle())
         .onHover { hover = $0 }
-        .onTapGesture(perform: action)
+        .onTapGesture { if enabled { action() } }
         .focusable().focused($focused).focusEffectDisabled().focusRing(focused)
-        .onKeyPress(.space) { action(); return .handled }
+        .onKeyPress(.space) { guard enabled else { return .ignored }; action(); return .handled }
         .accessibilityElement(children: .ignore)
+        .opacity(enabled ? 1 : 0.4)
+        .accessibilityAction { if enabled { action() } }
         .accessibilityLabel(title)
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
     }

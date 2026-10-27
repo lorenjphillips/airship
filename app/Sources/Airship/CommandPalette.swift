@@ -225,7 +225,9 @@ struct CommandPaletteView: View {
                     .onSubmit { Palette.run(store) }
                 KeyCap("⎋", dim: true)
             }
-            .padding(.horizontal, Space.x12).frame(height: 44)
+            .padding(.horizontal, Space.x8).frame(height: 28)
+            .background(P.inset, in: RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
+            .focusRing(focused).padding(Space.x8)
             Hairline()
             if rows.isEmpty {
                 Text("No matches").textStyle(.small).foregroundStyle(P.text3).frame(maxWidth: .infinity).frame(height: 80)
@@ -235,7 +237,7 @@ struct CommandPaletteView: View {
                         LazyVStack(alignment: .leading, spacing: 0) {
                             ForEach(Array(rows.enumerated()), id: \.element.id) { i, cmd in
                                 if i == 0 || rows[i - 1].group != cmd.group {
-                                    Text(cmd.group).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary).padding(.horizontal, Space.x12 + Space.x4).frame(height: Space.groupH, alignment: .bottomLeading).padding(.bottom, Space.x2)
+                                    ASectionHeader(title: cmd.group).padding(.horizontal, Space.x12 + Space.x4).frame(height: Space.groupH, alignment: .bottomLeading).padding(.bottom, Space.x2)
                                 }
                                 PaletteRow(cmd: cmd, selected: i == store.paletteIndex, armed: store.paletteArmed == cmd.id, compact: compact) { store.paletteIndex = i; Palette.run(store) }
                                     .id(cmd.id)
@@ -296,8 +298,8 @@ struct PaletteRow: View {
         }
         .padding(.horizontal, Space.x12)
         .frame(height: 32)
-        .background(selected || hover ? P.hover : .clear, in: RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
-        .overlay(alignment: .leading) { if selected { RoundedRectangle(cornerRadius: 1).fill(P.accent).frame(width: 2).padding(.vertical, Space.x6) } }
+        .background(selected ? P.active : hover ? P.hover : .clear, in: RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
+
         .padding(.horizontal, Space.x4)
         .contentShape(Rectangle())
         .onHover { hover = $0 }

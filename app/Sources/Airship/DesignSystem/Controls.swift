@@ -343,10 +343,15 @@ struct APopup: View {
                     .buttonStyle(.plain)
                     .popover(isPresented: $open, arrowEdge: .bottom) { custom }
             } else {
-                Menu { PanelMenuItems(items: items.map { item in
-                    var copy = item; copy.checked = item.checked || item.id == selected; return copy
-                }) } label: { trigger }
-                    .menuStyle(.borderlessButton).menuIndicator(.hidden)
+                trigger.overlay {
+                    // macOS extracts Menu's text/image label into an AppKit button. Draw the trigger
+                    // ourselves, retaining Menu as the full-size accessible keyboard/mouse target.
+                    Menu { PanelMenuItems(items: items.map { item in
+                        var copy = item; copy.checked = item.checked || item.id == selected; return copy
+                    }) } label: { Text(value) }
+                        .menuStyle(.borderlessButton).menuIndicator(.hidden)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity).opacity(0.01)
+                }
             }
         }
         .fixedSize(horizontal: !fill, vertical: true)

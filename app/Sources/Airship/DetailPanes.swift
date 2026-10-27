@@ -114,12 +114,12 @@ struct EmptyPane: View {
                 HStack(spacing: 8) {
                     if runtimeDetected {
                         Button("New Agent") { store.sheet = .new("agent") }.buttonStyle(.airship(.primary)).help(Shortcuts.help("New Agent", .newAgent))
-                        Button("Take the Tour") { store.perform(["tour"]) }.help(Shortcuts.help("Take the Tour", .tour))
+                        Button("Take the Tour") { store.perform(["tour"]) }.buttonStyle(.airship()).help(Shortcuts.help("Take the Tour", .tour))
                     } else {
                         Button("Take the Tour") { store.perform(["tour"]) }.buttonStyle(.airship(.primary)).help(Shortcuts.help("Take the Tour", .tour))
-                        Button("New Agent") { store.sheet = .new("agent") }.help(Shortcuts.help("New Agent", .newAgent))
+                        Button("New Agent") { store.sheet = .new("agent") }.buttonStyle(.airship()).help(Shortcuts.help("New Agent", .newAgent))
                     }
-                    Button("Add a Machine…") { store.sheet = .addHost }.help(Shortcuts.help("Add Machine", .addHost))
+                    Button("Add a Machine…") { store.sheet = .addHost }.buttonStyle(.airship()).help(Shortcuts.help("Add Machine", .addHost))
                 }
                 .fixedSize()
             }
@@ -129,7 +129,7 @@ struct EmptyPane: View {
             } description: {
                 Text("Decisions and dialogs from your agents show up here. Select a unit to open its terminal.")
             } actions: {
-                Button("New Agent") { store.sheet = .new("agent") }.help(Shortcuts.help("New Agent", .newAgent))
+                Button("New Agent") { store.sheet = .new("agent") }.buttonStyle(.airship()).help(Shortcuts.help("New Agent", .newAgent))
             }
         }
     }
@@ -214,23 +214,25 @@ struct MovesPane: View {
         if let id = move.id {
             switch move.state {
             case "rolled_back":
-                Menu {
-                    Menu("Another Host") {
-                        ForEach(store.hosts.filter { $0 != move.from }, id: \.self) { h in
-                            Button(store.label(h)) { store.drop(MoveSource(host: move.from ?? "", name: Self.name(move)), to: h) }
+                HStack(spacing: 2) {
+                    AButton("Retry", size: .sm, help: "Move it again to \(store.label(move.to ?? "the same host"))") { retry(move) }
+                    AIconMenu(width: 24, help: "Move options") {
+                        Menu("Another Host") {
+                            ForEach(store.hosts.filter { $0 != move.from }, id: \.self) { h in
+                                Button(store.label(h)) { store.drop(MoveSource(host: move.from ?? "", name: Self.name(move)), to: h) }
+                            }
                         }
+                        Button("Details") { store.sheet = .details(id) }
                     }
-                    Button("Details") { store.sheet = .details(id) }
-                } label: { Text("Retry") } primaryAction: { retry(move) }
-                .help("Move it again to \(store.label(move.to ?? "the same host")) · the menu picks another host")
-                .modifier(RowControl())
+                }
             case "frozen":
-                Menu {
-                    Button("Bring Back…") { rollback = move }
-                    Button("Details") { store.sheet = .details(id) }
-                } label: { Text("Retry") } primaryAction: { store.perform(["move", "resume", id]) }
-                .help("Retry the move · the menu brings it back on \(store.label(move.from ?? "the source"))")
-                .modifier(RowControl())
+                HStack(spacing: 2) {
+                    AButton("Retry", size: .sm, help: "Retry the move") { store.perform(["move", "resume", id]) }
+                    AIconMenu(width: 24, help: "Move options") {
+                        Button("Bring Back…") { rollback = move }
+                        Button("Details") { store.sheet = .details(id) }
+                    }
+                }
             case "release_pending":
                 Button("Finish") { store.perform(["move", "resume", id]) }.help("Finish the cleanup on \(store.label(move.from ?? "the source"))").modifier(RowControl())
             default:
