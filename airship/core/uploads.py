@@ -90,21 +90,25 @@ def pack(sources: list[Path], names: list[str]) -> bytes:
 
 
 def upload(cfg: Any, host: str, files: list[str], *, dry_run: bool = False) -> dict:
-    """Copy `files` to `host`. Returns `{host, dir, paths}` (paths in input order)."""
+    """Copy `files` to `host`. Returns `{host, dir, paths}` (paths in input order);
+    a dry run returns the plan `{host, dir: None, paths: [], bytes, names}` instead."""
     if not files:
         raise errors.usage("upload needs at least one file", "bad_args", hint="airship help upload")
     target = inventory.get(cfg, host).id
     sources = [_source(f) for f in files]
-    if inventory.is_local(cfg, target):
+    local = inventory.is_local(cfg, target)
+    if dry_run or not local:
+        total = sum(_size(p) for p in sources)
+        if total > MAX_BYTES:
+            raise errors.refused(f"upload is {total} bytes; the limit is {MAX_BYTES} bytes",
+                                 "upload_too_large", hint="send fewer or smaller files",
+                                 details={"bytes": total, "limit": MAX_BYTES})
+        if dry_run:
+            return {"host": target, "dir": None, "paths": [], "bytes": total,
+                    "names": _arcnames(sources)}
+    if local:
         return {"host": target, "dir": None, "paths": [str(p) for p in sources]}
-    total = sum(_size(p) for p in sources)
-    if total > MAX_BYTES:
-        raise errors.refused(f"upload is {total} bytes; the limit is {MAX_BYTES} bytes",
-                             "upload_too_large", hint="send fewer or smaller files",
-                             details={"bytes": total, "limit": MAX_BYTES})
     names = _arcnames(sources)
-    if dry_run:
-        return {"host": target, "dir": None, "paths": [], "bytes": total, "names": names}
     payload = pack(sources, names)
     env = transport.call(cfg, target, ["_upload"], input=payload,
                          timeout=120 + len(payload) / (1024 * 1024))

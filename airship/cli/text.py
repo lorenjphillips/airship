@@ -515,6 +515,24 @@ def _rename_line(d):
     return f"renamed {old} → {_unit_name(unit)}" if old else f"unit {_unit_name(unit)}"
 
 
+def _human_bytes(n):
+    size = float(n)
+    for unit in ("B", "KB", "MB"):
+        if size < 1024:
+            return f"{int(size)} {unit}" if unit == "B" else f"{size:.1f} {unit}"
+        size /= 1024
+    return f"{size:.1f} GB"
+
+
+def _upload(d):
+    if d.get("paths") or d.get("bytes") is None:
+        return "\n".join(d.get("paths") or [])
+    names = d.get("names") or []
+    n = len(names)
+    head = f"would send {n} file{'' if n == 1 else 's'}, {_human_bytes(d['bytes'])} to {d.get('host')}"
+    return "\n".join([head, *names])
+
+
 def _close_line(d):
     h = d.get("history") or {}
     return f"closed {h.get('name') or h.get('id') or ''}".rstrip()
@@ -529,7 +547,7 @@ RENDERERS.update({"status": _status, "ls": _units, "lane ls": _units,
                   "models ctx": _models_defaults, "models ls": _models_ls, "runtimes ls": _runtimes_ls,
                   "tiers ls": _tiers, "role ls": _role_ls, "framework describe": _framework_describe,
                   "history ls": _history_ls, "host set": _host_set,
-                  "upload": lambda d: "\n".join(d.get("paths") or [])})
+                  "upload": _upload})
 _VERBOSE.update({"doctor": lambda d: _doctor(d, verbose=True)})
 QUIET.update({"models use": _models_changed, "models ctx": _models_changed,
               "rename": _rename_line, "close": _close_line,
