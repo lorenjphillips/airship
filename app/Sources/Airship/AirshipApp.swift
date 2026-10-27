@@ -303,6 +303,11 @@ struct RootView: View {
                 .frame(minWidth: 700, minHeight: 440)
             }
         }
+        .tint(P.accent)
+        .buttonStyle(.airship())
+        .foregroundStyle(P.text)
+        .background(P.canvas)
+        .toolbarBackground(P.canvas, for: .windowToolbar)
         .background(ShellWindowAccessor())
         .overlay { if store.paletteOpen { paletteStage } }
         .sheet(item: Binding(get: { store.settingsOpen ? nil : store.sheet }, set: { store.sheet = $0 })) { sheet in appSheetView(sheet, store: store).environment(store) }
@@ -387,53 +392,37 @@ struct ShellToolbar: ToolbarContent {
         let shell = ShellState.shared
         if let t = store.terminal, let u = store.units.first(where: { $0.0 == t.host && $0.1.displayName == t.target })?.1 {
             ToolbarItemGroup(placement: .primaryAction) {
-                Toggle(isOn: Binding(get: { store.explorerOpen }, set: { if $0 != store.explorerOpen { store.toggleExplorer() } })) {
-                    Label("Explorer", systemImage: "sidebar.right")
-                }
-                .help(Shortcuts.help(store.explorerOpen ? "Hide Explorer" : "Explorer · drag files into the session", .toggleExplorer))
-                UnitDetailsButton(host: t.host, unit: u)
-                Button { store.perform(["restart", u.displayName], host: t.host) } label: {
-                    Label("Restart", systemImage: "arrow.clockwise")
-                }
-                .help(Shortcuts.help("Restart", .restart))
+                AIconButton("sidebar.right", active: store.explorerOpen, help: Shortcuts.help("Explorer", .toggleExplorer)) { store.toggleExplorer() }
+                UnitDetailsButton(host: t.host, unit: u).buttonStyle(AIconStyle())
+                AIconButton("arrow.clockwise", help: Shortcuts.help("Restart", .restart)) { store.perform(["restart", u.displayName], host: t.host) }
                 Menu {
                     ForEach(store.hosts.filter { $0 != t.host }, id: \.self) { h in
                         Button(store.label(h)) { store.sheet = .move(PendingMove(source: MoveSource(host: t.host, name: u.displayName), to: h)) }
                     }
-                } label: {
-                    Label("Move", systemImage: "arrow.right.square")
-                }
-                .menuIndicator(.hidden)
+                } label: { AToolbarMenuLabel(symbol: "arrow.right.square") }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                 .disabled(!u.isDraggable || store.hosts.count < 2)
                 .help(Shortcuts.help("Move to another host", .move))
-                Button { UnitActions.stop(t.host, u, store) } label: {
-                    Label("Stop", systemImage: "stop.circle")
-                }
-                .help(Shortcuts.help("Stop", .stop) + " · press again to confirm")
+                AIconButton("stop.circle", help: Shortcuts.help("Stop", .stop) + " · press again to confirm") { UnitActions.stop(t.host, u, store) }
             }
         } else if store.terminal == nil, shell.page == .needsYou, ShellActions.recommendations(store).count >= 2 {
             ToolbarItem(placement: .primaryAction) {
-                Button("Accept All (\(ShellActions.recommendations(store).count))") { ShellActions.perform(.acceptAll, store) }
-                    .help(Shortcuts.help("Accept every recommendation", .acceptAll))
+                AButton("Accept all (\(ShellActions.recommendations(store).count))", kind: .secondary, size: .sm,
+                        help: Shortcuts.help("Accept every recommendation", .acceptAll)) { ShellActions.perform(.acceptAll, store) }
             }
         }
         ToolbarItem(placement: .primaryAction) {
-            Menu {
-                PanelMenuItems(items: NewMenu.items(store))
-            } label: {
-                Label("New", systemImage: "plus")
-            } primaryAction: {
-                ShellActions.perform(.new, store)
+            HStack(spacing: 0) {
+                AIconButton(.plus, size: .md, help: Shortcuts.help("New", .new)) { ShellActions.perform(.new, store) }
+                Menu { PanelMenuItems(items: NewMenu.items(store)) } label: { AToolbarMenuLabel(symbol: "chevron.down", width: 20) }
+                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Choose what to create")
             }
-            .help(Shortcuts.help("New", .new) + " · hold for a kind")
         }
         ToolbarItem(placement: .primaryAction) {
-            Button { store.paletteOpen = true } label: {
-                Label("Search", systemImage: "magnifyingglass")
-            }
-            .help(Shortcuts.help("Search and commands", .palette))
+            AIconButton(.search, size: .md, help: Shortcuts.help("Search and commands", .palette)) { store.paletteOpen = true }
         }
     }
+
 }
 
 /// The sheet a `store.sheet` value presents; shared by the main window and the Settings window.

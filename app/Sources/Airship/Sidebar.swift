@@ -17,21 +17,38 @@ struct SidebarView: View {
         ScrollViewReader { proxy in
             List(selection: Binding<String?>(get: { shell.shownKey(store) }, set: { shell.activate($0, store) })) {
                 Section {
+                    Button { ShellActions.perform(.new, store) } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "square.and.pencil").frame(width: 16)
+                            Text("New").textStyle(.bodyMedium)
+                            Spacer(minLength: 4)
+                            KeyCap(Shortcuts.key(.new) ?? "⌘N", dim: true)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .modifier(ASidebarRow(selected: false))
+                    .help(Shortcuts.help("New", .new))
+                }
+                Section {
                     pageRow(.needsYou, count: NeedsYou.items(store).count)
                     pageRow(.moves, count: PanelNav.moveCount(store))
                     pageRow(.history, count: 0)
                 }
                 if store.hosts.isEmpty {
                     Section("Machines") {
-                        Text("No machines yet").foregroundStyle(.secondary)
+                        Text("No machines yet").foregroundStyle(P.text2)
                     }
                 }
                 ForEach(hosts, id: \.self) { SidebarHostSection(host: $0) }
                 if store.filterActive, hosts.isEmpty, !store.hosts.isEmpty {
-                    Text("No matches for “\(shell.filterText)”").foregroundStyle(.secondary)
+                    Text("No matches for “\(shell.filterText)”").foregroundStyle(P.text2)
                 }
             }
             .listStyle(.sidebar)
+            .environment(\.defaultMinListRowHeight, 32)
+            .scrollContentBackground(.hidden)
+            .background(P.sidebar)
+            .background(AListChrome())
             .onAppear {
                 shell.panel.scrollers[listID] = { key in withAnimation(Motion.reduced ? nil : Motion.panel) { proxy.scrollTo(key) } }
                 shell.panel.order = order
@@ -45,17 +62,22 @@ struct SidebarView: View {
     }
 
     private func pageRow(_ page: SidebarPage, count: Int) -> some View {
-        Label(page.title, systemImage: page.symbol)
-            .badge(count)
-            .tag(RowID.page(page).key)
-            .id(RowID.page(page).key)
+        HStack(spacing: 8) {
+            Image(systemName: page.symbol).foregroundStyle(P.text2).frame(width: 16)
+            Text(page.title)
+            Spacer(minLength: 4)
+            if count > 0 { ACount(count: count) }
+        }
+        .modifier(ASidebarRow(selected: shell.shownKey(store) == RowID.page(page).key))
+        .tag(RowID.page(page).key)
+        .id(RowID.page(page).key)
     }
 
     /// Shown while the status feed is down; rows keep their last state (app.md §2.2).
     private var reconnecting: some View {
         HStack(spacing: 6) {
             ProgressView().controlSize(.small)
-            Text("Reconnecting…").font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+            Text("Reconnecting…").font(.subheadline).foregroundStyle(P.text2).lineLimit(1)
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 16).padding(.vertical, 10)
@@ -129,7 +151,7 @@ struct SidebarHostSection: View {
                                     set: { open in if open { shell.collapsedHosts.remove(host) } else { shell.collapsedHosts.insert(host) } })) {
             notices(status)
             if status == nil {
-                HStack(spacing: 6) { ProgressView().controlSize(.small); Text("Loading…").foregroundStyle(.secondary) }
+                HStack(spacing: 6) { ProgressView().controlSize(.small); Text("Loading…").foregroundStyle(P.text2) }
             } else {
                 ForEach(SidebarTree.nodes(host, store)) { node in
                     if node.children.isEmpty {
@@ -149,17 +171,17 @@ struct SidebarHostSection: View {
                         HStack(spacing: 6) {
                             Text(move.unit.map { $0.components(separatedBy: ":").last ?? $0 } ?? "unit").lineLimit(1)
                             Spacer(minLength: 4)
-                            Text(MovePhase.label(move.phase)).font(.subheadline).foregroundStyle(.tertiary).lineLimit(1)
+                            Text(MovePhase.label(move.phase)).font(.subheadline).foregroundStyle(P.text3).lineLimit(1)
                         }
                     } icon: {
                         Circle().stroke(.secondary, lineWidth: 1.25).frame(width: 9, height: 9).frame(width: 16, height: 16)
                     }
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(P.text2)
                     .help("Arriving from \(move.from ?? "another host") · \(MovePhase.label(move.phase))")
                 }
                 // One empty state speaks for every empty host (the detail's); "No units" marks an empty host among busy ones.
                 if (status?.units ?? []).isEmpty, (status?.other ?? []).isEmpty, !store.allHostsEmpty, !store.filterActive {
-                    Text("No units").foregroundStyle(.secondary)
+                    Text("No units").foregroundStyle(P.text2)
                 }
                 panes(status)
             }
@@ -170,7 +192,8 @@ struct SidebarHostSection: View {
 
     private func unitRow(_ unit: Unit) -> some View {
         let key = RowID.unit(host: host, name: unit.displayName).key
-        return UnitSidebarRow(host: host, unit: unit).tag(key).id(key)
+        return UnitSidebarRow(host: host, unit: unit)
+            .modifier(ASidebarRow(selected: ShellState.shared.shownKey(store) == key)).tag(key).id(key)
     }
 
     private func arriving(_ status: HostStatus?) -> [MoveRecord] {
@@ -182,16 +205,16 @@ struct SidebarHostSection: View {
         if store.feedUp, store.isStale(host), status != nil {
             TimelineView(.periodic(from: .now, by: 5)) { c in
                 Label("Not reporting · \(Fmt.elapsed(since: store.lastSeen[host]?.timeIntervalSince1970, now: c.date))", systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(.orange).lineLimit(1)
+                    .foregroundStyle(P.warnFg).lineLimit(1)
             }
             .help("No frame from \(store.label(host)) for two intervals · rows show their last state")
         }
         if let error = status?.error, status?.reachable == false {
-            Text(error.message ?? "Host error").font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
+            Text(error.message ?? "Host error").font(.subheadline).foregroundStyle(P.text2).lineLimit(2)
         }
         if let f = status?.framework, let code = ["framework_missing", "framework_incompatible"].first(where: { f.warningCodes.contains($0) }) {
             Label("Framework unavailable", systemImage: "puzzlepiece.extension")
-                .foregroundStyle(.secondary)
+                .foregroundStyle(P.text2)
                 .help((f.warningMessage(code) ?? "The framework was not found on \(store.label(host)), so lane roles are off until it is installed or compatible") + " · Settings › Framework")
                 .contextMenu { PanelMenuItems(items: [AMenuItem("Framework Settings…") { store.settingsTab = "Framework"; store.settingsOpen = true }]) }
         }
@@ -202,16 +225,16 @@ struct SidebarHostSection: View {
     @ViewBuilder private var dropState: some View {
         if let c = store.dropChecks[host] {
             if c.verdict == "fail" {
-                Label(c.headline ?? c.checks?.first { $0.grade == "fail" }?.heading ?? "Cannot move here", systemImage: "xmark.circle").foregroundStyle(.red).lineLimit(1)
+                Label(c.headline ?? c.checks?.first { $0.grade == "fail" }?.heading ?? "Cannot move here", systemImage: "xmark.circle").foregroundStyle(P.badFg).lineLimit(1)
             } else if c.verdict == "wait" {
-                Label("Waits: \(c.headline ?? "idle")", systemImage: "clock").foregroundStyle(.orange).lineLimit(1)
+                Label("Waits: \(c.headline ?? "idle")", systemImage: "clock").foregroundStyle(P.warnFg).lineLimit(1)
             } else {
                 let n = (c.checks ?? []).filter { $0.grade == "warn" }.count
                 Label(n > 0 ? "Drop to move · \(n) \(n == 1 ? "warning" : "warnings")" : "Drop to move", systemImage: "arrow.down.to.line")
-                    .foregroundStyle(n > 0 ? Color.orange : Color.accentColor).lineLimit(1)
+                    .foregroundStyle(n > 0 ? P.warnFg : P.accent).lineLimit(1)
             }
         } else {
-            HStack(spacing: 6) { ProgressView().controlSize(.small); Text("Checking…").foregroundStyle(.secondary) }
+            HStack(spacing: 6) { ProgressView().controlSize(.small); Text("Checking…").foregroundStyle(P.text2) }
         }
     }
 
@@ -224,12 +247,17 @@ struct SidebarHostSection: View {
                                                 set: { open in if open { shell.openPanes.insert(host) } else { shell.openPanes.remove(host) } })) {
                 ForEach(panes, id: \.paneRef) { pane in
                     let key = RowID.pane(host: host, ref: pane.paneRef).key
-                    PaneSidebarRow(host: host, pane: pane).tag(key).id(key)
+                    PaneSidebarRow(host: host, pane: pane)
+                        .modifier(ASidebarRow(selected: shell.shownKey(store) == key)).tag(key).id(key)
                 }
             } label: {
-                Label("Other Panes", systemImage: "rectangle.dashed")
-                    .badge(Text(truncated ? "\(panes.count)+" : "\(panes.count)"))
-                    .foregroundStyle(.secondary)
+                HStack(spacing: 8) {
+                    Label("Other Panes", systemImage: "rectangle.dashed")
+                    Spacer(minLength: 4)
+                    ACount(count: panes.count, suffix: truncated ? "+" : "")
+                }
+                    .frame(minHeight: 32).textStyle(.body)
+                    .foregroundStyle(P.text2)
                     .help(truncated ? "tmux panes Airship does not manage · the host listed the first \(panes.count)" : "tmux panes Airship does not manage")
             }
         }
@@ -246,10 +274,11 @@ struct SidebarHostHeader: View {
         let label = store.label(host)
         let stale = store.isStale(host)
         HStack(spacing: 6) {
-            Text(label).lineLimit(1).truncationMode(.tail).layoutPriority(1)
+            Text(label).textStyle(.captionMedium).foregroundStyle(P.text2).lineLimit(1).truncationMode(.tail).layoutPriority(1)
             HostModeIndicator(mode: store.permissions(host)?.mode, note: staleNote)
             Spacer(minLength: 0)
         }
+        .textCase(nil).frame(minHeight: 28).padding(.top, 8)
         .opacity(stale ? 0.7 : 1)
         .help(tooltip)
         .contentShape(Rectangle())
@@ -293,10 +322,10 @@ struct HostModeIndicator: View {
         HStack(spacing: 3) {
             Image(systemName: symbol).imageScale(.small)
             Text(PermissionMark.label(mode)).lineLimit(1).fixedSize()
-            if note != nil { Image(systemName: "exclamationmark.circle").imageScale(.small).foregroundStyle(.orange) }
+            if note != nil { Image(systemName: "exclamationmark.circle").imageScale(.small).foregroundStyle(P.warnFg) }
         }
-        .font(.subheadline.weight(.regular))
-        .foregroundStyle(unattended ? AnyShapeStyle(Color.orange) : AnyShapeStyle(.secondary))
+        .font(.system(size: 11, weight: .regular))
+        .foregroundStyle(unattended ? P.warnFg : P.text3)
         .help(note ?? "Permissions: \(PermissionMark.label(mode))")
     }
     private var symbol: String {
@@ -336,14 +365,14 @@ struct UnitSidebarRow: View {
         Label {
             HStack(spacing: 6) {
                 Text(unit.displayName).lineLimit(1).truncationMode(.tail)
-                    .foregroundStyle(stale ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
+                    .foregroundStyle(stale ? AnyShapeStyle(P.text2) : AnyShapeStyle(P.text))
                 Spacer(minLength: 4)
                 if let index, index < 9 {
-                    Text("⌘\(index + 1)").font(.subheadline).foregroundStyle(.secondary)
+                    Text("⌘\(index + 1)").font(.subheadline).foregroundStyle(P.text2)
                 } else if attention > 0 {
                     AttentionBadge(count: attention)
                 } else if let age {
-                    Text(age).font(.subheadline).monospacedDigit().foregroundStyle(.secondary)
+                    Text(age).textStyle(.caption).foregroundStyle(P.text3)
                 }
             }
         } icon: {
@@ -438,11 +467,7 @@ struct UnitSidebarRow: View {
 struct AttentionBadge: View {
     let count: Int
     var body: some View {
-        Text("\(count)")
-            .font(.caption.weight(.semibold)).monospacedDigit()
-            .foregroundStyle(.white)
-            .padding(.horizontal, 6).padding(.vertical, 1)
-            .background(Capsule().fill(Color.orange))
+        ACount(count: count, tone: .warn)
             .help(count == 1 ? "1 thing needs you" : "\(count) things need you")
             .accessibilityLabel(count == 1 ? "1 thing needs you" : "\(count) things need you")
     }
@@ -479,22 +504,22 @@ struct PanelUnitDetails: View {
         let info = ActivityInfo(unit.activity, reason: unit.reason, since: unit.since, runtime: unit.runtime)
         VStack(alignment: .leading, spacing: 8) {
             Text(unit.displayName).font(.headline)
-            Text(info.tooltip).font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Text(info.tooltip).font(.subheadline).foregroundStyle(P.text2).fixedSize(horizontal: false, vertical: true)
             let specs = [unit.runtime.map { $0 == "codex" ? "Codex" : $0 == "claude" ? "Claude" : $0 }, unit.model, unit.effort, unit.ctx_limit.map { l in (unit.ctx_tokens.map { "\(Fmt.tokens($0)) of " } ?? "") + Fmt.tokens(l) }].compactMap { $0 }
             if !specs.isEmpty { Text(specs.joined(separator: " · ")).font(.subheadline).lineLimit(2) }
             if let count = unit.ctx_tokens, let limit = unit.ctx_limit, limit > 0, unit.caps?.refresh == true {
                 ProgressView(value: min(1, Double(count) / Double(limit))) { EmptyView() } currentValueLabel: {
-                    Text("\(Fmt.tokens(count)) of \(Fmt.tokens(limit)) · refresh at limit (\(unit.ctx_limit_source ?? "unknown source"))").font(.caption).foregroundStyle(.secondary)
+                    Text("\(Fmt.tokens(count)) of \(Fmt.tokens(limit)) · refresh at limit (\(unit.ctx_limit_source ?? "unknown source"))").font(.caption).foregroundStyle(P.text2)
                 }
             }
             if let session = unit.session_id {
                 HStack(spacing: 6) {
-                    Text(session).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                    Button(copied ? "Copied" : "Copy") { copyText(session); copied = true }.buttonStyle(.link).controlSize(.small)
+                    Text(session).font(.caption.monospaced()).foregroundStyle(P.text2).lineLimit(1).truncationMode(.middle)
+                    AButton(copied ? "Copied" : "Copy", kind: .link, size: .sm) { copyText(session); copied = true }
                 }
             }
-            if let started = unit.started { Text("Started \(Fmt.elapsed(since: started)) ago").font(.caption).foregroundStyle(.secondary) }
-            if let dir = unit.dir { Text(dir).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle) }
+            if let started = unit.started { Text("Started \(Fmt.elapsed(since: started)) ago").font(.caption).foregroundStyle(P.text2) }
+            if let dir = unit.dir { Text(dir).font(.caption.monospaced()).foregroundStyle(P.text2).lineLimit(1).truncationMode(.middle) }
             let chips = UnitChips.items(unit)
             if !chips.isEmpty { AChipRow(items: chips, limit: 8) }
         }
@@ -538,7 +563,7 @@ struct PaneSidebarRow: View {
                 Text(pane.title).lineLimit(1)
                 Spacer(minLength: 4)
                 if let line = pane.last_line, !line.isEmpty {
-                    Text(line).font(.subheadline.monospaced()).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
+                    Text(line).font(.subheadline.monospaced()).foregroundStyle(P.text2).lineLimit(1).truncationMode(.tail)
                 }
             }
         } icon: {
@@ -571,11 +596,11 @@ struct PaneSidebarRow: View {
     private var detailsBody: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(pane.title).font(.headline)
-            Text(ActivityInfo(pane.activity, reason: pane.activity_reason, since: pane.activity_since, runtime: pane.runtime).tooltip).font(.subheadline).foregroundStyle(.secondary)
+            Text(ActivityInfo(pane.activity, reason: pane.activity_reason, since: pane.activity_since, runtime: pane.runtime).tooltip).font(.subheadline).foregroundStyle(P.text2)
             if let c = pane.command { Text(c).font(.caption.monospaced()).lineLimit(2) }
-            if let cwd = pane.cwd { Text(cwd).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle) }
-            Text(pane.paneRef).font(.caption.monospaced()).foregroundStyle(.secondary)
-            if let reason = pane.adoptable?.reason { Text(reason).font(.caption).foregroundStyle(.secondary) }
+            if let cwd = pane.cwd { Text(cwd).font(.caption.monospaced()).foregroundStyle(P.text2).lineLimit(1).truncationMode(.middle) }
+            Text(pane.paneRef).font(.caption.monospaced()).foregroundStyle(P.text2)
+            if let reason = pane.adoptable?.reason { Text(reason).font(.caption).foregroundStyle(P.text2) }
         }
         .padding(14)
         .frame(width: 300, alignment: .leading)

@@ -43,11 +43,7 @@ struct InboxCard<Content: View>: View {
         content
             .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(current ? AnyShapeStyle(Color.accentColor.opacity(0.7)) : AnyShapeStyle(Color(nsColor: .separatorColor)), lineWidth: current ? 1.5 : 1)
-            }
+            .modifier(ASurface(selected: current))
             .opacity(dimmed ? 0.7 : 1)
     }
 }
@@ -76,23 +72,23 @@ struct DecisionCard: View {
         let queued = store.answers.items.contains { $0.id == decision.id }
         let recommended = decision.recommendation?.isEmpty == false
         InboxCard(current: current, dimmed: decision.isMoving) {
-            VStack(alignment: .leading, spacing: 10) {
-                VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
                     Text(question).font(.headline).lineLimit(more ? nil : 4).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-                    if question.count > 200 { Button(more ? "Show Less" : "Show More") { more.toggle() }.buttonStyle(.link).controlSize(.small) }
+                    if question.count > 200 { Button(more ? "Show Less" : "Show More") { more.toggle() }.buttonStyle(.airship(.link, size: .sm)).controlSize(.small) }
                     Text(Self.meta(decision, host: host, store: store) + (decision.isMoving ? " · moving to \(decision.moving_to ?? "another host")" : ""))
-                        .font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                        .font(.subheadline).foregroundStyle(P.text2).lineLimit(1)
                         .help(decision.isMoving ? "Answers are queued until the move finishes" : "")
                 }
                 if let context = decision.context, !context.isEmpty {
                     DisclosureGroup("Context", isExpanded: $contextOpen) {
-                        Text(context).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                        Text(context).font(.callout).foregroundStyle(P.text2).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 4)
                     }
                     .font(.subheadline)
                 }
                 if let r = decision.recommendation, !r.isEmpty {
-                    (Text("Recommended: ").foregroundStyle(.secondary) + Text(r))
+                    (Text("Recommended: ").foregroundStyle(P.text2) + Text(r))
                         .fixedSize(horizontal: false, vertical: true)
                         .help("The asker's recommendation; Accept sends it")
                 }
@@ -100,28 +96,25 @@ struct DecisionCard: View {
                     AFlow(spacing: 8) {
                         if recommended {
                             // Prominent on the current card only: that is where ⌘⏎ goes.
-                            Button(decision.isMoving ? "Queue" : "Accept") { answer(accept: true) }
-                                .buttonStyle(ProminentWhen(on: current))
+                            AButton(decision.isMoving ? "Queue" : "Accept", kind: current ? .primary : .secondary, key: current ? "⌘⏎" : nil) { answer(accept: true) }
                                 .modifier(DefaultChord(enabled: current, key: .return, modifiers: .command))
                                 .help(decision.isMoving ? "Queue the recommendation  ⌘⏎" : "Accept the recommendation  ⌘⏎")
                         }
                         ForEach(Array(alternatives.prefix(9).enumerated()), id: \.offset) { i, option in
                             Button(option) { answer(text: option) }
-                                .buttonStyle(.bordered)
+                                .buttonStyle(.airship())
                                 .help("Answer “\(option)”" + (current ? "  \(i + 1)" : ""))
                         }
                     }
                 }
                 HStack(spacing: 8) {
-                    TextField(decision.isMoving ? "Answer after the move…" : "Answer…", text: $text)
-                        .textFieldStyle(.roundedBorder)
-                        .onSubmit { answer(text: text) }
+                    AField(text: $text, placeholder: decision.isMoving ? "Answer after the move…" : "Answer…", onSubmit: { answer(text: text) })
                     if !text.isEmpty {
-                        Button(decision.isMoving ? "Queue" : "Send") { answer(text: text) }.buttonStyle(.bordered).help("Send this answer  ⏎")
+                        Button(decision.isMoving ? "Queue" : "Send") { answer(text: text) }.buttonStyle(.airship()).help("Send this answer  ⏎")
                     }
                 }
                 if queued {
-                    Label("Queued · sent when the move finishes", systemImage: "clock").font(.subheadline).foregroundStyle(.orange)
+                    Label("Queued · sent when the move finishes", systemImage: "clock").font(.subheadline).foregroundStyle(P.warnFg)
                         .help("Kept across restarts")
                 }
             }
@@ -159,12 +152,12 @@ struct DialogCard: View {
 
     var body: some View {
         InboxCard(current: current) {
-            VStack(alignment: .leading, spacing: 10) {
-                VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
                     Label(blocked.kindLabel, systemImage: "exclamationmark.bubble.fill")
-                        .font(.headline).foregroundStyle(.orange)
+                        .font(.headline).foregroundStyle(P.warnFg)
                     Text("\(target) · \(store.label(host))" + (blocked.since.map { " · \(Fmt.elapsed(since: $0)) ago" } ?? "") + (adoptFirst ? " · adopts the pane first" : ""))
-                        .font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                        .font(.subheadline).foregroundStyle(P.text2).lineLimit(1)
                         .help(adoptFirst ? "Airship takes over the pane in place; nothing restarts" : "")
                 }
                 Text(blocked.text ?? "Open the terminal to continue").lineLimit(6).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
@@ -172,14 +165,14 @@ struct DialogCard: View {
                     ForEach(Array(options.prefix(9).enumerated()), id: \.offset) { index, option in
                         let quiet = option.lowercased().contains("don't ask again")
                         Button(option) { choose(index + 1) }
-                            .buttonStyle(.bordered)
+                            .buttonStyle(.airship())
                             .help(quiet ? "Changes this project's settings for the agent" : option + (current ? "  \(index + 1)" : ""))
                     }
                     Button("Open Terminal") {
                         let row: RowID = adoptFirst ? .pane(host: host, ref: target) : .unit(host: host, name: target)
                         ShellState.shared.activate(row.key, store, focusTerminal: true)
                     }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.airship())
                         .help("Answer in the terminal")
                 }
             }
@@ -196,15 +189,6 @@ struct DialogCard: View {
     private func choose(_ n: Int) {
         guard !busy else { return }
         Task { busy = true; await store.chooseDialog(host: host, target: target, blocked: blocked, choice: n, adoptFirst: adoptFirst); busy = false }
-    }
-}
-
-/// `.borderedProminent` when `on`, else `.bordered`.
-struct ProminentWhen: PrimitiveButtonStyle {
-    let on: Bool
-    func makeBody(configuration: Configuration) -> some View {
-        if on { Button(role: configuration.role, action: configuration.trigger) { configuration.label }.buttonStyle(.borderedProminent) }
-        else { Button(role: configuration.role, action: configuration.trigger) { configuration.label }.buttonStyle(.bordered) }
     }
 }
 

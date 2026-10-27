@@ -98,3 +98,27 @@ struct AListChrome: NSViewRepresentable {
         }
     }
 }
+
+struct ATableFinish: ViewModifier {
+    func body(content: Content) -> some View {
+        content.textStyle(.body).foregroundStyle(P.text)
+            .scrollContentBackground(.hidden).background(P.surface)
+            .background(AListChrome(sidebar: false))
+            .clipShape(RoundedRectangle(cornerRadius: Radius.r3, style: .continuous))
+            .stroked(P.border, radius: Radius.r3).padding(20)
+    }
+}
+
+/// Borderless menu trigger sized to the toolbar's custom icon buttons.
+struct AToolbarMenuLabel: View {
+    let symbol: String
+    var width: CGFloat = 28
+    @State private var hover = false
+    @Environment(\.isEnabled) private var enabled
+    var body: some View {
+        Image(systemName: symbol).font(.system(size: width == 20 ? 10 : 14))
+            .foregroundStyle(hover ? P.text : P.text2).frame(width: width, height: 28)
+            .background(hover && enabled ? P.hover : .clear, in: RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
+            .opacity(enabled ? 1 : 0.4).onHover { hover = $0 }
+    }
+}

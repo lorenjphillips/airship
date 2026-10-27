@@ -102,7 +102,7 @@ struct EmptyPane: View {
             } description: {
                 Text("Set up this Mac to start running agents.")
             } actions: {
-                Button("Set Up This Mac") { store.onboarding = 1 }.buttonStyle(.borderedProminent)
+                Button("Set Up This Mac") { store.onboarding = 1 }.buttonStyle(.airship(.primary))
             }
         } else if store.allHostsEmpty {
             let runtimeDetected = !store.doctorChecks.contains { c in ["claude", "codex"].contains { (c.id ?? "").hasPrefix($0) } && c.grade == "fail" }
@@ -113,10 +113,10 @@ struct EmptyPane: View {
             } actions: {
                 HStack(spacing: 8) {
                     if runtimeDetected {
-                        Button("New Agent") { store.sheet = .new("agent") }.buttonStyle(.borderedProminent).help(Shortcuts.help("New Agent", .newAgent))
+                        Button("New Agent") { store.sheet = .new("agent") }.buttonStyle(.airship(.primary)).help(Shortcuts.help("New Agent", .newAgent))
                         Button("Take the Tour") { store.perform(["tour"]) }.help(Shortcuts.help("Take the Tour", .tour))
                     } else {
-                        Button("Take the Tour") { store.perform(["tour"]) }.buttonStyle(.borderedProminent).help(Shortcuts.help("Take the Tour", .tour))
+                        Button("Take the Tour") { store.perform(["tour"]) }.buttonStyle(.airship(.primary)).help(Shortcuts.help("Take the Tour", .tour))
                         Button("New Agent") { store.sheet = .new("agent") }.help(Shortcuts.help("New Agent", .newAgent))
                     }
                     Button("Add a Machine…") { store.sheet = .addHost }.help(Shortcuts.help("Add Machine", .addHost))
@@ -159,23 +159,23 @@ struct MovesPane: View {
                             Text(Self.name(r.move)).lineLimit(1)
                         } icon: {
                             Image(systemName: r.move.state == "frozen" ? "exclamationmark.octagon.fill" : r.move.isTerminal ? "exclamationmark.triangle.fill" : "arrow.right.circle")
-                                .foregroundStyle(r.move.state == "frozen" ? Color.red : r.move.isTerminal ? Color.orange : Color.secondary)
+                                .foregroundStyle(r.move.state == "frozen" ? P.badFg : r.move.isTerminal ? P.warnFg : P.text2)
                         }
                         .help(MovePhase.explanation(r.move))
                     }
                     .width(min: 90, ideal: 110)
                     TableColumn("Route") { r in
-                        Text("\(store.label(r.move.from ?? "?")) → \(store.label(r.move.to ?? "?"))").foregroundStyle(.secondary).lineLimit(1)
+                        Text("\(store.label(r.move.from ?? "?")) → \(store.label(r.move.to ?? "?"))").foregroundStyle(P.text2).lineLimit(1)
                     }
                     .width(min: 90, ideal: 100)
                     TableColumn("State") { r in
-                        Text(Self.state(r.move)).lineLimit(1)
-                            .foregroundStyle(r.move.state == "frozen" ? Color.red : r.move.isTerminal ? Color.orange : Color.primary)
+                        Text(Self.state(r.move)).font(.system(size: 12)).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                            .foregroundStyle(r.move.state == "frozen" ? P.badFg : r.move.isTerminal ? P.warnFg : P.text)
                             .help(MovePhase.explanation(r.move))
                     }
-                    .width(min: 110, ideal: 130)
+                    .width(min: 120, ideal: 160)
                     TableColumn("Updated") { r in
-                        Text(Self.updated(r.move)).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
+                        Text(Self.updated(r.move)).foregroundStyle(P.text2).monospacedDigit().lineLimit(1)
                     }
                     .width(min: 50, ideal: 56, max: 120)
                     TableColumn("Actions") { r in actions(r.move) }
@@ -188,6 +188,7 @@ struct MovesPane: View {
                 }
             }
         }
+        .modifier(ATableFinish())
         .sheet(item: $rollback) { BringBackSheet(move: $0).environment(store) }
     }
 
@@ -260,9 +261,9 @@ struct MovesPane: View {
     }
 }
 
-/// A small bordered control sized to its label, for a table cell.
+/// A compact custom control sized to its label, for a table cell.
 struct RowControl: ViewModifier {
-    func body(content: Content) -> some View { content.buttonStyle(.bordered).controlSize(.small).fixedSize() }
+    func body(content: Content) -> some View { content.buttonStyle(.airship(size: .sm)).menuStyle(.borderlessButton).fixedSize() }
 }
 
 /// Bring back (§6.8): "Only if box-b is off or gone", Cancel · a destructive "box-b is down — bring back".
@@ -307,15 +308,15 @@ struct HistoryPane: View {
                     Label {
                         Text(r.entry.name ?? r.entry.id ?? "Session").lineLimit(1)
                     } icon: {
-                        Image(systemName: r.entry.failed ? "xmark.circle" : "checkmark.circle").foregroundStyle(r.entry.failed ? Color.red : Color.secondary)
+                        Image(systemName: r.entry.failed ? "xmark.circle" : "checkmark.circle").foregroundStyle(r.entry.failed ? P.badFg : P.text2)
                     }
                     .help(r.entry.last_line ?? "")
                 }
                 .width(min: 110, ideal: 170)
-                TableColumn("Host") { r in Text(store.label(r.host)).foregroundStyle(.secondary) }
+                TableColumn("Host") { r in Text(store.label(r.host)).foregroundStyle(P.text2) }
                     .width(min: 70, ideal: 100)
                 TableColumn("Closed") { r in
-                    Text(r.entry.closed.map { "\(Fmt.elapsed(since: $0)) ago" } ?? "—").foregroundStyle(.secondary).monospacedDigit()
+                    Text(r.entry.closed.map { "\(Fmt.elapsed(since: $0)) ago" } ?? "—").foregroundStyle(P.text2).monospacedDigit()
                 }
                 .width(min: 60, ideal: 80)
                 TableColumn("Actions") { r in
@@ -323,7 +324,7 @@ struct HistoryPane: View {
                         Button("Resume") { resume(r) }.disabled(!r.entry.isResumable).help(r.entry.isResumable ? "Resume in a terminal" : "Not resumable")
                         Button("Forget") { forget(r) }.help("Forget this session · press again to confirm")
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.airship(size: .sm))
                     .controlSize(.small)
                 }
                 .width(min: 140, ideal: 150)
@@ -336,6 +337,7 @@ struct HistoryPane: View {
             } primaryAction: { ids in
                 if let id = ids.first, let r = rows.first(where: { $0.id == id }) { resume(r) }
             }
+            .modifier(ATableFinish())
         }
     }
 
