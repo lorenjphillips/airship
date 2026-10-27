@@ -124,7 +124,7 @@ enum ShortcutID: String, CaseIterable {
     case paletteMove, paletteJump, paletteRun, paletteRunKeep, paletteClose
     case settingsPane, iconPicker
     // System (shown, never bound)
-    case fullScreen, minimize, hide, quit
+    case fullScreen, minimize, hide, quit, toggleSidebar
 }
 
 struct Shortcut: Identifiable, Hashable {
@@ -243,6 +243,8 @@ enum Shortcuts {
         Shortcut(id: .minimize, title: "Minimize", chord: Chord("M"), scope: .global, bindsInMenu: false, system: true),
         Shortcut(id: .hide, title: "Hide Airship", chord: Chord("H"), scope: .global, bindsInMenu: false, system: true),
         Shortcut(id: .quit, title: "Quit Airship (hold)", chord: Chord("Q"), scope: .global, bindsInMenu: false, system: true),
+        // View › Show/Hide Sidebar comes from SwiftUI's `SidebarCommands`. ⌘B stays with text editing (bold).
+        Shortcut(id: .toggleSidebar, title: "Toggle Sidebar", chord: Chord("S", [.control, .command]), scope: .global, bindsInMenu: false, system: true),
     ]
 
     /// ⌘.: the system's Cancel. Sheets, the palette, toasts, armed confirms and the selection all treat it as ⎋.
@@ -264,6 +266,7 @@ enum Shortcuts {
         Chord("⎋", [.option, .command]), Chord("D", [.option, .command]), Chord("H", [.option, .command]), Chord("M", [.option, .command]),
         Chord("H"), Chord("M"), Chord("Q"), Chord("Q", [.shift, .command]), Chord("3", [.shift, .command]), Chord("4", [.shift, .command]), Chord("5", [.shift, .command]), Chord("6", [.shift, .command]),
         Chord("/", [.shift, .command]), Chord("8", [.option, .command]), Chord("I", [.option, .command]), Chord("T", [.option, .command]),
+        Chord("S", [.control, .command]),
     ]
     /// Owned by text editing (§8.4): bound only in scopes the router gates on the first responder. ⌘B and ⌘U
     /// stay reserved although the app has no rich text; ⌘I does not (no Format menu), so Unit › Details can

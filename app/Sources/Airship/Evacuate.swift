@@ -74,8 +74,7 @@ struct EvacuateBanner: View {
         ABanner(tone: .warn, text: "Evacuate this Mac?", detail: reason, info: "Moves take a few minutes and need this Mac awake.",
                 actions: [AToastAction("Plan", key: Shortcuts.key(.evacuate)) { if let host = store.inventory.first(where: \.isLocal)?.id { store.sheet = .evacuate(host) } },
                           AToastAction("Snooze 30m", key: Shortcuts.key(.snoozeEvacuate)) { PowerWatch.snooze(store: store) }],
-                closeHelp: Shortcuts.help("Dismiss", .escape), onClose: { store.evacuateOffer = nil })
-            .padding(.vertical, Space.x8)
+                closeHelp: Shortcuts.help("Dismiss", .escape), inset: false, onClose: { store.evacuateOffer = nil })
     }
 }
 

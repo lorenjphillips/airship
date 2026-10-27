@@ -9,55 +9,36 @@ struct TermTarget: Equatable, Identifiable {
     var id: String { host + "|" + target }
 }
 
-/// The terminal pane (system.md §5.3): a 44 pt header with the unit's status mark, name and host, Reconnect
-/// and Close icon buttons; a hairline; the surface inset 12 pt left and 8 pt top. When the attach ends one
-/// banner says so, carries the Reconnect, and the last output stays visible beneath it.
+/// The terminal pane (system.md §5.3): the unit's session fills the detail edge to edge, on the terminal's own
+/// background, with a small inset so text never touches the window edge. The unit's actions live in the window
+/// toolbar. When the attach ends one bar says so and carries Reconnect; the last output stays visible beneath it.
 struct TerminalPane: View {
     @Environment(AirshipStore.self) private var store
     let term: TermTarget
-    /// Below 820 pt the pane overlays the list and offers a way back (⌥⌘← also returns).
-    var showsListButton = false
     @AppStorage("terminalFontSize") private var fontSize: Double = 12
-
-    private var unit: Unit? { store.units.first { $0.0 == term.host && $0.1.displayName == term.target }?.1 }
 
     var body: some View {
         VStack(spacing: 0) {
-            header
-            Hairline()
             if store.termEnded {
-                ABanner(tone: .warn, text: "Attach ended · the unit keeps running",
-                        actions: [AToastAction("Reconnect", key: Shortcuts.key(.reconnect)) { store.reconnectTerminal() }])
-                    .padding(.top, Space.x8)
-                    .transition(Motion.row)
+                HStack(spacing: 8) {
+                    Image(systemName: "bolt.horizontal.circle").foregroundStyle(.orange)
+                    Text("Attach ended · the unit keeps running")
+                    Spacer(minLength: 8)
+                    Button("Reconnect") { store.reconnectTerminal() }.help(Shortcuts.help("Reconnect", .reconnect))
+                }
+                .padding(.horizontal, 16).padding(.vertical, 8)
+                .background(.bar)
+                .overlay(alignment: .bottom) { Divider() }
+                .transition(.move(edge: .top).combined(with: .opacity))
             }
-            TerminalHost(term: term, cli: store.cli.path, mock: store.mock, fontSize: $fontSize, onEnded: { if store.terminal == term { store.termEnded = true } },
+            TerminalHost(term: term, cli: store.cli.path, mock: store.mock, fontSize: $fontSize, autofocus: ShellState.shared.terminalAutofocus,
+                         onEnded: { if store.terminal == term { store.termEnded = true } },
                          onDrop: { store.dropFiles($0) })
                 .id("\(term.id)#\(store.termGeneration)")
-                .padding(.leading, Space.x12).padding(.top, Space.x8)
+                .padding(.leading, 10).padding(.top, 6).padding(.bottom, 4)
         }
         .animation(Motion.fast, value: store.termEnded)
         .background(P.sidebar)
-        .foregroundStyle(P.text)
-    }
-
-    private var header: some View {
-        HStack(spacing: Space.x8) {
-            if showsListButton {
-                AIconButton(.chevronLeft, size: .md, help: Shortcuts.help("Back to the list", .focusList)) { ShellState.shared.listOverTerminal = true }
-            }
-            StatusGlyph(info: ActivityInfo(unit?.activity, reason: unit?.reason, since: unit?.since, runtime: unit?.runtime, staleNote: store.isStale(term.host) ? "Host not reporting" : nil))
-                .frame(width: 16, height: 16)
-            Text(term.title).textStyle(.bodyMedium).foregroundStyle(P.text).lineLimit(1).truncationMode(.tail).layoutPriority(1)
-            Text(store.label(term.host)).textStyle(.caption).foregroundStyle(P.text2).lineLimit(1).truncationMode(.middle)
-            Spacer(minLength: Space.x8)
-            // Once the attach has ended the banner carries the state and the one Reconnect (§5.3).
-            AIconButton(.sidebar, tint: store.explorerOpen ? P.accent : nil, help: Shortcuts.help(store.explorerOpen ? "Hide Explorer" : "Explorer · drag files into the session", .toggleExplorer)) { store.toggleExplorer() }
-            if !store.termEnded { AIconButton(.refresh, help: Shortcuts.help("Reconnect", .reconnect)) { store.reconnectTerminal() } }
-            AIconButton(.close, help: Shortcuts.help("Close", .close) + " · the session keeps running") { store.closeTerminal() }
-        }
-        .padding(.horizontal, Space.x12)
-        .frame(height: Space.headerH)
     }
 }
 
@@ -159,6 +140,7 @@ private struct TerminalHost: NSViewRepresentable {
     let cli: String?
     let mock: Bool
     @Binding var fontSize: Double
+    var autofocus = true
     let onEnded: () -> Void
     let onDrop: ([URL]) -> Void
 
@@ -187,7 +169,8 @@ private struct TerminalHost: NSViewRepresentable {
                 session.receive("\u{1b}[2J\u{1b}[H\u{1b}[36mAirship synthetic terminal\u{1b}[0m\r\n\r\nAttached to \(term.host):\(term.target) (fixture)\r\nNo agent session or shell is running.\r\n\r\nWaiting for your next instruction…\r\n")
             }
         }
-        DispatchQueue.main.async { [weak view] in view?.acquireProgrammaticFocus() }
+        // A click opens the terminal ready to type; arrowing through the sidebar leaves the keyboard there.
+        if autofocus { DispatchQueue.main.async { [weak view] in view?.acquireProgrammaticFocus() } }
         return view
     }
 

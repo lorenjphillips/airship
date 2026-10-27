@@ -5,8 +5,6 @@ import AppKit
 
 struct SetupScreen: View {
     @Environment(AirshipStore.self) var store
-    @Environment(\.panelWidth) private var width
-    @Environment(\.panelHeight) private var height
     let step: Int
     @State private var model = SetupModel()
 
@@ -18,8 +16,8 @@ struct SetupScreen: View {
             VStack(alignment: .leading, spacing: Space.x20) {
                 VStack(alignment: .leading, spacing: Space.x8) {
                     PanelMarkView(size: 24)
-                    Text("Set up this Mac").textStyle(.display).foregroundStyle(P.text)
-                    Text(subtitle(rows)).textStyle(.small).foregroundStyle(P.text2).lineLimit(2)
+                    Text("Set Up This Mac").font(.title.weight(.semibold))
+                    Text(subtitle(rows)).foregroundStyle(.secondary).lineLimit(2)
                 }
                 if model.needsAppMove {
                     ABanner(tone: .info, text: "Move Airship to Applications", info: "Drag Airship to Applications, then reopen it there to finish setup. macOS cannot keep the tmux helper running from a disk image or a temporary app location.", inset: false)
@@ -45,24 +43,34 @@ struct SetupScreen: View {
                         .accessibilityElement(children: .combine)
                     }
                 }
-                VStack(alignment: .leading, spacing: Space.x8) {
-                    AButton(primaryLabel(rows), kind: .primary, size: .lg, key: "⌘⏎", loading: model.busy, help: primaryBlock(rows)) { Task { await model.run(store, step: step) } }
+                VStack(alignment: .leading, spacing: Space.x12) {
+                    HStack(spacing: Space.x8) {
+                        Button { Task { await model.run(store, step: step) } } label: {
+                            HStack(spacing: 6) {
+                                if model.busy { ProgressView().controlSize(.small) }
+                                Text(primaryLabel(rows))
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
                         .disabled(primaryBlock(rows) != nil || model.busy)
                         .keyboardShortcut(.return, modifiers: .command)
+                        .help(primaryBlock(rows) ?? "\(primaryLabel(rows))  ⌘⏎")
+                        Button("Check Again") { Task { model.python = nil; model.runtimesProbed = false; await store.launch(); await model.probe(store, step: store.onboarding ?? step) } }
+                            .chord(Shortcuts.key(.reconnect))
+                            .disabled(model.busy)
+                            .help(Shortcuts.help("Check again", .reconnect))
+                        if rows.first(where: { $0.kind == .python })?.state == .fail {
+                            Button("Choose Python…") { choosePython() }.help("Choose a Python 3.12 or newer executable")
+                        }
+                    }
+                    .controlSize(.large)
                     // Why the primary waits, inline, with somewhere for the copied fix to go (§7.3).
                     if let reason = primaryBlock(rows), rows.contains(where: { $0.state == .fail && ($0.kind == .tmux || $0.kind == .python) }) {
                         HStack(spacing: Space.x8) {
                             Text(reason).textStyle(.caption).foregroundStyle(P.text2).lineLimit(2)
-                            AButton("Open Terminal", kind: .link, size: .sm, help: "Opens Terminal to run the copied fix") { openTerminalApp() }
+                            Button("Open Terminal") { openTerminalApp() }.buttonStyle(.link).help("Opens Terminal to run the copied fix")
                         }
                     }
-                    if rows.first(where: { $0.kind == .python })?.state == .fail {
-                        AButton("Choose Python…", kind: .secondary, size: .md, help: "Choose a Python 3.12 or newer executable") { choosePython() }
-                    }
-                    AButton("Check again", kind: .quiet, size: .md, key: Shortcuts.key(.reconnect)) { Task { model.python = nil; model.runtimesProbed = false; await store.launch(); await model.probe(store, step: store.onboarding ?? step) } }
-                        .chord(Shortcuts.key(.reconnect))
-                        .disabled(model.busy)
-                        .padding(.leading, -Space.x12)   // quiet has no fill: its label sits on the column edge
                 }
                 if let hint = model.pathHint {
                     ALabel("CLI installed", info: "Add this directory to your shell's PATH: " + hint)
@@ -76,13 +84,11 @@ struct SetupScreen: View {
                     .padding(.leading, -(Space.textEdge - Space.x8 - 16))
                 }
             }
-            .frame(maxWidth: 480, alignment: .leading)
-            .padding(.horizontal, Space.gutter).padding(.bottom, Space.x24)
-            // The column is centred and sits above the middle (§5.2); narrow windows shrink it to the gutters.
-            .padding(.top, width > 520 ? max(Space.x40, height * 0.18) : Space.x40)
-            .frame(maxWidth: .infinity, alignment: .top)
+            // A readable column on the leading edge, with the window's standard margins.
+            .frame(maxWidth: 520, alignment: .leading)
+            .padding(.horizontal, 20).padding(.top, 20).padding(.bottom, Space.x24)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
         }
-        .background(P.sidebar)
         .task(id: step) { await model.probe(store, step: step) }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             if !model.busy && !model.mock { Task { await store.launch() } }
@@ -168,11 +174,11 @@ private struct SetupRowView: View {
     @ViewBuilder private var action: some View {
         switch (row.kind, row.state) {
         case (.python, .fail):
-            AButton("Get Python", kind: .secondary, size: .sm, help: "Opens python.org/downloads") { if let url = URL(string: PythonLocator.downloadURL) { NSWorkspace.shared.open(url) } }
+            Button("Get Python") { if let url = URL(string: PythonLocator.downloadURL) { NSWorkspace.shared.open(url) } }.controlSize(.small).help("Opens python.org/downloads")
         case (.tmux, .fail):
-            AButton("Copy fix", kind: .secondary, size: .sm, help: row.code ?? "") { if let c = row.code { copyText(c) } }
+            Button("Copy Fix") { if let c = row.code { copyText(c) } }.controlSize(.small).help(row.code ?? "")
         case (.claude, .warn), (.codex, .warn):
-            AButton("Copy", kind: .secondary, size: .sm, help: row.code.map { "Copy `\($0)`" } ?? "Copy the login command") { if let c = row.code { copyText(c) } }
+            Button("Copy") { if let c = row.code { copyText(c) } }.controlSize(.small).help(row.code.map { "Copy `\($0)`" } ?? "Copy the login command")
         default: EmptyView()
         }
     }

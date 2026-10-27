@@ -13,7 +13,7 @@ import AppKit
     static var window: NSWindow?
     static var ownsScopedKeys = false
 
-    enum Kind { case window(wide: Bool), sheet(ASheetWidth), settings, page }
+    enum Kind { case window, sheet(ASheetWidth), settings, page }
     enum Size: String { case small, standard = "default", large }
 
     struct Screen {
@@ -30,6 +30,9 @@ import AppKit
     static let screens: [Screen] = {
         @MainActor func unit(_ s: AirshipStore, _ name: String) -> (String, Unit)? { s.units.first { $0.1.name == name } ?? s.units.first }
         @MainActor func firstHost(_ s: AirshipStore) -> String { s.hosts.first ?? "studio" }
+        @MainActor func openUnit(_ s: AirshipStore, _ name: String) {
+            if let (h, u) = unit(s, name) { ShellState.shared.activate(RowID.unit(host: h, name: u.displayName).key, s, focusTerminal: false) }
+        }
         @MainActor func clearUnits(_ s: AirshipStore) {
             for id in s.frames.keys {
                 s.frames[id]?.units = []; s.frames[id]?.decisions = []; s.frames[id]?.moves = []; s.frames[id]?.other = []; s.frames[id]?.history = []
@@ -53,50 +56,61 @@ import AppKit
             return (project as NSString).appendingPathComponent("src")
         }
         return [
-            // Main window
-            Screen(name: "main", kind: .window(wide: false), note: "the list with every activity, permission mode and move state") { s in AnyView(RootView().environment(s)) },
-            Screen(name: "main-numbers", kind: .window(wide: false), note: "number caps on the first nine units", prepare: { $0.showNumbers = true }) { s in AnyView(RootView().environment(s)) },
-            Screen(name: "main-stale", kind: .window(wide: false), note: "status feed down: reconnecting dot, rows keep their last state", prepare: { $0.feedUp = false }) { s in AnyView(RootView().environment(s)) },
-            Screen(name: "main-evacuate", kind: .window(wide: false), note: "the evacuate offer banner", prepare: { $0.evacuateOffer = "Battery at 15% or less" }) { s in AnyView(RootView().environment(s)) },
-            Screen(name: "main-drag", kind: .window(wide: false), note: "a unit being dragged; host sections show drop state (Needs you and Moves cleared so two hosts fit)", prepare: { s in
-                for id in s.frames.keys { s.frames[id]?.decisions = []; s.frames[id]?.moves = []; s.frames[id]?.history = [] }
+            // Main window: the sidebar and the detail its selection drives
+            Screen(name: "main", kind: .window, note: "Needs You: the inbox of decisions and dialogs beside the sidebar") { s in AnyView(RootView().environment(s)) },
+            Screen(name: "decisions", kind: .window, note: "Needs You with the second decision selected (⌥⌘J): its card answers ⌘⏎ and the digits", prepare: { s in
+                if let id = s.decisions.dropFirst().first?.1.id { ShellState.shared.selection = .decision(id: id) }
+            }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "main-numbers", kind: .window, note: "⌘ held: number caps on the first nine units", prepare: { $0.showNumbers = true }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "main-stale", kind: .window, note: "status feed down: Reconnecting… in the sidebar, rows keep their last state", prepare: { $0.feedUp = false }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "main-evacuate", kind: .window, note: "the evacuate offer above the inbox", prepare: { $0.evacuateOffer = "Battery at 15% or less" }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "main-drag", kind: .window, note: "a unit being dragged; the other hosts show what dropping would do", prepare: { s in
                 if let (h, u) = unit(s, "build-auth") { s.beginDrag(MoveSource(host: h, name: u.displayName)) }
             }) { s in AnyView(RootView().environment(s)) },
-            Screen(name: "main-filter", kind: .window(wide: false), note: "⌘F filter narrowing the list", prepare: { _ in ShellState.shared.filterOpen = true; ShellState.shared.filterText = "build" }) { s in AnyView(RootView().environment(s)) },
-            Screen(name: "main-selected", kind: .window(wide: false), note: "keyboard selection after ↓ ↓ through the router", settle: 3, keys: "down,down") { s in AnyView(RootView().environment(s)) },
-            Screen(name: "decisions", kind: .window(wide: false), note: "Needs you with the first decision focused", prepare: { s in s.focusedDecision = s.decisions.first?.1.id }) { s in AnyView(RootView().environment(s)) },
-            Screen(name: "empty", kind: .window(wide: false), note: "initialized, nothing running", prepare: { clearUnits($0) }) { s in AnyView(RootView().environment(s)) },
-            Screen(name: "toast", kind: .window(wide: false), note: "a success toast", prepare: { $0.toast = Toast(message: "Restarted planner", error: false) }) { s in AnyView(RootView().environment(s)) },
-            Screen(name: "toast-error", kind: .window(wide: false), note: "an error toast with hint and command", prepare: { s in
+            Screen(name: "search", kind: .window, note: "the sidebar search (⌘F) narrowing rows, items and moves", prepare: { _ in ShellState.shared.filterText = "build" }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "main-selected", kind: .window, note: "↓ ↓ through the router: the second unit selected and its terminal showing", settle: 3.5, keys: "down,down") { s in AnyView(RootView().environment(s)) },
+            Screen(name: "moves", kind: .window, note: "the Moves table: stuck moves first, with their actions", prepare: { _ in ShellState.shared.page = .moves; ShellState.shared.panel.id = RowID.page(.moves).key }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "history", kind: .window, note: "History: closed units on every host", prepare: { _ in ShellState.shared.page = .history; ShellState.shared.panel.id = RowID.page(.history).key }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "empty", kind: .window, note: "initialized, nothing running", prepare: { clearUnits($0) }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "all-clear", kind: .window, note: "units running, nothing needs you", prepare: { s in
+                for id in s.frames.keys {
+                    s.frames[id]?.decisions = []
+                    let units = s.frames[id]?.units?.map { u -> Unit in var u = u; u.blocked = nil; return u }
+                    s.frames[id]?.units = units
+                    let other = s.frames[id]?.other?.map { p -> OtherPane in var p = p; p.blocked = nil; return p }
+                    s.frames[id]?.other = other
+                }
+            }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "toast", kind: .window, note: "a success toast", prepare: { $0.toast = Toast(message: "Restarted planner", error: false) }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "toast-error", kind: .window, note: "an error toast with hint and command", prepare: { s in
                 s.toast = Toast(message: "Move failed at verify", hint: "Destination unreachable. Still on box-a, work intact.", command: "airship move resume mv-frozen", error: true, retry: {}, retryLabel: "Retry")
             }) { s in AnyView(RootView().environment(s)) },
-            // Setup / onboarding (the five first-run states of app.md §4; `setup-*` names stay when Setup.swift lands)
-            Screen(name: "setup-python", kind: .window(wide: false), note: "Python missing", prepare: { s in setenv("AIRSHIP_SETUP", "python", 1); s.onboarding = 1 }) { s in AnyView(RootView().environment(s)) },
-            Screen(name: "setup-location", kind: .window(wide: false), note: "app needs to move to Applications", prepare: { s in setenv("AIRSHIP_SETUP", "app", 1); s.onboarding = 4 }) { s in AnyView(RootView().environment(s)) },
-            Screen(name: "setup-cli", kind: .window(wide: false), note: "CLI not installed", prepare: { $0.onboarding = 1 }) { s in AnyView(RootView().environment(s)) },
-            Screen(name: "setup-update", kind: .window(wide: false), note: "CLI too old", prepare: { $0.onboarding = 2 }) { s in AnyView(RootView().environment(s)) },
-            Screen(name: "setup-tmux", kind: .window(wide: false), note: "tmux missing or too old", prepare: { $0.onboarding = 3 }) { s in AnyView(RootView().environment(s)) },
-            Screen(name: "setup-init", kind: .window(wide: false), note: "init pending", prepare: { $0.onboarding = 4 }) { s in AnyView(RootView().environment(s)) },
-            Screen(name: "home", kind: .window(wide: true), note: "wide split: sidebar and the Overview pane (decisions and moves), no terminal") { s in AnyView(RootView().environment(s)) },
+            // Setup / onboarding (the first-run states of app.md §4)
+            Screen(name: "setup-python", kind: .window, note: "Python missing", prepare: { s in setenv("AIRSHIP_SETUP", "python", 1); s.onboarding = 1 }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "setup-location", kind: .window, note: "app needs to move to Applications", prepare: { s in setenv("AIRSHIP_SETUP", "app", 1); s.onboarding = 4 }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "setup-cli", kind: .window, note: "CLI not installed", prepare: { $0.onboarding = 1 }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "setup-update", kind: .window, note: "CLI too old", prepare: { $0.onboarding = 2 }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "setup-tmux", kind: .window, note: "tmux missing or too old", prepare: { $0.onboarding = 3 }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "setup-init", kind: .window, note: "init pending", prepare: { $0.onboarding = 4 }) { s in AnyView(RootView().environment(s)) },
             // Terminal
-            Screen(name: "terminal", kind: .window(wide: true), note: "the terminal pane (Ghostty in-memory backend)", settle: 3.5, prepare: { s in if let (h, u) = unit(s, "planner") { s.openTerminal(h, u.displayName) } }) { s in AnyView(RootView().environment(s)) },
-            Screen(name: "terminal-explorer", kind: .window(wide: true), note: "the Explorer (⇧⌘E) open on the unit's folder", settle: 3.5, prepare: { s in
+            Screen(name: "terminal", kind: .window, note: "a unit selected: its terminal fills the detail, its actions in the toolbar", settle: 3.5, prepare: { s in openUnit(s, "planner") }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "terminal-explorer", kind: .window, note: "the Explorer (⇧⌘E) inspector open on the unit's folder", settle: 3.5, prepare: { s in
                 guard let (h, u) = unit(s, "planner") else { return }
                 // Read first: `frames[h]?.units = <expr reading frames>` begins the write before the read (exclusivity).
                 let dir = explorerTree()
                 let units = s.frames[h]?.units?.map { x -> Unit in var x = x; if x.name == u.name { x.dir = dir }; return x }
                 s.frames[h]?.units = units
-                s.explorerOpen = true; s.openTerminal(h, u.displayName)
+                s.explorerOpen = true; openUnit(s, "planner")
             }) { s in AnyView(RootView().environment(s)) },
-            Screen(name: "sidebar-hidden", kind: .window(wide: true), note: "the terminal with the sidebar hidden", settle: 3.5, prepare: { s in
-                ShellState.shared.sidebarHidden = true
-                if let (h, u) = unit(s, "planner") { s.openTerminal(h, u.displayName) }
+            Screen(name: "sidebar-hidden", kind: .window, note: "the terminal with the sidebar hidden (⌃⌘S)", settle: 3.5, prepare: { s in
+                ShellState.shared.columns = .detailOnly
+                openUnit(s, "planner")
             }) { s in AnyView(RootView().environment(s)) },
-            Screen(name: "terminal-ended", kind: .window(wide: true), note: "the terminal pane after attach ended", settle: 3.5, prepare: { s in if let (h, u) = unit(s, "planner") { s.openTerminal(h, u.displayName); s.termEnded = true } }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "terminal-ended", kind: .window, note: "the terminal after attach ended", settle: 3.5, prepare: { s in openUnit(s, "planner"); s.termEnded = true }) { s in AnyView(RootView().environment(s)) },
             // Palette
-            Screen(name: "palette", kind: .window(wide: false), note: "⌘K with an empty query", prepare: { $0.paletteOpen = true }) { s in AnyView(RootView().environment(s)) },
-            Screen(name: "palette-query", kind: .window(wide: false), note: "⌘K ranking a query", prepare: { $0.paletteQuery = "plan"; $0.paletteOpen = true }) { s in AnyView(RootView().environment(s)) },
-            Screen(name: "palette-empty", kind: .window(wide: false), note: "⌘K with no matches", prepare: { $0.paletteQuery = "qzx"; $0.paletteOpen = true }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "palette", kind: .window, note: "⌘K with an empty query", prepare: { $0.paletteOpen = true }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "palette-query", kind: .window, note: "⌘K ranking a query", prepare: { $0.paletteQuery = "plan"; $0.paletteOpen = true }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "palette-empty", kind: .window, note: "⌘K with no matches", prepare: { $0.paletteQuery = "qzx"; $0.paletteOpen = true }) { s in AnyView(RootView().environment(s)) },
             // Sheets
             Screen(name: "shortcuts", kind: .sheet(.wide), note: "⌘/ keyboard reference and the status legend") { s in sheet(ShortcutsSheet().environment(s)) },
             Screen(name: "permissions", kind: .sheet(.standard), note: "Permissions for a host on Asks first") { s in let h = firstHost(s); return sheet(PermissionsSheet(host: h, mode: s.permissions(h)?.mode).environment(s)) },
@@ -155,6 +169,16 @@ import AppKit
 
     static func screen(named name: String) -> Screen? { screens.first { $0.name == name } }
 
+    /// Before the app starts: renders use the system's default (blue) accent whatever this Mac is set to, and
+    /// draw as the active app, since a headless launch can never become frontmost.
+    static func prepareProcess() {
+        UserDefaults.standard.setVolatileDomain(["AppleAccentColor": 4, "AppleHighlightColor": "0.698039 0.843137 1.000000 Blue"], forName: UserDefaults.argumentDomain)
+        if let m = class_getInstanceMethod(NSApplication.self, #selector(getter: NSApplication.isActive)) {
+            let active: @convention(block) (AnyObject) -> Bool = { _ in true }
+            method_setImplementation(m, imp_implementationWithBlock(active))
+        }
+    }
+
     /// The screen the environment asks for: `AIRSHIP_PREVIEW_SCREEN`, else the older switches, else `main`.
     static func requestedScreen(env: [String: String]) -> String {
         if let name = env["AIRSHIP_PREVIEW_SCREEN"], !name.isEmpty { return name }
@@ -178,9 +202,8 @@ import AppKit
             return CGSize(width: w ?? base.width, height: h ?? base.height)
         }
         switch kind {
-        case .window(let wide): return wide ? pick(CGSize(width: 820, height: 480), CGSize(width: 1180, height: 800), CGSize(width: 1440, height: 1000))
-                                            : pick(CGSize(width: 360, height: 480), CGSize(width: 440, height: 760), CGSize(width: 1440, height: 1000))
-        case .sheet: return size != .standard ? pick(CGSize(width: 360, height: 480), .zero, CGSize(width: 1440, height: 1000)) : (w != nil || h != nil ? CGSize(width: w ?? 480, height: h ?? 600) : nil)
+        case .window: return pick(CGSize(width: 820, height: 540), CGSize(width: 1180, height: 760), CGSize(width: 1440, height: 1000))
+        case .sheet: return size != .standard ? pick(CGSize(width: 820, height: 540), .zero, CGSize(width: 1440, height: 1000)) : (w != nil || h != nil ? CGSize(width: w ?? 480, height: h ?? 600) : nil)
         case .settings: return pick(CGSize(width: 720, height: 480), CGSize(width: 720, height: 560), CGSize(width: 720, height: 800))   // the window's height range (§6.10)
         case .page: return w != nil || h != nil ? CGSize(width: w ?? 820, height: h ?? 1000) : nil   // natural size
         }
@@ -192,7 +215,7 @@ import AppKit
         if env["AIRSHIP_PREVIEW_LIST"] == "1" {
             for s in screens {
                 let kind: String
-                switch s.kind { case .window(let wide): kind = wide ? "window-wide" : "window"; case .sheet: kind = "sheet"; case .settings: kind = "settings"; case .page: kind = "page" }
+                switch s.kind { case .window: kind = "window"; case .sheet: kind = "sheet"; case .settings: kind = "settings"; case .page: kind = "page" }
                 print("\(s.name)\t\(kind)\t\(s.note)")
             }
             exit(0)
@@ -211,7 +234,6 @@ import AppKit
     }
 
     private static func applyLegacy(env: [String: String], store: AirshipStore) {
-        if let width = env["AIRSHIP_SIDEBAR_WIDTH"].flatMap(Double.init) { UserDefaults.standard.set(width, forKey: "sidebarWidth") }
         if let query = env["AIRSHIP_PALETTE"] { store.paletteQuery = query }
         if let reason = env["AIRSHIP_EVACUATE_OFFER"] { store.evacuateOffer = reason }
         if let source = env["AIRSHIP_DRAG"], let colon = source.firstIndex(of: ":") { store.beginDrag(MoveSource(host: String(source[..<colon]), name: String(source[source.index(after: colon)...]))) }
@@ -233,14 +255,22 @@ import AppKit
         let explicit = windowSize(for: screen.kind, size: size, env: env)
         if explicit != nil { host.sizingOptions = [] }
         // Sheets open at 640 pt so their inner scroll areas lay out, then the hosting view shrinks the window to fit.
-        var isSheet = false
+        var isSheet = false, isWindow = false
         if case .sheet = screen.kind { isSheet = true }
+        if case .window = screen.kind { isWindow = true }
         let frame = explicit ?? CGSize(width: max(200, host.fittingSize.width), height: max(isSheet ? 640 : 120, host.fittingSize.height))
-        // An empty AppKit style mask gives the preview no window decorations.
-        let w = PreviewKeyWindow(contentRect: NSRect(x: 160, y: 100, width: frame.width, height: frame.height), styleMask: [], backing: .buffered, defer: false)
+        // The main window is a real titled window with a unified toolbar, as the app shows it (the hosting view
+        // bridges the SwiftUI toolbar and title onto it); sheets, Settings and pages have no decorations.
+        let style: NSWindow.StyleMask = isWindow ? [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView] : []
+        let w = PreviewKeyWindow(contentRect: NSRect(x: 160, y: 100, width: frame.width, height: frame.height), styleMask: style, backing: .buffered, defer: false)
+        if isWindow {
+            host.sceneBridgingOptions = [.toolbars, .title]
+            w.toolbarStyle = .unified
+            w.title = "Airship"
+        }
         w.contentView = host
         w.appearance = appearance.nsAppearance ?? NSApp.effectiveAppearance
-        w.backgroundColor = P.nsColor("canvas")
+        if !isWindow { w.backgroundColor = P.nsColor("canvas") }
         w.makeKeyAndOrderFront(nil)
         window = w
         // Retire the launch window so one rendered row owns focus and each key is exercised once.
@@ -251,8 +281,10 @@ import AppKit
             let delay = env["AIRSHIP_SNAPSHOT_DELAY"].flatMap(Double.init) ?? screen.settle
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
                 host.layoutSubtreeIfNeeded()
-                if let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
-                    host.cacheDisplay(in: host.bounds, to: rep)
+                // A titled window is captured with its frame view, so the title bar, toolbar and traffic lights show.
+                let target: NSView = isWindow ? (w.contentView?.superview ?? host) : host
+                if let rep = target.bitmapImageRepForCachingDisplay(in: target.bounds) {
+                    target.cacheDisplay(in: target.bounds, to: rep)
                     do { try rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: out)); NSLog("Airship snapshot: %@", out) } catch { NSLog("Airship snapshot failed: %@", error.localizedDescription) }
                 }
                 // Layout assertions (§10): a component wider than its slot fails the render after the snapshot is written.
@@ -271,6 +303,9 @@ import AppKit
     private final class PreviewKeyWindow: NSWindow {
         override var canBecomeKey: Bool { true }
         override var canBecomeMain: Bool { true }
+        // A headless render cannot activate the app; draw the window as the frontmost one, the way it is used.
+        override var isKeyWindow: Bool { true }
+        override var isMainWindow: Bool { true }
     }
 
     private static func playKeys(_ script: String) {

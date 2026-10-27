@@ -5,6 +5,7 @@ import Network
 @main enum Launcher {
     @MainActor static func main() {
         if CommandLine.arguments.contains(TmuxHost.flag) { TmuxHost.runServer() }
+        if ProcessInfo.processInfo.environment["AIRSHIP_PREVIEW"] == "1" { PreviewWindow.prepareProcess() }
         Appearance.applyStored()
         AppIconManager.applyStored()
         AirshipApp.main()
@@ -16,12 +17,16 @@ struct AirshipApp: App {
     @State private var store = AirshipStore()
     var body: some Scene {
         WindowGroup("Airship") {
-            RootView().environment(store).frame(minWidth: 360, minHeight: 480)
+            RootView().environment(store)
                 .task { delegate.store = store; await store.launch(); delegate.install(); PreviewWindow.showIfRequested(store: store) }
         }
-        .windowStyle(.hiddenTitleBar)
-        .defaultSize(width: 1100, height: 760)
-        .commands { ShellMenus(store: store) }
+        .windowToolbarStyle(.unified)
+        .defaultSize(width: 1180, height: 760)
+        .commands {
+            // View › Show/Hide Sidebar (⌃⌘S) from the system.
+            SidebarCommands()
+            ShellMenus(store: store)
+        }
     }
 }
 
@@ -264,101 +269,93 @@ struct ShellMenus: Commands {
 
 // MARK: Root layout (system.md §5)
 
+/// The main window: a `NavigationSplitView` with the source-list sidebar and a detail driven by its selection,
+/// a unified toolbar carrying the selected unit's actions, New and Search, and the sidebar's search field (⌘F).
+/// First-run setup takes the whole window until it is done.
 struct RootView: View {
     @Environment(AirshipStore.self) var store
-    @AppStorage("sidebarWidth") private var storedSidebarWidth = 360.0
-    @State private var resizeStart: Double?
-    /// Previews ignore the persisted width (UserDefaults are not isolated by `HOME`) unless the harness sets one.
-    private var sidebarWidth: Double {
-        get {
-            let env = ProcessInfo.processInfo.environment
-            if env["AIRSHIP_PREVIEW"] == "1" { return env["AIRSHIP_SIDEBAR_WIDTH"].flatMap(Double.init) ?? 360 }
-            return storedSidebarWidth
-        }
-        nonmutating set { storedSidebarWidth = newValue }
-    }
     @State private var shell = ShellState.shared
     @State private var windowWidth: CGFloat?
-
-    private static let sidebarRange: ClosedRange<Double> = 300...560
-    private static let overlayBelow: CGFloat = 820
+    @FocusState private var searchFocused: Bool
 
     var body: some View {
         @Bindable var store = store
-        GeometryReader { geo in
-            let split = geo.size.width >= Self.overlayBelow
-            let sidebarW = sidebarColumn(geo.size.width)
-            let explorer = explorerShown(geo.size.width)
-            HStack(spacing: 0) {
-                if !split {
-                    if let terminal = store.terminal {
-                        if shell.listOverTerminal { PanelView().frame(maxWidth: .infinity) }
-                        else { TerminalPane(term: terminal, showsListButton: true) }
-                    } else {
-                        PanelView().frame(maxWidth: .infinity)
-                    }
-                } else {
-                    if sidebarW > 0 {
-                        PanelView().frame(width: sidebarW)
-                        divider
-                    }
-                    if let terminal = store.terminal {
-                        if explorer { ExplorerPane().transition(ExplorerDrawer.transition) }
-                        TerminalPane(term: terminal).frame(maxWidth: .infinity)
-                    } else {
-                        HomePane().frame(maxWidth: .infinity)
-                    }
+        @Bindable var shell = shell
+        Group {
+            if let step = store.onboarding {
+                Onboarding(step: step)
+                    .navigationTitle("Set Up Airship")
+                    .frame(minWidth: 640, minHeight: 440)
+            } else {
+                NavigationSplitView(columnVisibility: $shell.columns) {
+                    SidebarView()
+                        .searchable(text: $shell.filterText, placement: .sidebar, prompt: "Filter")
+                        .searchFocused($searchFocused)
+                        .navigationSplitViewColumnWidth(min: 220, ideal: 260, max: 380)
+                } detail: {
+                    DetailView()
+                        .frame(minWidth: 440)
+                        .navigationTitle(title)
+                        .navigationSubtitle(subtitle)
+                        .toolbar { ShellToolbar() }
+                        .overlay(alignment: .bottom) { toast }
                 }
+                .frame(minWidth: 700, minHeight: 440)
             }
-            .environment(\.panelLayout, split ? .sidebar : .list)
-            .frame(width: geo.size.width, height: geo.size.height)
-            .animation(Motion.panel, value: store.explorerOpen)
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { windowWidth = $0 }
         }
-        .background(P.canvas)
         .background(ShellWindowAccessor())
         .overlay { if store.paletteOpen { paletteStage } }
-        .overlay(alignment: .bottom) { toast }
         .sheet(item: Binding(get: { store.settingsOpen ? nil : store.sheet }, set: { store.sheet = $0 })) { sheet in appSheetView(sheet, store: store).environment(store) }
         // Sheets clamp to the window they are attached to (§3.12).
         .environment(\.sheetPresenterWidth, windowWidth)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { windowWidth = $0 }
         .onChange(of: store.terminal) { _, term in
-            if let term { shell.lastTerminal = term; shell.listOverTerminal = false; ShellWindowSizer.terminalOpened() }
-            else { ShellWindowSizer.terminalClosed() }
+            if let term { shell.lastTerminal = term }
+            // Closing the terminal (⌘W) shows the page again; the selection follows so ⌘⏎ answers there.
+            else if case .unit? = shell.selection { shell.panel.id = RowID.page(shell.page).key }
+            else if case .pane? = shell.selection { shell.panel.id = RowID.page(shell.page).key }
         }
         .onChange(of: store.settingsOpen) { _, open in ShellSettingsWindow.shared.set(open: open, store: store) }
+        .onReceive(NotificationCenter.default.publisher(for: .airshipFocusFilter)) { _ in
+            if shell.sidebarHidden { shell.columns = .all }
+            searchFocused = true
+        }
         .onReceive(NotificationCenter.default.publisher(for: .airshipFocusList)) { _ in
-            if let w = shell.mainWindow { w.makeFirstResponder(w.contentView) }
+            if shell.sidebarHidden { shell.columns = .all }
+            if let w = shell.mainWindow ?? PreviewWindow.window, let outline = Self.sidebarTable(in: w.contentView) { w.makeFirstResponder(outline) }
         }
     }
 
-    /// The Explorer sits between the divider and the terminal; it shows only while the terminal keeps its 516.
-    private func explorerShown(_ width: CGFloat) -> Bool {
-        guard store.terminal != nil, store.explorerOpen, width >= Self.overlayBelow else { return false }
-        let sidebar: Double = shell.sidebarHidden ? 0 : 300 + 1
-        return Double(width) >= sidebar + Double(ExplorerPane.width) + 1 + 516
+    /// The window title is what the detail shows; the subtitle where it runs and what it is doing.
+    private var title: String {
+        if let t = store.terminal { return t.title }
+        return shell.page.title
     }
-
-    /// The sidebar's width in the split shell (0 when hidden or below the split): it keeps its width until the
-    /// terminal would drop below 516, then yields down to 300.
-    private func sidebarColumn(_ width: CGFloat) -> CGFloat {
-        guard width >= Self.overlayBelow, !shell.sidebarHidden else { return 0 }
-        guard store.terminal != nil else { return CGFloat(min(sidebarWidth, Self.sidebarRange.upperBound)) }
-        let room = Double(width) - 517 - (explorerShown(width) ? Double(ExplorerPane.width) + 1 : 0)
-        return CGFloat(min(sidebarWidth, max(Self.sidebarRange.lowerBound, room)))
-    }
-
-    /// 1px hairline with an 8 pt grab zone; double-click resets the sidebar to 360 (§5.1).
-    private var divider: some View {
-        Hairline(axis: .vertical).overlay {
-            Rectangle().fill(.clear).frame(width: 8).contentShape(Rectangle())
-                .onHover { inside in if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() } }
-                .onTapGesture(count: 2) { withAnimation(Motion.panel) { sidebarWidth = 360 } }
-                .gesture(DragGesture(minimumDistance: 1).onChanged { value in
-                    if resizeStart == nil { resizeStart = sidebarWidth }
-                    sidebarWidth = min(Self.sidebarRange.upperBound, max(Self.sidebarRange.lowerBound, (resizeStart ?? sidebarWidth) + value.translation.width))
-                }.onEnded { _ in resizeStart = nil })
+    private var subtitle: String {
+        if let t = store.terminal {
+            guard let u = store.units.first(where: { $0.0 == t.host && $0.1.displayName == t.target })?.1 else { return store.label(t.host) }
+            let info = ActivityInfo(u.activity, reason: u.reason, since: u.since, runtime: u.runtime)
+            let age = Fmt.elapsed(since: u.since)
+            return [store.label(t.host), info.activity.title + (age.isEmpty || ![.working, .idle, .asked].contains(info.activity) ? "" : " \(age)"), u.reason].compactMap { $0 }.joined(separator: " · ")
         }
+        switch shell.page {
+        case .needsYou:
+            let n = NeedsYou.items(store).count
+            return n == 0 ? "All clear" : n == 1 ? "1 item" : "\(n) items"
+        case .moves:
+            let n = PanelNav.moveCount(store)
+            return n == 0 ? "" : n == 1 ? "1 needs attention" : "\(n) need attention"
+        case .history:
+            return ""
+        }
+    }
+
+    /// The sidebar's outline view (the first table view down the leading edge).
+    static func sidebarTable(in view: NSView?) -> NSTableView? {
+        guard let view else { return nil }
+        if let table = view as? NSTableView { return table }
+        for sub in view.subviews { if let t = sidebarTable(in: sub) { return t } }
+        return nil
     }
 
     /// The ⌘K palette over a scrim; clicking the scrim closes it (§3.18).
@@ -368,22 +365,75 @@ struct RootView: View {
         CommandPaletteView().padding(.top, 48).frame(maxWidth: .infinity, maxHeight: .infinity).transition(Motion.enter)
     }
 
-    /// Bottom-centre of the content pane (split) or the list (list mode), 480 wide at most (§3.14).
+    /// Bottom-centre of the detail, 480 wide at most (§3.14).
     @ViewBuilder private var toast: some View {
         if let t = store.toast {
-            let split = (windowWidth ?? 0) >= Self.overlayBelow
-            let lead = split ? sidebarColumn(windowWidth ?? 0) + (shell.sidebarHidden ? 0 : 1) : 0
             // Errors `bad`; an armed two-step confirm `warn`; everything else is a success in `ok` (§3.14).
             AToast(tone: t.error ? .bad : ShellState.shared.armed != nil ? .warn : .ok, message: t.message, hint: t.hint, command: t.command,
                    actions: t.retry.map { [AToastAction(t.retryLabel, key: t.retryLabel == "Undo" ? Shortcuts.key(.undoPermission) : nil, action: $0)] } ?? [],
                    onClose: { store.toast = nil; ShellState.shared.armed = nil })
                 .frame(maxWidth: 480)
-                .padding(.horizontal, Space.gutter).padding(.bottom, split ? Space.x16 : Space.footerH + Space.x12)
-                .frame(maxWidth: .infinity)
-                .padding(.leading, lead)
+                .padding(.horizontal, 20).padding(.bottom, 16)
         }
     }
+}
 
+/// The window toolbar: the selected unit's actions (Explorer, Details, Restart, Move…, Stop), Accept All on the
+/// Needs You page, then New (⌘N; its menu picks the kind) and Search (⌘K).
+struct ShellToolbar: ToolbarContent {
+    @Environment(AirshipStore.self) private var store
+
+    var body: some ToolbarContent {
+        let shell = ShellState.shared
+        if let t = store.terminal, let u = store.units.first(where: { $0.0 == t.host && $0.1.displayName == t.target })?.1 {
+            ToolbarItemGroup(placement: .primaryAction) {
+                Toggle(isOn: Binding(get: { store.explorerOpen }, set: { if $0 != store.explorerOpen { store.toggleExplorer() } })) {
+                    Label("Explorer", systemImage: "sidebar.right")
+                }
+                .help(Shortcuts.help(store.explorerOpen ? "Hide Explorer" : "Explorer · drag files into the session", .toggleExplorer))
+                UnitDetailsButton(host: t.host, unit: u)
+                Button { store.perform(["restart", u.displayName], host: t.host) } label: {
+                    Label("Restart", systemImage: "arrow.clockwise")
+                }
+                .help(Shortcuts.help("Restart", .restart))
+                Menu {
+                    ForEach(store.hosts.filter { $0 != t.host }, id: \.self) { h in
+                        Button(store.label(h)) { store.sheet = .move(PendingMove(source: MoveSource(host: t.host, name: u.displayName), to: h)) }
+                    }
+                } label: {
+                    Label("Move", systemImage: "arrow.right.square")
+                }
+                .menuIndicator(.hidden)
+                .disabled(!u.isDraggable || store.hosts.count < 2)
+                .help(Shortcuts.help("Move to another host", .move))
+                Button { UnitActions.stop(t.host, u, store) } label: {
+                    Label("Stop", systemImage: "stop.circle")
+                }
+                .help(Shortcuts.help("Stop", .stop) + " · press again to confirm")
+            }
+        } else if store.terminal == nil, shell.page == .needsYou, ShellActions.recommendations(store).count >= 2 {
+            ToolbarItem(placement: .primaryAction) {
+                Button("Accept All (\(ShellActions.recommendations(store).count))") { ShellActions.perform(.acceptAll, store) }
+                    .help(Shortcuts.help("Accept every recommendation", .acceptAll))
+            }
+        }
+        ToolbarItem(placement: .primaryAction) {
+            Menu {
+                PanelMenuItems(items: NewMenu.items(store))
+            } label: {
+                Label("New", systemImage: "plus")
+            } primaryAction: {
+                ShellActions.perform(.new, store)
+            }
+            .help(Shortcuts.help("New", .new) + " · hold for a kind")
+        }
+        ToolbarItem(placement: .primaryAction) {
+            Button { store.paletteOpen = true } label: {
+                Label("Search", systemImage: "magnifyingglass")
+            }
+            .help(Shortcuts.help("Search and commands", .palette))
+        }
+    }
 }
 
 /// The sheet a `store.sheet` value presents; shared by the main window and the Settings window.
@@ -439,46 +489,12 @@ struct ShellWindowAccessor: NSViewRepresentable {
         DispatchQueue.main.async {
             guard let w = v.window else { return }
             w.collectionBehavior.insert(.fullScreenPrimary)
-            w.minSize = NSSize(width: 360, height: 480)
             ShellState.shared.mainWindow = w
             ShellState.shared.refreshFocus()
         }
         return v
     }
     func updateNSView(_ view: NSView, context: Context) {}
-}
-
-/// Opening the terminal grows the window to max(current, 1040) wide when the screen allows and raises the
-/// minimum to 820 × 480; closing restores the previous width if the user has not resized since (§5.1).
-@MainActor enum ShellWindowSizer {
-    private static var widthBefore: CGFloat?
-    private static var grownFrame: NSRect?
-
-    private static var isPreview: Bool { ProcessInfo.processInfo.environment["AIRSHIP_PREVIEW"] == "1" }
-
-    static func terminalOpened() {
-        guard !isPreview, let w = ShellState.shared.mainWindow, !w.styleMask.contains(.fullScreen), w.frame.width < ShellState.splitFrom else { return }
-        let screen = w.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        w.minSize = NSSize(width: min(820, screen.width), height: 480)
-        let target = min(max(w.frame.width, 1040), screen.width)
-        guard target > w.frame.width else { return }
-        widthBefore = w.frame.width
-        var f = w.frame
-        f.size.width = target
-        if f.maxX > screen.maxX { f.origin.x = max(screen.minX, screen.maxX - target) }
-        grownFrame = f
-        w.setFrame(f, display: true, animate: !Motion.reduced)
-    }
-
-    static func terminalClosed() {
-        guard !isPreview, let w = ShellState.shared.mainWindow else { return }
-        w.minSize = NSSize(width: 360, height: 480)
-        if let before = widthBefore, let grown = grownFrame, w.frame.size == grown.size, !w.styleMask.contains(.fullScreen) {
-            var f = w.frame; f.size.width = before
-            w.setFrame(f, display: true, animate: !Motion.reduced)
-        }
-        widthBefore = nil; grownFrame = nil
-    }
 }
 
 /// Settings in its own window (§5.1, §6.10): 720 wide, height 480–800, reopens on the last pane. Secondary

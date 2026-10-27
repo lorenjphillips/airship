@@ -235,7 +235,7 @@ struct CommandPaletteView: View {
                         LazyVStack(alignment: .leading, spacing: 0) {
                             ForEach(Array(rows.enumerated()), id: \.element.id) { i, cmd in
                                 if i == 0 || rows[i - 1].group != cmd.group {
-                                    Text(cmd.group).textStyle(.micro).foregroundStyle(P.text3).padding(.horizontal, Space.x12 + Space.x4).frame(height: Space.groupH, alignment: .bottomLeading).padding(.bottom, Space.x2)
+                                    Text(cmd.group).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary).padding(.horizontal, Space.x12 + Space.x4).frame(height: Space.groupH, alignment: .bottomLeading).padding(.bottom, Space.x2)
                                 }
                                 PaletteRow(cmd: cmd, selected: i == store.paletteIndex, armed: store.paletteArmed == cmd.id, compact: compact) { store.paletteIndex = i; Palette.run(store) }
                                     .id(cmd.id)

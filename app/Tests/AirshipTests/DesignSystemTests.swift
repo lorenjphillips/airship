@@ -3,7 +3,7 @@ import SwiftUI
 @testable import Airship
 
 /// The design system's contract (docs/design/system.md §2 and §10): contrast pairs, token completeness,
-/// the appearance setting, and no stock macOS control styles inside `DesignSystem/`.
+/// the appearance setting, the preview screens, and a main window built from native pieces.
 final class DesignSystemTests: XCTestCase {
     /// Every pair in §2.1, measured on the lowest-contrast surface it is drawn on, light and dark.
     func testContrastPairsFromTheSpec() {
@@ -57,7 +57,7 @@ final class DesignSystemTests: XCTestCase {
     }
 
     func testSpacingUsesTheFourPointRhythm() {
-        for v in [Space.gutter, Space.markCol, Space.textEdge, Space.rowH1, Space.rowH2, Space.keySlot, Space.headerH, Space.footerH, Space.hostH, Space.groupH, Space.sheetPad, Space.cardPad] {
+        for v in [Space.gutter, Space.markCol, Space.textEdge, Space.rowH1, Space.headerH, Space.groupH, Space.sheetPad, Space.cardPad] {
             XCTAssertEqual(v.truncatingRemainder(dividingBy: 4), 0, "\(v) is off the 4 pt grid")
         }
         XCTAssertEqual(Space.textEdge, Space.gutter + Space.markCol)
@@ -102,50 +102,31 @@ final class DesignSystemTests: XCTestCase {
         XCTAssertEqual(PreviewWindow.requestedScreen(env: ["AIRSHIP_PERMSHEET": "box-b"]), "permissions")
         XCTAssertEqual(PreviewWindow.requestedScreen(env: ["AIRSHIP_TERM": "1"]), "terminal")
         XCTAssertEqual(PreviewWindow.requestedScreen(env: [:]), "main")
-        XCTAssertEqual(PreviewWindow.windowSize(for: .window(wide: false), size: .small, env: [:]), CGSize(width: 360, height: 480))
-        XCTAssertEqual(PreviewWindow.windowSize(for: .window(wide: true), size: .large, env: [:]), CGSize(width: 1440, height: 1000))
-        XCTAssertEqual(PreviewWindow.windowSize(for: .window(wide: false), size: .large, env: ["AIRSHIP_WIDTH": "500"]), CGSize(width: 500, height: 1000))
-        XCTAssertEqual(PreviewWindow.windowSize(for: .sheet(.standard), size: .small, env: [:]), CGSize(width: 360, height: 480))
+        XCTAssertEqual(PreviewWindow.windowSize(for: .window, size: .small, env: [:]), CGSize(width: 820, height: 540))
+        XCTAssertEqual(PreviewWindow.windowSize(for: .window, size: .large, env: [:]), CGSize(width: 1440, height: 1000))
+        XCTAssertEqual(PreviewWindow.windowSize(for: .window, size: .large, env: ["AIRSHIP_WIDTH": "900"]), CGSize(width: 900, height: 1000))
+        XCTAssertEqual(PreviewWindow.windowSize(for: .sheet(.standard), size: .small, env: [:]), CGSize(width: 820, height: 540))
         XCTAssertEqual(PreviewWindow.windowSize(for: .sheet(.standard), size: .large, env: [:]), CGSize(width: 1440, height: 1000))
         // Settings renders at both ends of its height range (§6.10), always 720 wide.
         XCTAssertEqual(PreviewWindow.windowSize(for: .settings, size: .small, env: [:]), CGSize(width: 720, height: 480))
         XCTAssertEqual(PreviewWindow.windowSize(for: .settings, size: .large, env: [:]), CGSize(width: 720, height: 800))
         XCTAssertFalse(names.contains("models-host"), "host defaults live in Settings → Models, never in a sheet")
-        for required in ["main-filter", "main-selected", "checks"] { XCTAssertTrue(names.contains(required), "missing preview screen \(required)") }
+        for required in ["search", "main-selected", "checks", "moves", "history", "sidebar-hidden", "terminal-explorer"] { XCTAssertTrue(names.contains(required), "missing preview screen \(required)") }
     }
 
-    /// Every button comes from the design system (`AButton`, `AIconButton`, `AConfirm`, `APill`, `APopup`,
-    /// `AMenuButton`); a raw `Button` outside `DesignSystem/` is allowed only where SwiftUI needs one to route a
-    /// menu item or a key: the menu bar, native context-menu items and `ShortcutKey`.
-    func testNoRawButtonsOutsideTheDesignSystem() throws {
+    /// The main window is built from the system's own pieces (app/AGENTS.md): a split view with a source-list
+    /// sidebar, a unified toolbar and the sidebar's search, not a hand-painted shell; and no modal alerts.
+    func testShellUsesNativeChrome() throws {
         let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources/Airship")
-        let allowed: Set<String> = ["AirshipApp.swift", "PanelKeys.swift"]
-        let files = try FileManager.default.subpathsOfDirectory(atPath: sources.path).filter { $0.hasSuffix(".swift") && !$0.hasPrefix("DesignSystem/") }
-        let raw = try NSRegularExpression(pattern: "(?<![A-Za-z])Button\\s*[({]")
-        for file in files where !allowed.contains((file as NSString).lastPathComponent) {
-            let text = try String(contentsOf: sources.appendingPathComponent(file), encoding: .utf8)
-            let hits = raw.numberOfMatches(in: text, range: NSRange(text.startIndex..., in: text))
-            XCTAssertEqual(hits, 0, "\(file) uses a raw Button; route it through the design system")
-        }
-    }
-
-    func testNoStockControls() throws {
-        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources/Airship")
-        let patterns = [#"\.(bordered|borderedProminent|borderless|roundedBorder)\b"#,
-                        #"\b(Picker|Toggle|DisclosureGroup|ProgressView)\s*\("#,
-                        #"\.alert\s*\("#, #"Image\s*\(systemName:"#]
+        func read(_ name: String) throws -> String { try String(contentsOf: sources.appendingPathComponent(name), encoding: .utf8) }
+        let app = try read("AirshipApp.swift"), sidebar = try read("Sidebar.swift")
+        XCTAssertTrue(app.contains("NavigationSplitView(") && app.contains("SidebarCommands()") && app.contains(".searchable("), "the window is a NavigationSplitView with the system sidebar commands and search")
+        XCTAssertFalse(app.contains(".hiddenTitleBar"), "the window keeps its title bar and toolbar")
+        XCTAssertTrue(sidebar.contains("List(selection:") && sidebar.contains(".listStyle(.sidebar)"), "the sidebar is a source list")
         let files = try FileManager.default.subpathsOfDirectory(atPath: sources.path).filter { $0.hasSuffix(".swift") }
-        XCTAssertFalse(files.isEmpty)
         for file in files {
-            var text = try String(contentsOf: sources.appendingPathComponent(file), encoding: .utf8)
-            if file == "PanelKeys.swift" {
-                // A native context menu's checked item uses AppKit's check mark.
-                text = text.replacingOccurrences(of: "Toggle(isOn:", with: "NativeMenuCheck(isOn:")
-            }
-            for pattern in patterns {
-                let regex = try NSRegularExpression(pattern: pattern)
-                XCTAssertEqual(regex.numberOfMatches(in: text, range: NSRange(text.startIndex..., in: text)), 0, "\(file) uses a stock control: \(pattern)")
-            }
+            let text = try read(file)
+            XCTAssertFalse(text.contains(".alert("), "\(file): no modal alerts; confirm with a second press or a sheet")
         }
     }
 }

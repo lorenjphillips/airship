@@ -4,8 +4,9 @@ import AppKit
 // MARK: Router
 
 /// Routes the list-scoped chords and palette navigation (§8.1 rule 6). Menu-bound chords reach the menu bar
-/// on their own; the router only steps in where AppKit cannot know the context: when the list has the keyboard,
-/// and when the terminal is first responder (so its view never swallows an app chord).
+/// on their own; the router only steps in where AppKit cannot know the context: when the window (not a field)
+/// has the keyboard, and when the terminal is first responder (so its view never swallows an app chord). While
+/// the sidebar's outline view is first responder its own ↑ ↓ ← → stay native.
 @MainActor final class KeyRouter {
     /// `AIRSHIP_DEBUG_KEYS=1` logs every routing decision (the preview harness uses it to verify key scripts).
     static let debug = ProcessInfo.processInfo.environment["AIRSHIP_DEBUG_KEYS"] == "1"
@@ -58,7 +59,7 @@ import AppKit
         guard let s = store else { return e }
         let st = ShellState.shared
         st.refreshFocus()
-        if Self.debug { NSLog("Airship keys: code %d mods %@ key=%d sheet=%d settings=%d field=%d terminal=%d row=%@ responder=%@", e.keyCode, Mods(e.modifierFlags.intersection(.deviceIndependentFlagsMask)).display, st.mainWindowIsKey ? 1 : 0, s.sheet == nil ? 0 : 1, s.settingsOpen ? 1 : 0, st.fieldFocused ? 1 : 0, st.terminalFocused ? 1 : 0, st.focusedRow ?? "none", String(describing: type(of: (NSApp.keyWindow ?? PreviewWindow.window)?.firstResponder as Any))) }
+        if Self.debug { NSLog("Airship keys: code %d mods %@ key=%d sheet=%d settings=%d field=%d terminal=%d row=%@ responder=%@", e.keyCode, Mods(e.modifierFlags.intersection(.deviceIndependentFlagsMask)).display, st.mainWindowIsKey ? 1 : 0, s.sheet == nil ? 0 : 1, s.settingsOpen ? 1 : 0, st.fieldFocused ? 1 : 0, st.terminalFocused ? 1 : 0, st.panel.id ?? "none", String(describing: type(of: (NSApp.keyWindow ?? PreviewWindow.window)?.firstResponder as Any))) }
         if s.paletteOpen { return palette(e, s) }
         // ⌘, opens (or fronts) Settings from anywhere, before the terminal's view can take it as a key equivalent.
         if Shortcuts.find(.settings).chord?.match(e) != nil, s.sheet == nil { ShellActions.perform(.settings, s); return nil }
@@ -91,19 +92,18 @@ import AppKit
             }
             return e
         }
-        // The list has the keyboard: list, needs-you and digit chords route here; menu chords stay with the menu bar.
-        // ↑ ↓ ⌘↑ ⌘↓ always route here (rows never bind them). A focused row owns its action keys (⏎, Space, ⌘…), which
-        // SwiftUI delivers to it, so those route only while no row has focus; ⎋ goes to a toast or the filter first.
-        let rowFocused = st.focusedRow != nil
+        // The window has the keyboard: list, needs-you and digit chords route here; menu chords stay with the menu bar.
+        // ⎋ goes to a toast or the search first.
         let navigation: Set<ShortcutID> = [.selectDown, .selectUp, .selectFirst, .selectLast]
+        // The sidebar's outline view moves its own selection (pages included) and opens and closes its groups.
+        let sidebarFocused = st.sidebarFocused
         // Snooze is global but has no menu item (it lives only while the banner shows), so the router carries it.
         for sc in Shortcuts.all where (sc.scope == .list || sc.scope == .needsYou || sc.id == .unitN || sc.id == .hostN || sc.id == .escape || sc.id == .snoozeEvacuate) && !sc.reference {
-            if rowFocused && sc.scope == .list && !navigation.contains(sc.id) { continue }
-            // ⌘. cancels wherever ⎋ does (§8.4); a focused row takes both itself.
+            if sidebarFocused && navigation.contains(sc.id) { continue }
+            // ⌘. cancels wherever ⎋ does (§8.4).
             guard let c = sc.chord, let n = c.match(e) ?? (sc.id == .escape ? Shortcuts.cancelChord.match(e) : nil) else { continue }
             if sc.id == .escape {
-                if s.toast != nil || st.filterOpen { ShellActions.perform(.escape, s); return nil }
-                if rowFocused { return e }
+                if s.toast != nil || !st.filterText.isEmpty { ShellActions.perform(.escape, s); return nil }
                 if st.selection == nil && s.evacuateOffer == nil { return e }
                 ShellActions.perform(.escape, s); return nil
             }

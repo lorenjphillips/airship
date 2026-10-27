@@ -76,10 +76,10 @@ struct PanelMenuItems: View {
     }
 }
 
-/// The ⌘F filter (§8.2) over unit, pane and history names, Needs-you items and move rows; empty or closed
-/// matches everything, so the first screenful after typing is all matches.
+/// The sidebar search (⌘F, §8.2) over unit, pane and history names, Needs-you items and move rows; an empty
+/// field matches everything, so the first screenful after typing is all matches.
 extension AirshipStore {
-    var filterActive: Bool { ShellState.shared.filterOpen && !ShellState.shared.filterText.trimmingCharacters(in: .whitespaces).isEmpty }
+    var filterActive: Bool { !ShellState.shared.filterText.trimmingCharacters(in: .whitespaces).isEmpty }
     func matchesFilter(_ name: String) -> Bool {
         guard filterActive else { return true }
         return name.localizedCaseInsensitiveContains(ShellState.shared.filterText.trimmingCharacters(in: .whitespaces))
@@ -88,7 +88,6 @@ extension AirshipStore {
         let frame = frames[host]
         return (frame?.units ?? []).contains { matchesFilter($0.displayName) }
             || (frame?.other ?? []).contains { matchesFilter($0.title) }
-            || (frame?.history ?? []).contains { matchesFilter($0.name ?? $0.id ?? "") }
     }
 
     /// True when any of the texts matches (a decision's question, asker or host).
@@ -98,18 +97,9 @@ extension AirshipStore {
     }
 }
 
-/// The main window's width, read by rows and cards to pick their width class (§5.2): narrow < 380,
-/// regular 380–520, wide > 520.
-private struct PanelWidthKey: EnvironmentKey { static let defaultValue: CGFloat = 440 }
-private struct PanelHeightKey: EnvironmentKey { static let defaultValue: CGFloat = 760 }
-extension EnvironmentValues {
-    var panelWidth: CGFloat { get { self[PanelWidthKey.self] } set { self[PanelWidthKey.self] = newValue } }
-    var panelHeight: CGFloat { get { self[PanelHeightKey.self] } set { self[PanelHeightKey.self] = newValue } }
-}
-
-/// Keyboard selection over the list (§10 "selection model"): one id over unit, pane and history rows in visual
-/// order, owned by `ShellState.shared.panel` so the router, the menu bar and the rows share it. Rows focus
-/// themselves when it names them; ↑ ↓ ⌘↑ ⌘↓ move it, ⎋ clears it. Ids are `RowID.key` strings.
+/// The selection (§10 "selection model"): one id over the sidebar's pages, units and panes, owned by
+/// `ShellState.shared.panel` so the router, the menu bar and the sidebar share it. `order` holds the unit and
+/// pane rows in visual order; ↑ ↓ ⌘↑ ⌘↓ move through it, ⎋ clears it. Ids are `RowID.key` strings.
 @MainActor @Observable final class PanelSelection {
     var id: String?
     var order: [String] = []
@@ -118,15 +108,6 @@ extension EnvironmentValues {
     var scroll: ((String) -> Void)? {
         scrollers.isEmpty ? nil : { [scrollers] id in scrollers.values.forEach { $0(id) } }
     }
-    /// Every live list registers how it scrolls a rect of its content into view (`PanelView`, through
-    /// `ScrollPosition`), keyed by its scroll view; a row hands in its rect and the scroll view it sits in, so
-    /// only its own list moves.
-    var revealers: [ObjectIdentifier: (CGRect) -> Void] = [:]
-    func reveal(rect: CGRect, in scrollView: NSScrollView) { revealers[ObjectIdentifier(scrollView)]?(rect) }
-    /// Changes on every keyboard selection; the selected row reveals itself when it sees a new value, so
-    /// selecting the same row twice (⌘↓ at the end) still scrolls, while a click never scrolls.
-    private(set) var revealToken = 0
-    var revealKey: String { "\(revealToken)" }
 
     func move(_ delta: Int) {
         guard !order.isEmpty else { return }
@@ -138,85 +119,6 @@ extension EnvironmentValues {
     func last() { if let l = order.last { select(l) } }
     func select(_ target: String) {
         if KeyRouter.debug { NSLog("Airship keys: select %@ (scroll %@)", target, scroll == nil ? "unset" : "set") }
-        revealToken += 1
-        scroll?(target); id = target
-    }
-}
-
-/// Scrolls the view into its list whenever `key` changes to a value: the keyboard selection landing on a row,
-/// or a Needs-you item expanding. `ScrollViewProxy.scrollTo` cannot reach a row nested inside a lazy section's
-/// content (only the section header's id resolves, §10), so the row measures its own rect in the scroll
-/// content through its AppKit backing view and the list scrolls to it with `ScrollPosition`, the minimal
-/// scroll a list makes for keyboard navigation. `id` is the row's selection key, for the key log.
-struct RevealOnKey: ViewModifier {
-    let key: String?
-    var id: String? = nil
-    func body(content: Content) -> some View { content.background(RevealProbe(key: key, id: id)) }
-}
-
-private struct RevealProbe: NSViewRepresentable {
-    let key: String?
-    let id: String?
-    func makeNSView(context: Context) -> NSView { NSView(frame: .zero) }
-    func updateNSView(_ view: NSView, context: Context) {
-        guard let key, key != context.coordinator.last else { return }
-        context.coordinator.last = key
-        // After the current layout pass, so a row that just appeared has its frame; the rect is in the scroll
-        // content's coordinates, y down.
-        DispatchQueue.main.async {
-            guard let scrollView = view.enclosingScrollView, let document = scrollView.documentView else { return }
-            var rect = view.convert(view.bounds, to: document)
-            if !document.isFlipped { rect.origin.y = document.bounds.height - rect.maxY }
-            if KeyRouter.debug { NSLog("Airship keys: reveal %@ rect=%@", id ?? "-", NSStringFromRect(rect)) }
-            ShellState.shared.panel.reveal(rect: rect.insetBy(dx: 0, dy: -Space.x8), in: scrollView)
-        }
-    }
-    func makeCoordinator() -> Coordinator { Coordinator() }
-    final class Coordinator { var last: String? }
-}
-
-/// Sits in a list's scroll content and hands the list its own `NSScrollView` once it is in a window, so the
-/// list can register its revealer under that key (`PanelSelection.revealers`).
-struct ListScrollViewProbe: NSViewRepresentable {
-    let register: (NSScrollView) -> Void
-    let unregister: (NSScrollView) -> Void
-    func makeNSView(context: Context) -> Probe { let v = Probe(); v.register = register; v.unregister = unregister; return v }
-    func updateNSView(_ nsView: Probe, context: Context) {}
-    final class Probe: NSView {
-        var register: ((NSScrollView) -> Void)?
-        var unregister: ((NSScrollView) -> Void)?
-        private weak var registered: NSScrollView?
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                if let old = registered, old !== enclosingScrollView { unregister?(old); registered = nil }
-                if let sv = enclosingScrollView, registered == nil { registered = sv; register?(sv) }
-            }
-        }
-        deinit { if let old = registered { let f = unregister; DispatchQueue.main.async { f?(old) } } }
-    }
-}
-
-extension View {
-    /// Reveals this row when `key` changes to a value (see `RevealOnKey`); `id` registers it as a built row.
-    func reveal(when key: String?, id: String? = nil) -> some View { modifier(RevealOnKey(key: key, id: id)) }
-}
-
-/// The key every selectable row shares: ⎋ clears the selection (§8.3). ↑ ↓ ⌘↑ ⌘↓ belong to `KeyRouter`, which
-/// moves the one selection whether or not a row has focus; rows never handle them, so nothing moves twice.
-struct PanelRowKeys: ViewModifier {
-    @Environment(PanelSelection.self) private var selection
-    func body(content: Content) -> some View {
-        content.onChord("⎋") { selection.id = nil }
-    }
-}
-
-extension View {
-    func panelRowKeys() -> some View { modifier(PanelRowKeys()) }
-    /// Tells the router which row owns the keyboard (§8.1 rule 6): while a row has focus it handles its own keys.
-    func reportsRowFocus(_ focused: Bool, id: String) -> some View {
-        onChange(of: focused) { _, f in ShellState.shared.rowFocus(id, f) }
-            .onDisappear { ShellState.shared.rowFocus(id, false) }
+        id = target; scroll?(target)
     }
 }
