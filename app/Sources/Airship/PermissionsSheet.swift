@@ -101,12 +101,11 @@ struct PermissionsSheet: View {
         ASheet("Permissions", subtitle: subtitle, width: .standard, busy: busy, onCancel: { dismiss() }) {
             VStack(alignment: .leading, spacing: Space.x2) {
                 ForEach(PermissionMode.allCases) { mode in
-                    ARadioRow(mode.label, detail: mode.explanation, info: "What can go wrong: \(mode.risk)", code: flagsText(mode),
-                              selected: change.mode == mode, tint: mode == .unattended ? P.warnFg : P.text,
-                              mark: { PermissionMark(mode.rawValue, showLabel: false) }) { select(mode) }
+                    SheetRadioRow(mode.label, detail: mode.explanation, info: "What can go wrong: \(mode.risk)", code: flagsText(mode),
+                                  selected: change.mode == mode,
+                                  mark: { PermissionMark(mode.rawValue, showLabel: false) }) { select(mode) }
                 }
             }
-            .padding(.horizontal, -Space.x8)
             ALabelled("Affects") { affects }
             APopup(label: "Apply", value: PermissionApply.label(change.apply), items: applyItems, selected: change.apply,
                    info: "Now interrupts the current turn. At next idle waits for each unit to finish what it is doing; at next restart changes nothing until a unit restarts.")
@@ -228,5 +227,53 @@ struct PermissionsSheet: View {
             ShellState.shared.permissionUndo = nil; undo()
         }, retryLabel: "Undo"), duration: 30)
         dismiss()
+    }
+}
+
+/// A radio row for the permission pickers (Permissions, Add machine): a grid of radio (16) | label (`body`, mode
+/// glyph before it, info right after) with the description (`caption` `text2`) beneath at the label's edge. The
+/// selected and hover pills fill exactly the form body's width; the label stays `text` (amber lives on the glyph).
+struct SheetRadioRow<Mark: View>: View {
+    let title: String
+    var detail: String? = nil
+    var info: String? = nil
+    var code: String? = nil
+    let selected: Bool
+    @ViewBuilder var mark: Mark
+    let action: () -> Void
+    @State private var hover = false
+    @FocusState private var focused: Bool
+
+    init(_ title: String, detail: String? = nil, info: String? = nil, code: String? = nil, selected: Bool, @ViewBuilder mark: () -> Mark, action: @escaping () -> Void) {
+        self.title = title; self.detail = detail; self.info = info; self.code = code; self.selected = selected; self.mark = mark(); self.action = action
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: Space.x8) {
+            ZStack {
+                Circle().stroke(selected ? P.accent : P.borderStrong, lineWidth: 1.25)
+                if selected { Circle().fill(P.accent).frame(width: 6, height: 6) }
+            }.frame(width: 16, height: 16).frame(height: 18)
+            VStack(alignment: .leading, spacing: Space.x2) {
+                HStack(spacing: Space.x6) {
+                    mark
+                    Text(title).textStyle(.body).foregroundStyle(P.text).lineLimit(1)
+                    if let info { Info(info, code: code, size: .sm) }
+                }.frame(minHeight: 18)
+                if let detail { Text(detail).textStyle(.caption).foregroundStyle(P.text2).lineLimit(2).fixedSize(horizontal: false, vertical: true) }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, Space.x8).padding(.vertical, Space.x6).frame(minHeight: 36)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(selected ? P.selection : hover ? P.hover : .clear, in: RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
+        .contentShape(Rectangle())
+        .onHover { hover = $0 }
+        .onTapGesture(perform: action)
+        .focusable().focused($focused).focusEffectDisabled().focusRing(focused)
+        .onKeyPress(.space) { action(); return .handled }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
     }
 }

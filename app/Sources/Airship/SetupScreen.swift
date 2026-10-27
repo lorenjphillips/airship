@@ -22,7 +22,7 @@ struct SetupScreen: View {
                     Text(subtitle(rows)).textStyle(.small).foregroundStyle(P.text2).lineLimit(2)
                 }
                 if model.needsAppMove {
-                    ANote(tone: .info, text: "Move Airship to Applications", info: "Drag Airship to Applications, then reopen it there to finish setup. macOS cannot keep the tmux helper running from a disk image or a temporary app location.")
+                    ABanner(tone: .info, text: "Move Airship to Applications", info: "Drag Airship to Applications, then reopen it there to finish setup. macOS cannot keep the tmux helper running from a disk image or a temporary app location.", inset: false)
                 }
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(rows) { row in
@@ -57,11 +57,12 @@ struct SetupScreen: View {
                         }
                     }
                     if rows.first(where: { $0.kind == .python })?.state == .fail {
-                        AButton("Choose Python…", kind: .secondary, help: "Choose a Python 3.12 or newer executable") { choosePython() }
+                        AButton("Choose Python…", kind: .secondary, size: .md, help: "Choose a Python 3.12 or newer executable") { choosePython() }
                     }
                     AButton("Check again", kind: .quiet, size: .md, key: Shortcuts.key(.reconnect)) { Task { model.python = nil; model.runtimesProbed = false; await store.launch(); await model.probe(store, step: store.onboarding ?? step) } }
                         .chord(Shortcuts.key(.reconnect))
                         .disabled(model.busy)
+                        .padding(.leading, -Space.x12)   // quiet has no fill: its label sits on the column edge
                 }
                 if let hint = model.pathHint {
                     ALabel("CLI installed", info: "Add this directory to your shell's PATH: " + hint)
@@ -75,11 +76,11 @@ struct SetupScreen: View {
                     .padding(.leading, -(Space.textEdge - Space.x8 - 16))
                 }
             }
-            .frame(maxWidth: 400, alignment: .leading)
+            .frame(maxWidth: 480, alignment: .leading)
             .padding(.horizontal, Space.gutter).padding(.bottom, Space.x24)
-            // Wide windows centre the column and sit it above the middle; narrow ones keep it at the gutter (§5.2).
+            // The column is centred and sits above the middle (§5.2); narrow windows shrink it to the gutters.
             .padding(.top, width > 520 ? max(Space.x40, height * 0.18) : Space.x40)
-            .frame(maxWidth: .infinity, alignment: width > 520 ? .top : .topLeading)
+            .frame(maxWidth: .infinity, alignment: .top)
         }
         .background(P.sidebar)
         .task(id: step) { await model.probe(store, step: step) }
@@ -112,9 +113,8 @@ struct SetupScreen: View {
     }
 
     private func subtitle(_ rows: [SetupRow]) -> String {
-        let steps = (model.needsInstall(step) ? 1 : 0) + 1
         if step == 3 { return "tmux is missing; everything else is ready." }
-        return steps == 1 ? "One step, then your first agent." : "Two steps, then your first agent."
+        return model.needsInstall(step) ? "Install and check this Mac, then start your first agent." : "Check this Mac, then start your first agent."
     }
     private func primaryLabel(_ rows: [SetupRow]) -> String {
         let noRuntime = rows.filter { $0.kind == .claude || $0.kind == .codex }.allSatisfy { $0.state == .pending }
@@ -132,30 +132,27 @@ struct SetupScreen: View {
     }
 }
 
-/// One 28 h checklist row: `CheckMark` at x = 0, name `body`, then three fixed columns so every status shares
-/// one right edge: the status (`monoCaption`, right-aligned, takes what is left), an 18 pt `Info` slot and a
-/// 72 pt action slot (Copy fix · Copy · Get Python), both present even when empty. Installing and updating
-/// belong to the primary button alone.
+/// One 28 h checklist row, three parts: mark + name (+ info right after it) | status in `caption` with the tone
+/// colour (sans) | one trailing `sm` action slot, so every action ends on the column edge. Installing and
+/// updating belong to the primary button alone.
 private struct SetupRowView: View {
     let row: SetupRow
 
     var body: some View {
         HStack(alignment: .center, spacing: Space.x8) {
             CheckMark(row.grade).frame(width: 16, alignment: .leading)
-            Text(row.name).textStyle(.body).foregroundStyle(row.state == .pending ? P.text2 : P.text).lineLimit(1).fixedSize()
+            HStack(spacing: Space.x4) {
+                Text(row.name).textStyle(.body).foregroundStyle(row.state == .pending ? P.text2 : P.text).lineLimit(1).fixedSize()
+                if let info = row.info { Info(info, code: row.code, size: .sm) }
+            }
             ViewThatFits(in: .horizontal) {
                 status(row.status)
                 status(row.short)
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
-            // Both slots are real views even when empty (a framed `EmptyView` renders nothing), so every
-            // status ends on the same right edge.
-            ZStack {
-                Color.clear.frame(width: 18, height: 18)
-                if let info = row.info { Info(info, code: row.code, size: .sm) }
-            }
+            // The slot is a real view even when empty, so every status ends on the same edge.
             ZStack(alignment: .trailing) {
-                Color.clear.frame(width: 72, height: 24)
+                Color.clear.frame(width: 80, height: 24)
                 action
             }
         }
@@ -164,7 +161,7 @@ private struct SetupRowView: View {
     }
 
     private func status(_ text: String) -> some View {
-        Text(text).textStyle(.monoCaption).foregroundStyle(row.state == .fail ? P.badFg : row.state == .warn ? P.warnFg : P.text3)
+        Text(text).textStyle(.caption).foregroundStyle(row.state == .fail ? P.badFg : row.state == .warn ? P.text2 : P.text3)
             .lineLimit(1).truncationMode(.middle)
     }
 

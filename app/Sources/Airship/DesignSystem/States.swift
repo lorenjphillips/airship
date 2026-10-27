@@ -43,9 +43,9 @@ struct AEmptyAction: Identifiable {
     init(_ label: String, key: String? = nil, action: @escaping () -> Void) { id = label; self.label = label; self.key = key; self.action = action }
 }
 
-/// `EmptyBlock(title: "Nothing running", detail: "…", actions: […])`: left-aligned at the text edge; the text
-/// measures 320 at most, the action row takes the column and lays its 1–3 `md` buttons in one row when they fit
-/// (stacked below ~380 pt). `heading` title, one `small` `text2` line. No illustration.
+/// `EmptyBlock(title: "Nothing running", detail: "…", actions: […])`: left-aligned at `Space.textEdge`; the text
+/// takes the column minus the gutters, the actions are `secondary` `sm` buttons in one row (stacked when they
+/// do not fit), each followed by its full-opacity key cap. `heading` title, one `small` `text2` line.
 struct EmptyBlock: View {
     let title: String
     var detail: String? = nil
@@ -58,7 +58,6 @@ struct EmptyBlock: View {
                 Text(title).textStyle(.heading).foregroundStyle(P.text).lineLimit(2)
                 if let detail { Text(detail).textStyle(.small).foregroundStyle(P.text2).fixedSize(horizontal: false, vertical: true) }
             }
-            .frame(maxWidth: 320, alignment: .leading)
             if !actions.isEmpty {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: Space.controlGap) { buttons }
@@ -70,8 +69,11 @@ struct EmptyBlock: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
     private var buttons: some View {
-        ForEach(Array(actions.prefix(3).enumerated()), id: \.element.id) { i, a in
-            AButton(a.label, kind: i == 0 ? .primary : .secondary, key: a.key, action: a.action)
+        ForEach(actions.prefix(3)) { a in
+            HStack(spacing: Space.x4) {
+                AButton(a.label, kind: .secondary, size: .sm, action: a.action)
+                if let key = a.key { KeyCap(key, compact: true) }
+            }
         }
     }
 }
@@ -105,7 +107,9 @@ struct LoadingBlock: View {
 }
 
 /// `ABanner(tone: .warn, text: "Evacuate this Mac?", info: "…", actions: […], onClose: …)` (§3.15): full width
-/// inside the gutter, `warnSoft` / `accentSoft`, `r3`, one `small` line with up to two `sm` `quiet` actions.
+/// inside the gutter (`inset: false` for a column that already has its own), `warnSoft` / `accentSoft`, `r3`.
+/// The tone lives on the leading dot only; the title is `bodyMedium` `text`, the detail `caption` `text2`, and
+/// every line starts at one inner edge. Up to two `sm` `quiet` actions.
 struct ABanner: View {
     var tone: Tone = .warn
     let text: String
@@ -114,29 +118,35 @@ struct ABanner: View {
     var actions: [AToastAction] = []
     /// The close button's tooltip, with its key when the banner owns one ("Dismiss  esc").
     var closeHelp = "Dismiss"
+    var inset = true
     var onClose: (() -> Void)? = nil
 
     var body: some View {
-        let t = P.tone(tone)
         ViewThatFits(in: .horizontal) {
             HStack(spacing: Space.x8) { line; Spacer(minLength: Space.x8); buttons }
-            VStack(alignment: .leading, spacing: Space.x6) { HStack { line; Spacer(minLength: 0); closeButton }; HStack(spacing: Space.x4) { actionButtons } }
+            VStack(alignment: .leading, spacing: Space.x6) {
+                HStack(alignment: .top) { line; Spacer(minLength: 0); closeButton }
+                HStack(spacing: Space.x4) { actionButtons }.padding(.leading, Space.x8)   // the quiet label (8 pt pad) lands on the text edge
+            }
         }
         .padding(.vertical, 10).padding(.horizontal, Space.x12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(t.soft, in: RoundedRectangle(cornerRadius: Radius.r3, style: .continuous))
-        .padding(.horizontal, Space.gutter)
+        .background(P.tone(tone).soft, in: RoundedRectangle(cornerRadius: Radius.r3, style: .continuous))
+        .padding(.horizontal, inset ? Space.gutter : 0)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(text)
     }
     /// The Info ring sits on the title's line, centred on it, whether or not a detail line follows.
     private var line: some View {
-        VStack(alignment: .leading, spacing: 1) {
-            HStack(spacing: Space.x4) {
-                Text(text).textStyle(.small).foregroundStyle(tone == .info ? P.accentText : P.tone(tone).fg).lineLimit(1)
-                if let info { Info(info, size: .sm) }
+        HStack(alignment: .top, spacing: Space.x8) {
+            Circle().fill(P.tone(tone).dot).frame(width: 8, height: 8).frame(height: 18)
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: Space.x4) {
+                    Text(text).textStyle(.bodyMedium).foregroundStyle(P.text).lineLimit(1)
+                    if let info { Info(info, size: .sm) }
+                }
+                if let detail { Text(detail).textStyle(.caption).foregroundStyle(P.text2).lineLimit(1) }
             }
-            if let detail { Text(detail).textStyle(.caption).foregroundStyle(P.text2).lineLimit(1) }
         }
     }
     @ViewBuilder private var actionButtons: some View {

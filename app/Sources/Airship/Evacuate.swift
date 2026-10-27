@@ -39,7 +39,7 @@ struct EvacuateSheet: View {
                         HStack(spacing: Space.x6) {
                             Text(item.unit ?? "?").textStyle(.bodyMedium).foregroundStyle(P.text).lineLimit(1)
                             if let to = item.to { Text("→ \(store.label(to))").textStyle(.small).foregroundStyle(P.text2).lineLimit(1) }
-                            else { Text("· stays: \(item.reason ?? "no capacity")").textStyle(.caption).foregroundStyle(P.warnFg).lineLimit(1) }
+                            else { Text("· stays: \(item.reason ?? "no capacity")").textStyle(.caption).foregroundStyle(P.text2).lineLimit(1) }
                         }.frame(minHeight: 24)
                     }
                 }
