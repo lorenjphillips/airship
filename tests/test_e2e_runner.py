@@ -13,6 +13,48 @@ from tests.e2e import run
 from tests.e2e import harness
 
 
+class E2EBudgetTests(unittest.TestCase):
+    FRAMEWORKS = ["default", "none", "deleted"]
+
+    def test_defaults(self):
+        self.assertEqual(run.parse_budget({}, self.FRAMEWORKS), (850, 3))
+
+    def test_valid_values(self):
+        env = {"AIRSHIP_E2E_TIMEOUT": "1500", "AIRSHIP_E2E_JOBS": "2"}
+        self.assertEqual(run.parse_budget(env, self.FRAMEWORKS), (1500, 2))
+
+    def test_jobs_capped_at_framework_count(self):
+        self.assertEqual(run.parse_budget({"AIRSHIP_E2E_JOBS": "9"}, ["none"]), (850, 1))
+
+    def test_invalid_values(self):
+        for name in ("AIRSHIP_E2E_TIMEOUT", "AIRSHIP_E2E_JOBS"):
+            for bad in ("0", "-5", "abc", "1.5"):
+                with self.assertRaises(ValueError, msg=(name, bad)):
+                    run.parse_budget({name: bad}, self.FRAMEWORKS)
+
+    def test_main_rejects_invalid_budget_with_exit_2(self):
+        err = io.StringIO()
+        with mock.patch.dict(os.environ, AIRSHIP_E2E_TIMEOUT="nope"), \
+                mock.patch.object(run.subprocess, "run") as sub, \
+                contextlib.redirect_stderr(err):
+            self.assertEqual(run.main(), 2)
+        sub.assert_not_called()
+        self.assertIn("AIRSHIP_E2E_TIMEOUT", err.getvalue())
+
+    def test_timeout_message_names_budget(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            output = io.StringIO()
+            boom = subprocess.TimeoutExpired("x", 7)
+            with mock.patch.object(run, "__file__", str(root / "tests/e2e/run.py")), \
+                    mock.patch.dict(os.environ, AIRSHIP_E2E_FRAMEWORK="none", AIRSHIP_E2E_TIMEOUT="7"), \
+                    mock.patch.object(run.subprocess, "run", side_effect=boom) as sub, \
+                    contextlib.redirect_stdout(output):
+                self.assertEqual(run.main(), 1)
+            self.assertEqual(sub.call_args.kwargs["timeout"], 7)
+            self.assertIn("exceeded the 7s budget", output.getvalue())
+
+
 class E2ERunnerTests(unittest.TestCase):
     def test_teardown_finds_new_jobs_and_preserves_reused_pids(self):
         with self.assertRaises(AssertionError):

@@ -56,6 +56,12 @@ tests/
 
 E2E tests read `AIRSHIP_E2E_FRAMEWORK` (`default`, `none`, `quickfix` or `deleted`) and `AIRSHIP_E2E_TRANSPORT` (`shim` or `docker`). CI sets both from its matrix.
 
+`make e2e` reads two optional environment variables. `AIRSHIP_E2E_TIMEOUT` is the per-framework
+budget in whole seconds (default 850; non-positive or non-integer values exit 2). A framework that
+exceeds it is killed and reported as failed with the budget it hit. `AIRSHIP_E2E_JOBS` is the number
+of frameworks run in parallel (integer >= 1, default one per framework); lower it on small runners.
+The CI `e2e` job sets `AIRSHIP_E2E_TIMEOUT=1500` on macOS cells only, inside its 30-minute job timeout.
+
 Each `make e2e` invocation retains its framework logs, CLI envelopes, receipts and ssh log
 in a unique UTC-timestamped directory under `tests/e2e/out/`. `out/latest` points to the
 most recently started run. Failures print the test names and retained log path. Concurrent
