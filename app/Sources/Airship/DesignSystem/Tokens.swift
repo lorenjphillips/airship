@@ -253,8 +253,9 @@ enum Space {
     static let x20: CGFloat = 20, x24: CGFloat = 24, x32: CGFloat = 32, x40: CGFloat = 40
     static let gutter: CGFloat = 16
     static let markCol: CGFloat = 24
-    static let textEdge: CGFloat = 48          // gutter + markCol + 8
-    static let rowH1: CGFloat = 32, rowH2: CGFloat = 44, rowH3: CGFloat = 60
+    static let textEdge: CGFloat = 40          // gutter + markCol: the mark sits at the gutter, text follows its column
+    static let keySlot: CGFloat = 28           // fixed key-cap slot at a row's trailing edge, so meters never shift
+    static let rowH1: CGFloat = 32, rowH2: CGFloat = 44
     static let headerH: CGFloat = 44, footerH: CGFloat = 40
     static let hostH: CGFloat = 36, groupH: CGFloat = 24
     static let sectionGap: CGFloat = 12

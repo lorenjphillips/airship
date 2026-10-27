@@ -27,7 +27,7 @@ struct UnitRow: View {
         let dragging = store.drag == source
         let index = ShellActions.visualUnits(store).firstIndex { $0.0 == host && $0.1.id == unit.id }
         ARow(title: unit.displayName, secondary: secondary, age: age, chips: chips, selected: selection.id == id, stale: stale, ghost: unit.activity == "moving",
-             key: store.showNumbers && (index ?? 9) < 9 ? "⌘\((index ?? 0) + 1)" : nil,
+             key: store.showNumbers && (index ?? 9) < 9 ? "⌘\((index ?? 0) + 1)" : nil, reservesKey: true,
              action: { selection.id = id; store.openTerminal(host, unit.displayName) }) {
             StatusGlyph(info: ActivityInfo(unit.activity, reason: unit.reason, since: unit.since, runtime: unit.runtime, staleNote: stale ? "Host not reporting" : nil))
         } trailing: {
@@ -41,8 +41,8 @@ struct UnitRow: View {
         .id(id)
         .reveal(when: selection.id == id ? selection.revealKey : nil, id: id)
         .opacity(dragging ? 0.5 : 1)
-        // The dashed outline sits exactly on the row's hover background: inset by ARow's 8 pt outer padding, stroke inside.
-        .overlay { if dragging { RoundedRectangle(cornerRadius: Radius.r2, style: .continuous).inset(by: 0.5).stroke(P.borderStrong, style: StrokeStyle(lineWidth: 1, dash: [3, 3])).padding(.horizontal, Space.x8) } }
+        // The dashed outline sits exactly on the row's fill: inset by ARow's 8 pt outer padding, stroke inside.
+        .overlay { if dragging { RoundedRectangle(cornerRadius: Radius.r2, style: .continuous).inset(by: 0.5).stroke(P.accent.opacity(0.6), style: StrokeStyle(lineWidth: 1, dash: [3, 3])).padding(.horizontal, Space.x8) } }
         .help(tooltip)
         .onHover { inside in
             hoverDetails?.cancel()
@@ -103,7 +103,8 @@ struct UnitRow: View {
         return s.isEmpty ? nil : s
     }
     private var chips: [AChipRow.Item] {
-        var items = (unit.framework?.chips ?? []).compactMap { c in c.text.map { AChipRow.Item($0, tone: Tone(c.tone), hint: c.hint, url: c.url.flatMap(URL.init(string:))) } }
+        // Framework chips of ok or neutral tone fold into the tooltip (see `foldedChips`); decided by tone only.
+        var items = (unit.framework?.chips ?? []).filter { ![.ok, .neutral].contains(Tone($0.tone)) }.compactMap { c in c.text.map { AChipRow.Item($0, tone: Tone(c.tone), hint: c.hint, url: c.url.flatMap(URL.init(string:))) } }
         if unit.permissions?.matches_host == false {
             let text = unit.permissions?.exceeds_host == true ? "exceeds host" : unit.permissions?.degraded != nil ? "degraded" : "\(PermissionMark.label(unit.permissions?.mode).lowercased()) · restarts at idle"
             items.append(.init(text, tone: .warn, hint: "The host's permission mode changed; this unit picks it up at its next restart"))
@@ -118,10 +119,14 @@ struct UnitRow: View {
         for note in unit.move_notes ?? [] { items.append(.init(note, tone: .info)) }
         return items
     }
+    private var foldedChips: [String] {
+        (unit.framework?.chips ?? []).filter { [.ok, .neutral].contains(Tone($0.tone)) }.compactMap(\.text)
+    }
     private var tooltip: String {
         let specs = [unit.runtime.map { $0 == "codex" ? "Codex" : $0 == "claude" ? "Claude" : $0 }, unit.model, unit.effort, unit.ctx_limit.map { "ctx \(Fmt.tokens($0))" }].compactMap { $0 }
         var lines = [ActivityInfo(unit.activity, reason: unit.reason, since: unit.since, runtime: nil).tooltip.components(separatedBy: "\n").first ?? ""]
         if !specs.isEmpty { lines.append(specs.joined(separator: " · ")) }
+        lines.append(contentsOf: foldedChips)
         lines.append("Details  Space")
         return lines.joined(separator: "\n")
     }

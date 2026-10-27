@@ -3,7 +3,10 @@ import SwiftUI
 // Rows, headers, cards and disclosures (§3.11).
 
 /// `ARow(title:, secondary:, age:, chips:, selected:, stale:, ghost:) { mark } trailing: { … }`:
-/// the list row. Mark column 24 pt, text starts at x = 48, hover `hover`, keyboard selection `active` + accent bar.
+/// the list row, at most two lines. Line 1: mark, title, age, trailing, key-cap slot. Line 2: secondary text
+/// with up to two chips right-aligned on the same line. The hover/selection fill is inset `x8` from the column;
+/// the mark starts at the gutter, text at `textEdge`, trailing content ends at the gutter. The keyboard accent
+/// bar sits inside the fill at its leading edge. `reservesKey` keeps a fixed key-cap slot so meters never shift.
 struct ARow<Mark: View, Trailing: View>: View {
     let title: String
     var secondary: String? = nil
@@ -13,13 +16,14 @@ struct ARow<Mark: View, Trailing: View>: View {
     var stale = false
     var ghost = false
     var key: String? = nil
+    var reservesKey = false
     @ViewBuilder var mark: Mark
     @ViewBuilder var trailing: Trailing
     var action: (() -> Void)? = nil
     @State private var hover = false
 
-    init(title: String, secondary: String? = nil, age: String? = nil, chips: [AChipRow.Item] = [], selected: Bool = false, stale: Bool = false, ghost: Bool = false, key: String? = nil, action: (() -> Void)? = nil, @ViewBuilder mark: () -> Mark, @ViewBuilder trailing: () -> Trailing) {
-        self.title = title; self.secondary = secondary; self.age = age; self.chips = chips; self.selected = selected; self.stale = stale; self.ghost = ghost; self.key = key; self.action = action; self.mark = mark(); self.trailing = trailing()
+    init(title: String, secondary: String? = nil, age: String? = nil, chips: [AChipRow.Item] = [], selected: Bool = false, stale: Bool = false, ghost: Bool = false, key: String? = nil, reservesKey: Bool = false, action: (() -> Void)? = nil, @ViewBuilder mark: () -> Mark, @ViewBuilder trailing: () -> Trailing) {
+        self.title = title; self.secondary = secondary; self.age = age; self.chips = chips; self.selected = selected; self.stale = stale; self.ghost = ghost; self.key = key; self.reservesKey = reservesKey; self.action = action; self.mark = mark(); self.trailing = trailing()
     }
 
     var body: some View {
@@ -27,6 +31,8 @@ struct ARow<Mark: View, Trailing: View>: View {
         // dashed mark carries the state; nothing hovers.
         let textColor = stale ? P.text3 : P.text
         let metaColor = stale ? P.text3 : selected ? P.text2 : P.text3
+        let hasSecondary = !(secondary ?? "").isEmpty
+        let shape = RoundedRectangle(cornerRadius: Radius.r2, style: .continuous)
         HStack(alignment: .top, spacing: 0) {
             mark.frame(width: 16, height: 16).frame(width: Space.markCol, height: 18, alignment: .leading)
             VStack(alignment: .leading, spacing: Space.x2) {
@@ -35,17 +41,26 @@ struct ARow<Mark: View, Trailing: View>: View {
                     if let age { Text(age).textStyle(.caption).foregroundStyle(metaColor).lineLimit(1).fixedSize() }
                     Spacer(minLength: Space.x8)
                     trailing.fixedSize().opacity(stale ? 0.6 : 1)
-                    if let key { KeyCap(key) }
+                    if reservesKey || key != nil { Group { if let key { KeyCap(key) } }.frame(width: Space.keySlot, alignment: .trailing) }
                 }
-                if let secondary, !secondary.isEmpty { Text(secondary).textStyle(.small).foregroundStyle(stale ? P.text3 : P.text2).lineLimit(1).truncationMode(.tail) }
-                if !chips.isEmpty { AChipRow(items: chips).padding(.top, Space.x2).opacity(stale ? 0.6 : 1) }
+                if hasSecondary || !chips.isEmpty {
+                    HStack(spacing: Space.x6) {
+                        if let secondary, hasSecondary { Text(secondary).textStyle(.small).foregroundStyle(stale ? P.text3 : P.text2).lineLimit(1).truncationMode(.tail) }
+                        Spacer(minLength: 0)
+                        if !chips.isEmpty { AChipRow(items: chips, limit: 2, compact: true).opacity(stale ? 0.6 : 1).layoutPriority(1) }
+                    }
+                }
             }
         }
-        .padding(.leading, Space.gutter + Space.x8 - Space.x8).padding(.trailing, Space.x8)
-        .padding(.vertical, Space.x6)
-        .frame(minHeight: chips.isEmpty ? (secondary == nil ? Space.rowH1 : Space.rowH2) : Space.rowH3, alignment: .center)
-        .background(selected ? P.active : hover && !stale ? P.hover : .clear, in: RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
-        .overlay(alignment: .leading) { if selected { RoundedRectangle(cornerRadius: 1).fill(P.accent).frame(width: 2).padding(.vertical, Space.x2) } }
+        .padding(.horizontal, Space.gutter - Space.x8)
+        .padding(.vertical, Space.x4)
+        .frame(minHeight: hasSecondary || !chips.isEmpty ? Space.rowH2 : Space.rowH1, alignment: .center)
+        .background {
+            ZStack(alignment: .leading) {
+                shape.fill(selected ? P.active : hover && !stale ? P.hover : .clear)
+                if selected { Rectangle().fill(P.accent).frame(width: 2) }
+            }.clipShape(shape)
+        }
         .padding(.horizontal, Space.x8)
         .opacity(ghost ? 0.55 : 1)
         .contentShape(Rectangle())
@@ -57,8 +72,8 @@ struct ARow<Mark: View, Trailing: View>: View {
 }
 
 extension ARow where Trailing == EmptyView {
-    init(title: String, secondary: String? = nil, age: String? = nil, chips: [AChipRow.Item] = [], selected: Bool = false, stale: Bool = false, ghost: Bool = false, key: String? = nil, action: (() -> Void)? = nil, @ViewBuilder mark: () -> Mark) {
-        self.init(title: title, secondary: secondary, age: age, chips: chips, selected: selected, stale: stale, ghost: ghost, key: key, action: action, mark: mark, trailing: { EmptyView() })
+    init(title: String, secondary: String? = nil, age: String? = nil, chips: [AChipRow.Item] = [], selected: Bool = false, stale: Bool = false, ghost: Bool = false, key: String? = nil, reservesKey: Bool = false, action: (() -> Void)? = nil, @ViewBuilder mark: () -> Mark) {
+        self.init(title: title, secondary: secondary, age: age, chips: chips, selected: selected, stale: stale, ghost: ghost, key: key, reservesKey: reservesKey, action: action, mark: mark, trailing: { EmptyView() })
     }
 }
 
