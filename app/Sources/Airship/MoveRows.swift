@@ -31,7 +31,7 @@ struct MovesStrip: View {
     }
 }
 
-/// One terminal-state move (36 h): dot, name, state chip, the route line with its `Info`, and the actions.
+/// One terminal-state move (36 h): dot, name, state chip and `Info`, route meta, and the actions.
 /// The name is read first, so it outranks the chip; below 420 pt the actions fold into one `more` menu.
 private struct MoveRow: View {
     @Environment(AirshipStore.self) var store
@@ -45,35 +45,29 @@ private struct MoveRow: View {
     var body: some View {
         let chip = MovePhase.stateChip(move.state)
         let name = move.unit.map { u in move.from.map { u.hasPrefix($0 + ":") ? String(u.dropFirst($0.count + 1)) : u } ?? u } ?? "unit"
-        HStack(alignment: .top, spacing: 0) {
-            ADot(color: move.state == "frozen" ? P.badDot : P.warnDot, size: 7).frame(width: 16, height: 18).frame(width: Space.markCol, alignment: .leading)
-            VStack(alignment: .leading, spacing: Space.x2) {
-                HStack(spacing: Space.x6) {
-                    Text(name).textStyle(.bodyMedium).foregroundStyle(P.text).lineLimit(1).truncationMode(.tail).layoutPriority(2)
-                    AChip(chip.text, tone: chip.tone, flexible: true).layoutPriority(1)
-                    Spacer(minLength: Space.x8)
-                    if width >= 420 {
-                        actions(name: name).fixedSize()
-                    } else {
-                        AIconButton(.more, help: "Actions") { more = true }
-                            .popover(isPresented: $more, arrowEdge: .bottom) { AMenu(items: actionItems(name: name) + menuItems) { more = false } }
-                            // ⇧⌘M on a narrow column opens the host list from the folded menu's anchor.
-                            .popover(isPresented: Binding(get: { anotherHost && width < 420 }, set: { anotherHost = $0 }), arrowEdge: .bottom) {
-                                AMenu(items: hostItems(from: move.from ?? "", name: name)) { anotherHost = false }
-                            }
-                    }
-                }
-                HStack(spacing: Space.x4) {
-                    Text("\(move.from ?? "?") → \(move.to ?? "?") · \(MovePhase.label(move.failed_phase ?? move.phase))").textStyle(.caption).foregroundStyle(P.text2).lineLimit(1)
-                    Info(MovePhase.explanation(move), code: move.hint, size: .sm)
-                    if move.state == "frozen", let at = move.self_heal_at { Text("· returns by itself at \(Fmt.clock(at))").textStyle(.caption).foregroundStyle(P.text2).lineLimit(1) }
-                }
+        HStack(spacing: 0) {
+            ADot(color: move.state == "frozen" ? P.badDot : P.warnDot)
+                .frame(width: Space.x16, height: Space.x16).frame(width: Space.markCol, alignment: .leading)
+                .padding(.trailing, Space.textEdge - Space.gutter - Space.markCol)
+            HStack(spacing: Space.x6) {
+                Text(name).textStyle(.bodyMedium).foregroundStyle(P.text).lineLimit(1).truncationMode(.tail).layoutPriority(2)
+                AChip(chip.text, tone: chip.tone, flexible: width < 400).layoutPriority(1)
+                Info(MovePhase.explanation(move), code: move.hint, size: .sm).fixedSize()
             }
+            .layoutPriority(1)
+            Spacer(minLength: Space.x8)
+            if width >= 400 {
+                Text(meta).textStyle(.caption).foregroundStyle(P.text3).lineLimit(1).truncationMode(.tail)
+                    .frame(maxWidth: width / 3, alignment: .trailing).layoutPriority(-1)
+                    .padding(.trailing, Space.controlGap)
+            }
+            actions(name: name).fixedSize()
         }
-        .padding(.leading, Space.gutter).padding(.trailing, Space.x8).padding(.vertical, Space.x6)
-        .frame(minHeight: Space.hostH)
+        .padding(.leading, Space.gutter - Space.x8).padding(.trailing, Space.gutter - Space.x8)
+        .frame(height: Space.hostH)
         .background(hover ? P.hover : focused ? P.active : .clear, in: RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
-        .overlay(alignment: .leading) { if focused { RoundedRectangle(cornerRadius: 1).fill(P.accent).frame(width: 2).padding(.vertical, Space.x2).padding(.leading, Space.x8) } }
+        .overlay(alignment: .bottom) { Hairline().padding(.leading, Space.textEdge - Space.x8).padding(.trailing, Space.gutter - Space.x8) }
+        .overlay(alignment: .leading) { if focused { RoundedRectangle(cornerRadius: Radius.r1).fill(P.accent).frame(width: Space.x2).padding(.vertical, Space.x2) } }
         .padding(.horizontal, Space.x8)
         .contentShape(Rectangle())
         .onHover { hover = $0 }
@@ -88,7 +82,13 @@ private struct MoveRow: View {
         .onChord(Shortcuts.key(.moveAnotherHost) ?? "⇧⌘M") { if move.state == "rolled_back", move.id != nil { anotherHost = true } }
         .onChord(Shortcuts.key(.copyCommand) ?? "⇧⌘C") { if let hint = move.hint { copyText(hint) } }
         .contextMenu { PanelMenuItems(items: actionItems(name: name) + menuItems) }
+        .help(meta)
         .accessibilityElement(children: .combine)
+    }
+    private var meta: String {
+        let route = "\(move.from ?? "?") → \(move.to ?? "?") · \(MovePhase.label(move.failed_phase ?? move.phase))"
+        if move.state == "frozen", let at = move.self_heal_at { return route + " · returns by itself at \(Fmt.clock(at))" }
+        return route
     }
     /// ⏎ on a focused row: Retry (rolled back), Finish (cleanup pending) or Retry (frozen).
     private func primary(name: String) {
@@ -113,16 +113,17 @@ private struct MoveRow: View {
         store.hosts.filter { $0 != from }.map { h in AMenuItem(store.label(h), id: h) { store.drop(MoveSource(host: from, name: name), to: h) } }
     }
     @ViewBuilder private func actions(name: String) -> some View {
-        HStack(spacing: Space.x4) {
-            if let id = move.id {
-                if move.state == "rolled_back", let from = move.from, let to = move.to {
-                    AButton("Retry", kind: .quiet, size: .sm, key: Shortcuts.key(.rowPrimary), help: "Check and move again") { store.sheet = .move(PendingMove(source: MoveSource(host: from, name: name), to: to)) }
-                    AMenuButton("Another host", items: hostItems(from: from, name: name), help: Shortcuts.help("Move it somewhere else", .moveAnotherHost), isPresented: $anotherHost)
-                } else {
-                    AButton(move.state == "release_pending" ? "Finish" : "Retry", kind: .quiet, size: .sm, key: Shortcuts.key(.rowPrimary), help: move.state == "release_pending" ? "Finish the cleanup on the source" : "Resume the move") { store.perform(["move", "resume", id]) }
-                    if move.state == "frozen" { AButton("Bring back…", kind: .quiet, size: .sm, help: Shortcuts.help("Bring it back on \(move.from ?? "the source")", .moveBringBack), action: bringBack) }
-                }
+        HStack(spacing: Space.controlGap) {
+            if width >= 420, move.id != nil {
+                AButton(move.state == "release_pending" ? "Finish" : "Retry", kind: .quiet, size: .sm, key: Shortcuts.key(.rowPrimary), help: move.state == "release_pending" ? "Finish the cleanup on the source" : "Retry the move") { primary(name: name) }
             }
+            AIconButton(.more, help: "Actions") { more = true }
+                .popover(isPresented: $more, arrowEdge: .bottom) {
+                    AMenu(items: (width < 420 ? actionItems(name: name) : Array(actionItems(name: name).dropFirst())) + menuItems) { more = false }
+                }
+                .popover(isPresented: $anotherHost, arrowEdge: .bottom) {
+                    AMenu(items: hostItems(from: move.from ?? "", name: name)) { anotherHost = false }
+                }
         }
     }
     private var menuItems: [AMenuItem] {

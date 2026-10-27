@@ -28,18 +28,30 @@ struct OtherPanes: View {
 struct PaneRow: View {
     @Environment(AirshipStore.self) var store
     @Environment(PanelSelection.self) private var selection
+    @Environment(\.panelWidth) private var width
     let host: String
     let pane: OtherPane
     @State private var movePicker = false
     @State private var details = false
+    @State private var more = false
     @FocusState private var focused: Bool
 
     private var id: String { RowID.pane(host: host, ref: pane.paneRef).key }
     private var canMove: Bool { pane.runtime != nil }
 
     var body: some View {
-        ARow(title: pane.title, secondary: pane.last_line, selected: selection.id == id, stale: store.isStale(host), action: { selection.id = id; attach() }) {
+        ARow(title: pane.title, selected: selection.id == id, stale: store.isStale(host), action: { selection.id = id; attach() }) {
             StatusGlyph(info: ActivityInfo(pane.activity, reason: pane.activity_reason, since: pane.activity_since, runtime: pane.runtime, staleNote: store.isStale(host) ? "Host not reporting" : nil))
+        } trailing: {
+            HStack(spacing: Space.controlGap) {
+                if let line = pane.last_line, !line.isEmpty {
+                    Text(line).textStyle(.monoCaption).foregroundStyle(P.text3).lineLimit(1).truncationMode(.tail)
+                        .frame(maxWidth: width / 3, alignment: .trailing).help(line)
+                }
+                AIconButton(.more, help: "Actions") { more = true }
+                    .popover(isPresented: $more, arrowEdge: .bottom) { AMenu(items: menu) { more = false } }
+            }
+            .padding(.vertical, -Space.x2)
         }
         .id(id)
         .reveal(when: selection.id == id ? selection.revealKey : nil, id: id)

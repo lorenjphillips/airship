@@ -59,7 +59,7 @@ struct HostSection: View {
                     }
                 }
             }
-            .padding(.bottom, Space.sectionGap)
+            .padding(.bottom, store.allHostsEmpty ? 0 : Space.sectionGap)
             .background(targeted && !failing ? P.accentSoft : .clear)
             .opacity(failing ? 0.4 : 1)
             .animation(Motion.hover, value: targeted)
@@ -92,48 +92,51 @@ struct PanelHostHeader: View {
         let label = store.label(host)
         let isLocal = store.inventory.first { $0.id == host }?.isLocal == true
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: Space.x6) {
-                // The dot sits in the same 16 pt box inside the 24 pt mark column as a row's mark, so the dot and the
-                // status marks share one centre and the label starts at the text edge (§2.3).
+            HStack(spacing: 0) {
+                // Match the row mark and text columns, including changes to the shared edge tokens.
                 ZStack {
-                    if stale { Circle().stroke(P.text4, style: StrokeStyle(lineWidth: 1, dash: [1.5, 1.5])).frame(width: 6, height: 6) }
-                    else { ADot(color: P.accent, size: 6) }
+                    if stale { Circle().stroke(P.warnDot, style: StrokeStyle(lineWidth: P.hairline, dash: [Space.x2, Space.x2])).frame(width: Space.x6, height: Space.x6) }
+                    else { ADot(color: P.text3, size: Space.x6) }
                 }
-                .frame(width: 16, height: 16)
-                .frame(width: Space.markCol - Space.x6, height: 16, alignment: .leading)
+                .frame(width: Space.x16, height: Space.x16)
+                .frame(width: Space.markCol, alignment: .leading)
+                .padding(.trailing, Space.textEdge - Space.gutter - Space.markCol)
                 .help(stale ? "Not reporting" : "Reporting")
-                Text(label).textStyle(.heading).foregroundStyle(stale ? P.text2 : P.text).lineLimit(1).truncationMode(.tail).layoutPriority(1)
-                if label != host, width >= 380 { Text(host).textStyle(.monoCaption).foregroundStyle(P.text3).lineLimit(1).fixedSize() }
-                if isLocal, width >= 400 { AChip("this Mac") }
+                HStack(spacing: Space.x6) {
+                    Text(label).textStyle(.heading).foregroundStyle(stale ? P.text2 : P.text).lineLimit(1).truncationMode(.tail).layoutPriority(1)
+                    if label != host, width >= 380 { Text(host).textStyle(.monoCaption).foregroundStyle(P.text3).lineLimit(1) }
+                    if isLocal, width >= 400 { Text("this Mac").textStyle(.caption).foregroundStyle(P.text3).lineLimit(1).fixedSize() }
+                }
                 Spacer(minLength: Space.x8)
                 HStack(spacing: Space.x8) {
-                    if let source = store.drag, source.host != host { dropChip }
-                    else {
-                        APill(help: "Permissions · \(PermissionMark.label(store.permissions(host)?.mode))", key: Shortcuts.key(.permissions), action: { store.sheet = .permissions(host) }) {
-                            PermissionMark(store.permissions(host)?.mode, stale: staleNote)
-                        }
-                        if width >= 420, let free = status?.metrics?.mem_free_pct {
-                            AMeterBars(fraction: max(0, min(1, (100 - free) / 100))).help("\(Int(free.rounded()))% memory free")
-                        }
-                        if width >= 460, let c = status?.capacity, let slots = c.slots {
-                            Text(c.label ?? "").textStyle(.caption).foregroundStyle(P.text3).lineLimit(1).fixedSize()
-                                .help("\(c.used ?? 0) of \(slots) slots" + ((c.heavy_slots ?? 0) > 0 ? " · heavy \(c.heavy_used ?? 0) of \(c.heavy_slots ?? 0)" : ""))
-                        }
+                    APill(help: "Permissions · \(PermissionMark.label(store.permissions(host)?.mode))", key: Shortcuts.key(.permissions), action: { store.sheet = .permissions(host) }) {
+                        PermissionMark(store.permissions(host)?.mode, stale: staleNote)
+                    }
+                    if width >= 420, let free = status?.metrics?.mem_free_pct {
+                        AMeterBars(fraction: max(0, min(1, (100 - free) / 100))).help("\(Int(free.rounded()))% memory free")
+                    }
+                    if width >= 460, let c = status?.capacity, let slots = c.slots {
+                        Text(c.label ?? "").textStyle(.caption).foregroundStyle(P.text3).lineLimit(1).fixedSize()
+                            .help("\(c.used ?? 0) of \(slots) slots" + ((c.heavy_slots ?? 0) > 0 ? " · heavy \(c.heavy_used ?? 0) of \(c.heavy_slots ?? 0)" : ""))
                     }
                     AIconButton(.more, help: "More") { more = true }
                         .popover(isPresented: $more, arrowEdge: .bottom) { AMenu(items: menu) { more = false } }
                 }
-                .fixedSize()
+                .fixedSize().layoutPriority(1)
             }
-            .frame(height: Space.hostH)
+            .frame(height: store.allHostsEmpty ? Space.rowH1 : Space.hostH)
             if stale {
                 TimelineView(.periodic(from: .now, by: 5)) { c in
                     Text("not reporting · \(Fmt.elapsed(since: store.lastSeen[host]?.timeIntervalSince1970, now: c.date))").textStyle(.caption).foregroundStyle(P.warnFg).lineLimit(1)
                 }
-                .padding(.leading, Space.markCol).frame(height: 20)
+                .padding(.leading, Space.textEdge - Space.gutter)
+                .padding(.bottom, Space.x4)
+            }
+            if let source = store.drag, source.host != host {
+                dropChip.padding(.leading, Space.textEdge - Space.gutter).padding(.bottom, Space.x4)
             }
         }
-        .padding(.leading, Space.gutter + Space.x8).padding(.trailing, Space.x12)
+        .padding(.horizontal, Space.gutter)
         .background(P.sidebar)
         .contentShape(Rectangle())
         .contextMenu { PanelMenuItems(items: menu) }
