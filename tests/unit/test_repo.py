@@ -132,6 +132,21 @@ class TestRepo(WorkspaceFixture):
         with self.assertRaises(errors.AirshipError):
             worktree.prepare(self.ctx, "worktree", {"cwd": str(self.repo), "name": "taken"})
 
+    def test_default_base_without_remote_or_head_is_actionable(self):
+        opts = {"cwd": str(self.repo), "name": "w", "base": "@default", "detach": True}
+        with self.assertRaises(errors.AirshipError) as cm:
+            worktree.prepare(self.ctx, "worktree", opts)
+        e = cm.exception
+        self.assertEqual((e.kind, e.code), ("refused", "requirement_missing"))
+        self.assertIn("git remote add origin", e.hint)
+        self.assertEqual(e.details, {"repo": str(self.repo), "remote": None})
+        self.g("remote", "add", "origin", str(self.base / "unused"))
+        with self.assertRaises(errors.AirshipError) as cm:
+            worktree.prepare(self.ctx, "worktree", opts)
+        e = cm.exception
+        self.assertEqual(e.hint, "run git remote set-head origin --auto")
+        self.assertEqual(e.details, {"repo": str(self.repo), "remote": "origin"})
+
     def test_git_reads_disable_prompts_and_index_locking(self):
         from airship.repo.git import git
         with patch.object(util, "run", return_value=util.Proc(0, "", "")) as run:

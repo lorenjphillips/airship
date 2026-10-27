@@ -8,9 +8,21 @@ import stat
 from .. import errors, paths, util
 from . import checkout
 from .git import _index_tree, _toplevel, _try, git, out, z
-from .identity import default_branch, identity
+from .identity import _remote_urls, default_branch, identity
 
 STRATEGIES = ("caller", "repo", "worktree", "none")
+
+
+def _no_default_branch(repo: str, remote: str | None) -> errors.AirshipError:
+    remotes = sorted(_remote_urls(repo)) if repo else []
+    name = remote or (remotes[0] if remotes else None)
+    if name:
+        hint = f"run git remote set-head {name} --auto"
+    else:
+        hint = "add a remote (git remote add origin <url>) and fetch it, or start from a clone"
+    return errors.refused("worktree base @default needs a remote with a known default branch",
+                          "requirement_missing", hint=hint,
+                          details={"repo": repo or None, "remote": name})
 
 
 def prepare(ctx, strategy: str, opts: dict) -> tuple[str, bool]:
@@ -46,7 +58,7 @@ def prepare(ctx, strategy: str, opts: dict) -> tuple[str, bool]:
         branch = default_branch(repo)
         remote = ident.get("upstream_remote")
         if not branch or not remote:
-            raise errors.refused("remote default branch is unknown", "requirement_missing")
+            raise _no_default_branch(repo, remote)
         base = f"refs/remotes/{remote}/{branch}"
     for ref in settings.get("fetch") or []:
         out(repo, "fetch", ident.get("upstream_remote") or "origin", ref)
