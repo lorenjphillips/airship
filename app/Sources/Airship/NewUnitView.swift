@@ -47,7 +47,7 @@ struct NewUnitView: View {
     init(kind: String) { _state = State(initialValue: CreateState(kind: kind)) }
 
     var body: some View {
-        ASheet("New", width: .standard, busy: busy, onCancel: { dismiss() }, titleTrailing: {
+        ASheet("New", width: .form, busy: busy, onCancel: { dismiss() }, titleTrailing: {
             ASegmented(Self.kinds.map { ASegment($0, $0.capitalized) }, selection: $state.kind, size: .sm).frame(width: 280)
         }) {
             Group {
@@ -96,14 +96,14 @@ struct NewUnitView: View {
     // MARK: Fields
 
     private var hostRow: some View {
-        HStack(spacing: Space.x12) {
-            APopup(label: "Host", value: state.host == "auto" ? "Auto placement" : store.label(state.host), items: hostItems, selected: state.host)
+        AFormRow("Host") {
             if state.host == "auto" {
                 Info("The destination host's permission mode applies.")
             } else {
                 PermissionBadge(host: state.host, permissions: store.permissions(state.host)) { permissionsOpen = true }
             }
-            Spacer(minLength: 0)
+        } content: {
+            APopup(value: state.host == "auto" ? "Auto placement" : store.label(state.host), items: hostItems, selected: state.host, help: "Host")
         }
     }
     private var hostItems: [AMenuItem] {
@@ -116,7 +116,7 @@ struct NewUnitView: View {
     }
     private var runtimeRow: some View {
         ALabelled("Runtime") {
-            ASegmented([ASegment("claude", "Claude Code"), ASegment("codex", "Codex")], selection: $state.runtime, size: .sm).frame(maxWidth: 220)
+            ASegmented([ASegment("claude", "Claude Code"), ASegment("codex", "Codex")], selection: $state.runtime, size: .sm)
         }
     }
 

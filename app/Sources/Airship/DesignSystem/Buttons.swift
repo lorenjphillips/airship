@@ -28,12 +28,14 @@ struct AButton: View {
     @State private var hover = false
     @FocusState private var focused: Bool
     @Environment(\.aCompact) private var compact
+    @Environment(\.isEnabled) private var enabled
 
     init(_ label: String, kind: AButtonKind = .secondary, size: AButtonSize = .md, key: String? = nil, loading: Bool = false, help: String? = nil, glyph: Glyph? = nil, action: @escaping () -> Void) {
         self.label = label; self.kind = kind; self.size = size; self.key = key; self.loading = loading; self.help = help; self.glyph = glyph; self.action = action
     }
 
     private var glyphColor: Color {
+        if dimmed { return P.text3 }
         switch kind {
         case .primary: return P.onAccent
         case .secondary: return P.text2
@@ -44,6 +46,8 @@ struct AButton: View {
         }
     }
 
+    private var dimmed: Bool { !enabled && !loading }
+
     var body: some View {
         Button { if !loading { action() } } label: {
             HStack(spacing: Space.x4) {
@@ -51,7 +55,7 @@ struct AButton: View {
                 Text(label).lineLimit(1).fixedSize(horizontal: true, vertical: false)
                 // Every size shows its cap (a 14 pt one at `sm`); only a narrow column (< 360 pt) drops them.
                 if let key, !compact, kind != .link {
-                    KeyCap(key, dim: true, onFill: kind == .primary ? P.onAccent : kind == .destructiveFilled ? P.onBad : nil, compact: size == .sm).padding(.leading, Space.x2)
+                    KeyCap(key, dim: true, onFill: dimmed ? nil : kind == .primary ? P.onAccent : kind == .destructiveFilled ? P.onBad : nil, compact: size == .sm).padding(.leading, Space.x2)
                 }
             }
         }
@@ -72,8 +76,9 @@ struct AButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var enabled
 
     func makeBody(configuration: Configuration) -> some View {
-        let pressed = configuration.isPressed && enabled
-        let hovering = hover && enabled
+        let dimmed = !enabled && !loading
+        let pressed = configuration.isPressed && !dimmed
+        let hovering = hover && !dimmed
         let fg = foreground(pressed: pressed, hovering: hovering)
         ZStack {
             configuration.label.opacity(loading ? 0 : 1)
@@ -87,12 +92,15 @@ struct AButtonStyle: ButtonStyle {
         .background(background(pressed: pressed, hovering: hovering), in: RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
         .stroked(border(pressed: pressed), radius: Radius.r2)
         .underline(kind == .link && hovering)
-        .opacity(enabled ? 1 : 0.4)
         .contentShape(RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
         .animation(Motion.hover, value: hovering)
     }
 
+    /// Disabled (not loading): a neutral fill and a `text3` label for every kind, no accent or destructive wash.
+    private var dimmed: Bool { !enabled && !loading }
+
     private func foreground(pressed: Bool, hovering: Bool) -> Color {
+        if dimmed { return P.text3 }
         switch kind {
         case .primary: return P.onAccent
         case .secondary: return P.text
@@ -103,6 +111,7 @@ struct AButtonStyle: ButtonStyle {
         }
     }
     private func background(pressed: Bool, hovering: Bool) -> Color {
+        if dimmed { return kind == .quiet || kind == .link ? .clear : P.hover }
         switch kind {
         case .primary: return pressed ? P.accentActive : hovering ? P.accentHover : P.accent
         case .secondary: return pressed ? P.active : hovering ? P.hover : P.surface
@@ -113,6 +122,7 @@ struct AButtonStyle: ButtonStyle {
         }
     }
     private func border(pressed: Bool) -> Color {
+        if dimmed { return kind == .secondary ? P.border : .clear }
         switch kind {
         case .secondary: return P.borderStrong
         case .destructive: return P.badFg.opacity(pressed ? 1 : 0.4)

@@ -22,16 +22,12 @@ struct MoveSheet: View {
         let lands = state.report?.plan?.workspace?.lands_at
         ASheet("Move \(state.pending.source.name) → \(store.label(to))",
                subtitle: checking && state.report == nil ? "Checking…" : "\(from) → \(to)\(lands.map { " · \($0)" } ?? "")",
-               subtitleMono: !(checking && state.report == nil), width: .wide, busy: busy, onCancel: { dismiss() }) {
+               width: .wide, busy: busy, onCancel: { dismiss() }) {
             Group {
-                HStack(spacing: Space.x12) {
-                    ALabelled("When") {
-                        ASegmented([ASegment("idle", "At next idle"), ASegment("now", "Now")], selection: $state.when, size: .sm).frame(width: 200)
-                    }
-                    Info("At next idle waits for the current turn to finish; nothing is lost. Now interrupts and re-runs the current turn.").padding(.top, Space.x16)
-                    Spacer(minLength: 0)
+                AFormRow("When", info: "At next idle waits for the current turn to finish; nothing is lost. Now interrupts and re-runs the current turn.") {
+                    ASegmented([ASegment("idle", "At next idle"), ASegment("now", "Now")], selection: $state.when, size: .sm)
                 }
-                ALabelled("Permissions on \(store.label(to))") {
+                AFormRow("Permissions on \(store.label(to))") {
                     PermissionBadge(host: to, permissions: store.permissions(to)) { permissionsOpen = true }
                 }
                 if let perms = state.report?.plan?.permissions, perms.source != perms.dest {
@@ -59,7 +55,7 @@ struct MoveSheet: View {
         } footer: {
             ASheetActions(primary: state.afterBlockers ? "Move after it finishes" : "Move",
                           disabled: checking || busy || checkedWhen != state.when || !state.canMove, loading: busy, disabledReason: disabledReason,
-                          leading: { AButton("Check again", kind: .quiet, key: "⌘R", loading: checking && state.report != nil) { Task { await check() } }.chord("⌘R") },
+                          leading: { AButton("Check again", kind: .quiet, key: "⌘R", loading: checking && state.report != nil) { Task { await check() } }.chord("⌘R").padding(.leading, -Space.x12) },
                           onCancel: { dismiss() }, onPrimary: { Task { await move() } })
         }
         .background { ShortcutKey("1") { state.when = "idle" }; ShortcutKey("2") { state.when = "now" } }
@@ -80,9 +76,9 @@ struct MoveSheet: View {
             VStack(alignment: .leading, spacing: Space.x6) {
                 ABlockLabel("Carries", info: "Commits and working-tree changes copied to the destination. Ignored files travel only when listed here.")
                 Text("\(c.commits ?? 0) commits · \(c.staged ?? 0) staged · \(c.unstaged ?? 0) unstaged · \(c.untracked ?? 0) untracked · \(c.ignored ?? 0) ignored · \(String(format: "%.1f", c.mb ?? 0)) MB")
-                    .textStyle(.small).foregroundStyle(P.text).fixedSize(horizontal: false, vertical: true)
+                    .textStyle(.body).foregroundStyle(P.text2).fixedSize(horizontal: false, vertical: true)
                 if let examples = c.ignored_examples, !examples.isEmpty {
-                    AFlow { ForEach(examples, id: \.self) { MonoChip($0) } }
+                    Text(examples.joined(separator: ", ")).textStyle(.body).foregroundStyle(P.text2).lineLimit(2).truncationMode(.middle)
                 }
             }
         }
@@ -95,8 +91,8 @@ struct MoveSheet: View {
                 ABlockLabel("Leaves", info: "Stays on the source. Rebuilt or re-fetched artefacts are recreated on the destination.")
                 ForEach(Array(items.enumerated()), id: \.offset) { _, item in
                     HStack(spacing: Space.x6) {
-                        Text(item.path ?? "").textStyle(.mono).foregroundStyle(P.text).lineLimit(1).truncationMode(.middle)
-                        if let why = item.why { Text("· \(why)").textStyle(.caption).foregroundStyle(P.text2).lineLimit(1) }
+                        Text(item.path ?? "").textStyle(.body).foregroundStyle(P.text2).lineLimit(1).truncationMode(.middle)
+                        if let why = item.why { Text("· \(why)").textStyle(.body).foregroundStyle(P.text2).lineLimit(1) }
                     }
                 }
                 ForEach(leavable, id: \.id) { c in
@@ -109,16 +105,26 @@ struct MoveSheet: View {
     @ViewBuilder private func plan(_ p: MovePlan) -> some View {
         VStack(alignment: .leading, spacing: Space.x6) {
             ABlockLabel("Plan", info: "How the session resumes on the destination, what is installed first and what stops on the source.")
-            AFlow {
-                AChip(p.session?.strategy ?? "resume", hint: "Session strategy")
-                if let repo = p.workspace?.repo, !repo.isEmpty { AChip(repo, hint: "Repository") }
-                AChip("\(String(format: "%.1f", p.workspace?.history_mb ?? 0)) MB", hint: "History copied")
-                if let model = p.model?.value, !model.isEmpty { AChip("model · \(model)", tone: p.model?.changed == true ? .info : .neutral, hint: p.model?.changed == true ? "The model changes on the destination" : "Model") }
-                ForEach(p.deps ?? [], id: \.self) { AChip("installs · \($0)", tone: .info, hint: "Installed on the destination before start") }
-                ForEach(p.stops ?? [], id: \.self) { AChip("stops · \($0)", tone: .warn, hint: "Stopped on the source") }
-                if let s = p.estimated_seconds, s > 0 { AChip("~\(s / 60 > 0 ? "\(s / 60) min" : "\(s) s")", hint: "Estimated duration") }
+            let parts = planSummary(p)
+            Text(parts.joined(separator: " · ")).textStyle(.body).foregroundStyle(P.text2).fixedSize(horizontal: false, vertical: true)
+            if p.model?.changed == true || !(p.stops ?? []).isEmpty {
+                AFlow {
+                    if p.model?.changed == true { AChip("model changes", tone: .info, hint: "The model changes on the destination") }
+                    ForEach(p.stops ?? [], id: \.self) { AChip("stops · \($0)", tone: .warn, hint: "Stopped on the source") }
+                }
             }
         }
+    }
+
+    private func planSummary(_ p: MovePlan) -> [String] {
+        var parts: [String] = [p.session?.strategy ?? "resume"]
+        if let repo = p.workspace?.repo, !repo.isEmpty { parts.append(repo) }
+        parts.append(String(format: "%.1f MB history", p.workspace?.history_mb ?? 0))
+        if let model = p.model?.value, !model.isEmpty { parts.append("model " + model) }
+        for dep in p.deps ?? [] { parts.append("installs " + dep) }
+        let secs = p.estimated_seconds ?? 0
+        if secs > 0 { parts.append(secs / 60 > 0 ? "~\(secs / 60) min" : "~\(secs) s") }
+        return parts
     }
 
     private func check() async {

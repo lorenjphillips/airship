@@ -8,7 +8,7 @@ struct MoveDetailView: View {
     @Environment(\.dismiss) var dismiss
     let id: String
     var body: some View {
-        ASheet("Move", subtitle: id, subtitleMono: true, width: .wide, onCancel: { dismiss() }) {
+        ASheet("Move", subtitle: id, width: .wide, onCancel: { dismiss() }) {
             MoveDetailContent(id: id)
         } footer: {
             Spacer(minLength: Space.x8)
@@ -34,7 +34,7 @@ struct MoveDetailContent: View {
                             HStack(alignment: .firstTextBaseline, spacing: Space.x8) {
                                 Text(Fmt.clock(e.ts)).textStyle(.monoCaption).foregroundStyle(P.text3).frame(width: 40, alignment: .leading)
                                 Text(e.phase ?? "").textStyle(.monoCaption).foregroundStyle(P.text2).frame(width: 64, alignment: .leading).lineLimit(1)
-                                Text(e.msg ?? e.status ?? "").textStyle(.monoCaption).foregroundStyle(P.text).lineLimit(3).fixedSize(horizontal: false, vertical: true)
+                                Text(e.msg ?? e.status ?? "").textStyle(.monoCaption).foregroundStyle(P.text).lineLimit(1).truncationMode(.tail).help(e.msg ?? e.status ?? "")
                             }
                         }
                     }
@@ -86,7 +86,31 @@ struct MovePhaseStepper: View {
     }
     private var done: Set<String> { Set(timings.keys).subtracting([current, failed].compactMap { $0 }) }
 
+    @State private var width: CGFloat = 600
+    private var compact: Bool { width < 520 || MovePhase.order.count > 6 }
+
     var body: some View {
+        Group { if compact { dots } else { fullRail } }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+            .accessibilityElement(children: .combine)
+    }
+
+    /// Dots plus the current (or failed, or last done) phase label only.
+    private var dots: some View {
+        let focus = failed ?? current ?? MovePhase.order.last(where: { done.contains($0) }) ?? MovePhase.order.first ?? ""
+        return HStack(spacing: Space.x8) {
+            HStack(spacing: Space.x4) {
+                ForEach(MovePhase.order, id: \.self) { phase in
+                    Circle().fill(phase == failed ? P.badDot : phase == current ? P.accent : done.contains(phase) ? P.okDot : P.text4).frame(width: 6, height: 6)
+                }
+            }
+            Text(focus).textStyle(.caption).foregroundStyle(focus == failed ? P.badFg : P.text2).lineLimit(1)
+            if let ms = timings[focus] { Text(ms >= 1000 ? String(format: "%.1f s", Double(ms) / 1000) : "\(ms) ms").textStyle(.monoCaption).foregroundStyle(P.text3) }
+        }
+    }
+
+    private var fullRail: some View {
         ViewThatFits(in: .horizontal) {
             rail
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), alignment: .leading), count: 3), alignment: .leading, spacing: Space.x12) {
@@ -98,7 +122,6 @@ struct MovePhaseStepper: View {
                 }
             }
         }
-        .accessibilityElement(children: .combine)
     }
 
     private var rail: some View {
