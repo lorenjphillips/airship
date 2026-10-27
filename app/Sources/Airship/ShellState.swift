@@ -70,6 +70,25 @@ enum RowID: Hashable {
     var permissionUndo: (label: String, expires: Date, action: () -> Void)?
     weak var mainWindow: NSWindow?
 
+    /// Window width from which the shell splits into sidebar | content (below it: list only, terminal overlays).
+    static let splitFrom: CGFloat = 820
+    private static var isPreview: Bool { ProcessInfo.processInfo.environment["AIRSHIP_PREVIEW"] == "1" }
+    /// The sidebar is hidden (⌃⌘S): in split mode the content fills the window. Ignored in list mode. Previews
+    /// ignore the stored value unless AIRSHIP_SIDEBAR_HIDDEN=1 (UserDefaults are not isolated by HOME).
+    var sidebarHidden: Bool {
+        didSet { if !Self.isPreview { UserDefaults.standard.set(sidebarHidden, forKey: "sidebarHidden") } }
+    }
+    init() {
+        if Self.isPreview { sidebarHidden = ProcessInfo.processInfo.environment["AIRSHIP_SIDEBAR_HIDDEN"] == "1" }
+        else { sidebarHidden = UserDefaults.standard.bool(forKey: "sidebarHidden") }
+    }
+    func toggleSidebar() { withAnimation(Motion.reduced ? nil : Motion.panel) { sidebarHidden.toggle() } }
+    /// Whether the main window is wide enough for the split shell.
+    var isSplit: Bool {
+        let preview = Self.isPreview ? PreviewWindow.window : nil
+        return ((mainWindow ?? preview)?.contentView?.bounds.width ?? 0) >= Self.splitFrom
+    }
+
     var undoLive: Bool { permissionUndo.map { $0.expires > Date() } ?? false }
 
     /// The list owns the keyboard: the main window is key, no sheet, palette or field has it.

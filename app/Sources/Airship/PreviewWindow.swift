@@ -77,6 +77,7 @@ import AppKit
             Screen(name: "setup-update", kind: .window(wide: false), note: "CLI too old", prepare: { $0.onboarding = 2 }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "setup-tmux", kind: .window(wide: false), note: "tmux missing or too old", prepare: { $0.onboarding = 3 }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "setup-init", kind: .window(wide: false), note: "init pending", prepare: { $0.onboarding = 4 }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "home", kind: .window(wide: true), note: "wide split: sidebar and the Overview pane (decisions and moves), no terminal") { s in AnyView(RootView().environment(s)) },
             // Terminal
             Screen(name: "terminal", kind: .window(wide: true), note: "the terminal pane (Ghostty in-memory backend)", settle: 3.5, prepare: { s in if let (h, u) = unit(s, "planner") { s.openTerminal(h, u.displayName) } }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "terminal-explorer", kind: .window(wide: true), note: "the Explorer (⇧⌘E) open on the unit's folder", settle: 3.5, prepare: { s in
@@ -86,6 +87,10 @@ import AppKit
                 let units = s.frames[h]?.units?.map { x -> Unit in var x = x; if x.name == u.name { x.dir = dir }; return x }
                 s.frames[h]?.units = units
                 s.explorerOpen = true; s.openTerminal(h, u.displayName)
+            }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "sidebar-hidden", kind: .window(wide: true), note: "the terminal with the sidebar hidden", settle: 3.5, prepare: { s in
+                ShellState.shared.sidebarHidden = true
+                if let (h, u) = unit(s, "planner") { s.openTerminal(h, u.displayName) }
             }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "terminal-ended", kind: .window(wide: true), note: "the terminal pane after attach ended", settle: 3.5, prepare: { s in if let (h, u) = unit(s, "planner") { s.openTerminal(h, u.displayName); s.termEnded = true } }) { s in AnyView(RootView().environment(s)) },
             // Palette
