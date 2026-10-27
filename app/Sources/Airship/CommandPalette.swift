@@ -7,7 +7,7 @@ enum PaletteMark {
 
 struct PaletteCommand: Identifiable {
     let id: String
-    let group: String
+    var group: String
     let title: String
     var subtitle: String? = nil
     var keywords = ""
@@ -34,6 +34,37 @@ enum PaletteScoring {
         var it = s.makeIterator()
         return q.allSatisfy { ch in while let c = it.next() { if c == ch { return true } }; return false }
     }
+}
+
+/// Pure grouping, recents and sizing rules of the palette (testable without a store).
+enum PaletteLayout {
+    static let recentsKey = "paletteRecents", recentsLimit = 5, rowH: CGFloat = 32, headerH: CGFloat = Space.groupH + Space.x2, listPad: CGFloat = Space.x8
+    /// Stable partition by group, groups in order of first appearance.
+    static func grouped(_ rows: [PaletteCommand]) -> [PaletteCommand] {
+        var order: [String] = []
+        for r in rows where !order.contains(r.group) { order.append(r.group) }
+        return order.flatMap { g in rows.filter { $0.group == g } }
+    }
+    /// Empty query: a "Recent" group of still-resolving ids first (most recent first), then the rest without those.
+    static func withRecents(_ rows: [PaletteCommand], all: [PaletteCommand], recents: [String]) -> [PaletteCommand] {
+        var seen = Set<String>()
+        let recent: [PaletteCommand] = recents.compactMap { id in
+            guard seen.insert(id).inserted, var c = all.first(where: { $0.id == id }) else { return nil }
+            c.group = "Recent"; return c
+        }.prefix(recentsLimit).map { $0 }
+        return recent + rows.filter { !seen.contains($0.id) }
+    }
+    /// `id` moved to the front, de-duplicated, capped.
+    static func recording(_ id: String, in recents: [String]) -> [String] { Array(([id] + recents.filter { $0 != id }).prefix(recentsLimit)) }
+    static func headerCount(_ rows: [PaletteCommand]) -> Int { rows.indices.filter { $0 == 0 || rows[$0 - 1].group != rows[$0].group }.count }
+    static func contentHeight(_ rows: [PaletteCommand]) -> CGFloat { CGFloat(rows.count) * rowH + CGFloat(headerCount(rows)) * headerH + listPad }
+    /// min(content, available): the list scrolls past it; the footer stays outside.
+    static func listHeight(content: CGFloat, available: CGFloat) -> CGFloat { min(content, max(rowH * 2, available)) }
+    static func loadRecents(_ defaults: UserDefaults = .standard) -> [String] {
+        guard let a = defaults.object(forKey: recentsKey) as? [Any] else { return [] }
+        return a.compactMap { $0 as? String }
+    }
+    static func saveRecents(_ ids: [String], _ defaults: UserDefaults = .standard) { defaults.set(ids, forKey: recentsKey) }
 }
 
 /// Every action as a palette entry with its key cap (§3.18). Groups, in the order shown with an empty query:
@@ -141,13 +172,14 @@ enum PaletteScoring {
     static func results(_ s: AirshipStore) -> [PaletteCommand] {
         let q = s.paletteQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let all = commands(s)
-        guard !q.isEmpty else { return all.filter { !$0.searchOnly } }
+        guard !q.isEmpty else { return PaletteLayout.withRecents(all.filter { !$0.searchOnly }, all: all, recents: PaletteLayout.loadRecents()) }
         let tokens = q.split(separator: " ").map(String.init)
-        return all.enumerated().compactMap { i, c -> (Int, Int, PaletteCommand)? in
+        let ranked = all.enumerated().compactMap { i, c -> (Int, Int, PaletteCommand)? in
             let scores = tokens.map { PaletteScoring.score($0, title: c.title, rest: (c.subtitle ?? "") + " " + c.keywords + " " + c.group) }
             guard !scores.contains(0) else { return nil }
             return (scores.reduce(0, +) + (c.id.hasPrefix("role-") ? 200 : 0), i, c)
         }.sorted { $0.0 == $1.0 ? $0.1 < $1.1 : $0.0 > $1.0 }.map(\.2)
+        return PaletteLayout.grouped(ranked)
     }
     static func move(_ s: AirshipStore, _ delta: Int) { let n = results(s).count; guard n > 0 else { return }; s.paletteArmed = nil; s.paletteIndex = (s.paletteIndex + delta + n) % n }
     static func jump(_ s: AirshipStore, toEnd: Bool) { let n = results(s).count; guard n > 0 else { return }; s.paletteArmed = nil; s.paletteIndex = toEnd ? n - 1 : 0 }
@@ -157,6 +189,7 @@ enum PaletteScoring {
         if c.confirm != nil && s.paletteArmed != c.id { s.paletteArmed = c.id; return }
         if !keepOpen { s.paletteOpen = false }
         s.paletteArmed = nil; c.run()
+        PaletteLayout.saveRecents(PaletteLayout.recording(c.id, in: PaletteLayout.loadRecents()))
     }
 }
 
@@ -172,16 +205,17 @@ struct CommandPaletteView: View {
                 Rectangle().fill(P.scrim).padding(.top, -Space.headerH - 4).ignoresSafeArea()
                     .contentShape(Rectangle())
                     .onTapGesture { store.paletteOpen = false }
-                card(width: min(560, max(240, geo.size.width - 32))).frame(width: min(560, max(240, geo.size.width - 32)))
+                card(width: min(560, max(240, geo.size.width - 32)), availableHeight: geo.size.height).frame(width: min(560, max(240, geo.size.width - 32)))
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
     }
 
-    private func card(width: CGFloat) -> some View {
+    private func card(width: CGFloat, availableHeight: CGFloat) -> some View {
         @Bindable var store = store
         let rows = Palette.results(store)
-        let grouped = store.paletteQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        // Chrome: input 44 + 2 hairlines + footer 28; 96 stays clear of the window.
+        let listH = PaletteLayout.listHeight(content: PaletteLayout.contentHeight(rows), available: availableHeight - 96 - 44 - 28 - 2)
         let compact = width < 420
         return VStack(spacing: 0) {
             HStack(spacing: Space.x8) {
@@ -200,16 +234,16 @@ struct CommandPaletteView: View {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 0) {
                             ForEach(Array(rows.enumerated()), id: \.element.id) { i, cmd in
-                                if grouped, i == 0 || rows[i - 1].group != cmd.group {
-                                    Text(cmd.group).textStyle(.micro).foregroundStyle(P.text3).padding(.horizontal, Space.x16).frame(height: Space.groupH, alignment: .bottomLeading).padding(.bottom, Space.x2)
+                                if i == 0 || rows[i - 1].group != cmd.group {
+                                    Text(cmd.group).textStyle(.micro).foregroundStyle(P.text3).padding(.horizontal, Space.x12 + Space.x4).frame(height: Space.groupH, alignment: .bottomLeading).padding(.bottom, Space.x2)
                                 }
-                                PaletteRow(cmd: cmd, selected: i == store.paletteIndex, armed: store.paletteArmed == cmd.id, showGroup: !grouped && !compact, compact: compact) { store.paletteIndex = i; Palette.run(store) }
+                                PaletteRow(cmd: cmd, selected: i == store.paletteIndex, armed: store.paletteArmed == cmd.id, compact: compact) { store.paletteIndex = i; Palette.run(store) }
                                     .id(cmd.id)
                             }
                         }
                         .padding(.vertical, Space.x4)
                     }
-                    .frame(maxHeight: 8 * 32 + (grouped ? 3 * Space.groupH : 0) + Space.x8)
+                    .frame(height: listH)
                     .onChange(of: store.paletteIndex) { _, i in if rows.indices.contains(i) { proxy.scrollTo(rows[i].id) } }
                 }
             }
@@ -239,13 +273,12 @@ struct CommandPaletteView: View {
     }
 }
 
-/// One palette row (32 h): leading mark, title `body`, subtitle `caption` after "·", right: group `micro` then key cap.
+/// One palette row (32 h): leading mark, title `body`, subtitle `caption` after "·", right: the key cap, right-aligned at the row's trailing inset.
 /// Selected: `hover` fill and the accent bar. Destructive entries draw `badFg`; armed, the right side reads "⏎ again to confirm".
 struct PaletteRow: View {
     let cmd: PaletteCommand
     let selected: Bool
     let armed: Bool
-    var showGroup = false
     var compact = false
     let run: () -> Void
     @State private var hover = false
@@ -258,7 +291,6 @@ struct PaletteRow: View {
             Spacer(minLength: Space.x8)
             if armed { Text(cmd.confirm ?? "⏎ again to confirm").textStyle(.caption).foregroundStyle(P.badFg).lineLimit(1).fixedSize() }
             else {
-                if showGroup { Text(cmd.group).textStyle(.micro).foregroundStyle(P.text3).lineLimit(1).fixedSize() }
                 if let key = cmd.key { KeyCap(key) }
             }
         }
