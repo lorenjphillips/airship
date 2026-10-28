@@ -141,7 +141,8 @@ enum RowID: Hashable {
     func refreshFocus() {
         // Preview windows participate in the same responder checks as the live window.
         let preview = ProcessInfo.processInfo.environment["AIRSHIP_PREVIEW"] == "1" ? PreviewWindow.window : nil
-        let window = NSApp.keyWindow ?? preview
+        // NSApp is nil outside a running app (unit tests); treat that as no key window.
+        let window = (NSApp as NSApplication?)?.keyWindow ?? preview
         let r = window?.firstResponder
         mainWindowIsKey = window != nil && (mainWindow == nil || window === mainWindow || window === preview)
         fieldFocused = r is NSTextView || r is NSTextField
@@ -151,6 +152,6 @@ enum RowID: Hashable {
     /// The sidebar's outline view has the keyboard: it moves its own selection with ↑ ↓.
     var sidebarFocused: Bool {
         let preview = Self.isPreview ? PreviewWindow.window : nil
-        return (NSApp.keyWindow ?? preview)?.firstResponder is NSTableView
+        return ((NSApp as NSApplication?)?.keyWindow ?? preview)?.firstResponder is NSTableView
     }
 }
