@@ -37,7 +37,7 @@ struct SidebarView: View {
             .scrollContentBackground(.hidden)
             .contentMargins(.horizontal, 0, for: .scrollContent)
             .contentMargins(.top, 8, for: .scrollContent)
-            .background(P.sidebar)
+            .modifier(ASidebarBackground())
             .background(AListChrome())
             .onAppear {
                 shell.panel.scrollers[listID] = { key in DispatchQueue.main.async { withAnimation(Motion.reduced ? nil : Motion.panel) { proxy.scrollTo(key) } } }
@@ -556,7 +556,7 @@ struct PanelUnitDetails: View {
         }
         .padding(14)
         .frame(width: 300, alignment: .leading)
-        .foregroundStyle(P.text).modifier(ASurface(floating: true)).presentationBackground(P.raised)
+        .foregroundStyle(P.text).modifier(APopoverChrome())
     }
 }
 
@@ -636,7 +636,7 @@ struct PaneSidebarRow: View {
         }
         .padding(14)
         .frame(width: 300, alignment: .leading)
-        .foregroundStyle(P.text).modifier(ASurface(floating: true)).presentationBackground(P.raised)
+        .foregroundStyle(P.text).modifier(APopoverChrome())
     }
 }
 

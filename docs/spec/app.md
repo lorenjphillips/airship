@@ -105,6 +105,7 @@ Moves, evacuations and adopts that wait (`adopt --wait`) run detached. The app p
 └───────────────────────┴───────────────────────────────────────┘
 ```
 
+- macOS 26 uses 28 pt custom toolbar controls without shared glass, a canvas-blended titlebar and an unpainted native full-height sidebar; native sheets/popovers own their outer frames and Increase Contrast outlines. Preserve content safe areas and macOS 15 chrome with compiler (6.2+) and OS availability guards.
 - A `NavigationSplitView` with a unified toolbar. The sidebar (220–380 pt, ideal 260) lists Needs You, Moves and History, then one collapsible section per host whose header carries only nondefault permission text; units are one line each, lanes nested under the orchestrator that started them (`unit.parent`). View › Show/Hide Sidebar is ⌃⌘S.
 - The selection drives the detail. A unit or other pane opens its terminal (closing it, ⌘W, only detaches); a page shows the inbox or a table. The window title is the selection's name, there is no subtitle. Host and state appear in Details and tooltips.
 - The toolbar carries the open unit's actions (Explorer, Details, Restart, Move, Stop), New (⌘N; choose the kind in its sheet) and Search (⌘K). The sidebar's search field (⌘F) narrows everything by name.

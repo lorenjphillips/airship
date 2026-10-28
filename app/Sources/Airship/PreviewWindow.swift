@@ -348,7 +348,7 @@ import AppKit
         w.contentView = host
         w.appearance = appearance ?? NSApp.effectiveAppearance
         w.backgroundColor = P.nsColor("canvas")
-        if isWindow { w.titlebarAppearsTransparent = true }
+        if isWindow && !AWindowChrome.usesNativeSurfaces { w.titlebarAppearsTransparent = true }
         w.makeKeyAndOrderFront(nil)
         window = w
         // Retire the launch window so one rendered row owns focus and each key is exercised once.

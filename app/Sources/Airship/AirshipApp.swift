@@ -306,7 +306,7 @@ struct RootView: View {
                     SidebarView(filterFocus: $searchFocused)
                         .safeAreaPadding(.top, 8)
                         .safeAreaPadding(.horizontal, 8)
-                        .background(P.sidebar)
+                        .modifier(ASidebarBackground())
                         .navigationSplitViewColumnWidth(min: 220, ideal: 260, max: 380)
                 } detail: {
                     DetailView()
@@ -320,9 +320,7 @@ struct RootView: View {
         }
         .tint(P.accent)
         .foregroundStyle(P.text)
-        .background(P.canvas)
-        .toolbarBackground(P.canvas, for: .windowToolbar)
-        .toolbarBackground(.visible, for: .windowToolbar)
+        .modifier(AWindowBackground())
         .background(ShellWindowAccessor())
         .overlay { if store.paletteOpen { paletteStage } }
         .overlay(alignment: .bottom) { if GuidedTour.shared.invitation { TourInvitation().padding(20) } }
@@ -405,24 +403,25 @@ struct ShellToolbar: ToolbarContent {
                 .disabled(!u.isDraggable || store.hosts.count < 2)
                 .help(Shortcuts.help("Move to another host", .move))
                 AIconButton("stop.circle", help: Shortcuts.help("Stop", .stop) + " · press again to confirm") { UnitActions.stop(t.host, u, store) }
-            }
+            }.airshipToolbarChrome()
         } else if store.terminal == nil, shell.page == .needsYou, ShellActions.recommendations(store).count >= 2 {
             ToolbarItem(placement: .primaryAction) {
-                AButton("Accept all (\(ShellActions.recommendations(store).count))", kind: .secondary, size: .sm,
+                AButton("Accept all (\(ShellActions.recommendations(store).count))", kind: toolbarButtonKind, size: AWindowChrome.usesNativeSurfaces ? .md : .sm,
                         help: Shortcuts.help("Accept every recommendation", .acceptAll)) { ShellActions.perform(.acceptAll, store) }
-            }
+            }.airshipToolbarChrome()
         }
         ToolbarItem(placement: .primaryAction) {
-            AButton("New", kind: .secondary, size: .md, help: Shortcuts.help("New", .new)) {
+            AButton("New", kind: toolbarButtonKind, size: .md, help: Shortcuts.help("New", .new)) {
                 ShellActions.perform(.new, store)
             }
             .tourAnchor(.new)
-        }
+        }.airshipToolbarChrome()
         ToolbarItem(placement: .primaryAction) {
             AIconButton(.search, size: .md, help: Shortcuts.help("Search and commands", .palette)) { store.paletteOpen = true }.tourAnchor(.palette)
-        }
+        }.airshipToolbarChrome()
     }
 
+    private var toolbarButtonKind: AButtonKind { AWindowChrome.usesNativeSurfaces ? .quiet : .secondary }
 }
 
 /// The sheet a `store.sheet` value presents; shared by the main window and the Settings window.
@@ -478,7 +477,7 @@ struct ShellWindowAccessor: NSViewRepresentable {
         DispatchQueue.main.async {
             guard let w = v.window else { return }
             w.collectionBehavior.insert(.fullScreenPrimary)
-            w.titlebarAppearsTransparent = true
+            if !AWindowChrome.usesNativeSurfaces { w.titlebarAppearsTransparent = true }
             w.backgroundColor = P.nsColor("canvas")
             ShellState.shared.mainWindow = w
             ShellState.shared.refreshFocus()

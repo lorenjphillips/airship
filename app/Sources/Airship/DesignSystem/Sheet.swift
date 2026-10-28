@@ -42,7 +42,6 @@ struct ASheet<Content: View, Footer: View>: View {
     @State private var headerHeight: CGFloat = 56
     @State private var footerHeight: CGFloat = 52
     @State private var moreBelow = false
-    @Environment(\.colorScheme) private var scheme
 
     init<TitleTrailing: View>(_ title: String, subtitle: String? = nil, subtitleMono: Bool = false, width: ASheetWidth = .form, info: String? = nil, busy: Bool = false, onCancel: (() -> Void)? = nil, @ViewBuilder titleTrailing: () -> TitleTrailing = { EmptyView() }, @ViewBuilder content: () -> Content, @ViewBuilder footer: () -> Footer) {
         self.title = title; self.subtitle = subtitle; self.subtitleMono = subtitleMono; self.width = width; self.info = info; self.busy = busy; self.onCancel = onCancel; self.titleTrailing = AnyView(titleTrailing()); self.content = content(); self.footer = footer()
@@ -94,11 +93,7 @@ struct ASheet<Content: View, Footer: View>: View {
         .environment(\.aCompact, frameWidth < 360)
         .background(P.canvas)
         .foregroundStyle(P.text)
-        .clipShape(RoundedRectangle(cornerRadius: Radius.r4, style: .continuous))
-        .overlay {
-            // Dark canvas is close to the scrim: a 1 px stroke keeps the edge readable.
-            if scheme == .dark { RoundedRectangle(cornerRadius: Radius.r4, style: .continuous).strokeBorder(P.borderStrong, lineWidth: 1).allowsHitTesting(false) }
-        }
+        .modifier(ASheetChrome())
         .onExitCommand { onCancel?() }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(title)

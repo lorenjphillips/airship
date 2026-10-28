@@ -98,7 +98,7 @@ struct AListChrome: NSViewRepresentable {
             func walk(_ view: NSView) {
                 let frame = view.convert(view.bounds, to: nil)
                 if let table = view as? NSTableView, abs(frame.minX - area.minX) < 40 || area.intersects(frame) {
-                    table.backgroundColor = colors[sidebar ? 0 : 1]
+                    table.backgroundColor = sidebar && AWindowChrome.usesNativeSurfaces ? .clear : colors[sidebar ? 0 : 1]
                     if table.usesAlternatingRowBackgroundColors { table.usesAlternatingRowBackgroundColors = false }
                     if table.rowHeight != (sidebar ? 32 : 36) { table.rowHeight = sidebar ? 32 : 36 }
                     if sidebar {

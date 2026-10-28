@@ -19,6 +19,8 @@ Notation: sizes are points. "1px" is one device pixel (`1 / displayScale`). Keys
 9. **Fast, subtle motion.** 120–200 ms, ease-out, opacity and ≤ 4 pt translation. Nothing bounces. Reduce Motion removes translation and turns spinners into pulses.
 10. **Native window structure, custom controls.** Keep `NavigationSplitView`, the `.sidebar` `List(selection:)`, unified toolbar, the sidebar filter, inspector, native tables and window behavior. All control visuals come from `DesignSystem/`: soft buttons, filled inputs, custom menu triggers, pill tabs and custom switches, checks, radio rows, badges and popovers. The sidebar uses neutral rounded selection and hover fills. No modal alerts (enforced by a test, §10).
 
+On macOS 26, custom toolbar controls are uniformly 28 pt with shared glass hidden; the native sidebar, sheets and popovers own their outer corners and Increase Contrast outlines. Keep sidebar content inside native safe areas, omit opaque toolbar/sidebar fills, and preserve macOS 15 styling behind compiler and availability guards.
+
 ---
 
 ## 2. Tokens
@@ -390,7 +392,7 @@ Each section gives structure, final copy and keys. Behaviour not mentioned is un
 
 ### 6.1 Sidebar
 
-Native `.sidebar` `List(selection:)` with custom chrome. The filter (`SidebarFilter`) is a plain SwiftUI field in the list's top safe-area inset: 28 h, 13 regular, `inset` fill, 0.5 pt `border` (1 pt `borderStrong` under Increase Contrast, 1 pt accent when focused), radius 7, a search glyph and a clear button, on the same 24 pt gutter as the rows. ⌘F focuses it; ⎋ clears it, then leaves it. The sidebar background fills the whole column; the split view draws the only divider. Explicit positive safe-area padding leaves at least 8 pt below the titlebar and before the first row, including Increase Contrast. The field and selection pill share one width. Needs You, Moves and History are text-only 32 h rows with a 28 pt right-aligned SF Mono count column. Attention is amber; ordinary counts are tertiary. New is a 28 h text toolbar button.
+Native `.sidebar` `List(selection:)` with custom chrome. The filter (`SidebarFilter`) is a plain SwiftUI field in the list's top safe-area inset: 28 h, 13 regular, `inset` fill, 0.5 pt `border` (1 pt `borderStrong` under Increase Contrast, 1 pt accent when focused), radius 7, a search glyph and a clear button, on the same 24 pt gutter as the rows. ⌘F focuses it; ⎋ clears it, then leaves it. On macOS 15 the sidebar background fills the whole column; the split view draws the only divider. Explicit positive safe-area padding leaves at least 8 pt below the titlebar and before the first row, including Increase Contrast. The field and selection pill share one width. Needs You, Moves and History are text-only 32 h rows with a 28 pt right-aligned SF Mono count column. Attention is amber; ordinary counts are tertiary. New is a 28 h text toolbar button.
 
 Host headings are 11 pt semibold; only the name appears for the default Asks first mode. Auto-review is quiet 11 pt text; Unattended is amber. Permission tooltips, Permissions sheet and palette retain all modes. Disclosure buttons trail; root units use a fixed 16 pt dot column and 8 pt gap, children one 16 pt indent. Shells replaces Other Panes, with count and trailing disclosure. No other sidebar type sizes.
 
