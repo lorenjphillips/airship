@@ -215,6 +215,14 @@ class HostingTests(unittest.TestCase):
             self.assertEqual(server.status()["hosted_by"], "systemd")
             server.ensure()
         self.assertEqual(sum("history-limit" in a and "set-option" in a for a, _ in self.calls), 2)
+        # A running server configured by an older revision is configured again, once.
+        server._save(server.tmux.managed(), configured_rev=server.CONFIG_REV - 1)
+        with mock.patch.object(server, "_service_owns", return_value=True):
+            server.ensure()
+            server.ensure()
+        self.assertEqual(sum("history-limit" in a and "set-option" in a for a, _ in self.calls), 3)
+        for opt, value in (("status", "off"), ("mouse", "on"), ("escape-time", "10")):
+            self.assertTrue(any(a[-2:] == [opt, value] for a, _ in self.calls if "set-option" in a), opt)
 
     def test_service_pid_and_app_parent_attribution(self):
         entries = [("systemd", "airship-tmux"), ("launchd", "party.airship.app.tmux")]

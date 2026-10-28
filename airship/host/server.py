@@ -82,9 +82,17 @@ def status() -> dict:
     return _status(tmux.managed())
 
 
+# Bump when `_configure` changes, so a server that is already running picks the new options up.
+CONFIG_REV = 2
+
+
 def _configure(server) -> None:
+    # Clients embed the pane in their own chrome, so tmux itself stays invisible: no status line, no
+    # Esc delay in the runtimes' TUIs, focus reporting through, and the wheel scrolls pane history
+    # (copy mode) instead of reaching the runtime as arrow keys that cycle its prompt history.
     opts = {"window-size": "latest", "aggressive-resize": "on", "set-clipboard": "on",
-            "allow-passthrough": "on", "history-limit": str(tmux._settings().get("history_limit", 50000))}
+            "allow-passthrough": "on", "history-limit": str(tmux._settings().get("history_limit", 50000)),
+            "status": "off", "escape-time": "10", "focus-events": "on", "mouse": "on"}
     for k, v in opts.items():
         # allow-passthrough first appeared after the minimum supported tmux version.
         p = tmux._invoke(server._sock, ["set-option", "-g", k, v])
@@ -117,9 +125,10 @@ def _ensure(server) -> dict:
     with store.locked(store.lock_path(paths.install_file())):
         if server.running():
             st = _status(server)
-            if _metadata(server).get("configured_pid") != st["pid"]:
+            meta = _metadata(server)
+            if meta.get("configured_pid") != st["pid"] or meta.get("configured_rev") != CONFIG_REV:
                 _configure(server)
-                _save(server, pid=st["pid"], hosted_by=st["hosted_by"], configured_pid=st["pid"])
+                _save(server, pid=st["pid"], hosted_by=st["hosted_by"], configured_pid=st["pid"], configured_rev=CONFIG_REV)
             return _status(server)
         ver = tmux.version()
         if ver is None or ver < tmux.MIN_VERSION:
@@ -147,7 +156,7 @@ def _ensure(server) -> dict:
             if server.running():
                 _configure(server)
                 pid = _pid(server)
-                _save(server, pid=pid, configured_pid=pid, hosted_by=owner,
+                _save(server, pid=pid, configured_pid=pid, configured_rev=CONFIG_REV, hosted_by=owner,
                       desired_owner=owner, definition_pending=False)
                 return _status(server)
             util.sleep(0.1)

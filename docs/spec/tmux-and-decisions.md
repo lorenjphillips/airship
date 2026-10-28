@@ -92,7 +92,7 @@ On macOS, privacy (TCC) checks made inside a pane are charged to the process tha
    - macOS: `launchctl kickstart gui/$UID/<label>`.
    - Linux: `systemctl --user start airship-tmux`.
 3. Otherwise, double-fork `tmux -L airship -D` with `start_new_session=True` and stdio at `/dev/null`, and record `hosted_by: "cli"`.
-4. After the server starts, set these server options once: `window-size latest`, `aggressive-resize on`, `set-clipboard on`, `allow-passthrough on` and `history-limit` from config `tmux.history_limit` (50000). Also append `terminal-features xterm-256color:clipboard` if it is missing.
+4. After the server starts, set these options once: `window-size latest`, `aggressive-resize on`, `set-clipboard on`, `allow-passthrough on`, `history-limit` from config `tmux.history_limit` (50000), and, so tmux stays invisible inside client chrome, `status off`, `escape-time 10`, `focus-events on` and `mouse on` (the wheel scrolls pane history instead of sending arrow keys). Also append `terminal-features xterm-256color:clipboard` if it is missing. The install record keeps `configured_pid` and `configured_rev`; a running server whose revision is older is configured again on the next `ensure`.
 
 | Host | Service | `hosted_by` |
 |---|---|---|
