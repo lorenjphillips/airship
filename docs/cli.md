@@ -981,6 +981,29 @@ JSON schema: `airship schema unit`; data reference `#/$defs/data_peek`.
 | `target` | [host:]name, or a pane ([host:]server:%pane) |
 | `--lines` | lines to return (max 2000) |
 | `--escapes` | keep SGR escape sequences |
+### `transcript`
+
+Structured conversation events for a unit.
+
+```text
+airship transcript <target> [--tail N] [--before CURSOR] [--follow] [--full EVENT_ID]
+```
+
+Effects: read. Agent safe: yes. Scope: remote.
+
+Exits: 0, 1, 2, 4, 7, 9.
+
+`--host`: host id. `--dry-run`: unsupported.
+
+JSON schema: `airship schema transcript`; data reference `#/$defs/data_transcript`.
+
+| Argument | Meaning |
+|---|---|
+| `target` | [host:]name |
+| `--tail` | last N events |
+| `--before` | page before this opaque cursor |
+| `--follow` | follow file growth until stdin closes or the session changes |
+| `--full` | one event with untruncated text and diff |
 ### `wait`
 
 Block until a unit reaches a condition.

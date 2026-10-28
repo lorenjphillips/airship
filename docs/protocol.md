@@ -24,7 +24,7 @@ where the two differ, `cli.md` wins and this file is fixed.
   `python3 airship.pyz`. Python 3.12+.
 - `--json`, or `AIRSHIP_JSON=1` in the environment, selects JSON mode.
 - **Nothing prompts.** No command reads stdin unless a flag says so (`send --stdin`,
-  `send --file -`). `attach` is the only interactive command.
+  `send --file -`, `transcript --follow`). `attach` is the only interactive command.
 - `AIRSHIP_CLIENT=app` marks calls made by the app (recorded in audit and `answered_by`).
 - Global flags on every command: `--json`, `--host ID|auto|all`, `--dry-run` (write commands
   only; read commands reject it), `-q/--quiet`, `-v/--verbose`.
@@ -81,7 +81,7 @@ Schema: `airship schema envelope`.
 
 ## 4. Event lines (streaming commands)
 
-`move`, `evacuate`, `status --watch`, `tour`, `adopt --wait`, `wait` and `move wait` print one
+`move`, `evacuate`, `status --watch`, `tour`, `adopt --wait`, `wait`, `move wait` and `transcript --follow` print one
 event line per step in JSON mode, then the final envelope. A line without `ok` is an event; the
 line with `ok` is final and always last.
 
@@ -89,7 +89,7 @@ line with `ok` is final and always last.
 {"schema":"airship/v1","command":"move","host":"studio","event":{"ts":1792000041,"type":"phase","phase":"transfer","host":"box-a","msg":"1.8 MB"}}
 ```
 
-- `type` ∈ `phase log check host host_beat host_error unit waiting`.
+- `type` ∈ `phase log check host host_beat host_error unit waiting transcript transcript_reset`.
 - Move `phase` ∈ `preflight reserve quiesce freeze snapshot transfer prepare fence start verify go release finalize`.
 - `status --watch` never ends on its own. Per host it sends `host` (a full `status.hosts[]`
   object, only when something changed), `host_beat` (nothing changed) or `host_error`
@@ -174,7 +174,7 @@ an existing exit.
 ## 7. Shared objects
 
 All fields are optional to readers; clients must tolerate missing and unknown fields. Times are
-Unix seconds (int); sizes are bytes unless the key ends in `_mb`/`_gb`.
+Unix seconds (int, or fractional seconds for transcript events); sizes are bytes unless the key ends in `_mb`/`_gb`.
 
 **unit** (schema `unit`)
 
@@ -234,6 +234,7 @@ the schema in `output_schema`.
 | `status` | `status` | `{ts, hosts:[host]}`; each host: `id, label, reachable, stale_s, ts, version, os, metrics, capacity, permissions, tmux, units[], other[], decisions[], history[], moves[], events[], framework{}, roster_at, config_stale, truncated, error`. `--brief`: `id, label, reachable, version, metrics, capacity, permissions` only. Unreachable host: `reachable:false` and `error:{code, message}`. |
 | `ls`, `lane ls` | `unit` | `{units:[unit], other:[other]}` |
 | `show` | `unit` | `{unit, spec, decisions[], exec, result, paths, history[]}` |
+| `transcript` | `transcript` | `{unit, host, runtime, session_id, events[], before, cursor}` (§8.1) |
 | `peek` | `unit` | `{unit, host, target, activity, lines[], captured_at}` |
 | `wait` | `unit` | `{unit, until, met, activity, waited_s}` (timeout: exit 5 with `met:false`) |
 | `history ls` | `history` | `{records:[history]}`, newest first |
@@ -262,6 +263,113 @@ the schema in `output_schema`.
 Other schemas: `manifest` (a move bundle manifest), `config` (the `config.json` file),
 `framework` (the `framework.json` file, API 1), `hook-events` (normalized runtime hook events),
 `audit` (one `audit.jsonl` record).
+
+## 8.1 Structured transcripts
+
+## Command
+
+```
+airship transcript <unit> [--host H] [--tail N] [--before CURSOR] [--follow] [--full EVENT_ID] --json
+```
+
+- Reads the unit's runtime session file (Claude `projects/<key>/<session>.jsonl`, Codex `rollout-*.jsonl`;
+  the runtime adapters already locate both) and normalizes it. Read-only. `agent_safe`, scope `remote`
+  (forwarded to the unit's host like `peek`), `AIRSHIP_CLIENT` honoured.
+- Default: the last `--tail` events (default 200). `--before CURSOR` pages earlier history.
+- `--follow`: emit the tail, then stream new events as the file grows, until stdin closes or the unit's
+  session changes. Never busy-poll: block on file growth (kqueue/inotify where available, else a sleep of
+  at least 250 ms between stat checks), and exit cleanly on EOF of stdin or a broken pipe without a traceback.
+- `--full EVENT_ID`: one event with untruncated `text` / `result.text` / `result.diff`.
+- Adopted panes and units whose runtime has no session file yet: an empty list with `"session_id": null`,
+  not an error. A unit that doesn't exist: the existing not-found exit.
+
+## Output
+
+Non-follow envelope `data`:
+
+```json
+{"unit": "orchestrator", "host": "local", "runtime": "claude", "session_id": "…",
+ "events": [ … ], "before": "<cursor for older page or null>", "cursor": "<resume cursor>"}
+```
+
+`--follow` writes one line per event, in the same envelope style as `status --watch` events:
+
+```json
+{"schema": "airship/v1", "event": {"type": "transcript", "unit": "orchestrator", "host": "local", "data": { …event… }}}
+```
+
+plus `{"type": "transcript_reset", "data": {"session_id": "…"}}` when the unit starts a new session
+(restart, `/clear`, compaction into a new file), after which the client discards its list.
+
+## Event
+
+```json
+{
+  "id": "stable within the session; the same id for the same item across reads",
+  "ts": 1793201755.2,
+  "kind": "user | assistant | thinking | tool | notice",
+  "text": "markdown (user, assistant, thinking, notice)",
+  "truncated": false,
+  "model": "optional, assistant only",
+  "tool": {
+    "call_id": "…",
+    "name": "Bash",
+    "category": "shell | edit | read | search | web | task | plan | other",
+    "title": "one line: the command, the file path, the query",
+    "input": {"…": "compact, truncated"},
+    "status": "running | ok | error",
+    "result": {"text": "truncated output or null", "diff": "unified diff for edits or null", "exit": 0}
+  }
+}
+```
+
+- One `tool` event per call. When its result arrives, the CLI re-emits the event with the same `id`
+  and the result filled in; clients replace by `id`.
+- `notice`: compaction, interruptions, runtime errors, session start. Short text.
+- Each `text` and `result.text` is capped at 16 KB and each diff at 64 KB, with `"truncated": true`.
+- Unknown record types in the runtime files are skipped, never fatal.
+
+## Interaction (existing commands, unchanged)
+
+- Send a message: `airship send <unit> <text> --json` (through the ready gate).
+- A blocking runtime dialog (permission prompts): the status feed's `blocked` field says so; read it with
+  `airship dialog <unit> --json` and answer with the existing choose path.
+- Interrupt: the existing interrupt/escape path the app already uses, if any; otherwise list it as a gap.
+
+### Paging and stream details
+
+`--full` returns the usual data object with exactly one item in `events`. It cannot
+be combined with `--follow` or `--before`. Unknown event ids, invalid or stale cursors,
+and nonpositive tails exit 2 `invalid_value` (incompatible flags: `bad_args`). No new
+error codes are introduced. Pages are chronological; tools occupy their call position
+and contain the latest available result. `before` is null at the oldest page. Cursors
+are opaque, session-scoped tokens; `cursor` identifies the newest event read.
+`--full` lifts text and diff caps; tool inputs remain compact. Caps count UTF-8 bytes.
+Missing timestamps normalize to 0.0. Missing output, diff and exit status are null.
+
+Follow emits the selected tail and then new or updated events. Each line also carries
+the standard outer `command` and `host` and an event timestamp, as other CLI streams do.
+It ends with the normal success envelope on stdin EOF or session change; consumers
+identify event lines by the absence of `ok`. A broken output pipe exits 0 quietly.
+File truncation or replacement resets the list and replays the replacement file;
+a new unit session emits `transcript_reset` and ends the subscription. Reconnect to
+read that session. Adapters discover native session changes independently of the status feed: Claude
+reads the PID session record; Codex rechecks exact rollout ownership after session
+directory changes and caches it while idle. File notifications use kqueue on macOS or inotify on Linux, with
+a 500 ms wait for state changes and on platforms without file notifications.
+
+Claude tool results update the call event; edit diffs use the old/new fragments in
+Edit, MultiEdit and Write inputs. Codex response items are canonical; mirrored
+`event_msg` messages/reasoning are skipped to avoid duplicates. Native apply_patch
+hunks become unified diffs of the supplied fragments (line numbers start at 1 when
+the runtime provides no source line numbers). Deleted files whose contents are
+absent carry file headers only. Encrypted reasoning without a visible summary is
+skipped. Compressed Codex `.jsonl.zst` histories use the optional `zstd` executable;
+if unavailable or decoding fails, a notice explains that history is unavailable.
+No runtime is launched, no native configuration is modified, and the status feed
+is unchanged. A standalone public interrupt command is not currently cataloged;
+the runtime Escape path is internal to move/settings operations. Native chat
+interrupt remains a gap. Schema: `airship schema transcript`.
 
 ## 9. Compatibility
 

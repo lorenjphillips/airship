@@ -85,6 +85,11 @@ class Stub(_Claude):
             return str(p)
         return None
 
+    def transcript_source(self, state: dict, cache: dict):
+        sid = state.get("session_id")
+        path = self.transcript(sid, state.get("dir") or "") if sid else None
+        return (sid, path) if path else (None, None)
+
     def hook_settings(self, spec: LaunchSpec, hook_cmd: list[str]) -> dict | None:
         return super().hook_settings(spec, hook_cmd)
 

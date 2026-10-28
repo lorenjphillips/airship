@@ -94,6 +94,14 @@ class Codex:
     def transcript(self, session_id: str, cwd: str) -> str | None:
         return _session.rollout_path(session_id)
 
+    def transcript_source(self, state: dict, cache: dict):
+        from .transcript import source
+        return source(self, state, cache)
+
+    def transcript_parser(self, session_id: str):
+        from .transcript import CodexParser
+        return CodexParser(session_id)
+
     def hook_settings(self, spec: LaunchSpec, hook_cmd: list[str]) -> dict | None:
         return None
 

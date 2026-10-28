@@ -100,6 +100,14 @@ class Claude:
     def transcript(self, session_id: str, cwd: str) -> str | None:
         return _session.transcript(session_id, cwd)
 
+    def transcript_source(self, state: dict, cache: dict):
+        from .transcript import source
+        return source(self, state, cache)
+
+    def transcript_parser(self, session_id: str):
+        from .transcript import ClaudeParser
+        return ClaudeParser(session_id)
+
     def hook_settings(self, spec: LaunchSpec, hook_cmd: list[str]) -> dict | None:
         return _session.settings_for(spec, hook_cmd)
 

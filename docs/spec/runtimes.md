@@ -152,6 +152,9 @@ class Runtime(Protocol):
     def session_id(self, pv: PaneView, state: dict) -> str | None
     def transcript(self, session_id: str, cwd: str) -> str | None
 
+    def transcript_source(self, state: dict, cache: dict)  # exact session discovery; cache across follow wakes
+    def transcript_parser(self, session_id: str)  # incremental Parser: feed(record, byte_offset) -> events
+
     # hooks (§5)
     def hook_settings(self, spec: LaunchSpec, hook_cmd: list[str]) -> dict | None
     def normalize_hook(self, event: str, payload: dict) -> tuple[str, dict]

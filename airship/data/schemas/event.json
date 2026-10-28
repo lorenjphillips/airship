@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "airship/v1/event",
-  "title": "one streaming event line (cli.md §2.4)",
+  "title": "one streaming event line (cli.md \u00a72.4)",
   "type": "object",
   "properties": {
     "schema": {
@@ -29,7 +29,9 @@
             "host_error",
             "unit",
             "waiting",
-            "decision"
+            "decision",
+            "transcript",
+            "transcript_reset"
           ]
         },
         "phase": {

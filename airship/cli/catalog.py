@@ -31,7 +31,7 @@ SCHEMA_NAMES: tuple[str, ...] = (
     "envelope", "event", "error-codes", "status", "host", "unit", "other", "decision", "history",
     "blocked", "check", "models", "models-defaults", "tiers", "roles", "framework-describe",
     "move-report", "move-result", "move-show", "manifest", "config", "framework", "hook-events",
-    "commands", "whoami", "audit",
+    "commands", "whoami", "audit", "transcript",
 )
 
 GROUPS: tuple[tuple[str, str], ...] = (
@@ -445,6 +445,14 @@ C("peek", "The tail of a unit's screen", [
     F("--lines", "lines to return (max 2000)", type="int", default=40, metavar="N"),
     B("--escapes", "keep SGR escape sequences"),
 ], "airship.core.units:cmd_peek", scope="remote", exits=(4, 7, 9), output="unit")
+C("transcript", "Structured conversation events for a unit", [
+    UNIT_TARGET,
+    F("--tail", "last N events", type="int", default=200, metavar="N"),
+    F("--before", "page before this opaque cursor", metavar="CURSOR"),
+    B("--follow", "follow file growth until stdin closes or the session changes"),
+    F("--full", "one event with untruncated text and diff", metavar="EVENT_ID"),
+], "airship.core.transcript:cmd_transcript", scope="remote", streaming="--follow",
+  reads_stdin=True, exits=(4, 7, 9), output="transcript")
 C("wait", "Block until a unit reaches a condition", [
     UNIT_TARGET,
     F("--until", "condition", required=True,

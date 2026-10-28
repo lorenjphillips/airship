@@ -10,7 +10,7 @@ host check|host deploy|host set|host permissions|host rm|config get|config set|c
 config push|config validate|repo ls|repo trust|repo untrust|skill install|server status|
 server ensure|server rehost|runtimes ls|models ls|models defaults|models use|models ctx|tiers ls|
 role ls|framework ls|framework show|framework describe|framework use|framework new|
-framework eject|framework diff|framework validate|framework settings|status|ls|show|peek|wait|
+framework eject|framework diff|framework validate|framework settings|status|ls|show|peek|transcript|wait|
 history ls|decisions ls|decisions get|dialog|start|adopt|release|send|upload|attach|stop|restart|
 refresh|close|rename|auto|set|history resume|history forget|reap|lane|lane run|lane ls|lane stop|
 lane reap|ask|answer|move|move check|move ls|move show|move wait|move resume|move cancel|
@@ -84,7 +84,7 @@ class TestCatalog(unittest.TestCase):
     def test_streaming_and_envelope_flags(self):
         streaming = {c.name for c in catalog.COMMANDS if c.streaming}
         self.assertEqual(streaming, {"move", "evacuate", "status", "tour", "adopt", "wait",
-                                     "move wait"})
+                                     "move wait", "transcript"})
         self.assertEqual(catalog.find("status").streaming, "--watch")
         no_env = {c.name for c in catalog.COMMANDS if not c.envelope}
         self.assertEqual(no_env, {"hook", "attach", "_move send", "_stub-tui"})

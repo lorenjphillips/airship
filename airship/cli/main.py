@@ -459,8 +459,30 @@ def _route(ctx: Ctx, spec: catalog.CommandSpec, ns: argparse.Namespace,
     streaming = spec.streaming is True or (isinstance(spec.streaming, str)
                                            and bool(getattr(ns, spec.streaming[2:].replace("-", "_"), False)))
     if streaming:
-        env = transport.stream(ctx.cfg, host, _strip_host(raw_argv),
-                               on_event=lambda line: ctx.emit(line.get("event", line)))
+        if spec.path == ("transcript",):
+            # Keep remote stdin open for the subscription, then relay local EOF.
+            import queue
+            import threading
+            from ..host.filewatch import FileWatch
+            control = queue.Queue()
+            stopped = threading.Event()
+            def stdin_closed():
+                with FileWatch(None, ctx.stdin) as watch:
+                    while not stopped.is_set() and watch.wait():
+                        pass
+                control.put(None)
+            monitor = threading.Thread(target=stdin_closed, daemon=True)
+            monitor.start()
+            try:
+                env = transport.stream(ctx.cfg, host, _strip_host(raw_argv), input=control,
+                                       on_event=lambda line: ctx.emit(line.get("event", line)))
+            finally:
+                stopped.set()
+                control.put(None)
+                monitor.join(timeout=1)
+        else:
+            env = transport.stream(ctx.cfg, host, _strip_host(raw_argv),
+                                   on_event=lambda line: ctx.emit(line.get("event", line)))
     else:
         env = transport.call(ctx.cfg, host, _strip_host(raw_argv))
     if env.schema.split("/")[0:2] != SCHEMA.split("/")[0:2]:
@@ -558,7 +580,7 @@ def _run(spec: catalog.CommandSpec, ns: argparse.Namespace, ctx: Ctx,
         return envelope.ok(spec.name, _safe_host(ctx), data, ctx.warnings), result
     except AirshipError as e:
         return envelope.fail(spec.name, _safe_host(ctx), e, ctx.warnings), result
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, BrokenPipeError):
         raise
     except Exception as e:  # a bug: report it as internal with the log path
         log_path = util.log_exception(f"{spec.name}: unexpected {type(e).__name__}")
@@ -697,7 +719,7 @@ def main(argv: list[str] | None = None) -> int:
             sys.stdout = open(os.devnull, "w")
         except OSError:
             pass
-        return 1
+        return 0 if 'spec' in locals() and spec.path == ("transcript",) else 1
 
 
 def cmd_version(ctx: Ctx, a: argparse.Namespace) -> dict:

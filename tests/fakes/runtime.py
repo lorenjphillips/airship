@@ -95,6 +95,15 @@ class FakeRuntime:
         return None
 
     # hooks
+    def transcript_source(self, state: dict, cache: dict):
+        sid = state.get("session_id")
+        path = self.transcript(sid, state.get("dir") or "") if sid else None
+        return (sid, path) if path else (None, None)
+
+    def transcript_parser(self, session_id: str):
+        from airship.runtimes.claude.transcript import ClaudeParser
+        return ClaudeParser(session_id)
+
     def hook_settings(self, spec: LaunchSpec, hook_cmd: list[str]) -> dict | None:
         return {"hooks": {"Stop": [{"command": hook_cmd}]}}
 
