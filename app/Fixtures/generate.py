@@ -1,5 +1,6 @@
 """Regenerate neutral protocol fixtures: python3 app/Fixtures/generate.py."""
 import json
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).parent
@@ -133,3 +134,15 @@ def transcripts():
 if __name__ == "__main__":
     generate()
     transcripts()
+    sys.path.insert(0, str(ROOT.parents[1]))
+    from airship.install.host_setup import setup_prompt
+    write("host-setup-prompt", setup_prompt(), command="host setup-prompt")
+    for runtime in ("claude", "codex"):
+        write("host-setup-prompt-" + runtime, setup_prompt(runtime=runtime), command="host setup-prompt")
+    write("host-check", {"hosts": {"box-b": {"verdict": "warn", "checks": [
+        {"id": "ssh", "level": "pass", "title": "Secure connection", "detail": "box-b"},
+        {"id": "python", "level": "pass", "title": "Python 3.12 or newer", "detail": "3.12.8"},
+        {"id": "tmux", "level": "pass", "title": "tmux 3.2 or newer", "detail": "3.4"},
+        {"id": "runtime.claude.login", "level": "pass", "title": "Claude Code", "detail": "Signed in"},
+        {"id": "runtime.codex", "level": "warn", "title": "Codex is not installed", "remedy": "Optional: install Codex on this machine if you want to use it."}
+    ]}}}, command="host check")

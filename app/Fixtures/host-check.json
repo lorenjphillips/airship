@@ -1,0 +1,45 @@
+{
+  "schema": "airship/v1",
+  "ok": true,
+  "command": "host check",
+  "data": {
+    "hosts": {
+      "box-b": {
+        "verdict": "warn",
+        "checks": [
+          {
+            "id": "ssh",
+            "level": "pass",
+            "title": "Secure connection",
+            "detail": "box-b"
+          },
+          {
+            "id": "python",
+            "level": "pass",
+            "title": "Python 3.12 or newer",
+            "detail": "3.12.8"
+          },
+          {
+            "id": "tmux",
+            "level": "pass",
+            "title": "tmux 3.2 or newer",
+            "detail": "3.4"
+          },
+          {
+            "id": "runtime.claude.login",
+            "level": "pass",
+            "title": "Claude Code",
+            "detail": "Signed in"
+          },
+          {
+            "id": "runtime.codex",
+            "level": "warn",
+            "title": "Codex is not installed",
+            "remedy": "Optional: install Codex on this machine if you want to use it."
+          }
+        ]
+      }
+    }
+  },
+  "warnings": []
+}

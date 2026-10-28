@@ -57,6 +57,7 @@ struct DecisionCard: View {
     var current = false
     @State private var text = ""
     @State private var busy = false
+    @State private var failure: Envelope?
     @State private var contextOpen = false
     @State private var more = false
     @State private var replyOpen = false
@@ -75,7 +76,7 @@ struct DecisionCard: View {
         let queued = store.answers.items.contains { $0.id == decision.id }
         let recommended = decision.recommendation?.isEmpty == false
         InboxCard(current: current, dimmed: decision.isMoving) {
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: decision.action == nil ? 12 : 8) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(question).textStyle(.heading).lineLimit(more ? nil : 4).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                     if question.count > 200 { Button(more ? "Show Less" : "Show More") { more.toggle() }.buttonStyle(.airship(.link, size: .sm)).controlSize(.small) }
@@ -83,7 +84,17 @@ struct DecisionCard: View {
                         .textStyle(.caption).foregroundStyle(P.text3).lineLimit(1)
                         .help(decision.isMoving ? "Answers are queued until the move finishes" : "")
                 }
-                if let context = decision.context, !context.isEmpty {
+                if decision.action?.kind == "host.add", let checks = decision.action?.check?.checks {
+                    Text(checks.map { check in
+                        check.heading + (check.detail?.isEmpty == false ? " · " + (check.detail ?? "") : "")
+                    }.joined(separator: "  •  "))
+                        .textStyle(.small).foregroundStyle(P.text2).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                    Text("Installs Airship · Asks first").textStyle(.caption).foregroundStyle(P.text3)
+                        .help("Your agent receives the deployment and health result.")
+                }
+                if let failure = (failure ?? decision.id.flatMap({ store.machineApprovalFailures[$0] }))?.error ?? decision.action?.error { ErrorBlock(message: failure.message ?? "Could not add machine", hint: failure.hint ?? "Fix the connection, then retry.", command: "airship " + Shell.join(["host", "approve", decision.id ?? "", "--operator"])) }
+                if let id = decision.id, store.machineApprovals.contains(id) { Text("Adding and checking…").textStyle(.caption).foregroundStyle(P.text2) }
+                if decision.action == nil, let context = decision.context, !context.isEmpty {
                     AButton("Context", kind: .quiet, size: .sm, glyph: contextOpen ? .chevronDown : .chevronRight) { contextOpen.toggle() }
                     if contextOpen {
                         Text(context).textStyle(.small).foregroundStyle(P.text2).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
@@ -114,13 +125,19 @@ struct DecisionCard: View {
                     }
                 }
                 }
+                if decision.action?.kind == "host.add" {
+                    ADisclosure("Check details", inset: 0, isExpanded: $contextOpen) {
+                        if let context = decision.context, !context.isEmpty { Text(context).textStyle(.small).foregroundStyle(P.text2).textSelection(.enabled) }
+                        ForEach(Array((decision.action?.check?.checks ?? []).enumerated()), id: \.offset) { _, check in CheckRow(check: check) }
+                    }
+                }
                 if queued {
                     Label("Queued · sent when the move finishes", systemImage: "clock").font(.subheadline).foregroundStyle(P.warnFg)
                         .help("Kept across restarts")
                 }
             }
         }
-        .disabled(busy)
+        .disabled(busy || decision.id.map { store.machineApprovals.contains($0) } == true)
         .background(DialogKeys(active: current, handle: { handleKey($0, alternatives: Array(alternatives.prefix(9)), recommended: recommended) }).frame(width: 0, height: 0))
         .onKeyPress(characters: .decimalDigits, phases: .down) { press in
             guard current, press.modifiers.isEmpty, let n = Int(press.characters), (1...max(1, alternatives.count)).contains(n), n <= alternatives.count else { return .ignored }
@@ -162,7 +179,13 @@ struct DecisionCard: View {
     private func answer(text: String? = nil, accept: Bool = false) {
         guard accept || text?.isEmpty == false, !busy else { return }
         busy = true
-        Task { await store.answer(decision, host: host, text: text, accept: accept); busy = false; if !accept { self.text = "" } }
+        Task {
+            if decision.action?.kind == "host.add", accept || text == decision.recommendation {
+                let result = await store.approveMachine(decision)
+                failure = result.succeeded ? nil : result
+            } else { await store.answer(decision, host: host, text: text, accept: accept) }
+            busy = false; if !accept { self.text = "" }
+        }
     }
 }
 

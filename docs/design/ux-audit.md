@@ -151,3 +151,28 @@ Headless local compilation and XCTest are paired with synthetic macOS 15 renders
 | Theme and toolbar review | The final matrix covers both window sizes, both contrasts, all ten themes and control states; native overflow handles compact toolbars. Tahoe geometry and real pointer drags remain explicit owner verification items because local GUI work is prohibited. |
 
 Final render locations and numeric check results are recorded in the untracked lane report. The screens are `main`, `search`, `terminal-explorer`, `chat-explorer`, `explorer-drop`, `explorer-upload` and `explorer-failure`, plus `chat-explorer` and `controls-states` across every theme. Functional symbols are unchanged (`sidebar.right`, `folder`, `doc`, trailing chevrons); no new decorative glyphs or icon assets are introduced.
+
+### Agent-assisted machine setup
+
+The first screen has one primary Start setup action, a two-choice runtime control,
+an optional target hint, Copy setup prompt and progressive manual connection controls.
+The 480 pt sheet fits the 820 × 540 stage; long manual forms scroll above a fixed footer.
+Health retains every check rather than hiding successful rows.
+
+Review passes:
+
+1. `.renders/agenthost-round1/`: both sizes and contrasts, nine setup/approval states.
+   The detailed approval rows pushed its action below the small conversation viewport.
+2. `.renders/agenthost-round2/`: condensed the check summary, retained a Check details
+   disclosure, and verified both approval choices fit above the pinned composer.
+3. `.renders/agenthost-themes/`: four principal surfaces across all ten palettes,
+   both sizes and contrasts (160 frames). Strong boundaries remain visible in Increase Contrast.
+4. `.renders/agenthost-mock-flow-final/`: actual Start setup key path under normal
+   and high contrast. Disabled the preview sheet's background so its shortcut cannot
+   answer an inbox card behind the sheet. Trace shows only the read-only setup brief.
+5. `.renders/agenthost-final/`: final nine-state matrix, both appearances, sizes and
+   contrasts. No new custom symbols, colors, toolbar structure or sidebar geometry.
+
+Synthetic setup controls are covered by `app/Tests/test_host_setup.py`; they never
+start a runtime or mutate hosts. Full app tests also contain model, mock mutation guards,
+launch arguments, bulk-acceptance exclusion and preview coverage in HostSetupTests.

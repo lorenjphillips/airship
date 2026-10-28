@@ -277,10 +277,13 @@ Setup
        [--confirm PHRASE] [--scheduler | --no-scheduler] [--host-mode]                               [W]*
   uninstall [--keep-data] [--stop-units]                                               [W]!  fanout
   tour [--runtime stub|claude|codex] [--keep]                                          [W]  streaming
+  host setup-prompt [TARGET] [--runtime claude|codex]                                     [R]
+  host propose <id> --ssh ALIAS [--note TEXT] [--as LABEL]                               [W]
+  host approve <id> --operator                                                         [W]!
   host add <id> --ssh ALIAS [host options] [--permissions MODE --confirm PHRASE] [--no-deploy]   [W]*
   host ls                                                                              [R]
   host show <id>                                                                       [R]
-  host check <id>|--all                                                                [R]
+  host check [<id>|--all|--ssh ALIAS]                                                                [R]
   host deploy <id>|all                                                                 [W]*
   host set <id> [host options] [--permissions MODE | --unattended on|off]
                 [--confirm PHRASE] [--apply next-restart|idle|now]                     [W]*  (permissions: !)
@@ -406,6 +409,30 @@ Each entry gives flags, what it does, and `data` on success. Shared object shape
 **`tour`** — throwaway walkthrough and live smoke test: starts an orchestrator, has it launch a lane and ask a decision, answers it, shows the byte-exact delivery, then cleans up (unless `--keep`). `--runtime` default `stub`. Uses a separate unit-name prefix `tour-` and never touches other units.
 - `data`: `{steps:[{name, ok, ms, detail}], kept:[target]}`.
 
+**`host setup-prompt [TARGET] [--runtime claude|codex]`** — agent-safe, read-only brief.
+Returns `{runtime, target_hint, prompt}`; text output is the copyable prompt. The optional
+hint is quoted as untrusted data. No SSH, runtime or service starts. The brief identifies
+the controller and target, explains user-only setup actions, SSH keys/aliases, OS prerequisites,
+runtime installation/login, pre-registration checks, proposal and answer polling.
+
+**`host propose <id> --ssh ALIAS [--note TEXT] [--as LABEL]`** — controller-only,
+agent-safe request. Uses the same read-only connection checks as `host check --ssh` and
+records `{decision, check, hint}`. Standard ask caps, caller identity, field limits and
+answer-forgery guards apply. Inbox-capable units receive pane delivery; outside agents
+supply `--as` and poll `decisions get`. Lanes cannot propose. The decision's optional
+`action` is `{kind:"host.add", host_id, ssh, check}`. No inventory, deployment, permission,
+SSH configuration or service changes occur. Failed prerequisite rows remain reviewable.
+
+**`host approve <id> --operator`** — operator-only controller action for an open machine
+proposal. Rechecks SSH and prerequisites, refuses failed prerequisites, runs `host add`
+with Asks first and deploy, then `host check`. Returns `{decision, delivery, reason,
+host_id, check}` and delivers the resulting health report as the decision answer.
+Failures remain inline, retain `action.error`, and leave the proposal open for explicit
+operator retry; an interrupted deployment resumes only its own matching inventory entry.
+Already answered or moving proposals never deploy. Generic `answer --accept` and
+`--accept-all` cannot execute typed actions; use this approval command. A free answer
+such as Not now declines without adding a machine. Dry-run performs no deployment or answer.
+
 **`host add <id> --ssh ALIAS`** — add a host to the inventory and (unless `--no-deploy`) deploy to it.
 - Host options (also on `host set`): `--label L`, `--slots N`, `--heavy-slots N`, `--min-free-pct N`, `--min-disk-gb N`, `--tags a,b`, `--accepts orchestrator,lane,agent`, `--evacuate-target on|off`, `--extra-path DIR,…`. Meaning and defaults: `config.md`.
 - `data`: `{host:<host config>, deployed:bool, check:{verdict, checks:[check]}}`.
@@ -414,7 +441,7 @@ Each entry gives flags, what it does, and `data` on success. Shared object shape
 
 **`host show <id>`** — `data`: `{host:<config>, permissions:<host permissions §9.8>, affected_units:[target], audit_tail:[audit entry], version, reachable}`.
 
-**`host check <id>|--all`** — reachability, Python, tmux ≥ 3.2, runtimes installed and logged in, scheduler, version skew. `data`: `{hosts:{<id>:{verdict, checks:[check]}}}`. Exit 0 even with fails (read); exit 7 only if the host itself is unreachable and named alone.
+**`host check <id>|--all`** — reachability, Python, tmux ≥ 3.2, runtimes installed and logged in, scheduler, version skew. `data`: `{hosts:{<id>:{verdict, checks:[check]}}}`. With `--ssh ALIAS` (exclusive with id/`--all`), checks an unregistered target without installing Airship: strict host-key verification, BatchMode SSH, Python, tmux, runtime versions and sign-in, Homebrew or Linux user services/lingering. Authentication output is classified on the target and never returned. Exit 0 even with fails (read); exit 7 only if the host itself is unreachable and named alone.
 
 **`host deploy <id>|all`** — find Python ≥ 3.12 on the host, copy the zipapp over ssh, write the wrapper with the absolute interpreter, push `host.json` and the active framework chain, run `init --host-mode`. `data`: `{hosts:{<id>:{ok, version, python, framework_digest}}}`. Exit 8 if some hosts failed.
 

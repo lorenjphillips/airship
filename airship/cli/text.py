@@ -553,3 +553,6 @@ QUIET.update({"models use": _models_changed, "models ctx": _models_changed,
               "rename": _rename_line, "close": _close_line,
               "start": lambda d: _unit_name(d.get("unit") or {}), "lane": lambda d: _unit_name(d.get("unit") or {}),
               "init": lambda d: f"Initialized {d.get('home')}"})
+
+
+RENDERERS["host setup-prompt"] = lambda data: data.get("prompt", "")

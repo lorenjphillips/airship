@@ -31,7 +31,7 @@ SCHEMA_NAMES: tuple[str, ...] = (
     "envelope", "event", "error-codes", "status", "host", "unit", "other", "decision", "history",
     "blocked", "check", "models", "models-defaults", "tiers", "roles", "framework-describe",
     "move-report", "move-result", "move-show", "manifest", "config", "framework", "hook-events",
-    "commands", "whoami", "audit", "transcript",
+    "commands", "whoami", "audit", "transcript", "host-setup",
 )
 
 GROUPS: tuple[tuple[str, str], ...] = (
@@ -274,6 +274,21 @@ C("tour", "Throwaway walkthrough and live smoke test", [
       default="stub"),
     B("--keep", "keep the tour units afterwards"),
 ], "airship.install.tour:cmd_tour", effects="write", streaming=True, exits=(3, 4, 5, 6, 7))
+C("host setup-prompt", "Render a self-contained agent brief for connecting a machine", [
+    P("target", "optional machine name or address hint", nargs="?"),
+    F("--runtime", "setup assistant", choices=("claude", "codex"), default="claude"),
+], "airship.install.host_setup:cmd_host_setup_prompt", host_flag="none", output="host-setup")
+C("host propose", "Check a connection and request operator approval to add it", [
+    P("id", "new host id"),
+    F("--ssh", "existing SSH config alias", required=True, metavar="ALIAS"),
+    F("--note", "context for the user", metavar="TEXT"),
+    F("--as", "external asker label", name="as_", metavar="LABEL"),
+], "airship.install.host_setup:cmd_host_propose", effects="write", scope="controller", host_flag="none",
+  exits=(6, 7), output="decision")
+C("host approve", "Approve a machine proposal, deploy and return health to its agent", [
+    P("id", "machine proposal decision id"), OPERATOR,
+], "airship.install.host_setup:cmd_host_approve", effects="write", agent_safe=False,
+  operator_only=True, operator_flag=True, scope="controller", host_flag="none", exits=(4, 5, 6, 7, 8))
 C("host add", "Add a host to the inventory and deploy to it", [
     HOST_ID,
     F("--ssh", "ssh alias from ~/.ssh/config", required=True, metavar="ALIAS"),
@@ -282,7 +297,7 @@ C("host add", "Add a host to the inventory and deploy to it", [
       operator_only_values=("!ask",)),
     F("--confirm", "typed confirmation phrase for a looser mode", metavar="PHRASE"),
     B("--no-deploy", "only write the inventory entry"),
-], "airship.install.hosts:cmd_host_add", effects="write", agent_safe=False, exits=(6, 7))
+], "airship.install.hosts:cmd_host_add", effects="write", agent_safe=False, operator_only=True, exits=(6, 7))
 C("host ls", "List hosts (config only, no ssh)", [],
   "airship.install.hosts:cmd_host_ls", output="host")
 C("host show", "One host: config, permissions, affected units, audit tail", [HOST_ID],
@@ -290,10 +305,11 @@ C("host show", "One host: config, permissions, affected units, audit tail", [HOS
 C("host check", "Reachability, Python, tmux, runtimes, scheduler, version skew", [
     P("id", "host id", type="host", nargs="?", dynamic="hosts"),
     B("--all", "check every host", name="all_hosts"),
+    F("--ssh", "check an alias before adding it (read-only)", metavar="ALIAS"),
 ], "airship.install.hosts:cmd_host_check", exits=(4, 7), output="check")
 C("host deploy", "Install or update airship on a host", [
     P("id", "host id, or `all`", type="host", dynamic="hosts+all"),
-], "airship.install.hosts:cmd_host_deploy", effects="write", agent_safe=False, exits=(4, 7, 8))
+], "airship.install.hosts:cmd_host_deploy", effects="write", agent_safe=False, operator_only=True, exits=(4, 7, 8))
 C("host set", "Change host options or its permission mode", [
     HOST_ID,
     *host_options(),

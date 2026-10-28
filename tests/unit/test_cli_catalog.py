@@ -5,7 +5,7 @@ from airship.cli import catalog
 
 # Every command path in cli.md §5 (the command tree), including internal ones.
 SPEC_PATHS = """
-guide|commands|help|schema|whoami|version|doctor|init|uninstall|tour|host add|host ls|host show|
+guide|commands|help|schema|whoami|version|doctor|init|uninstall|tour|host setup-prompt|host propose|host approve|host add|host ls|host show|
 host check|host deploy|host set|host permissions|host rm|config get|config set|config unset|
 config push|config validate|repo ls|repo trust|repo untrust|skill install|server status|
 server ensure|server rehost|runtimes ls|models ls|models defaults|models use|models ctx|tiers ls|

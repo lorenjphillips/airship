@@ -69,6 +69,8 @@ def _confirm(ctx, hid, mode, confirm, old="ask"):
 
 
 def add(ctx, host_id: str, ssh: str, opts: dict, *, deploy: bool = True) -> dict:
+    from ..core import policy
+    policy.require_operator(ctx, True)
     config._controller(ctx.cfg)
     if not HOST_ID_RE.fullmatch(host_id) or host_id in ("all", "auto"):
         raise errors.usage("invalid host id", "invalid_name")
@@ -149,7 +151,10 @@ def check(ctx, host_id: str | None = None, *, all_hosts: bool = False) -> dict:
             reports[hid] = doctor(ctx).to_json()
         else:
             result = transport.call(ctx.cfg, hid, ["doctor"])
-            if not result.ok:
+            if (not result.ok and (result.error or {}).get("code") == "requirement_missing"
+                    and isinstance(result.data, dict) and isinstance(result.data.get("checks"), list)):
+                reports[hid] = result.data
+            elif not result.ok:
                 if not all_hosts:
                     raise errors.unreachable(f"cannot check {hid}", details={"error": result.error})
                 reports[hid] = {"verdict": "fail", "checks": [{"id": "ssh", "area": "host", "level": "fail", "title": f"{hid} is unreachable"}]}
@@ -187,6 +192,8 @@ def _archive():
 
 
 def deploy(ctx, host_id: str) -> dict:
+    from ..core import policy
+    policy.require_operator(ctx, True)
     config._controller(ctx.cfg)
     h = inventory.get(ctx.cfg, host_id)
     if ctx.dry_run:
@@ -324,6 +331,11 @@ def cmd_host_show(ctx: Ctx, a: argparse.Namespace) -> dict:
 
 
 def cmd_host_check(ctx: Ctx, a: argparse.Namespace) -> dict:
+    if getattr(a, "ssh", None):
+        if a.id or a.all_hosts:
+            raise errors.usage("--ssh cannot be combined with an id or --all")
+        from .host_setup import preflight
+        return {"hosts": {a.ssh: preflight(ctx, a.ssh)}}
     return check(ctx, a.id, all_hosts=a.all_hosts)
 
 

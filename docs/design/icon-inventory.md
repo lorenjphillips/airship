@@ -59,3 +59,7 @@ Custom glyph call sites are the shared `GlyphView` controls, Settings steppers, 
 Thinking and tool disclosures use the existing custom chevron glyphs. Working uses a static token
 accent dot plus text; no new animated status symbol or per-frame timer. Existing terminal symbols,
 clipboard behavior and theme application are retained.
+
+Machine setup reuses the existing disclosure, check marks, primary/secondary controls
+and shortcut caps. No new symbol is introduced. Approval uses a text summary with
+full check rows behind Check details; health uses the shared CheckRow marks.

@@ -400,6 +400,14 @@ struct Asker: Codable, Equatable {
     var via_unit: String?
 }
 
+struct HostAction: Codable, Equatable {
+    var kind: String?
+    var host_id: String?
+    var ssh: String?
+    var check: CheckReport?
+    var error: CLIError?
+}
+
 struct Decision: Codable, Equatable, Identifiable {
     var id: String?
     var host: String?
@@ -415,6 +423,7 @@ struct Decision: Codable, Equatable, Identifiable {
     var answer: String?
     var asker_live: Bool?
     var age_s: Double?
+    var action: HostAction?
 
     var isMoving: Bool { status == "moving" }
     func isRecommended(_ option: String) -> Bool {
@@ -514,7 +523,7 @@ struct HostList: Codable { var hosts: [InventoryHost]? }
 
 struct VersionInfo: Codable { var version: String?; var schema: String?; var python: String?; var platform: String? }
 
-struct CheckReport: Codable { var verdict: String?; var checks: [Check]? }
+struct CheckReport: Codable, Equatable { var verdict: String?; var checks: [Check]? }
 
 struct RoleRef: Codable, Equatable { var type: String?; var pattern: String?; var help: String? }
 struct RoleFlag: Codable, Equatable { var name: String?; var type: String?; var help: String? }

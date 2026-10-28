@@ -403,6 +403,7 @@ class Decision(JsonMixin):
     moving_to: str | None = None
     asker_live: bool | None = None
     age_s: int | None = None
+    action: dict[str, Any] | None = None
 
 
 @dataclass(slots=True)

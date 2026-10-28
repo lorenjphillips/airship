@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "airship/v1/decision",
-  "title": "a decision (cli.md §9.1), and inbox read outputs",
+  "title": "a decision (cli.md \u00a79.1), and inbox read outputs",
   "$ref": "#/$defs/decision",
   "$defs": {
     "decision": {
@@ -167,6 +167,42 @@
             "integer",
             "null"
           ]
+        },
+        "action": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "kind": {
+              "const": "host.add"
+            },
+            "host_id": {
+              "type": "string"
+            },
+            "ssh": {
+              "type": "string"
+            },
+            "check": {
+              "type": "object"
+            },
+            "started": {
+              "type": "boolean"
+            },
+            "result": {
+              "type": "object"
+            },
+            "error": {
+              "type": "object"
+            }
+          },
+          "required": [
+            "kind",
+            "host_id",
+            "ssh",
+            "check"
+          ],
+          "description": "Typed operator action, created by host propose."
         }
       },
       "required": [

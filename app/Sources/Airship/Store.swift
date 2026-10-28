@@ -34,7 +34,7 @@ struct QueuedAnswer: Codable, Equatable {
 }
 
 enum AppSheet: Identifiable {
-    case removeHost(String), permissions(String), permissionUndo(String, String), models(String, Unit), addHost, move(PendingMove), evacuate(String), details(String), checks([Check]), shortcuts, send(String, Unit), rename(String, Unit), adopt(String, OtherPane)
+    case removeHost(String), permissions(String), permissionUndo(String, String), models(String, Unit), addHost, hostHealth(String), move(PendingMove), evacuate(String), details(String), checks([Check]), shortcuts, send(String, Unit), rename(String, Unit), adopt(String, OtherPane)
     var id: String { String(describing: self) }
 }
 
@@ -91,6 +91,8 @@ struct Toast {
     var fileDropHover: String?
     var explorerOpen: Bool
     var cli: any CLIRunner
+    var machineApprovals: Set<String> = []
+    var machineApprovalFailures: [String: Envelope] = [:]
     let mock: Bool
     let fixtures: URL?
     let sessionPreferences: UserDefaults
@@ -310,6 +312,11 @@ struct Toast {
     }
     func answer(_ decision: Decision, host: String, text: String? = nil, accept: Bool = false) async {
         guard let id = decision.id else { return }
+        if decision.action?.kind == "host.add", accept || text == decision.recommendation {
+            let result = await approveMachine(decision)
+            if !result.succeeded { show(result, args: ["host", "approve", id, "--operator"]) }
+            return
+        }
         let item = QueuedAnswer(id: id, host: host, text: text, accept: accept)
         if decision.isMoving {
             queueAnswer(item); return

@@ -146,9 +146,22 @@ Login at startup is off by default. It is a toggle in Settings → General.
 A banner across the list top appears when `status.framework.warnings[]` contains `framework_missing` or `framework_incompatible`: "Framework 'mine' not found on box-a: running core only (no lane roles)". It has an "Open Settings" link.
 
 ### 5.3 Add host sheet
-- **Fields:** id (`[a-z0-9-]`), ssh alias, label (optional), and permission mode (radio cards as in §7, default **Asks first**).
-- The sheet runs `airship host add <id> --ssh <alias> [--label L] [--permissions MODE --confirm "<phrase>"] --json` and renders the returned checks with the shared CheckList (§10).
-- Fails stay on the sheet with their remedies; success closes it.
+The default path is Set up with an agent: Claude Code / Codex, optional machine name or IP,
+and one primary Start setup action. Read `host setup-prompt --runtime R [TARGET]`, start an
+unnamed local orchestrator with that prompt, then open its native Chat. The prompt is already
+submitted, so session replacement is frozen. Mock mode returns before any start or host mutation.
+Copy setup prompt reads the same CLI brief and explains where to paste it (either computer;
+the brief routes SSH config and proposal back to the controller). Connect manually progressively
+discloses the existing id, SSH alias, label and permission controls; typed confirmation remains
+required for looser manual modes. All failures retain message, hint and a copyable command.
+
+Machine proposals appear in Needs You and in the proposing unit's Chat above the composer.
+The shared DecisionCard renders every check row and an Add machine approval. Approval invokes
+operator-only `host approve ID --operator`, which owns add/deploy/check and decision answer;
+Not now answers normally. The app never executes SSH. Generic Accept all cannot add machines.
+On success, Machine health keeps every host-check row visible with fix hints and copyable commands
+where supplied; Recheck (⌘R) reads `host check ID`. Manual success stays on this checklist too.
+Do not close the sheet on successful manual add until the user chooses Done.
 
 ### 5.4 Remove host
 A confirm sheet ("Stops showing box-a. Units on box-a keep running.") runs `airship host rm <id> --force --json` (`--force` only forgets the entry; it never stops remote units).
@@ -584,7 +597,8 @@ required screen/size matrix are defined in the design system.
 | `terminal`, `terminal-explorer`, `chat-explorer`, `explorer-drop`, `explorer-upload`, `explorer-failure`, `sidebar-hidden`, `terminal-ended` | window | a unit's terminal with its toolbar actions; Explorer in Terminal and Chat on a synthetic project under the throwaway HOME; file-drop highlight, upload progress and failure recovery; the sidebar hidden; the terminal after attach ended |
 | `palette`, `palette-query`, `palette-empty` | window | ⌘K with an empty query, a ranked query, no matches |
 | `shortcuts`, `permissions`, `permissions-unattended`, `models-unit` | sheet | ⌘/ reference; Permissions (Asks first host; Unattended host); Model & context for a unit (host defaults live in Settings → Defaults) |
-| `add-host` | sheet | Add a machine |
+| `add-host`, `add-host-codex`, `add-host-manual`, `add-host-copied`, `add-host-working`, `add-host-error`, `add-host-health` | sheet | Agent setup, both runtimes, manual, copied, busy, error and live health |
+| `host-approval`, `chat-host-approval` | page/window | Machine proposal checks and approval in the conversation |
 | `move-preflight`, `move-progress`, `move-failure`, `evacuate` | sheet | Move sheet with the preflight report; move details of a running move; details of a frozen move; Evacuate |
 | `send`, `rename`, `adopt`, `remove-host`, `bring-back`, `checks` | sheet | Send message; Rename; Adopt as orchestrator; Remove a machine; confirm a frozen move's rollback; Doctor checks |
 | `settings-general`, `settings-appearance`, `settings-appearance-sync`, `settings-hosts`, `settings-defaults`, `settings-overrides`, `settings-about` | settings | each Settings pane |

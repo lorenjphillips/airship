@@ -218,6 +218,68 @@ Exits: 0, 1, 2, 3, 4, 5, 6, 7.
 |---|---|
 | `--runtime` | runtime for the tour units |
 | `--keep` | keep the tour units afterwards |
+### `host setup-prompt`
+
+Render a self-contained agent brief for connecting a machine.
+
+```text
+airship host setup-prompt [<target>] [--runtime claude|codex]
+```
+
+Effects: read. Agent safe: yes. Scope: local.
+
+Exits: 0, 1, 2.
+
+`--host`: unsupported. `--dry-run`: unsupported.
+
+JSON schema: `airship schema host-setup`; data reference `#/$defs/data_host_setup-prompt`.
+
+| Argument | Meaning |
+|---|---|
+| `target` | optional machine name or address hint |
+| `--runtime` | setup assistant |
+### `host propose`
+
+Check a connection and request operator approval to add it.
+
+```text
+airship host propose <id> --ssh ALIAS [--note TEXT] [--as LABEL]
+```
+
+Effects: write. Agent safe: yes. Scope: controller.
+
+Exits: 0, 1, 2, 6, 7.
+
+`--host`: unsupported. `--dry-run`: accepted.
+
+Related JSON schema: `airship schema decision`.
+
+| Argument | Meaning |
+|---|---|
+| `id` | new host id |
+| `--ssh` | existing SSH config alias |
+| `--note` | context for the user |
+| `--as` | external asker label |
+### `host approve`
+
+Approve a machine proposal, deploy and return health to its agent.
+
+```text
+airship host approve <id> [--operator]
+```
+
+Effects: write. Agent safe: no. Scope: controller.
+
+Exits: 0, 1, 2, 4, 5, 6, 7, 8.
+
+`--host`: unsupported. `--dry-run`: accepted.
+
+Operator only: always.
+
+| Argument | Meaning |
+|---|---|
+| `id` | machine proposal decision id |
+| `--operator` | confirm an operator action from an external caller |
 ### `host add`
 
 Add a host to the inventory and deploy to it.
@@ -232,7 +294,7 @@ Exits: 0, 1, 2, 6, 7.
 
 `--host`: host id. `--dry-run`: accepted.
 
-Operator only: --permissions!=ask.
+Operator only: always.
 
 | Argument | Meaning |
 |---|---|
@@ -289,7 +351,7 @@ JSON schema: `airship schema host`; data reference `#/$defs/data_host_show`.
 Reachability, Python, tmux, runtimes, scheduler, version skew.
 
 ```text
-airship host check [<id>] [--all]
+airship host check [<id>] [--all] [--ssh ALIAS]
 ```
 
 Effects: read. Agent safe: yes. Scope: local.
@@ -304,6 +366,7 @@ JSON schema: `airship schema check`; data reference `#/$defs/data_host_check`.
 |---|---|
 | `id` | host id |
 | `--all` | check every host |
+| `--ssh` | check an alias before adding it (read-only) |
 ### `host deploy`
 
 Install or update airship on a host.
@@ -317,6 +380,8 @@ Effects: write. Agent safe: no. Scope: local.
 Exits: 0, 1, 2, 4, 7, 8.
 
 `--host`: host id. `--dry-run`: accepted.
+
+Operator only: always.
 
 | Argument | Meaning |
 |---|---|

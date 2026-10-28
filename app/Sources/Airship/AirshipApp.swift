@@ -459,6 +459,7 @@ struct ShellToolbar: ToolbarContent {
     case .permissionUndo(let h, let mode): PermissionsSheet(host: h, mode: mode, currentMode: store.permissions(h)?.mode)
     case .models(let h, let u): ModelPickers(host: h, unit: u)
     case .addHost: AddHostSheet()
+    case .hostHealth(let host): HostHealthSheet(host: host)
     case .move(let pending): MoveSheet(pending: pending)
     case .evacuate(let h): EvacuateSheet(host: h)
     case .details(let id): MoveDetailView(id: id)

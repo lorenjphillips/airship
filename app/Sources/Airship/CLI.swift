@@ -127,7 +127,8 @@ enum CLIArgs {
     /// Commands that start sessions get the long timeout (§2.3).
     static func timeout(for args: [String]) -> TimeInterval {
         let head = args.prefix(2).joined(separator: " ")
-        if ["start", "adopt", "init", "tour"].contains(args.first ?? "") || ["host add", "history resume", "host deploy"].contains(head) {
+        if head == "host approve" { return 600 }
+        if ["start", "adopt", "init", "tour"].contains(args.first ?? "") || ["host add", "host propose", "host check", "history resume", "host deploy"].contains(head) {
             return 120
         }
         return 30
@@ -136,7 +137,7 @@ enum CLIArgs {
     /// `args` plus `--host <h>` (unless already given) and `--json`.
     static func full(_ args: [String], host: String?) -> [String] {
         // Option values may themselves look like globals or the argv separator.
-        let valued: Set<String> = ["--host", "--tail", "--before", "--full", "--text", "--prompt", "--cwd", "--model", "--effort", "--ctx-limit", "--runtime", "--role", "--tier", "--apply", "--fingerprint", "--as", "--wait", "--to", "--when", "--leave", "--ssh", "--label", "--permissions", "--confirm", "--dest-down"]
+        let valued: Set<String> = ["--host", "--tail", "--before", "--full", "--text", "--prompt", "--cwd", "--model", "--effort", "--ctx-limit", "--runtime", "--role", "--tier", "--apply", "--fingerprint", "--as", "--wait", "--to", "--when", "--leave", "--ssh", "--label", "--permissions", "--confirm", "--dest-down", "--note"]
         var options: [String] = [], tail: [String] = []
         var hasHost = false, hasJSON = false, i = 0
         while i < args.count {
@@ -291,6 +292,9 @@ final class MockCLI: CLIRunner, @unchecked Sendable {
             else if args.contains("--full") { names = ["transcript-full"] }
         }
         if args.first == "dialog" { names = [lock.withLock { dialogFixture }] }
+        if args.prefix(2) == ["host", "setup-prompt"], let index = args.firstIndex(of: "--runtime"), index + 1 < args.count {
+            names = ["host-setup-prompt-" + args[index + 1], "host-setup-prompt"]
+        }
         for name in names {
             guard let url = fixtures?.appendingPathComponent(name + ".json"),
                   let data = try? Data(contentsOf: url) else { continue }

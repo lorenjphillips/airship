@@ -24,7 +24,7 @@ from ..model import HOST_ID_RE, IMPLICIT_HOST, Envelope
 from . import catalog, envelope, text
 
 # Commands that must run even when config.json is broken (cli.md §6.1).
-_CONFIG_TOLERANT = {("config", "validate"), ("doctor",), ("hook",)}
+_CONFIG_TOLERANT = {("config", "validate"), ("doctor",), ("hook",), ("host", "setup-prompt")}
 
 _GLOBAL_BOOL = {"--json": "json", "--dry-run": "dry_run", "-q": "quiet", "--quiet": "quiet",
                 "-v": "verbose", "--verbose": "verbose", "-h": "help_", "--help": "help_",

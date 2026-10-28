@@ -384,3 +384,13 @@ interrupt remains a gap. Schema: `airship schema transcript`.
 - Removing or renaming a field, a code or a command is a major change.
 
 `start [name] --idle` uses the existing start response: `unit` includes the chosen name, host and directory, and `resolved` includes model, effort and context. No new wire fields are required. `--idle` suppresses framework kickoff while keeping the role brief and launch policy; it uses the caller/selected directory unless `--worktree` is explicit.
+
+Machine setup uses `host setup-prompt [TARGET] --runtime claude|codex` (`host-setup`
+schema), returning `{runtime,target_hint,prompt}`. `host check --ssh ALIAS` returns
+normal host check reports before registration, without installing anything. `host propose`
+returns `{decision,check,hint}` and creates a normal decision with optional typed `action`:
+`{kind:"host.add",host_id,ssh,check}`. Clients show its health checks in the inbox and the
+requesting unit's conversation. `host approve ID --operator` is the controller's operator
+boundary: it adds/deploys with Asks first, checks health and answers with the report.
+It returns `{decision,delivery,reason,host_id,check}`. Failed attempts retain `action.error`
+and leave the decision open for explicit retry. Generic acceptance never executes actions.

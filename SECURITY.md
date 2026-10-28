@@ -29,3 +29,14 @@ they do not protect against a compromised release account serving both files. Re
 DMGs are Developer ID signed and notarized; verify that the release is published from
 the expected repository. See [release procedures](docs/releasing.md) and the
 [permission model](docs/spec/config.md#6-permission-modes-and-unattended).
+
+Agent-assisted machine setup preserves the operator boundary. `host setup-prompt` and
+`host check --ssh` are read-only. `host propose` checks a connection and creates a typed
+decision; it cannot change inventory, deploy, answer, or loosen permissions. Only the
+operator can run `host approve --operator`, `host add`, or `host deploy`. Approval rechecks
+the target and uses Asks first. Generic decision acceptance cannot execute typed actions.
+SSH host keys must already be verified; setup probes require strict checking and key-based
+BatchMode access. Passwords, passphrases, system toggles and runtime logins stay with the
+user. Auth output is classified on the target; credentials are never returned in reports.
+The brief never authorizes permission bypasses or credential copying. An external agent
+must request the add on the controller and poll its decision rather than impersonate the user.

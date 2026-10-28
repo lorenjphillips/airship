@@ -180,6 +180,20 @@ import AppKit
                 let draft = SessionLaunch(CreateState(kind: "lane", host: firstHost(s)))
                 draft.state.role = s.framework.laneRoles.first?.name ?? ""; draft.laneOpen = true; s.pendingSession = draft
             }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "host-approval", kind: .page, note: "Machine proposal with health checks") { s in AnyView(DecisionCard(host: "studio", decision: HostSetupPreview.currentDecision, current: true).padding(20).environment(s)) },
+            Screen(name: "chat-host-approval", kind: .window, note: "Machine proposal in its setup conversation", prepare: { s in
+                let host = firstHost(s)
+                var d = HostSetupPreview.decision; d.host = host; d.created = Date().timeIntervalSince1970 - 60
+                d.asker?.unit = unit(s, "planner")?.1.displayName
+                s.frames[host]?.decisions = [d]
+                openUnit(s, "planner")
+            }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "add-host-codex", kind: .sheet(.standard), note: "Machine setup: codex") { s in sheet(AddHostSheet(previewState: "codex").environment(s)) },
+            Screen(name: "add-host-manual", kind: .sheet(.standard), note: "Machine setup: manual") { s in sheet(AddHostSheet(previewState: "manual").environment(s)) },
+            Screen(name: "add-host-copied", kind: .sheet(.standard), note: "Machine setup: copied") { s in sheet(AddHostSheet(previewState: "copied").environment(s)) },
+            Screen(name: "add-host-working", kind: .sheet(.standard), note: "Machine setup: working") { s in sheet(AddHostSheet(previewState: "working").environment(s)) },
+            Screen(name: "add-host-error", kind: .sheet(.standard), note: "Machine setup: error") { s in sheet(AddHostSheet(previewState: "error").environment(s)) },
+            Screen(name: "add-host-health", kind: .sheet(.standard), note: "Machine setup: health") { s in sheet(AddHostSheet(previewState: "health").environment(s)) },
             Screen(name: "add-host", kind: .sheet(.standard), note: "Add a machine") { s in sheet(AddHostSheet().environment(s)) },
             Screen(name: "move-preflight", kind: .sheet(.wide), note: "Move sheet with the preflight report") { s in
                 let (h, u) = unit(s, "build-auth") ?? (firstHost(s), Unit())
@@ -374,7 +388,7 @@ import AppKit
         // presents it, so it clamps to that window's width (§3.12); otherwise it renders at its natural size.
         let explicitSize = env["AIRSHIP_WIDTH"] != nil || env["AIRSHIP_HEIGHT"] != nil
         if case .sheet = screen.kind, size != .standard || explicitSize {
-            root = AnyView(ZStack { RootView().environment(store); ASheetStage { root } })
+            root = AnyView(ZStack { RootView().environment(store).disabled(true); ASheetStage { root } })
         }
         var isPage = false
         if case .page = screen.kind {

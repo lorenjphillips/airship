@@ -92,3 +92,8 @@ Dialog choices use the shared choice-row component. `controls-states` includes p
 choices and tool disclosure feedback alongside copy/action buttons and session chips. Use
 `AIRSHIP_PREVIEW_TRACE=1 AIRSHIP_KEYS=down,return` on `chat-dialog` to inspect the mock
 fingerprint-checked answer argv; `AIRSHIP_KEYS=esc` should return to the native prompt.
+
+Machine setup previews: `add-host`, `add-host-codex`, `add-host-manual`, `add-host-copied`,
+`add-host-working`, `add-host-error`, `add-host-health`, `host-approval`, `chat-host-approval`.
+Render at both sizes and contrasts, then use `--themes all` for all ten themes. Prompt fixtures
+are generated from the CLI renderer; mock controls never start an agent or mutate hosts.

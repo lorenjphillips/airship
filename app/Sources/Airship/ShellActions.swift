@@ -80,7 +80,7 @@ import AppKit
         s.chat.history.items.last { $0.event.kind == "assistant" && $0.event.text?.isEmpty == false }?.event.text
     }
     private static var isUnitSelected: Bool { if case .unit? = ShellState.shared.selection { return true }; return false }
-    static func recommendations(_ s: AirshipStore) -> [(String, Decision)] { s.decisions.filter { !$0.1.isMoving && $0.1.recommendation?.isEmpty == false } }
+    static func recommendations(_ s: AirshipStore) -> [(String, Decision)] { s.decisions.filter { $0.1.action == nil && !$0.1.isMoving && $0.1.recommendation?.isEmpty == false } }
 
     /// Keys answer the same visible card and alternative order as the buttons. A recommendation has ⌘⏎;
     /// digit 1 is the first remaining answer, never an invisible original-array entry.

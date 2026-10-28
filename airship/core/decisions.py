@@ -93,6 +93,9 @@ def answer(ctx, id: str, text: str | None = None, accept: bool = False, choose: 
             if choose is not None and (isinstance(choose, bool) or not 1 <= choose <= len(d.options)):
                 raise errors.usage("option index is out of range")
             value = d.recommendation if accept else d.options[choose - 1] if choose is not None else text.rstrip()
+            if d.action and (accept or value == d.recommendation):
+                raise errors.refused("This action needs its operator approval command", "operator_only",
+                                     hint="Review the action in the app")
             d.answer, d.answered, d.status = value, util.now(), "answered"
             c = ctx.caller
             d.answered_by = {"kind": "operator", "client": c.client, "host": c.host,

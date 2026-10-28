@@ -43,6 +43,7 @@ struct ChatPane: View {
     @State private var userScrolling = false
     @State private var position = ScrollPosition(edge: .bottom)
     @State private var composerFocused = false
+    private var proposals: [(String, Decision)] { store.decisions.filter { $0.1.action?.kind == "host.add" && $0.1.asker?.unit == term.target && $0.0 == term.host } }
     private var activity: String? { store.units.first { $0.0 == term.host && $0.1.displayName == term.target }?.1.activity }
 
     var body: some View {
@@ -131,6 +132,9 @@ struct ChatPane: View {
         }
     }
     @ViewBuilder private func notices(limit noticeLimit: CGFloat) -> some View {
+        ForEach(proposals, id: \.1.id) { host, decision in
+            DecisionCard(host: host, decision: decision, current: proposals.first?.1.id == decision.id && chat.dialog == nil)
+        }
         if let dialog = chat.dialog {
             DialogCard(host: term.host, target: term.target, blocked: dialog, conversation: true, maximumHeight: noticeLimit - 6)
                 .id(dialog.fingerprint)
@@ -158,7 +162,7 @@ struct ChatPane: View {
     private func dock(noticeLimit: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             FileTransferFeedback(target: term)
-            if chat.dialog != nil || chat.dialogFailure != nil || chat.sendFailure != nil || chat.failure != nil || chat.ended {
+            if !proposals.isEmpty || chat.dialog != nil || chat.dialogFailure != nil || chat.sendFailure != nil || chat.failure != nil || chat.ended {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) { notices(limit: noticeLimit) }
                         .padding(3)

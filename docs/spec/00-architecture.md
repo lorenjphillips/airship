@@ -381,6 +381,7 @@ airship/
 | Module | Public interface |
 |---|---|
 | `runtimes/__init__.py` | `get(name) -> Runtime`, `names(include_stub=False)` (`["claude","codex"]`), `detect(args) -> str\|None`; `cmd_runtimes_ls` |
+| `runtimes/setup.py` | Runtime-specific setup steps and credential-free remote health probe |
 | `runtimes/base.py` | `RuntimeCaps(hooks, session_id_at_launch, refresh_mode, exec_mode, idle_resume, roster_source)`, `ToolCheck`, `ModelInfo`, `LaunchSpec`, `LaunchPlan`, `Observation`, `Blocked`, `SessionRef` (including preflight carry warnings), `ExecEvent`, `Unsupported`, `undo_import(item)` (reverse imported metadata); the `Runtime` Protocol exactly as listed in `runtimes.md` §2 (`check detect probe roster context_window efforts permission_argv launch resume parse_exec_line session_id transcript transcript_source transcript_parser hook_settings normalize_hook hook_response observe blocked idle_reason ready_for_input ctx_tokens refresh_text clear_text send submitted interrupt session_ref session_quiescent export_session import_session carry_strategy verify_resumed verify_session_files last_step parse_observed blocking_screens`) |
 | `runtimes/transcript.py` | `Parser`, `Reader`, `bounded`: shared incremental JSONL and normalized event mechanics; runtime parsers live in each runtime subpackage |
 | `runtimes/screen.py` | pure parsers: `undimmed input_draft last_line busy_hint question_tail options` |
@@ -458,6 +459,7 @@ a `RuntimeCaps` flag.
 | `install/init.py` | `init(ctx, framework, permissions, confirm)`: layout, built-ins, scheduler, tmux service, config; returns every file written outside the home |
 | `install/doctor.py` | `doctor(ctx, mesh, canary, repair) -> Report` |
 | `install/uninstall.py` | `uninstall(ctx, keep_data)` |
+| `install/host_setup.py` | `setup_prompt`, `preflight`, `propose`, `approve`; read-only setup brief and unregistered checks, typed decision, operator add/deploy and health answer |
 | `install/hosts.py` | `add`, `ls`, `show`, `check`, `deploy` (find remote Python ≥3.12, copy zipapp, write wrapper and `host.json`, remote `init --host-mode`), `set_`, `rm` |
 | `install/skill.py` | `install(ctx, target)` (`claude`, `codex`, `print`) |
 | `install/tour.py` | `tour(ctx, runtime="stub")`: throwaway orchestrator + lane + decision + answer, then cleanup |
