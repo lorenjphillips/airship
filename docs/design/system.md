@@ -196,7 +196,7 @@ Files: `Tokens`, `Glyphs`, `Buttons`, `Controls`, `Rows`, `Chips`, `Marks`, `Inf
 
 ### 3.1 `AButton(label, kind:, size:, key:, loading:)`
 
-Sizes: `sm` 24 h / 8 pad / `captionMedium`; `md` 28 / 12 / `bodyMedium`; `lg` 32 / 16 / `bodyMedium`. Min width 64 for `md`/`lg`. Radius `r2`. Label never wraps. Optional trailing `KeyCap` at 60 % opacity at every size (the 14 pt `compact` cap at `sm`, so a toast's Undo ⌘Z, a Copy ⇧⌘C and an inline Send ⏎ show their keys); hidden only below a 360 pt column. Optional leading `glyph` from §2.8 in the label colour (a typed "+" is never a glyph).
+Sizes: `sm` 24 h / 8 pad / `captionMedium`; `md` 28 / 12 / `bodyMedium`; `lg` 32 / 16 / `bodyMedium`. Min width 64 for `md`/`lg`. Radius `r2`. Label never wraps. Optional trailing `KeyCap` at 60 % opacity at every size (full strength and always visible for Stop and toast recovery; the 14 pt `compact` cap at `sm`, so a toast's Undo ⌘Z, a Copy ⇧⌘C and an inline Send ⏎ show their keys); hidden only below a 360 pt column. Optional leading `glyph` from §2.8 in the label colour (a typed "+" is never a glyph).
 
 | Kind | Rest | Hover | Pressed |
 |---|---|---|---|
@@ -207,9 +207,9 @@ Sizes: `sm` 24 h / 8 pad / `captionMedium`; `md` 28 / 12 / `bodyMedium`; `lg` 32
 | `destructiveFilled` | `badFg` / `onBad` | darken 6 % | darken 10 % |
 | `link` | none / `accentText`, no padding | underline | — |
 
-States: disabled = 40 % opacity, no hover; `loading` replaces the label with a 12 pt arc in the label colour and freezes the width; focus ring per §2.5. `.help()` is mandatory and includes the key: `"Reconnect  ⌘R"`. Exactly one `primary` per sheet or card. `destructiveFilled` appears only as the armed step of `AConfirm`.
+States: disabled = 40 % opacity, no hover; `loading` replaces the label with a 12 pt arc in the label colour and freezes the width; focus ring per §2.5. `.help()` is mandatory and includes the key: `"Reconnect  ⌘R"`. Exactly one `primary` per sheet or card. `destructiveFilled` is reserved for confirmed destructive sheet actions.
 
-**`AConfirm`**: a `destructive` button that, when pressed or when its shortcut fires, becomes `destructiveFilled` with the verb and object ("Stop planner") for `m.arm`; a second press, ⏎ or the same shortcut confirms; ⎋, click-away or the timeout disarms. No modal alerts anywhere in the app.
+**Reversible unit actions**: Stop and Close to History use `AButton` / `AMenu` and act immediately. Every Stop/Close control carries its catalog keycap, including the composer and toolbar. The 30-second toast offers Restart / Bring back with ⌘Z while visible. Stop keeps the unit; Close archives it. Permanent Forget and bulk Accept All retain their existing confirmation. No modal alerts anywhere in the app.
 
 ### 3.2 `AIconButton(glyph, size:)`
 
@@ -277,7 +277,7 @@ Widths: `narrow` and `default` 480, `wide` 600; `ASheet` itself clamps to the pr
 
 ### 3.14 `AToast`
 
-Bottom-centre of the detail column, 16 pt above its edge, width min(480, column − 40), `raised`, `r3`, `shadow.raised`, 10 × 12 padding, a 3 pt left bar in `okDot` / `warnDot` / `badDot`: errors are `bad`, an armed two-step confirm is `warn`, every other toast is a success in `ok`. One `small` line; errors add a `caption` `text2` hint and a `mono` command with "Copy ⇧⌘C" (the chord is bound on the button itself, as on an `ErrorBlock` and a check row, so it fires wherever the button is). Trailing `sm` `quiet` actions ("Undo ⌘Z", "Send when ready") with their compact caps, and `close`. The component owns its height (`fixedSize` vertical). Auto-dismiss 6 s; 30 s for Undo; never for errors. One toast at a time, the newer replaces with `m.fast`. ⎋ or ⌘. dismisses when nothing else is focused. Copy rule: verb first, no trailing period ("Restarted planner"; "Saved · box-a applies it when reachable"); a success with no message shows nothing, and `Store.action` shows no bare "Done" at all while a sheet is open or when the caller passes `silent` (sheets load their previews through `cli.run`, never `action`).
+Bottom-centre of the detail column, 16 pt above its edge, width min(480, column − 40), `raised`, `r3`, `shadow.raised`, 10 × 12 padding, a 3 pt left bar in `okDot` / `warnDot` / `badDot`: errors are `bad`, an armed two-step confirm is `warn`, every other toast is a success in `ok`. One `small` line; errors add a `caption` `text2` hint and a `mono` command with "Copy ⇧⌘C" (the chord is bound on the button itself, as on an `ErrorBlock` and a check row, so it fires wherever the button is). Trailing `sm` `quiet` actions ("Undo ⌘Z", "Send when ready") with their compact caps, and `close`. The component owns its height (`fixedSize` vertical). Auto-dismiss 6 s; 30 s for Undo / Restart / Bring back; never for errors. One toast at a time, the newer replaces with `m.fast`. ⎋ or ⌘. dismisses when nothing else is focused. Copy rule: verb first, no trailing period ("Restarted planner"; "Saved · box-a applies it when reachable"); a success with no message shows nothing, and `Store.action` shows no bare "Done" at all while a sheet is open or when the caller passes `silent` (sheets load their previews through `cli.run`, never `action`).
 
 ### 3.15 `ABanner(tone:)`
 
@@ -295,7 +295,7 @@ Rows 28 h min: `CheckMark` at x = 0, heading `small` `text`, detail `small` `tex
 
 ### 3.18 `CommandPalette` (⌘K)
 
-Width min(560, window − 32), top offset 48, `raised`, `r4`, `shadow.float`, 1px `border`, `scrim`. Input row 44 h: `search` glyph `text3`, the field in `search` (15 / 20 regular), placeholder "Search or type a command…", trailing `⎋` cap. Results: up to 8 visible rows of 32 h; with an empty query, grouped under sentence-case `.subheadline` semibold `.secondary` headers Create · Needs you · Units · Hosts · Shells · History (search only) · Airship; with a query, one ranked list. Row: leading 16 pt mark (status mark, permission mark, `plus`; utility commands have no decorative mark), title `body`, subtitle `caption` `text2` after `·`, right: group `micro` `text3` then key caps. A cap names only a chord that runs that exact command: Needs-you rows carry none (⌥⌘J is "Next decision", not a chord to one decision). Selected: neutral `active` pill. Destructive entries draw `badFg`; armed, the right side reads "⏎ again to confirm". A query matching a role's `ref.pattern` puts "<Role> <ref>" entries first with an `info` chip "lane". Footer 28 h `caption` `text3`: `↑↓` · `⏎ run` · `⌘⏎ run and keep open` · `⎋`. ⎋ or ⌘. closes. Empty: "No matches" centred in 80 h. Every §8 action is a palette entry with its key cap, including Appearance: System / Light / Dark (⌃⌘1–3) and App icon: <name>.
+Width min(560, window − 32), top offset 48, `raised`, `r4`, `shadow.float`, 1px `border`, `scrim`. Input row 44 h: `search` glyph `text3`, the field in `search` (15 / 20 regular), placeholder "Search or type a command…", trailing `⎋` cap. Results: up to 8 visible rows of 32 h; with an empty query, grouped under sentence-case `.subheadline` semibold `.secondary` headers Create · Needs you · Units · Hosts · Shells · History (search only) · Airship; with a query, one ranked list. Row: leading 16 pt mark (status mark, permission mark, `plus`; utility commands have no decorative mark), title `body`, subtitle `caption` `text2` after `·`, right: group `micro` `text3` then key caps. A cap names only a chord that runs that exact command: Needs-you rows carry none (⌥⌘J is "Next decision", not a chord to one decision). Selected: neutral `active` pill. Destructive entries draw `badFg`; Stop and Close run on the first activation and retain their visible catalog caps. A query matching a role's `ref.pattern` puts "<Role> <ref>" entries first with an `info` chip "lane". Footer 28 h `caption` `text3`: `↑↓` · `⏎ run` · `⌘⏎ run and keep open` · `⎋`. ⎋ or ⌘. closes. Empty: "No matches" centred in 80 h. Every §8 action is a palette entry with its key cap, including Appearance: System / Light / Dark (⌃⌘1–3) and App icon: <name>.
 
 ---
 
@@ -422,7 +422,7 @@ Each orchestrator is followed by its children, then independent lanes/agents. Fl
 
 One line: the status mark (§3.9) as the row's icon, the name (`.primary`, `.secondary` while the host is stale, 55 % while moving or dragged), and on the right either an orange count of what it waits on you for (its open decisions plus a blocking dialog) or its age in `.secondary` monospaced digits; ⌘ held shows ⌘1–⌘9 there instead. Reason, last message, runtime · model · effort · context and every chip (framework, permission mismatch, pending model change, model warning, move, arrival) live in the tooltip and the Details popover (⌘I, the toolbar's ⓘ): activity and meaning, specs, a context meter, the session id (Copy), started, folder and the chips.
 
-Context menu: Open Terminal ⌘O · Send Message… ⌘⏎ · Details ⌘I · Model & Context… ⌥⌘, · Refresh Context ⌥⌘R · Auto Nudges ✓ ⌥⌘A · ─ · Restart ⌃⌘R · Rename… ⇧⌘R · Move To › · Move Details · Copy Name · ─ · Host Permissions… ⌥⌘P · ─ · Stop ⌃⌘. · Close to History ⌘⌫. Stop and Close confirm with a second press (the toast names the verb, §3.1); ⌘. only cancels (§8.4).
+Context menu: Open Terminal ⌘O · Send Message… ⌘⏎ · Details ⌘I · Model & Context… ⌥⌘, · Refresh Context ⌥⌘R · Auto Nudges ✓ ⌥⌘A · ─ · Restart ⌃⌘R · Rename… ⇧⌘R · Move To › · Move Details · Copy Name · ─ · Host Permissions… ⌥⌘P · ─ · Stop ⌃⌘. · Close to History ⌘⌫. Stop and Close act immediately and show Restart / Bring back ⌘Z in a 30-second toast (§3.1); ⌘. only cancels (§8.4).
 
 ### 6.6 Shells and history
 
@@ -469,7 +469,7 @@ Evacuate offer: `ABanner(warn)` above Needs-you: "Evacuate this Mac?" `small` wi
 
 - **Airship**: About · Settings… ⌘, · Services · Hide ⌘H · Hide Others ⌥⌘H · Quit ⌘Q (the key is held to quit, §3.19; a click quits at once).
 - **File**: New Agent ⌥⌘N · New Orchestrator ⇧⌘N · New Lane ⌃⌘N · ─ · Add Machine… ⌥⇧⌘N · ─ · Close ⌘W · Close Window ⇧⌘W.
-- **Edit**: standard, with one Undo item ⌘Z: it reads "Undo Permission Change" and undoes the last permission change for 30 s while no field is focused, and is plain "Undo" (the field's own) otherwise; Redo ⇧⌘Z; Copy Command ⇧⌘C.
+- **Edit**: standard, with one Undo item ⌘Z: it reads the visible toast action (Undo, Restart or Bring back) and undoes it for 30 s. Stop/Close toast undo takes priority over focused editors; permission undo yields to fields. Without a toast it is plain "Undo" (the field's own); Redo ⇧⌘Z; Copy Command ⇧⌘C.
 - **Unit**: Open Terminal ⌘O (⏎ in the list) · Send Message… ⌘⏎ · Details ⌘I (Space in the list) · Model & Context… ⌥⌘, · Refresh Context ⌥⌘R · Auto Nudges ⌥⌘A (check mark when on) · Restart ⌃⌘R · Rename… ⇧⌘R · Move… ⇧⌘M · Move To › · Copy Name ⌘C · ─ · Stop ⌃⌘. · Close to History ⌘⌫. Open Terminal and Details carry a `menuChord` (the ⌘ equivalent the menu bar binds while the list keeps ⏎ and Space); Copy Name is router-scoped (Edit › Copy owns ⌘C in the menu bar), so it is the one item without a key equivalent.
 - **Host**: Permissions… ⌥⌘P · Defaults… ⌥⇧⌘, · Doctor ⇧⌘D · Reap Finished Lanes ⌥⌘⌫ · ─ · Evacuate… ⌥⌘E · Remove….
 - **Needs You**: Accept ⌘⏎ (router-scoped: Send Message owns the menu equivalent) · Accept All ⇧⌘A · Next ⌥⌘J · Previous ⌥⇧⌘J.
@@ -576,7 +576,7 @@ After setup the screen becomes the normal list with the "Nothing running" `Empty
 | ⌥⌘↑ / ⌥⌘↓ | Previous / next unit (opens its terminal when one is open) |
 | ⌥⌘J / ⌥⇧⌘J | Next / previous Needs-you item |
 | ⇧⌘A | Accept all recommendations (two-step) |
-| ⌘Z | Undo the last permission change (30 s; only when no field is focused; the toast's Undo carries the cap) |
+| ⌘Z | Undo the visible toast action (permission change, Stop or Close; 30 s; Stop/Close toast takes priority over editor undo) |
 | ⇧⌘C | Copy the command offered by a toast, error block or check row |
 | ⌘= / ⌘− / ⌘0 | Terminal font bigger / smaller / reset (terminal focused) |
 | ⌘T | Take the tour (Help menu; the empty state's button and the palette carry it; the app has no tabs) |
@@ -607,8 +607,8 @@ After setup the screen becomes the normal list with the "Nothing running" `Empty
 | ⇧⌘R | Rename… |
 | ⇧⌘M | Move to… (host picker; ⏎ opens the move sheet) |
 | ⌘C | Copy the row's name (`host:unit`) |
-| ⌃⌘. | Stop (inline confirm; ⏎ or ⌃⌘. again confirms; ⎋ or ⌘. disarms) |
-| ⌘⌫ | Close to history (unit) · Forget (history) — inline confirm |
+| ⌃⌘. | Stop immediately (list or Chat; Restart ⌘Z toast) |
+| ⌘⌫ | Close to History immediately (unit; Bring back ⌘Z toast) · Forget (history; inline confirm) |
 | ⌥⌘P | Permissions… (selected host, or the current unit's host) |
 | ⌥⇧⌘, | Defaults… (host) |
 | ⇧⌘D | Doctor (host) |
@@ -643,7 +643,7 @@ Remove host and Forget-all have no key by design; they are in menus and the pale
 Reserved and never bound:
 
 - **System**: ⌘. (Cancel in every dialog, Terminal's interrupt, Xcode's stop: in Airship it only ever cancels, like ⎋), ⌘Space, ⌥⌘Space, ⌘Tab, ⌘`, ⌃↑ ⌃↓ ⌃← ⌃→, ⌃⌘F, ⌃⌘Q, ⌃⌘D, ⌃⌘Space, ⌥⌘Esc, ⌥⌘D (Dock), ⌥⌘H, ⌥⌘M (Minimize All), ⌥⌘T (Show/Hide Toolbar), ⌘H, ⌘M, ⌘Q, ⇧⌘Q, ⇧⌘3/4/5/6, ⇧⌘/ (Help search), ⌥⌘8 (Zoom), ⌥⌘I (Inspector in some setups), fn/globe, F-keys.
-- **Text editing** (never routed while a field is first responder): ⌘←→↑↓, ⌥←→, ⌥↑↓ (paragraph), ⌥⌫, ⌘⌫, ⌃A/E/K/N/P/B/F/D/H/T/O/Y/L/V, ⌘A/Z/⇧Z/X/C/V, ⌥⌘C/V (Copy/Paste Style), ⌥⇧⌘V (Paste and Match Style), ⌘E, ⌘G, ⌘J (Jump to Selection), ⌘; ⇧⌘: (Spelling), ⇧⌘T (Fonts), ⌘B/U (Bold/Underline, kept reserved although the app has no rich text). ⌘I is not reserved: with no Format menu or rich-text view there is no Italic to lose, and it is the conventional Get Info key, so Unit › Details binds it (§6.11).
+- **Text editing** (kept by fields except visible Stop/Close toast ⌘Z recovery): ⌘←→↑↓, ⌥←→, ⌥↑↓ (paragraph), ⌥⌫, ⌘⌫, ⌃A/E/K/N/P/B/F/D/H/T/O/Y/L/V, ⌘A/Z/⇧Z/X/C/V, ⌥⌘C/V (Copy/Paste Style), ⌥⇧⌘V (Paste and Match Style), ⌘E, ⌘G, ⌘J (Jump to Selection), ⌘; ⇧⌘: (Spelling), ⇧⌘T (Fonts), ⌘B/U (Bold/Underline, kept reserved although the app has no rich text). ⌘I is not reserved: with no Format menu or rich-text view there is no Italic to lose, and it is the conventional Get Info key, so Unit › Details binds it (§6.11).
 - **Terminal**: every non-⌘ key; ⌘K is taken for the palette (`⌃L` clears; there is no "clear" to lose).
 - **App conventions left free**: ⌘S, ⌘P, ⌘D, ⌘L. ⌘O is Open Terminal (the menu equivalent of ⏎) and ⌘T is Take the Tour: both keep their conventional sense (open, and a "new" thing in an app without tabs).
 
@@ -668,7 +668,7 @@ Resolutions:
 | ⌘⌫ (close to history) | delete-to-line-start in fields | kept: list-only |
 | ⌘0 | terminal font reset vs any list use | terminal only; nothing else binds ⌘0 |
 | ⌘1–9 vs ⌘1–6 in Settings | different windows | no overlap; Settings owns them only while key |
-| ⌘Z | text undo | one Edit › Undo item: the field wins while focused; otherwise it undoes the permission change |
+| ⌘Z | text undo | one Edit › Undo item: the field wins while focused; otherwise it undoes the visible toast action; a Stop/Close toast takes priority over editor undo while visible |
 | ⌘F, ⌘W, ⌘R | standard find / close / reload | semantics preserved |
 
 ---

@@ -12,7 +12,6 @@ struct PaletteCommand: Identifiable {
     var subtitle: String? = nil
     var keywords = ""
     var searchOnly = false
-    var confirm: String? = nil
     /// The key cap shown at the right, written as the cap reads ("⌥⌘P"); the chord itself is routed elsewhere.
     var key: String? = nil
     var mark: PaletteMark = .none
@@ -114,8 +113,8 @@ enum PaletteLayout {
             if unit.isDraggable, let to = s.hosts.first(where: { $0 != host }) {
                 c.append(PaletteCommand(id: "move-\(host):\(name)", group: "Units", title: "Move — \(name)", subtitle: "\(label) → \(s.label(to))", searchOnly: true, key: Shortcuts.key(.move)) { s.sheet = .move(PendingMove(source: MoveSource(host: host, name: name), to: to)) })
             }
-            c.append(PaletteCommand(id: "stop-\(host):\(name)", group: "Units", title: "Stop — \(name)", subtitle: label, searchOnly: true, confirm: "⏎ again to confirm", key: Shortcuts.key(.stop), destructive: true) { s.perform(["stop", name], host: host) })
-            c.append(PaletteCommand(id: "close-\(host):\(name)", group: "Units", title: "Close to history — \(name)", subtitle: label, searchOnly: true, confirm: "⏎ again to confirm", key: Shortcuts.key(.closeToHistory), destructive: true) { s.perform(["close", name], host: host) })
+            c.append(PaletteCommand(id: "stop-\(host):\(name)", group: "Units", title: "Stop — \(name)", subtitle: label, searchOnly: true, key: Shortcuts.key(.stop), destructive: true) { UnitActions.stop(host, unit, s) })
+            c.append(PaletteCommand(id: "close-\(host):\(name)", group: "Units", title: "Close to history — \(name)", subtitle: label, searchOnly: true, key: Shortcuts.key(.closeToHistory), destructive: true) { UnitActions.close(host, unit, s) })
         }
         for host in s.hosts {
             let label = s.label(host)
@@ -172,8 +171,8 @@ enum PaletteLayout {
             c.append(PaletteCommand(id: "icon-\(icon.id)", group: "Airship", title: "App icon: \(icon.name)", keywords: "dock icon", searchOnly: true, mark: .info) { AppIconManager.select(icon.id) })
         }
         c.append(PaletteCommand(id: "filter", group: "Airship", title: "Filter list", keywords: "search find narrow", searchOnly: true, key: Shortcuts.key(.filter), mark: .info) { ShellActions.perform(.filter, s) })
-        if ShellState.shared.undoLive, let u = ShellState.shared.permissionUndo {
-            c.append(PaletteCommand(id: "undo-permission", group: "Airship", title: u.label, keywords: "undo permissions", key: Shortcuts.key(.undoPermission), mark: .info) { ShellActions.perform(.undoPermission, s) })
+        if let t = s.toast, t.undo != nil {
+            c.append(PaletteCommand(id: "undo-action", group: "Airship", title: t.undoLabel, keywords: "undo permissions stop close", key: Shortcuts.key(.undoAction), mark: .info) { ShellActions.perform(.undoAction, s) })
         }
         c.append(PaletteCommand(id: "tour", group: "Airship", title: "Take the Tour", keywords: "demo walkthrough help", key: Shortcuts.key(.tour)) { GuidedTour.shared.start(s) })
         if s.evacuateOffer != nil {
@@ -194,14 +193,13 @@ enum PaletteLayout {
         }.sorted { $0.0 == $1.0 ? $0.1 < $1.1 : $0.0 > $1.0 }.map(\.2)
         return PaletteLayout.grouped(ranked)
     }
-    static func move(_ s: AirshipStore, _ delta: Int) { let n = results(s).count; guard n > 0 else { return }; s.paletteArmed = nil; s.paletteIndex = (s.paletteIndex + delta + n) % n }
-    static func jump(_ s: AirshipStore, toEnd: Bool) { let n = results(s).count; guard n > 0 else { return }; s.paletteArmed = nil; s.paletteIndex = toEnd ? n - 1 : 0 }
+    static func move(_ s: AirshipStore, _ delta: Int) { let n = results(s).count; guard n > 0 else { return }; s.paletteIndex = (s.paletteIndex + delta + n) % n }
+    static func jump(_ s: AirshipStore, toEnd: Bool) { let n = results(s).count; guard n > 0 else { return }; s.paletteIndex = toEnd ? n - 1 : 0 }
     static func run(_ s: AirshipStore, keepOpen: Bool = false) {
         let rows = results(s); guard !rows.isEmpty else { return }
         let c = rows[min(s.paletteIndex, rows.count - 1)]
-        if c.confirm != nil && s.paletteArmed != c.id { s.paletteArmed = c.id; return }
         if !keepOpen { s.paletteOpen = false }
-        s.paletteArmed = nil; c.run()
+        c.run()
         PaletteLayout.saveRecents(PaletteLayout.recording(c.id, in: PaletteLayout.loadRecents()))
     }
 }
@@ -252,7 +250,7 @@ struct CommandPaletteView: View {
                                 if i == 0 || rows[i - 1].group != cmd.group {
                                     ASectionHeader(title: cmd.group).padding(.horizontal, Space.x12 + Space.x4).frame(height: Space.groupH, alignment: .bottomLeading).padding(.bottom, Space.x2)
                                 }
-                                PaletteRow(cmd: cmd, selected: i == store.paletteIndex, armed: store.paletteArmed == cmd.id, compact: compact) { store.paletteIndex = i; Palette.run(store) }
+                                PaletteRow(cmd: cmd, selected: i == store.paletteIndex, compact: compact) { store.paletteIndex = i; Palette.run(store) }
                                     .id(cmd.id)
                             }
                         }
@@ -282,18 +280,17 @@ struct CommandPaletteView: View {
         .onChord("⌘⏎") { Palette.run(store, keepOpen: true) }
         .onChord("⌘↑") { Palette.jump(store, toEnd: false) }
         .onChord("⌘↓") { Palette.jump(store, toEnd: true) }
-        .onChange(of: store.paletteQuery) { store.paletteIndex = 0; store.paletteArmed = nil }
+        .onChange(of: store.paletteQuery) { store.paletteIndex = 0 }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Command palette")
     }
 }
 
 /// One palette row (32 h): leading mark, title `body`, subtitle `caption` after "·", right: the key cap, right-aligned at the row's trailing inset.
-/// Selected: `hover` fill and the accent bar. Destructive entries draw `badFg`; armed, the right side reads "⏎ again to confirm".
+/// Selected: `hover` fill and the accent bar. Destructive entries draw `badFg`.
 struct PaletteRow: View {
     let cmd: PaletteCommand
     let selected: Bool
-    let armed: Bool
     var compact = false
     let run: () -> Void
     @State private var hover = false
@@ -304,10 +301,7 @@ struct PaletteRow: View {
             Text(cmd.title).textStyle(.body).foregroundStyle(cmd.destructive ? P.badFg : P.text).lineLimit(1).truncationMode(.tail).layoutPriority(1)
             if !compact, let sub = cmd.subtitle, !sub.isEmpty { Text("· \(sub)").textStyle(.caption).foregroundStyle(P.text2).lineLimit(1).truncationMode(.tail) }
             Spacer(minLength: Space.x8)
-            if armed { Text(cmd.confirm ?? "⏎ again to confirm").textStyle(.caption).foregroundStyle(P.badFg).lineLimit(1).fixedSize() }
-            else {
-                if let key = cmd.key { KeyCap(key) }
-            }
+            if let key = cmd.key { KeyCap(key) }
         }
         .padding(.horizontal, Space.x12)
         .frame(height: 32)

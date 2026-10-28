@@ -150,6 +150,25 @@ class TestUnits(UnitFixture):
         self.assertTrue(any(v == "respawn-pane" for v, _ in self.server.calls))
         self.assertEqual(self.rt.launched[-1].resume_id, u.session_id)
 
+    def test_cli_stop_restart_and_close_history_resume_without_confirmation(self):
+        from airship.cli import main
+        u = self.launch()
+        stopped = main.dispatch(["stop", u.name, "--json"])
+        self.assertTrue(stopped.ok)
+        self.assertEqual(state.get(u.name)["state"], "stopped")
+        restarted = main.dispatch(["restart", u.name, "--json"])
+        self.assertTrue(restarted.ok)
+        self.assertEqual(restarted.data["session_id"], u.session_id)
+        self.assertTrue(restarted.data["resumed"])
+        closed = main.dispatch(["close", u.name, "--json"])
+        self.assertTrue(closed.ok)
+        self.assertIsNone(state.get(u.name))
+        archive_id = closed.data["history"]["id"]
+        resumed = main.dispatch(["history", "resume", archive_id, "--json"])
+        self.assertTrue(resumed.ok)
+        self.assertEqual(units.find(u.name).session_id, u.session_id)
+        self.assertEqual(self.rt.launched[-1].resume_id, u.session_id)
+
     def test_restart_fresh_discards_stored_resume_id(self):
         u = self.launch()
         out = units.restart(self.ctx, u.name, fresh=True)

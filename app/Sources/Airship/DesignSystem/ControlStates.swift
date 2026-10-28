@@ -29,7 +29,7 @@ struct ControlStatesPreview: View {
         case "Primary": AButton("Run", kind: .primary, key: "⌘⏎") {}
         case "Secondary": AButton("Check", kind: .secondary) {}
         case "Ghost": AButton("Details", kind: .ghost) {}
-        case "Destructive": AButton("Stop", kind: .destructive) {}
+        case "Destructive": AButton("Stop", kind: .destructive, size: .sm, key: Shortcuts.key(.stop), prominentKey: true) {}
         case "Icon": AIconButton(.plus, size: .md, help: "New") {}
         case "Field": AField(text: .constant("planner"))
         case "Multiline": ATextArea(text: .constant("A short goal"), lines: 2...2)

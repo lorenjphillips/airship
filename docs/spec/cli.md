@@ -720,13 +720,13 @@ Omitting the name uses the role's framework template (with a suffix for repeated
 
 **`attach <target>`** — exec `tmux attach` (local) or `ssh -t <alias> .airship/bin/airship attach …` (remote). Inside tmux on the same server it uses `switch-client`; on a different server it exits 6 `nested_attach` unless `--nest` (attaches with `TMUX` unset). No TTY: exit 2 `no_tty`. Works on `other` rows. No envelope on success (it execs). `--dry-run` returns `{argv, env}` in an envelope instead of exec'ing (tests).
 
-**`stop <target>`** — kill the unit's process tree; the unit stays (pane dead, `activity: stopped`) and `restart` resumes it. In-place adopted units: only the agent's process tree is killed, never the user's shell. Refused 5 `unit_moving` while leased by a move. `data`: `{unit, history_id}`.
+**`stop <target>`** — immediate, with no confirmation. Kill the unit's process tree; the unit stays (pane dead, `activity: stopped`) and `restart` resumes it. In-place adopted units: only the agent's process tree is killed, never the user's shell. Refused 5 `unit_moving` while leased by a move. `data`: `{unit, history_id}`.
 
 **`restart <target>`** — respawn on the same session id with current policy flags (destination policy after a move; host policy otherwise). `--message T` is sent once ready (forgery-checked). `--fresh` starts a new session instead. `data`: `{unit, session_id, resumed:bool}`.
 
 **`refresh <target>`** — request a context refresh now: handoff → clear → re-inject for hook runtimes, `/compact` for compact-mode runtimes (`runtimes.md` §9). Requires the `refresh` capability (else 6 `no_refresh_cap`). For compact mode a closed ready gate exits 5 unless `--queue`. `data`: `{unit, mode:"handoff|compact", phase}`.
 
-**`close <target>`** — archive to history and remove the unit (kills it if alive). Resumable via `history resume`. `data`: `{history:<history>}`.
+**`close <target>`** — immediate, with no confirmation. Archive to history and remove the unit (kills it if alive). Resumable via `history resume`. `data`: `{history:<history>}`.
 
 **`rename <target> <new>`** — renames the tmux session, state and unit dir. Refused while moving. `data`: `{unit}`.
 

@@ -11,6 +11,7 @@ def write(name, data, command=None):
 
 
 def generate():
+    write("close", {"history": {"id": "h-abcdef123456", "name": "planner", "resumable": True}}, command="close")
     hosts = [
         {"id": "studio", "label": "Studio", "local": True, "permissions": {"mode": "ask", "label": "Asks first"}},
         {"id": "box-a", "label": "Box A", "ssh": "box-a", "permissions": {"mode": "auto", "label": "Auto-review"}},

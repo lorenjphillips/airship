@@ -96,12 +96,18 @@ import AppKit
             if st.terminalFocused && !Shortcuts.terminalAppActions.contains(sc.id) { continue }
             if let n = sc.chord?.match(e), ShellActions.enabled(sc.id, s) { ShellActions.perform(sc.id, s, n: n); return nil }
         }
+        if s.toast?.undoTakesFocus == true, e.keyCode == 53 || Shortcuts.cancelChord.match(e) != nil {
+            ShellActions.perform(.escape, s); return nil
+        }
+        if Shortcuts.find(.undoAction).chord?.match(e) != nil, ShellActions.enabled(.undoAction, s) {
+            ShellActions.perform(.undoAction, s); return nil
+        }
         if st.explorerFocused { return e }
         let modsOnly = Mods(e.modifierFlags.intersection(.deviceIndependentFlagsMask))
         if !st.fieldFocused && !st.terminalFocused && modsOnly.isEmpty && [123, 124].contains(e.keyCode),
            SidebarTree.disclose(e.keyCode == 124, s) { return nil }
         if !st.terminalFocused && !st.sidebarFocused && ShellActions.chatLive(s) {
-            for id in Shortcuts.chatCommands + [.stop] where Shortcuts.find(id).chord?.match(e) != nil {
+            for id in Shortcuts.chatCommands + [.stop, .closeToHistory] where Shortcuts.find(id).chord?.match(e) != nil {
                 // IME composition must finish before Command Return can submit.
                 if id == .chatSend, let text = NSApp.keyWindow?.firstResponder as? NSTextView, text.hasMarkedText() { return e }
                 if ShellActions.enabled(id, s) { ShellActions.perform(id, s); return nil }
@@ -170,8 +176,8 @@ import AppKit
         case (53, []): s.paletteOpen = false; return nil
         case (125, []): Palette.move(s, 1); return nil
         case (126, []): Palette.move(s, -1); return nil
-        case (126, .command): s.paletteIndex = 0; s.paletteArmed = nil; return nil
-        case (125, .command): s.paletteIndex = max(0, Palette.results(s).count - 1); s.paletteArmed = nil; return nil
+        case (126, .command): s.paletteIndex = 0; return nil
+        case (125, .command): s.paletteIndex = max(0, Palette.results(s).count - 1); return nil
         case (36, []): Palette.run(s); return nil
         case (36, .command): Palette.run(s, keepOpen: true); return nil
         default: return e

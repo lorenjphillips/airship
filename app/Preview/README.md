@@ -97,3 +97,7 @@ Machine setup previews: `add-host`, `add-host-codex`, `add-host-manual`, `add-ho
 `add-host-working`, `add-host-error`, `add-host-health`, `host-approval`, `chat-host-approval`.
 Render at both sizes and contrasts, then use `--themes all` for all ten themes. Prompt fixtures
 are generated from the CLI renderer; mock controls never start an agent or mutate hosts.
+
+Immediate unit actions: `chat-working` shows Stop with ⌃⌘.; `chat-terminal` shows the toolbar Stop; `unit-menu` opens the actual custom unit menu with Stop and Close caps; `stop-toast` exercises the mock Stop path and shows Restart ⌘Z. Render these in both sizes and contrasts. Stop/Close/undo in previews use only the injected mock runner.
+
+`close-toast` exercises mock Close and shows Bring back ⌘Z; `palette-stop` shows Stop caps in search results. `unit-menu` stages the same `ChatUnitMenu.items` content inside the captured window because a separate native popover is outside the window snapshot.

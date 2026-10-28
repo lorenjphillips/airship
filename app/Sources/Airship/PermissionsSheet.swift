@@ -222,10 +222,7 @@ struct PermissionsSheet: View {
             else { store.perform(PermissionChange(host: host, mode: previous, apply: "idle").argv()) }
         }
         // Edit › Undo (⌘Z) and the toast's Undo share one action for 30 s (§8.2).
-        ShellState.shared.permissionUndo = ("Undo permission change · \(label) back to \(previous.label)", Date().addingTimeInterval(30), { undo() })
-        store.setToast(Toast(message: summary, hint: hints.isEmpty ? nil : hints.joined(separator: " · "), error: false, retry: {
-            ShellState.shared.permissionUndo = nil; undo()
-        }, retryLabel: "Undo"), duration: 30)
+        store.setToast(Toast(message: summary, hint: hints.isEmpty ? nil : hints.joined(separator: " · "), error: false, undo: undo), duration: 30)
         dismiss()
     }
 }

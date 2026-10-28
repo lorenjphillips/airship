@@ -45,6 +45,9 @@ struct Toast {
     var error: Bool
     var retry: (() -> Void)?
     var retryLabel = "Confirm"
+    var undo: (() -> Void)?
+    var undoLabel = "Undo"
+    var undoTakesFocus = false
 }
 
 @MainActor @Observable final class AirshipStore {
@@ -79,7 +82,6 @@ struct Toast {
     var paletteOpen = false
     var paletteQuery = ""
     var paletteIndex = 0
-    var paletteArmed: String?
     var toast: Toast?
     var drag: MoveSource?
     var dropChecks: [String: HostCheck] = [:]

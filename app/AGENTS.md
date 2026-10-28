@@ -50,3 +50,5 @@ Machine proposals use the shared DecisionCard in Needs You and Chat; approval ca
 `host approve --operator`. Keep checks, failures and copyable recovery visible. HostHealthSheet
 and manual-add success show every check with Recheck. Preview states are `add-host`,
 `add-host-codex/manual/copied/working/error/health`, `host-approval`, `chat-host-approval`.
+
+Stop and Close to History are immediate and share `UnitActions` across composer, toolbar, unit/context menus, palette and keyboard. Show catalog caps on every control. Stop keeps the unit and offers Restart; Close uses the returned archive ID for Bring back (`history resume`). Toast undo lasts 30 seconds while that toast is visible; Stop/Close undo takes priority over composer and Terminal ⌘Z during that window. Forget and Accept All keep their confirmation. Preview `chat-working`, `chat-terminal`, `unit-menu` and `stop-toast` in both sizes and contrasts.

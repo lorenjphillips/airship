@@ -67,13 +67,13 @@ struct ShellMenus: Commands {
     }
 
     @CommandsBuilder private var edit: some Commands {
-        // One Edit › Undo: a focused field keeps its own undo; otherwise the last permission change (30 s, §8.2).
+        // One Edit › Undo: visible unit recovery takes priority; permission recovery yields to editors.
         CommandGroup(replacing: .undoRedo) {
-            let permission = ShellActions.enabled(.undoPermission, store)
-            Button(permission ? Shortcuts.find(.undoPermission).title : "Undo") {
-                if ShellActions.enabled(.undoPermission, store) { ShellActions.perform(.undoPermission, store) }
+            let canUndo = ShellActions.enabled(.undoAction, store)
+            Button(canUndo ? (store.toast?.undoLabel ?? "Undo") : "Undo") {
+                if ShellActions.enabled(.undoAction, store) { ShellActions.perform(.undoAction, store) }
                 else { NSApp.sendAction(Selector(("undo:")), to: nil, from: nil) }
-            }.chord(Shortcuts.key(.undoPermission))
+            }.chord(Shortcuts.key(.undoAction))
             Button("Redo") { NSApp.sendAction(Selector(("redo:")), to: nil, from: nil) }.keyboardShortcut("z", modifiers: [.shift, .command])
         }
         CommandGroup(after: .pasteboard) {
@@ -383,7 +383,7 @@ struct RootView: View {
         if let t = store.toast {
             // Errors `bad`; an armed two-step confirm `warn`; everything else is a success in `ok` (§3.14).
             AToast(tone: t.error ? .bad : ShellState.shared.armed != nil ? .warn : .ok, message: t.message, hint: t.hint, command: t.command,
-                   actions: t.retry.map { [AToastAction(t.retryLabel, key: t.retryLabel == "Undo" ? Shortcuts.key(.undoPermission) : nil, action: $0)] } ?? [],
+                   actions: t.undo != nil ? [AToastAction(t.undoLabel, key: Shortcuts.key(.undoAction)) { ShellActions.perform(.undoAction, store) }] : t.retry.map { [AToastAction(t.retryLabel, action: $0)] } ?? [],
                    onClose: { store.toast = nil; ShellState.shared.armed = nil })
                 .frame(maxWidth: 480)
                 .padding(.horizontal, 20).padding(.bottom, 16)
@@ -400,25 +400,15 @@ struct ShellToolbar: ToolbarContent {
         let shell = ShellState.shared
         if let target = store.terminal {
             ToolbarItem(placement: .primaryAction) {
-                ASegmented(["Chat", "Terminal"], selection: Binding(get: { store.terminalModes[target.id] == true ? "Terminal" : "Chat" }, set: { store.terminalModes[target.id] = $0 == "Terminal" }), size: .sm)
-                    .frame(width: 148).help(Shortcuts.help("Switch Chat / Terminal", .chatMode))
-            }.airshipToolbarChrome()
-        }
-        if let t = store.terminal, let u = store.units.first(where: { $0.0 == t.host && $0.1.displayName == t.target })?.1 {
-            ToolbarItemGroup(placement: .primaryAction) {
-                if store.terminalModes[t.id] == true {
-                    UnitDetailsButton(host: t.host, unit: u).buttonStyle(AIconStyle()).tourAnchor(.details)
-                    AIconButton("arrow.clockwise", help: Shortcuts.help("Restart", .restart)) { store.perform(["restart", u.displayName], host: t.host) }
-                    AIconMenu(symbol: "arrow.right.square", help: Shortcuts.help("Move to another host", .move)) {
-                        ForEach(store.hosts.filter { $0 != t.host }, id: \.self) { h in
-                            Button(store.label(h)) { store.sheet = .move(PendingMove(source: MoveSource(host: t.host, name: u.displayName), to: h)) }
+                HStack(spacing: 6) {
+                    ASegmented(["Chat", "Terminal"], selection: Binding(get: { store.terminalModes[target.id] == true ? "Terminal" : "Chat" }, set: { store.terminalModes[target.id] = $0 == "Terminal" }), size: .sm)
+                        .frame(width: 148).help(Shortcuts.help("Switch Chat / Terminal", .chatMode))
+                    if let u = store.units.first(where: { $0.0 == target.host && $0.1.displayName == target.target })?.1 {
+                        ChatUnitMenu(term: target, unit: u).tourAnchor(.details)
+                        if store.terminalModes[target.id] == true {
+                            AButton("Stop", kind: .destructive, size: .sm, key: Shortcuts.key(.stop), prominentKey: true, help: "Stop; Restart resumes this unit") { UnitActions.stop(target.host, u, store) }
                         }
                     }
-                    .disabled(!u.isDraggable || store.hosts.count < 2)
-                    .help(Shortcuts.help("Move to another host", .move))
-                    AIconButton("stop.circle", help: Shortcuts.help("Stop", .stop) + " · press again to confirm") { UnitActions.stop(t.host, u, store) }
-                } else {
-                    ChatUnitMenu(term: t, unit: u).tourAnchor(.details)
                 }
             }.airshipToolbarChrome()
         } else if store.terminal == nil, shell.page == .needsYou, ShellActions.recommendations(store).count >= 2 {

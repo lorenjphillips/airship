@@ -56,7 +56,7 @@ struct ShortcutsSheet: View {
 
     var body: some View {
         ASheet("Keyboard shortcuts", width: .wide,
-               info: "Shortcuts apply to the named surface. Find actions in menus, tooltips or Search (⌘K). Text editing keeps its keys. In Terminal, app navigation uses ⌘; other keys pass to the runtime. Approval digits work only outside text fields. Tab reaches controls; Space activates them. ⌘. cancels and passes through in Terminal.",
+               info: "Shortcuts apply to the named surface. Stop and Close to History act immediately. Their toast offers Restart or Bring back with ⌘Z for 30 seconds. Find actions in menus, visible keycaps or Search (⌘K). Stop/Close toast undo takes priority over editor undo while visible; dismiss the toast to restore editor undo. Other text editing keeps its keys. In Terminal, app navigation uses ⌘; other keys pass to the runtime. Approval digits work only outside text fields. Tab reaches controls; Space activates them. ⌘. cancels and passes through in Terminal.",
                onCancel: { dismiss() }) {
             AField(text: $filter, placeholder: "Filter", leading: .search, clearable: true)
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { bodyWidth = $0 }

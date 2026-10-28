@@ -116,7 +116,7 @@ enum ShortcutID: String, CaseIterable {
     // Global
     case chatMode, palette, shortcuts, settings, new, newOrchestrator, newLane, newAgent, addHost, reconnect, close, closeWindow, toggleTerminal, toggleExplorer
     case filter, focusList, focusTerminal, unitN, hostN, nextUnit, previousUnit, nextDecision, previousDecision, acceptAll, copyCommand
-    case fontBigger, fontSmaller, fontReset, escape, undoPermission, tour, appearance, snoozeEvacuate
+    case fontBigger, fontSmaller, fontReset, escape, undoAction, tour, appearance, snoozeEvacuate
     // Conversation; plain keys remain local to the focused control.
     case focusComposer, chatSend, chatNewline, chatLatest, chatEarlier, toolToggle, copyLastReply, sessionNext, sessionPrevious
     case explorerOpen, explorerInsert, explorerCopy, explorerReveal, explorerHidden, explorerOrigin
@@ -202,7 +202,7 @@ enum Shortcuts {
         Shortcut(id: .close, title: "Close", chord: Chord("W"), scope: .global, menu: .file),
         Shortcut(id: .closeWindow, title: "Close Window", chord: Chord("W", [.shift, .command]), scope: .global, menu: .file),
         Shortcut(id: .copyCommand, title: "Copy Command", chord: Chord("C", [.shift, .command]), scope: .global, menu: .edit),   // ⌥⌘C is Copy Style (§8.4)
-        Shortcut(id: .undoPermission, title: "Undo Permission Change", chord: Chord("Z"), scope: .list, menu: .edit, bindsInMenu: false),   // the one Edit › Undo item; a focused field keeps ⌘Z
+        Shortcut(id: .undoAction, title: "Undo Last Action", chord: Chord("Z"), scope: .list, menu: .edit, bindsInMenu: false),   // one Edit › Undo item; visible unit recovery takes priority, permission undo yields to fields
         Shortcut(id: .reconnect, title: "Reconnect", chord: Chord("R"), scope: .global, menu: .view),
         Shortcut(id: .toggleTerminal, title: "Show Terminal", chord: Chord("T", [.control, .command]), scope: .global, menu: .view),   // ⌥⌘T is Show/Hide Toolbar (§8.4)
         Shortcut(id: .toggleExplorer, title: "Show Explorer", chord: Chord("E", [.shift, .command]), scope: .global, menu: .view),   // ⌘E is Use Selection for Find (§8.4)

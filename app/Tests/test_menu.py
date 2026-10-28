@@ -68,8 +68,9 @@ class MenuAuditTests(unittest.TestCase):
         exe = binary()
         if exe is None:
             self.skipTest("no built Airship binary")
-        for keys, opens in [("down,down,space", True), ("down,down,cmd+i", True),
-                            ("down,down,cmd+f,cmd+i", False)]:
+        # Select a unit and focus the list explicitly: bare arrows on Needs You belong to its dialog.
+        for keys, opens in [("cmd+2,cmd+opt+left,space", True), ("cmd+2,cmd+opt+left,cmd+i", True),
+                            ("cmd+2,cmd+f,cmd+i", False)]:
             with self.subTest(keys=keys), tempfile.TemporaryDirectory(prefix="airship-keys-") as home:
                 env = {**os.environ, "HOME": home, "CFFIXED_USER_HOME": home, "AIRSHIP_HOME": home + "/.airship",
                        "AIRSHIP_MOCK": "1", "AIRSHIP_PREVIEW": "1", "AIRSHIP_SIZE": "small",
@@ -171,10 +172,38 @@ class MenuAuditTests(unittest.TestCase):
         self.assertEqual(trace["terminal"], "build-auth")
         self.assertFalse(any(c and c[0] in {"start", "stop", "attach"} for c in trace["mockCalls"]))
 
-    def test_stop_cancel_keeps_composer_draft(self):
+    def test_stop_is_immediate_and_dismiss_keeps_composer_draft(self):
         trace = self._chat_keys("chat-long", "cmd+shift+l,t:Draft,cmd+ctrl+.,esc")
         self.assertEqual(trace["chatDraft"], "Draft")
-        self.assertFalse(any(c and c[0] == "stop" for c in trace["mockCalls"]))
+        self.assertEqual(len([c for c in trace["mockCalls"] if c and c[0] == "stop"]), 1)
+
+    def test_stop_undo_from_composer_preserves_draft(self):
+        trace = self._chat_keys("chat-long", "cmd+shift+l,t:Draft,cmd+ctrl+.,cmd+z")
+        self.assertEqual(trace["chatDraft"], "Draft")
+        actions = [c for c in trace["mockCalls"] if c and c[0] in {"stop", "restart"}]
+        self.assertEqual([c[0] for c in actions], ["stop", "restart"])
+        self.assertEqual(actions[0][1], actions[1][1])
+        self.assertEqual(actions[0][actions[0].index("--host") + 1], actions[1][actions[1].index("--host") + 1])
+
+    def test_stop_dismiss_removes_undo(self):
+        trace = self._chat_keys("chat-long", "cmd+shift+l,t:Draft,cmd+ctrl+.,esc,cmd+z")
+        self.assertEqual(len([c for c in trace["mockCalls"] if c and c[0] == "stop"]), 1)
+        self.assertFalse(any(c and c[0] == "restart" for c in trace["mockCalls"]))
+
+    def test_palette_stop_runs_on_first_return(self):
+        trace = self._chat_keys("palette-stop", "return")
+        self.assertEqual(len([c for c in trace["mockCalls"] if c and c[0] == "stop"]), 1)
+        self.assertFalse(trace["paletteOpen"])
+
+    def test_close_to_history_and_undo_use_returned_archive(self):
+        trace = self._chat_keys("chat-long", "cmd+delete,cmd+z")
+        actions = [c for c in trace["mockCalls"] if c and (c[0] == "close" or c[:2] == ["history", "resume"])]
+        self.assertEqual([c[0] for c in actions], ["close", "history"])
+        self.assertEqual(actions[1][1:3], ["resume", "h-abcdef123456"])
+
+    def test_close_key_yields_to_composer_text_editing(self):
+        trace = self._chat_keys("chat-long", "cmd+shift+l,t:Draft,cmd+delete")
+        self.assertFalse(any(c and c[0] == "close" for c in trace["mockCalls"]))
 
     def test_adjacent_session_chip_choosers(self):
         trace = self._chat_keys("session-fresh", "cmd+shift+],cmd+shift+],cmd+shift+[")

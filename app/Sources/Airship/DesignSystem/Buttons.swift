@@ -22,6 +22,7 @@ struct AButton: View {
     var kind: AButtonKind = .secondary
     var size: AButtonSize = .md
     var key: String? = nil
+    var prominentKey = false
     var loading = false
     var help: String? = nil
     var glyph: Glyph? = nil
@@ -31,8 +32,8 @@ struct AButton: View {
     @Environment(\.aCompact) private var compact
     @Environment(\.isEnabled) private var enabled
 
-    init(_ label: String, kind: AButtonKind = .secondary, size: AButtonSize = .md, key: String? = nil, loading: Bool = false, help: String? = nil, glyph: Glyph? = nil, action: @escaping () -> Void) {
-        self.label = label; self.kind = kind; self.size = size; self.key = key; self.loading = loading; self.help = help; self.glyph = glyph; self.action = action
+    init(_ label: String, kind: AButtonKind = .secondary, size: AButtonSize = .md, key: String? = nil, prominentKey: Bool = false, loading: Bool = false, help: String? = nil, glyph: Glyph? = nil, action: @escaping () -> Void) {
+        self.label = label; self.kind = kind; self.size = size; self.key = key; self.prominentKey = prominentKey; self.loading = loading; self.help = help; self.glyph = glyph; self.action = action
     }
 
     private var glyphColor: Color {
@@ -55,8 +56,8 @@ struct AButton: View {
                 if let glyph { GlyphView(glyph: glyph, size: .sm, color: glyphColor).padding(.leading, -Space.x2) }
                 Text(label).lineLimit(1).fixedSize(horizontal: true, vertical: false)
                 // Every size shows its cap (a 14 pt one at `sm`); only a narrow column (< 360 pt) drops them.
-                if let key, !compact, kind != .link {
-                    KeyCap(key, dim: true, onFill: dimmed ? nil : kind == .primary ? P.onAccent : kind == .destructiveFilled ? P.onBad : nil, compact: size == .sm).padding(.leading, Space.x2)
+                if let key, (!compact || prominentKey), kind != .link {
+                    KeyCap(key, dim: !prominentKey, onFill: dimmed ? nil : kind == .primary ? P.onAccent : kind == .destructiveFilled ? P.onBad : nil, compact: size == .sm).padding(.leading, Space.x2)
                 }
             }
         }
@@ -198,39 +199,6 @@ extension ButtonStyle where Self == AButtonStyle {
     static func airship(_ kind: AButtonKind = .secondary, size: AButtonSize = .md) -> AButtonStyle {
         AButtonStyle(kind: kind, size: size)
     }
-}
-
-/// Two-step destructive action (§3.1): press once to arm (`destructiveFilled` with the full verb and object),
-/// press again, ⏎ or the same shortcut to confirm; ⎋ or `Motion.arm` seconds disarm. Replaces every alert.
-struct AConfirm: View {
-    let label: String
-    var armedLabel: String? = nil
-    var size: AButtonSize = .md
-    var key: String? = nil
-    var help: String? = nil
-    let action: () -> Void
-    @State private var armed = false
-    @State private var timer: Task<Void, Never>?
-
-    init(_ label: String, armedLabel: String? = nil, size: AButtonSize = .md, key: String? = nil, help: String? = nil, action: @escaping () -> Void) {
-        self.label = label; self.armedLabel = armedLabel; self.size = size; self.key = key; self.help = help; self.action = action
-    }
-
-    var body: some View {
-        AButton(armed ? (armedLabel ?? label) : label, kind: armed ? .destructiveFilled : .destructive, size: size, key: key,
-                help: armed ? "Press again to confirm · ⎋ cancels" : help) { armed ? fire() : arm() }
-            .onKeyPress(.escape) { guard armed else { return .ignored }; disarm(); return .handled }
-            .onKeyPress(.return) { guard armed else { return .ignored }; fire(); return .handled }
-            .onDisappear { timer?.cancel() }
-            .animation(Motion.fast, value: armed)
-    }
-    private func arm() {
-        armed = true
-        timer?.cancel()
-        timer = Task { try? await Task.sleep(for: .seconds(Motion.arm)); if !Task.isCancelled { disarm() } }
-    }
-    private func disarm() { armed = false; timer?.cancel() }
-    private func fire() { disarm(); action() }
 }
 
 /// `APill(help: "Permissions · Asks first  ⌥⌘P") { PermissionMark(…) }` (§3.9): a clickable pill around a mark

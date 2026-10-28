@@ -28,7 +28,7 @@ struct AToast: View {
                     Text(message).textStyle(.small).foregroundStyle(P.text).lineLimit(2).layoutPriority(1)
                     Spacer(minLength: Space.x8)
                     HStack(spacing: Space.x8) {
-                        ForEach(actions) { a in AButton(a.label, kind: .quiet, size: .sm, key: a.key, action: a.action) }
+                        ForEach(actions) { a in AButton(a.label, kind: .quiet, size: .sm, key: a.key, prominentKey: true, action: a.action) }
                         if let onClose { AIconButton(.close, help: "Dismiss  ⎋", action: onClose) }
                     }
                 }

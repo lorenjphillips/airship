@@ -38,12 +38,15 @@ import AppKit
     static func enabled(_ id: ShortcutID, _ s: AirshipStore) -> Bool {
         let st = ShellState.shared
         let listLive = st.listFocused(s) && !st.terminalFocused && !st.explorerFocused
+        // A Terminal detail may briefly have the window, rather than Ghostty, as responder.
+        // Its visible unit controls still work by click; scoped Stop/Close keys stay with the runtime.
+        let terminalDetail = s.terminal.map { s.terminalModes[$0.id] == true } == true && !st.sidebarFocused
         switch id {
         case .reconnect: return true
         case .close, .closeWindow, .palette, .shortcuts, .settings, .new, .newOrchestrator, .newLane, .newAgent, .addHost, .toggleTerminal, .fontBigger, .fontSmaller, .fontReset, .focusList, .filter, .appearance: return true
         case .tour: return s.onboarding == nil
         case .snoozeEvacuate: return s.evacuateOffer != nil
-        case .undoPermission: return st.undoLive && !st.fieldFocused && !st.terminalFocused && !st.explorerFocused
+        case .undoAction: return s.toast?.undo != nil && (s.toast?.undoTakesFocus == true || (!st.fieldFocused && !st.terminalFocused && !st.explorerFocused))
         case .chatMode, .focusComposer: return s.terminal != nil
         case .chatSend: return chatLive(s) && !s.chat.loading && !s.chat.sending && s.sessions[s.terminal!.id]?.busy != true && !s.chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         case .chatLatest: return chatLive(s) && !s.chat.loading
@@ -64,8 +67,9 @@ import AppKit
         case .openTerminal:
             let pane: Bool = { if case .pane? = st.selection { return true }; return false }()
             return listLive && s.sheet == nil && (pane || currentUnit(s) != nil)
-        case .stop: return (listLive || chatLive(s)) && s.sheet == nil && currentUnit(s) != nil
-        case .sendMessage, .restart, .rename, .copyName, .closeToHistory, .modelContext: return listLive && s.sheet == nil && currentUnit(s) != nil
+        case .stop: return !terminalDetail && (listLive || chatLive(s)) && s.sheet == nil && currentUnit(s) != nil
+        case .closeToHistory: return !terminalDetail && (listLive || (chatLive(s) && !st.fieldFocused)) && s.sheet == nil && currentUnit(s) != nil
+        case .sendMessage, .restart, .rename, .copyName, .modelContext: return listLive && s.sheet == nil && currentUnit(s) != nil
         case .refreshContext, .autoNudges: return listLive && s.sheet == nil && currentUnit(s)?.1.caps?.refresh == true
         case .move: return listLive && s.sheet == nil && currentUnit(s)?.1.isDraggable == true && s.hosts.count > 1
         case .removeHost: return listLive && s.sheet == nil && currentHost(s).map { h in s.inventory.first { $0.id == h }?.isLocal != true } == true
@@ -156,7 +160,7 @@ import AppKit
             // ⌘F focuses the sidebar's search field; again while it has focus clears it.
             if st.fieldFocused && !st.filterText.isEmpty { st.filterText = "" }
             NotificationCenter.default.post(name: .airshipFocusFilter, object: nil)
-        case .undoPermission: if st.undoLive, let u = st.permissionUndo { st.permissionUndo = nil; s.toast = nil; u.action() }
+        case .undoAction: if let undo = s.toast?.undo { s.toast = nil; undo() }
         case .reconnect: if s.onboarding != nil { Task { await s.launch() } } else { if s.terminal != nil { s.reconnectTerminal() }; s.refresh() }
         case .toggleTerminal:
             if s.terminal != nil { s.closeTerminal() }

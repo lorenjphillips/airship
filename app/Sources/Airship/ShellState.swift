@@ -77,8 +77,6 @@ enum RowID: Hashable {
     var filterText = ""
     /// Unit › Details (⌘I, Space) asks the selected row to open its popover.
     var detailsRequest: RowID?
-    /// The last permission change, undoable for 30 s through Edit › Undo (⌘Z) while no field is focused.
-    var permissionUndo: (label: String, expires: Date, action: () -> Void)?
     /// Whether the next terminal to open takes the keyboard: a click does, arrowing through the sidebar does not.
     var terminalAutofocus = true
     /// Collapsed host sections, collapsed orchestrators and expanded "Shells" groups in the sidebar.
@@ -100,7 +98,6 @@ enum RowID: Hashable {
     }
     func toggleSidebar() { withAnimation(Motion.reduced ? nil : Motion.panel) { columns = sidebarHidden ? .all : .detailOnly } }
 
-    var undoLive: Bool { permissionUndo.map { $0.expires > Date() } ?? false }
 
     /// The shell owns the keyboard: the main window is key, no sheet, palette or field has it.
     func listFocused(_ s: AirshipStore) -> Bool {

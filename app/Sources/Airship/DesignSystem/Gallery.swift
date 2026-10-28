@@ -97,7 +97,7 @@ struct DesignSystemGallery: View {
                 AButton("Disabled", kind: .secondary) {}.disabled(true)
                 AButton("Loading", kind: .primary, loading: true) {}
                 AButton("Loading", kind: .secondary, loading: true) {}
-                AConfirm("Stop", armedLabel: "Stop planner", key: "⌃⌘.") {}
+                AButton("Stop", kind: .destructive, size: .sm, key: Shortcuts.key(.stop), prominentKey: true) {}
                 AButton("New", kind: .secondary, size: .sm, glyph: .plus) {}
             }
         }

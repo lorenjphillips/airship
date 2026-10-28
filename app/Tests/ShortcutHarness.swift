@@ -53,6 +53,9 @@ import AppKit
         check(Shortcuts.composerReturn == Chord("⏎", []), "composer Return")
         check(!Shortcuts.find(.chatSend).bindsInMenu, "duplicate Send menu")
         check(Shortcuts.key(.stop) == "⌃⌘.", "stop versus cancel")
+        check(Shortcuts.key(.closeToHistory) == "⌘⌫", "close to history")
+        check(Shortcuts.key(.undoAction) == "⌘Z", "visible toast undo")
+        check(!Shortcuts.find(.undoAction).bindsInMenu, "one focus-aware Undo menu item")
         check(Shortcuts.digitKey(.hostN, 8) == nil, "Zoom")
         for (id, raw, keyCode): (ShortcutID, String, UInt16) in [(.sessionNext, "}", 30), (.sessionPrevious, "{", 33), (.explorerHidden, ">", 47)] {
             let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command, .shift], timestamp: 0, windowNumber: 0, context: nil, characters: raw, charactersIgnoringModifiers: raw, isARepeat: false, keyCode: keyCode)!

@@ -178,7 +178,7 @@ struct ChatPane: View {
                     Text(activity == "working" ? "Working" : activity == "starting" ? "Starting" : "Refreshing context").textStyle(.caption).foregroundStyle(P.text3)
                     Spacer()
                     // Stop is the existing lifecycle action; there is no interrupt command in the CLI.
-                    AButton("Stop", kind: .destructive, size: .sm, help: Shortcuts.help("Stop; press again to confirm", .stop)) {
+                    AButton("Stop", kind: .destructive, size: .sm, key: Shortcuts.key(.stop), prominentKey: true, help: "Stop; Restart resumes this unit") {
                         if let unit = store.units.first(where: { $0.0 == term.host && $0.1.displayName == term.target })?.1 { UnitActions.stop(term.host, unit, store) }
                     }
                 }
@@ -341,18 +341,11 @@ struct ChatUnitMenu: View {
     let term: TermTarget
     let unit: Unit
     @State private var details = false
+    @State private var actionsOpen = false
     var body: some View {
-        AIconMenu(symbol: "ellipsis", help: "Unit actions") {
-            Button(store.explorerOpen ? "Hide Explorer" : "Show Explorer") { store.toggleExplorer() }.chord(Shortcuts.key(.toggleExplorer))
-            Button(Shortcuts.find(.details).title) { details = true }.chord(Shortcuts.find(.details).menuEquivalent?.description)
-            Divider()
-            Button(Shortcuts.find(.restart).title) { store.perform(["restart", unit.displayName], host: term.host) }.chord(Shortcuts.key(.restart))
-            Menu("Move To") {
-                ForEach(store.hosts.filter { $0 != term.host }, id: \.self) { host in
-                    Button(store.label(host)) { store.sheet = .move(PendingMove(source: MoveSource(host: term.host, name: unit.displayName), to: host)) }
-                }
-            }.disabled(!unit.isDraggable || store.hosts.count < 2)
-            Button(Shortcuts.find(.stop).title) { UnitActions.stop(term.host, unit, store) }.chord(Shortcuts.key(.stop))
+        AIconButton("ellipsis", help: "Unit actions") { actionsOpen.toggle() }
+        .popover(isPresented: $actionsOpen, arrowEdge: .bottom) {
+            AMenu(items: Self.items(term, unit, store, details: { details = true }), onClose: { actionsOpen = false }).frame(width: 300)
         }
         .popover(isPresented: $details, arrowEdge: .bottom) { PanelUnitDetails(host: term.host, unit: unit) }
         .onChange(of: details) { _, open in
@@ -364,4 +357,15 @@ struct ChatUnitMenu: View {
             }
         }
     }
+    @MainActor static func items(_ term: TermTarget, _ unit: Unit, _ store: AirshipStore, details: @escaping () -> Void) -> [AMenuItem] {
+        [AMenuItem(store.explorerOpen ? "Hide Explorer" : "Show Explorer", key: Shortcuts.key(.toggleExplorer)) { store.toggleExplorer() },
+         AMenuItem(Shortcuts.find(.details).title, key: Shortcuts.find(.details).menuEquivalent?.description) { details() },
+         AMenuItem(Shortcuts.find(.restart).title, key: Shortcuts.key(.restart), separatorBefore: true) { store.perform(["restart", unit.displayName], host: term.host) }]
+        + store.hosts.filter { $0 != term.host && unit.isDraggable }.map { host in
+            AMenuItem("Move to \(store.label(host))") { store.sheet = .move(PendingMove(source: MoveSource(host: term.host, name: unit.displayName), to: host)) }
+        }
+        + [AMenuItem(Shortcuts.find(.stop).title, key: Shortcuts.key(.stop), destructive: true, separatorBefore: true) { UnitActions.stop(term.host, unit, store) },
+           AMenuItem(Shortcuts.find(.closeToHistory).title, key: Shortcuts.key(.closeToHistory), destructive: true) { UnitActions.close(term.host, unit, store) }]
+    }
+
 }

@@ -100,9 +100,9 @@ final class ShellShortcutTests: XCTestCase {
         XCTAssertEqual(Shortcuts.key(.previousDecision), "⌥⇧⌘J")
         XCTAssertFalse(Shortcuts.find(.accept).bindsInMenu, "Accept shares ⌘⏎ with Send Message; the router scopes it")
         XCTAssertFalse(Shortcuts.find(.copyName).bindsInMenu, "Edit › Copy owns ⌘C in the menu bar")
-        XCTAssertFalse(Shortcuts.find(.undoPermission).bindsInMenu, "Edit › Undo is one item that dispatches by focus")
+        XCTAssertFalse(Shortcuts.find(.undoAction).bindsInMenu, "Edit › Undo is one item that dispatches by focus")
         XCTAssertEqual(Shortcuts.key(.filter), "⌘F")
-        XCTAssertEqual(Shortcuts.key(.undoPermission), "⌘Z")
+        XCTAssertEqual(Shortcuts.key(.undoAction), "⌘Z")
         XCTAssertTrue(Shortcuts.textEditing.contains(Chord("J")) && Shortcuts.textEditing.contains(Chord("C", [.option, .command])))
         XCTAssertTrue(Shortcuts.reservedSystem.contains(Chord("T", [.option, .command])))
         // ⌘. is Cancel everywhere on macOS: reserved, and Stop moved to ⌃⌘. (round 2).
@@ -147,7 +147,7 @@ final class ShellShortcutTests: XCTestCase {
         XCTAssertTrue(Shortcuts.menu(.unit).map(\.id).contains(.stop))
         XCTAssertTrue(Shortcuts.menu(.unit).map(\.id).contains(.details))
         XCTAssertTrue(Shortcuts.menu(.go).map(\.id).contains(.filter))
-        XCTAssertTrue(Shortcuts.menu(.edit).map(\.id).contains(.undoPermission))
+        XCTAssertTrue(Shortcuts.menu(.edit).map(\.id).contains(.undoAction))
         XCTAssertTrue(Shortcuts.menu(.needsYou).map(\.id).contains(.accept))
         XCTAssertTrue(Shortcuts.menu(.help).map(\.id).contains(.shortcuts))
         for sc in Shortcuts.all where sc.menu != .none && sc.bindsInMenu && sc.chord != nil && !sc.menuEquivalent!.isDigitRange {
@@ -168,24 +168,23 @@ final class ShellShortcutTests: XCTestCase {
         let s = AirshipStore(env: ["AIRSHIP_MOCK": "1"])
         let state = ShellState.shared
         let oldFocus = state.fieldFocused, oldKey = state.mainWindowIsKey
-        let oldUndo = state.permissionUndo
-        defer { state.fieldFocused = oldFocus; state.mainWindowIsKey = oldKey; state.permissionUndo = oldUndo }
+        defer { state.fieldFocused = oldFocus; state.mainWindowIsKey = oldKey }
         state.mainWindowIsKey = true
         state.fieldFocused = true
-        state.permissionUndo = ("Undo", Date().addingTimeInterval(30), {})
+        s.toast = Toast(message: "Stopped worker", error: false, undo: {})
         XCTAssertFalse(ShellActions.enabled(.details, s))
-        XCTAssertFalse(ShellActions.enabled(.undoPermission, s))
+        XCTAssertFalse(ShellActions.enabled(.undoAction, s))
         state.detailsRequest = nil
         ShellActions.perform(.details, s)
         XCTAssertNil(state.detailsRequest)
         state.fieldFocused = false
-        XCTAssertTrue(ShellActions.enabled(.undoPermission, s))
+        XCTAssertTrue(ShellActions.enabled(.undoAction, s))
         let terminal = state.terminalFocused, explorer = state.explorerFocused
         defer { state.terminalFocused = terminal; state.explorerFocused = explorer }
         state.terminalFocused = true
-        XCTAssertFalse(ShellActions.enabled(.undoPermission, s))
+        XCTAssertFalse(ShellActions.enabled(.undoAction, s))
         state.terminalFocused = false; state.explorerFocused = true
-        XCTAssertFalse(ShellActions.enabled(.undoPermission, s))
+        XCTAssertFalse(ShellActions.enabled(.undoAction, s))
     }
 
     func testConversationKeysAndTerminalBoundary() {

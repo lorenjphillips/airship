@@ -1,0 +1,13 @@
+{
+  "schema": "airship/v1",
+  "ok": true,
+  "command": "close",
+  "data": {
+    "history": {
+      "id": "h-abcdef123456",
+      "name": "planner",
+      "resumable": true
+    }
+  },
+  "warnings": []
+}

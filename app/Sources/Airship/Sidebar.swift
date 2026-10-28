@@ -484,13 +484,38 @@ struct UnitSidebarRow: View {
     }
 }
 
-/// Stop and Close confirm with a second press (the toast names the verb; §3.1), from any surface.
+/// Immediate, reversible unit actions shared by buttons, menus, the palette and keyboard.
 @MainActor enum UnitActions {
     static func stop(_ host: String, _ unit: Unit, _ s: AirshipStore) {
-        ShellActions.confirm(.stop, s, message: "Stop \(unit.displayName)?", verb: "Stop") { s.perform(["stop", unit.displayName], host: host) }
+        Task { await run(host, unit, s, closing: false) }
     }
     static func close(_ host: String, _ unit: Unit, _ s: AirshipStore) {
-        ShellActions.confirm(.closeToHistory, s, message: "Close \(unit.displayName) to history?", verb: "Close") { s.perform(["close", unit.displayName], host: host) }
+        Task { await run(host, unit, s, closing: true) }
+    }
+    static func run(_ host: String, _ unit: Unit, _ s: AirshipStore, closing: Bool) async {
+        // Mock actions only reach the injected runner; never construct a live CLI here.
+        let name = unit.displayName
+        let result = await s.action([closing ? "close" : "stop", name], host: host, silent: true)
+        guard result.succeeded else { return }
+        let undoArgs: [String]
+        if closing {
+            if s.terminal?.host == host && s.terminal?.target == name { s.closeTerminal() }
+            guard let id = result.data?["history"]?["id"]?.string else {
+                s.setToast(Toast(message: "Closed \(name) to History", hint: "Open History to resume this session", error: false))
+                return
+            }
+            undoArgs = ["history", "resume", id]
+        } else {
+            undoArgs = ["restart", name]
+        }
+        s.setToast(Toast(message: closing ? "Closed \(name) to History" : "Stopped \(name)",
+                         hint: closing ? "History → Resume brings it back" : "Unit kept · Restart resumes it",
+                         error: false, undo: {
+            Task {
+                let restored = await s.action(undoArgs, host: host)
+                if restored.succeeded, closing { s.openTerminal(host, name) }
+            }
+        }, undoLabel: closing ? "Bring back" : "Restart", undoTakesFocus: true), duration: 30)
     }
 }
 

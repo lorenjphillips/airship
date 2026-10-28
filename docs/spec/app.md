@@ -184,7 +184,7 @@ A confirm sheet ("Stops showing box-a. Units on box-a keep running.") runs `airs
 - **Context meter:** in the Details popover for units with `caps.refresh`, as `ctx_tokens / ctx_limit`: "182K of 700K · refresh at limit (derived 70 %)".
 - **Hover tooltip:** activity title and meaning, runtime, `<model> · effort · ctx limit`, session id (copyable), started, cwd.
 - **Context menu:** Open terminal · Send message… · Model & context… · Refresh context (refresh units) · Restart · Rename… · Move to ▸ <hosts> · Auto nudges on/off (refresh units) · Stop · Close to history.
-  - Stop and Close are destructive and confirm with a second press ("Stop planner?" in a toast); there is no modal.
+  - Stop and Close to History act immediately from every control or shortcut. Stop keeps the unit; Restart resumes it. Close archives and removes it; History → Resume brings it back. A 30-second toast offers Restart / Bring back with ⌘Z while visible. Errors retain message, hint and copyable command; there is no modal.
 - **Command mapping** (all take `--host <h> --json`):
 
 | Action | Command |
@@ -352,7 +352,7 @@ A "Moves" strip appears above the hosts only while a terminal-state move exists:
     Conditions, levels and operator remedies are specified in
     [Always-on Mac doctor rows](cli.md#always-on-mac-doctor-rows).
 - **Toast:** one line, auto-dismiss after 6 s, or sticky for errors with "Copy command".
-- **Inline confirm:** a destructive action becomes "<verb>? ⏎" for 4 s; ⏎ or a second click confirms.
+- **Confirmation:** permanent Forget and bulk Accept All keep a four-second confirmation toast. Stop and Close to History act immediately and offer 30-second toast recovery.
 
 ---
 
@@ -415,7 +415,7 @@ individual model, theme, permission or host choices. Their controls retain nativ
 
 ⌘K searches units, decisions, create actions, conversation commands, hosts and history (history only
 when searched), with ranked matching. A value matching a framework lane role's `ref.pattern` offers
-that role's create action. Destructive entries require Return twice. Return runs; Command Return
+that role's create action. Stop and Close to History run immediately. Return runs; Command Return
 runs and keeps the palette open. Up/Down select, Command Up/Down jump, Esc or Command Period close.
 
 | Action | Key | Discoverable in |
@@ -431,7 +431,7 @@ runs and keeps the palette open. Up/Down select, Command Up/Down jump, Esc or Co
 | Copy last assistant reply | ⌃⇧⌘C | Edit; palette; copies the last loaded assistant text |
 | Next / previous editable session chip | ⇧⌘] / ⇧⌘[ | Go; chip tooltips; palette |
 | Approval option | 1–9 outside text fields, visible card only | Card; reference; card routing owned by approval UI |
-| Stop unit | ⌃⌘. twice | Unit; Stop tooltip; palette; works from composer |
+| Stop unit | ⌃⌘. | Visible cap on composer, toolbar, unit/context menus and palette; immediate; works from composer |
 | Explorer | ⇧⌘E | View; toolbar tooltip; palette |
 | Previous / next unit | ⌥⌘↑ / ⌥⌘↓ | Go; palette |
 | Open unit 1–9 / select host 1–7 | ⌘1–9 / ⌥⌘1–7 | Go; unit number overlay; reference |
@@ -439,7 +439,8 @@ runs and keeps the palette open. Up/Down select, Command Up/Down jump, Esc or Co
 | Open terminal / details | Return or ⌘O / Space or ⌘I in list | Unit; row context menu; palette |
 | Model & context / refresh / auto nudges | ⌥⌘, / ⌥⌘R / ⌥⌘A | Unit; row context menu; palette |
 | Restart / rename / move | ⌃⌘R / ⇧⌘R / ⇧⌘M | Unit; context menu; palette |
-| Close to history / forget history | ⌘Delete, twice, list only | Unit; row menu; tooltip |
+| Close to History | ⌘Delete | Visible cap in Unit, unit/context menus and palette; immediate; outside text fields |
+| Forget history | ⌘Delete, twice, list only | History menu; permanent removal keeps confirmation |
 | Permissions / host defaults / Doctor | ⌥⌘P / ⌥⇧⌘, / ⇧⌘D | Host; context menu; palette |
 | Reap / evacuate | ⌥⌘Delete / ⌥⌘E | Host; context menu; palette |
 | Next / previous decision / accept all | ⌥⌘J / ⌥⇧⌘J / ⇧⌘A | Needs You; palette |
@@ -451,7 +452,7 @@ runs and keeps the palette open. Up/Down select, Command Up/Down jump, Esc or Co
 | Settings pane / sheet segment | ⌘1–5 / ⌘1–4 in owning window | Settings rail; segmented control caps |
 | Sheet primary / cancel / next field | ⌘Return / Esc or ⌘. / Tab (⇧Tab back) | Footer; field order; reference |
 | Copy offered command / Doctor report | ⇧⌘C / ⌥⇧⌘C | Error/check tooltip; Doctor footer |
-| Undo permission change | ⌘Z outside fields, 30 seconds | Edit; toast; palette |
+| Undo last action | ⌘Z, while its toast is visible (30 seconds) | Edit; Restart / Bring back toast; palette; permission undo yields to fields |
 | Take tour / next / back / close | ⌘T / Return or → / ← / Esc | Help; palette; coach controls |
 | Terminal font larger / smaller / reset | ⌘= / ⌘− / ⌘0 | View; reference |
 | Appearance System / Light / Dark | ⌃⌘1 / ⌃⌘2 / ⌃⌘3 | View › Appearance; palette |
@@ -479,6 +480,8 @@ standalone contract harness on hosts without XCTest. `Tests/test_menu.py` verifi
 mock keyboard dispatch with disposable preferences; neither starts a runtime.
 
 ---
+
+Stop and Close share `UnitActions` across buttons, menus, palette and keyboard. The toast owns its undo: dismissing, expiring or replacing it removes ⌘Z recovery. While a Stop/Close toast is visible, ⌘Z runs that recovery even from the composer or Terminal; dismiss it to return ⌘Z to its focused editor. Permission undo still yields to editors. Stop undo calls `restart <unit>` on the original host; Close undo calls `history resume <returned-history-id>` on that host. The shortcuts sheet explains immediate actions and toast recovery. Forget and Accept All retain their separate confirmation.
 
 ## 14. Notifications
 
@@ -714,7 +717,7 @@ The native multiline composer sends on Return, inserts a newline on Shift Return
 composition. It uses the existing `send <unit> --text T` ready gate and preserves drafts on failure.
 Input freezes fresh-session replacement synchronously before sending. SessionBar’s kind/runtime/host/
 folder/model chips live in the footer: replacement before submission, model/effort/context through `set`
-afterwards. Feed activity draws a quiet Working indicator and the existing confirmed Stop action.
+afterwards. Feed activity draws a quiet Working indicator and the immediate Stop action with its visible catalog keycap.
 There is no standalone interrupt API. Feed blocked state triggers `dialog`; the inline card uses the
 existing fingerprint-checked choose path. The title is the question, with a quiet context caption;
 full-width answer rows show 1–9 keycaps and two lines of label text, with full text in help. The

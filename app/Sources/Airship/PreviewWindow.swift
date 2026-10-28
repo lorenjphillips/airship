@@ -115,6 +115,30 @@ import AppKit
                     s.frames[id]?.other = other
                 }
             }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "stop-toast", kind: .window, note: "Stopped unit with Restart undo", prepare: { s in
+                openUnit(s, "planner")
+                if let (h, u) = unit(s, "planner") {
+                    await UnitActions.run(h, u, s, closing: false)
+                    if let i = s.frames[h]?.units?.firstIndex(where: { $0.name == u.name }) { s.frames[h]?.units?[i].activity = "stopped" }
+                }
+            }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "close-toast", kind: .window, note: "Archived unit with Bring back undo", prepare: { s in
+                openUnit(s, "planner")
+                if let (h, u) = unit(s, "planner") {
+                    await UnitActions.run(h, u, s, closing: true)
+                    s.frames[h]?.units?.removeAll { $0.name == u.name }
+                }
+            }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "palette-stop", kind: .window, note: "Stop palette rows with visible catalog caps", prepare: { s in openUnit(s, "planner"); s.paletteQuery = "stop"; s.paletteOpen = true }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "unit-menu", kind: .window, note: "Unit actions with visible Stop and Close shortcuts", prepare: { s in openUnit(s, "planner") }) { s in
+                AnyView(RootView().environment(s).overlay(alignment: .topTrailing) {
+                    if let t = s.terminal, let (_, u) = unit(s, "planner") {
+                        AMenu(items: ChatUnitMenu.items(t, u, s, details: {})).frame(width: 300)
+                            .clipShape(RoundedRectangle(cornerRadius: Radius.r3)).stroked(P.border, radius: Radius.r3)
+                            .padding(.trailing, 100).padding(.top, 8)
+                    }
+                })
+            },
             Screen(name: "toast", kind: .window, note: "a success toast", prepare: { $0.toast = Toast(message: "Restarted planner", error: false) }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "toast-error", kind: .window, note: "an error toast with hint and command", prepare: { s in
                 s.toast = Toast(message: "Move failed at verify", hint: "Destination unreachable. Still on box-a, work intact.", command: "airship move resume mv-frozen", error: true, retry: {}, retryLabel: "Retry")
