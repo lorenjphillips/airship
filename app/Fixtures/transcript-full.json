@@ -1,0 +1,35 @@
+{
+  "schema": "airship/v1",
+  "ok": true,
+  "command": "transcript",
+  "data": {
+    "unit": "planner",
+    "host": "studio",
+    "runtime": "claude",
+    "session_id": "synthetic-session",
+    "events": [
+      {
+        "id": "event-6",
+        "ts": -1794,
+        "kind": "tool",
+        "truncated": false,
+        "tool": {
+          "call_id": "call-6",
+          "name": "Edit",
+          "category": "edit",
+          "title": "src/retry.py \u00b7 bounded retries",
+          "input": {},
+          "status": "ok",
+          "result": {
+            "text": "Updated the retry boundary.",
+            "diff": "--- a/src/retry.py\n+++ b/src/retry.py\n@@ -12,4 +12,6 @@\n def retry(request):\n-    return request()\n+    for attempt in range(3):\n+        if result := request():\n+            return result\n     return None",
+            "exit": 0
+          }
+        }
+      }
+    ],
+    "before": null,
+    "cursor": "synthetic-tail"
+  },
+  "warnings": []
+}

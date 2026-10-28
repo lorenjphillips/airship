@@ -136,7 +136,7 @@ enum CLIArgs {
     /// `args` plus `--host <h>` (unless already given) and `--json`.
     static func full(_ args: [String], host: String?) -> [String] {
         // Option values may themselves look like globals or the argv separator.
-        let valued: Set<String> = ["--host", "--text", "--prompt", "--cwd", "--model", "--effort", "--ctx-limit", "--runtime", "--role", "--tier", "--apply", "--fingerprint", "--as", "--wait", "--to", "--when", "--leave", "--ssh", "--label", "--permissions", "--confirm", "--dest-down"]
+        let valued: Set<String> = ["--host", "--tail", "--before", "--full", "--text", "--prompt", "--cwd", "--model", "--effort", "--ctx-limit", "--runtime", "--role", "--tier", "--apply", "--fingerprint", "--as", "--wait", "--to", "--when", "--leave", "--ssh", "--label", "--permissions", "--confirm", "--dest-down"]
         var options: [String] = [], tail: [String] = []
         var hasHost = false, hasJSON = false, i = 0
         while i < args.count {
@@ -257,6 +257,8 @@ final class MockCLI: CLIRunner, @unchecked Sendable {
     let fixtures: URL?
     private let lock = NSLock()
     private var _calls: [[String]] = []
+    private var transcriptFixture = "transcript"
+    func useTranscriptFixture(_ name: String) { lock.withLock { transcriptFixture = name } }
     var calls: [[String]] { lock.lock(); defer { lock.unlock() }; return _calls }
 
     init(fixtures: URL?) { self.fixtures = fixtures }
@@ -280,7 +282,13 @@ final class MockCLI: CLIRunner, @unchecked Sendable {
 
     func run(_ args: [String], host: String?, timeout: TimeInterval?) async -> Envelope {
         record(CLIArgs.full(args, host: host))
-        for name in Self.fixtureNames(args) {
+        var names = Self.fixtureNames(args)
+        if args.first == "transcript" {
+            names = [lock.withLock { transcriptFixture }]
+            if args.contains("--before") { names = ["transcript-earlier"] }
+            else if args.contains("--full") { names = ["transcript-full"] }
+        }
+        for name in names {
             guard let url = fixtures?.appendingPathComponent(name + ".json"),
                   let data = try? Data(contentsOf: url) else { continue }
             if var env = try? JSONDecoder().decode(Envelope.self, from: data), env.ok != nil {

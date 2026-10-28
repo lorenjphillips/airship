@@ -77,5 +77,55 @@ def generate():
                                    "recovery": [{"label": "resume", "command": "airship move resume mv-frozen"}, {"label": "roll back", "command": "airship move rollback mv-frozen --dest-down=box-b --operator"}]})
 
 
+def transcripts():
+    def event(i, kind, text=None, tool=None):
+        item = {"id": f"event-{i}", "ts": -1800 + i, "kind": kind, "truncated": False}
+        if text is not None:
+            item["text"] = text
+        if tool is not None:
+            item["tool"] = tool
+        return item
+
+    def tool(i, category, title, text, diff=None, status="ok"):
+        return event(i, "tool", tool={"call_id": f"call-{i}", "name": category.capitalize(), "category": category,
+                                      "title": title, "input": {}, "status": status,
+                                      "result": {"text": text, "diff": diff, "exit": 0 if status == "ok" else None}})
+
+    diff = "--- a/src/retry.py\n+++ b/src/retry.py\n@@ -12,4 +12,6 @@\n def retry(request):\n-    return request()\n+    for attempt in range(3):\n+        if result := request():\n+            return result\n     return None"
+    events = [event(0, "notice", "Conversation started")]
+    for turn in range(12):
+        base = turn * 10 + 1
+        events.extend([
+            event(base, "user", ["Review the retry flow. Keep the change small and explain the tradeoffs.",
+                                 "What happens when the network comes back?", "Add a focused regression check."][turn % 3]),
+            event(base + 1, "thinking", "I’ll inspect the request boundary and existing checks before changing the retry policy."),
+            tool(base + 2, "read", "src/retry.py", "Read 84 lines"),
+            tool(base + 3, "search", "Find request timeout handling", "3 matches in 2 files"),
+            event(base + 4, "assistant", "### Keep retries at the boundary\nThe caller already handles **unavailable connections**. I’ll preserve that contract and cap retries at `3`.\n\n- Retry only transient failures.\n- Leave cancellation with the caller.\n- Keep the original error after the final attempt.\n\nSee the [request guide](https://example.com/guide) for the expected behavior."),
+            tool(base + 5, "edit", "src/retry.py · bounded retries", "Updated the retry boundary.", diff),
+            tool(base + 6, "shell", "python3 -m unittest test_retry", "Ran 8 tests in 0.04s\nOK"),
+            event(base + 7, "assistant", "The retry path now stops after three attempts. Cancellation still exits immediately.\n\n```python\nresult = retry(request)\nassert result is not None\n```\n\nAll eight checks pass. The next step is to exercise a connection that recovers on the second attempt."),
+        ])
+    write("transcript", {"unit": "planner", "host": "studio", "runtime": "claude", "session_id": "synthetic-session", "events": events, "before": "synthetic-older", "cursor": "synthetic-tail"})
+    write("transcript-working", {"unit": "planner", "host": "studio", "runtime": "claude", "session_id": "synthetic-session", "events": events[:-2] + [tool(117, "shell", "python3 -m unittest test_retry", None, status="running")], "before": "synthetic-older", "cursor": "synthetic-working"}, command="transcript")
+    write("transcript-empty", {"unit": "planner", "host": "studio", "runtime": "claude", "session_id": None, "events": [], "before": None, "cursor": "synthetic-empty"}, command="transcript")
+    write("transcript-earlier", {"unit": "planner", "host": "studio", "runtime": "claude", "session_id": "synthetic-session", "events": [event(-2, "user", "Start with the existing request flow."), event(-1, "assistant", "I’ll read the request boundary first.")], "before": None, "cursor": "synthetic-older"}, command="transcript")
+    write("transcript-full", {"unit": "planner", "host": "studio", "runtime": "claude", "session_id": "synthetic-session", "events": [tool(6, "edit", "src/retry.py · bounded retries", "Updated the retry boundary.", diff)], "before": None, "cursor": "synthetic-tail"}, command="transcript")
+    def letters(index):
+        value = ""
+        while True:
+            value = chr(97 + index % 26) + value
+            index = index // 26 - 1
+            if index < 0:
+                return value
+    large = [{"id": "message-" + letters(i), "ts": -1, "kind": "assistant" if i % 2 else "user", "text": "A bounded conversation with `inline code`.", "truncated": False} for i in range(5000)]
+    write("transcript-5000", {"unit": "planner", "host": "studio", "runtime": "claude", "session_id": "synthetic-large", "events": large, "before": None, "cursor": "synthetic-5000"}, command="transcript")
+    frames = [{"schema": "airship/v1", "event": {"type": "transcript", "unit": "planner", "host": "studio", "data": item}} for item in events[-8:]]
+    frames.append({"schema": "airship/v1", "event": {"type": "transcript_reset", "unit": "planner", "host": "studio", "data": {"session_id": "synthetic-next"}}})
+    (ROOT / "transcript.jsonl").write_text("".join(json.dumps(frame) + "\n" for frame in frames))
+    write("dialog", {"unit": "review-api", "blocked": {"kind": "permission", "text": "Allow the agent to update the retry boundary?", "options": ["Allow once", "Deny"], "fingerprint": "synthetic-dialog", "since": -85}})
+
+
 if __name__ == "__main__":
     generate()
+    transcripts()

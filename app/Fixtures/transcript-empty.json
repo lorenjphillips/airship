@@ -1,0 +1,15 @@
+{
+  "schema": "airship/v1",
+  "ok": true,
+  "command": "transcript",
+  "data": {
+    "unit": "planner",
+    "host": "studio",
+    "runtime": "claude",
+    "session_id": null,
+    "events": [],
+    "before": null,
+    "cursor": "synthetic-empty"
+  },
+  "warnings": []
+}

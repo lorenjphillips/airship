@@ -1,0 +1,93 @@
+import Foundation
+import SwiftUI
+
+// Standalone coverage for command-line-tools hosts without XCTest.
+struct TermTarget: Equatable, Sendable { var host: String; var target: String; var title: String }
+@main struct TranscriptHarness {
+    @MainActor static func main() async throws {
+        let data = try Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1]))
+        let start = Date()
+        let page = try JSONDecoder().decode(Envelope.self, from: data).data(as: TranscriptPage.self)!
+        let decoded = Date()
+        let cursorArgs = CLIArgs.full(["transcript", "planner", "--before", "--host"], host: "studio")
+        precondition(cursorArgs.contains("--before=--host"))
+        let history = ChatHistory(); history.replace(page)
+        let prepared = Date()
+        precondition(history.items.count == 400 && history.preparations == 400)
+        let prior = history.preparations
+        history.apply([history.items.last!.event]); precondition(history.preparations == prior)
+        let appendStart = Date()
+        for i in 0..<100 { history.apply([TranscriptEvent(id: "append-\(i)", kind: "assistant", text: "New **message** with `code`.")]) }
+        precondition(history.items.count == 400 && history.preparations == prior + 100)
+        print(String(format: "5000 events: decode %.2f ms, prepare retained 400 %.2f ms, 100 appends %.2f ms; preparations %d", decoded.timeIntervalSince(start) * 1000, prepared.timeIntervalSince(decoded) * 1000, Date().timeIntervalSince(appendStart) * 1000, history.preparations))
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("airship-chat-harness-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let script = dir.appendingPathComponent("airship"), pidFile = dir.appendingPathComponent("pid")
+        let body = "#!/bin/sh\nprintf '%s' $$ > " + Shell.q(pidFile.path) + "\nprintf '%s\\n' '{\"schema\":\"airship/v1\",\"event\":{\"type\":\"transcript\",\"data\":{\"id\":\"one\",\"kind\":\"assistant\",\"text\":\"Hello\"}}}'\nwhile IFS= read -r line; do :; done\n"
+        try body.write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+        var gotEvent = false
+        let stream = Transcript(path: script.path, target: TermTarget(host: "studio", target: "planner", title: "planner")) { lines in
+            for line in lines { if case .event = line { gotEvent = true } }
+        }
+        stream.start(); stream.start()
+        for _ in 0..<30 { if gotEvent { break }; try await Task.sleep(nanoseconds: 50_000_000) }
+        precondition(gotEvent)
+        let pid = Int32(try String(contentsOf: pidFile, encoding: .utf8))!
+        stream.stop(); try await Task.sleep(nanoseconds: 1_300_000_000)
+        precondition(kill(pid, 0) == -1, "closed follower survived")
+        func cpu() -> Double { var u = rusage(); getrusage(RUSAGE_SELF, &u); return Double(u.ru_utime.tv_sec + u.ru_stime.tv_sec) + Double(u.ru_utime.tv_usec + u.ru_stime.tv_usec) / 1e6 }
+        let before = cpu(); try await Task.sleep(nanoseconds: 500_000_000)
+        let idle = cpu() - before
+        precondition(idle < 0.2)
+        let instant = dir.appendingPathComponent("instant")
+        try "#!/bin/sh\nprintf '%s\\n' '{\"schema\":\"airship/v1\",\"event\":{\"type\":\"transcript_reset\",\"data\":{\"session_id\":\"next\"}}}'\n".write(to: instant, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: instant.path)
+        for _ in 0..<8 {
+            var frames: [String] = []
+            let eof = Transcript(path: instant.path, target: TermTarget(host: "studio", target: "planner", title: "planner")) { lines in
+                for line in lines { if case .reset = line { frames.append("reset") }; if case .ended = line { frames.append("ended") } }
+            }
+            eof.start()
+            for _ in 0..<30 { if frames.contains("ended") { break }; try await Task.sleep(nanoseconds: 20_000_000) }
+            precondition(frames == ["reset", "ended"], "EOF lost or reordered the final frame")
+            eof.stop()
+        }
+        let owned = dir.appendingPathComponent("owned"), ownedCalls = dir.appendingPathComponent("owned-calls")
+        let bigEvents = (0..<200).map { i in JSONValue.object(["id": .string("large-\(i)"), "kind": .string("assistant"), "text": .string(String(repeating: "x", count: 8192))]) }
+        let pageFile = dir.appendingPathComponent("large-page")
+        let pageEnvelope = Envelope.success(.object(["session_id": .string("session"), "events": .array(bigEvents), "cursor": .string("tail")]))
+        var pageBytes = try JSONEncoder().encode(pageEnvelope); pageBytes.append(10)
+        try pageBytes.write(to: pageFile)
+        let eventLine = #"{"schema":"airship/v1","event":{"type":"transcript","data":{"id":"live","kind":"assistant","text":"Live"}}}"#
+        let ownedBody = "#!/bin/sh\nprintf '%s %s\\n' \"$$\" \"$*\" >> " + Shell.q(ownedCalls.path) + "\ncase \"$*\" in *--follow*) printf '%s\\n' " + Shell.q(eventLine) + "; while IFS= read -r line; do :; done ;; *) /bin/cat " + Shell.q(pageFile.path) + ";; esac\n"
+        try ownedBody.write(to: owned, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: owned.path)
+        var gotPage = false, gotLive = false
+        let owner = Transcript(path: owned.path, target: TermTarget(host: "studio", target: "planner", title: "planner"), loadTail: true) { lines in
+            for line in lines { if case .page(let page) = line { gotPage = page.events?.count == 200 && page.events?.first?.text?.count == 8192 }; if case .event = line { gotLive = true } }
+        }
+        owner.start()
+        for _ in 0..<50 { if gotPage && gotLive { break }; try await Task.sleep(nanoseconds: 20_000_000) }
+        precondition(gotPage && gotLive, "initial tail did not transition to follow")
+        let calls = try String(contentsOf: ownedCalls, encoding: .utf8).split(separator: "\n")
+        precondition(calls.count == 2 && !calls[0].contains("--follow") && calls[1].contains("--follow"))
+        let firstPID = Int32(calls[0].split(separator: " ")[0])!, livePID = Int32(calls[1].split(separator: " ")[0])!
+        precondition(kill(firstPID, 0) == -1 && kill(livePID, 0) == 0, "tail and follow overlapped")
+        owner.stop(); try await Task.sleep(nanoseconds: 1_100_000_000)
+        precondition(kill(livePID, 0) == -1)
+        let loading = dir.appendingPathComponent("loading"), loadingPID = dir.appendingPathComponent("loading-pid")
+        try ("#!/bin/sh\nprintf '%s' $$ > " + Shell.q(loadingPID.path) + "\nwhile IFS= read -r line; do :; done\n").write(to: loading, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: loading.path)
+        let pending = Transcript(path: loading.path, target: TermTarget(host: "studio", target: "planner", title: "planner"), loadTail: true) { _ in }
+        pending.start()
+        for _ in 0..<50 { if FileManager.default.fileExists(atPath: loadingPID.path) { break }; try await Task.sleep(nanoseconds: 20_000_000) }
+        let pendingPID = Int32(try String(contentsOf: loadingPID, encoding: .utf8))!
+        pending.stop(); try await Task.sleep(nanoseconds: 1_100_000_000)
+        precondition(kill(pendingPID, 0) == -1, "closing during initial load left its process alive")
+        print("Owned 1.6 MB initial page transitions without overlap; close during initial load also ends its process.")
+        print("Eight immediate-exit streams retained their final reset before EOF.")
+        print(String(format: "Follower close: process ended; idle CPU %.4f s / 0.5 s; transcript regressions passed", idle))
+    }
+}

@@ -1,0 +1,30 @@
+{
+  "schema": "airship/v1",
+  "ok": true,
+  "command": "transcript",
+  "data": {
+    "unit": "planner",
+    "host": "studio",
+    "runtime": "claude",
+    "session_id": "synthetic-session",
+    "events": [
+      {
+        "id": "event--2",
+        "ts": -1802,
+        "kind": "user",
+        "truncated": false,
+        "text": "Start with the existing request flow."
+      },
+      {
+        "id": "event--1",
+        "ts": -1801,
+        "kind": "assistant",
+        "truncated": false,
+        "text": "I\u2019ll read the request boundary first."
+      }
+    ],
+    "before": null,
+    "cursor": "synthetic-older"
+  },
+  "warnings": []
+}

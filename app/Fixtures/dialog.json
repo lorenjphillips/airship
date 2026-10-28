@@ -1,0 +1,19 @@
+{
+  "schema": "airship/v1",
+  "ok": true,
+  "command": "dialog",
+  "data": {
+    "unit": "review-api",
+    "blocked": {
+      "kind": "permission",
+      "text": "Allow the agent to update the retry boundary?",
+      "options": [
+        "Allow once",
+        "Deny"
+      ],
+      "fingerprint": "synthetic-dialog",
+      "since": -85
+    }
+  },
+  "warnings": []
+}
