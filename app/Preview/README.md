@@ -36,3 +36,34 @@ New-session screens: `session-fresh` (expanded bar), `session-popover` (runtime 
 ```sh
 Preview/render-all.sh --no-build --screens session-fresh,session-popover,session-running,session-failure,session-lane,settings-defaults --contrasts normal,high /path/to/out
 ```
+
+
+Native conversation previews use generated transcript fixtures and never attach a real session:
+
+- `chat-long`: long mixed conversation with markdown, thinking and tools.
+- `chat-diff`: edit tools expanded with colored unified diffs.
+- `chat-dialog`: permission options above the composer.
+- `chat-working`: subtle activity indicator and Stop.
+- `chat-empty`: fresh idle session and native multiline composer.
+- `chat-terminal`: existing Ghostty view with Terminal selected.
+
+```sh
+Preview/render-all.sh --no-build --screens chat-long,chat-diff,chat-dialog,chat-working,chat-empty,chat-terminal --contrasts normal,high <output-directory>
+Preview/render-all.sh --no-build --screens chat-long --themes all --contrasts normal,high <output-directory>
+```
+
+Increase Contrast is selected per preview process; no system settings change. Regenerate all transcript
+fixtures with `python3 Fixtures/generate.py`. The 5,000-event fixture is for bounded-memory regression
+coverage; previews display a representative mixed conversation. The native prompt and mode tabs also
+appear in `controls-states`.
+
+On a command-line-tools host without XCTest, the focused transcript regression harness can run alone:
+
+```sh
+swiftc -swift-version 5 Sources/Airship/Model.swift Sources/Airship/CLI.swift Sources/Airship/Transcript.swift Sources/Airship/ChatHistory.swift Tests/TranscriptHarness.swift -o /tmp/airship-transcript-tests
+/tmp/airship-transcript-tests Fixtures/transcript-5000.json
+```
+
+It checks bounded preparation, incremental appends, option-like opaque cursors, follower shutdown (including close during the initial read),
+idle CPU and final-frame delivery before EOF. The matching XCTest suite also covers null-transcript
+fallback, hidden-window reads, same-id replacements and generated follow frames.

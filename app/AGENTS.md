@@ -1,6 +1,6 @@
 # Airship macOS client
 
-Read `../docs/spec/app.md`, `00-architecture.md` and `cli.md`. macOS 15+, SwiftUI, pinned libghostty-spm. The app is a thin client: only `CLI.swift` and `Feed.swift` spawn local airship commands. Set `AIRSHIP_CLIENT=app` for every CLI invocation. Terminal attachment goes through `airship attach`; the only direct tmux caller is `TmuxHost.runServer`, in launchd helper mode.
+Read `../docs/spec/app.md`, `00-architecture.md` and `cli.md`. macOS 15+, SwiftUI, pinned libghostty-spm. The app is a thin client: only `CLI.swift`, `Feed.swift` and `Transcript.swift` spawn local airship commands. Set `AIRSHIP_CLIENT=app` for every CLI invocation. Terminal attachment goes through `airship attach`; the only direct tmux caller is `TmuxHost.runServer`, in launchd helper mode.
 
 `Model.swift` tolerates missing and unknown fields. `Store.swift` applies feed frames, caches on-demand reads, and routes actions. Preserve exact answers and persist answers queued during a move. Every failure shows message, hint and a copyable command. Host headers show the host name; show Auto-review as quiet text and Unattended in amber, and omit the default Asks first mode. The Permissions sheet and palette always show every mode. Amber is reserved for attention and unattended. Permission changes use CLI dry runs and typed host confirmation.
 
@@ -22,4 +22,16 @@ Guided tour: Help › Take the Tour, ⌘T, palette and empty state use `GuidedTo
 
 High contrast: `AIRSHIP_PREVIEW_CONTRAST=high` selects native accessibility Aqua/Dark Aqua and increased SwiftUI contrast without changing system settings. `Preview/render-all.sh --contrasts normal,high` renders both; every custom control needs a visible boundary in increased contrast. Verify sidebar top and toolbar crops in every design round. Sheet and toolbar headers have one title, no subtitles; visible Info controls explain consequences only.
 
-New and ⌘N call `beginNew` in `SessionLaunch.swift`: unnamed `start --idle`, then the returned `airship attach` target. Never bring back the NewUnitView sheet. `SessionBar` owns quiet chips and inline lane choices, progress and failures. Observe terminal submissions synchronously before replacement can stop a unit; existing/relaunched sessions are immutable except model/effort/context via `set`. Mock mode must return before every start, stop or replacement. Persist app launch choices per host, but let the CLI resolve names, framework policy and models. Settings has General, Appearance, Defaults, Hosts and About; Defaults exposes only runtime/model/effort until Overrides & framework opens. New controls belong in the control-state preview.
+New and ⌘N call `beginNew` in `SessionLaunch.swift`: unnamed `start --idle`, then the returned unit in Chat. Terminal mode attaches on demand. Never bring back the NewUnitView sheet. `SessionBar` owns quiet chips and inline lane choices, progress and failures. Observe terminal submissions synchronously before replacement can stop a unit; existing/relaunched sessions are immutable except model/effort/context via `set`. Mock mode must return before every start, stop or replacement. Persist app launch choices per host, but let the CLI resolve names, framework policy and models. Settings has General, Appearance, Defaults, Hosts and About; Defaults exposes only runtime/model/effort until Overrides & framework opens. New controls belong in the control-state preview.
+
+
+Native chat is the default unit detail; preserve Chat / Terminal and ⇧⌘J. `Transcript` owns one CLI
+follower per visible chat, including ownership of its initial tail read, never runtime file reads. Clear readability handlers at EOF regardless of
+generation and in teardown; close stdin and end the process on switch, close, hide/lock and shutdown.
+Mock chat only reads generated fixtures. Retain at most 400 prepared events, replace by id and prepare
+markdown only on content changes. Use LazyVStack, cursor paging and Jump to latest; no transcript timer.
+The composer reuses SessionBar chips and freezes replacement before send. Feed blocked state reads
+`dialog` and answers through the existing fingerprint path. Use token colors and contrast-aware borders.
+Render `chat-long,chat-diff,chat-dialog,chat-working,chat-empty,chat-terminal` at both sizes and contrasts.
+The standalone `Tests/TranscriptHarness.swift` verifies bounded preparation and process cleanup without
+XCTest; the matching XCTest cases run on the full developer toolchain.

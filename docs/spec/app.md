@@ -13,7 +13,7 @@ Scope: macOS 15+, distributed as a signed and notarized GitHub Releases DMG or b
 ## 1. Principles
 
 1. **Thin client.** The app spawns only the local CLI. It never runs `ssh`, `tmux`, `git` or `gh` itself. The one exception is `Airship --tmux-server`, the launchd helper in §11. The Explorer (§11.3) reads this Mac's own disk to draw a file tree; it never lists or copies anything on another host (uploads go through `airship upload`).
-2. **Small is the feature.** One native window: a source-list sidebar and a detail its selection drives (a unit's embedded terminal, or the Needs You, Moves and History pages). A Settings window and sheets. Nothing else.
+2. **Small is the feature.** One native window: a source-list sidebar and a detail its selection drives (a unit’s native conversation with a terminal toggle, or the Needs You, Moves and History pages). A Settings window and sheets. Nothing else.
 3. **Every field is optional.** `Model.swift` decodes `airship/v1` with every property optional and unknown keys ignored. A missing field hides that part of the UI and never fails decoding.
 4. **Branch on strings, not numbers.** The app reacts to `error.code` and `error.details.outcome`, never to numeric exit codes.
 5. **Nothing silent.** Every failed action shows the envelope's `message` and `hint`, with a "Copy command" button whenever the hint contains a command.
@@ -55,7 +55,7 @@ These budgets are asserted in `testing.md` (the app leg plus the e2e harness wit
 
 | Item | Budget |
 |---|---|
-| Processes alive in steady state | 1 local `airship` (feed), plus 1 ssh per remote host on the shared ControlMaster |
+| Processes alive in steady state | 1 local `airship` (feed), plus one transcript follower for the visible chat; remote transport belongs to the CLI |
 | Feed CPU on the app host | ≤ 1 % averaged over 60 s at a 5 s interval |
 | Per-host status work per interval | ≤ 150 ms CPU, ≤ 40 pane captures (the host sets `truncated:true` beyond that) |
 | Frame size | ≤ 256 KB per host; history is capped at the last 20 entries per host in status |
@@ -90,7 +90,7 @@ Moves, evacuations and adopts that wait (`adopt --wait`) run detached. The app p
 ```
 ┌ ● ● ●  ▯ ─────────────┬ planner ─────────── ▯ ⓘ ↻ ⇥ ◼  New  ⌕ ┐
 │                       │                                       │
-│ Filter                │   embedded terminal (Ghostty)          │
+│ Filter                │   native conversation / Terminal          │
 │                       │                                       │
 │ Needs You           3 │                                       │
 │ Moves               3 │                                       │
@@ -107,8 +107,8 @@ Moves, evacuations and adopts that wait (`adopt --wait`) run detached. The app p
 
 - macOS 26 uses 28 pt custom toolbar controls without shared glass, a canvas-blended titlebar and an unpainted native full-height sidebar; native sheets/popovers own their outer frames and Increase Contrast outlines. Preserve content safe areas and macOS 15 chrome with compiler (6.2+) and OS availability guards.
 - A `NavigationSplitView` with a unified toolbar. The sidebar (220–380 pt, ideal 260) lists Needs You, Moves and History, then one collapsible section per host whose header carries only nondefault permission text; units are one line each, lanes nested under the orchestrator that started them (`unit.parent`). View › Show/Hide Sidebar is ⌃⌘S.
-- The selection drives the detail. A unit or other pane opens its terminal (closing it, ⌘W, only detaches); a page shows the inbox or a table. The window title is the selection's name, there is no subtitle. Host and state appear in Details and tooltips.
-- The toolbar carries the open unit's actions (Explorer, Details, Restart, Move, Stop), New (⌘N; choose the kind in its sheet) and Search (⌘K). The sidebar's search field (⌘F) narrows everything by name.
+- The selection drives the detail. A unit opens Chat by default; other panes and units without transcripts open Terminal (⌘W closes the detail and only detaches); a page shows the inbox or a table. The window title is the selection's name, there is no subtitle. Host and state appear in Details and tooltips.
+- The toolbar carries Chat / Terminal and a unit-actions menu (Explorer, Details, Restart, Move, Stop), New (⌘N; choose the kind in its small menu) and Search (⌘K). The sidebar's search field (⌘F) narrows everything by name.
 - System text styles and semantic colours throughout (13 pt body, 11 pt metadata, monospaced digits). Orange means attention or unattended; detail pages are leading-aligned with 20 pt margins (system.md §5).
 
 ---
@@ -366,7 +366,7 @@ macOS charges privacy checks in a pane to the process that started its tmux serv
 
 ## 12. New sessions
 
-New and ⌘N immediately start an orchestrator with `start --role orchestrator --idle --host H --runtime R --cwd D --json`, omitting the positional name so the CLI resolves it. No creation sheet or app prompt exists. On success the app uses the returned unit address and opens `airship attach H:NAME`; Ghostty focuses the runtime's own prompt. Claude Code, Codex and remote attachment share this route. Mock mode never starts or stops a session.
+New and ⌘N immediately start an orchestrator with `start --role orchestrator --idle --host H --runtime R --cwd D --json`, omitting the positional name so the CLI resolves it. No creation sheet is used. On success the app uses the returned unit address and focuses the native chat composer. Terminal mode opens `airship attach H:NAME` and focuses the runtime prompt. Claude Code, Codex and remote attachment share this route. Mock mode never starts or stops a session.
 
 Defaults resolve in this order:
 
@@ -376,7 +376,7 @@ Defaults resolve in this order:
 - Name: the CLI's role template. Templates without a sequence receive a collision suffix on repeated unnamed starts. Core-only starts use `<role>-N`. Explicit names retain their existing behavior.
 - Model, effort and context: remembered explicit app model overrides per host/runtime, otherwise the CLI's complete role/tier/host resolution chain. The result's resolved values are shown; inherited values are not copied into config.
 
-The slim session bar above the terminal has kind, runtime, host, folder and model chips. Before the first submission, a change detaches the fresh terminal, stops its unit, then starts the replacement. No replacement starts if stop fails. The bar shows progress inline and focuses the new terminal on success. A submit key (Return/keypad Return, Ctrl-J/M), potentially submitted multiline paste, or feed evidence of work locks kind/runtime/host/folder and collapses the bar. This observation is deliberately conservative: a runtime setup response can also lock the session. Existing sessions and sessions after app relaunch are always treated as underway. Model/effort/context stay available via `set`; its exact application message remains inline.
+The chat composer footer has kind, runtime, host, folder and model chips; Terminal mode retains the slim session bar above its surface. Before the first submission, a change detaches the fresh terminal, stops its unit, then starts the replacement. No replacement starts if stop fails. The bar shows progress inline and focuses the active prompt on success. A native chat send, terminal submit key (Return/keypad Return, Ctrl-J/M), potentially submitted multiline terminal paste, or feed evidence of work locks kind/runtime/host/folder and collapses the bar. This observation is deliberately conservative: a runtime setup response can also lock the session. Existing sessions and sessions after app relaunch are always treated as underway. Model/effort/context stay available via `set`; its exact application message remains inline.
 
 New's small menu offers Orchestrator, Agent and Lane. The kind chip offers the same choices. A lane asks only for its framework role and reference inline, validates the framework pattern and then calls `lane ROLE [REF] --host H`; no sheet is used. Roles without a reference need none. Frameworks with no lane roles explain this inline; generic command lanes remain available through the CLI. A running framework lane may have no interactive runtime prompt; its runner terminal is attached as usual. Explorer's New Agent Here… starts directly in that local folder.
 
@@ -608,3 +608,51 @@ Help › Take the Tour, ⌘T, palette and empty-state actions show six theme-awa
 The CLI smoke test is reachable only as General › Run self-test. It calls `airship tour --runtime stub --json`, explains the two-slot requirement, and displays each returned result inline with duration/detail. Partial failure results, failure hint and a copyable command remain available. The framework list is loaded only when the Defaults disclosure opens.
 
 Additional preview screens: `tour-sidebar`, `tour-new`, `tour-palette`, `tour-terminal`, `tour-details`, `tour-appearance`, `tour-invitation`, `tour-live-terminal`, `settings-self-test`. High contrast captures have a `-high.png` suffix. Each custom control exposes a visible increased-contrast boundary. Sidebar content has an explicit positive safe-area gap below the toolbar; native search stays 28 pt high at 13 pt with comfortable insets, matching the selection-pill width. Navigation is text-only; status is a single dot, counts share one right-aligned column and disclosure buttons trail. Headers, toolbar and sheets have no subtitles. See the binding design system for precise tokens and geometry.
+
+
+## 20. Native conversations
+
+Selecting a managed unit opens Chat by default. The unified toolbar offers Chat / Terminal
+and ⇧⌘J switches modes through the shared shortcut table. Shells and units without a runtime
+transcript open Terminal automatically; a fresh idle session keeps its empty composer.
+Terminal mode retains the existing Ghostty input, clipboard, drops, zoom, attachment and Explorer.
+
+`Transcript.swift` is the additional streaming process boundary beside CLI and Feed. A visible chat
+reads `transcript <unit> --tail 200 --host H --json`, then follows with `--follow`. Only one follower
+exists. Switch, close, hidden/locked window and shutdown end it, close stdin, clear pipe handlers and
+terminate the process. EOF clears the handler regardless of generation. Reopening reads a fresh tail;
+there is no transcript polling timer and mock mode never spawns a follower. The owned initial read has a 30 s deadline; closing during that read ends its process too. Reset frames discard the old list and reopen the follower on the new session.
+Failures retain the message, hint, copyable command and a reconnect/retry action.
+
+User text is right-aligned on a neutral bubble. Assistant markdown is prepared by event id and content,
+with headings, inline emphasis/code/links, lists and fenced code with Copy. Thinking is collapsed.
+Tools occupy one disclosure row with category, title and textual status; edit output uses unified diff
+add/remove colors. Notices divide the conversation quietly. A repeated id replaces its row.
+
+`LazyVStack` lays out only visible rows. `ChatHistory` retains at most 400 events and their prepared
+markdown/diff data. Initial reads retain the tail before preparing; duplicate events do no markdown work.
+A full live window reloads a fresh 200-event tail to keep the CLI’s opaque earlier cursor valid.
+Scroll-up pauses insertion at the reading position, exposes Jump to latest and pages 100 earlier events
+with `--before`; paging evicts the far end. Jump reloads the tail. No archive of rendered rows is retained.
+
+The native multiline composer sends on Return, inserts a newline on Shift Return and preserves IME
+composition. It uses the existing `send <unit> --text T` ready gate and preserves drafts on failure.
+Input freezes fresh-session replacement synchronously before sending. SessionBar’s kind/runtime/host/
+folder/model chips live in the footer: replacement before submission, model/effort/context through `set`
+afterwards. Feed activity draws a quiet Working indicator and the existing confirmed Stop action.
+There is no standalone interrupt API. Feed blocked state triggers `dialog`; the inline card uses the
+existing fingerprint-checked choose path. Trust and login cards open Terminal.
+
+Preview screens: `chat-long`, `chat-diff`, `chat-dialog`, `chat-working`, `chat-empty`, `chat-terminal`.
+Use the standard `--contrasts normal,high` matrix. Synthetic transcript envelopes, JSONL updates,
+earlier pages and a 5,000-event fixture are generated by `Fixtures/generate.py`. `TranscriptTests`
+cover bounded preparation, replacement and follower shutdown; `Tests/TranscriptHarness.swift` provides
+standalone process/performance coverage where XCTest is unavailable.
+
+Opaque transcript cursor/id values are passed as values even when they begin with a dash. The full
+read accepts either a one-event page or a direct event envelope. Status-only tool changes reuse
+prepared markdown and diff lines; only changed source text is parsed again. On process exit the
+follower waits for stdout EOF before reporting completion, so a final reset/result cannot be dropped.
+
+A fresh idle session with no transcript file keeps its composer quiet if follow ends; a successful
+first send reconnects the follower. Sending waits until the initial transcript read is complete.

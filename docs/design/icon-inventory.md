@@ -46,3 +46,16 @@ Additional dynamic SF Symbol references audited (ternary expressions and enum pr
 | Native Show/Hide Sidebar | SidebarCommands / unified toolbar | Retain system command and shortcut; one functional toolbar control |
 
 Custom glyph call sites are the shared `GlyphView` controls, Settings steppers, command palette, Info, diagnostic marks, toast/error close/copy actions, chips with external links, Explorer navigation and the design-system gallery. Each uses the single 19-member `Glyph` enum listed above. The activity legend now uses the same dot family as the sidebar; spinner arcs remain only in explicit loading controls, never unit rows. Apex/wordmark geometry remains limited to setup/About and icon assets.
+
+## Native conversation additions
+
+| Symbols | Source | Decision |
+|---|---|---|
+| `terminal`, `pencil.line`, `doc.text`, `magnifyingglass` | ChatView tool categories | Functional shell/edit/read/search affordances, 12 pt in a fixed 16 pt column |
+| `globe`, `arrow.triangle.branch`, `list.bullet`, `wrench` | ChatView tool categories | Functional web/task/plan/fallback tool affordances; no decorative usage |
+| `arrow.up` | ChatView composer | Send action, shared 28 pt icon control with keyboard help |
+| `ellipsis` | ChatUnitMenu | Unit actions; keeps New and Search visible in the small chat toolbar |
+
+Thinking and tool disclosures use the existing custom chevron glyphs. Working uses a static token
+accent dot plus text; no new animated status symbol or per-frame timer. Existing terminal symbols,
+clipboard behavior and theme application are retained.

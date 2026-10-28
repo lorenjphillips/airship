@@ -106,3 +106,33 @@ Baseline: `swift build -j 4` passed. All 55 preview screens rendered in light/da
 Decisions: retain `NavigationSplitView`, `.sidebar` `List(selection:)`, `.searchable`, unified toolbar, tables, inspector and native window behavior. Custom controls live in `DesignSystem/`. Keep existing actions, shortcuts, exact answers, confirmation flows and thin-client boundaries. Never recreate a live terminal to apply a theme. Validate four or more render/critique/fix rounds, both appearances, window sizes, every theme and forced interaction states. Do not change Store, Model, CLI or Feed logic.
 
 Review outcome: five render → critique → fix rounds completed. Round 1 established the 220-image baseline. Round 2 corrected custom menu triggers, toolbar hit targets and compact tables. Round 3 covered all ten themes, forced control states and live terminal recolouring; it exposed and fixed preview preference leakage. Round 4 rendered and visually reviewed all 80 screens in both appearances and sizes (320 images), catching Explorer selection, count alignment and compact sheet issues. Round 5 verified those fixes in 64 focused captures, plus four long-host-label captures. Permission choices fit the compact Add Machine sheet, host modes retain priority, tables wrap routes, and component pages size to their content. Native overflow and intentional one-line name/path truncation remain; no clipped controls were found in the final review.
+
+## Native conversation audit
+
+The unit detail now uses an open, centered conversation with a docked native prompt. The review target
+is the density and reading flow of contemporary agent desktop conversations, using Airship’s own
+surfaces and controls. All inputs are generated synthetic fixtures; no runtime or service was started.
+
+| Render round | Frames | Critique and correction |
+|---|---:|---|
+| `.renders/round-1` | 48 | Prose and inline dialog hierarchy worked. Initial geometry falsely showed Jump to latest, history entered the titlebar, Terminal truncated, and tools had excessive gaps. Added user-scroll detection, clipping, a wider mode selector and 6 pt tool gaps. |
+| `.renders/round-2` | 48 | Safe area and selector corrected. Expanding tools on appearance destabilized lazy-stack tail estimation and could leave a blank viewport. Initialize expansion before layout and use native edge anchoring. |
+| `.renders/round-3` | 48 | Stable tail and final paragraph above the composer. Diff highlights stopped at intrinsic text width and file headers were colored. Extend row fills across output and keep headers neutral; anchor the edit preview. |
+| `.renders/round-4` | 48 | Small and large diffs readable; working preview includes running tool and draft. New overflowed at 820 pt. Consolidate chat’s secondary actions into one menu; preserve terminal toolbar and Details shortcut. |
+| `.renders/round-5` | 48 | Chat/Terminal, actions, New and Search fit the small toolbar. Empty, working, diff, dialog and Terminal states remain readable in both appearances, sizes and contrasts. No blank history or clipped composer controls. |
+
+Each round covers six screens at 820×540 and 1440×1000, light/dark, normal/Increase Contrast.
+Full-size captures include the sidebar top and toolbar. `.renders/critique.md` retains the working
+review notes; `.renders/themes` holds the ten-theme conversation matrix. No machine accessibility
+settings are changed. New prompt/mode controls are also in the control-state preview.
+
+The retained event window is 400; a new append prepares one event and unchanged frames prepare none.
+The standalone debug harness decoded the 5,000-event fixture in about 105 ms, prepared the retained
+400 in 14 ms, and applied 100 appends in 24 ms. Peak resident memory for the full harness was about 34 MB, including a separate 1.6 MB
+initial-page ownership test; this is not an app-window memory measurement. Closing the follower ended its process, with 0.0004 s
+CPU over a subsequent 0.5 s idle sample. Eight immediate-exit followers retained their final reset
+before EOF. The initial read and follower did not overlap, and closing during an initial read ended
+that process too. XCTest is unavailable on the command-line-tools host; the full suite runs elsewhere.
+
+The ten-theme conversation matrix completed 80 captures. The control-state matrix covers all ten
+themes at both size classes and contrasts; disabled native prompts use disabled text and reject edits.

@@ -378,7 +378,7 @@ Picker (`DesignSystem/AppIconPicker.swift`): 48 pt tiles with names in `caption`
 
 ### 5.3 Terminal pane
 
-The selected unit's session fills the detail edge to edge on the terminal's own background, inset 10 pt left and 6 pt top so text never touches the window edge. The unit's actions remain toolbar items (§6.1). A quiet session bar sits above the surface: five 24 pt composer chips (kind, runtime, host, folder, model), 4 pt apart, with 12 pt side insets and 6 pt vertical padding. Paths and model ids truncate before widening the row; narrow panes scroll horizontally. A submitted session collapses to a 24 pt metadata line and Session disclosure. A click on a sidebar row opens the terminal ready to type; ↑ ↓ through the sidebar open it without taking the keyboard; ⌥⌘→ focuses it, ⌥⌘← returns to the sidebar. Disconnected: one bar at the top of the surface (`.bar` material, an orange `bolt.horizontal.circle`, "Attach ended · the unit keeps running", a "Reconnect" button, ⌘R); the last output stays visible beneath. Mock mode renders the synthetic text unchanged.
+Chat is the selected unit’s default (§13). In Terminal mode the session fills the detail edge to edge on the terminal's own background, inset 10 pt left and 6 pt top so text never touches the window edge. The unit's actions remain toolbar items (§6.1). A quiet session bar sits above the surface: five 24 pt composer chips (kind, runtime, host, folder, model), 4 pt apart, with 12 pt side insets and 6 pt vertical padding. Paths and model ids truncate before widening the row; narrow panes scroll horizontally. A submitted session collapses to a 24 pt metadata line and Session disclosure. A click on a sidebar row opens its conversation ready to type; ↑ ↓ through the sidebar open it without taking the keyboard; the toolbar switches to Terminal; ⌥⌘→ focuses it, ⌥⌘← returns to the sidebar. Disconnected: one bar at the top of the surface (`.bar` material, an orange `bolt.horizontal.circle`, "Attach ended · the unit keeps running", a "Reconnect" button, ⌘R); the last output stays visible beneath. Mock mode renders the synthetic text unchanged.
 
 ### 5.4 Explorer
 
@@ -432,7 +432,7 @@ Per §6.2: one short line plus relevant actions in the detail; the sidebar still
 
 All use `ASheet`. Footer buttons show key caps. ⌘R re-runs any sheet's check.
 
-- **New session** uses no sheet. New and ⌘N immediately start an idle orchestrator and focus the attached runtime prompt. The small menu on New and the kind chip offer Orchestrator, Agent and Lane. Only a lane's role and reference are requested, inline. Before submission, chip changes replace the fresh unit with progress in the bar. After submission, placement chips become quiet text; model, effort and context stay editable through `set`. The exact CLI application message stays inline. Failure shows message, hint, copyable command and alternate host/runtime retries in this bar. The runtime terminal is the only prompt box. See app.md §12 for default resolution and conservative submission locking.
+- **New session** uses no sheet. New and ⌘N immediately start an idle orchestrator and focus the native composer. The small menu on New and the kind chip offer Orchestrator, Agent and Lane. Only a lane's role and reference are requested, inline. Before submission, chip changes replace the fresh unit with progress in the bar. After submission, placement chips become quiet text; model, effort and context stay editable through `set`. The exact CLI application message stays inline. Failure shows message, hint, copyable command and alternate host/runtime retries in this bar. The native composer is the default prompt box; Terminal remains available from the toolbar. See app.md §12 for default resolution and conservative submission locking.
 - **Add machine** (`default`, ⌥⇧⌘N; the 480 pt width keeps every permission clause on one line): title "Add a machine". Host id and SSH alias share one two-column row so all permission choices fit in a small window. Host id (`mono`; `Info` "lowercase letters, digits, hyphens · not `all` or `auto`"), SSH alias (`mono`; `Info` "An alias from ~/.ssh/config · Airship deploys itself over it"), Label (optional), Permissions as the three radio rows below (default Asks first), typed confirmation when looser. Footer Cancel · "Add" ⌘⏎. Results: the `host add` `CheckList` beneath the fields; fails keep it open; success closes it and the section appears with a `LoadingBlock` until its first frame.
 - **Permissions** (`default`, ⌥⌘P or the permission pill): title "Permissions · Studio", no subtitle. Three radio rows (36 h; 14 pt radio glyph; label `bodyMedium`; one `small` `text2` clause; an `Info` holding "What can go wrong" and the exact runtime flags in `monoCaption`): "Asks first — Agents ask before running tools" · "Auto-review — The runtime approves routine actions, asks about risky ones" · "Unattended — Any command, no sandbox, no questions" (`warnFg`). Then "Affects" `small` `text2` ("planner, build-auth" or "No running units"); "Apply" `APopup` (At next idle / At next restart / Now ⓘ "Interrupts the current turn"); "Type `studio` to confirm" `mono` field only when loosening. Footer: left `link` "Undo · Asks first" with `caption` "changed 3m ago by you" (within 24 h); Cancel; `primary` "Use Auto-review" / `destructiveFilled` "Turn on Unattended" ⌘⏎, disabled until the dry run for the current choice has returned (arc while pending) and disabled with the reason "Already Asks first" while the chosen mode is the host's current one (⌘⏎ is never a no-op save). Toast: "Studio · Unattended · 3 restart at next idle" with "Undo ⌘Z" for 30 s.
 - **Model & context** (`narrow`, ⌥⌘,; the same content as a 320 pt popover from session chips): title "Model & context", no subtitle. Model `APopup` (grouped per `app.md` §8.1; Codex: `quiet` `sm` "Show hidden"; Claude: last item "Add model id…" turns the popup into a `mono` field); Effort `ASegmented` ("Default" + efforts; `APopup` above 4); Context `mono` field "70 % · 700K" with `caption` `text2` "Window 1M · assumed" and `link` "Set window…" when assumed; Codex: `caption` "Codex compacts on its own (≈ 450K)". One `caption` `text2` line "Applies at next idle" with an `APopup` (idle / restart / now) and an `Info` ("Restarts on the same conversation · context applies now for Claude, at restart for Codex"). Footer Cancel · Apply ⌘⏎ (disabled until something changed).
@@ -559,6 +559,7 @@ After setup the screen becomes the normal list with the "Nothing running" `Empty
 | ⌘W | Close the terminal pane; with none open, close the window |
 | ⇧⌘W | Close the window |
 | ⌃⌘T | Show / hide the terminal pane (reopens the last unit) |
+| ⇧⌘J | Switch Chat / Terminal for the open unit |
 | ⇧⌘E | Show / hide the Explorer (while a terminal is open; ⌘E is Use Selection for Find) |
 | ⌥⌘← / ⌥⌘→ | Focus the list / the terminal |
 | ⌘1–⌘9 | Open unit n's terminal |
@@ -714,3 +715,29 @@ Help › Take the Tour, ⌘T, ⌘K and the empty state launch `GuidedTour`, with
 Settings › General › Run self-test invokes CLI `tour --runtime stub`. It requires two free slots and creates/removes temporary units; the UI says so before running. Running state is inline; each returned step retains its pass/fail, detail and duration, including partial failures. Failure message, hint and copyable command remain visible. Framework data loads only in its own Settings pane, so Appearance and the tour do not issue unrelated CLI reads.
 
 Increase Contrast uses native accessibility Aqua/Dark Aqua in previews (`AIRSHIP_PREVIEW_CONTRAST=high`) and explicit SwiftUI increased contrast. Custom fields, buttons, toggles, selectors, chips and selection have visible boundaries; the shared stroke strengthens to a full point and high-contrast border tokens. Native titlebar safe areas remain intact. Render every window in both appearances and sizes, with Increase Contrast in each of at least five critique/fix rounds. Review contact sheets plus full-size sidebar-top and toolbar crops; keep measurements and the critique log in `ux-audit.md` and the per-symbol inventory in `icon-inventory.md`.
+
+
+## 13. Native conversation surface
+
+The unit detail defaults to a centered conversation column (720 pt maximum, 28 pt history gutters).
+Keep the native split view, sidebar and unified toolbar. Chat / Terminal is a shared pill selector;
+⇧⌘J uses the shortcut catalog. Terminal remains edge-to-edge with its existing behavior.
+
+Assistant prose uses 14 pt system text with 5 pt extra line spacing, open neutral canvas and 24 pt event
+gaps (6 pt between tools, 8 pt after thinking). Headings use 15/17/21 pt semibold. Compact user bubbles align right with 14 pt continuous corners,
+`inset` fill, token boundary and at least 64 pt leading clearance. Thinking is a quiet collapsed disclosure.
+Tool rows are 36 pt, use a functional category glyph, 12 pt monospaced title, textual status and disclosure.
+Expanded output uses `inset`; unified diff additions use `okFg/okSoft`, removals `badFg/badSoft`.
+Code blocks have a quiet language/Copy header and horizontally scrollable 12 pt monospace content.
+Notices use caption text between token hairlines. Event text remains selectable and links remain native.
+
+The composer docks below scrolling history with 24 pt gutters, `surface` fill, 16 pt continuous corners,
+a strong token boundary and no shadow. The native prompt grows from 60 to 144 pt; Return sends and
+Shift Return inserts a newline. Footer chips reuse SessionBar and SessionChip; retain their replacement
+and model controls. Working is a static 5 pt accent dot plus caption, with Stop at the trailing edge.
+Dialogs sit immediately above the composer using the existing fingerprint-checked inline card.
+Jump to latest is a quiet secondary pill. Motion never shifts streaming text or runs a per-frame timer.
+
+Every custom boundary uses the shared contrast-aware stroke. All ten themes use their existing semantic
+tokens; no literal chat colors. Verify chat, expanded edits, dialogs, working, empty and Terminal at both
+window sizes and normal/increased contrast. `controls-states` includes mode tabs and the native prompt.
