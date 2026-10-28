@@ -19,7 +19,7 @@ Notation: sizes are points. "1px" is one device pixel (`1 / displayScale`). Keys
 9. **Fast, subtle motion.** 120–200 ms, ease-out, opacity and ≤ 4 pt translation. Nothing bounces. Reduce Motion removes translation and turns spinners into pulses.
 10. **Native window structure, custom controls.** Keep `NavigationSplitView`, the `.sidebar` `List(selection:)`, unified toolbar, the sidebar filter, inspector, native tables and window behavior. All control visuals come from `DesignSystem/`: soft buttons, filled inputs, custom menu triggers, pill tabs and custom switches, checks, radio rows, badges and popovers. The sidebar uses neutral rounded selection and hover fills. No modal alerts (enforced by a test, §10).
 
-On macOS 26, custom toolbar controls are uniformly 28 pt with shared glass hidden; the native sidebar, sheets and popovers own their outer corners and Increase Contrast outlines. Keep sidebar content inside native safe areas, omit opaque toolbar/sidebar fills, and preserve macOS 15 styling behind compiler and availability guards.
+On macOS 26, custom toolbar controls are uniformly 28 pt with shared glass hidden; the native sidebar, sheets and popovers own their outer corners and Increase Contrast outlines. Keep sidebar content inside native safe areas with 8 pt top clearance; on Tahoe remove only the extra 8 pt horizontal padding, omit opaque toolbar/sidebar fills, and preserve macOS 15 styling behind compiler and availability guards.
 
 ---
 
@@ -121,7 +121,7 @@ Rules: one `title` per sheet; body copy is never bold; never two weights on one 
 | `formGap` | 12 | between fields in a sheet |
 | `sheetPad` | 20 | sheet inner padding |
 
-The sidebar uses one 24 pt native gutter for the search field, selection pills and host headers. Labels sit 8 pt inside the row pill. Unit status gets a fixed 16 pt slot plus 8 pt gap; children indent one 16 pt step. Disclosures trail and never move the leading edge. Host headers are 11 pt semibold; sidebar secondary text is 11 pt regular; detail cards use a separate 20 pt page inset.
+The sidebar uses one 24 pt gutter on macOS 15 and a 16 pt native gutter on macOS 26 for the search field, selection pills and host headers. Labels sit 8 pt inside the row pill. Unit status gets a fixed 16 pt slot plus 8 pt gap; children indent one 16 pt step. Disclosures trail and never move the leading edge. Host headers are 11 pt semibold; sidebar secondary text is 11 pt regular; detail cards use a separate 20 pt page inset.
 
 ### 2.4 Radius
 
@@ -382,7 +382,11 @@ Chat is the selected unit’s default (§13). In Terminal mode the session fills
 
 ### 5.4 Explorer
 
-The window's **inspector** column (`.inspector`, min 200, ideal 260, max 420), toggled by the toolbar's `sidebar.right` toggle and View › Show Explorer (⇧⌘E). A `.sidebar` `List`: a section headed by the root path (head-truncated) with an `ellipsis.circle` menu (Show Hidden Files ✓, Reveal the Unit's Folder), then the tree as native `DisclosureGroup`s with `folder` / `doc` symbols, names middle-truncated, files in `.secondary`. The unit's folder is selected, bold, and carries the unit's name in `.secondary`. Double-click opens a file or folder; every row drags out as a file; the terminal accepts it as a copy. Copy per app.md §11.3.
+The window's native **inspector** column (`.inspector`, min 200, ideal 260, max 420), toggled by the trailing `sidebar.right` control and View › Show Explorer (⇧⌘E). On Tahoe place the inspector outside `NavigationSplitView` for a full-height trailing panel; its toggle belongs to the inspector toolbar while open and the last main toolbar position while closed. Keep the native rounded inset frame, material and Increase Contrast outline; do not paint a rectangular sidebar fill. The system persists resized width. macOS 15 keeps the detail's under-toolbar presentation.
+
+Use the same `.sidebar` List, 32 pt row height, 13 pt labels, 11 pt secondary text and semibold root header as the leading source list. Neutral selection and contrast-aware outlines come from `ASidebarRow`. Child rows indent 16 pt; disclosure controls trail, matching host/unit disclosures. The root header offers Show Hidden Files and Reveal the Unit’s Folder. Files and folders retain functional symbols, middle truncation and native selection, including multiple selection. The local unit folder carries the unit name when space permits; narrow rows keep the filename and expose unit context in help. Root, files and context actions follow app.md §11.3.
+
+Explorer, conversation and composer accept file/folder batches. Explorer routes to the visible Chat or Terminal mode; its footer states the destination. An accent outline and short destination label mark a drop target; Terminal draws an accent outline. Chat appends quoted path mentions to the existing draft. Remote paths appear only after upload completes; inline caption progress and failures use theme tokens, with message, hint and a copyable command. Switching units never inserts into the new selection. Keep composer integration limited to the shared drop modifier, native text-view URL interception and inline transfer feedback.
 
 ---
 
@@ -392,7 +396,7 @@ Each section gives structure, final copy and keys. Behaviour not mentioned is un
 
 ### 6.1 Sidebar
 
-Native `.sidebar` `List(selection:)` with custom chrome. The filter (`SidebarFilter`) is a plain SwiftUI field in the list's top safe-area inset: 28 h, 13 regular, `inset` fill, 0.5 pt `border` (1 pt `borderStrong` under Increase Contrast, 1 pt accent when focused), radius 7, a search glyph and a clear button, on the same 24 pt gutter as the rows. ⌘F focuses it; ⎋ clears it, then leaves it. On macOS 15 the sidebar background fills the whole column; the split view draws the only divider. Explicit positive safe-area padding leaves at least 8 pt below the titlebar and before the first row, including Increase Contrast. The field and selection pill share one width. Needs You, Moves and History are text-only 32 h rows with a 28 pt right-aligned SF Mono count column. Attention is amber; ordinary counts are tertiary. New is a 28 h text toolbar button.
+Native `.sidebar` `List(selection:)` with custom chrome. The filter (`SidebarFilter`) is a plain SwiftUI field in the list's top safe-area inset: 28 h, 13 regular, `inset` fill, 0.5 pt `border` (1 pt `borderStrong` under Increase Contrast, 1 pt accent when focused), radius 7, a search glyph and a clear button, on the same gutter as the rows (24 pt on macOS 15, 16 pt on macOS 26). ⌘F focuses it; ⎋ clears it, then leaves it. On macOS 15 the sidebar background fills the whole column; the split view draws the only divider. Explicit positive safe-area padding leaves at least 8 pt below the titlebar and before the first row, including Increase Contrast. The field and selection pill share one width. Needs You, Moves and History are text-only 32 h rows with a 28 pt right-aligned SF Mono count column. Attention is amber; ordinary counts are tertiary. New is a 28 h text toolbar button.
 
 Host headings are 11 pt semibold; only the name appears for the default Asks first mode. Auto-review is quiet 11 pt text; Unattended is amber. Permission tooltips, Permissions sheet and palette retain all modes. Disclosure buttons trail; root units use a fixed 16 pt dot column and 8 pt gap, children one 16 pt indent. Shells replaces Other Panes, with count and trailing disclosure. No other sidebar type sizes.
 

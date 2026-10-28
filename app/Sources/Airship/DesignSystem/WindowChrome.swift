@@ -82,3 +82,11 @@ struct ASheetChrome: ViewModifier {
         }
     }
 }
+
+/// One positive top clearance; Tahoe already supplies the panel's outer horizontal inset.
+struct ASidePanelInsets: ViewModifier {
+    func body(content: Content) -> some View {
+        content.safeAreaPadding(.top, 8)
+            .safeAreaPadding(.horizontal, AWindowChrome.usesNativeSurfaces ? 0 : 8)
+    }
+}

@@ -67,3 +67,7 @@ swiftc -swift-version 5 Sources/Airship/Model.swift Sources/Airship/CLI.swift So
 It checks bounded preparation, incremental appends, option-like opaque cursors, follower shutdown (including close during the initial read),
 idle CPU and final-frame delivery before EOF. The matching XCTest suite also covers null-transcript
 fallback, hidden-window reads, same-id replacements and generated follow frames.
+
+Explorer previews: `terminal-explorer` now explicitly selects Terminal. `chat-explorer` shows matching source lists and quoted draft mentions; `explorer-drop` shows the conversation/composer target outline; `explorer-upload` and `explorer-failure` synthesize inline transfer states without transport. Render these at both sizes and contrasts and across all ten themes. Tahoe should show a native rounded, inset, full-height trailing inspector with its toggle at the upper trailing edge; macOS 15 retains the under-toolbar inspector. Leading sidebar content shifts 8 pt left only on Tahoe, with traffic-light clearance preserved.
+
+For the chrome lane, local checks are build/test only: never launch the preview binary or render script on the owner's Mac. Regression renders run on the designated rendering host under the shared Swift lock, with the repository mirrored including `.git` and excluding `.build*` and root `dist/`.

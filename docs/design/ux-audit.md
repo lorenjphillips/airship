@@ -136,3 +136,18 @@ that process too. XCTest is unavailable on the command-line-tools host; the full
 
 The ten-theme conversation matrix completed 80 captures. The control-state matrix covers all ten
 themes at both size classes and contrasts; disabled native prompts use disabled text and reject edits.
+
+
+## Explorer and side-panel chrome audit
+
+Headless local compilation and XCTest are paired with synthetic macOS 15 renders on the rendering host. The owner’s Mac never launches a window for this lane. Tahoe uses the native full-height inspector outside the navigation structure, preserving the native frame, safe areas and contrast outline. Its leading sidebar removes only the extra 8 pt horizontal padding; macOS 15 keeps the previous inset. Rows remain 32 pt, labels 13 pt, metadata/headers 11 pt and nesting 16 pt.
+
+| Review | Finding / correction |
+|---|---|
+| Initial compact/large shell and drop review | A 200 pt Explorer could compress a nested selected folder name to an ellipsis. Prefer the filename; show unit metadata only when it fits and retain full context in help. |
+| Compact failure review | Rendering a full copyable command in both footer and composer increased the minimum content height beyond a small window. Use compact message/hint and the shared Copy command control, with exact command in help and clipboard. |
+| Drop target review | A shared composer-hover flag lit both Explorer and conversation. Limit composer hover to the conversation zone; Explorer tracks its own native drop targeting. |
+| Contrast review | Native source-list selection keeps a clear neutral outline in Increase Contrast. Drop boundaries use the theme accent, and recovery uses caption text plus a textual error state. |
+| Theme and toolbar review | The final matrix covers both window sizes, both contrasts, all ten themes and control states; native overflow handles compact toolbars. Tahoe geometry and real pointer drags remain explicit owner verification items because local GUI work is prohibited. |
+
+Final render locations and numeric check results are recorded in the untracked lane report. The screens are `main`, `search`, `terminal-explorer`, `chat-explorer`, `explorer-drop`, `explorer-upload` and `explorer-failure`, plus `chat-explorer` and `controls-states` across every theme. Functional symbols are unchanged (`sidebar.right`, `folder`, `doc`, trailing chevrons); no new decorative glyphs or icon assets are introduced.

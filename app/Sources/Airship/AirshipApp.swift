@@ -305,8 +305,7 @@ struct RootView: View {
             } else {
                 NavigationSplitView(columnVisibility: $shell.columns) {
                     SidebarView(filterFocus: $searchFocused)
-                        .safeAreaPadding(.top, 8)
-                        .safeAreaPadding(.horizontal, 8)
+                        .modifier(ASidePanelInsets())
                         .modifier(ASidebarBackground())
                         .navigationSplitViewColumnWidth(min: 220, ideal: 260, max: 380)
                 } detail: {
@@ -316,6 +315,7 @@ struct RootView: View {
                         .toolbar { ShellToolbar() }
                         .overlay(alignment: .bottom) { toast }
                 }
+                .modifier(ExplorerPresentation(fullHeight: true))
                 .frame(minWidth: 700, minHeight: 440)
             }
         }
@@ -401,8 +401,7 @@ struct ShellToolbar: ToolbarContent {
         if let t = store.terminal, let u = store.units.first(where: { $0.0 == t.host && $0.1.displayName == t.target })?.1 {
             ToolbarItemGroup(placement: .primaryAction) {
                 if store.terminalModes[t.id] == true {
-                    AIconButton("sidebar.right", active: store.explorerOpen, help: Shortcuts.help("Explorer", .toggleExplorer)) { store.toggleExplorer() }.tourAnchor(.details)
-                    UnitDetailsButton(host: t.host, unit: u).buttonStyle(AIconStyle())
+                    UnitDetailsButton(host: t.host, unit: u).buttonStyle(AIconStyle()).tourAnchor(.details)
                     AIconButton("arrow.clockwise", help: Shortcuts.help("Restart", .restart)) { store.perform(["restart", u.displayName], host: t.host) }
                     AIconMenu(symbol: "arrow.right.square", help: Shortcuts.help("Move to another host", .move)) {
                         ForEach(store.hosts.filter { $0 != t.host }, id: \.self) { h in
@@ -438,6 +437,9 @@ struct ShellToolbar: ToolbarContent {
         ToolbarItem(placement: .primaryAction) {
             AIconButton(.search, size: .md, help: Shortcuts.help("Search and commands", .palette)) { store.paletteOpen = true }.tourAnchor(.palette)
         }.airshipToolbarChrome()
+        if store.terminal != nil, !AWindowChrome.usesNativeSurfaces || !store.explorerOpen {
+            ToolbarItem(placement: .primaryAction) { ExplorerToggle() }.airshipToolbarChrome()
+        }
     }
 
     private var toolbarButtonKind: AButtonKind { AWindowChrome.usesNativeSurfaces ? .quiet : .secondary }

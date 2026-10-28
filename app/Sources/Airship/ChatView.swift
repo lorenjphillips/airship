@@ -110,6 +110,7 @@ struct ChatPane: View {
         .background(P.canvas)
         .clipped()
         .accessibilityLabel("Conversation with \(term.title)")
+        .modifier(FileDropZone(target: term, destination: .chat, highlightFromComposer: true))
     }
     private func page(_ proxy: ScrollViewProxy) {
         guard !chat.paging, chat.history.before != nil else { return }
@@ -121,6 +122,7 @@ struct ChatPane: View {
     }
     private var dock: some View {
         VStack(alignment: .leading, spacing: 12) {
+            FileTransferFeedback(target: term)
             if let dialog = chat.dialog {
                 DialogCard(host: term.host, target: term.target, blocked: dialog)
             }
@@ -152,7 +154,9 @@ struct ChatPane: View {
                 }
             }
             VStack(spacing: 0) {
-                ChatPrompt(text: $chat.draft, autofocus: ShellState.shared.terminalAutofocus, enabled: !chat.sending && store.sessions[term.id]?.busy != true, onSend: { chat.send(term, store: store) })
+                ChatPrompt(text: $chat.draft, autofocus: ShellState.shared.terminalAutofocus, enabled: !chat.sending && store.sessions[term.id]?.busy != true, onSend: { chat.send(term, store: store) }, onFiles: { urls in
+                    Task { await store.insertFiles(urls, target: term, destination: .chat) }
+                }, onFileHover: { store.fileDropHover = $0 ? term.id : nil })
                     .frame(height: min(144, max(60, CGFloat(chat.draft.components(separatedBy: "\n").count) * 20 + 24)))
                     .padding(.horizontal, 14).padding(.top, 8)
                 HStack(alignment: .bottom, spacing: 4) {

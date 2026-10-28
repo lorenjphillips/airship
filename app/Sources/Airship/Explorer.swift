@@ -1,17 +1,14 @@
 import SwiftUI
 import AppKit
 
-/// The Explorer (app.md §11.3, system.md §5.4): a file tree of this Mac in the window's inspector column, ⇧⌘E.
-/// It opens on the open unit's folder when that unit runs on this Mac (ancestors expanded from the home folder,
-/// the row marked with the unit's name) and every row drags out as a file: onto the terminal (the path is typed
-/// in; a remote unit gets the file through `airship upload` first), into Finder, anywhere. It reads only the
-/// local disk; it never lists a remote host.
+/// A local file source for the selected unit, hosted by the window's native trailing inspector.
+/// The CLI uploads local files before paths are inserted into a remote session.
 struct ExplorerPane: View {
     @Environment(AirshipStore.self) private var store
     @AppStorage("explorerHidden") private var showHidden = false
     @State private var expanded: Set<String> = []
     @State private var children: [String: [FileEntry]] = [:]
-    @State private var selection: String?
+    @State private var selection = Set<String>()
 
     private let home = NSHomeDirectory()
 
@@ -25,21 +22,26 @@ struct ExplorerPane: View {
                     rows(of: root)
                 } header: {
                     HStack(spacing: 6) {
-                        Text(FileEntry.abbreviated(root)).lineLimit(1).truncationMode(.head)
+                        Text(FileEntry.abbreviated(root)).font(.system(size: 11, weight: .semibold)).foregroundStyle(P.text2).textCase(nil).lineLimit(1).truncationMode(.head)
                         Spacer(minLength: 4)
                         AIconMenu(help: "Explorer options") {
                             Button((showHidden ? "✓ " : "") + "Show Hidden Files") { showHidden.toggle() }
-                            Button("Reveal the Unit’s Folder") { selection = cwd; expandAncestors(); if let cwd { proxy.scrollTo(cwd, anchor: .center) } }
+                            Button("Reveal the Unit’s Folder") { selection = Set(cwd.map { [$0] } ?? []); expandAncestors(); if let cwd { proxy.scrollTo(cwd, anchor: .center) } }
                                 .disabled(cwd == nil)
                         }
                     }
                 }
             }
             .listStyle(.sidebar)
-            .scrollContentBackground(.hidden).background(P.sidebar)
+            .buttonStyle(.plain)
+            .environment(\.defaultMinListRowHeight, 32)
+            .scrollContentBackground(.hidden)
+            .contentMargins(.horizontal, 0, for: .scrollContent)
+            .contentMargins(.top, 8, for: .scrollContent)
+            .modifier(ASidebarBackground())
             .background(AListChrome())
             .contextMenu(forSelectionType: String.self) { paths in
-                if let path = paths.first { PanelMenuItems(items: items(for: path)) }
+                if let path = paths.first { PanelMenuItems(items: items(for: paths.sorted(), primary: path)) }
             } primaryAction: { paths in
                 guard let path = paths.first else { return }
                 if isDir(path) { toggle(path) } else { NSWorkspace.shared.open(URL(fileURLWithPath: path)) }
@@ -47,14 +49,17 @@ struct ExplorerPane: View {
             .onAppear { reveal(proxy) }
             .onChange(of: cwd) { reveal(proxy) }
         }
+        .modifier(ASidePanelInsets())
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if let term = store.terminal, cwd == nil {
-                Text("Drop files on the terminal to upload them to \(store.label(term.host)).")
-                    .font(.subheadline).foregroundStyle(.secondary)
-                    .padding(.horizontal, 12).padding(.vertical, 8)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+            if let term = store.terminal {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Drop files to add them to \(term.title)\(cwd == nil ? " on " + store.label(term.host) : "").")
+                        .textStyle(.caption).foregroundStyle(P.text2)
+                    FileTransferFeedback(target: term)
+                }.padding(.horizontal, 16).padding(.vertical, 8)
             }
         }
+        .modifier(ExplorerDropZone())
         .task(id: "\(showHidden)|\(cwd ?? "")") {
             // Expanded folders re-list every few seconds so files the agent writes show up.
             while !Task.isCancelled {
@@ -64,23 +69,21 @@ struct ExplorerPane: View {
         }
     }
 
-    private func rows(of dir: String) -> AnyView {
-        AnyView(ForEach(children[dir] ?? []) { e in
-            if e.isDir {
-                DisclosureGroup(isExpanded: Binding(get: { expanded.contains(e.path) }, set: { open in if open != expanded.contains(e.path) { toggle(e.path) } })) {
-                    rows(of: e.path)
-                } label: {
-                    row(e)
+    private func rows(of dir: String, depth: Int = 0) -> AnyView {
+        AnyView(ForEach(children[dir] ?? []) { entry in
+            HStack(spacing: 8) {
+                ExplorerRow(entry: entry, isCwd: entry.path == cwd, unit: store.terminal?.title)
+                if entry.isDir {
+                    SidebarDisclosure(open: expanded.contains(entry.path), label: entry.name) { toggle(entry.path) }
                 }
-            } else {
-                row(e)
             }
+            .padding(.leading, CGFloat(depth) * 16)
+            .modifier(ASidebarRow(selected: selection.contains(entry.path))).tag(entry.path).id(entry.path)
+            .onDrag { FileDropProviders.provider(path: entry.path, selection: selection) }
+            .onKeyPress(.rightArrow) { if entry.isDir && !expanded.contains(entry.path) { toggle(entry.path) }; return .handled }
+            .onKeyPress(.leftArrow) { if expanded.contains(entry.path) { toggle(entry.path) }; return .handled }
+            if entry.isDir && expanded.contains(entry.path) { rows(of: entry.path, depth: depth + 1) }
         })
-    }
-
-    private func row(_ e: FileEntry) -> some View {
-        ExplorerRow(entry: e, isCwd: e.path == cwd, unit: store.terminal?.title)
-            .modifier(ASidebarRow(selected: selection == e.path)).tag(e.path).id(e.path)
     }
 
     private func isDir(_ path: String) -> Bool {
@@ -95,10 +98,12 @@ struct ExplorerPane: View {
         }
     }
 
-    private func items(for path: String) -> [AMenuItem] {
+    private func items(for paths: [String], primary path: String) -> [AMenuItem] {
         let url = URL(fileURLWithPath: path)
         var out: [AMenuItem] = []
-        if store.terminal != nil { out.append(AMenuItem("Insert Path in Session") { store.dropFiles([url]) }) }
+        if store.terminal != nil { out.append(AMenuItem("Insert Path in Session") { guard let target = store.terminal else { return }
+            let destination: FileDestination = store.terminalModes[target.id] == true ? .terminal : .chat
+            Task { await store.insertFiles(paths.map { URL(fileURLWithPath: $0) }, target: target, destination: destination) } }) }
         if isDir(path) { out.append(AMenuItem("New Agent Here…") { store.newAgent(in: path) }) }
         else { out.append(AMenuItem("Open") { NSWorkspace.shared.open(url) }) }
         out.append(AMenuItem("Reveal in Finder", separatorBefore: true) { NSWorkspace.shared.activateFileViewerSelecting([url]) })
@@ -110,7 +115,7 @@ struct ExplorerPane: View {
     private func reveal(_ proxy: ScrollViewProxy) {
         children[root] = FileEntry.list(root, hidden: showHidden, keep: cwd)
         guard let cwd else { return }
-        selection = cwd
+        selection = [cwd]
         expandAncestors()
         DispatchQueue.main.async { withAnimation(Motion.fast) { proxy.scrollTo(cwd, anchor: .center) } }
     }
@@ -173,19 +178,27 @@ private struct ExplorerRow: View {
 
     var body: some View {
         Label {
-            HStack(spacing: 6) {
-                Text(entry.name).lineLimit(1).truncationMode(.middle)
-                    .fontWeight(isCwd ? .semibold : .regular)
-                    .foregroundStyle(entry.isDir || isCwd ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
-                Spacer(minLength: 4)
-                if isCwd, let unit { Text(unit).font(.subheadline).foregroundStyle(.secondary).lineLimit(1).help("The open unit works in this folder") }
+            ViewThatFits(in: .horizontal) {
+                if isCwd, let unit {
+                    HStack(spacing: 6) {
+                        name.fixedSize()
+                        Spacer(minLength: 4)
+                        Text(unit).font(.system(size: 11)).foregroundStyle(P.text2).fixedSize()
+                    }
+                }
+                name.frame(maxWidth: .infinity, alignment: .leading)
             }
         } icon: {
-            Image(systemName: entry.isDir ? "folder" : "doc")
+            Image(systemName: entry.isDir ? "folder" : "doc").font(.system(size: 13)).foregroundStyle(P.text2).frame(width: 16)
         }
-        .help(FileEntry.abbreviated(entry.path))
-        .onDrag { NSItemProvider(object: URL(fileURLWithPath: entry.path) as NSURL) }
+        .help(FileEntry.abbreviated(entry.path) + (isCwd ? " · " + (unit ?? "Open unit") : ""))
     }
+    private var name: some View {
+        Text(entry.name).lineLimit(1).truncationMode(.middle)
+            .fontWeight(isCwd ? .semibold : .regular)
+            .foregroundStyle(entry.isDir || isCwd ? P.text : P.text2)
+    }
+
 }
 
 /// Typing dropped paths the way Terminal does: a backslash before anything a shell would split on, a trailing
@@ -197,4 +210,44 @@ enum DropPaths {
     }
 
     static func typed(_ paths: [String]) -> String { paths.map(escape).joined(separator: " ") + " " }
+}
+
+/// The native inspector spans the titlebar only when outside the navigation structure.
+/// Keep the older system's established under-toolbar presentation.
+struct ExplorerPresentation: ViewModifier {
+    @Environment(AirshipStore.self) private var store
+    let fullHeight: Bool
+    @ViewBuilder func body(content: Content) -> some View {
+        if fullHeight == AWindowChrome.usesNativeSurfaces {
+            content.inspector(isPresented: Binding(
+                get: { store.explorerOpen && store.terminal != nil && store.pendingSession == nil },
+                set: { if store.terminal != nil && store.pendingSession == nil && $0 != store.explorerOpen { store.toggleExplorer() } }
+            )) {
+                ExplorerPane().inspectorColumnWidth(min: 200, ideal: 260, max: 420)
+                    .toolbar {
+                        if fullHeight {
+                            ToolbarItem(placement: .primaryAction) { ExplorerToggle() }.airshipToolbarChrome()
+                        }
+                    }
+            }
+        } else { content }
+    }
+}
+
+struct ExplorerToggle: View {
+    @Environment(AirshipStore.self) private var store
+    var body: some View {
+        AIconButton("sidebar.right", active: store.explorerOpen, help: Shortcuts.help("Explorer", .toggleExplorer)) { store.toggleExplorer() }
+            .accessibilityLabel(store.explorerOpen ? "Hide Explorer" : "Show Explorer")
+            .accessibilityValue(store.explorerOpen ? "Expanded" : "Collapsed")
+    }
+}
+
+private struct ExplorerDropZone: ViewModifier {
+    @Environment(AirshipStore.self) private var store
+    @ViewBuilder func body(content: Content) -> some View {
+        if let target = store.terminal {
+            content.modifier(FileDropZone(target: target, destination: store.terminalModes[target.id] == true ? .terminal : .chat))
+        } else { content }
+    }
 }

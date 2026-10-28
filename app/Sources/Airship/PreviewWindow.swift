@@ -56,6 +56,14 @@ import AppKit
             try? fm.createDirectory(atPath: (base as NSString).appendingPathComponent("Documents"), withIntermediateDirectories: true)
             return (project as NSString).appendingPathComponent("src")
         }
+        @MainActor func explorer(_ s: AirshipStore, terminal: Bool = false) {
+            guard let (h, u) = unit(s, "planner") else { return }
+            let dir = explorerTree()
+            let units = s.frames[h]?.units?.map { x -> Unit in var x = x; if x.name == u.name { x.dir = dir }; return x }
+            s.frames[h]?.units = units
+            s.explorerOpen = true; openUnit(s, "planner")
+            if let target = s.terminal { s.terminalModes[target.id] = terminal }
+        }
         @MainActor func freshSession(_ s: AirshipStore) async {
             guard let (h, u) = unit(s, "planner") else { return }
             let draft = SessionLaunch(CreateState(kind: "orchestrator", name: u.displayName, host: h, runtime: u.runtime ?? "claude", cwd: u.dir ?? "~/src/app"))
@@ -115,12 +123,21 @@ import AppKit
             // Terminal
             Screen(name: "terminal", kind: .window, note: "a unit selected: its terminal fills the detail, its actions in the toolbar", settle: 3.5, prepare: { s in openUnit(s, "planner"); if let t = s.terminal { s.terminalModes[t.id] = true } }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "terminal-explorer", kind: .window, note: "the Explorer (⇧⌘E) inspector open on the unit's folder", settle: 3.5, prepare: { s in
-                guard let (h, u) = unit(s, "planner") else { return }
-                // Read first: `frames[h]?.units = <expr reading frames>` begins the write before the read (exclusivity).
-                let dir = explorerTree()
-                let units = s.frames[h]?.units?.map { x -> Unit in var x = x; if x.name == u.name { x.dir = dir }; return x }
-                s.frames[h]?.units = units
-                s.explorerOpen = true; openUnit(s, "planner")
+                explorer(s, terminal: true)
+            }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "chat-explorer", kind: .window, note: "Matching source lists beside Chat with path mentions", prepare: { s in
+                explorer(s); s.chat.draft = DropPaths.mentioning(["/example/docs/design.md", "/example/src"], in: "Review")
+            }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "explorer-drop", kind: .window, note: "File drop highlight across the conversation and composer", prepare: { s in
+                explorer(s); s.fileDropHover = s.terminal?.id
+            }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "explorer-upload", kind: .window, note: "Inline remote upload progress; synthetic, no transport", prepare: { s in
+                explorer(s)
+                if let t = s.terminal { s.fileTransfers[t.id] = FileTransfer(message: "Uploading 2 items to box-a…", busy: true) }
+            }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "explorer-failure", kind: .window, note: "Inline upload failure, remedy and copyable command", prepare: { s in
+                explorer(s)
+                if let t = s.terminal { s.fileTransfers[t.id] = FileTransfer(message: "Host unavailable", hint: "Reconnect the host, then drop the files again.", command: "airship upload /example/docs /example/src --host box-a --json", failed: true) }
             }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "sidebar-hidden", kind: .window, note: "the terminal with the sidebar hidden (⌃⌘S)", settle: 3.5, prepare: { s in
                 ShellState.shared.columns = .detailOnly

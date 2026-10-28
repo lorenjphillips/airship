@@ -32,9 +32,7 @@ struct DetailView: View {
                 SessionWorkspace(session: session)
             } else if let term = store.terminal {
                 UnitWorkspace(term: term).id(term.id)
-                    .inspector(isPresented: Binding(get: { store.explorerOpen }, set: { if $0 != store.explorerOpen { store.toggleExplorer() } })) {
-                        ExplorerPane().inspectorColumnWidth(min: 200, ideal: 260, max: 420)
-                    }
+                    .modifier(ExplorerPresentation(fullHeight: false))
             } else {
                 switch shell.page {
                 case .needsYou: NeedsYouPane()

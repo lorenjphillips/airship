@@ -8,6 +8,8 @@ struct ChatPrompt: NSViewRepresentable {
     var autofocus = false
     var enabled = true
     var onSend: () -> Void
+    var onFiles: (([URL]) -> Void)? = nil
+    var onFileHover: ((Bool) -> Void)? = nil
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     func makeNSView(context: Context) -> NSScrollView {
         let scroll = NSScrollView()
@@ -21,6 +23,11 @@ struct ChatPrompt: NSViewRepresentable {
         editor.textContainer?.widthTracksTextView = true
         editor.delegate = context.coordinator
         editor.setAccessibilityLabel("Message")
+        editor.registerForDraggedTypes([.fileURL])
+        if onFiles != nil {
+            editor.onFiles = { [weak coordinator = context.coordinator] in coordinator?.parent.onFiles?($0) }
+            editor.onFileHover = { [weak coordinator = context.coordinator] in coordinator?.parent.onFileHover?($0) }
+        }
         editor.onSend = { [weak coordinator = context.coordinator] in coordinator?.parent.onSend() }
         scroll.documentView = editor
         context.coordinator.focusObserver = NotificationCenter.default.addObserver(forName: .airshipFocusTerminal, object: nil, queue: .main) { [weak editor] _ in
@@ -51,6 +58,30 @@ struct ChatPrompt: NSViewRepresentable {
 }
 final class PromptTextView: NSTextView {
     var onSend: (() -> Void)?
+    var onFiles: (([URL]) -> Void)?
+    var onFileHover: ((Bool) -> Void)?
+    private func fileURLs(_ sender: NSDraggingInfo) -> [URL] {
+        if let data = sender.draggingPasteboard.data(forType: NSPasteboard.PasteboardType(FileDropProviders.selectionType)),
+           let paths = try? JSONDecoder().decode([String].self, from: data) {
+            return paths.filter { $0.hasPrefix("/") }.map { URL(fileURLWithPath: $0) }
+        }
+        return sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+    }
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        if onFiles != nil && !fileURLs(sender).isEmpty { onFileHover?(true); return .copy }
+        return super.draggingEntered(sender)
+    }
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        if onFiles != nil && !fileURLs(sender).isEmpty { onFileHover?(true); return .copy }
+        return super.draggingUpdated(sender)
+    }
+    override func draggingExited(_ sender: NSDraggingInfo?) { onFileHover?(false); super.draggingExited(sender) }
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        onFileHover?(false)
+        let urls = fileURLs(sender)
+        if !urls.isEmpty, let onFiles { onFiles(urls); return true }
+        return super.performDragOperation(sender)
+    }
     override func keyDown(with event: NSEvent) {
         let flags = event.modifierFlags.intersection([.shift, .option, .command, .control])
         if [36, 76].contains(event.keyCode), flags.isEmpty, !hasMarkedText() { onSend?(); return }

@@ -32,6 +32,7 @@ struct TerminalPane: View {
                 .hairline(.bottom)
                 .transition(.move(edge: .top).combined(with: .opacity))
             }
+            FileTransferFeedback(target: term).padding(.horizontal, 12)
             TerminalHost(term: term, freshRuntime: store.sessions[term.id]?.state.runtime, underway: store.sessions[term.id]?.submitted == true, cli: store.cli.path, mock: store.mock, fontSize: $fontSize, themeRevision: ThemeState.shared.revision, autofocus: ShellState.shared.terminalAutofocus,
                          onEnded: { if store.terminal == term { store.termEnded = true } },
                          onDrop: { store.dropFiles($0) },
@@ -103,11 +104,25 @@ final class AirshipGhosttyView: AppTerminalView {
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     private func droppedURLs(_ info: NSDraggingInfo) -> [URL] {
-        info.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+        if let data = info.draggingPasteboard.data(forType: NSPasteboard.PasteboardType(FileDropProviders.selectionType)),
+           let paths = try? JSONDecoder().decode([String].self, from: data) {
+            return paths.filter { $0.hasPrefix("/") }.map { URL(fileURLWithPath: $0) }
+        }
+        return info.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
     }
-    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { droppedURLs(sender).isEmpty ? [] : .copy }
-    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation { droppedURLs(sender).isEmpty ? [] : .copy }
+    private func highlightDrop(_ active: Bool) {
+        wantsLayer = true
+        layer?.borderWidth = active ? 2 : 0
+        layer?.borderColor = P.nsColor("accent").cgColor
+        layer?.cornerRadius = 8
+    }
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        let accepts = !droppedURLs(sender).isEmpty; highlightDrop(accepts); return accepts ? .copy : []
+    }
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation { draggingEntered(sender) }
+    override func draggingExited(_ sender: NSDraggingInfo?) { highlightDrop(false) }
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        highlightDrop(false)
         let urls = droppedURLs(sender)
         guard !urls.isEmpty, let onDropFiles else { return false }
         onDropFiles(urls)
