@@ -8,8 +8,10 @@
       "kind": "permission",
       "text": "Allow the agent to update the retry boundary?",
       "options": [
-        "Allow once",
-        "Deny"
+        "Yes, allow once (recommended)",
+        "Yes, and don\u2019t ask again for airship guide and airship status commands in this project",
+        "Yes, and switch to auto mode \u00b7 auto mode handles these prompts for you",
+        "No, deny this request"
       ],
       "fingerprint": "synthetic-dialog",
       "since": -85

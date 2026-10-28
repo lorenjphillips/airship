@@ -1,0 +1,26 @@
+{
+  "schema": "airship/v1",
+  "ok": true,
+  "command": "dialog",
+  "data": {
+    "unit": "review-api",
+    "blocked": {
+      "kind": "question",
+      "text": "Which validation should run next?",
+      "options": [
+        "Run the focused checks (recommended)",
+        "Review the request boundary and its cancellation behavior before changing the implementation",
+        "Inspect the retry budget",
+        "Check error reporting",
+        "Review connection recovery",
+        "Verify timeout behavior",
+        "Review the diff",
+        "Check the public contract",
+        "No, leave this for later"
+      ],
+      "fingerprint": "synthetic-many",
+      "since": -85
+    }
+  },
+  "warnings": []
+}

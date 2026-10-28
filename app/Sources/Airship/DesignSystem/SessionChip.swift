@@ -18,7 +18,7 @@ struct SessionChip: View {
             }.foregroundStyle(P.text2)
         }
         .buttonStyle(SessionChipStyle(editable: editable, hover: hover))
-        .disabled(!editable).help(help)
+        .disabled(!editable).help(help + ": " + value)
         .opacity(enabled ? 1 : 0.4)
         .animation(Motion.hover, value: hover)
         .focused($focused).focusEffectDisabled().focusRing(focused || preview == .focus)

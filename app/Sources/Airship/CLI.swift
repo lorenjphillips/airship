@@ -257,6 +257,8 @@ final class MockCLI: CLIRunner, @unchecked Sendable {
     let fixtures: URL?
     private let lock = NSLock()
     private var _calls: [[String]] = []
+    private var dialogFixture = "dialog"
+    func useDialogFixture(_ name: String) { lock.withLock { dialogFixture = name } }
     private var transcriptFixture = "transcript"
     func useTranscriptFixture(_ name: String) { lock.withLock { transcriptFixture = name } }
     var calls: [[String]] { lock.lock(); defer { lock.unlock() }; return _calls }
@@ -288,6 +290,7 @@ final class MockCLI: CLIRunner, @unchecked Sendable {
             if args.contains("--before") { names = ["transcript-earlier"] }
             else if args.contains("--full") { names = ["transcript-full"] }
         }
+        if args.first == "dialog" { names = [lock.withLock { dialogFixture }] }
         for name in names {
             guard let url = fixtures?.appendingPathComponent(name + ".json"),
                   let data = try? Data(contentsOf: url) else { continue }

@@ -10,6 +10,7 @@ struct ChatPrompt: NSViewRepresentable {
     var onSend: () -> Void
     var onFiles: (([URL]) -> Void)? = nil
     var onFileHover: ((Bool) -> Void)? = nil
+    var onFocusChange: (Bool) -> Void = { _ in }
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     func makeNSView(context: Context) -> NSScrollView {
         let scroll = NSScrollView()
@@ -29,6 +30,9 @@ struct ChatPrompt: NSViewRepresentable {
             editor.onFileHover = { [weak coordinator = context.coordinator] in coordinator?.parent.onFileHover?($0) }
         }
         editor.onSend = { [weak coordinator = context.coordinator] in coordinator?.parent.onSend() }
+        editor.onFocusChange = { [weak coordinator = context.coordinator] focused in
+            DispatchQueue.main.async { coordinator?.parent.onFocusChange(focused) }
+        }
         scroll.documentView = editor
         context.coordinator.focusObserver = NotificationCenter.default.addObserver(forName: .airshipFocusTerminal, object: nil, queue: .main) { [weak editor] _ in
             if let editor, editor.window != nil { editor.window?.makeFirstResponder(editor) }
@@ -81,6 +85,13 @@ final class PromptTextView: NSTextView {
         let urls = fileURLs(sender)
         if !urls.isEmpty, let onFiles { onFiles(urls); return true }
         return super.performDragOperation(sender)
+    }
+    var onFocusChange: ((Bool) -> Void)?
+    override func becomeFirstResponder() -> Bool {
+        let result = super.becomeFirstResponder(); if result { onFocusChange?(true) }; return result
+    }
+    override func resignFirstResponder() -> Bool {
+        let result = super.resignFirstResponder(); if result { onFocusChange?(false) }; return result
     }
     override func keyDown(with event: NSEvent) {
         let flags = event.modifierFlags.intersection([.shift, .option, .command, .control])

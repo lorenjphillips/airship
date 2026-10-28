@@ -31,8 +31,12 @@ generation and in teardown; close stdin and end the process on switch, close, hi
 Mock chat only reads generated fixtures. Retain at most 400 prepared events, replace by id and prepare
 markdown only on content changes. Use LazyVStack, cursor paging and Jump to latest; no transcript timer.
 The composer reuses SessionBar chips and freezes replacement before send. Feed blocked state reads
-`dialog` and answers through the existing fingerprint path. Use token colors and contrast-aware borders.
-Render `chat-long,chat-diff,chat-dialog,chat-working,chat-empty,chat-terminal` at both sizes and contrasts.
+`dialog` and answers through the existing fingerprint path. Shared dialog/decision options are vertical
+`AChoiceRow`s: full width, two lines plus full-text help, number keycaps, primary recommendation/first
+choice and destructive negative text. Keep Open Terminal separate as a quiet link. Bound approval/error
+scrolling so the composer stays visible; no newline hint caption or empty hint row below it. Dialog keys
+live in the catalog and yield to fields/sidebar/terminal/sheets; Escape returns to the composer. Use token colors and contrast-aware borders.
+Render `chat-browsing,chat-long,chat-diff,chat-dialog,chat-dialog-many,chat-dialog-terminal,chat-error,chat-working,chat-empty,chat-terminal` at both sizes and contrasts.
 The standalone `Tests/TranscriptHarness.swift` verifies bounded preparation and process cleanup without
 XCTest; the matching XCTest cases run on the full developer toolchain.
 

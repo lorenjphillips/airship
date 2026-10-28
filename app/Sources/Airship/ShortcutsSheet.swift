@@ -37,6 +37,7 @@ struct ShortcutsSheet: View {
             ("Host", Shortcuts.menu(.host)),
             ("Panes · history · moves", Shortcuts.scope(.rows)),
             ("Needs you", Shortcuts.menu(.needsYou) + [Shortcuts.find(.chooseOption)]),
+            ("Dialog choices", Shortcuts.scope(.dialog)),
             ("Terminal", Shortcuts.scope(.terminal) + terminal.map(Shortcuts.find)),
             ("Sheets", Shortcuts.scope(.sheet)),
             ("Palette", Shortcuts.scope(.palette)),

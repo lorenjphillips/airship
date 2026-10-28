@@ -47,7 +47,7 @@ import AppKit
         for id in Shortcuts.chatCommands {
             check(!Shortcuts.terminalAppActions.contains(id), "chat steals terminal: \(id)")
         }
-        check(Shortcuts.key(.chatOption) == "1–9" && Shortcuts.find(.chatOption).scope == .chat, "approval scope")
+        check(Shortcuts.key(.dialogChoice) == "1–9" && Shortcuts.find(.dialogChoice).scope == .dialog, "approval scope")
         check(Shortcuts.key(.chooseOption) == "1–9" && Shortcuts.find(.chooseOption).scope == .needsYou, "inbox scope")
         check(Shortcuts.key(.chatSend) == "⌘⏎", "send")
         check(Shortcuts.composerReturn == Chord("⏎", []), "composer Return")

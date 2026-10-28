@@ -40,15 +40,19 @@ Preview/render-all.sh --no-build --screens session-fresh,session-popover,session
 
 Native conversation previews use generated transcript fixtures and never attach a real session:
 
+- `chat-browsing`: pending-message count and Jump to latest while reading history.
 - `chat-long`: long mixed conversation with markdown, thinking and tools.
 - `chat-diff`: edit tools expanded with colored unified diffs.
-- `chat-dialog`: permission options above the composer.
+- `chat-dialog`: long permission choices, keycaps and the separate Terminal link.
+- `chat-dialog-many`: nine choices in the bounded approval scroll region.
+- `chat-dialog-terminal`: trust requires the separate Terminal link, with no inline answers.
+- `chat-error`: connection failure with hint, copyable command and retry.
 - `chat-working`: subtle activity indicator and Stop.
 - `chat-empty`: fresh idle session and native multiline composer.
 - `chat-terminal`: existing Ghostty view with Terminal selected.
 
 ```sh
-Preview/render-all.sh --no-build --screens chat-long,chat-diff,chat-dialog,chat-working,chat-empty,chat-terminal --contrasts normal,high <output-directory>
+Preview/render-all.sh --no-build --screens chat-browsing,chat-long,chat-diff,chat-dialog,chat-dialog-many,chat-dialog-terminal,chat-error,chat-working,chat-empty,chat-terminal --contrasts normal,high <output-directory>
 Preview/render-all.sh --no-build --screens chat-long --themes all --contrasts normal,high <output-directory>
 ```
 
@@ -82,3 +86,9 @@ python3.12 Tests/test_shortcuts.py
 ```
 
 The standalone shortcut harness compiles the production catalog/chord matcher with UI counts read from their sources. It audits expanded digit ranges, active scope overlap, system/text reservations, menu equivalents, terminal pass-through, label length and intentional no-key reasons without XCTest or a window. `test_menu.py` additionally checks mock native menu keys and composer/history/terminal keyboard routing. Trace JSON includes draft, browsing, selected tool, mode and responder state for these checks.
+
+The composer has no newline caption or reserved hint row; the Send tooltip carries Shift Return.
+Dialog choices use the shared choice-row component. `controls-states` includes primary/negative
+choices and tool disclosure feedback alongside copy/action buttons and session chips. Use
+`AIRSHIP_PREVIEW_TRACE=1 AIRSHIP_KEYS=down,return` on `chat-dialog` to inspect the mock
+fingerprint-checked answer argv; `AIRSHIP_KEYS=esc` should return to the native prompt.

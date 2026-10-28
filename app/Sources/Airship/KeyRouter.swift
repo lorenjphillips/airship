@@ -88,6 +88,7 @@ import AppKit
             }
         }
         guard st.mainWindowIsKey, s.sheet == nil, !s.settingsOpen, !PreviewWindow.ownsScopedKeys else { return e }
+        if !st.fieldFocused && !st.terminalFocused && !st.sidebarFocused && !st.explorerFocused && DialogKeys.route(e) { return nil }
         // Route catalog globals once, including before a menu has been opened. Scoped controls
         // and the terminal retain everything outside this explicit set of app navigation.
         let terminalOwned: Set<ShortcutID> = [.fontBigger, .fontSmaller, .fontReset]
@@ -138,7 +139,7 @@ import AppKit
             return e
         }
         // Conversation controls own bare arrows, Space and approval digits.
-        if ShellActions.chatLive(s) && !st.sidebarFocused && (st.chatToolFocused || Shortcuts.find(.chatOption).chord?.match(e) != nil) { return e }
+        if ShellActions.chatLive(s) && !st.sidebarFocused && (st.chatToolFocused || Shortcuts.find(.dialogChoice).chord?.match(e) != nil) { return e }
         // The window has the keyboard: list, needs-you and digit chords route here; menu chords stay with the menu bar.
         // ⎋ goes to a toast or the search first.
         let navigation: Set<ShortcutID> = [.selectDown, .selectUp, .selectFirst, .selectLast]

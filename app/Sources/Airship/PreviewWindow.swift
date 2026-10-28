@@ -80,7 +80,13 @@ import AppKit
         return [
             Screen(name: "chat-long", kind: .window, note: "Long mixed conversation, compact tools and composer", prepare: { s in openUnit(s, "build-auth") }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "chat-diff", kind: .window, note: "Expanded edit with unified diff", prepare: { s in s.chatPreviewExpanded = true; s.chatPreviewAnchor = "event-116"; openUnit(s, "build-auth") }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "chat-browsing", kind: .window, note: "History held in place with pending messages and Jump to latest", prepare: { s in s.chatPreviewAnchor = "event-114"; openUnit(s, "build-auth") }) { s in
+                AnyView(ChatBrowsingPreview().environment(s))
+            },
             Screen(name: "chat-dialog", kind: .window, note: "Inline permission card above the composer", prepare: { s in openUnit(s, "review-api") }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "chat-dialog-many", kind: .window, note: "Nine choices; scroll the approval without moving the composer", prepare: { s in (s.cli as? MockCLI)?.useDialogFixture("dialog-many"); openUnit(s, "review-api") }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "chat-dialog-terminal", kind: .window, note: "Trust requires Terminal; no answer rows", prepare: { s in (s.cli as? MockCLI)?.useDialogFixture("dialog-terminal"); openUnit(s, "review-api") }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "chat-error", kind: .window, note: "Inline connection failure, command copy and retry", prepare: { s in (s.cli as? MockCLI)?.useTranscriptFixture("transcript-error"); openUnit(s, "build-auth") }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "chat-working", kind: .window, note: "Conversation with subtle activity and Stop", prepare: { s in openUnit(s, "planner"); (s.cli as? MockCLI)?.useTranscriptFixture("transcript-working"); s.chat.draft = "Summarize the retry change and the remaining tradeoffs." }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "chat-empty", kind: .window, note: "Empty fresh session with prompt and chips", prepare: { s in await freshSession(s); (s.cli as? MockCLI)?.useTranscriptFixture("transcript-empty") }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "chat-terminal", kind: .window, note: "Terminal mode, existing Ghostty attachment", prepare: { s in openUnit(s, "planner"); if let t = s.terminal { s.terminalModes[t.id] = true } }) { s in AnyView(RootView().environment(s)) },
@@ -449,6 +455,7 @@ import AppKit
                         "selectedTool": store.chat.selectedToolID ?? "", "terminalMode": store.terminal.map { store.terminalModes[$0.id] == true } ?? false,
                         "responder": String(describing: type(of: w.firstResponder as Any)),
                         "explorerOpen": store.explorerOpen,
+                        "composerFocused": w.firstResponder is PromptTextView, "draft": store.chat.draft,
                         "mockCalls": (store.cli as? MockCLI)?.calls ?? []]
                     if let data = try? JSONSerialization.data(withJSONObject: trace, options: [.prettyPrinted, .sortedKeys]) {
                         try? data.write(to: URL(fileURLWithPath: out).deletingPathExtension().appendingPathExtension("json"))
@@ -504,6 +511,16 @@ import AppKit
                 let chars = ["return": "\r", "esc": "\u{1b}", "up": "\u{F700}", "down": "\u{F701}", "left": "\u{F702}", "right": "\u{F703}", "space": " ", "tab": "\t", "delete": "\u{7f}"][key] ?? key
                 if let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: mods, timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window?.windowNumber ?? 0, context: nil, characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: codes[key] ?? 0) { NSApp.postEvent(e, atStart: false) }
             }
+        }
+    }
+}
+
+/// Keep synthetic pending-message state outside the production chat and store.
+private struct ChatBrowsingPreview: View {
+    @Environment(AirshipStore.self) private var store
+    var body: some View {
+        RootView().onChange(of: store.chat.history.revision) { _, _ in
+            store.chat.history.browsing = true; store.chat.history.pending = 3
         }
     }
 }

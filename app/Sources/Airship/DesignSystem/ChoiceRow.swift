@@ -1,0 +1,60 @@
+import SwiftUI
+
+/// A readable answer with a stable key column and the complete payload in help.
+struct AChoiceRow: View {
+    let label: String
+    var number: Int? = nil
+    var key: String? = nil
+    var primary = false
+    var destructive = false
+    var focus: FocusState<Int?>.Binding? = nil
+    var focusValue = 0
+    let action: () -> Void
+    @FocusState private var focused: Bool
+    @Environment(\.aPreviewState) private var preview
+
+    @ViewBuilder var body: some View {
+        if let focus { control.focusable().focused(focus, equals: focusValue) }
+        else { control.focusable().focused($focused) }
+    }
+
+    private var control: some View {
+        Button(action: action) {
+            HStack(alignment: .top, spacing: 10) {
+                if let cap = number.map(String.init) ?? key { KeyCap(cap).frame(minWidth: 20).padding(.top, 1) }
+                Text(label).font(.system(size: 13, weight: primary ? .medium : .regular))
+                    .lineLimit(2).multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+            }.padding(.horizontal, 10).padding(.vertical, 8).frame(minHeight: 36)
+        }
+        .buttonStyle(AChoiceStyle(primary: primary, destructive: destructive))
+        .focusEffectDisabled().focusRing(focused || focus?.wrappedValue == focusValue || preview == .focus, radius: Radius.r2)
+        .help(label).accessibilityLabel(label)
+    }
+
+    static func isDestructive(_ label: String) -> Bool {
+        let word = label.lowercased().split { !$0.isLetter }.first.map(String.init) ?? ""
+        return ["no", "deny", "reject", "cancel"].contains(word)
+    }
+}
+
+struct AChoiceStyle: ButtonStyle {
+    var primary = false
+    var destructive = false
+    @State private var hover = false
+    @Environment(\.aIncreasedContrast) private var increased
+    @Environment(\.aPreviewState) private var preview
+    @Environment(\.isEnabled) private var enabled
+    func makeBody(configuration: Configuration) -> some View {
+        let pressed = enabled && (configuration.isPressed || preview == .pressed)
+        let hovering = enabled && (hover || preview == .hover)
+        configuration.label
+            .foregroundStyle(!enabled ? P.text3 : destructive ? P.badFg : P.text)
+            .background(pressed ? P.active : hovering ? (destructive ? P.badSoft : P.hover) : primary && enabled ? P.accentSoft : P.inset,
+                        in: RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
+            .stroked(increased ? P.borderStrong : primary && enabled ? P.accent : P.border, radius: Radius.r2)
+            .contentShape(RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
+            .onHover { hover = $0 }.animation(Motion.hover, value: hover)
+    }
+}

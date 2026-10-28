@@ -749,6 +749,16 @@ a strong token boundary and no shadow. The native prompt grows from 60 to 144 pt
 Shift Return inserts a newline. Footer chips reuse SessionBar and SessionChip; retain their replacement
 and model controls. Working is a static 5 pt accent dot plus caption, with Stop at the trailing edge.
 Dialogs sit immediately above the composer using the existing fingerprint-checked inline card.
+The question is the title; the context is quiet caption text. Answers use full-width `AChoiceRow`s,
+36 pt minimum, 6 pt gaps, `r2` corners, a fixed 20 pt number-key column, and 13 pt labels wrapping
+at two lines with the verbatim text in help. The recommended (or first) answer has an accent-soft
+fill and accent boundary; negative answers use `badFg`. Open Terminal is a separate 24 pt quiet link.
+Decision recommendations and alternatives use the same rows. In a short window, the approval/error
+area scrolls independently above the pinned composer; the prompt and its footer never scroll away.
+Dialog keys are cataloged in the Dialog choices scope: 1–9 answer, ↑/↓ focus choices, Return confirms,
+and Escape returns to the composer (or list in Needs You). Fields, sidebar, sheets and terminals retain
+their own keys. No caption or reserved hint row follows the composer; Shift Return is explained only
+in the Send tooltip. Tool headers share neutral hover/pressed feedback and a keyboard focus boundary.
 Jump to latest is a quiet secondary pill. Motion never shifts streaming text or runs a per-frame timer.
 
 Every custom boundary uses the shared contrast-aware stroke. All ten themes use their existing semantic

@@ -96,11 +96,12 @@ struct Chord: Hashable, CustomStringConvertible {
 
 /// Where a shortcut is live (§8.1 rule 4 and §8.3).
 enum ShortcutScope: String, CaseIterable {
-    case global, chat, list, rows, needsYou, terminal, sheet, palette, settings, controls, tour, explorer
+    case global, chat, list, rows, needsYou, dialog, terminal, sheet, palette, settings, controls, tour, explorer
     var title: String {
         switch self {
         case .explorer: return "Explorer"; case .chat: return "Conversation"; case .controls: return "Controls"; case .tour: return "Tour"
         case .global: return "General"; case .list: return "List"; case .rows: return "Panes & history"; case .needsYou: return "Needs you"; case .terminal: return "Terminal"
+        case .dialog: return "Dialog choices"
         case .sheet: return "Sheets"; case .palette: return "Palette"; case .settings: return "Settings"
         }
     }
@@ -117,7 +118,7 @@ enum ShortcutID: String, CaseIterable {
     case filter, focusList, focusTerminal, unitN, hostN, nextUnit, previousUnit, nextDecision, previousDecision, acceptAll, copyCommand
     case fontBigger, fontSmaller, fontReset, escape, undoPermission, tour, appearance, snoozeEvacuate
     // Conversation; plain keys remain local to the focused control.
-    case focusComposer, chatSend, chatNewline, chatLatest, chatEarlier, toolToggle, copyLastReply, sessionNext, sessionPrevious, chatOption
+    case focusComposer, chatSend, chatNewline, chatLatest, chatEarlier, toolToggle, copyLastReply, sessionNext, sessionPrevious
     case explorerOpen, explorerInsert, explorerCopy, explorerReveal, explorerHidden, explorerOrigin
     case controlActivate, controlMenu, tourNext, tourBack, tourClose
     // List (unit)
@@ -129,6 +130,7 @@ enum ShortcutID: String, CaseIterable {
     case rowPrimary, paneAdopt, paneAdoptAs, historyForget, moveBringBack, moveAnotherHost
     // Needs you
     case accept, chooseOption
+    case dialogChoice, dialogNext, dialogPrevious, dialogConfirm, dialogComposer
     // Terminal
     case terminalCopy, terminalPaste
     // Sheets, palette, Settings (reference; handled where they live)
@@ -177,7 +179,6 @@ enum Shortcuts {
         Shortcut(id: .copyLastReply, title: "Copy Last Reply", chord: Chord("C", [.control, .shift, .command]), scope: .chat, menu: .edit),
         Shortcut(id: .sessionNext, title: "Next Session Chip", chord: Chord("]", [.shift, .command]), scope: .chat, menu: .go),
         Shortcut(id: .sessionPrevious, title: "Previous Session Chip", chord: Chord("[", [.shift, .command]), scope: .chat, menu: .go),
-        Shortcut(id: .chatOption, title: "Approval Option 1–9", chord: Chord("1–9", []), scope: .chat, bindsInMenu: false),
         Shortcut(id: .controlActivate, title: "Activate Focused Control", chord: Chord("␣", []), scope: .controls, alternates: ["⏎"], bindsInMenu: false),
         Shortcut(id: .controlMenu, title: "Navigate Open Menu", chord: Chord("↓", []), scope: .controls, alternates: ["↑", "⎋ closes"], bindsInMenu: false),
         Shortcut(id: .tourNext, title: "Next Tour Step", chord: Chord("⏎", []), scope: .tour, alternates: ["→"], bindsInMenu: false),
@@ -257,6 +258,12 @@ enum Shortcuts {
         // Needs you
         Shortcut(id: .accept, title: "Accept", chord: Chord("⏎"), scope: .needsYou, menu: .needsYou, bindsInMenu: false),   // Unit › Send Message owns the menu equivalent
         Shortcut(id: .chooseOption, title: "Option 1–9", chord: Chord("1–9", []), scope: .needsYou, bindsInMenu: false),
+        // Dialog cards: only while the conversation/card owns focus, never in the prompt editor.
+        Shortcut(id: .dialogChoice, title: "Choose answer 1–9", chord: Chord("1–9", []), scope: .dialog, bindsInMenu: false),
+        Shortcut(id: .dialogNext, title: "Next answer", chord: Chord("↓", []), scope: .dialog, bindsInMenu: false),
+        Shortcut(id: .dialogPrevious, title: "Previous answer", chord: Chord("↑", []), scope: .dialog, bindsInMenu: false),
+        Shortcut(id: .dialogConfirm, title: "Confirm answer", chord: Chord("⏎", []), scope: .dialog, bindsInMenu: false),
+        Shortcut(id: .dialogComposer, title: "Focus composer / list", chord: Chord("⎋", []), scope: .dialog, bindsInMenu: false),
         // Terminal (handled by the terminal view while it is first responder)
         Shortcut(id: .terminalCopy, title: "Copy selection", chord: Chord("C"), scope: .terminal, bindsInMenu: false),
         Shortcut(id: .terminalPaste, title: "Paste", chord: Chord("V"), scope: .terminal, bindsInMenu: false),

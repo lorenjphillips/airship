@@ -193,8 +193,8 @@ final class ShellShortcutTests: XCTestCase {
         XCTAssertEqual(Shortcuts.key(.chatMode), "⇧⌘J")
         XCTAssertEqual(Shortcuts.key(.chatSend), "⌘⏎")
         XCTAssertEqual(Shortcuts.key(.chatNewline), "⇧⏎")
-        XCTAssertEqual(Shortcuts.key(.chatOption), "1–9")
-        XCTAssertEqual(Shortcuts.find(.chatOption).scope, .chat)
+        XCTAssertEqual(Shortcuts.key(.dialogChoice), "1–9")
+        XCTAssertEqual(Shortcuts.find(.dialogChoice).scope, .dialog)
         XCTAssertEqual(Shortcuts.key(.chooseOption), "1–9")
         XCTAssertEqual(Shortcuts.key(.sessionNext), "⇧⌘]")
         XCTAssertEqual(Shortcuts.key(.sessionPrevious), "⇧⌘[")
@@ -210,7 +210,7 @@ final class ShellShortcutTests: XCTestCase {
             XCTAssertTrue(sc.chord!.mods.contains(.command))
             XCTAssertFalse(Shortcuts.textEditing.contains(sc.chord!))
         }
-        for id: ShortcutID in [.stop, .accept, .chatOption, .chooseOption, .copyName, .closeToHistory, .restart] {
+        for id: ShortcutID in [.stop, .accept, .dialogChoice, .chooseOption, .copyName, .closeToHistory, .restart] {
             XCTAssertFalse(Shortcuts.terminalAppActions.contains(id))
         }
     }

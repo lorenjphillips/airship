@@ -3,7 +3,7 @@ import SwiftUI
 /// Compact interaction matrix, captured without moving the pointer or stealing keyboard focus.
 struct ControlStatesPreview: View {
     private let states: [(String, APreviewState)] = [("Rest", .normal), ("Hover", .hover), ("Pressed", .pressed), ("Disabled", .normal), ("Keyboard", .focus)]
-    private let rows = ["Primary", "Secondary", "Ghost", "Destructive", "Icon", "Field", "Multiline", "Select", "Tabs", "Switch", "Checkbox", "Radio", "Disclosure", "Count", "Session", "Chat mode", "Prompt", "File drop"]
+    private let rows = ["Primary", "Secondary", "Ghost", "Destructive", "Icon", "Field", "Multiline", "Select", "Tabs", "Switch", "Checkbox", "Radio", "Disclosure", "Count", "Session", "Chat mode", "Prompt", "File drop", "Choice", "Deny", "Tool", "Recommend"]
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("Controls").textStyle(.title).foregroundStyle(P.text)
@@ -34,7 +34,11 @@ struct ControlStatesPreview: View {
         case "Multiline": ATextArea(text: .constant("A short goal"), lines: 2...2)
         case "Select": APopup(value: "Studio", items: [AMenuItem("Studio") {}])
         case "Chat mode": ASegmented(["Chat", "Terminal"], selection: .constant("Chat"), size: .sm)
-        case "Prompt": ChatPrompt(text: .constant("A short goal"), onSend: {}).frame(height: 48).background(P.surface).stroked(P.borderStrong)
+        case "Recommend": AChoiceRow(label: "Accept", key: "⌘⏎", primary: true) {}
+        case "Choice": AChoiceRow(label: "Allow once", number: 1, primary: true) {}
+        case "Deny": AChoiceRow(label: "No", number: 2, destructive: true) {}
+        case "Tool": Button {} label: { Text("Read file").frame(maxWidth: .infinity).frame(height: 36) }.buttonStyle(AChatToolStyle()).stroked(P.border, radius: Radius.r3)
+        case "Prompt": ChatPrompt(text: .constant("A short goal"), onSend: {}).frame(height: 48).background(P.surface).stroked(P.borderStrong).focusRing(false)
         case "File drop": Text("Drop files").textStyle(.captionMedium).foregroundStyle(P.accentText)
             .frame(width: 104, height: 32).background(P.accentSoft, in: RoundedRectangle(cornerRadius: 7))
             .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(P.accent, lineWidth: 2) }

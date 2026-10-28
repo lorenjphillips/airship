@@ -3,9 +3,10 @@ import SwiftUI
 // Designed states (§3.15–3.16, §9): every list, card, sheet and pane has an explicit empty, loading and error state.
 
 /// `ErrorBlock(message:, hint:, command:, retry:)`: 1px `badFg` 40 % outline, `r3`, 12 pt padding; the
-/// envelope message in `badFg`, the hint in `text2`, a `mono` command with "Copy ⇧⌘C" (the chord is bound on
+/// full-strength outline with Increase Contrast; envelope message in `badFg`, the hint in `text2`, a `mono` command with "Copy ⇧⌘C" (the chord is bound on
 /// the button, so it fires inside a sheet too), optional "Try again".
 struct ErrorBlock: View {
+    @Environment(\.aIncreasedContrast) private var increasedContrast
     let message: String
     var hint: String? = nil
     var command: String? = nil
@@ -28,7 +29,7 @@ struct ErrorBlock: View {
         }
         .padding(Space.x12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .stroked(P.badFg.opacity(0.4), radius: Radius.r3)
+        .stroked(increasedContrast ? P.badFg : P.badFg.opacity(0.4), radius: Radius.r3)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Error: \(message)")
     }

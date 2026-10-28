@@ -60,6 +60,8 @@ struct DecisionCard: View {
     @State private var contextOpen = false
     @State private var more = false
     @State private var replyOpen = false
+    @State private var selectedChoice = 0
+    @FocusState private var focusedChoice: Int?
 
     static func meta(_ d: Decision, host: String, store: AirshipStore) -> String {
         let who = d.asker?.unit ?? d.asker?.label.map { "\($0) (external)" } ?? "operator"
@@ -78,27 +80,25 @@ struct DecisionCard: View {
                     Text(question).textStyle(.heading).lineLimit(more ? nil : 4).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                     if question.count > 200 { Button(more ? "Show Less" : "Show More") { more.toggle() }.buttonStyle(.airship(.link, size: .sm)).controlSize(.small) }
                     Text(Self.meta(decision, host: host, store: store) + (decision.isMoving ? " · moving to \(decision.moving_to ?? "another host")" : ""))
-                        .textStyle(.caption).foregroundStyle(P.text2).lineLimit(1)
+                        .textStyle(.caption).foregroundStyle(P.text3).lineLimit(1)
                         .help(decision.isMoving ? "Answers are queued until the move finishes" : "")
                 }
                 if let context = decision.context, !context.isEmpty {
-                    DisclosureGroup("Context", isExpanded: $contextOpen) {
-                        Text(context).font(.callout).foregroundStyle(P.text2).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 4)
+                    AButton("Context", kind: .quiet, size: .sm, glyph: contextOpen ? .chevronDown : .chevronRight) { contextOpen.toggle() }
+                    if contextOpen {
+                        Text(context).textStyle(.small).foregroundStyle(P.text2).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .font(.subheadline)
                 }
                 if recommended || !alternatives.isEmpty || !replyOpen {
-                    AFlow(spacing: 8) {
+                    VStack(alignment: .leading, spacing: 6) {
                         if recommended {
-                            // Prominent on the current card only: that is where ⌘⏎ goes.
-                            AButton(recommendedLabel, kind: .primary, key: current ? "⌘⏎" : nil) { answer(accept: true) }
+                            AChoiceRow(label: recommendedLabel, key: current ? "⌘⏎" : nil, primary: !AChoiceRow.isDestructive(recommendedLabel), destructive: AChoiceRow.isDestructive(recommendedLabel), focus: $focusedChoice, focusValue: 0) { answer(accept: true) }
                                 .modifier(DefaultChord(enabled: current, key: .return, modifiers: .command))
                                 .help((decision.recommendation ?? "Accept recommendation") + (decision.isMoving ? " · queues until the move finishes" : "") + "  ⌘⏎")
                         }
                         ForEach(Array(alternatives.prefix(9).enumerated()), id: \.offset) { i, option in
-                            Button(option) { answer(text: option) }
-                                .buttonStyle(.airship())
+                            AChoiceRow(label: option, number: i + 1, primary: !recommended && i == 0 && !AChoiceRow.isDestructive(option), destructive: AChoiceRow.isDestructive(option), focus: $focusedChoice, focusValue: i + (recommended ? 1 : 0)) { answer(text: option) }
                                 .help("Answer “\(option)”" + (current ? "  \(i + 1)" : ""))
                         }
                         if !replyOpen {
@@ -121,6 +121,7 @@ struct DecisionCard: View {
             }
         }
         .disabled(busy)
+        .background(DialogKeys(active: current, handle: { handleKey($0, alternatives: Array(alternatives.prefix(9)), recommended: recommended) }).frame(width: 0, height: 0))
         .onKeyPress(characters: .decimalDigits, phases: .down) { press in
             guard current, press.modifiers.isEmpty, let n = Int(press.characters), (1...max(1, alternatives.count)).contains(n), n <= alternatives.count else { return .ignored }
             answer(text: alternatives[n - 1]); return .handled
@@ -129,9 +130,32 @@ struct DecisionCard: View {
         .accessibilityLabel(question)
     }
 
+    private func handleKey(_ event: NSEvent, alternatives: [String], recommended: Bool) -> Bool {
+        if Shortcuts.find(.dialogComposer).chord?.match(event) != nil {
+            NotificationCenter.default.post(name: .airshipFocusList, object: nil); return true
+        }
+        let count = alternatives.count + (recommended ? 1 : 0)
+        guard count > 0 else { return false }
+        if busy { return [.dialogChoice, .dialogNext, .dialogPrevious, .dialogConfirm].contains { Shortcuts.find($0).chord?.match(event) != nil } }
+        if let n = Shortcuts.find(.dialogChoice).chord?.match(event), n <= alternatives.count { answer(text: alternatives[n - 1]); return true }
+        for (key, delta): (ShortcutID, Int) in [(.dialogNext, 1), (.dialogPrevious, -1)] {
+            if Shortcuts.find(key).chord?.match(event) != nil {
+                selectedChoice = min(count - 1, max(0, (focusedChoice ?? selectedChoice) + delta))
+                focusedChoice = selectedChoice; return true
+            }
+        }
+        if Shortcuts.find(.dialogConfirm).chord?.match(event) != nil {
+            let index = min(count - 1, focusedChoice ?? selectedChoice)
+            if recommended && index == 0 { answer(accept: true) }
+            else { answer(text: alternatives[index - (recommended ? 1 : 0)]) }
+            return true
+        }
+        return false
+    }
+
     private var recommendedLabel: String {
         let option = (decision.options ?? []).first { decision.isRecommended($0) } ?? decision.recommendation ?? "Accept"
-        let label = option.count <= 48 ? option : "Accept recommendation"
+        let label = option
         return decision.isMoving ? "Queue: " + label : label
     }
 
@@ -142,8 +166,7 @@ struct DecisionCard: View {
     }
 }
 
-/// A runtime dialog blocking a unit or an unmanaged pane (§6.3): its kind, where it is, the dialog text, its
-/// options as buttons and Open Terminal. Login and trust dialogs only offer the terminal.
+/// Runtime choices preserve the original ordinal and fingerprint; terminal-only dialogs never answer here.
 struct DialogCard: View {
     @Environment(AirshipStore.self) var store
     let host: String
@@ -152,50 +175,90 @@ struct DialogCard: View {
     var adoptFirst = false
     var canAnswer = true
     var current = false
+    var conversation = false
+    var maximumHeight: CGFloat? = nil
+    @State private var headerHeight: CGFloat = 40
+    @State private var choicesHeight: CGFloat = 200
     @State private var busy = false
+    @State private var selected = 0
+    @FocusState private var focusedOption: Int?
 
     private var answerable: Bool { !blocked.terminalOnly && canAnswer && blocked.fingerprint != nil }
-    private var options: [String] { answerable ? (blocked.options ?? []) : [] }
+    private var options: [String] { answerable ? Array((blocked.options ?? []).prefix(9)) : [] }
+    private var primary: Int { options.firstIndex { $0.localizedCaseInsensitiveContains("(recommended)") } ?? 0 }
 
     var body: some View {
         InboxCard(current: current) {
             VStack(alignment: .leading, spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(blocked.text ?? "Open the terminal to continue").textStyle(.heading)
-                        .lineLimit(6).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                        .lineLimit(6).help(blocked.text ?? "Open the terminal to continue")
+                        .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                     Text("\(target) · \(store.label(host))" + (blocked.since.map { " · \(Fmt.elapsed(since: $0)) ago" } ?? "") + (adoptFirst ? " · adopts the pane first" : ""))
-                        .textStyle(.caption).foregroundStyle(P.text2).lineLimit(1)
-                        .help(adoptFirst ? "Airship takes over the pane in place; nothing restarts" : "")
+                        .textStyle(.caption).foregroundStyle(P.text3).lineLimit(1)
+                        .help(adoptFirst ? "Airship takes over the pane in place; nothing restarts" : "\(target) · \(store.label(host))")
                 }
-                AFlow(spacing: 8) {
-                    ForEach(Array(options.prefix(9).enumerated()), id: \.offset) { index, option in
-                        let quiet = option.lowercased().contains("don't ask again")
-                        Button(option) { choose(index + 1) }
-                            .buttonStyle(.airship())
-                            .help(quiet ? "Changes this project's settings for the agent" : option + (current ? "  \(index + 1)" : ""))
-                    }
-                    Button("Open Terminal") {
-                        let row: RowID = adoptFirst ? .pane(host: host, ref: target) : .unit(host: host, name: target)
-                        ShellState.shared.activate(row.key, store, focusTerminal: true)
-                        if let t = store.terminal { store.terminalModes[t.id] = true }
-                    }
-                        .buttonStyle(.airship())
-                        .help("Answer in the terminal")
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerHeight = $0 }
+                if !options.isEmpty {
+                    if let maximumHeight {
+                        ScrollViewReader { proxy in
+                            ScrollView { choices }
+                                .frame(height: min(choicesHeight, max(40, maximumHeight - headerHeight - 80)))
+                                .onChange(of: focusedOption) { _, index in
+                                    if let index { proxy.scrollTo(index) }
+                                }
+                        }
+                    } else { choices }
                 }
+                AButton("Open Terminal", kind: .link, size: .sm, help: "Continue in the terminal") {
+                    let row: RowID = adoptFirst ? .pane(host: host, ref: target) : .unit(host: host, name: target)
+                    ShellState.shared.activate(row.key, store, focusTerminal: true)
+                    if let t = store.terminal { store.terminalModes[t.id] = true }
+                    NotificationCenter.default.post(name: .airshipFocusTerminal, object: nil)
+                }.frame(minHeight: 24)
             }
         }
         .disabled(busy)
-        .onKeyPress(characters: .decimalDigits, phases: .down) { press in
-            guard current, press.modifiers.isEmpty, let n = Int(press.characters), n >= 1, n <= options.count else { return .ignored }
-            choose(n); return .handled
-        }
+        .background(DialogKeys(active: current || conversation, handle: handleKey).frame(width: 0, height: 0))
+        .onChange(of: blocked.fingerprint) { _, _ in selected = primary; focusedOption = nil }
+        .onAppear { selected = primary }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(blocked.kindLabel) on \(target)")
     }
 
+    private var choices: some View {
+        VStack(spacing: 6) {
+            ForEach(Array(options.enumerated()), id: \.offset) { index, option in
+                AChoiceRow(label: option, number: index + 1, primary: index == primary && !AChoiceRow.isDestructive(option), destructive: AChoiceRow.isDestructive(option), focus: $focusedOption, focusValue: index) { choose(index + 1) }
+                    .id(index)
+            }
+        }.padding(3)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { choicesHeight = $0 }
+    }
+
+    private func handleKey(_ event: NSEvent) -> Bool {
+        if Shortcuts.find(.dialogComposer).chord?.match(event) != nil {
+            NotificationCenter.default.post(name: conversation ? .airshipFocusTerminal : .airshipFocusList, object: nil)
+            return true
+        }
+        if busy {
+            return [.dialogChoice, .dialogNext, .dialogPrevious, .dialogConfirm].contains { Shortcuts.find($0).chord?.match(event) != nil }
+        }
+        guard !options.isEmpty else { return false }
+        if let n = Shortcuts.find(.dialogChoice).chord?.match(event), n <= options.count { choose(n); return true }
+        if Shortcuts.find(.dialogNext).chord?.match(event) != nil { step(1); return true }
+        if Shortcuts.find(.dialogPrevious).chord?.match(event) != nil { step(-1); return true }
+        if Shortcuts.find(.dialogConfirm).chord?.match(event) != nil { choose((focusedOption ?? selected) + 1); return true }
+        return false
+    }
+    private func step(_ delta: Int) {
+        selected = min(options.count - 1, max(0, (focusedOption ?? selected) + delta))
+        focusedOption = selected
+    }
     private func choose(_ n: Int) {
-        guard !busy else { return }
-        Task { busy = true; await store.chooseDialog(host: host, target: target, blocked: blocked, choice: n, adoptFirst: adoptFirst); busy = false }
+        guard !busy, (1...max(1, options.count)).contains(n), n <= options.count else { return }
+        busy = true
+        Task { await store.chooseDialog(host: host, target: target, blocked: blocked, choice: n, adoptFirst: adoptFirst); busy = false }
     }
 }
 
