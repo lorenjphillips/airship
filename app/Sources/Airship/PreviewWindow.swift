@@ -70,6 +70,12 @@ import AppKit
             ShellState.shared.selection = .unit(host: h, name: u.displayName)
         }
         return [
+            Screen(name: "chat-long", kind: .window, note: "Long mixed conversation, compact tools and composer", prepare: { s in openUnit(s, "build-auth") }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "chat-diff", kind: .window, note: "Expanded edit with unified diff", prepare: { s in s.chatPreviewExpanded = true; s.chatPreviewAnchor = "event-116"; openUnit(s, "build-auth") }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "chat-dialog", kind: .window, note: "Inline permission card above the composer", prepare: { s in openUnit(s, "review-api") }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "chat-working", kind: .window, note: "Conversation with subtle activity and Stop", prepare: { s in openUnit(s, "planner"); (s.cli as? MockCLI)?.useTranscriptFixture("transcript-working"); s.chat.draft = "Summarize the retry change and the remaining tradeoffs." }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "chat-empty", kind: .window, note: "Empty fresh session with prompt and chips", prepare: { s in await freshSession(s); (s.cli as? MockCLI)?.useTranscriptFixture("transcript-empty") }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "chat-terminal", kind: .window, note: "Terminal mode, existing Ghostty attachment", prepare: { s in openUnit(s, "planner"); if let t = s.terminal { s.terminalModes[t.id] = true } }) { s in AnyView(RootView().environment(s)) },
             // Main window: the sidebar and the detail its selection drives
             Screen(name: "main", kind: .window, note: "Needs You: the inbox of decisions and dialogs beside the sidebar") { s in AnyView(RootView().environment(s)) },
             Screen(name: "decisions", kind: .window, note: "Needs You with the second decision selected (⌥⌘J): its card answers ⌘⏎ and the digits", prepare: { s in
@@ -107,7 +113,7 @@ import AppKit
             Screen(name: "setup-tmux", kind: .window, note: "tmux missing or too old", prepare: { $0.onboarding = 3 }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "setup-init", kind: .window, note: "init pending", prepare: { $0.onboarding = 4 }) { s in AnyView(RootView().environment(s)) },
             // Terminal
-            Screen(name: "terminal", kind: .window, note: "a unit selected: its terminal fills the detail, its actions in the toolbar", settle: 3.5, prepare: { s in openUnit(s, "planner") }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "terminal", kind: .window, note: "a unit selected: its terminal fills the detail, its actions in the toolbar", settle: 3.5, prepare: { s in openUnit(s, "planner"); if let t = s.terminal { s.terminalModes[t.id] = true } }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "terminal-explorer", kind: .window, note: "the Explorer (⇧⌘E) inspector open on the unit's folder", settle: 3.5, prepare: { s in
                 guard let (h, u) = unit(s, "planner") else { return }
                 // Read first: `frames[h]?.units = <expr reading frames>` begins the write before the read (exclusivity).

@@ -1,0 +1,318 @@
+import SwiftUI
+import AppKit
+
+struct UnitWorkspace: View {
+    @Environment(AirshipStore.self) private var store
+    let term: TermTarget
+    private var terminalMode: Bool { store.terminalModes[term.id] == true }
+    private var unit: Unit? { store.units.first { $0.0 == term.host && $0.1.displayName == term.target }?.1 }
+    var body: some View {
+        Group {
+            if terminalMode { TerminalPane(term: term) }
+            else { ChatPane(term: term, chat: store.chat) }
+        }
+        .task(id: "\(term.id)|\(terminalMode)|\(store.chatVisible)|\(store.termGeneration)") {
+            guard !Task.isCancelled, store.terminal?.id == term.id else { return }
+            store.chat.close()
+            guard store.chatVisible else { return }
+            await ensureSession()
+            guard !Task.isCancelled, store.terminal?.id == term.id, !terminalMode, store.chatVisible else { return }
+            await store.chat.open(term, store: store)
+            await store.chat.readDialog(term, blocked: unit?.blocked, store: store)
+        }
+        .task(id: unit?.blocked?.fingerprint) {
+            guard !terminalMode else { return }
+            await store.chat.readDialog(term, blocked: unit?.blocked, store: store)
+        }
+        .onDisappear { if store.terminal?.id == term.id { store.chat.close() } }
+    }
+    private func ensureSession() async {
+        guard store.sessions[term.id] == nil, let unit else { return }
+        let session = SessionLaunch(CreateState(kind: unit.roleName, name: unit.displayName, host: term.host, runtime: unit.runtime ?? "", cwd: unit.dir ?? "", model: ModelSelection(model: unit.model ?? "", effort: unit.effort ?? "", context: unit.ctx_limit.map(String.init) ?? "")))
+        session.target = term; session.markSubmitted(); store.sessions[term.id] = session
+        let pair = await store.sessionRoster(term.host)
+        session.roster = pair.0; session.defaults = pair.1
+    }
+}
+
+struct ChatPane: View {
+    @Environment(AirshipStore.self) private var store
+    let term: TermTarget
+    @Bindable var chat: ChatSession
+    @State private var atBottom = true
+    @State private var userScrolling = false
+    @State private var position = ScrollPosition(edge: .bottom)
+    private var activity: String? { store.units.first { $0.0 == term.host && $0.1.displayName == term.target }?.1.activity }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        if chat.history.before != nil {
+                            AButton(chat.paging ? "Loading earlier…" : "Earlier messages", kind: .quiet, size: .sm) { page(proxy) }
+                                .frame(maxWidth: .infinity)
+
+                        }
+                        if chat.loading {
+                            Text("Loading conversation…").textStyle(.small).foregroundStyle(P.text3).padding(.top, 32)
+                        } else if chat.history.items.isEmpty && chat.failure == nil {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("What shall we work on?").font(.system(size: 22, weight: .medium)).foregroundStyle(P.text)
+                                Text("Send a message to get started.").textStyle(.body).foregroundStyle(P.text3)
+                            }.frame(maxWidth: .infinity, minHeight: 200, alignment: .center).padding(.top, 32)
+                        }
+                        ForEach(chat.history.items) { item in
+                            ChatEventRow(item: item, expandedByDefault: store.chatPreviewExpanded) {
+                                Task { await chat.full(item.event, target: term, store: store) }
+                            }.equatable().padding(.bottom, item.event.kind == "tool" ? 6 : item.event.kind == "thinking" ? 8 : 24).id(item.id)
+                        }
+                        Color.clear.frame(height: 1).id("chat-bottom")
+                    }
+                    .scrollTargetLayout()
+                    .frame(maxWidth: 720, alignment: .leading)
+                    .padding(.horizontal, 28).padding(.top, 28).padding(.bottom, 12)
+                    .frame(maxWidth: .infinity)
+                }
+                .clipped()
+                .padding(.top, 1)
+                .scrollPosition($position)
+                .defaultScrollAnchor(.bottom, for: .initialOffset)
+                .defaultScrollAnchor(chat.history.browsing ? nil : .bottom, for: .sizeChanges)
+                .onScrollPhaseChange { _, phase in
+                    userScrolling = phase == .interacting || phase == .tracking || phase == .decelerating
+                    if phase == .idle && atBottom && chat.history.pending == 0 { chat.history.browsing = false }
+                }
+                .onScrollGeometryChange(for: ChatScrollGeometry.self) { geometry in
+                    ChatScrollGeometry(offset: geometry.contentOffset.y, bottom: geometry.contentSize.height - geometry.visibleRect.maxY < 48, top: geometry.visibleRect.minY < 50)
+                } action: { old, new in
+                    atBottom = new.bottom
+                    if userScrolling && new.offset < old.offset - 2 && !new.bottom { chat.history.browsing = true }
+                    if userScrolling && new.top && !old.top && chat.history.browsing { page(proxy) }
+                }
+                .onChange(of: chat.history.revision) { _, _ in
+                    if store.mock, let anchor = store.chatPreviewAnchor {
+                        position.scrollTo(id: anchor, anchor: .top)
+                    } else if !chat.history.browsing {
+                        position.scrollTo(edge: .bottom)
+                    }
+                }
+                .overlay(alignment: .bottom) {
+                    if chat.history.browsing {
+                        AButton("Jump to latest" + (chat.history.pending > 0 ? " · \(chat.history.pending)" : ""), kind: .secondary, size: .sm) {
+                            Task { await chat.latest(term, store: store); position.scrollTo(edge: .bottom) }
+                        }.padding(.bottom, 8)
+                    }
+                }
+            }
+            dock
+        }
+        .background(P.canvas)
+        .clipped()
+        .accessibilityLabel("Conversation with \(term.title)")
+    }
+    private func page(_ proxy: ScrollViewProxy) {
+        guard !chat.paging, chat.history.before != nil else { return }
+        let anchor = chat.history.items.first?.id
+        Task {
+            await chat.earlier(term, store: store)
+            if let anchor { proxy.scrollTo(anchor, anchor: .top) }
+        }
+    }
+    private var dock: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if let dialog = chat.dialog {
+                DialogCard(host: term.host, target: term.target, blocked: dialog)
+            }
+            if let failure = chat.dialogFailure {
+                ErrorBlock(message: failure.error?.message ?? "Could not read dialog", hint: failure.error?.hint ?? "Open Terminal to answer there.", command: "airship " + Shell.join(CLIArgs.full(["dialog", term.target], host: term.host)))
+            }
+            if let failure = chat.sendFailure {
+                ErrorBlock(message: failure.error?.message ?? "Message was not sent", hint: failure.error?.hint ?? "Your draft is preserved. Try again when the unit is ready.", command: "airship " + Shell.join(CLIArgs.full(chat.failedSendCommand, host: term.host)))
+            }
+            if let failure = chat.failure {
+                ErrorBlock(message: failure.error?.message ?? "Could not load conversation", hint: failure.error?.hint ?? "Check the host connection and try again.", command: "airship " + Shell.join(CLIArgs.full(chat.command, host: term.host)))
+                AButton("Retry", kind: .quiet, size: .sm) { Task { await chat.open(term, store: store) } }
+            } else if chat.ended {
+                HStack {
+                    Text("Conversation disconnected").textStyle(.caption).foregroundStyle(P.text3)
+                    AButton("Reconnect", kind: .quiet, size: .sm) { Task { await chat.open(term, store: store) } }
+                }
+            }
+            if chat.sending { Text("Sending…").textStyle(.caption).foregroundStyle(P.text3) }
+            if activity == "working" || activity == "starting" || activity == "refreshing" {
+                HStack(spacing: 6) {
+                    Circle().fill(P.accent).frame(width: 5, height: 5)
+                    Text(activity == "working" ? "Working" : activity == "starting" ? "Starting" : "Refreshing context").textStyle(.caption).foregroundStyle(P.text3)
+                    Spacer()
+                    // Stop is the existing lifecycle action; there is no interrupt command in the CLI.
+                    AButton("Stop", kind: .quiet, size: .sm) {
+                        if let unit = store.units.first(where: { $0.0 == term.host && $0.1.displayName == term.target })?.1 { UnitActions.stop(term.host, unit, store) }
+                    }
+                }
+            }
+            VStack(spacing: 0) {
+                ChatPrompt(text: $chat.draft, autofocus: ShellState.shared.terminalAutofocus, enabled: !chat.sending && store.sessions[term.id]?.busy != true, onSend: { chat.send(term, store: store) })
+                    .frame(height: min(144, max(60, CGFloat(chat.draft.components(separatedBy: "\n").count) * 20 + 24)))
+                    .padding(.horizontal, 14).padding(.top, 8)
+                HStack(alignment: .bottom, spacing: 4) {
+                    if let session = store.sessions[term.id] { SessionBar(session: session, composer: true).frame(maxWidth: .infinity, alignment: .leading) }
+                    AIconButton("arrow.up", size: .md, active: !chat.draft.isEmpty, help: "Send message · Return (Shift Return for a new line)") { chat.send(term, store: store) }
+                        .disabled(chat.loading || chat.sending || chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.sessions[term.id]?.busy == true)
+                        .padding(.trailing, 10).padding(.bottom, 10)
+                }
+            }
+            .background(P.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .stroked(P.borderStrong, radius: 16)
+            Text("⇧⏎ New line").font(.system(size: 10)).foregroundStyle(P.text3).frame(maxWidth: .infinity)
+        }
+        .frame(maxWidth: 720).padding(.horizontal, 24).padding(.top, 10).padding(.bottom, 12)
+        .frame(maxWidth: .infinity).background(P.canvas)
+    }
+}
+private struct ChatScrollGeometry: Equatable { var offset: CGFloat; var bottom: Bool; var top: Bool }
+
+struct ChatEventRow: View, Equatable {
+    let item: ChatItem
+    var expandedByDefault = false
+    var onFull: () -> Void = {}
+    @State private var outputWidth: CGFloat = 300
+    @State private var expanded: Bool
+    init(item: ChatItem, expandedByDefault: Bool = false, onFull: @escaping () -> Void = {}) {
+        self.item = item; self.expandedByDefault = expandedByDefault; self.onFull = onFull
+        _expanded = State(initialValue: expandedByDefault && item.event.tool?.category == "edit")
+    }
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.item == rhs.item && lhs.expandedByDefault == rhs.expandedByDefault }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            switch item.event.kind {
+            case "user":
+                HStack {
+                    Spacer(minLength: 64)
+                    Text(item.event.text ?? "").font(.system(size: 14)).lineSpacing(4).textSelection(.enabled)
+                        .foregroundStyle(P.text).padding(.horizontal, 16).padding(.vertical, 12)
+                        .background(P.inset, in: RoundedRectangle(cornerRadius: 14, style: .continuous)).stroked(P.border, radius: 14)
+                }
+            case "thinking":
+                VStack(alignment: .leading, spacing: 8) {
+                    AButton(expanded ? "Hide thinking" : "Thinking", kind: .quiet, size: .sm, glyph: expanded ? .chevronDown : .chevronRight) { expanded.toggle() }
+                    if expanded { MarkdownBlocks(blocks: item.blocks).foregroundStyle(P.text2) }
+                }
+            case "tool": tool
+            case "notice":
+                HStack(spacing: 12) {
+                    Rectangle().fill(P.border).frame(height: 1)
+                    Text(item.event.text ?? "Session updated").textStyle(.caption).foregroundStyle(P.text3).fixedSize(horizontal: false, vertical: true)
+                    Rectangle().fill(P.border).frame(height: 1)
+                }.padding(.vertical, 4)
+            default:
+                MarkdownBlocks(blocks: item.blocks)
+            }
+            if item.event.truncated == true { AButton("Load full message", kind: .quiet, size: .sm, action: onFull) }
+        }
+    }
+    private var tool: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button { expanded.toggle() } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: toolGlyph).font(.system(size: 12)).foregroundStyle(P.text3).frame(width: 16)
+                    Text(item.event.tool?.title ?? item.event.tool?.name ?? "Tool call").font(.system(size: 12, design: .monospaced)).foregroundStyle(P.text2).lineLimit(1).truncationMode(.middle)
+                    Spacer(minLength: 4)
+                    Text(toolStatus).textStyle(.caption).foregroundStyle(item.event.tool?.status == "error" ? P.badFg : P.text3)
+                    GlyphView(glyph: expanded ? .chevronDown : .chevronRight, size: .sm).foregroundStyle(P.text3)
+                }.padding(.horizontal, 12).frame(height: 36).contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityLabel("\(item.event.tool?.title ?? "Tool") · \(toolStatus)").accessibilityValue(expanded ? "Expanded" : "Collapsed")
+            if expanded {
+                VStack(alignment: .leading, spacing: 0) {
+                    if !item.diff.isEmpty {
+                        ScrollView(.horizontal) {
+                            VStack(alignment: .leading, spacing: 0) {
+                                ForEach(Array(item.diff.enumerated()), id: \.offset) { _, line in
+                                    Text(line.isEmpty ? " " : line).font(.system(size: 11, design: .monospaced)).textSelection(.enabled)
+                                        .foregroundStyle(addition(line) ? P.okFg : removal(line) ? P.badFg : P.text2)
+                                        .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.vertical, 2)
+                                        .background(addition(line) ? P.okSoft : removal(line) ? P.badSoft : P.inset)
+                                }
+                            }.frame(minWidth: outputWidth, alignment: .leading)
+                        }
+                    }
+                    if let output = item.event.tool?.result?.text, !output.isEmpty {
+                        ScrollView(.horizontal) { Text(output).font(.system(size: 11, design: .monospaced)).foregroundStyle(P.text2).textSelection(.enabled).padding(12) }
+                    }
+                    HStack {
+                        Text(item.event.tool?.name ?? "Tool").textStyle(.caption).foregroundStyle(P.text3)
+                        Spacer()
+                        AButton("Copy", kind: .quiet, size: .sm) { copyText(item.event.tool?.result?.diff ?? item.event.tool?.result?.text ?? "") }
+                    }.padding(.horizontal, 12).padding(.vertical, 4)
+                }.background(P.inset).hairline(.top)
+            }
+        }.background(P.surface, in: RoundedRectangle(cornerRadius: 8)).stroked(P.border, radius: 8)
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { outputWidth = $0 }
+    }
+    private func addition(_ line: String) -> Bool { line.hasPrefix("+") && !line.hasPrefix("+++") }
+    private func removal(_ line: String) -> Bool { line.hasPrefix("-") && !line.hasPrefix("---") }
+    private var toolStatus: String {
+        switch item.event.tool?.status { case "running": return "Running"; case "error": return "Failed"; case "ok": return "Done"; default: return "Tool" }
+    }
+    private var toolGlyph: String {
+        switch item.event.tool?.category {
+        case "shell": return "terminal"; case "edit": return "pencil.line"; case "read": return "doc.text"; case "search": return "magnifyingglass"; case "web": return "globe"; case "task": return "arrow.triangle.branch"; case "plan": return "list.bullet"; default: return "wrench"
+        }
+    }
+}
+
+struct MarkdownBlocks: View {
+    let blocks: [ChatBlock]
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(blocks) { block in
+                if block.kind.hasPrefix("code:") {
+                    VStack(alignment: .leading, spacing: 0) {
+                        HStack {
+                            Text(String(block.kind.dropFirst(5))).textStyle(.caption).foregroundStyle(P.text3)
+                            Spacer()
+                            AButton("Copy code", kind: .quiet, size: .sm) { copyText(block.text) }
+                        }.padding(.horizontal, 12).padding(.vertical, 4)
+                        ScrollView(.horizontal) {
+                            Text(block.text).font(.system(size: 12, design: .monospaced)).foregroundStyle(P.text).textSelection(.enabled).padding(12)
+                        }
+                    }.background(P.inset, in: RoundedRectangle(cornerRadius: 8)).stroked(P.border, radius: 8)
+                } else {
+                    Text(block.rich).font(.system(size: block.kind == "h1" ? 21 : block.kind == "h2" ? 17 : block.kind == "h3" ? 15 : 14, weight: block.kind.hasPrefix("h") ? .semibold : .regular))
+                        .lineSpacing(5).foregroundStyle(P.text).tint(P.accentText).textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+    }
+}
+
+
+/// Keep the conversation toolbar short enough to retain New and Search in a narrow window.
+struct ChatUnitMenu: View {
+    @Environment(AirshipStore.self) private var store
+    let term: TermTarget
+    let unit: Unit
+    @State private var details = false
+    var body: some View {
+        AIconMenu(symbol: "ellipsis", help: "Unit actions") {
+            Button(store.explorerOpen ? "Hide Explorer" : "Show Explorer") { store.toggleExplorer() }
+            Button("Details") { details = true }
+            Divider()
+            Button("Restart") { store.perform(["restart", unit.displayName], host: term.host) }
+            Menu("Move To") {
+                ForEach(store.hosts.filter { $0 != term.host }, id: \.self) { host in
+                    Button(store.label(host)) { store.sheet = .move(PendingMove(source: MoveSource(host: term.host, name: unit.displayName), to: host)) }
+                }
+            }.disabled(!unit.isDraggable || store.hosts.count < 2)
+            Button("Stop") { UnitActions.stop(term.host, unit, store) }
+        }
+        .popover(isPresented: $details, arrowEdge: .bottom) { PanelUnitDetails(host: term.host, unit: unit) }
+        .onChange(of: ShellState.shared.detailsRequest) { _, request in
+            if request == .unit(host: term.host, name: unit.displayName) {
+                ShellState.shared.detailsRequest = nil; details = true
+            }
+        }
+    }
+}

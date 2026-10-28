@@ -169,6 +169,7 @@ struct ShellMenus: Commands {
                     Button(theme.name) { ThemeState.shared.choose(theme.id) }
                 }
             }
+            item(.chatMode)
             item(.toggleTerminal, title: store.terminal == nil ? "Show Terminal" : "Hide Terminal")
             item(.toggleExplorer, title: store.explorerOpen ? "Hide Explorer" : "Show Explorer")
             item(.reconnect)
@@ -391,19 +392,29 @@ struct ShellToolbar: ToolbarContent {
 
     var body: some ToolbarContent {
         let shell = ShellState.shared
+        if let target = store.terminal {
+            ToolbarItem(placement: .primaryAction) {
+                ASegmented(["Chat", "Terminal"], selection: Binding(get: { store.terminalModes[target.id] == true ? "Terminal" : "Chat" }, set: { store.terminalModes[target.id] = $0 == "Terminal" }), size: .sm)
+                    .frame(width: 148).help(Shortcuts.help("Switch Chat / Terminal", .chatMode))
+            }.airshipToolbarChrome()
+        }
         if let t = store.terminal, let u = store.units.first(where: { $0.0 == t.host && $0.1.displayName == t.target })?.1 {
             ToolbarItemGroup(placement: .primaryAction) {
-                AIconButton("sidebar.right", active: store.explorerOpen, help: Shortcuts.help("Explorer", .toggleExplorer)) { store.toggleExplorer() }.tourAnchor(.details)
-                UnitDetailsButton(host: t.host, unit: u).buttonStyle(AIconStyle())
-                AIconButton("arrow.clockwise", help: Shortcuts.help("Restart", .restart)) { store.perform(["restart", u.displayName], host: t.host) }
-                AIconMenu(symbol: "arrow.right.square", help: Shortcuts.help("Move to another host", .move)) {
-                    ForEach(store.hosts.filter { $0 != t.host }, id: \.self) { h in
-                        Button(store.label(h)) { store.sheet = .move(PendingMove(source: MoveSource(host: t.host, name: u.displayName), to: h)) }
+                if store.terminalModes[t.id] == true {
+                    AIconButton("sidebar.right", active: store.explorerOpen, help: Shortcuts.help("Explorer", .toggleExplorer)) { store.toggleExplorer() }.tourAnchor(.details)
+                    UnitDetailsButton(host: t.host, unit: u).buttonStyle(AIconStyle())
+                    AIconButton("arrow.clockwise", help: Shortcuts.help("Restart", .restart)) { store.perform(["restart", u.displayName], host: t.host) }
+                    AIconMenu(symbol: "arrow.right.square", help: Shortcuts.help("Move to another host", .move)) {
+                        ForEach(store.hosts.filter { $0 != t.host }, id: \.self) { h in
+                            Button(store.label(h)) { store.sheet = .move(PendingMove(source: MoveSource(host: t.host, name: u.displayName), to: h)) }
+                        }
                     }
+                    .disabled(!u.isDraggable || store.hosts.count < 2)
+                    .help(Shortcuts.help("Move to another host", .move))
+                    AIconButton("stop.circle", help: Shortcuts.help("Stop", .stop) + " · press again to confirm") { UnitActions.stop(t.host, u, store) }
+                } else {
+                    ChatUnitMenu(term: t, unit: u).tourAnchor(.details)
                 }
-                .disabled(!u.isDraggable || store.hosts.count < 2)
-                .help(Shortcuts.help("Move to another host", .move))
-                AIconButton("stop.circle", help: Shortcuts.help("Stop", .stop) + " · press again to confirm") { UnitActions.stop(t.host, u, store) }
             }.airshipToolbarChrome()
         } else if store.terminal == nil, shell.page == .needsYou, ShellActions.recommendations(store).count >= 2 {
             ToolbarItem(placement: .primaryAction) {

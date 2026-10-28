@@ -3,7 +3,7 @@ import SwiftUI
 /// Compact interaction matrix, captured without moving the pointer or stealing keyboard focus.
 struct ControlStatesPreview: View {
     private let states: [(String, APreviewState)] = [("Rest", .normal), ("Hover", .hover), ("Pressed", .pressed), ("Disabled", .normal), ("Keyboard", .focus)]
-    private let rows = ["Primary", "Secondary", "Ghost", "Destructive", "Icon", "Field", "Multiline", "Select", "Tabs", "Switch", "Checkbox", "Radio", "Disclosure", "Count", "Session"]
+    private let rows = ["Primary", "Secondary", "Ghost", "Destructive", "Icon", "Field", "Multiline", "Select", "Tabs", "Switch", "Checkbox", "Radio", "Disclosure", "Count", "Session", "Chat mode", "Prompt"]
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("Controls").textStyle(.title).foregroundStyle(P.text)
@@ -33,6 +33,8 @@ struct ControlStatesPreview: View {
         case "Field": AField(text: .constant("planner"))
         case "Multiline": ATextArea(text: .constant("A short goal"), lines: 2...2)
         case "Select": APopup(value: "Studio", items: [AMenuItem("Studio") {}])
+        case "Chat mode": ASegmented(["Chat", "Terminal"], selection: .constant("Chat"), size: .sm)
+        case "Prompt": ChatPrompt(text: .constant("A short goal"), onSend: {}).frame(height: 48).background(P.surface).stroked(P.borderStrong)
         case "Tabs": ASegmented(["One", "Two"], selection: .constant("One"))
         case "Switch": ASwitch("On", isOn: .constant(true))
         case "Checkbox": ACheck("Keep", isOn: .constant(true))

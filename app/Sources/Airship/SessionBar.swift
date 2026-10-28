@@ -14,6 +14,7 @@ struct SessionWorkspace: View {
 struct SessionBar: View {
     @Environment(AirshipStore.self) private var store
     @Bindable var session: SessionLaunch
+    var composer = false
     @State private var chooser: String?
     @State private var folder = ""
     @State private var model = ModelSelection()
@@ -24,7 +25,7 @@ struct SessionBar: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.x6) {
-            if session.expanded || !session.submitted {
+            if composer || session.expanded || !session.submitted {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: Space.x4) {
                         chip(session.state.kind.capitalized, "kind", editable: session.editable)
@@ -36,7 +37,7 @@ struct SessionBar: View {
                             chip(FileEntry.abbreviated(session.state.cwd.isEmpty ? "~" : session.state.cwd), "folder", editable: session.editable && session.state.kind != "lane")
                             if !session.state.runtime.isEmpty { chip(modelLabel, "model", editable: !session.busy) }
                         }
-                        if session.submitted {
+                        if session.submitted && !composer {
                             AIconButton(.chevronDown, size: .sm, help: "Collapse session details") { session.expanded = false }
                         }
                     }.padding(.horizontal, Space.x12)
@@ -78,8 +79,8 @@ struct SessionBar: View {
             if session.laneOpen { laneInputs.padding(.horizontal, Space.x20).padding(.bottom, Space.x8) }
         }
         .padding(.vertical, session.submitted && !session.expanded ? 0 : Space.x6)
-        .hairline(.bottom)
-        .background(P.canvas)
+        .overlay(alignment: .bottom) { if !composer { Hairline() } }
+        .background(composer ? Color.clear : P.canvas)
         .overlay(alignment: .topLeading) {
             if session.previewPopover {
                 runtimeMenu.padding(Space.x6).frame(width: 210).background(P.raised, in: RoundedRectangle(cornerRadius: Radius.r3))

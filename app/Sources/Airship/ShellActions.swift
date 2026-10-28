@@ -44,6 +44,7 @@ import AppKit
         case .tour: return s.onboarding == nil
         case .snoozeEvacuate: return s.evacuateOffer != nil
         case .undoPermission: return st.undoLive && !st.fieldFocused
+        case .chatMode: return s.terminal != nil
         case .focusTerminal, .toggleExplorer: return s.terminal != nil
         case .copyCommand: return s.toast?.command != nil
         case .nextUnit, .previousUnit, .unitN: return s.sheet == nil && !s.settingsOpen && !PreviewWindow.ownsScopedKeys && !s.units.isEmpty
@@ -148,6 +149,7 @@ import AppKit
             if s.terminal != nil { s.closeTerminal() }
             else if let last = st.lastTerminal { s.openTerminal(last.host, last.target, title: last.title) }
             else if let (h, u) = visualUnits(s).first { s.openTerminal(h, u.displayName) }
+        case .chatMode: if let target = s.terminal { s.terminalModes[target.id] = !(s.terminalModes[target.id] == true) }
         case .toggleExplorer: if s.terminal != nil { s.toggleExplorer() }
         case .fontBigger: adjustFont(1)
         case .fontSmaller: adjustFont(-1)
@@ -174,6 +176,7 @@ import AppKit
         case .openTerminal:
             if case .pane? = st.selection, let key = st.panel.id { st.activate(key, s, focusTerminal: true) }
             else if let (h, u) = currentUnit(s) { st.activate(RowID.unit(host: h, name: u.displayName).key, s, focusTerminal: true) }
+            if let target = s.terminal { s.terminalModes[target.id] = true }
             NotificationCenter.default.post(name: .airshipFocusTerminal, object: nil)
         case .sendMessage: if let (h, u) = currentUnit(s) { s.sheet = .send(h, u) }
         case .details:

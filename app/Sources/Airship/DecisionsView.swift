@@ -177,6 +177,7 @@ struct DialogCard: View {
                     Button("Open Terminal") {
                         let row: RowID = adoptFirst ? .pane(host: host, ref: target) : .unit(host: host, name: target)
                         ShellState.shared.activate(row.key, store, focusTerminal: true)
+                        if let t = store.terminal { store.terminalModes[t.id] = true }
                     }
                         .buttonStyle(.airship())
                         .help("Answer in the terminal")

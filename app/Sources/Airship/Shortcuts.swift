@@ -105,7 +105,7 @@ enum ShortcutMenu: String, CaseIterable {
 
 enum ShortcutID: String, CaseIterable {
     // Global
-    case palette, shortcuts, settings, new, newOrchestrator, newLane, newAgent, addHost, reconnect, close, closeWindow, toggleTerminal, toggleExplorer
+    case chatMode, palette, shortcuts, settings, new, newOrchestrator, newLane, newAgent, addHost, reconnect, close, closeWindow, toggleTerminal, toggleExplorer
     case filter, focusList, focusTerminal, unitN, hostN, nextUnit, previousUnit, nextDecision, previousDecision, acceptAll, copyCommand
     case fontBigger, fontSmaller, fontReset, escape, undoPermission, tour, appearance, snoozeEvacuate
     // List (unit)
@@ -153,6 +153,7 @@ struct Shortcut: Identifiable, Hashable {
 
 enum Shortcuts {
     static let all: [Shortcut] = [
+        Shortcut(id: .chatMode, title: "Switch Chat / Terminal", chord: Chord("J", [.command, .shift]), scope: .global, menu: .view),
         // Global (§8.2)
         Shortcut(id: .palette, title: "Search", chord: Chord("K"), scope: .global, menu: .go),
         Shortcut(id: .shortcuts, title: "Keyboard Shortcuts", chord: Chord("/"), scope: .global, menu: .help),

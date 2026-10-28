@@ -63,6 +63,11 @@ struct Toast {
     var pendingSession: SessionLaunch?
     var sessions: [String: SessionLaunch] = [:]
     var terminal: TermTarget?
+    var terminalModes: [String: Bool] = [:]
+    var chatVisible = true
+    var chatPreviewExpanded = false
+    var chatPreviewAnchor: String?
+    var chat = ChatSession()
     var termEnded = false
     var termGeneration = 0
     var sheet: AppSheet?
@@ -255,8 +260,18 @@ struct Toast {
         let generation = toastGeneration
         if !value.error { Task { try? await Task.sleep(nanoseconds: UInt64(duration * 1_000_000_000)); if generation == toastGeneration { toast = nil } } }
     }
-    func openTerminal(_ host: String, _ target: String, title: String? = nil) { pendingSession = nil; terminal = TermTarget(host: host, target: target, title: title ?? target); termEnded = false }
-    func closeTerminal() { pendingSession = nil; terminal = nil; termEnded = false }
+    func openTerminal(_ host: String, _ target: String, title: String? = nil) {
+        let id = host + "|" + target
+        if terminal?.id != id { chat.close(); chat.draft = "" }
+        if terminalModes[id] == nil {
+            let unit = units.first { $0.0 == host && $0.1.displayName == target }?.1
+            let shell = frames[host]?.other?.contains { $0.paneRef == target } == true
+            if shell || (unit != nil && unit?.runtime?.isEmpty != false) { terminalModes[id] = true }
+        }
+        pendingSession = nil
+        terminal = TermTarget(host: host, target: target, title: title ?? target); termEnded = false
+    }
+    func closeTerminal() { chat.close(); pendingSession = nil; terminal = nil; termEnded = false }
     func toggleExplorer() { explorerOpen.toggle(); if !mock { UserDefaults.standard.set(explorerOpen, forKey: "explorerOpen") } }
     /// The open unit's folder when it runs on this Mac; the Explorer marks it.
     var terminalFolder: String? {
@@ -360,9 +375,11 @@ struct Toast {
     }
     func wake() { feed?.restart(); perform(["tick"]) }
     func visibility(_ visible: Bool, locked: Bool = false) {
+        chatVisible = visible && !locked
+        if !chatVisible { chat.close() }
         let desired = IntervalPolicy.desired(visible: visible, locked: locked)
         if let feed { feed.setInterval(desired) } else { feedInterval = desired }
     }
     func refresh() { feed?.refresh() }
-    func shutdown() { launchID = UUID(); feed?.stop(); notifier.flush(); PowerWatch.releaseAssertion() }
+    func shutdown() { chat.close(); launchID = UUID(); feed?.stop(); notifier.flush(); PowerWatch.releaseAssertion() }
 }
