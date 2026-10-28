@@ -149,6 +149,8 @@ import AppKit
             Screen(name: "palette-query", kind: .window, note: "⌘K ranking a query", prepare: { $0.paletteQuery = "plan"; $0.paletteOpen = true }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "palette-empty", kind: .window, note: "⌘K with no matches", prepare: { $0.paletteQuery = "qzx"; $0.paletteOpen = true }) { s in AnyView(RootView().environment(s)) },
             // Sheets
+            Screen(name: "shortcuts-chat", kind: .sheet(.wide), note: "Conversation keyboard reference") { s in sheet(ShortcutsSheet(initialFilter: "conversation").environment(s)) },
+            Screen(name: "palette-chat", kind: .window, note: "Conversation commands and catalog caps", prepare: { s in openUnit(s, "build-auth"); s.paletteQuery = "conversation"; s.paletteOpen = true }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "shortcuts", kind: .sheet(.wide), note: "⌘/ keyboard reference and the status legend") { s in sheet(ShortcutsSheet().environment(s)) },
             Screen(name: "permissions", kind: .sheet(.standard), note: "Permissions for a host on Asks first") { s in let h = firstHost(s); return sheet(PermissionsSheet(host: h, mode: s.permissions(h)?.mode).environment(s)) },
             Screen(name: "permissions-unattended", kind: .sheet(.standard), note: "Permissions for an unattended host") { s in let h = s.hosts.first { s.permissions($0)?.mode == "unattended" } ?? firstHost(s); return sheet(PermissionsSheet(host: h, mode: s.permissions(h)?.mode).environment(s)) },
@@ -443,6 +445,10 @@ import AppKit
                         "nativeAppearance": w.appearance?.name.rawValue ?? "system", "appAppearance": NSApp.appearance?.name.rawValue ?? "system",
                         "highContrast": env["AIRSHIP_PREVIEW_CONTRAST"] == "high", "accessibilityContrast": NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast, "tourStep": GuidedTour.shared.step ?? -1,
                         "paletteOpen": store.paletteOpen, "settingsTab": store.settingsTab, "terminal": store.terminal?.target ?? "", "views": views,
+                        "chatDraft": store.chat.draft, "chatBrowsing": store.chat.history.browsing,
+                        "selectedTool": store.chat.selectedToolID ?? "", "terminalMode": store.terminal.map { store.terminalModes[$0.id] == true } ?? false,
+                        "responder": String(describing: type(of: w.firstResponder as Any)),
+                        "explorerOpen": store.explorerOpen,
                         "mockCalls": (store.cli as? MockCLI)?.calls ?? []]
                     if let data = try? JSONSerialization.data(withJSONObject: trace, options: [.prettyPrinted, .sortedKeys]) {
                         try? data.write(to: URL(fileURLWithPath: out).deletingPathExtension().appendingPathExtension("json"))
@@ -481,7 +487,7 @@ import AppKit
         let codes: [String: UInt16] = ["a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9,
             "b": 11, "q": 12, "w": 13, "e": 14, "r": 15, "y": 16, "t": 17, "1": 18, "2": 19, "3": 20, "4": 21, "6": 22,
             "5": 23, "=": 24, "9": 25, "7": 26, "-": 27, "8": 28, "0": 29, "o": 31, "u": 32, "i": 34, "p": 35,
-            "return": 36, "l": 37, "j": 38, "k": 40, ";": 41, ",": 43, "/": 44, "n": 45, "m": 46, ".": 47,
+            "[": 33, "]": 30, "return": 36, "l": 37, "j": 38, "k": 40, ";": 41, ",": 43, "/": 44, "n": 45, "m": 46, ".": 47,
             "tab": 48, "space": 49, "delete": 51, "esc": 53, "left": 123, "right": 124, "up": 126, "down": 125]
 
         for (i, step) in script.split(separator: ",").map(String.init).enumerated() {

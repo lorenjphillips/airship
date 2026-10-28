@@ -8,10 +8,11 @@ import AppKit
 struct ShortcutsSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var filter = ""
+    var initialFilter = ""
     /// The body's width; below `oneColumnBelow` the groups stack in one column (a sheet clamped to a narrow window).
     @State private var bodyWidth: CGFloat = 520
     private static let oneColumnBelow: CGFloat = 720
-    private static let capColumn: CGFloat = 104
+    private static let capColumn: CGFloat = 120
     @State private var atBottom = true
     @State private var contentHeight: CGFloat = 0
     @Environment(\.sheetPresenterHeight) private var presenterHeight
@@ -22,12 +23,13 @@ struct ShortcutsSheet: View {
         let q = filter.trimmingCharacters(in: .whitespaces).lowercased()
         func rows(_ list: [Shortcut]) -> [Shortcut] {
             list.filter { !$0.reference && ($0.chord != nil || $0.id == .removeHost) }
-                .filter { q.isEmpty || $0.title.lowercased().contains(q) || $0.keys.joined().lowercased().contains(q) }
+                .filter { q.isEmpty || $0.scope.title.lowercased().contains(q) || (q == "conversation" && [.chatMode, .focusComposer].contains($0.id)) || $0.title.lowercased().contains(q) || $0.keys.joined().lowercased().contains(q) }
         }
         // Small groups balance into two columns without a header ever losing its rows at the fold.
         let navigate: [ShortcutID] = [.filter, .focusList, .focusTerminal, .nextUnit, .previousUnit, .unitN, .hostN, .selectDown, .selectUp, .selectFirst, .selectLast, .cardContext]
         let terminal: [ShortcutID] = [.toggleTerminal, .reconnect, .fontBigger, .fontSmaller, .fontReset]
         let sections: [(String, [Shortcut])] = [
+            ("Conversation", [.focusComposer, .chatMode].map(Shortcuts.find) + Shortcuts.scope(.chat)),
             ("General", Shortcuts.all.filter { ($0.scope == .global || $0.menu == .edit) && !$0.system && [.go, .help, .app, .view, .edit, .none].contains($0.menu) && !navigate.contains($0.id) && !terminal.contains($0.id) }),
             ("Navigate", navigate.map(Shortcuts.find)),
             ("Create", Shortcuts.menu(.file)),
@@ -38,7 +40,10 @@ struct ShortcutsSheet: View {
             ("Terminal", Shortcuts.scope(.terminal) + terminal.map(Shortcuts.find)),
             ("Sheets", Shortcuts.scope(.sheet)),
             ("Palette", Shortcuts.scope(.palette)),
+            ("Explorer", Shortcuts.scope(.explorer)),
             ("Settings", Shortcuts.scope(.settings)),
+            ("Controls", Shortcuts.scope(.controls)),
+            ("Tour", Shortcuts.scope(.tour)),
             ("System", Shortcuts.all.filter(\.system)),
         ]
         var seen: Set<ShortcutID> = []
@@ -50,7 +55,7 @@ struct ShortcutsSheet: View {
 
     var body: some View {
         ASheet("Keyboard shortcuts", width: .wide,
-               info: "Every ⌘ chord here is also in a menu and the ⌘K palette. Keys macOS owns (⌘., ⌘Space, ⌘Tab, ⌃⌘F, ⌥⌘T, ⌘Q, ⌘H, ⌘M, ⇧⌘3/4/5) and text-editing keys (⌘J, ⌥⌘C, ⌘A/Z/X/C/V…) are never bound; ⌘. only ever cancels, and list keys such as ⌘⌫ and ⌘C stay with a text field while one has focus.",
+               info: "Shortcuts apply to the named surface. Find actions in menus, tooltips or Search (⌘K). Text editing keeps its keys. In Terminal, app navigation uses ⌘; other keys pass to the runtime. Approval digits work only outside text fields. Tab reaches controls; Space activates them. ⌘. cancels and passes through in Terminal.",
                onCancel: { dismiss() }) {
             AField(text: $filter, placeholder: "Filter", leading: .search, clearable: true)
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { bodyWidth = $0 }
@@ -82,8 +87,8 @@ struct ShortcutsSheet: View {
             }
         } footer: {
             Spacer(minLength: 0)
-            AButton("Done", kind: .primary, key: "⎋") { dismiss() }
-        }
+            AButton("Done", kind: .primary, key: Shortcuts.key(.sheetCancel)) { dismiss() }
+        }.onAppear { filter = initialFilter }
     }
 
     /// Splits the groups in order, whole, at the boundary that makes the taller column shortest; a header is

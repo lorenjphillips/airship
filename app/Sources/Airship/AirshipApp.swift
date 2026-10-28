@@ -69,17 +69,17 @@ struct ShellMenus: Commands {
     @CommandsBuilder private var edit: some Commands {
         // One Edit › Undo: a focused field keeps its own undo; otherwise the last permission change (30 s, §8.2).
         CommandGroup(replacing: .undoRedo) {
-            let st = ShellState.shared
-            let permission = st.undoLive && !st.fieldFocused
+            let permission = ShellActions.enabled(.undoPermission, store)
             Button(permission ? Shortcuts.find(.undoPermission).title : "Undo") {
-                if ShellState.shared.undoLive && !ShellState.shared.fieldFocused { ShellActions.perform(.undoPermission, store) }
+                if ShellActions.enabled(.undoPermission, store) { ShellActions.perform(.undoPermission, store) }
                 else { NSApp.sendAction(Selector(("undo:")), to: nil, from: nil) }
-            }.keyboardShortcut("z", modifiers: .command)
+            }.chord(Shortcuts.key(.undoPermission))
             Button("Redo") { NSApp.sendAction(Selector(("redo:")), to: nil, from: nil) }.keyboardShortcut("z", modifiers: [.shift, .command])
         }
         CommandGroup(after: .pasteboard) {
             Divider()
             item(.copyCommand)
+            item(.copyLastReply)
         }
     }
 
@@ -132,6 +132,11 @@ struct ShellMenus: Commands {
             Divider()
             item(.focusList)
             item(.focusTerminal)
+            item(.focusComposer)
+            item(.chatLatest)
+            item(.chatEarlier)
+            item(.sessionNext)
+            item(.sessionPrevious)
             Divider()
             item(.nextUnit)
             item(.previousUnit)
@@ -140,14 +145,14 @@ struct ShellMenus: Commands {
                 Divider()
                 ForEach(Array(units.enumerated()), id: \.offset) { i, pair in
                     Button(pair.1.displayName) { ShellActions.perform(.unitN, store, n: i + 1) }
-                        .keyboardShortcut(KeyEquivalent(Character("\(i + 1)")), modifiers: .command)
+                        .keyboardShortcut(KeyEquivalent(Character("\(i + 1)")), modifiers: Shortcuts.find(.unitN).chord!.mods.event)
                 }
             }
             if store.hosts.count > 1 {
                 Divider()
                 ForEach(Array(store.hosts.prefix(7).enumerated()), id: \.offset) { i, h in
                     Button(store.label(h)) { ShellActions.perform(.hostN, store, n: i + 1) }
-                        .keyboardShortcut(KeyEquivalent(Character("\(i + 1)")), modifiers: [.option, .command])
+                        .keyboardShortcut(KeyEquivalent(Character("\(i + 1)")), modifiers: Shortcuts.find(.hostN).chord!.mods.event)
                 }
             }
         }
@@ -170,6 +175,7 @@ struct ShellMenus: Commands {
                 }
             }
             item(.chatMode)
+            item(.toolToggle)
             item(.toggleTerminal, title: store.terminal == nil ? "Show Terminal" : "Hide Terminal")
             item(.toggleExplorer, title: store.explorerOpen ? "Hide Explorer" : "Show Explorer")
             item(.reconnect)

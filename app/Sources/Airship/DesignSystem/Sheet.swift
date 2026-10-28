@@ -124,7 +124,7 @@ struct ASheetActions<Leading: View>: View {
     var cancel = "Cancel"
     let primary: String
     var primaryKind: AButtonKind = .primary
-    var primaryKey: String? = "⌘⏎"
+    var primaryKey: String? = Shortcuts.find(.sheetPrimary).alternates.first
     var disabled = false
     var loading = false
     var disabledReason: String? = nil
@@ -132,21 +132,21 @@ struct ASheetActions<Leading: View>: View {
     let onCancel: () -> Void
     let onPrimary: () -> Void
 
-    init(cancel: String = "Cancel", primary: String, primaryKind: AButtonKind = .primary, primaryKey: String? = "⌘⏎", disabled: Bool = false, loading: Bool = false, disabledReason: String? = nil, @ViewBuilder leading: () -> Leading, onCancel: @escaping () -> Void, onPrimary: @escaping () -> Void) {
+    init(cancel: String = "Cancel", primary: String, primaryKind: AButtonKind = .primary, primaryKey: String? = Shortcuts.find(.sheetPrimary).alternates.first, disabled: Bool = false, loading: Bool = false, disabledReason: String? = nil, @ViewBuilder leading: () -> Leading, onCancel: @escaping () -> Void, onPrimary: @escaping () -> Void) {
         self.cancel = cancel; self.primary = primary; self.primaryKind = primaryKind; self.primaryKey = primaryKey; self.disabled = disabled; self.loading = loading; self.disabledReason = disabledReason; self.leading = leading(); self.onCancel = onCancel; self.onPrimary = onPrimary
     }
 
     var body: some View {
         leading
         Spacer(minLength: Space.x8)
-        AButton(cancel, kind: .secondary, key: "⎋", action: onCancel)
+        AButton(cancel, kind: .secondary, key: Shortcuts.key(.sheetCancel), action: onCancel)
         AButton(primary, kind: primaryKind, key: primaryKey, loading: loading, help: disabled ? disabledReason : nil, action: onPrimary)
             .disabled(disabled)
-            .keyboardShortcut(.return, modifiers: .command)
+            .chord(Shortcuts.find(.sheetPrimary).alternates.first)
     }
 }
 extension ASheetActions where Leading == EmptyView {
-    init(cancel: String = "Cancel", primary: String, primaryKind: AButtonKind = .primary, primaryKey: String? = "⌘⏎", disabled: Bool = false, loading: Bool = false, disabledReason: String? = nil, onCancel: @escaping () -> Void, onPrimary: @escaping () -> Void) {
+    init(cancel: String = "Cancel", primary: String, primaryKind: AButtonKind = .primary, primaryKey: String? = Shortcuts.find(.sheetPrimary).alternates.first, disabled: Bool = false, loading: Bool = false, disabledReason: String? = nil, onCancel: @escaping () -> Void, onPrimary: @escaping () -> Void) {
         self.init(cancel: cancel, primary: primary, primaryKind: primaryKind, primaryKey: primaryKey, disabled: disabled, loading: loading, disabledReason: disabledReason, leading: { EmptyView() }, onCancel: onCancel, onPrimary: onPrimary)
     }
 }

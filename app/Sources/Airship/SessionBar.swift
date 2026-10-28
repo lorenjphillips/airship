@@ -16,6 +16,7 @@ struct SessionBar: View {
     @Bindable var session: SessionLaunch
     var composer = false
     @State private var chooser: String?
+    @State private var lastChooser: String?
     @State private var folder = ""
     @State private var model = ModelSelection()
     @State private var apply = "idle"
@@ -78,6 +79,15 @@ struct SessionBar: View {
             }
             if session.laneOpen { laneInputs.padding(.horizontal, Space.x20).padding(.bottom, Space.x8) }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .airshipSessionChip)) { note in
+            guard let delta = note.object as? Int, !session.busy else { return }
+            let keys = editableChips
+            guard !keys.isEmpty else { return }
+            session.expanded = true
+            let current = (chooser ?? lastChooser).flatMap { keys.firstIndex(of: $0) }
+            let index = current.map { ($0 + delta + keys.count) % keys.count } ?? (delta > 0 ? 0 : keys.count - 1)
+            openChooser(keys[index])
+        }
         .padding(.vertical, session.submitted && !session.expanded ? 0 : Space.x6)
         .overlay(alignment: .bottom) { if !composer { Hairline() } }
         .background(composer ? Color.clear : P.canvas)
@@ -90,19 +100,30 @@ struct SessionBar: View {
     }
 
     private func chip(_ value: String, _ key: String, editable: Bool) -> some View {
-        SessionChip(value: value, editable: editable, help: key.capitalized) {
-            folder = session.state.cwd
-            model = session.state.model
-            if session.submitted, let target = session.target,
-               let unit = store.units.first(where: { $0.0 == target.host && $0.1.displayName == target.target })?.1 {
-                model = ModelSelection(model: unit.model ?? "", effort: unit.effort ?? "", context: unit.ctx_limit.map(String.init) ?? "")
-            }
-            chooser = key
+        SessionChip(value: value, editable: editable, help: Shortcuts.help(key.capitalized + "; previous " + (Shortcuts.key(.sessionPrevious) ?? ""), .sessionNext)) {
+            openChooser(key)
         }
         .frame(maxWidth: key == "folder" ? 116 : key == "model" ? 112 : nil)
         .popover(isPresented: Binding(get: { chooser == key }, set: { if !$0 { chooser = nil; refocus() } }), arrowEdge: .bottom) {
             chooserContent(key)
         }
+    }
+
+    private var editableChips: [String] {
+        if session.busy { return [] }
+        if !session.editable { return session.state.runtime.isEmpty ? [] : ["model"] }
+        if session.state.kind == "lane" { return ["kind", "host"] }
+        return ["kind", "runtime", "host", "folder"] + (session.state.runtime.isEmpty ? [] : ["model"])
+    }
+    private func openChooser(_ key: String) {
+        folder = session.state.cwd
+        model = session.state.model
+        if session.submitted, let target = session.target,
+           let unit = store.units.first(where: { $0.0 == target.host && $0.1.displayName == target.target })?.1 {
+            model = ModelSelection(model: unit.model ?? "", effort: unit.effort ?? "", context: unit.ctx_limit.map(String.init) ?? "")
+        }
+        chooser = key; lastChooser = key
+        if KeyRouter.debug { NSLog("Airship keys: session chip %@", key) }
     }
 
     @ViewBuilder private func chooserContent(_ key: String) -> some View {

@@ -80,10 +80,36 @@ import AppKit
         if s.paletteOpen { return palette(e, s) }
         // ⌘, opens (or fronts) Settings from anywhere, before the terminal's view can take it as a key equivalent.
         if Shortcuts.find(.settings).chord?.match(e) != nil, s.sheet == nil { ShellActions.perform(.settings, s); return nil }
+        // A session chooser may become the key popover window. Adjacent-chip commands still
+        // belong to its conversation, so route them before the main-window responder guard.
+        for id: ShortcutID in [.sessionNext, .sessionPrevious] {
+            if Shortcuts.find(id).chord?.match(e) != nil, ShellActions.enabled(id, s) {
+                ShellActions.perform(id, s); return nil
+            }
+        }
         guard st.mainWindowIsKey, s.sheet == nil, !s.settingsOpen, !PreviewWindow.ownsScopedKeys else { return e }
+        // Route catalog globals once, including before a menu has been opened. Scoped controls
+        // and the terminal retain everything outside this explicit set of app navigation.
+        let terminalOwned: Set<ShortcutID> = [.fontBigger, .fontSmaller, .fontReset]
+        for sc in Shortcuts.all where sc.scope == .global && !sc.system && !terminalOwned.contains(sc.id) && sc.chord?.mods.contains(.command) == true {
+            if st.terminalFocused && !Shortcuts.terminalAppActions.contains(sc.id) { continue }
+            if let n = sc.chord?.match(e), ShellActions.enabled(sc.id, s) { ShellActions.perform(sc.id, s, n: n); return nil }
+        }
+        if st.explorerFocused { return e }
         let modsOnly = Mods(e.modifierFlags.intersection(.deviceIndependentFlagsMask))
         if !st.fieldFocused && !st.terminalFocused && modsOnly.isEmpty && [123, 124].contains(e.keyCode),
            SidebarTree.disclose(e.keyCode == 124, s) { return nil }
+        if !st.terminalFocused && !st.sidebarFocused && ShellActions.chatLive(s) {
+            for id in Shortcuts.chatCommands + [.stop] where Shortcuts.find(id).chord?.match(e) != nil {
+                // IME composition must finish before Command Return can submit.
+                if id == .chatSend, let text = NSApp.keyWindow?.firstResponder as? NSTextView, text.hasMarkedText() { return e }
+                if ShellActions.enabled(id, s) { ShellActions.perform(id, s); return nil }
+                if id == .chatSend { return nil }
+            }
+        }
+        if !st.terminalFocused, st.armed != nil, e.keyCode == 53 || Shortcuts.cancelChord.match(e) != nil {
+            ShellActions.disarm(s); return nil
+        }
         if st.fieldFocused {
             // The field owns everything except the global menu chords, which the menu bar already handles.
             return e
@@ -106,11 +132,13 @@ import AppKit
             if let c = Shortcuts.find(.fontBigger).chord, c.match(e) != nil { return e }
             if let c = Shortcuts.find(.fontSmaller).chord, c.match(e) != nil { return e }
             if let c = Shortcuts.find(.fontReset).chord, c.match(e) != nil { return e }
-            for sc in Shortcuts.all where (sc.scope == .global || sc.scope == .list || sc.scope == .needsYou) && !sc.system && !sc.reference && sc.id != .escape {
+            for sc in Shortcuts.all where Shortcuts.terminalAppActions.contains(sc.id) && !sc.system && !sc.reference {
                 if let c = sc.chord, let n = c.match(e), ShellActions.enabled(sc.id, s) || sc.scope == .global { ShellActions.perform(sc.id, s, n: n); return nil }
             }
             return e
         }
+        // Conversation controls own bare arrows, Space and approval digits.
+        if ShellActions.chatLive(s) && !st.sidebarFocused && (st.chatToolFocused || Shortcuts.find(.chatOption).chord?.match(e) != nil) { return e }
         // The window has the keyboard: list, needs-you and digit chords route here; menu chords stay with the menu bar.
         // ⎋ goes to a toast or the search first.
         let navigation: Set<ShortcutID> = [.selectDown, .selectUp, .selectFirst, .selectLast]
@@ -144,7 +172,7 @@ import AppKit
         case (126, .command): s.paletteIndex = 0; s.paletteArmed = nil; return nil
         case (125, .command): s.paletteIndex = max(0, Palette.results(s).count - 1); s.paletteArmed = nil; return nil
         case (36, []): Palette.run(s); return nil
-        case (36, .command): Palette.run(s); if s.sheet == nil { s.paletteOpen = true }; return nil
+        case (36, .command): Palette.run(s, keepOpen: true); return nil
         default: return e
         }
     }

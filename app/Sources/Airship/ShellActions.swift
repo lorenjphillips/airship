@@ -37,20 +37,26 @@ import AppKit
 
     static func enabled(_ id: ShortcutID, _ s: AirshipStore) -> Bool {
         let st = ShellState.shared
-        let listLive = st.listFocused(s) || st.terminalFocused
+        let listLive = st.listFocused(s) && !st.terminalFocused && !st.explorerFocused
         switch id {
         case .reconnect: return true
         case .close, .closeWindow, .palette, .shortcuts, .settings, .new, .newOrchestrator, .newLane, .newAgent, .addHost, .toggleTerminal, .fontBigger, .fontSmaller, .fontReset, .focusList, .filter, .appearance: return true
         case .tour: return s.onboarding == nil
         case .snoozeEvacuate: return s.evacuateOffer != nil
-        case .undoPermission: return st.undoLive && !st.fieldFocused
-        case .chatMode: return s.terminal != nil
+        case .undoPermission: return st.undoLive && !st.fieldFocused && !st.terminalFocused && !st.explorerFocused
+        case .chatMode, .focusComposer: return s.terminal != nil
+        case .chatSend: return chatLive(s) && !s.chat.loading && !s.chat.sending && s.sessions[s.terminal!.id]?.busy != true && !s.chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        case .chatLatest: return chatLive(s) && !s.chat.loading
+        case .chatEarlier: return chatLive(s) && s.chat.history.before != nil && !s.chat.paging
+        case .copyLastReply: return chatLive(s) && lastReply(s) != nil
+        case .toolToggle: return chatLive(s) && s.chat.history.items.contains { $0.event.kind == "tool" }
+        case .sessionNext, .sessionPrevious: return chatLive(s) && s.terminal.flatMap { s.sessions[$0.id] }.map { !$0.busy } == true
         case .focusTerminal, .toggleExplorer: return s.terminal != nil
-        case .copyCommand: return s.toast?.command != nil
+        case .copyCommand: return !st.terminalFocused && s.toast?.command != nil
         case .nextUnit, .previousUnit, .unitN: return s.sheet == nil && !s.settingsOpen && !PreviewWindow.ownsScopedKeys && !s.units.isEmpty
         case .hostN: return s.sheet == nil && !s.settingsOpen && !PreviewWindow.ownsScopedKeys && !s.hosts.isEmpty
-        case .nextDecision, .previousDecision: return !s.decisions.isEmpty
-        case .acceptAll: return recommendations(s).count >= 2
+        case .nextDecision, .previousDecision: return !st.terminalFocused && !s.decisions.isEmpty
+        case .acceptAll: return !st.terminalFocused && recommendations(s).count >= 2
         case .accept: return listLive && s.sheet == nil && canAcceptCurrent(s) && !isUnitSelected
         case .details:
             let pane: Bool = { if case .pane? = st.selection { return true }; return false }()
@@ -58,13 +64,20 @@ import AppKit
         case .openTerminal:
             let pane: Bool = { if case .pane? = st.selection { return true }; return false }()
             return listLive && s.sheet == nil && (pane || currentUnit(s) != nil)
-        case .sendMessage, .restart, .rename, .copyName, .stop, .closeToHistory, .modelContext: return listLive && s.sheet == nil && currentUnit(s) != nil
+        case .stop: return (listLive || chatLive(s)) && s.sheet == nil && currentUnit(s) != nil
+        case .sendMessage, .restart, .rename, .copyName, .closeToHistory, .modelContext: return listLive && s.sheet == nil && currentUnit(s) != nil
         case .refreshContext, .autoNudges: return listLive && s.sheet == nil && currentUnit(s)?.1.caps?.refresh == true
         case .move: return listLive && s.sheet == nil && currentUnit(s)?.1.isDraggable == true && s.hosts.count > 1
         case .removeHost: return listLive && s.sheet == nil && currentHost(s).map { h in s.inventory.first { $0.id == h }?.isLocal != true } == true
         case .permissions, .hostModels, .doctor, .reap, .evacuate: return listLive && s.sheet == nil && currentHost(s) != nil
         default: return false
         }
+    }
+    static func chatLive(_ s: AirshipStore) -> Bool {
+        s.terminal != nil && s.terminalModes[s.terminal!.id] != true && s.sheet == nil && !s.settingsOpen && !PreviewWindow.ownsScopedKeys
+    }
+    static func lastReply(_ s: AirshipStore) -> String? {
+        s.chat.history.items.last { $0.event.kind == "assistant" && $0.event.text?.isEmpty == false }?.event.text
     }
     private static var isUnitSelected: Bool { if case .unit? = ShellState.shared.selection { return true }; return false }
     static func recommendations(_ s: AirshipStore) -> [(String, Decision)] { s.decisions.filter { !$0.1.isMoving && $0.1.recommendation?.isEmpty == false } }
@@ -149,6 +162,21 @@ import AppKit
             if s.terminal != nil { s.closeTerminal() }
             else if let last = st.lastTerminal { s.openTerminal(last.host, last.target, title: last.title) }
             else if let (h, u) = visualUnits(s).first { s.openTerminal(h, u.displayName) }
+        case .focusComposer:
+            guard let target = s.terminal else { return }
+            st.terminalAutofocus = true; s.terminalModes[target.id] = false
+            DispatchQueue.main.async { NotificationCenter.default.post(name: .airshipFocusTerminal, object: nil) }
+        case .chatSend: if let target = s.terminal, enabled(id, s) { s.chat.send(target, store: s) }
+        case .copyLastReply: if chatLive(s), let text = lastReply(s) { copyText(text) }
+        case .chatLatest, .chatEarlier, .toolToggle:
+            if enabled(id, s) {
+                if id == .toolToggle, !s.chat.history.items.contains(where: { $0.id == s.chat.selectedToolID && $0.event.kind == "tool" }) {
+                    s.chat.selectedToolID = s.chat.history.items.last(where: { $0.event.kind == "tool" })?.id
+                }
+                NotificationCenter.default.post(name: .airshipChatAction, object: id)
+            }
+        case .sessionNext, .sessionPrevious:
+            if enabled(id, s) { NotificationCenter.default.post(name: .airshipSessionChip, object: id == .sessionNext ? 1 : -1) }
         case .chatMode: if let target = s.terminal { s.terminalModes[target.id] = !(s.terminalModes[target.id] == true) }
         case .toggleExplorer: if s.terminal != nil { s.toggleExplorer() }
         case .fontBigger: adjustFont(1)

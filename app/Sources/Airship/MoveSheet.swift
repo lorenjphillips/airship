@@ -55,7 +55,7 @@ struct MoveSheet: View {
         } footer: {
             ASheetActions(primary: state.afterBlockers ? "Move after it finishes" : "Move",
                           disabled: checking || busy || checkedWhen != state.when || !state.canMove, loading: busy, disabledReason: disabledReason,
-                          leading: { AButton("Check again", kind: .quiet, key: "⌘R", loading: checking && state.report != nil) { Task { await check() } }.chord("⌘R").padding(.leading, -Space.x12) },
+                          leading: { AButton("Check again", kind: .quiet, key: Shortcuts.key(.sheetCheckAgain), loading: checking && state.report != nil) { Task { await check() } }.chord(Shortcuts.key(.sheetCheckAgain)).padding(.leading, -Space.x12) },
                           onCancel: { dismiss() }, onPrimary: { Task { await move() } })
         }
         .background { ShortcutKey("1") { state.when = "idle" }; ShortcutKey("2") { state.when = "now" } }

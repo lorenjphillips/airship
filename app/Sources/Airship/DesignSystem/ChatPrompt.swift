@@ -84,7 +84,7 @@ final class PromptTextView: NSTextView {
     }
     override func keyDown(with event: NSEvent) {
         let flags = event.modifierFlags.intersection([.shift, .option, .command, .control])
-        if [36, 76].contains(event.keyCode), flags.isEmpty, !hasMarkedText() { onSend?(); return }
+        if (Shortcuts.composerReturn.match(event) != nil || (event.keyCode == 76 && flags.isEmpty)), !hasMarkedText() { onSend?(); return }
         super.keyDown(with: event)
     }
     override func draw(_ dirtyRect: NSRect) {

@@ -9,6 +9,7 @@ struct ExplorerPane: View {
     @State private var expanded: Set<String> = []
     @State private var children: [String: [FileEntry]] = [:]
     @State private var selection = Set<String>()
+    @FocusState private var keyboardFocused: Bool
 
     private let home = NSHomeDirectory()
 
@@ -25,9 +26,9 @@ struct ExplorerPane: View {
                         Text(FileEntry.abbreviated(root)).font(.system(size: 11, weight: .semibold)).foregroundStyle(P.text2).textCase(nil).lineLimit(1).truncationMode(.head)
                         Spacer(minLength: 4)
                         AIconMenu(help: "Explorer options") {
-                            Button((showHidden ? "✓ " : "") + "Show Hidden Files") { showHidden.toggle() }
+                            Button((showHidden ? "✓ " : "") + "Show Hidden Files") { showHidden.toggle() }.help(Shortcuts.help("Show hidden files", .explorerHidden))
                             Button("Reveal the Unit’s Folder") { selection = Set(cwd.map { [$0] } ?? []); expandAncestors(); if let cwd { proxy.scrollTo(cwd, anchor: .center) } }
-                                .disabled(cwd == nil)
+                                .disabled(cwd == nil).help(Shortcuts.help("Reveal unit folder", .explorerOrigin))
                         }
                     }
                 }
@@ -46,6 +47,15 @@ struct ExplorerPane: View {
                 guard let path = paths.first else { return }
                 if isDir(path) { toggle(path) } else { NSWorkspace.shared.open(URL(fileURLWithPath: path)) }
             }
+            .focused($keyboardFocused)
+            .onChange(of: keyboardFocused) { _, focused in ShellState.shared.explorerFocused = focused }
+            .onDisappear { ShellState.shared.explorerFocused = false }
+            .onChord(Shortcuts.key(.explorerOpen)!) { if let path = selection.sorted().first { if isDir(path) { toggle(path) } else { NSWorkspace.shared.open(URL(fileURLWithPath: path)) } } }
+            .onChord(Shortcuts.key(.explorerInsert)!) { insertSelection() }
+            .onChord(Shortcuts.key(.explorerCopy)!) { if !selection.isEmpty { copyText(selection.sorted().joined(separator: "\n")) } }
+            .onChord(Shortcuts.key(.explorerReveal)!) { if !selection.isEmpty { NSWorkspace.shared.activateFileViewerSelecting(selection.sorted().map { URL(fileURLWithPath: $0) }) } }
+            .onChord(Shortcuts.key(.explorerHidden)!) { showHidden.toggle() }
+            .onChord(Shortcuts.key(.explorerOrigin)!) { reveal(proxy) }
             .onAppear { reveal(proxy) }
             .onChange(of: cwd) { reveal(proxy) }
         }
@@ -98,16 +108,23 @@ struct ExplorerPane: View {
         }
     }
 
+    /// Inserts every selected path into the open unit, in the mode it is showing (the ⌘-key twin of the menu item).
+    private func insertSelection() {
+        guard !selection.isEmpty, let target = store.terminal else { return }
+        let destination: FileDestination = store.terminalModes[target.id] == true ? .terminal : .chat
+        Task { await store.insertFiles(selection.sorted().map { URL(fileURLWithPath: $0) }, target: target, destination: destination) }
+    }
+
     private func items(for paths: [String], primary path: String) -> [AMenuItem] {
         let url = URL(fileURLWithPath: path)
         var out: [AMenuItem] = []
-        if store.terminal != nil { out.append(AMenuItem("Insert Path in Session") { guard let target = store.terminal else { return }
+        if store.terminal != nil { out.append(AMenuItem("Insert Path in Session", key: Shortcuts.key(.explorerInsert)) { guard let target = store.terminal else { return }
             let destination: FileDestination = store.terminalModes[target.id] == true ? .terminal : .chat
             Task { await store.insertFiles(paths.map { URL(fileURLWithPath: $0) }, target: target, destination: destination) } }) }
         if isDir(path) { out.append(AMenuItem("New Agent Here…") { store.newAgent(in: path) }) }
-        else { out.append(AMenuItem("Open") { NSWorkspace.shared.open(url) }) }
-        out.append(AMenuItem("Reveal in Finder", separatorBefore: true) { NSWorkspace.shared.activateFileViewerSelecting([url]) })
-        out.append(AMenuItem("Copy Path") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(path, forType: .string) })
+        else { out.append(AMenuItem("Open", key: Shortcuts.key(.explorerOpen)) { NSWorkspace.shared.open(url) }) }
+        out.append(AMenuItem("Reveal in Finder", key: Shortcuts.key(.explorerReveal), separatorBefore: true) { NSWorkspace.shared.activateFileViewerSelecting([url]) })
+        out.append(AMenuItem("Copy Path", key: Shortcuts.key(.explorerCopy)) { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(path, forType: .string) })
         return out
     }
 

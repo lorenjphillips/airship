@@ -6,6 +6,9 @@ import AppKit
 // chords after checking the first responder, so nothing is ever taken from a text field or the agent.
 
 extension Notification.Name {
+    /// Requests for the visible conversation; receivers never attach a runtime.
+    static let airshipChatAction = Notification.Name("airshipChatAction")
+    static let airshipSessionChip = Notification.Name("airshipSessionChip")
     static let airshipFocusTerminal = Notification.Name("airshipFocusTerminal")
     static let airshipFocusList = Notification.Name("airshipFocusList")
     static let airshipFocusFilter = Notification.Name("airshipFocusFilter")
@@ -78,6 +81,10 @@ struct Chord: Hashable, CustomStringConvertible {
         let typed = (e.charactersIgnoringModifiers ?? "").lowercased()
         if let range = digitRange { if let n = Int(typed), range.contains(n) { return n }; return nil }
         switch key {
+        case ".": return typed == "." || typed == ">" ? 0 : nil
+        case ",": return typed == "," || typed == "<" ? 0 : nil
+        case "[": return typed == "[" || typed == "{" ? 0 : nil
+        case "]": return typed == "]" || typed == "}" ? 0 : nil
         case "=": return typed == "=" || typed == "+" ? 0 : nil
         case "-": return typed == "-" || typed == "_" ? 0 : nil
         default: return typed == key.lowercased() ? 0 : nil
@@ -89,9 +96,10 @@ struct Chord: Hashable, CustomStringConvertible {
 
 /// Where a shortcut is live (§8.1 rule 4 and §8.3).
 enum ShortcutScope: String, CaseIterable {
-    case global, list, rows, needsYou, terminal, sheet, palette, settings
+    case global, chat, list, rows, needsYou, terminal, sheet, palette, settings, controls, tour, explorer
     var title: String {
         switch self {
+        case .explorer: return "Explorer"; case .chat: return "Conversation"; case .controls: return "Controls"; case .tour: return "Tour"
         case .global: return "General"; case .list: return "List"; case .rows: return "Panes & history"; case .needsYou: return "Needs you"; case .terminal: return "Terminal"
         case .sheet: return "Sheets"; case .palette: return "Palette"; case .settings: return "Settings"
         }
@@ -108,6 +116,10 @@ enum ShortcutID: String, CaseIterable {
     case chatMode, palette, shortcuts, settings, new, newOrchestrator, newLane, newAgent, addHost, reconnect, close, closeWindow, toggleTerminal, toggleExplorer
     case filter, focusList, focusTerminal, unitN, hostN, nextUnit, previousUnit, nextDecision, previousDecision, acceptAll, copyCommand
     case fontBigger, fontSmaller, fontReset, escape, undoPermission, tour, appearance, snoozeEvacuate
+    // Conversation; plain keys remain local to the focused control.
+    case focusComposer, chatSend, chatNewline, chatLatest, chatEarlier, toolToggle, copyLastReply, sessionNext, sessionPrevious, chatOption
+    case explorerOpen, explorerInsert, explorerCopy, explorerReveal, explorerHidden, explorerOrigin
+    case controlActivate, controlMenu, tourNext, tourBack, tourClose
     // List (unit)
     case openTerminal, sendMessage, details, modelContext, refreshContext, autoNudges, restart, rename, move, copyName, stop, closeToHistory
     case selectDown, selectUp, selectFirst, selectLast, cardContext
@@ -144,6 +156,8 @@ struct Shortcut: Identifiable, Hashable {
     var system = false
     /// Not implemented in this build; shown nowhere (kept so the table stays the spec's).
     var reference = false
+    /// An intentional menu-only action must explain why it has no dedicated chord.
+    var noKeyReason: String? = nil
 
     var keys: [String] { (chord.map { [$0.description] } ?? []) + alternates }
     var key: String? { chord?.description }
@@ -154,6 +168,27 @@ struct Shortcut: Identifiable, Hashable {
 enum Shortcuts {
     static let all: [Shortcut] = [
         Shortcut(id: .chatMode, title: "Switch Chat / Terminal", chord: Chord("J", [.command, .shift]), scope: .global, menu: .view),
+        Shortcut(id: .focusComposer, title: "Focus Composer", chord: Chord("L", [.shift, .command]), scope: .global, menu: .go),
+        Shortcut(id: .chatSend, title: "Send", chord: Chord("⏎"), scope: .chat, alternates: ["⏎"], bindsInMenu: false),
+        Shortcut(id: .chatNewline, title: "New Line", chord: Chord("⏎", .shift), scope: .chat, bindsInMenu: false),
+        Shortcut(id: .chatLatest, title: "Jump to Latest", chord: Chord("↓", [.option, .shift, .command]), scope: .chat, menu: .go),
+        Shortcut(id: .chatEarlier, title: "Earlier History", chord: Chord("↑", [.option, .shift, .command]), scope: .chat, menu: .go),
+        Shortcut(id: .toolToggle, title: "Expand / Collapse Tool", chord: Chord("L", [.control, .command]), scope: .chat, menu: .view),
+        Shortcut(id: .copyLastReply, title: "Copy Last Reply", chord: Chord("C", [.control, .shift, .command]), scope: .chat, menu: .edit),
+        Shortcut(id: .sessionNext, title: "Next Session Chip", chord: Chord("]", [.shift, .command]), scope: .chat, menu: .go),
+        Shortcut(id: .sessionPrevious, title: "Previous Session Chip", chord: Chord("[", [.shift, .command]), scope: .chat, menu: .go),
+        Shortcut(id: .chatOption, title: "Approval Option 1–9", chord: Chord("1–9", []), scope: .chat, bindsInMenu: false),
+        Shortcut(id: .controlActivate, title: "Activate Focused Control", chord: Chord("␣", []), scope: .controls, alternates: ["⏎"], bindsInMenu: false),
+        Shortcut(id: .controlMenu, title: "Navigate Open Menu", chord: Chord("↓", []), scope: .controls, alternates: ["↑", "⎋ closes"], bindsInMenu: false),
+        Shortcut(id: .tourNext, title: "Next Tour Step", chord: Chord("⏎", []), scope: .tour, alternates: ["→"], bindsInMenu: false),
+        Shortcut(id: .tourBack, title: "Previous Tour Step", chord: Chord("←", []), scope: .tour, bindsInMenu: false),
+        Shortcut(id: .tourClose, title: "Close Tour", chord: Chord("⎋", []), scope: .tour, alternates: ["⌘."], bindsInMenu: false),
+        Shortcut(id: .explorerOpen, title: "Open File or Folder", chord: Chord("O"), scope: .explorer, alternates: ["⏎"], bindsInMenu: false),
+        Shortcut(id: .explorerInsert, title: "Insert Path in Session", chord: Chord("⏎"), scope: .explorer, bindsInMenu: false),
+        Shortcut(id: .explorerCopy, title: "Copy Path", chord: Chord("C"), scope: .explorer, bindsInMenu: false),
+        Shortcut(id: .explorerReveal, title: "Reveal in Finder", chord: Chord("R", [.shift, .command]), scope: .explorer, bindsInMenu: false),
+        Shortcut(id: .explorerHidden, title: "Show Hidden Files", chord: Chord(".", [.shift, .command]), scope: .explorer, bindsInMenu: false),
+        Shortcut(id: .explorerOrigin, title: "Reveal Unit Folder", chord: Chord("O", [.control, .command]), scope: .explorer, bindsInMenu: false),
         // Global (§8.2)
         Shortcut(id: .palette, title: "Search", chord: Chord("K"), scope: .global, menu: .go),
         Shortcut(id: .shortcuts, title: "Keyboard Shortcuts", chord: Chord("/"), scope: .global, menu: .help),
@@ -211,7 +246,7 @@ enum Shortcuts {
         Shortcut(id: .doctor, title: "Doctor", chord: Chord("D", [.shift, .command]), scope: .list, menu: .host),
         Shortcut(id: .reap, title: "Reap Finished Lanes", chord: Chord("⌫", [.option, .command]), scope: .list, menu: .host),
         Shortcut(id: .evacuate, title: "Evacuate…", chord: Chord("E", [.option, .command]), scope: .list, menu: .host),
-        Shortcut(id: .removeHost, title: "Remove…", chord: nil, scope: .list, menu: .host, destructive: true),
+        Shortcut(id: .removeHost, title: "Remove…", chord: nil, scope: .list, menu: .host, destructive: true, noKeyReason: "Infrequent removal; use Host menu or palette."),
         // Other panes, history and move rows
         Shortcut(id: .rowPrimary, title: "Open", chord: Chord("⏎", []), scope: .rows, bindsInMenu: false),   // attach · resume · retry · finish
         Shortcut(id: .paneAdopt, title: "Adopt pane", chord: Chord("⏎"), scope: .rows, bindsInMenu: false),
@@ -248,12 +283,26 @@ enum Shortcuts {
         Shortcut(id: .toggleSidebar, title: "Toggle Sidebar", chord: Chord("S", [.control, .command]), scope: .global, bindsInMenu: false, system: true),
     ]
 
+    /// App navigation that deliberately crosses terminal focus. Everything else passes through.
+    static let terminalAppActions: Set<ShortcutID> = [
+        .palette, .shortcuts, .settings, .new, .newOrchestrator, .newLane, .newAgent, .addHost,
+        .close, .closeWindow, .reconnect, .toggleTerminal, .chatMode, .toggleExplorer, .focusComposer,
+        .filter, .focusList, .focusTerminal, .unitN, .hostN, .nextUnit, .previousUnit,
+        .tour, .appearance,
+    ]
+    static var composerReturn: Chord { Chord(find(.chatSend).alternates[0], []) }
+    static let chatCommands: [ShortcutID] = [.chatSend, .chatLatest, .chatEarlier, .toolToggle, .copyLastReply, .sessionNext, .sessionPrevious]
+
     /// ⌘.: the system's Cancel. Sheets, the palette, toasts, armed confirms and the selection all treat it as ⎋.
     static let cancelChord = Chord(".")
 
     static func find(_ id: ShortcutID) -> Shortcut { all.first { $0.id == id }! }
     /// The key cap for tooltips and palette rows ("⌥⌘N"); nil when the action has no key.
     static func key(_ id: ShortcutID) -> String? { find(id).key }
+    static func digitKey(_ id: ShortcutID, _ digit: Int) -> String? {
+        guard let chord = find(id).chord, chord.digitRange?.contains(digit) == true else { return nil }
+        return Chord(String(digit), chord.mods).description
+    }
     /// Tooltip form: "Reconnect  ⌘R".
     static func help(_ label: String, _ id: ShortcutID) -> String { KeyCap.help(label, key(id)) }
     static func menu(_ menu: ShortcutMenu) -> [Shortcut] { all.filter { $0.menu == menu && !$0.reference } }
@@ -278,6 +327,6 @@ enum Shortcuts {
         Chord("H", .control), Chord("T", .control), Chord("O", .control), Chord("Y", .control), Chord("L", .control), Chord("V", .control),
         Chord("A"), Chord("Z"), Chord("Z", [.shift, .command]), Chord("X"), Chord("C"), Chord("V"), Chord("E"), Chord("G"), Chord("J"), Chord("T", [.shift, .command]),
         Chord("C", [.option, .command]), Chord("V", [.option, .command]), Chord("V", [.option, .shift, .command]), Chord(";"), Chord(":", [.shift, .command]),
-        Chord("B"), Chord("U"), Chord("⏎"), Chord("."),
+        Chord("B"), Chord("U"), Chord("←", [.shift, .command]), Chord("→", [.shift, .command]), Chord("↑", [.shift, .command]), Chord("↓", [.shift, .command]), Chord("⏎"), Chord("."),
     ]
 }

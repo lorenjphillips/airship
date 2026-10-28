@@ -1,8 +1,10 @@
 """The menu bar's conflict audit: `AIRSHIP_DUMP_MENU=1` prints every item with its key and exits non-zero on a
 duplicate key equivalent. Runs against the debug binary when one has been built (`swift build`); skips otherwise.
 Mock mode starts no CLI, tmux server or agent, and `HOME` is a throwaway directory."""
-from tests import bootstrap  # noqa: F401
 from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tests import bootstrap  # noqa: F401
 import os
 import json
 import shutil
@@ -49,6 +51,14 @@ class MenuAuditTests(unittest.TestCase):
         self.assertEqual(keyed.get("Unit › Stop"), "⌃⌘.")
         self.assertEqual(keyed.get("Help › Take the Tour"), "⌘T")
         self.assertEqual(keyed.get("View › Appearance › Dark"), "⌃⌘3")
+        self.assertEqual(keyed.get("Go › Focus Composer"), "⇧⌘L")
+        self.assertEqual(keyed.get("View › Switch Chat / Terminal"), "⇧⌘J")
+        self.assertEqual(keyed.get("Go › Jump to Latest"), "⌥⇧⌘↓")
+        self.assertEqual(keyed.get("Go › Earlier History"), "⌥⇧⌘↑")
+        self.assertEqual(keyed.get("View › Expand / Collapse Tool"), "⌃⌘L")
+        self.assertEqual(keyed.get("Edit › Copy Last Reply"), "⌃⇧⌘C")
+        self.assertEqual(keyed.get("Go › Next Session Chip"), "⇧⌘]")
+        self.assertEqual(keyed.get("Go › Previous Session Chip"), "⇧⌘[")
         self.assertNotIn("⌥⌘C", keyed.values())
         self.assertNotIn("⌥⌘T", keyed.values())
         self.assertNotIn("⌘J", keyed.values())
@@ -97,6 +107,80 @@ class MenuAuditTests(unittest.TestCase):
                 self.assertEqual(calls[0][0], command)
                 flag = "--text" if command == "answer" else "--choose"
                 self.assertEqual(calls[0][calls[0].index(flag) + 1], value)
+
+    def _chat_keys(self, screen, keys):
+        exe = binary()
+        if exe is None:
+            self.skipTest("no built Airship binary")
+        with tempfile.TemporaryDirectory(prefix="airship-chat-keys-") as home:
+            image = Path(home) / "chat.png"
+            env = {**os.environ, "HOME": home, "CFFIXED_USER_HOME": home, "AIRSHIP_HOME": home + "/.airship",
+                   "AIRSHIP_MOCK": "1", "AIRSHIP_PREVIEW": "1", "AIRSHIP_PREVIEW_SCREEN": screen,
+                   "AIRSHIP_SIZE": "small", "AIRSHIP_KEYS": keys, "AIRSHIP_PREVIEW_TRACE": "1",
+                   "AIRSHIP_DEBUG_KEYS": "1", "AIRSHIP_SNAPSHOT_DELAY": "5", "AIRSHIP_SNAPSHOT": str(image)}
+            run = subprocess.run([str(exe)], cwd=APP, env=env, stdin=subprocess.DEVNULL,
+                                 capture_output=True, text=True, timeout=20)
+            self.assertEqual(run.returncode, 0, run.stderr[-3000:])
+            trace = json.loads(image.with_suffix(".json").read_text())
+            trace["debugLog"] = run.stderr
+            return trace
+
+    def test_focus_composer_from_terminal(self):
+        trace = self._chat_keys("chat-terminal", "cmd+shift+l,t:Draft")
+        self.assertFalse(trace["terminalMode"])
+        self.assertEqual(trace["chatDraft"], "Draft")
+        self.assertFalse(any(c and c[0] in {"start", "stop", "attach"} for c in trace["mockCalls"]))
+
+    def test_chat_command_return_sends_once(self):
+        trace = self._chat_keys("chat-long", "cmd+shift+l,t:Draft,cmd+return")
+        sends = [c for c in trace["mockCalls"] if c and c[0] == "send"]
+        self.assertEqual(len(sends), 1)
+        self.assertEqual(sends[0][sends[0].index("--text") + 1], "Draft")
+        self.assertEqual(trace["chatDraft"], "")
+
+    def test_chat_digits_type_into_composer(self):
+        trace = self._chat_keys("chat-dialog", "cmd+shift+l,1,2")
+        self.assertEqual(trace["chatDraft"], "12")
+        self.assertFalse(any(c and c[0] == "dialog" and "--choose" in c for c in trace["mockCalls"]))
+
+    def test_chat_history_keys_keep_draft(self):
+        trace = self._chat_keys("chat-long", "cmd+shift+l,t:Draft,cmd+opt+shift+up")
+        pages = [c for c in trace["mockCalls"] if c and c[0] == "transcript" and "--before" in c]
+        self.assertEqual(len(pages), 1)
+        self.assertEqual(trace["chatDraft"], "Draft")
+        self.assertTrue(trace["chatBrowsing"])
+
+    def test_chat_keys_pass_through_terminal(self):
+        trace = self._chat_keys("chat-terminal", "cmd+ctrl+l,cmd+opt+shift+up,cmd+ctrl+.")
+        self.assertTrue(trace["terminalMode"])
+        self.assertEqual(trace["selectedTool"], "")
+        self.assertFalse(any(c and (c[0] in {"send", "stop"} or "--before" in c) for c in trace["mockCalls"]))
+
+    def test_tool_shortcut_selects_loaded_tool(self):
+        trace = self._chat_keys("chat-long", "cmd+ctrl+l")
+        self.assertTrue(trace["selectedTool"])
+        self.assertFalse(any(c and c[0] in {"send", "stop", "start"} for c in trace["mockCalls"]))
+
+    def test_next_previous_unit_from_composer(self):
+        trace = self._chat_keys("chat-long", "cmd+shift+l,cmd+opt+down,cmd+opt+up")
+        self.assertEqual(trace["terminal"], "build-auth")
+
+    def test_chat_terminal_toggle_round_trip(self):
+        trace = self._chat_keys("chat-long", "cmd+shift+j,cmd+shift+j")
+        self.assertFalse(trace["terminalMode"])
+        self.assertEqual(trace["terminal"], "build-auth")
+        self.assertFalse(any(c and c[0] in {"start", "stop", "attach"} for c in trace["mockCalls"]))
+
+    def test_stop_cancel_keeps_composer_draft(self):
+        trace = self._chat_keys("chat-long", "cmd+shift+l,t:Draft,cmd+ctrl+.,esc")
+        self.assertEqual(trace["chatDraft"], "Draft")
+        self.assertFalse(any(c and c[0] == "stop" for c in trace["mockCalls"]))
+
+    def test_adjacent_session_chip_choosers(self):
+        trace = self._chat_keys("session-fresh", "cmd+shift+],cmd+shift+],cmd+shift+[")
+        chips = [line.rsplit(" ", 1)[-1] for line in trace["debugLog"].splitlines() if "Airship keys: session chip " in line]
+        self.assertEqual(chips, ["kind", "runtime", "kind"])
+        self.assertFalse(any(c and c[0] in {"start", "stop", "send"} for c in trace["mockCalls"]))
 
     def _assert_tour(self, screen, keys, step, palette):
         exe = binary()

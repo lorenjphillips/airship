@@ -73,7 +73,7 @@ enum PaletteLayout {
 /// Every action as a palette entry with its key cap (§3.18). Groups, in the order shown with an empty query:
 /// CREATE · NEEDS YOU · UNITS · HOSTS · OTHER PANES · HISTORY (search only) · AIRSHIP.
 @MainActor enum Palette {
-    static let groups = ["Create", "Needs you", "Units", "Hosts", "Shells", "History", "Airship"]
+    static let groups = ["Conversation", "Create", "Needs you", "Units", "Hosts", "Shells", "History", "Airship"]
 
     static func commands(_ s: AirshipStore) -> [PaletteCommand] {
         var c: [PaletteCommand] = []
@@ -82,7 +82,8 @@ enum PaletteLayout {
             guard let name = role.name else { continue }
             c.append(PaletteCommand(id: "role-\(name)", group: "Create", title: "\(name.capitalized) \(q)", subtitle: "lane", keywords: q, mark: .plus) { s.perform(["lane", name, q, "--host", "auto"]) })
         }
-        for (kind, key) in [("orchestrator", "⇧⌘N"), ("lane", "⌃⌘N"), ("agent", "⌥⌘N")] {
+        for (kind, id): (String, ShortcutID) in [("orchestrator", .newOrchestrator), ("lane", .newLane), ("agent", .newAgent)] {
+            let key = Shortcuts.key(id)
             c.append(PaletteCommand(id: "new-\(kind)", group: "Create", title: "New \(kind)", keywords: "create start", key: key, mark: .plus) { s.beginNew(kind) })
         }
         c.append(PaletteCommand(id: "add-host", group: "Create", title: "Add machine…", keywords: "host ssh remote", key: Shortcuts.key(.addHost), mark: .plus) { s.sheet = .addHost })
@@ -97,7 +98,7 @@ enum PaletteLayout {
         for (i, (host, unit)) in ShellActions.visualUnits(s).enumerated() {
             let name = unit.displayName, label = s.label(host)
             let mark = PaletteMark.status(ActivityInfo(unit.activity, reason: unit.reason, since: unit.since, runtime: unit.runtime, staleNote: s.isStale(host) ? "Host not reporting" : nil))
-            c.append(PaletteCommand(id: "attach-\(host):\(name)", group: "Units", title: name, subtitle: label, keywords: "\(unit.roleName) open terminal attach \(unit.activity ?? "")", key: i < 9 ? "⌘\(i + 1)" : nil, mark: mark) { s.openTerminal(host, name) })
+            c.append(PaletteCommand(id: "attach-\(host):\(name)", group: "Units", title: name, subtitle: label, keywords: "\(unit.roleName) open terminal attach \(unit.activity ?? "")", key: Shortcuts.digitKey(.unitN, i + 1), mark: mark) { s.openTerminal(host, name) })
             c.append(PaletteCommand(id: "details-\(host):\(name)", group: "Units", title: "Details — \(name)", subtitle: label, searchOnly: true, key: Shortcuts.key(.details)) {
                 ShellState.shared.selection = .unit(host: host, name: name)
                 ShellState.shared.detailsRequest = .unit(host: host, name: name)
@@ -132,24 +133,28 @@ enum PaletteLayout {
                 if pane.adoptable?.in_place == true {
                     c.append(PaletteCommand(id: "adopt-\(host):\(pane.paneRef)", group: "Shells", title: "Adopt — \(pane.title)", subtitle: label, searchOnly: true, key: Shortcuts.key(.sendMessage)) { s.perform(["adopt", pane.paneRef, "--in-place"], host: host) })
                 }
-                c.append(PaletteCommand(id: "attach-pane-\(host):\(pane.paneRef)", group: "Shells", title: "Attach — \(pane.title)", subtitle: label, keywords: pane.last_line ?? "", searchOnly: true, key: "⏎") { s.openTerminal(host, pane.paneRef) })
+                c.append(PaletteCommand(id: "attach-pane-\(host):\(pane.paneRef)", group: "Shells", title: "Attach — \(pane.title)", subtitle: label, keywords: pane.last_line ?? "", searchOnly: true, key: Shortcuts.key(.rowPrimary)) { s.openTerminal(host, pane.paneRef) })
             }
             for e in s.frames[host]?.history ?? [] where e.isResumable {
                 guard let id = e.id else { continue }
-                c.append(PaletteCommand(id: "history-\(host):\(id)", group: "History", title: "Resume \(e.name ?? id)", subtitle: label, searchOnly: true, key: "⏎") {
+                c.append(PaletteCommand(id: "history-\(host):\(id)", group: "History", title: "Resume \(e.name ?? id)", subtitle: label, searchOnly: true, key: Shortcuts.key(.rowPrimary)) {
                     Task { let result = await s.action(["history", "resume", id], host: host); if result.succeeded { s.openTerminal(host, e.name ?? id) } }
                 })
             }
+        }
+        for id in Shortcuts.chatCommands + [.chatMode, .focusComposer, .nextUnit, .previousUnit, .focusList, .focusTerminal, .toggleExplorer] where ShellActions.enabled(id, s) {
+            let sc = Shortcuts.find(id)
+            c.append(PaletteCommand(id: "action-" + id.rawValue, group: sc.scope == .chat ? "Conversation" : "Airship", title: sc.title,
+                                    keywords: "chat conversation composer tool reply session chip navigation", searchOnly: true, key: sc.key) { ShellActions.perform(id, s) })
         }
         if s.terminal != nil {
             c.append(PaletteCommand(id: "reconnect", group: "Airship", title: "Reconnect terminal", key: Shortcuts.key(.reconnect), mark: .info) { s.reconnectTerminal() })
             c.append(PaletteCommand(id: "close-terminal", group: "Airship", title: "Close terminal", subtitle: "the session keeps running", key: Shortcuts.key(.close), mark: .info) { s.closeTerminal() })
         } else if !s.units.isEmpty {
-            c.append(PaletteCommand(id: "toggle-explorer", group: "Airship", title: s.explorerOpen ? "Hide Explorer" : "Show Explorer", keywords: "files folder tree finder drag upload", key: Shortcuts.key(.toggleExplorer), mark: .info) { ShellActions.perform(.toggleExplorer, s) })
             c.append(PaletteCommand(id: "show-terminal", group: "Airship", title: "Show terminal", keywords: "pane attach", searchOnly: true, key: Shortcuts.key(.toggleTerminal), mark: .info) { ShellActions.perform(.toggleTerminal, s) })
         }
         c.append(PaletteCommand(id: "refresh-status", group: "Airship", title: "Refresh status", keywords: "feed reload", searchOnly: true, key: Shortcuts.key(.reconnect), mark: .info) { s.refresh() })
-        c.append(PaletteCommand(id: "settings", group: "Airship", title: "Settings", keywords: "preferences", key: Shortcuts.key(.settings), mark: .info) { s.settingsOpen = true })
+        c.append(PaletteCommand(id: "settings", group: "Airship", title: "Settings", keywords: "preferences", key: Shortcuts.key(.settings), mark: .info) { ShellActions.perform(.settings, s) })
         for tab in SettingsView.panes {
             c.append(PaletteCommand(id: "settings-\(tab)", group: "Airship", title: "Settings: \(tab)", keywords: "preferences", searchOnly: true, mark: .info) { s.settingsTab = tab; s.settingsOpen = true })
         }

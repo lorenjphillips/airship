@@ -17,14 +17,16 @@ final class ShellShortcutTests: XCTestCase {
         for scope in ShortcutScope.allCases {
             var seen: [Chord: ShortcutID] = [:]
             for sc in bound where sc.scope == scope {
-                if let other = seen[sc.chord!] { XCTFail("\(scope): \(sc.id) and \(other) both use \(sc.chord!)") }
-                seen[sc.chord!] = sc.id
+                for chord in sc.chord!.expanded {
+                    if let other = seen[chord] { XCTFail("\(scope): \(sc.id) and \(other) both use \(chord)") }
+                    seen[chord] = sc.id
+                }
             }
         }
         // Global chords are live whenever the list is, so they may not reuse a list, needs-you or terminal chord.
-        let global = Set(bound.filter { $0.scope == .global }.map { $0.chord! })
-        for sc in bound where [.list, .needsYou, .terminal].contains(sc.scope) {
-            XCTAssertFalse(global.contains(sc.chord!), "\(sc.id) (\(sc.scope)) collides with a global \(sc.chord!)")
+        let global = Set(bound.filter { $0.scope == .global }.flatMap { $0.chord!.expanded })
+        for sc in bound where [.chat, .list, .rows, .needsYou, .terminal, .explorer].contains(sc.scope) {
+            for chord in sc.chord!.expanded { XCTAssertFalse(global.contains(chord), "\(sc.id) (\(sc.scope)) collides with a global \(chord)") }
         }
     }
 
@@ -125,9 +127,9 @@ final class ShellShortcutTests: XCTestCase {
 
     /// Every user-facing action has a key (§8.1 rule 6), except the ones the spec leaves to menus by design.
     func testEveryActionHasAKeyUnlessByDesign() {
-        let byDesign: Set<ShortcutID> = [.removeHost]
-        for sc in Shortcuts.all where !sc.reference && !byDesign.contains(sc.id) {
-            XCTAssertNotNil(sc.chord, "\(sc.id) has no key")
+        for sc in Shortcuts.all where !sc.reference {
+            if sc.chord == nil { XCTAssertFalse(sc.noKeyReason?.isEmpty ?? true, "\(sc.id) must explain its intentional lack of a key") }
+            else { XCTAssertNil(sc.noKeyReason, "\(sc.id) has a key and needs no exception") }
         }
     }
 
@@ -178,6 +180,64 @@ final class ShellShortcutTests: XCTestCase {
         XCTAssertNil(state.detailsRequest)
         state.fieldFocused = false
         XCTAssertTrue(ShellActions.enabled(.undoPermission, s))
+        let terminal = state.terminalFocused, explorer = state.explorerFocused
+        defer { state.terminalFocused = terminal; state.explorerFocused = explorer }
+        state.terminalFocused = true
+        XCTAssertFalse(ShellActions.enabled(.undoPermission, s))
+        state.terminalFocused = false; state.explorerFocused = true
+        XCTAssertFalse(ShellActions.enabled(.undoPermission, s))
+    }
+
+    func testConversationKeysAndTerminalBoundary() {
+        XCTAssertEqual(Shortcuts.key(.focusComposer), "⇧⌘L")
+        XCTAssertEqual(Shortcuts.key(.chatMode), "⇧⌘J")
+        XCTAssertEqual(Shortcuts.key(.chatSend), "⌘⏎")
+        XCTAssertEqual(Shortcuts.key(.chatNewline), "⇧⏎")
+        XCTAssertEqual(Shortcuts.key(.chatOption), "1–9")
+        XCTAssertEqual(Shortcuts.find(.chatOption).scope, .chat)
+        XCTAssertEqual(Shortcuts.key(.chooseOption), "1–9")
+        XCTAssertEqual(Shortcuts.key(.sessionNext), "⇧⌘]")
+        XCTAssertEqual(Shortcuts.key(.sessionPrevious), "⇧⌘[")
+        for id in Shortcuts.chatCommands {
+            let sc = Shortcuts.find(id)
+            XCTAssertTrue(sc.chord!.mods.contains(.command))
+            if id != .chatSend { XCTAssertFalse(Shortcuts.textEditing.contains(sc.chord!)) }
+            XCTAssertFalse(Shortcuts.terminalAppActions.contains(id))
+        }
+        for id in Shortcuts.terminalAppActions {
+            let sc = Shortcuts.find(id)
+            XCTAssertEqual(sc.scope, .global)
+            XCTAssertTrue(sc.chord!.mods.contains(.command))
+            XCTAssertFalse(Shortcuts.textEditing.contains(sc.chord!))
+        }
+        for id: ShortcutID in [.stop, .accept, .chatOption, .chooseOption, .copyName, .closeToHistory, .restart] {
+            XCTAssertFalse(Shortcuts.terminalAppActions.contains(id))
+        }
+    }
+
+    func testConversationActionsAreDiscoverable() {
+        for id in Shortcuts.chatCommands where id != .chatSend {
+            XCTAssertNotEqual(Shortcuts.find(id).menu, .none)
+            XCTAssertTrue(Shortcuts.find(id).bindsInMenu)
+        }
+        XCTAssertEqual(Shortcuts.find(.chatSend).scope, .chat, "composer tooltip and palette own Send; list Send Message owns the menu equivalent")
+        XCTAssertEqual(Shortcuts.digitKey(.unitN, 9), "⌘9")
+        XCTAssertNil(Shortcuts.digitKey(.unitN, 10))
+        XCTAssertEqual(Shortcuts.digitKey(.hostN, 7), "⌥⌘7")
+        XCTAssertNil(Shortcuts.digitKey(.hostN, 8), "Zoom is reserved")
+    }
+
+    @MainActor func testChatActionsValidateAgainstVisibleConversation() {
+        let s = AirshipStore(env: ["AIRSHIP_MOCK": "1"])
+        XCTAssertFalse(ShellActions.enabled(.chatSend, s))
+        XCTAssertFalse(ShellActions.enabled(.chatEarlier, s))
+        XCTAssertFalse(ShellActions.enabled(.toolToggle, s))
+        XCTAssertFalse(ShellActions.enabled(.copyLastReply, s))
+        XCTAssertFalse(ShellActions.enabled(.focusComposer, s))
+        s.openTerminal("studio", "planner")
+        XCTAssertTrue(ShellActions.enabled(.focusComposer, s))
+        s.terminalModes[s.terminal!.id] = true
+        for id in Shortcuts.chatCommands { XCTAssertFalse(ShellActions.enabled(id, s), "\(id) must yield to the terminal") }
     }
 
 }

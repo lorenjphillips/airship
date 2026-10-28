@@ -555,7 +555,7 @@ After setup the screen becomes the normal list with the "Nothing running" `Empty
 | ⌘K | Command palette (also from the terminal) |
 | ⌘/ | Keyboard shortcuts |
 | ⌘, | Settings: opens or fronts the Settings window from anywhere, the terminal included |
-| ⌘N | Start orchestrator and focus its runtime prompt |
+| ⌘N | Start an idle orchestrator and focus its composer |
 | ⇧⌘N / ⌃⌘N / ⌥⌘N | New orchestrator / lane / agent |
 | ⌥⇧⌘N | Add machine… |
 | ⌘F | Filter the list (field slides in under the header; ⎋ clears) |
@@ -564,6 +564,11 @@ After setup the screen becomes the normal list with the "Nothing running" `Empty
 | ⇧⌘W | Close the window |
 | ⌃⌘T | Show / hide the terminal pane (reopens the last unit) |
 | ⇧⌘J | Switch Chat / Terminal for the open unit |
+| ⇧⌘L | Focus composer (switches from Terminal to Chat) |
+| ⌥⇧⌘↓ / ⌥⇧⌘↑ | Jump to latest / page earlier chat history |
+| ⌃⌘L | Expand / collapse selected tool (last loaded tool before selection) |
+| ⌃⇧⌘C | Copy last loaded assistant reply |
+| ⇧⌘] / ⇧⌘[ | Next / previous editable session-chip chooser |
 | ⇧⌘E | Show / hide the Explorer (while a terminal is open; ⌘E is Use Selection for Find) |
 | ⌥⌘← / ⌥⌘→ | Focus the list / the terminal |
 | ⌘1–⌘9 | Open unit n's terminal |
@@ -612,7 +617,11 @@ After setup the screen becomes the normal list with the "Nothing running" `Empty
 
 Remove host and Forget-all have no key by design; they are in menus and the palette.
 
-**Terminal focused**: ⌘C / ⌘V copy (OSC 52 for remote) / paste; ⌘K, ⌘W, ⌘R, ⌘= ⌘− ⌘0 and the global table; everything else goes to the agent, including ⌘. (the terminal's interrupt, never routed to an app action).
+**Chat focused**: Return in the composer or ⌘Return sends; ⇧Return inserts a newline. IME composition completes before submission. Approval digits 1–9 belong to the visible card only outside fields. Space activates the focused tool header. Conversation commands are in Go, View and Edit plus the palette and tooltips. The ⌘/ sheet groups them under Conversation.
+
+**Explorer focused**: ⌘O or Return opens the selected file/folder; ⌘Return inserts its path; ⌘C copies the path; ⇧⌘R reveals it in Finder; ⇧⌘. toggles hidden files; ⌃⌘O reveals the unit folder. Context menus/options carry catalog caps or help. Explorer keeps native list selection and disclosure; list-unit commands do not route into it.
+
+**Terminal focused**: ⌘C / ⌘V copy (OSC 52 for remote) / paste and ⌘= ⌘− ⌘0 stay with Ghostty. `Shortcuts.terminalAppActions` explicitly allows app navigation: search, Settings, new, close, reconnect, mode/Explorer toggles, focus, unit/host navigation, tour and appearance. All other keys pass to the runtime, including ⌘., digits, Esc, Control C/R, Stop and chat tool/history/chip keys. List/Needs You menu equivalents are disabled while Terminal owns focus.
 
 **Sheets, palette, Settings**
 
@@ -621,7 +630,7 @@ Remove host and Forget-all have no key by design; they are in menus and the pale
 | ⎋ / ⌘. | Cancel; close the palette |
 | ⏎ / ⌘⏎ | Primary (⌘⏎ when a text area is focused) |
 | ⌘1–⌘4 | Segment in the owning sheet (New: type; Move: when; Appearance: theme); the range is the segment limit |
-| ⌘1–⌘6 | Settings panes (Settings window only) |
+| ⌘1–⌘5 | Settings panes (Settings window only) |
 | Tab / ⇧Tab | Field order |
 | ← → · 1–4 | Segmented control when focused |
 | ← → · Space | Icon picker move / apply |
@@ -686,7 +695,7 @@ Resolutions:
 - Files: `DesignSystem/` (§3, including `AppIconManager.swift` and `AppIconPicker.swift`), `Icon/Mark.swift` (symlinked as `DesignSystem/BrandMark.swift`), `Icon/render.swift`, `Resources/AppIcons/`, `brand/`, `Resources/cli/{airship.pyz,SHA256SUMS,install.sh}` staged by `build.sh` from `dist/`, `Setup.swift` (replaces `Onboarding.swift`), a `Settings` scene with `AppearancePane`.
 - Appearance: legacy `appearance` ∈ {system, light, dark} is retained. `theme` stores a preset id or `sync`, defaulting to `airship-dark`; existing theme/appearance preferences are preserved; `lightTheme` / `darkTheme` store the OS pair. An explicit theme determines native window appearance. `AIRSHIP_THEME` overrides the preset in previews; `AIRSHIP_APPEARANCE` chooses the appearance when synced. Live terminal changes call `setTheme` on the existing Ghostty controller.
 - Selection model: one `PanelSelection` owned by `ShellState.shared.panel`; `ShellState.selection: RowID?` is a view of it (`RowID.key` round-trips: units, panes, history, decisions, hosts and the sidebar pages). The sidebar's `List(selection:)` shows what the detail shows (`ShellState.shownKey`) and selecting a row calls `ShellState.activate`, which drives the detail (a unit or pane opens its terminal, a page shows it). `KeyRouter` routes ↑↓ ⌘↑ ⌘↓ through `PanelSelection.order` (unit and pane rows in visual order) unless the sidebar's outline view is first responder, which moves its own selection; it checks `window.firstResponder` before routing action keys, so the terminal and text fields never see list keys. Previews: `main-selected` plays ↓ ↓ through the router and must differ from `main`.
-- `KeyRouter` holds the single `[Shortcut: Action]` table; menus, context menus, palette caps, tooltips and the ⌘/ sheet are generated from it.
+- `Shortcuts.swift` holds the single action catalog; `KeyRouter` handles focus routing; menus, context menus, palette caps, tooltips and the ⌘/ sheet are generated from it.
 - Identifiers: bundle id `party.airship.app`; every reverse-DNS label derives from it (`party.airship.app.tmux`).
 - Previews: `AIRSHIP_SETUP=<row>`, `AIRSHIP_ICON=<id>`, `AIRSHIP_APPEARANCE`, `AIRSHIP_WIDTH`.
 - Tests: `PaletteTests` asserts every pair in §2.1; `DesignSystemTests.testShellUsesNativeChrome` asserts the window is a `NavigationSplitView` with `SidebarCommands` and the sidebar filter, keeps its title bar, the sidebar is a `.sidebar` `List(selection:)`, and nothing uses `.alert(`; `ShellShortcutTests` asserts the table has no duplicate keys per scope, no duplicate menu equivalents, none from §8.4, the audit's resolutions and a key for every action; `Tests/test_menu.py` runs `AIRSHIP_DUMP_MENU=1` against the built binary; previews fail on `LayoutAssert` violations (a Settings control wider than its column) and when Settings is not 720 wide; an icon test loads all six `Resources/AppIcons/*.icns` and asserts that applying one never touches the bundle (§4.4 explains why Finder keeps the default).

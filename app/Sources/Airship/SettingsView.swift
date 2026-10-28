@@ -45,7 +45,7 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: Space.x2) {
             Text("Settings").textStyle(.captionMedium).foregroundStyle(P.text3).padding(.horizontal, Space.x12).frame(height: Space.groupH).padding(.top, Space.x12)
             ForEach(Array(Self.panes.enumerated()), id: \.offset) { i, pane in
-                RailRow(title: pane, key: "⌘\(i + 1)", selected: store.settingsTab == pane) { store.settingsTab = pane }
+                RailRow(title: pane, key: Shortcuts.digitKey(.settingsPane, i + 1)!, selected: store.settingsTab == pane) { store.settingsTab = pane }
             }
             Spacer(minLength: 0)
         }

@@ -453,7 +453,7 @@ struct UnitSidebarRow: View {
         if let message = unit.last_message, unit.reason == nil { lines.append(message) }
         if !specs.isEmpty { lines.append(specs.joined(separator: " · ")) }
         lines.append(contentsOf: UnitChips.items(unit).map(\.text))
-        lines.append("Details  ⌘I")
+        lines.append(KeyCap.help("Details", Shortcuts.find(.details).menuEquivalent?.description))
         return lines.joined(separator: "\n")
     }
 

@@ -67,6 +67,8 @@ enum RowID: Hashable {
     /// What the detail shows while no terminal is open.
     var page: SidebarPage = .needsYou
     var fieldFocused = false
+    var explorerFocused = false
+    var chatToolFocused = false
     var terminalFocused = false
     var mainWindowIsKey = true
     var lastTerminal: TermTarget?

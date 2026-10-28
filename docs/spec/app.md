@@ -388,23 +388,76 @@ Failures show the CLI message, hint/details and copyable attempted command in th
 
 ## 13. Command palette and shortcuts
 
-- **⌘K** searches sessions, decisions, create actions, the open terminal's actions, unit actions and history (history only when searched), with ranked fuzzy matching.
-  - Typing a value that matches a lane role's `ref.pattern` offers "<Role> <ref>" for each such role (from `framework describe`).
-  - Destructive entries need ⏎ twice.
-- **Shortcuts** are kept from the source app, under one owner (`KeyRouter`):
+`Shortcuts.swift` owns action titles, chords, scopes, digit ranges and intentional no-key reasons.
+Menus, context-menu caps, `Shortcuts.help` tooltips, palette commands and the searchable ⌘/ sheet
+read this catalog. Frequent actions have a key; infrequent settings and destructive removal use
+Tab to reach the labeled control and Space to activate it. No additional global key is needed for
+individual model, theme, permission or host choices. Their controls retain native field/menu keys.
 
-| Key | Action |
-|---|---|
-| ⌘N | Start orchestrator and focus its runtime prompt |
-| ⇧⌘N / ⌃⌘N / ⌥⌘N | Alternate orchestrator shortcut / inline lane choices / start agent |
-| ⌃1–9, ⌥↑↓ | session order |
-| ⌃⇧↑↓ | agents only |
-| ⇧⌘R | rename the open session (`airship rename`) |
-| ⌘/ | the sheet |
-| ⌘, | Settings, from anywhere (the router takes it before the terminal's view can) |
-| ⌘Q | quit, held for 1 s; a tap shows "Hold ⌘Q to Quit" and does nothing else (system.md §3.19). A menu or Dock Quit quits at once. Settings → General can turn the hold off |
+⌘K searches units, decisions, create actions, conversation commands, hosts and history (history only
+when searched), with ranked matching. A value matching a framework lane role's `ref.pattern` offers
+that role's create action. Destructive entries require Return twice. Return runs; Command Return
+runs and keeps the palette open. Up/Down select, Command Up/Down jump, Esc or Command Period close.
 
-- The router never intercepts keys the agent needs (plain keys, esc, ⌃C, ⌃R).
+| Action | Key | Discoverable in |
+|---|---|---|
+| Search commands / keyboard reference / Settings | ⌘K / ⌘/ / ⌘, | Go, Help, app menus; toolbar; palette |
+| New orchestrator / agent / lane | ⌘N (also ⇧⌘N) / ⌥⌘N / ⌃⌘N | File; New tooltip; palette |
+| Add machine | ⌥⇧⌘N | File; Settings; palette |
+| Focus composer | ⇧⌘L | Go; palette; opens Chat when in Terminal |
+| Send / new line | Return in composer or ⌘Return / ⇧Return | Composer tooltip; palette; reference |
+| Switch Chat / Terminal | ⇧⌘J | View; mode tooltip; palette |
+| Jump to latest / page earlier history | ⌥⇧⌘↓ / ⌥⇧⌘↑ | Go; button tooltips; palette |
+| Expand/collapse selected tool | ⌃⌘L; Space on focused header | View; tool tooltip; palette |
+| Copy last assistant reply | ⌃⇧⌘C | Edit; palette; copies the last loaded assistant text |
+| Next / previous editable session chip | ⇧⌘] / ⇧⌘[ | Go; chip tooltips; palette |
+| Approval option | 1–9 outside text fields, visible card only | Card; reference; card routing owned by approval UI |
+| Stop unit | ⌃⌘. twice | Unit; Stop tooltip; palette; works from composer |
+| Explorer | ⇧⌘E | View; toolbar tooltip; palette |
+| Previous / next unit | ⌥⌘↑ / ⌥⌘↓ | Go; palette |
+| Open unit 1–9 / select host 1–7 | ⌘1–9 / ⌥⌘1–7 | Go; unit number overlay; reference |
+| Filter / focus list / focus detail | ⌘F / ⌥⌘← / ⌥⌘→ | Go; palette |
+| Open terminal / details | Return or ⌘O / Space or ⌘I in list | Unit; row context menu; palette |
+| Model & context / refresh / auto nudges | ⌥⌘, / ⌥⌘R / ⌥⌘A | Unit; row context menu; palette |
+| Restart / rename / move | ⌃⌘R / ⇧⌘R / ⇧⌘M | Unit; context menu; palette |
+| Close to history / forget history | ⌘Delete, twice, list only | Unit; row menu; tooltip |
+| Permissions / host defaults / Doctor | ⌥⌘P / ⌥⇧⌘, / ⇧⌘D | Host; context menu; palette |
+| Reap / evacuate | ⌥⌘Delete / ⌥⌘E | Host; context menu; palette |
+| Next / previous decision / accept all | ⌥⌘J / ⌥⇧⌘J / ⇧⌘A | Needs You; palette |
+| Accept recommendation / alternative | ⌘Return / 1–9 outside fields | Focused Needs You card; reference |
+| Reconnect / close detail / close window | ⌘R / ⌘W / ⇧⌘W | View, File; palette |
+| Show/hide detail | ⌃⌘T | View; palette; reopens last unit |
+| Explorer open / insert path / copy path | ⌘O or Return / ⌘Return / ⌘C, Explorer focused | Explorer context menu |
+| Explorer reveal in Finder / hidden files / unit folder | ⇧⌘R / ⇧⌘. / ⌃⌘O, Explorer focused | Context menu or Explorer options tooltip |
+| Settings pane / sheet segment | ⌘1–5 / ⌘1–4 in owning window | Settings rail; segmented control caps |
+| Sheet primary / cancel / next field | ⌘Return / Esc or ⌘. / Tab (⇧Tab back) | Footer; field order; reference |
+| Copy offered command / Doctor report | ⇧⌘C / ⌥⇧⌘C | Error/check tooltip; Doctor footer |
+| Undo permission change | ⌘Z outside fields, 30 seconds | Edit; toast; palette |
+| Take tour / next / back / close | ⌘T / Return or → / ← / Esc | Help; palette; coach controls |
+| Terminal font larger / smaller / reset | ⌘= / ⌘− / ⌘0 | View; reference |
+| Appearance System / Light / Dark | ⌃⌘1 / ⌃⌘2 / ⌃⌘3 | View › Appearance; palette |
+| Toggle sidebar / full screen / minimize / hide | ⌃⌘S / ⌃⌘F / ⌘M / ⌘H | Native View, Window and app menus |
+| Quit | Hold ⌘Q for one second | App menu; tap HUD; General setting |
+
+The tool command acts on the header last clicked or keyboard-focused; before selection it targets the
+last loaded tool. Session-chip keys open the adjacent editable chooser and skip immutable choices.
+Return sends only after IME composition finishes; Shift Return remains native multiline editing.
+
+The conflict audit expands digit ranges and checks each active scope and all menu equivalents.
+Chat shares Command Return with list Send Message and Explorer Insert Path through focus routing,
+with only Send Message binding it in the menu bar. Approval digits remain plain text in the composer.
+Text movement, selection, undo, copy/paste and Emacs keys belong to fields. ⌘. only cancels.
+
+Terminal focus has an explicit catalog allowlist for app navigation (search, Settings, new, close,
+reconnect, mode/Explorer toggles, focus and unit/host navigation, tour, appearance). Ghostty owns
+copy/paste and font keys. Every other key passes through, including Esc, digits, Control C/R,
+Command Period, Stop and tool/history/session-chip keys. List actions are disabled in menus while
+Terminal or Explorer has focus. System shortcuts such as ⌘Space, ⌘Tab, ⌥⌘8 and ⌥⌘T stay reserved.
+
+`ShellShortcutTests` covers coverage, short labels, expanded conflicts, menu uniqueness, reserved
+keys, discoverability and scope. `Tests/test_shortcuts.py` compiles the production catalog into a
+standalone contract harness on hosts without XCTest. `Tests/test_menu.py` verifies native menus and
+mock keyboard dispatch with disposable preferences; neither starts a runtime.
 
 ---
 

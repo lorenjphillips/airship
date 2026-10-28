@@ -21,7 +21,7 @@ struct KeyCap: View {
     }
 
     /// The chord every "Copy" on a toast, error block or check row carries (§8.2); the keyboard table binds it.
-    static let copyCommand = "⇧⌘C"
+    static var copyCommand: String { Shortcuts.key(.copyCommand)! }
 
     /// Modifier order ⌃ ⌥ ⇧ ⌘, then the key.
     static func format(control: Bool = false, option: Bool = false, shift: Bool = false, command: Bool = true, key: String) -> String {

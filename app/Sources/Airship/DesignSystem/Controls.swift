@@ -366,7 +366,7 @@ struct APopup: View {
         .focused($focused).focusEffectDisabled().focusRing(focused || preview == .focus)
         .onHover { hover = $0 }
         .opacity(enabled ? 1 : 0.4)
-        .help(help ?? label ?? value)
+        .help(help ?? Shortcuts.help(label ?? value, .controlActivate))
         .accessibilityLabel(label ?? "Choose").accessibilityValue(value)
     }
 

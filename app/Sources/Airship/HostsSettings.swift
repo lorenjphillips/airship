@@ -13,7 +13,7 @@ struct HostsSettings: View {
         VStack(alignment: .leading, spacing: Space.x16) {
             if hosts.isEmpty {
                 EmptyBlock(title: "No machines", detail: "Add a machine over SSH; Airship deploys itself there.",
-                           actions: [AEmptyAction("Add…", key: "⌥⇧⌘N") { store.sheet = .addHost }], inset: false)
+                           actions: [AEmptyAction("Add…", key: Shortcuts.key(.addHost)) { store.sheet = .addHost }], inset: false)
             } else {
                 VStack(spacing: 0) {
                     HStack(spacing: Space.x8) {
@@ -32,7 +32,7 @@ struct HostsSettings: View {
                         Hairline()
                     }
                 }
-                AButton("Add…", kind: .secondary, key: "⌥⇧⌘N", help: "Add a machine") { store.sheet = .addHost }
+                AButton("Add…", kind: .secondary, key: Shortcuts.key(.addHost), help: "Add a machine") { store.sheet = .addHost }
             }
         }
         .sheet(item: $removing) { RemoveHostSheet(host: $0).environment(store) }
@@ -93,9 +93,9 @@ private struct HostTableRow: View {
     private var items: [AMenuItem] {
         let id = host.id ?? ""
         return [
-            AMenuItem("Permissions…", key: "⌥⌘P") { store.sheet = .permissions(id) },
+            AMenuItem("Permissions…", key: Shortcuts.key(.permissions)) { store.sheet = .permissions(id) },
             AMenuItem("Update", disabledReason: host.isLocal ? "This Mac runs the app's own CLI" : nil) { store.perform(["host", "deploy", id]) },
-            AMenuItem("Doctor", key: "⇧⌘D", disabledReason: doctorBusy ? "Running…" : nil, action: onDoctor),
+            AMenuItem("Doctor", key: Shortcuts.key(.doctor), disabledReason: doctorBusy ? "Running…" : nil, action: onDoctor),
             AMenuItem("Remove…", destructive: true, disabledReason: host.isLocal ? "This Mac cannot be removed" : nil, separatorBefore: true, action: onRemove),
         ]
     }

@@ -5,6 +5,7 @@ import Observation
     let history = ChatHistory()
     var loading = false
     var paging = false
+    var selectedToolID: String?
     var failure: Envelope?
     var command: [String] = []
     var ended = false

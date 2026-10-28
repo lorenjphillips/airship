@@ -157,14 +157,14 @@ struct TourStage: View {
             HStack {
                 Text("\(index + 1) / \(GuidedTour.stops.count)").font(.system(size: 11, design: .monospaced)).foregroundStyle(P.text3)
                 Spacer()
-                AButton("Skip", kind: .quiet, size: .sm, help: "Close tour · esc") { tour.finish(store) }
+                AButton("Skip", kind: .quiet, size: .sm, help: Shortcuts.help("Close tour", .tourClose)) { tour.finish(store) }
             }
             Text(stop.title).textStyle(.heading).foregroundStyle(P.text)
             Text(stop.text).textStyle(.body).foregroundStyle(P.text2).fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 8) {
-                if index > 0 { AButton("Back", kind: .secondary, size: .sm) { tour.go(index - 1, store) } }
+                if index > 0 { AButton("Back", kind: .secondary, size: .sm, help: Shortcuts.help("Previous step", .tourBack)) { tour.go(index - 1, store) } }
                 Spacer(minLength: 0)
-                AButton(index == 5 ? "Done" : "Next", kind: .primary, size: .md, help: "Next step · return") { tour.go(index + 1, store) }
+                AButton(index == 5 ? "Done" : "Next", kind: .primary, size: .md, help: Shortcuts.help("Next step", .tourNext)) { tour.go(index + 1, store) }
             }
         }
         .padding(16).background(P.raised, in: RoundedRectangle(cornerRadius: 10))

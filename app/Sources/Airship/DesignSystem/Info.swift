@@ -42,7 +42,7 @@ struct Info: View {
         .buttonStyle(.plain)
         .focused($focused).focusEffectDisabled().focusRing(focused, radius: Radius.r1)
         .onHover { hover = $0 }
-        .help(code.map { "\(text)\n\($0)" } ?? text)
+        .help(Shortcuts.help(code.map { "\(text)\n\($0)" } ?? text, .controlActivate))
         .accessibilityLabel("info, \(text)")
         .popover(isPresented: $open, arrowEdge: .bottom) {
             APopoverBody {

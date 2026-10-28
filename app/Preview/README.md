@@ -71,3 +71,14 @@ fallback, hidden-window reads, same-id replacements and generated follow frames.
 Explorer previews: `terminal-explorer` now explicitly selects Terminal. `chat-explorer` shows matching source lists and quoted draft mentions; `explorer-drop` shows the conversation/composer target outline; `explorer-upload` and `explorer-failure` synthesize inline transfer states without transport. Render these at both sizes and contrasts and across all ten themes. Tahoe should show a native rounded, inset, full-height trailing inspector with its toggle at the upper trailing edge; macOS 15 retains the under-toolbar inspector. Leading sidebar content shifts 8 pt left only on Tahoe, with traffic-light clearance preserved.
 
 For the chrome lane, local checks are build/test only: never launch the preview binary or render script on the owner's Mac. Regression renders run on the designated rendering host under the shared Swift lock, with the repository mirrored including `.git` and excluding `.build*` and root `dist/`.
+
+The checked-in `Shortcuts-chat-dark.png` and `Palette-chat-dark.png` are representative mock captures.
+
+Shortcut discovery previews: `shortcuts` shows the full grouped catalog and status legend; `shortcuts-chat` filters the reference to Conversation; `palette-chat` searches commands for the open synthetic conversation. All key caps come from `Shortcuts.swift`.
+
+```sh
+Preview/render-all.sh --no-build --screens shortcuts,shortcuts-chat,palette-chat --contrasts normal,high <output-directory>
+python3.12 Tests/test_shortcuts.py
+```
+
+The standalone shortcut harness compiles the production catalog/chord matcher with UI counts read from their sources. It audits expanded digit ranges, active scope overlap, system/text reservations, menu equivalents, terminal pass-through, label length and intentional no-key reasons without XCTest or a window. `test_menu.py` additionally checks mock native menu keys and composer/history/terminal keyboard routing. Trace JSON includes draft, browsing, selected tool, mode and responder state for these checks.

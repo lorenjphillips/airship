@@ -50,7 +50,7 @@ struct ChatPane: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         if chat.history.before != nil {
-                            AButton(chat.paging ? "Loading earlier…" : "Earlier messages", kind: .quiet, size: .sm) { page(proxy) }
+                            AButton(chat.paging ? "Loading earlier…" : "Earlier messages", kind: .quiet, size: .sm, help: Shortcuts.help("Earlier history", .chatEarlier)) { page(proxy) }
                                 .frame(maxWidth: .infinity)
 
                         }
@@ -97,9 +97,14 @@ struct ChatPane: View {
                         position.scrollTo(edge: .bottom)
                     }
                 }
+                .onReceive(NotificationCenter.default.publisher(for: .airshipChatAction)) { note in
+                    guard let id = note.object as? ShortcutID else { return }
+                    if id == .chatEarlier { page(proxy) }
+                    if id == .chatLatest { Task { await chat.latest(term, store: store); position.scrollTo(edge: .bottom) } }
+                }
                 .overlay(alignment: .bottom) {
                     if chat.history.browsing {
-                        AButton("Jump to latest" + (chat.history.pending > 0 ? " · \(chat.history.pending)" : ""), kind: .secondary, size: .sm) {
+                        AButton("Jump to latest" + (chat.history.pending > 0 ? " · \(chat.history.pending)" : ""), kind: .secondary, size: .sm, help: Shortcuts.help("Jump to latest", .chatLatest)) {
                             Task { await chat.latest(term, store: store); position.scrollTo(edge: .bottom) }
                         }.padding(.bottom, 8)
                     }
@@ -148,7 +153,7 @@ struct ChatPane: View {
                     Text(activity == "working" ? "Working" : activity == "starting" ? "Starting" : "Refreshing context").textStyle(.caption).foregroundStyle(P.text3)
                     Spacer()
                     // Stop is the existing lifecycle action; there is no interrupt command in the CLI.
-                    AButton("Stop", kind: .quiet, size: .sm) {
+                    AButton("Stop", kind: .quiet, size: .sm, help: Shortcuts.help("Stop; press again to confirm", .stop)) {
                         if let unit = store.units.first(where: { $0.0 == term.host && $0.1.displayName == term.target })?.1 { UnitActions.stop(term.host, unit, store) }
                     }
                 }
@@ -161,14 +166,14 @@ struct ChatPane: View {
                     .padding(.horizontal, 14).padding(.top, 8)
                 HStack(alignment: .bottom, spacing: 4) {
                     if let session = store.sessions[term.id] { SessionBar(session: session, composer: true).frame(maxWidth: .infinity, alignment: .leading) }
-                    AIconButton("arrow.up", size: .md, active: !chat.draft.isEmpty, help: "Send message · Return (Shift Return for a new line)") { chat.send(term, store: store) }
+                    AIconButton("arrow.up", size: .md, active: !chat.draft.isEmpty, help: Shortcuts.help("Send; Return in composer", .chatSend)) { chat.send(term, store: store) }
                         .disabled(chat.loading || chat.sending || chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.sessions[term.id]?.busy == true)
                         .padding(.trailing, 10).padding(.bottom, 10)
                 }
             }
             .background(P.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             .stroked(P.borderStrong, radius: 16)
-            Text("⇧⏎ New line").font(.system(size: 10)).foregroundStyle(P.text3).frame(maxWidth: .infinity)
+            Text("\(Shortcuts.key(.chatNewline) ?? "") New line").font(.system(size: 10)).foregroundStyle(P.text3).frame(maxWidth: .infinity)
         }
         .frame(maxWidth: 720).padding(.horizontal, 24).padding(.top, 10).padding(.bottom, 12)
         .frame(maxWidth: .infinity).background(P.canvas)
@@ -177,6 +182,8 @@ struct ChatPane: View {
 private struct ChatScrollGeometry: Equatable { var offset: CGFloat; var bottom: Bool; var top: Bool }
 
 struct ChatEventRow: View, Equatable {
+    @Environment(AirshipStore.self) private var store
+    @FocusState private var toolFocused: Bool
     let item: ChatItem
     var expandedByDefault = false
     var onFull: () -> Void = {}
@@ -217,7 +224,7 @@ struct ChatEventRow: View, Equatable {
     }
     private var tool: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Button { expanded.toggle() } label: {
+            Button { store.chat.selectedToolID = item.id; expanded.toggle() } label: {
                 HStack(spacing: 10) {
                     Image(systemName: toolGlyph).font(.system(size: 12)).foregroundStyle(P.text3).frame(width: 16)
                     Text(item.event.tool?.title ?? item.event.tool?.name ?? "Tool call").font(.system(size: 12, design: .monospaced)).foregroundStyle(P.text2).lineLimit(1).truncationMode(.middle)
@@ -226,6 +233,16 @@ struct ChatEventRow: View, Equatable {
                     GlyphView(glyph: expanded ? .chevronDown : .chevronRight, size: .sm).foregroundStyle(P.text3)
                 }.padding(.horizontal, 12).frame(height: 36).contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityLabel("\(item.event.tool?.title ?? "Tool") · \(toolStatus)").accessibilityValue(expanded ? "Expanded" : "Collapsed")
+            .focused($toolFocused).focusEffectDisabled().focusRing(toolFocused)
+            .help(Shortcuts.help("Expand or collapse tool; Space when focused", .toolToggle))
+            .onChange(of: toolFocused) { _, focused in
+                ShellState.shared.chatToolFocused = focused
+                if focused { store.chat.selectedToolID = item.id }
+            }
+            .onDisappear { if toolFocused { ShellState.shared.chatToolFocused = false } }
+            .onReceive(NotificationCenter.default.publisher(for: .airshipChatAction)) { note in
+                if note.object as? ShortcutID == .toolToggle, store.chat.selectedToolID == item.id { expanded.toggle() }
+            }
             if expanded {
                 VStack(alignment: .leading, spacing: 0) {
                     if !item.diff.isEmpty {
@@ -301,18 +318,21 @@ struct ChatUnitMenu: View {
     @State private var details = false
     var body: some View {
         AIconMenu(symbol: "ellipsis", help: "Unit actions") {
-            Button(store.explorerOpen ? "Hide Explorer" : "Show Explorer") { store.toggleExplorer() }
-            Button("Details") { details = true }
+            Button(store.explorerOpen ? "Hide Explorer" : "Show Explorer") { store.toggleExplorer() }.chord(Shortcuts.key(.toggleExplorer))
+            Button(Shortcuts.find(.details).title) { details = true }.chord(Shortcuts.find(.details).menuEquivalent?.description)
             Divider()
-            Button("Restart") { store.perform(["restart", unit.displayName], host: term.host) }
+            Button(Shortcuts.find(.restart).title) { store.perform(["restart", unit.displayName], host: term.host) }.chord(Shortcuts.key(.restart))
             Menu("Move To") {
                 ForEach(store.hosts.filter { $0 != term.host }, id: \.self) { host in
                     Button(store.label(host)) { store.sheet = .move(PendingMove(source: MoveSource(host: term.host, name: unit.displayName), to: host)) }
                 }
             }.disabled(!unit.isDraggable || store.hosts.count < 2)
-            Button("Stop") { UnitActions.stop(term.host, unit, store) }
+            Button(Shortcuts.find(.stop).title) { UnitActions.stop(term.host, unit, store) }.chord(Shortcuts.key(.stop))
         }
         .popover(isPresented: $details, arrowEdge: .bottom) { PanelUnitDetails(host: term.host, unit: unit) }
+        .onChange(of: details) { _, open in
+            if KeyRouter.debug { NSLog("Airship keys: details %@ %@", RowID.unit(host: term.host, name: unit.displayName).key, open ? "open" : "closed") }
+        }
         .onChange(of: ShellState.shared.detailsRequest) { _, request in
             if request == .unit(host: term.host, name: unit.displayName) {
                 ShellState.shared.detailsRequest = nil; details = true
