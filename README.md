@@ -21,6 +21,13 @@ The optional Mac app requires macOS 15+. Building it requires a Swift 6 toolchai
 and the macOS SDK (full Xcode for the app test suite and universal release builds).
 The CLI has no third-party Python dependencies.
 
+**Always-on Mac hosts:** `airship doctor` and `airship host check` check system sleep,
+restart after power loss, wake for network access, FileVault and automatic login.
+For a dedicated host, `sudo pmset -a sleep 0 autorestart 1 womp 1` configures the power
+settings; a user must also log in after each restart for airship's services to run.
+FileVault requires an unlock and prevents automatic login. These checks only advise;
+laptops receive info instead of warnings.
+
 ## Install
 
 Install the CLI:

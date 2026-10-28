@@ -374,7 +374,7 @@ airship/
 | `host/server.py` | `ensure()`, `rehost(owner)`, `status() -> dict` (socket, pid, `hosted_by`, `rehost_pending`); launchd / systemd / cli hosting; server options set once after start |
 | `host/procs.py` | `proc_table()`, `proc_tree(root, procs)`, `ancestors(pid, procs)`, `proc_cwds(pids)`, `open_files(pids, match)`, `listening_ports(pids)`, `kill_pids(pids, grace)`, `pid_alive(pid)`, `arg_value(args, *flags)` (macOS `lsof`, Linux `/proc`) |
 | `host/filewatch.py` | `FileWatch`: kqueue/inotify growth notifications, stdin EOF and bounded fallback waits |
-| `host/platform.py` | `os_name()`, `setup_env(cfg)`, `base_path(extra)`, `metrics()`, `mem_free_pct()`, `disk_free_gb(path)`, `case_insensitive(path)`, `login_shell()`, `shell_command(cmd, login=True)`, `python_status() -> Check` |
+| `host/platform.py` | `os_name()`, `setup_env(cfg)`, `base_path(extra)`, `metrics()`, `mem_free_pct()`, `disk_free_gb(path)`, `case_insensitive(path)`, `login_shell()`, `shell_command(cmd, login=True)`, `python_status() -> Check`, `power_status(*, login=False) -> dict` (macOS power, battery, FileVault and optional automatic-login facts; unreadable values are `None`, other OSes return `{}`) |
 | `host/scheduler.py` | `backend()`, `install(argv_by_period) -> list[str]`, `uninstall() -> list[str]`, `status()` |
 
 ### L2 runtime adapters (contract in `runtimes.md`)

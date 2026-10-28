@@ -27,7 +27,7 @@ ORIGINAL_SOCKET_DIR = (Path(os.environ.get("TMUX_TMPDIR") or "/tmp") /
 PROTECTED = tuple(p.resolve() for p in (ORIGINAL_HOME / ".claude", ORIGINAL_HOME / ".codex",
              ORIGINAL_HOME / ".claude.json", ORIGINAL_HOME / ".airship", ORIGINAL_HOME / "Applications",
              ORIGINAL_HOME / "Library/LaunchAgents", ORIGINAL_SOCKET_DIR))
-_native_runtime_paths = {str(Path(p).resolve()) for name in ("ssh", "claude", "codex", "gh", "launchctl", "osascript", "open", "notify-send", "systemctl", "crontab")
+_native_runtime_paths = {str(Path(p).resolve()) for name in ("ssh", "claude", "codex", "gh", "launchctl", "osascript", "open", "notify-send", "systemctl", "crontab", "pmset", "fdesetup", "defaults")
                          if (p := shutil.which(name))}
 
 # Compare only integration paths airship owns. Runtime journals, caches and
@@ -161,11 +161,11 @@ subprocess.Popen = isolated_popen
 def guard(event, args):
     if event == "subprocess.Popen":
         name = pathlib.Path(args[0]).name
-        if name in ("osascript", "open", "notify-send", "systemctl", "crontab") or (name == "launchctl" and any(v in args[1] for v in ("bootstrap", "bootout", "kickstart", "load", "unload"))):
+        if name in ("osascript", "open", "notify-send", "systemctl", "crontab", "pmset", "fdesetup", "defaults") or (name == "launchctl" and any(v in args[1] for v in ("bootstrap", "bootout", "kickstart", "load", "unload"))):
             env = args[3] if args[3] is not None else os.environ
             exe = pathlib.Path(shutil.which(args[0], path=env.get("PATH")) or args[0]).resolve()
             if not any(exe.is_relative_to(pathlib.Path(p).resolve()) for p in ("/tmp", tempfile.gettempdir())):
-                raise FileNotFoundError("tests cannot change real services or display notifications")
+                raise FileNotFoundError("tests require simulated services, notifications and power probes")
         if name == "tmux" and "-V" not in args[1]:
             argv, env = args[1], args[3] if args[3] is not None else os.environ
             if "-S" in argv:
@@ -247,11 +247,11 @@ def _audit(event, args):
     elif event == "subprocess.Popen":
         executable, argv, cwd, env = args
         name = Path(executable).name
-        if name in ("osascript", "open", "notify-send", "systemctl", "crontab") or (name == "launchctl" and any(v in argv for v in ("bootstrap", "bootout", "kickstart", "load", "unload"))):
+        if name in ("osascript", "open", "notify-send", "systemctl", "crontab", "pmset", "fdesetup", "defaults") or (name == "launchctl" and any(v in argv for v in ("bootstrap", "bootout", "kickstart", "load", "unload"))):
             environment = env if env is not None else os.environ
             exe = Path(shutil.which(executable, path=environment.get("PATH")) or executable).resolve()
             if not any(exe.is_relative_to(Path(p).resolve()) for p in ("/tmp", tempfile.gettempdir())):
-                raise FileNotFoundError("tests cannot change real services or display notifications")
+                raise FileNotFoundError("tests require simulated services, notifications and power probes")
         if name in ("ssh", "claude", "codex", "gh"):
             environment = env if env is not None else os.environ
             exe = Path(shutil.which(executable, path=environment.get("PATH")) or executable).resolve()

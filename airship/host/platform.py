@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import os
 import platform as _stdlib_platform
+import plistlib
 import pwd
 import re
 import shutil
 import sys
 import tempfile
 from pathlib import Path
+from xml.parsers.expat import ExpatError
 
 from .. import paths, util
 from ..model import Check
@@ -42,6 +44,57 @@ def os_name() -> str:
     if sys.platform.startswith("linux"):
         return "linux"
     return sys.platform
+
+
+def _power_probe(argv: list[str]) -> str | None:
+    try:
+        proc = util.run(argv, timeout=5)
+        return proc.out if proc.ok else None
+    except (OSError, UnicodeError):
+        return None
+
+
+def power_status(*, login: bool = False) -> dict:
+    """Read macOS always-on facts; {} elsewhere. None means unreadable.
+
+    settings contains sleep/autorestart/womp integers (None for malformed values);
+    absent keys were not reported by pmset. login compares autoLoginUser to this uid.
+    Probes never change settings or ask for privileges.
+    """
+    if os_name() != "macos":
+        return {}
+    battery = _power_probe(["pmset", "-g", "batt"])
+    portable = None
+    if battery:
+        if "InternalBattery" in battery:
+            portable = True
+        elif re.search(r"^Now drawing from 'AC Power'\s*$", battery, re.M):
+            portable = False
+    output = _power_probe(["pmset", "-g"])
+    settings = {}
+    for line in (output or "").splitlines():
+        match = re.match(r"^\s+(sleep|autorestart|womp)\s+(\S+)(?:\s.*)?$", line)
+        if match:
+            key, value = match.groups()
+            settings[key] = int(value) if value.isascii() and value.isdecimal() else None
+    vault = _power_probe(["fdesetup", "status"])
+    match = re.search(r"^FileVault is (On|Off)\.\s*$", vault or "", re.M)
+    facts = {"battery": portable, "settings": settings or None,
+             "filevault": match.group(1) == "On" if match else None}
+    if login:
+        output = _power_probe(["defaults", "export", "/Library/Preferences/com.apple.loginwindow", "-"])
+        automatic = None
+        if output is not None:
+            try:
+                prefs = plistlib.loads(output.encode())
+                if isinstance(prefs, dict):
+                    user = prefs.get("autoLoginUser", "")
+                    if isinstance(user, str):
+                        automatic = user == pwd.getpwuid(os.getuid()).pw_name
+            except (ValueError, plistlib.InvalidFileException, ExpatError, KeyError, OSError):
+                pass
+        facts["login"] = automatic
+    return facts
 
 
 def _extra_path(cfg) -> list[str]:

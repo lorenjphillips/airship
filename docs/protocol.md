@@ -220,6 +220,10 @@ started, closed, exit, last_line, model, tags, origin, moved_to, move_id, adopte
 **check** (schema `check`) — one shape for `doctor`, `host check`, `framework validate` and
 `move check`: `{id, area, level:"pass|info|warn|wait|fail", title, detail, remedy, command[],
 operator_only, leavable}`. A report's `verdict` is `fail` > `wait` > `warn` > `ok`.
+Doctor ids are extensible strings. macOS adds `power.sleep`, `power.autorestart`,
+`power.womp`, `power.filevault` and `scheduler.login`; unreadable shared probes use
+`power.battery` or `power.settings`. See the
+[doctor row contract](spec/cli.md#always-on-mac-doctor-rows) for levels and remedies.
 
 **chip**: `{text, tone:"ok|warn|bad|info|muted", url?, hint?}`.
 

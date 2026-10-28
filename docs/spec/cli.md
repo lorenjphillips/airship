@@ -952,6 +952,40 @@ All fields optional to readers (§2.3). Timestamps are Unix seconds (int). Sizes
 
 `level` ∈ `pass info warn wait fail`. A report's `verdict` is `fail` > `wait` > `warn` > `ok`.
 
+#### Always-on Mac doctor rows
+
+`doctor` and that host's `host check` include these rows only on macOS. Read-only
+`pmset -g`, `pmset -g batt`, `fdesetup status` and (for the launchd backend)
+`defaults export /Library/Preferences/com.apple.loginwindow -` probes run with stdin
+closed and a five-second timeout each. They never run sudo, prompt or change settings.
+The commands below are advice for the operator.
+
+| Id | Title | Finding level and condition | Remedy |
+|---|---|---|---|
+| `power.sleep` | Never sleeps | warn when the system `sleep` value is not 0 (display sleep is separate) | `sudo pmset -a sleep 0` |
+| `power.autorestart` | Restarts after power loss | warn when `autorestart` is not 1 or is missing | `sudo pmset -a autorestart 1` |
+| `power.womp` | Wakes for network access | info when `womp` is not 1 or is missing | `sudo pmset -a womp 1` |
+| `power.filevault` | FileVault unlock needed after restart | warn when FileVault is on | unlock it after each restart (for example over Screen Sharing), or turn FileVault off with `sudo fdesetup disable` if you accept the risk |
+| `scheduler.login` | Logs in automatically after restart | warn when the scheduler backend is launchd and `autoLoginUser` is absent or names another user | turn on automatic login in System Settings → Users & Groups, or log in after each restart (FileVault prevents automatic login) |
+
+FileVault's detail explains that after a power loss the Mac waits at the FileVault
+unlock screen and airship can't restart work. The login detail explains that after
+a restart airship's services stay stopped until this user logs in: the scheduler
+and tmux service use launchd's `gui/<uid>` login session, so ssh alone is insufficient.
+
+An `InternalBattery` in `pmset -g batt` identifies a portable Mac. Its findings use
+info instead of warn, with the same text and remedies. Correct settings emit pass
+rows with no remedy, including on laptops; FileVault off passes with the title
+"FileVault permits unattended restart". The login row is omitted for other backends.
+
+A failed or unparseable probe emits one info row without a remedy: `power.battery`
+for battery detection, `power.settings` for an unreadable power-settings listing,
+`power.filevault` for FileVault, or `scheduler.login` for automatic login. Other
+probes still report their findings. A malformed individual power value (or a missing
+`sleep` value) uses its usual id with info and "Setting could not be read". Probe
+failures never make doctor fail. If battery detection fails, other findings retain
+their desktop levels because portability could not be established.
+
 **chip** — `{text, tone:"ok|warn|bad|info|muted", url?, hint?}`.
 
 ### 9.2 `status`

@@ -280,6 +280,7 @@
   "airship.host.platform:mem_free_pct": "() -> 'float | None'",
   "airship.host.platform:metrics": "() -> 'dict'",
   "airship.host.platform:os_name": "() -> 'str'",
+  "airship.host.platform:power_status": "(*, login: 'bool' = False) -> 'dict'",
   "airship.host.platform:python_status": "() -> 'Check'",
   "airship.host.platform:setup_env": "(cfg=None) -> 'None'",
   "airship.host.platform:shell_command": "(cmd: 'str', login: 'bool' = True) -> 'list[str]'",

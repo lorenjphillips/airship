@@ -32,6 +32,43 @@ def _slug(text):
     return "".join(ch if ch.isalnum() else "-" for ch in text.lower()).strip("-")
 
 
+def _power_rows(facts):
+    if not facts:
+        return []
+    rows = []
+    warning = "info" if facts["battery"] else "warn"
+    if facts["battery"] is None:
+        rows.append(_row("power.battery", "info", "Battery status could not be read"))
+    settings = facts["settings"]
+    if settings is None:
+        rows.append(_row("power.settings", "info", "Power settings could not be read"))
+    else:
+        for key, expected, title, level in (
+                ("sleep", 0, "Never sleeps", warning),
+                ("autorestart", 1, "Restarts after power loss", warning),
+                ("womp", 1, "Wakes for network access", "info")):
+            value = settings.get(key)
+            if value is None and (key in settings or key == "sleep"):
+                rows.append(_row(f"power.{key}", "info", title, "Setting could not be read"))
+            else:
+                rows.append(_row(f"power.{key}", "pass" if value == expected else level, title,
+                                 f"{key}: {value if value is not None else 'not reported'}",
+                                 f"sudo pmset -a {key} {expected}"))
+    vault = facts["filevault"]
+    rows.append(_row("power.filevault", "info" if vault is None else warning if vault else "pass",
+                     "FileVault unlock needed after restart" if vault else "FileVault permits unattended restart" if vault is False else "FileVault status could not be read",
+                     "After a power loss, the Mac waits at the FileVault unlock screen and airship can't restart work" if vault else "",
+                     "unlock it after each restart (for example over Screen Sharing), or turn FileVault off with sudo fdesetup disable if you accept the risk" if vault else None))
+    if "login" in facts:
+        login = facts["login"]
+        rows.append(_row("scheduler.login", "info" if login is None else "pass" if login else warning,
+                         "Logs in automatically after restart",
+                         "Setting could not be read" if login is None else "" if login else
+                         "After a restart, airship's services stay stopped until this user logs in",
+                         "turn on automatic login in System Settings → Users & Groups, or log in after each restart (FileVault prevents automatic login)" if login is False else None))
+    return rows
+
+
 def _mesh(cfg):
     rows = []
     entries = inventory.hosts(cfg)
@@ -113,6 +150,7 @@ def doctor(ctx, mesh: bool = False, canary: bool = False, repair: bool = False, 
     schedule = scheduler.status()
     rows.append(_row("scheduler", "pass" if schedule.get("installed") else "info", "Scheduler installed" if schedule.get("installed") else "Scheduler is not installed",
                      f"backend: {schedule.get('backend') or 'none'}", "airship init (without --no-scheduler)"))
+    rows.extend(_power_rows(platform.power_status(login=schedule.get("backend") == "launchd")))
     if schedule.get("backend") == "systemd":
         try:
             proc = subprocess.run(["loginctl", "show-user", str(os.getuid()), "--property=Linger", "--value"], stdin=subprocess.DEVNULL,

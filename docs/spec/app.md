@@ -332,6 +332,12 @@ A "Moves" strip appears above the hosts only while a terminal-state move exists:
 - **CheckList** renders any `checks[]` in the `{id, level|status, title|message, detail, remedy, command}` shape. It is used by move check, host add, doctor and framework validate.
   - Rows are grouped fail, then wait, then warn, then info, then pass (collapsed).
   - Each row shows its remedy and, when `command` is present, a "Copy fix" button with the argv shell-quoted.
+  - macOS doctor ids `power.sleep`, `power.autorestart`, `power.womp`,
+    `power.filevault` and `scheduler.login` use this same generic rendering; no id
+    allowlist is needed. Passes have no remedy, laptop findings are info, and probe
+    failures are info (`power.battery` / `power.settings` for shared probes).
+    Conditions, levels and operator remedies are specified in
+    [Always-on Mac doctor rows](cli.md#always-on-mac-doctor-rows).
 - **Toast:** one line, auto-dismiss after 6 s, or sticky for errors with "Copy command".
 - **Inline confirm:** a destructive action becomes "<verb>? ⏎" for 4 s; ⏎ or a second click confirms.
 
