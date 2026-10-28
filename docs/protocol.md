@@ -270,3 +270,5 @@ Other schemas: `manifest` (a move bundle manifest), `config` (the `config.json` 
 - Minor versions only add: new commands, new optional fields, new codes, new event types.
   Readers ignore what they don't know.
 - Removing or renaming a field, a code or a command is a major change.
+
+`start [name] --idle` uses the existing start response: `unit` includes the chosen name, host and directory, and `resolved` includes model, effort and context. No new wire fields are required. `--idle` suppresses framework kickoff while keeping the role brief and launch policy; it uses the caller/selected directory unless `--worktree` is explicit.

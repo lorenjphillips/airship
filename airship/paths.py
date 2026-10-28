@@ -55,6 +55,11 @@ def state_dir() -> Path:
     return home() / "state"
 
 
+def start_counter() -> Path:
+    """Sequences for unnamed starts, including repeated framework names."""
+    return state_dir() / "start-counter.json"
+
+
 def unit_state(name: str) -> Path:
     return state_dir() / f"{_check(name, UNIT_NAME_RE, 'unit name')}.json"
 

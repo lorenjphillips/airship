@@ -486,7 +486,8 @@ START_MODEL = [
     F("--ctx-limit", "refresh/compact point (350k, 70%)", type="tokens", metavar="N|PCT"),
 ]
 C("start", "Start a managed unit in its own tmux session", [
-    P("name", "unit name"),
+    P("name", "unit name (omitted: role template or role-N)", nargs="?"),
+    B("--idle", "wait at the runtime prompt without a framework kickoff", group="prompt"),
     F("--role", "orchestrator | lane | agent | a framework orchestrator role", default="agent",
       dynamic="roles", metavar="ROLE"),
     F("--runtime", "agent runtime", dynamic="runtimes", metavar="claude|codex"),

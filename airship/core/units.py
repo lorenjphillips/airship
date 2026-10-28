@@ -541,7 +541,16 @@ def _remote_start_argv(spec, resume, prompt):
     goal = prompt if prompt is not None else spec.prompt
     if goal is None and spec.prompt_file:
         goal = _read_prompt(spec.prompt_file)
-    if goal is not None and spec.kind != "command":
+    if metadata.get("start_idle"):
+        argv += ["--idle"]
+        if spec.framework_role and spec.cwd:
+            argv += ["--cwd", spec.cwd]
+            if spec.cwd_strategy == "worktree":
+                argv += ["--worktree"]
+                for key in ("base", "branch"):
+                    if metadata.get(key):
+                        argv += ["--" + key, metadata[key]]
+    elif goal is not None and spec.kind != "command":
         policy.forbid_forgery(goal)
         argv += ["--prompt", goal]
     if not spec.framework_role:
@@ -892,10 +901,11 @@ def cmd_start(ctx: Ctx, a: argparse.Namespace) -> dict:
     raw = vars(a)
     if a.role not in ROLES or (a.role in ctx.fw.roles and not ctx.fw.is_none):
         from ..framework.roles import compile_role
-        spec = compile_role(ctx, a.role, None, raw)
-        spec.name = a.name
+        spec = compile_role(ctx, a.role, None, {**raw, "_unique_name": not a.name})
+        if a.name:
+            spec.name = a.name
     else:
-        spec = UnitSpec(name=a.name, role=a.role, kind="session", runtime=a.runtime,
+        spec = UnitSpec(name=a.name or a.role, role=a.role, kind="session", runtime=a.runtime,
                         host=getattr(a, "host", None), cwd=a.cwd, cwd_strategy="worktree" if a.worktree else "caller",
                         worktree={"base": a.base, "branch": a.branch} if a.worktree else None,
                         prompt=a.prompt, prompt_file=a.prompt_file, tier=a.tier, model=a.model,
@@ -903,6 +913,31 @@ def cmd_start(ctx: Ctx, a: argparse.Namespace) -> dict:
                         tags=_pairs(a.tag), settings=_pairs(a.set),
                         add_caps=[v.lstrip("+") for v in (a.cap or "").split(",") if v],
                         parent=ctx.caller.unit)
+    if not a.name and not spec.framework_role:
+        base = spec.name
+        def next_counter(d):
+            n = (d or {}).get(base, 0) + 1
+            def candidate():
+                return f"{base[:34]}-{n}"
+            while state.get(candidate()) or tmux.managed(ctx.cfg).has_session(candidate()):
+                n += 1
+            return {**(d or {}), base: n}
+        if ctx.dry_run:
+            n = next_counter(store.read_json(paths.start_counter(), {}))[base]
+        else:
+            n = store.update_json(paths.start_counter(), next_counter, default={})[base]
+        spec.name = f"{base[:34]}-{n}"
+    if getattr(a, "idle", False):
+        spec.prompt = None
+        spec.prompt_file = None
+        # An interactive prompt needs no repository or worktree before its first task.
+        # Worktree creation remains an explicit choice for idle starts.
+        spec.cwd_strategy = "worktree" if a.worktree else "caller"
+        spec.worktree = {**(spec.worktree or {}), "start_idle": True}
+        if a.worktree:
+            for key in ("base", "branch"):
+                if getattr(a, key, None):
+                    spec.worktree[key] = getattr(a, key)
     return _start_result(ctx, start(ctx, spec, resume=a.resume))
 
 

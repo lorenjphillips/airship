@@ -494,6 +494,7 @@
   "airship.paths:run_dir": "() -> 'Path'",
   "airship.paths:running_zipapp": "() -> 'Path | None'",
   "airship.paths:self_argv": "() -> 'list[str]'",
+  "airship.paths:start_counter": "() -> 'Path'",
   "airship.paths:state_dir": "() -> 'Path'",
   "airship.paths:synced_frameworks_dir": "() -> 'Path'",
   "airship.paths:unit_dir": "(name: 'str') -> 'Path'",

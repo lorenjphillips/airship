@@ -182,7 +182,7 @@ class TestCatalogMatchesSpecTree(unittest.TestCase):
                         cls.groups.setdefault(cur, set()).add(g)
         ref = text[text.index("## 6. Command reference"):text.index("## 7. Discovery")]
         cls.tables: dict[str, set[str]] = {}
-        for cmd, table in re.findall(r"\*\*`(start|move) <[^`]*`\*\*.*?\n\n(\|.*?)\n\n", ref, re.S):
+        for cmd, table in re.findall(r"\*\*`(start|move) (?:<|\[)[^`]*`\*\*.*?\n\n(\|.*?)\n\n", ref, re.S):
             first_cols = re.findall(r"^\| (.*?) \|", table, re.M)
             cls.tables[cmd] = set(re.findall(r"(--[a-z][a-z-]*)", " ".join(first_cols)))
         host_opts = re.search(r"Host options \(also on `host set`\): (.*?)\. Meaning", ref).group(1)

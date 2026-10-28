@@ -1094,7 +1094,7 @@ JSON schema: `airship schema blocked`; data reference `#/$defs/data_dialog`.
 Start a managed unit in its own tmux session.
 
 ```text
-airship start <name> [--role ROLE] [--runtime claude|codex] [--cwd DIR] [--worktree] [--base REF] [--branch B] [--prompt T | --prompt-file F] [--tier T] [--model M] [--effort E] [--ctx-limit N|PCT] [--weight light|heavy] [--permissions ask|auto] [--tag k=v]... [--cap +cap,…] [--set key=value]... [--resume SID]
+airship start [<name>] [--idle | --prompt T | --prompt-file F] [--role ROLE] [--runtime claude|codex] [--cwd DIR] [--worktree] [--base REF] [--branch B] [--tier T] [--model M] [--effort E] [--ctx-limit N|PCT] [--weight light|heavy] [--permissions ask|auto] [--tag k=v]... [--cap +cap,…] [--set key=value]... [--resume SID]
 ```
 
 Effects: write. Agent safe: yes. Scope: auto.
@@ -1107,7 +1107,8 @@ Related JSON schema: `airship schema unit`.
 
 | Argument | Meaning |
 |---|---|
-| `name` | unit name |
+| `name` | unit name (omitted: role template or role-N) |
+| `--idle` | wait at the runtime prompt without a framework kickoff |
 | `--role` | orchestrator \| lane \| agent \| a framework orchestrator role |
 | `--runtime` | agent runtime |
 | `--cwd` | working directory on the target host |

@@ -42,7 +42,7 @@ No tiers. Use `--effort`.
   The tail of a unit's screen.
 - `airship wait <target> --until idle|ready|exited|needs_you|answered [--timeout S]`
   Block until a unit reaches a condition.
-- `airship start <name> [--role ROLE] [--runtime claude|codex] [--cwd DIR] [--worktree] [--base REF] [--branch B] [--prompt T | --prompt-file F] [--tier T] [--model M] [--effort E] [--ctx-limit N|PCT] [--weight light|heavy] [--permissions ask|auto] [--tag k=v]... [--cap +cap,…] [--set key=value]... [--resume SID]`
+- `airship start [<name>] [--idle | --prompt T | --prompt-file F] [--role ROLE] [--runtime claude|codex] [--cwd DIR] [--worktree] [--base REF] [--branch B] [--tier T] [--model M] [--effort E] [--ctx-limit N|PCT] [--weight light|heavy] [--permissions ask|auto] [--tag k=v]... [--cap +cap,…] [--set key=value]... [--resume SID]`
   Start a managed unit in its own tmux session.
 - `airship lane <role> [<ref>] [--tier T] [--weight light|heavy] [--runtime claude|codex] [--model M] [--effort E] [--permissions ask|auto] [--set k=v]... [--prompt T] [--name NAME]`
   Start a framework role as a lane.

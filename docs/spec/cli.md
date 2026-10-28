@@ -329,7 +329,7 @@ Read
   dialog <target>                                                                      [R] remote
 
 Sessions
-  start <name> [start options]                                                         [W] remote|auto
+  start [name] [start options]                                                         [W] remote|auto
   adopt <pane> [--as NAME] [--role agent|orchestrator] [--in-place|--reparent]
                [--wait S] [--force]                                                    [W] remote  streaming(--wait)
   release <target>                                                                     [W] remote
@@ -536,7 +536,9 @@ Full contract: `frameworks.md`.
 
 ### 6.6 Sessions
 
-**`start <name>`** — start a managed unit in its own tmux session on the airship server.
+**`start [name]`** — start a managed unit in its own tmux session on the airship server.
+
+Omitting the name uses the role's framework template (with a suffix for repeated names) or `<role>-N` under core-only policy. A locked sequence in `state/start-counter.json` allocates unnamed starts; dry runs do not advance it. The success envelope already returns the chosen name, host, directory and resolved settings. Explicit names keep their existing collision refusal.
 
 | Flag | Meaning |
 |---|---|
@@ -545,6 +547,7 @@ Full contract: `frameworks.md`.
 | `--host ID\|auto` | `auto` = placement over hosts that `accept` the role. Exit 3 with per-host reasons when none fits. |
 | `--cwd DIR` | Working directory on the target host. Default: the caller's cwd when local, else the host's checkout of the caller's repo (`frameworks.md` cwd strategies). |
 | `--worktree [--base REF] [--branch B]` | New git worktree under `$AIRSHIP_HOME/worktrees/<repo>/<name>`. `--base` default: the remote's default branch. Recorded as owned (moves release it). |
+| `--idle` | Start at the runtime input without a framework kickoff or first prompt. Mutually exclusive with `--prompt` and `--prompt-file`; carried through remote forwarding. Uses the selected/caller directory, without requiring a repository; a worktree is created only with explicit `--worktree`. Framework briefs, permissions and model defaults still apply. |
 | `--prompt T` / `--prompt-file F` | First message. Without one, the unit starts idle at its input box. For a role with a `kickoff` template, the prompt is rendered into it as `{{goal}}` and the kickoff is sent instead. Checked against the forgery pattern. |
 | `--tier T` / `--model M` / `--effort E` | Model selection. `--tier` resolves against the framework's tiers (unknown tier, or framework `none`: 4 `tier_not_found`; a broken configured framework: 14). |
 | `--ctx-limit N\|PCT` | Refresh/compact point. Default from config. |

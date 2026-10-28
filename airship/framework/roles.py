@@ -132,6 +132,19 @@ def compile_role(ctx, role: str, ref: str | None, flags: dict) -> UnitSpec:
                 record = store.update_json(counter, lambda d: {"n": (d or {}).get("n", 0) + 1}, default={})
                 context["n"] = record["n"]
         name = render.render(definition.name_template or "{{slug}}", context)
+    if flags.get("_unique_name"):
+        base = name
+        def next_name(d):
+            n = (d or {}).get(base, 0) + 1
+            # Framework templates without a sequence still support repeated unnamed starts.
+            while paths.unit_state(base if n == 1 else f"{base[:34]}-{n}").exists():
+                n += 1
+            return {**(d or {}), base: n}
+        if ctx.dry_run:
+            n = next_name(store.read_json(paths.start_counter(), {}))[base]
+        else:
+            n = store.update_json(paths.start_counter(), next_name, default={})[base]
+        name = base if n == 1 else f"{base[:34]}-{n}"
     paths.unit_dir(name)  # validates before any file writes
     context["unit"].update(name=name, unit_dir=str(paths.unit_dir(name)), handoff_path=str(paths.unit_dir(name) / "handoff.md"), parent=parent)
     raw = loader._raw(ctx.cfg)
