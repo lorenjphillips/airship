@@ -4,22 +4,31 @@
   <img src="brand/lockup.svg" alt="airship" width="280">
 </picture>
 
-Run headless Claude Code and Codex agents across your own macOS and Linux hosts,
-in tmux over ssh. One Python CLI handles placement, a human decisions inbox,
-context refresh and moving work between machines. No daemon, relay or airship account.
+Run Claude Code and Codex agents across your own machines, from one CLI and a native Mac app.
 
-## Requirements
+**[English](https://github.com/marker-ai/airship/blob/main/README.md)** · [简体中文](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.zh-CN.md) · [繁體中文](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.zh-TW.md) · [日本語](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.ja.md) · [한국어](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.ko.md) · [Español](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.es.md) · [Português](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.pt-BR.md) · [Deutsch](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.de.md) · [Français](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.fr.md) · [Русский](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.ru.md) · [Tiếng Việt](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.vi.md) · [Türkçe](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.tr.md)
 
-- Python 3.12+ and tmux 3.2+ on each host.
-- Claude Code and/or Codex CLI, installed and authenticated on each host that uses it.
-- ssh with noninteractive key authentication for remote hosts; connection settings stay in
-  your ssh config. A single local host needs no ssh connection.
-- Git for worktrees and moving git workspaces. The default framework's GitHub lanes also
-  need an authenticated `gh` CLI.
+![Dark chat view with a tool diff and agents across several hosts](docs/images/readme-chat-dark.png)
 
-The optional Mac app requires macOS 15+. Building it requires a Swift 6 toolchain
-and the macOS SDK (full Xcode for the app test suite and universal release builds).
-The CLI has no third-party Python dependencies.
+![Light chat view with Explorer and file mentions in the composer](docs/images/readme-explorer-light.png)
+
+<details>
+<summary>Inline approvals and the multi-host inbox</summary>
+
+![Chat paused at an inline approval card with numbered choices](docs/images/readme-approval-dark.png)
+
+![Main window with several hosts, units and human decisions](docs/images/readme-hosts-dark.png)
+
+</details>
+
+## What it does
+
+- **Keep agents running.** Manage sessions (units) in tmux on macOS and Linux, locally or over ssh. No relay or Airship account; no Airship daemon.
+- **Work in native chat.** Read conversations, inspect tool diffs and answer approvals inline. The terminal is one click away. Explore local files and drag them into chat; remote uploads go through the CLI.
+- **See what needs you.** One inbox for human decisions, permission dialogs and failures. Agents recommend; humans answer; answers arrive verbatim.
+- **Spread work across machines.** Place units by capacity, use Git worktrees and move workspaces, sessions and decisions between hosts with preflight checks, destination verification and rollback when safe.
+- **Keep context and workflow under control.** Refresh Claude with a saved handoff; compact Codex at a configured threshold. Use the shipped framework or bring your own.
+- **Stay on the keyboard.** Menus, tooltips and the command palette surface shortcuts throughout the Mac app. Press ⌘/ for the searchable reference.
 
 **Always-on Mac hosts:** `airship doctor` and `airship host check` check system sleep,
 restart after power loss, wake for network access, FileVault and automatic login.
@@ -30,21 +39,18 @@ laptops receive info instead of warnings.
 
 ## Install
 
-Install the CLI:
+### CLI
+
+Each host needs **Python 3.12+** and **tmux 3.2+**, plus an installed, authenticated Claude Code and/or Codex CLI. Remote hosts need noninteractive ssh key authentication; connection settings stay in your ssh config. A local-only setup needs no ssh. Git is required for worktrees and Git workspace moves; the default framework's GitHub lanes also need authenticated `gh`. The CLI uses only the Python standard library.
 
 ```sh
 curl -fsSL https://airship.party/install.sh | sh
 export PATH="$HOME/.airship/bin:$PATH"
 ```
 
-The installer verifies `SHA256SUMS`, installs the zipapp and a wrapper that pins your
-Python interpreter, and initializes airship. It does not edit shell startup files;
-add the PATH line to yours. Initialization installs the periodic tick and tmux service.
-For a downloaded release, put `airship.pyz` and `SHA256SUMS` in one directory and pass
-that directory to `install.sh --from`. The installer also accepts an HTTPS release
-base URL containing those two files.
+The installer verifies `SHA256SUMS`, installs the zipapp and a wrapper pinned to your Python interpreter, then initializes Airship, including the periodic tick and tmux service. Add the PATH line to your shell startup file; the installer does not edit it.
 
-To preview the files setup will write, install without initialization, then dry-run:
+To inspect setup first:
 
 ```sh
 curl -fsSL https://airship.party/install.sh | sh -s -- --no-init
@@ -52,34 +58,48 @@ airship init --dry-run
 airship init
 ```
 
-Use `airship init --no-scheduler` to manage ticks yourself. A later bare `init`
-keeps that choice; `airship init --scheduler` opts back in. Initialization records
-service definitions and optional integrations in `~/.airship/install.json`;
-`airship uninstall --keep-data` removes recorded, unedited integrations. It refuses
-to remove running units unless you explicitly request it. See
-[files outside Airship's home](docs/spec/config.md#8-files-outside-airship_home-and-uninstall).
+Use `init --no-scheduler` to manage ticks yourself; later `init` preserves that choice, and `init --scheduler` opts back in. Setup records integrations in `~/.airship/install.json`. `uninstall --keep-data` removes recorded, unedited integrations and refuses to remove running units without an explicit request. See [setup and uninstall](docs/spec/config.md#8-files-outside-airship_home-and-uninstall).
 
-From a source checkout:
+For offline release files, put `airship.pyz` and `SHA256SUMS` together and use `install.sh --from` with that directory, or supply an HTTPS release base URL. From source:
 
 ```sh
 make release-artifacts PYTHON=python3.12
 sh dist/install.sh --from dist --python python3.12
 ```
 
-You can run the zipapp directly, too: `python3.12 dist/airship.pyz commands --json`.
-Use that prefix in place of `airship` in the examples below.
+You can also replace `airship` with `python3.12 dist/airship.pyz` in the examples.
+
+### Mac app
+
+Requires **macOS 15+**. Download `Airship-<version>.dmg` from [GitHub Releases](https://github.com/marker-ai/airship/releases/latest), drag Airship to Applications, open the installed copy and choose **Install and set up**. It bundles the matching CLI, checks Python and tmux, and explains missing dependencies. Choose System, Light or Dark in Settings → Appearance.
+
+For Homebrew, download the release cask and install the local file:
+
+```sh
+curl -fsSL https://github.com/marker-ai/airship/releases/latest/download/airship.rb -o airship.rb
+brew install --cask ./airship.rb
+```
+
+See [local cask usage](https://github.com/Homebrew/homebrew-cask/blob/main/USAGE.md). The DMG and cask require a published signed release; unsigned CI artifacts are for development. Source builds require Swift 6 and the macOS SDK; full Xcode is needed for app tests and universal releases:
+
+```sh
+make release-artifacts PYTHON=python3.12
+app_dest=$(mktemp -d)
+AIRSHIP_APP_DEST="$app_dest" app/build.sh --no-open
+open "$app_dest/Airship.app"
+```
+
+Source builds are ad-hoc signed by default. See the [app guide](app/AGENTS.md), [design system](docs/design/system.md) and [synthetic preview harness](app/Preview/README.md). All screenshots above use synthetic data.
 
 ## Five-minute quickstart
 
-Try the complete workflow without credentials or an agent CLI:
+Try the workflow without credentials or an agent CLI; the tour creates temporary units and files, demonstrates decisions and verbatim delivery, then cleans up:
 
 ```sh
 airship tour --runtime stub
 ```
 
-The tour creates temporary units, files and answers a sample decision, demonstrates
-verbatim delivery, then cleans up. To work on a real repository, authenticate your
-chosen runtime first, then run from that repository:
+For real work, authenticate your runtime and run from a repository:
 
 ```sh
 airship start helper --runtime claude --cwd "$PWD" --prompt "Explain this repository"
@@ -89,8 +109,7 @@ airship attach helper
 airship send helper --text "List the next three useful improvements" --queue
 ```
 
-Choose `--runtime codex` to use Codex instead. Add another machine using an existing
-ssh alias (replace `worker-ssh` with yours):
+Use `--runtime codex` for Codex. Add a machine through an existing ssh alias (replace `worker-ssh`):
 
 ```sh
 airship host add box-a --ssh worker-ssh
@@ -99,39 +118,13 @@ airship start remote-helper --runtime codex --host box-a --cwd /path/to/repo
 airship status --host all
 ```
 
-`host add` deploys airship to the host. Runtime installation and login remain yours.
+`host add` deploys Airship; runtime installation and login remain yours. Move with `airship move check helper --to box-a`, then `airship move helper --to box-a`. `airship evacuate box-a --dry-run` previews evacuation, excluding orchestrators unless requested. See [moves and recovery](docs/spec/moves.md).
 
-## How it works
+## Permissions
 
-| Concept | Purpose |
-|---|---|
-| Host | A machine in the inventory, with capacity and its own permission policy. |
-| Unit | A managed session: an **orchestrator** coordinates work, a **lane** runs a bounded task, an **agent** is a general session. |
-| Decisions inbox | Agents ask with a recommendation; only humans answer. Answers are relayed verbatim. Lanes cannot ask. |
-| Refresh | Claude saves a handoff, clears context and resumes; Codex uses a sized compaction point. Orchestrators have refresh enabled. |
-| Tick | Scheduled health checks, answer/outbox delivery, restarts and framework checks. `airship tick --fast` handles the frequent checks. |
+Every host defaults to **Asks first** (`ask`). Claude uses `acceptEdits`; ordinary edits may proceed while commands outside allowed permissions ask. Codex uses a workspace-write sandbox and on-request approvals. Dialogs pause work and appear as needing you; noninteractive lanes report denied actions instead of waiting at a prompt.
 
-Move work with `airship move check helper --to box-a`, then
-`airship move helper --to box-a`. Preflight checks capacity, workspace, runtime and
-permissions before changing anything. Moves carry the workspace, session and decisions,
-verify the destination, and roll back to the source when safe if they fail.
-`airship evacuate box-a --dry-run` previews moving eligible units off a host;
-orchestrators are excluded unless requested. See the [move specification](docs/spec/moves.md)
-for recovery states and limits.
-
-## Permissions: asks first unless you opt in
-
-Every host starts in **Asks first** (`ask`). Claude uses `acceptEdits`: ordinary edits may
-proceed, while commands outside its allowed permissions ask. Codex uses a workspace-write
-sandbox with approvals on request. Permission dialogs pause work and appear as needing you;
-ask mode does not mean every action needs approval.
-Noninteractive lane steps report denied actions in their results instead of waiting at a prompt.
-
-**Unattended** removes runtime approval prompts and the runtime sandbox. Agents run tools
-with your user's access, including access to credentials and network services. This is a
-per-host choice; airship's human-answer guard is not a security sandbox.
-
-Inspect the change, then explicitly enable it for the named host:
+**Unattended** removes runtime approvals and the runtime sandbox. Tools have your user's access, including credentials and network services. This is a per-host choice; the human-answer guard is not a security sandbox. Inspect before enabling:
 
 ```sh
 airship host set box-a --permissions unattended --dry-run
@@ -141,66 +134,36 @@ airship host set box-a --unattended off --apply idle
 airship host permissions
 ```
 
-The examples apply at the next ready point. With no `--apply`, loosening takes effect at the next restart; already running units retain their old
-flags until then. `--apply idle` restarts at the next ready point on the same conversation;
-`--apply now` interrupts the current turn. Until a restart actually occurs, the old mode is still active; check the unit’s permission badge. In-place adopted sessions are skipped. In the Mac app, open the host’s Permissions sheet to make the same change and review its impact. An
-unreachable host keeps its last received policy and is marked stale. Moves always use the
-destination host's policy. **Auto-review** (`auto`) uses runtime approval review where
-supported and falls back to `ask` if unavailable. See [permission modes](docs/spec/config.md#6-permission-modes-and-unattended).
+Changes take effect on restart: `--apply idle` waits for the next ready point on the same conversation; `--apply now` interrupts the turn. Without `--apply`, loosening waits for the next restart. Check the unit's badge until it restarts. In-place adopted sessions are skipped; unreachable hosts retain their last policy and show as stale. Moves use the destination's policy. **Auto-review** (`auto`) uses runtime approval review where supported, falling back to `ask`. The app's host Permissions sheet shows the same controls and impact. See [permission modes](docs/spec/config.md#6-permission-modes-and-unattended).
 
-## Frameworks: bring your working method
+## Frameworks
 
-The shipped `default` framework supplies orchestration briefs, build/review/resolve/gate
-lanes, tiers, runners, refresh text and tick checks. Discover its roles with
-`airship role ls` and its settings with `airship framework describe`.
+The shipped `default` framework supplies orchestration briefs, build/review/resolve/gate lanes, tiers, runners, refresh text and tick checks. Inspect it with `airship role ls` and `airship framework describe`. An orchestrator coordinates work; a lane runs a bounded task; an agent is a general session. Orchestrators have refresh enabled; lanes cannot ask decisions. Tick handles health, delivery, restarts and framework checks; `tick --fast` runs frequent checks.
 
-These are replaceable building blocks: extend selected blocks with `framework new`,
-flatten a standalone copy with `framework eject`, or select your own directory with
-`framework use`. `airship framework use none` keeps core sessions, decisions, refresh
-and moves without the workflow. Plain command lanes work with
-`airship lane run checks -- make test`. Start with the [custom framework example](docs/framework-example.md).
+Extend blocks with `framework new`, flatten a standalone copy with `framework eject`, or select a directory with `framework use`. `airship framework use none` retains sessions, decisions, refresh and moves. Run plain command lanes with `airship lane run checks -- make test`. See the [framework example](docs/framework-example.md).
 
-## Drive it from an agent or script
+## Drive it from agents and scripts
 
-Run `airship guide` for instructions tailored to the caller and current setup, and
-`airship commands --json` for the command/flag catalog, output schemas and `agent_safe`
-metadata. Use the CLI's ready gate instead of typing directly into tmux:
+`airship guide` tailors instructions to the caller and setup. `airship commands --json` exposes commands, flags, schemas and `agent_safe` metadata. Use the ready gate rather than typing into tmux:
 
 ```sh
 airship start worker --runtime codex --worktree --json
 airship wait worker --until ready --timeout 60 --json
 airship send worker --text "Review the tests" --queue --json
-# Bring an existing agent pane under management (use a pane from status).
+# Adopt an existing pane listed in status.
 airship adopt default:%7 --as existing --in-place --json
-# Outside agents identify themselves and poll for a human answer.
+# Outside agents request a human answer and poll for it.
 airship ask --as nightly --question "Run the extended checks?" --rec "Run them" --json
 airship decisions get "$decision_id" --wait 60 --json
 ```
 
-Set `decision_id` to the returned id. Agents must never answer decisions or
-invent operator messages. A human can answer in the app or use
-`airship answer <decision-id> --accept --operator` from an external shell.
+Set `decision_id` to the returned id. Agents must never answer decisions or invent operator messages. Humans answer in the app or from an external shell with `airship answer <decision-id> --accept --operator`.
 
-JSON results use an `airship/v1` envelope with `ok`, `data`, `warnings`, or an `error`
-containing `kind`, `code`, `message` and `hint`. Streaming commands emit event lines before
-the final envelope; the status watch continues until stopped. Commands never prompt;
-`attach` is the interactive exception.
-
-| Exit | Meaning |
-|---|---|
-| 0 | Success |
-| 1–4 | Internal error, usage error, no capacity, not found |
-| 5–9 | Not ready, refused, unreachable, partial result, ambiguous target |
-| 10–13 | Move rolled back, frozen, source cleanup pending, still in progress |
-| 14 | Framework error |
-
-Handle `error.code` and the hint; do not blindly retry writes. Full shapes and recovery
-rules are in the [wire protocol](docs/protocol.md) and [CLI reference](docs/cli.md).
+JSON uses an `airship/v1` envelope: `ok`, `data`, `warnings`, and an `error` with `kind`, `code`, `message`, `hint` on failure. Streams emit events before the final envelope; status watch runs until stopped. Commands never prompt except `attach`. Exit 0 means success; 1–4 cover internal/usage/capacity/not-found errors, 5–9 readiness/refusal/reachability/partial/ambiguity, 10–13 move recovery or progress, and 14 framework errors. Handle `error.code` and hints; never blindly retry writes. See the [wire protocol](docs/protocol.md) and [CLI reference](docs/cli.md).
 
 ## Models and context
 
-With no configuration, each runtime chooses its own model. Discover available ids and
-set defaults using the ids returned by your installed CLI:
+Each runtime chooses its model by default. Discover ids from the installed CLIs:
 
 ```sh
 airship models ls
@@ -213,70 +176,18 @@ airship models ctx codex auto
 airship config set models.claude.windows '{"<model>": 200000}'
 ```
 
-Replace `<model>` with your choice. Add `--host box-a` for a host override or use
-`start --model` / `--effort` / `--ctx-limit` for one unit. `models ctx` sets the
-refresh/compaction threshold, not the model's maximum window. If a window cannot be
-discovered, configure `models.<runtime>.windows` through `config set` with a JSON map
-of model ids to token counts. Defaults affect future launches; use `airship set` to
-change an existing unit. See [model and context resolution](docs/spec/config.md#7-models-and-context).
-
-## Mac app
-
-Download `Airship-<version>.dmg` from [GitHub Releases](https://github.com/marker-ai/airship/releases/latest),
-open it and drag Airship to Applications. Open the installed copy and choose
-**Install and set up**. The app bundles its matching CLI and installs it with one click;
-you do not need a checkout. Setup checks Python and tmux and shows how to install
-anything missing. Choose System, Light or Dark in Settings → Appearance.
-
-For Homebrew, download the release's `airship.rb` cask and install the local file:
-
-```sh
-curl -fsSL https://github.com/marker-ai/airship/releases/latest/download/airship.rb -o airship.rb
-brew install --cask ./airship.rb
-```
-
-The [Homebrew cask usage guide](https://github.com/Homebrew/homebrew-cask/blob/main/USAGE.md)
-documents local cask paths. The cask and DMG are available once a signed release is
-published; unsigned CI artifacts are for development.
-
-The app shows hosts, decisions, permission dialogs, moves and an embedded terminal.
-Menus, tooltips and the command palette show keyboard shortcuts; ⌘/ opens the reference.
-These screenshots use synthetic data:
-
-![Airship main window in light appearance](app/Preview/Main-light.png)
-
-![Airship main window in dark appearance](app/Preview/Main-dark.png)
-
-Build from a source checkout into a temporary destination:
-
-```sh
-make release-artifacts PYTHON=python3.12
-app_dest=$(mktemp -d)
-AIRSHIP_APP_DEST="$app_dest" app/build.sh --no-open
-open "$app_dest/Airship.app"
-```
-
-The source build is ad-hoc signed by default. See the [app guide](app/AGENTS.md),
-[design system](docs/design/system.md) and [synthetic previews](app/Preview/README.md).
+Replace `<model>` with your choice. Use `--host box-a` for host defaults, or `start --model` / `--effort` / `--ctx-limit` for one unit. `models ctx` controls the refresh/compaction threshold, not the maximum window. If discovery cannot find a window, set `models.<runtime>.windows` to a JSON map of ids to token counts. Defaults affect future launches; `airship set` changes an existing unit. See [model and context resolution](docs/spec/config.md#7-models-and-context).
 
 ## Docs and contributing
 
 - [CLI reference](docs/cli.md) · [JSON protocol](docs/protocol.md)
-- [Architecture](docs/spec/00-architecture.md) · [configuration](docs/spec/config.md)
-- [Runtimes](docs/spec/runtimes.md) · [framework example](docs/framework-example.md)
-- [Moves](docs/spec/moves.md) · [Mac app](docs/spec/app.md) · [testing](docs/spec/testing.md)
+- [Architecture](docs/spec/00-architecture.md) · [configuration](docs/spec/config.md) · [runtimes](docs/spec/runtimes.md)
+- [Framework example](docs/framework-example.md) · [moves](docs/spec/moves.md) · [Mac app](docs/spec/app.md) · [testing](docs/spec/testing.md)
+- [Contributing](CONTRIBUTING.md) · [agent instructions](AGENTS.md) · [translations](docs/i18n/CONTRIBUTING.md)
+- [Releasing](docs/releasing.md) · [private vulnerability reports](SECURITY.md)
 
-Read [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md) before contributing.
-See [releasing](docs/releasing.md) for signing and publication, and [SECURITY.md](SECURITY.md)
-for private vulnerability reports. Run `make test`, `make lint-boundary`,
-`make scrub`, `make e2e` and `make zipapp`; for the app, also run `swift build` and
-`swift test` from `app/`. Tests use disposable homes, fake runtimes and isolated tmux
-sockets. E2E artifacts are retained under `tests/e2e/out/`, with `latest` pointing to
-the newest run.
+Run `make test`, `make lint-boundary`, `make scrub`, `make e2e` and `make zipapp`; app changes also need `swift build` and `swift test` from `app/`. Tests isolate homes, runtimes and tmux sockets. E2E artifacts live in `tests/e2e/out/`, with `latest` pointing to the newest run.
 
 ## License
 
-[MIT](LICENSE). See [third-party notices](THIRD_PARTY_NOTICES.md), including the app's
-terminal dependency licenses.
-
-Built by Marker.
+[MIT](LICENSE). See [third-party notices](THIRD_PARTY_NOTICES.md) for terminal dependency licenses. Built by Marker.

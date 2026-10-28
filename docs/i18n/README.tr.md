@@ -1,0 +1,187 @@
+<!-- Translated from README.md; source-blob: 3bac556f24d57d3ad4eb44430631efc938d4da75 -->
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../../brand/lockup-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="../../brand/lockup.svg">
+  <img src="../../brand/lockup.svg" alt="airship" width="280">
+</picture>
+
+Claude Code ve Codex ajanlarını kendi makinelerinizde, tek bir CLI ve yerel Mac uygulamasıyla çalıştırın.
+
+[English](https://github.com/marker-ai/airship/blob/main/README.md) · [简体中文](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.zh-CN.md) · [繁體中文](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.zh-TW.md) · [日本語](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.ja.md) · [한국어](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.ko.md) · [Español](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.es.md) · [Português](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.pt-BR.md) · [Deutsch](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.de.md) · [Français](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.fr.md) · [Русский](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.ru.md) · [Tiếng Việt](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.vi.md) · **[Türkçe](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.tr.md)**
+
+![Araç farkını ve birden çok sunucudaki ajanları gösteren koyu sohbet görünümü](../../docs/images/readme-chat-dark.png)
+
+![Explorer ve ileti alanında dosya başvuruları bulunan açık sohbet görünümü](../../docs/images/readme-explorer-light.png)
+
+<details>
+<summary>Sohbet içi onaylar ve makine grubunun gelen kutusu</summary>
+
+![Numaralı seçenekleri olan sohbet içi onay kartında duraklatılmış sohbet](../../docs/images/readme-approval-dark.png)
+
+![Birden çok sunucu, birim ve insan kararı gösteren ana pencere](../../docs/images/readme-hosts-dark.png)
+
+</details>
+
+## Neler yapar?
+
+- **Ajanları çalışır tutar.** macOS ve Linux üzerinde tmux oturumlarını (birimleri) yerel olarak veya ssh üzerinden yönetin. Aracı hizmet, Airship hesabı veya Airship arka plan süreci gerekmez.
+- **Yerel sohbet arayüzü sunar.** Konuşmaları okuyun, araç farklarını inceleyin ve onay isteklerini sohbet içinde yanıtlayın. Terminal bir tık uzaktadır. Yerel dosyaları gezip sohbete sürükleyin; uzak yüklemeler CLI üzerinden yapılır.
+- **İlginizi bekleyenleri toplar.** İnsan kararları, izin iletişim kutuları ve hatalar tek gelen kutusundadır. Ajanlar önerir, insanlar yanıtlar, yanıtlar aynen iletilir.
+- **İşi makineler arasında dağıtır.** Birimleri kapasiteye göre yerleştirin, Git worktree kullanın ve çalışma alanlarını, oturumları ve kararları sunucular arasında taşıyın. Ön kontroller, hedef doğrulaması ve güvenli olduğunda geri alma uygulanır.
+- **Bağlamı ve iş akışını yönetir.** Claude bağlamını kaydedilmiş bir devir notuyla yenileyin; Codex bağlamını belirlenen eşikte sıkıştırın. Hazır framework'ü veya kendi framework'ünüzü kullanın.
+- **Klavyeyle hızlı kullanım sağlar.** Mac uygulamasında menüler, ipuçları ve komut paleti kısayolları gösterir. Aranabilir başvuru listesini açmak için ⌘/ tuşlarına basın.
+
+## Kurulum
+
+### CLI
+
+Her sunucuda **Python 3.12+**, **tmux 3.2+** ve kurulup kimliği doğrulanmış Claude Code ve/veya Codex CLI gerekir. Uzak sunucular etkileşimsiz ssh anahtar doğrulaması gerektirir; bağlantı ayarları ssh yapılandırmanızda kalır. Yalnızca yerel kullanımda ssh gerekmez. Worktree ve Git çalışma alanı taşıma işlemleri için Git, varsayılan framework'ün GitHub iş hatları için ayrıca kimliği doğrulanmış `gh` gerekir. CLI yalnızca Python standart kütüphanesini kullanır.
+
+```sh
+curl -fsSL https://airship.party/install.sh | sh
+export PATH="$HOME/.airship/bin:$PATH"
+```
+
+Yükleyici `SHA256SUMS` dosyasını doğrular, zipapp'i ve Python yorumlayıcınıza sabitlenmiş bir sarmalayıcıyı kurar, ardından düzenli tick ve tmux hizmeti dahil Airship'i başlatır. PATH satırını kabuğunuzun başlangıç dosyasına ekleyin; yükleyici bu dosyayı değiştirmez.
+
+Kurulumu önceden incelemek için:
+
+```sh
+curl -fsSL https://airship.party/install.sh | sh -s -- --no-init
+airship init --dry-run
+airship init
+```
+
+Tick işlemlerini kendiniz yönetmek için `init --no-scheduler` kullanın. Sonraki `init` bu tercihi korur; `init --scheduler` zamanlamayı yeniden açar. Kurulum, entegrasyonları `~/.airship/install.json` dosyasına kaydeder. `uninstall --keep-data`, kayıtlı ve değiştirilmemiş entegrasyonları kaldırır; açık bir istek olmadan çalışan birimleri kaldırmayı reddeder. Bkz. [kurulum ve kaldırma](../../docs/spec/config.md#8-files-outside-airship_home-and-uninstall).
+
+Çevrimdışı sürüm dosyaları için `airship.pyz` ile `SHA256SUMS` dosyalarını aynı dizine koyup bu dizini `install.sh --from` ile belirtin veya sürümün HTTPS temel URL'sini verin. Kaynaktan kurulum:
+
+```sh
+make release-artifacts PYTHON=python3.12
+sh dist/install.sh --from dist --python python3.12
+```
+
+Örneklerdeki `airship` yerine `python3.12 dist/airship.pyz` de kullanabilirsiniz.
+
+### Mac uygulaması
+
+**macOS 15+** gerekir. [GitHub Releases](https://github.com/marker-ai/airship/releases/latest) üzerinden `Airship-<version>.dmg` dosyasını indirin, Airship'i Applications klasörüne sürükleyin, kurulu kopyayı açıp **Install and set up** seçeneğini seçin. Uyumlu CLI birlikte gelir; Python ve tmux kontrol edilir ve eksik bağımlılıklar açıklanır. Settings → Appearance altında System, Light veya Dark seçebilirsiniz.
+
+Homebrew için sürümün cask dosyasını indirip yerel dosyayı kurun:
+
+```sh
+curl -fsSL https://github.com/marker-ai/airship/releases/latest/download/airship.rb -o airship.rb
+brew install --cask ./airship.rb
+```
+
+Bkz. [yerel cask kullanımı](https://github.com/Homebrew/homebrew-cask/blob/main/USAGE.md). DMG ve cask için yayımlanmış imzalı bir sürüm gerekir; imzasız CI çıktıları geliştirme içindir. Kaynaktan derleme Swift 6 ve macOS SDK gerektirir; uygulama testleri ve universal sürümler için tam Xcode kurulumu gerekir:
+
+```sh
+make release-artifacts PYTHON=python3.12
+app_dest=$(mktemp -d)
+AIRSHIP_APP_DEST="$app_dest" app/build.sh --no-open
+open "$app_dest/Airship.app"
+```
+
+Kaynak derlemeleri varsayılan olarak ad-hoc imzalanır. Bkz. [uygulama kılavuzu](../../app/AGENTS.md), [tasarım sistemi](../../docs/design/system.md) ve [sentetik önizleme düzeneği](../../app/Preview/README.md). Yukarıdaki tüm ekran görüntüleri sentetik veri kullanır.
+
+## Beş dakikada başlangıç
+
+Kimlik bilgileri veya ajan CLI'si olmadan iş akışını deneyin. Tur geçici birimler ve dosyalar oluşturur, kararları ve yanıtların aynen iletilmesini gösterir, ardından temizler:
+
+```sh
+airship tour --runtime stub
+```
+
+Gerçek işler için çalışma ortamınızda kimlik doğrulaması yapıp bir depo içinden çalıştırın:
+
+```sh
+airship start helper --runtime claude --cwd "$PWD" --prompt "Explain this repository"
+airship status
+airship attach helper
+# Detach with Ctrl-b, then d; the agent keeps running.
+airship send helper --text "List the next three useful improvements" --queue
+```
+
+Codex için `--runtime codex` kullanın. Mevcut bir ssh takma adıyla makine ekleyin (`worker-ssh` yerine kendi takma adınızı yazın):
+
+```sh
+airship host add box-a --ssh worker-ssh
+airship doctor --mesh
+airship start remote-helper --runtime codex --host box-a --cwd /path/to/repo
+airship status --host all
+```
+
+`host add`, Airship'i dağıtır; çalışma ortamının kurulumu ve oturum açma işlemi size aittir. Önce `airship move check helper --to box-a`, sonra `airship move helper --to box-a` çalıştırın. `airship evacuate box-a --dry-run` tahliye planını gösterir; özellikle istenmedikçe orkestratörler dahil edilmez. Bkz. [taşıma ve kurtarma](../../docs/spec/moves.md).
+
+## İzinler
+
+Her sunucu varsayılan olarak **Asks first (önce sor)** (`ask`) modundadır. Claude `acceptEdits` kullanır: sıradan düzenlemeler yapılabilir, izin kapsamı dışındaki komutlar onay ister. Codex, workspace-write korumalı alanını ve istek üzerine onayları kullanır. İletişim kutuları işi duraklatıp ilginizi bekleyen olarak görünür; etkileşimsiz iş hatları bir yanıt beklemek yerine reddedilen işlemleri sonuçlarında bildirir.
+
+**Unattended (gözetimsiz)**, çalışma ortamının onaylarını ve korumalı alanını kaldırır. Araçlar, kimlik bilgileri ve ağ hizmetleri dahil kullanıcınızın erişimine sahip olur. Bu seçim sunucu bazındadır; yalnızca insanların yanıt vermesini sağlayan koruma, güvenlik amaçlı bir korumalı alan değildir. Açmadan önce inceleyin:
+
+```sh
+airship host set box-a --permissions unattended --dry-run
+airship host set box-a --unattended on --confirm "unattended box-a" --apply idle
+# Return to asks-first; affected units restart when next ready.
+airship host set box-a --unattended off --apply idle
+airship host permissions
+```
+
+Değişiklikler yeniden başlatmada uygulanır: `--apply idle` aynı konuşmanın sonraki hazır noktasını bekler; `--apply now` mevcut turu keser. `--apply` olmadan izinlerin gevşetilmesi sonraki yeniden başlatmayı bekler. O zamana kadar birimin rozetini kontrol edin. Yerinde devralınmış oturumlar atlanır; erişilemeyen sunucular son politikalarını korur ve güncelliğini yitirmiş olarak görünür. Taşımalar hedefin politikasını kullanır. **Auto-review (otomatik inceleme)** (`auto`), destekleniyorsa çalışma ortamının onay incelemesini kullanır; yoksa `ask` moduna döner. Uygulamadaki sunucu Permissions paneli aynı kontrolleri ve etkilerini gösterir. Bkz. [izin modları](../../docs/spec/config.md#6-permission-modes-and-unattended).
+
+## Framework'ler
+
+Birlikte gelen `default` framework; orkestrasyon yönergeleri, build/review/resolve/gate iş hatları, kademeler, çalıştırıcılar, bağlam yenileme metinleri ve tick kontrolleri sunar. `airship role ls` ve `airship framework describe` ile inceleyin. Orkestratör işi koordine eder; iş hattı sınırları belirli bir görevi yürütür; ajan genel bir oturumdur. Orkestratörlerde bağlam yenileme açıktır; iş hatları karar isteyemez. Tick sağlık, iletim, yeniden başlatma ve framework kontrollerini yapar; `tick --fast` sık kontrolleri çalıştırır.
+
+`framework new` ile bileşenleri genişletin, `framework eject` ile bağımsız tam bir kopya oluşturun veya `framework use` ile dizin seçin. `airship framework use none`, oturumları, kararları, yenilemeyi ve taşımayı korur. Sıradan komut iş hatlarını `airship lane run checks -- make test` ile çalıştırın. Bkz. [framework örneği](../../docs/framework-example.md).
+
+## Ajanlardan ve betiklerden yönetim
+
+`airship guide`, yönergeleri çağırana ve kuruluma göre uyarlar. `airship commands --json`, komutları, bayrakları, şemaları ve `agent_safe` üst verisini sunar. Doğrudan tmux'a yazmak yerine hazır olma kontrolünü kullanın:
+
+```sh
+airship start worker --runtime codex --worktree --json
+airship wait worker --until ready --timeout 60 --json
+airship send worker --text "Review the tests" --queue --json
+# Adopt an existing pane listed in status.
+airship adopt default:%7 --as existing --in-place --json
+# Outside agents request a human answer and poll for it.
+airship ask --as nightly --question "Run the extended checks?" --rec "Run them" --json
+airship decisions get "$decision_id" --wait 60 --json
+```
+
+`decision_id` değişkenini dönen id ile ayarlayın. Ajanlar asla kararları yanıtlamamalı veya operatör mesajları uydurmamalıdır. İnsanlar uygulamada veya harici bir kabukta `airship answer <decision-id> --accept --operator` ile yanıt verir.
+
+JSON bir `airship/v1` zarfı kullanır: `ok`, `data`, `warnings` ve hatada `kind`, `code`, `message`, `hint` içeren `error`. Akışlar son zarftan önce olayları gönderir; durum takibi durdurulana kadar sürer. `attach` dışında komutlar etkileşimli girdi istemez. Çıkış kodu 0 başarıdır; 1–4 dahili hata, kullanım, kapasite ve bulunamama; 5–9 hazır olmama, ret, erişilememe, kısmi sonuç ve belirsizlik; 10–13 taşıma kurtarması veya ilerleme; 14 framework hatalarıdır. `error.code` ve ipuçlarını işleyin; yazma işlemlerini körü körüne tekrarlamayın. Bkz. [iletişim protokolü](../../docs/protocol.md) ve [CLI başvurusu](../../docs/cli.md).
+
+## Modeller ve bağlam
+
+Her çalışma ortamı varsayılan olarak kendi modelini seçer. Kurulu CLI'lerden id'leri öğrenin:
+
+```sh
+airship models ls
+airship models defaults
+airship models use claude '<model>' --role orchestrator
+airship models use codex '<model>' --role lane
+airship models ctx claude 70%
+airship models ctx codex auto
+# Only if discovery cannot determine your chosen model's window:
+airship config set models.claude.windows '{"<model>": 200000}'
+```
+
+`<model>` yerine seçiminizi yazın. Sunucu varsayılanları için `--host box-a`, tek bir birim için `start --model` / `--effort` / `--ctx-limit` kullanın. `models ctx`, en büyük pencereyi değil yenileme/sıkıştırma eşiğini ayarlar. Pencere belirlenemezse `models.<runtime>.windows` değerini id'leri token sayılarına eşleyen bir JSON haritasına ayarlayın. Varsayılanlar sonraki başlatmaları etkiler; `airship set` mevcut birimi değiştirir. Bkz. [model ve bağlam çözümlemesi](../../docs/spec/config.md#7-models-and-context).
+
+## Belgeler ve katkı
+
+- [CLI başvurusu](../../docs/cli.md) · [JSON protokolü](../../docs/protocol.md)
+- [Mimari](../../docs/spec/00-architecture.md) · [yapılandırma](../../docs/spec/config.md) · [çalışma ortamları](../../docs/spec/runtimes.md)
+- [Framework örneği](../../docs/framework-example.md) · [taşıma](../../docs/spec/moves.md) · [Mac uygulaması](../../docs/spec/app.md) · [testler](../../docs/spec/testing.md)
+- [Katkıda bulunma](../../CONTRIBUTING.md) · [ajan yönergeleri](../../AGENTS.md) · [çeviriler](../../docs/i18n/CONTRIBUTING.md)
+- [Sürüm yayımlama](../../docs/releasing.md) · [gizli güvenlik açığı bildirimleri](../../SECURITY.md)
+
+`make test`, `make lint-boundary`, `make scrub`, `make e2e` ve `make zipapp` çalıştırın; uygulama değişikliklerinde ayrıca `app/` içinden `swift build` ve `swift test` gerekir. Testler kullanıcı dizinlerini, çalışma ortamlarını ve tmux soketlerini yalıtır. E2E çıktıları `tests/e2e/out/` altındadır; `latest` en son çalıştırmayı gösterir.
+
+## Lisans
+
+[MIT](../../LICENSE). Terminal bağımlılıklarının lisansları için [üçüncü taraf bildirimlerine](../../THIRD_PARTY_NOTICES.md) bakın. Marker tarafından geliştirilmiştir.

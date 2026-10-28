@@ -1,0 +1,187 @@
+<!-- Translated from README.md; source-blob: 3bac556f24d57d3ad4eb44430631efc938d4da75 -->
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../../brand/lockup-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="../../brand/lockup.svg">
+  <img src="../../brand/lockup.svg" alt="airship" width="280">
+</picture>
+
+Запускайте агентов Claude Code и Codex на своих машинах через один CLI и нативное приложение для Mac.
+
+[English](https://github.com/marker-ai/airship/blob/main/README.md) · [简体中文](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.zh-CN.md) · [繁體中文](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.zh-TW.md) · [日本語](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.ja.md) · [한국어](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.ko.md) · [Español](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.es.md) · [Português](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.pt-BR.md) · [Deutsch](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.de.md) · [Français](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.fr.md) · **[Русский](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.ru.md)** · [Tiếng Việt](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.vi.md) · [Türkçe](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.tr.md)
+
+![Тёмный чат с diff инструмента и агентами на нескольких хостах](../../docs/images/readme-chat-dark.png)
+
+![Светлый чат с Explorer и ссылками на файлы в поле ввода](../../docs/images/readme-explorer-light.png)
+
+<details>
+<summary>Подтверждения в чате и общий список обращений</summary>
+
+![Чат приостановлен на карточке подтверждения с пронумерованными вариантами](../../docs/images/readme-approval-dark.png)
+
+![Главное окно с несколькими хостами, юнитами и вопросами для человека](../../docs/images/readme-hosts-dark.png)
+
+</details>
+
+## Возможности
+
+- **Агенты продолжают работать.** Управляйте сеансами (юнитами) в tmux на macOS и Linux локально или по ssh. Без ретранслятора, аккаунта Airship и демона Airship.
+- **Работайте в нативном чате.** Читайте переписку, изучайте diff инструментов и отвечайте на запросы подтверждения прямо в чате. Терминал доступен в один клик. Просматривайте локальные файлы и перетаскивайте их в чат; загрузка на удалённый хост идёт через CLI.
+- **Видите всё, что требует внимания.** Решения человека, запросы разрешений и ошибки собраны в одном списке. Агенты рекомендуют, люди отвечают, ответы передаются дословно.
+- **Распределяйте работу между машинами.** Размещайте юниты с учётом свободных ресурсов, используйте Git worktree и переносите рабочие каталоги, сеансы и решения между хостами с предварительными проверками, проверкой назначения и откатом, когда это безопасно.
+- **Управляйте контекстом и процессом.** Обновляйте контекст Claude с сохранённой передачей дел; сжимайте контекст Codex по заданному порогу. Используйте готовый фреймворк или свой.
+- **Работайте с клавиатуры.** Меню, подсказки и палитра команд показывают сочетания клавиш по всему приложению Mac. ⌘/ открывает справочник с поиском.
+
+## Установка
+
+### CLI
+
+Каждому хосту нужны **Python 3.12+**, **tmux 3.2+** и установленный Claude Code и/или Codex CLI с выполненной аутентификацией. Для удалённых хостов нужна неинтерактивная аутентификация ssh по ключу; параметры подключения остаются в конфигурации ssh. Для работы только локально ssh не нужен. Git требуется для worktree и переноса рабочих каталогов Git; задачи для GitHub в стандартном фреймворке также требуют `gh` с выполненной аутентификацией. CLI использует только стандартную библиотеку Python.
+
+```sh
+curl -fsSL https://airship.party/install.sh | sh
+export PATH="$HOME/.airship/bin:$PATH"
+```
+
+Установщик проверяет `SHA256SUMS`, устанавливает zipapp и обёртку с привязкой к вашему интерпретатору Python, затем инициализирует Airship, включая периодический tick и службу tmux. Добавьте строку PATH в файл запуска оболочки самостоятельно: установщик его не меняет.
+
+Чтобы сначала проверить план настройки:
+
+```sh
+curl -fsSL https://airship.party/install.sh | sh -s -- --no-init
+airship init --dry-run
+airship init
+```
+
+Используйте `init --no-scheduler`, чтобы запускать tick самостоятельно. Последующие `init` сохраняют этот выбор; `init --scheduler` снова включает планировщик. Настройка записывает интеграции в `~/.airship/install.json`. `uninstall --keep-data` удаляет записанные и не изменённые интеграции и отказывается удалять работающие юниты без явного запроса. См. [настройку и удаление](../../docs/spec/config.md#8-files-outside-airship_home-and-uninstall).
+
+Для автономной установки положите `airship.pyz` и `SHA256SUMS` в один каталог и передайте его в `install.sh --from` либо укажите базовый HTTPS URL релиза. Из исходников:
+
+```sh
+make release-artifacts PYTHON=python3.12
+sh dist/install.sh --from dist --python python3.12
+```
+
+В примерах также можно заменить `airship` на `python3.12 dist/airship.pyz`.
+
+### Приложение для Mac
+
+Требуется **macOS 15+**. Скачайте `Airship-<version>.dmg` из [GitHub Releases](https://github.com/marker-ai/airship/releases/latest), перетащите Airship в Applications, откройте установленную копию и выберите **Install and set up**. Приложение содержит соответствующий CLI, проверяет Python и tmux и объясняет, каких зависимостей не хватает. Выберите System, Light или Dark в Settings → Appearance.
+
+Для Homebrew скачайте cask релиза и установите локальный файл:
+
+```sh
+curl -fsSL https://github.com/marker-ai/airship/releases/latest/download/airship.rb -o airship.rb
+brew install --cask ./airship.rb
+```
+
+См. [использование локальных cask](https://github.com/Homebrew/homebrew-cask/blob/main/USAGE.md). DMG и cask доступны после публикации подписанного релиза; неподписанные артефакты CI предназначены для разработки. Сборка из исходников требует Swift 6 и macOS SDK; тесты приложения и универсальные релизы требуют полного Xcode:
+
+```sh
+make release-artifacts PYTHON=python3.12
+app_dest=$(mktemp -d)
+AIRSHIP_APP_DEST="$app_dest" app/build.sh --no-open
+open "$app_dest/Airship.app"
+```
+
+Сборки из исходников по умолчанию имеют ad-hoc подпись. См. [руководство по приложению](../../app/AGENTS.md), [дизайн-систему](../../docs/design/system.md) и [среду синтетических превью](../../app/Preview/README.md). Все скриншоты выше используют синтетические данные.
+
+## Быстрый старт за пять минут
+
+Попробуйте процесс без учётных данных и CLI агента. Тур создаёт временные юниты и файлы, показывает принятие решений и дословную доставку ответов, затем всё очищает:
+
+```sh
+airship tour --runtime stub
+```
+
+Для реальной работы выполните аутентификацию в среде исполнения и запустите из репозитория:
+
+```sh
+airship start helper --runtime claude --cwd "$PWD" --prompt "Explain this repository"
+airship status
+airship attach helper
+# Detach with Ctrl-b, then d; the agent keeps running.
+airship send helper --text "List the next three useful improvements" --queue
+```
+
+Для Codex укажите `--runtime codex`. Добавьте машину через существующий ssh-псевдоним (замените `worker-ssh`):
+
+```sh
+airship host add box-a --ssh worker-ssh
+airship doctor --mesh
+airship start remote-helper --runtime codex --host box-a --cwd /path/to/repo
+airship status --host all
+```
+
+`host add` развёртывает Airship; установка среды исполнения и вход в неё остаются вашей задачей. Выполните `airship move check helper --to box-a`, затем `airship move helper --to box-a`. `airship evacuate box-a --dry-run` показывает план эвакуации и по умолчанию исключает оркестраторы, если их явно не запросить. См. [перенос и восстановление](../../docs/spec/moves.md).
+
+## Разрешения
+
+Каждый хост по умолчанию работает в режиме **Asks first (сначала спросить)** (`ask`). Claude использует `acceptEdits`: обычные правки могут выполняться сразу, а команды за пределами разрешённого требуют подтверждения. Codex использует песочницу workspace-write и подтверждения по запросу. Диалоги приостанавливают работу и отображаются как требующие внимания; неинтерактивные задачи сообщают об отклонённых действиях в результатах, а не ждут ввода.
+
+**Unattended (без присмотра)** отключает подтверждения и песочницу среды исполнения. Инструменты получают доступ вашего пользователя, в том числе к учётным данным и сетевым службам. Режим выбирается для каждого хоста; защита ответов человека не является песочницей безопасности. Проверьте изменение перед включением:
+
+```sh
+airship host set box-a --permissions unattended --dry-run
+airship host set box-a --unattended on --confirm "unattended box-a" --apply idle
+# Return to asks-first; affected units restart when next ready.
+airship host set box-a --unattended off --apply idle
+airship host permissions
+```
+
+Изменения вступают в силу после перезапуска: `--apply idle` ждёт следующего состояния готовности в той же беседе; `--apply now` прерывает текущий ход. Без `--apply` ослабление ограничений ждёт следующего перезапуска. До него проверяйте значок юнита. Сеансы, принятые под управление на месте, пропускаются; недоступные хосты сохраняют последнюю политику и помечаются как устаревшие. При переносе действует политика назначения. **Auto-review (автопроверка)** (`auto`) использует проверку подтверждений среды исполнения, если она поддерживается, иначе возвращается к `ask`. Панель Permissions хоста в приложении показывает те же настройки и последствия. См. [режимы разрешений](../../docs/spec/config.md#6-permission-modes-and-unattended).
+
+## Фреймворки
+
+Встроенный фреймворк `default` предоставляет инструкции оркестрации, рабочие линии build/review/resolve/gate, уровни, исполнители, тексты обновления контекста и проверки tick. Изучите его через `airship role ls` и `airship framework describe`. Оркестратор координирует работу; линия выполняет ограниченную задачу; агент — сеанс общего назначения. У оркестраторов включено обновление контекста; линии не могут запрашивать решения. Tick отвечает за состояние, доставку, перезапуски и проверки фреймворка; `tick --fast` выполняет частые проверки.
+
+Расширяйте блоки через `framework new`, создавайте полную независимую копию через `framework eject` или выбирайте каталог через `framework use`. `airship framework use none` сохраняет сеансы, решения, обновление контекста и перенос. Обычные задачи с командами запускаются через `airship lane run checks -- make test`. См. [пример фреймворка](../../docs/framework-example.md).
+
+## Управление из агентов и скриптов
+
+`airship guide` подбирает инструкции под вызывающего и настройки. `airship commands --json` раскрывает команды, флаги, схемы и метаданные `agent_safe`. Проверяйте готовность вместо прямого ввода в tmux:
+
+```sh
+airship start worker --runtime codex --worktree --json
+airship wait worker --until ready --timeout 60 --json
+airship send worker --text "Review the tests" --queue --json
+# Adopt an existing pane listed in status.
+airship adopt default:%7 --as existing --in-place --json
+# Outside agents request a human answer and poll for it.
+airship ask --as nightly --question "Run the extended checks?" --rec "Run them" --json
+airship decisions get "$decision_id" --wait 60 --json
+```
+
+Присвойте `decision_id` возвращённый id. Агенты никогда не должны отвечать на решения или выдумывать сообщения оператора. Люди отвечают в приложении или из внешней оболочки через `airship answer <decision-id> --accept --operator`.
+
+JSON использует конверт `airship/v1`: `ok`, `data`, `warnings`, а при ошибке — `error` с полями `kind`, `code`, `message`, `hint`. Потоки выводят события перед итоговым конвертом; наблюдение за состоянием продолжается до остановки. Команды не запрашивают интерактивный ввод, кроме `attach`. Код выхода 0 — успех; 1–4 — внутренние ошибки, ошибки использования, нехватка ресурсов и отсутствие объекта; 5–9 — неготовность, отказ, недоступность, частичный результат и неоднозначность; 10–13 — восстановление или ход переноса; 14 — ошибки фреймворка. Обрабатывайте `error.code` и подсказки, не повторяйте запись вслепую. См. [протокол обмена](../../docs/protocol.md) и [справочник CLI](../../docs/cli.md).
+
+## Модели и контекст
+
+По умолчанию каждая среда исполнения выбирает модель сама. Получайте id из установленных CLI:
+
+```sh
+airship models ls
+airship models defaults
+airship models use claude '<model>' --role orchestrator
+airship models use codex '<model>' --role lane
+airship models ctx claude 70%
+airship models ctx codex auto
+# Only if discovery cannot determine your chosen model's window:
+airship config set models.claude.windows '{"<model>": 200000}'
+```
+
+Замените `<model>` выбранной моделью. Используйте `--host box-a` для настроек хоста или `start --model` / `--effort` / `--ctx-limit` для одного юнита. `models ctx` задаёт порог обновления или сжатия, а не максимальное окно. Если окно не удаётся определить, задайте `models.<runtime>.windows` как JSON-отображение id в число токенов. Настройки по умолчанию влияют на будущие запуски; `airship set` меняет существующий юнит. См. [определение модели и контекста](../../docs/spec/config.md#7-models-and-context).
+
+## Документация и участие
+
+- [Справочник CLI](../../docs/cli.md) · [Протокол JSON](../../docs/protocol.md)
+- [Архитектура](../../docs/spec/00-architecture.md) · [настройка](../../docs/spec/config.md) · [среды исполнения](../../docs/spec/runtimes.md)
+- [Пример фреймворка](../../docs/framework-example.md) · [перенос](../../docs/spec/moves.md) · [приложение Mac](../../docs/spec/app.md) · [тестирование](../../docs/spec/testing.md)
+- [Участие](../../CONTRIBUTING.md) · [инструкции агентам](../../AGENTS.md) · [переводы](../../docs/i18n/CONTRIBUTING.md)
+- [Выпуск релизов](../../docs/releasing.md) · [конфиденциальные сообщения об уязвимостях](../../SECURITY.md)
+
+Запустите `make test`, `make lint-boundary`, `make scrub`, `make e2e` и `make zipapp`; изменения приложения также требуют `swift build` и `swift test` в `app/`. Тесты изолируют домашние каталоги, среды исполнения и сокеты tmux. Артефакты E2E находятся в `tests/e2e/out/`, а `latest` указывает на последний запуск.
+
+## Лицензия
+
+[MIT](../../LICENSE). Лицензии зависимостей терминала приведены в [уведомлениях о сторонних компонентах](../../THIRD_PARTY_NOTICES.md). Разработано Marker.
