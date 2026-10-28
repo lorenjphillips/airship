@@ -110,7 +110,7 @@ final class DesignSystemTests: XCTestCase {
         // Settings renders at both ends of its height range (§6.10), always 720 wide.
         XCTAssertEqual(PreviewWindow.windowSize(for: .settings, size: .small, env: [:]), CGSize(width: 720, height: 480))
         XCTAssertEqual(PreviewWindow.windowSize(for: .settings, size: .large, env: [:]), CGSize(width: 720, height: 800))
-        XCTAssertFalse(names.contains("models-host"), "host defaults live in Settings → Models, never in a sheet")
+        XCTAssertFalse(names.contains("models-host"), "host defaults live in Settings → Defaults, never in a sheet")
         for required in ["search", "main-selected", "checks", "moves", "history", "sidebar-hidden", "terminal-explorer"] { XCTAssertTrue(names.contains(required), "missing preview screen \(required)") }
     }
 

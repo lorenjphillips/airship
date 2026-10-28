@@ -28,7 +28,9 @@ struct DetailView: View {
     var body: some View {
         @Bindable var store = store
         Group {
-            if let term = store.terminal {
+            if let session = store.pendingSession {
+                SessionWorkspace(session: session)
+            } else if let term = store.terminal {
                 TerminalPane(term: term)
                     .inspector(isPresented: Binding(get: { store.explorerOpen }, set: { if $0 != store.explorerOpen { store.toggleExplorer() } })) {
                         ExplorerPane().inspectorColumnWidth(min: 200, ideal: 260, max: 420)
@@ -106,7 +108,7 @@ struct EmptyPane: View {
                 if store.hosts.isEmpty {
                     AButton("Set up this Mac", kind: .primary) { store.onboarding = 1 }
                 } else {
-                    AButton("New agent", kind: .primary, help: Shortcuts.help("New agent", .newAgent)) { store.sheet = .new("agent") }
+                    AButton("New", kind: .primary, help: Shortcuts.help("New orchestrator", .new)) { store.beginNew() }
                     AButton("Take the tour", kind: .quiet, help: Shortcuts.help("Take the Tour", .tour)) { GuidedTour.shared.start(store) }
                     if store.allHostsEmpty { AButton("Add machine…", kind: .quiet) { store.sheet = .addHost } }
                 }

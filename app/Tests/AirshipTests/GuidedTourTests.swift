@@ -47,7 +47,7 @@ final class GuidedTourTests: XCTestCase {
         let cli = MockCLI(fixtures: nil)
         store.cli = cli
         store.settingsOpen = true
-        store.settingsTab = "Models"
+        store.settingsTab = "Defaults"
         let tour = GuidedTour()
         tour.start(store)
         tour.go(5, store)
@@ -58,7 +58,7 @@ final class GuidedTourTests: XCTestCase {
         XCTAssertEqual(tour.step, 4)
         tour.finish(store)
         XCTAssertTrue(store.settingsOpen)
-        XCTAssertEqual(store.settingsTab, "Models")
+        XCTAssertEqual(store.settingsTab, "Defaults")
         XCTAssertTrue(cli.calls.isEmpty)
         store.shutdown()
     }

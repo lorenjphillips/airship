@@ -1,0 +1,217 @@
+import SwiftUI
+
+struct SessionWorkspace: View {
+    @Environment(AirshipStore.self) private var store
+    let session: SessionLaunch
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            SessionBar(session: session)
+            Spacer()
+        }.frame(maxWidth: .infinity, maxHeight: .infinity).background(P.canvas)
+    }
+}
+
+struct SessionBar: View {
+    @Environment(AirshipStore.self) private var store
+    @Bindable var session: SessionLaunch
+    @State private var chooser: String?
+    @State private var folder = ""
+    @State private var model = ModelSelection()
+    @State private var apply = "idle"
+
+    private var models: [ModelEntry] { session.roster.hosts?.first(where: { $0.id == session.state.host })?.runtimes?[session.state.runtime]?.models ?? [] }
+    private var modelLabel: String { session.state.model.model.isEmpty ? (!session.resolvedModel.model.isEmpty ? session.resolvedModel.model : session.defaults.row(session.state.runtime, session.state.kind)?.model) ?? "Default model" : session.state.model.model }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.x6) {
+            if session.expanded || !session.submitted {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: Space.x4) {
+                        chip(session.state.kind.capitalized, "kind", editable: session.editable)
+                        if session.state.kind != "lane" || session.target != nil {
+                            chip(session.state.runtime.isEmpty ? (session.state.kind == "lane" ? "Runner" : "Runtime") : RuntimeName.label(session.state.runtime), "runtime", editable: session.editable && session.state.kind != "lane")
+                        }
+                        chip(store.label(session.state.host), "host", editable: session.editable)
+                        if session.state.kind != "lane" || session.target != nil {
+                            chip(FileEntry.abbreviated(session.state.cwd.isEmpty ? "~" : session.state.cwd), "folder", editable: session.editable && session.state.kind != "lane")
+                            if !session.state.runtime.isEmpty { chip(modelLabel, "model", editable: !session.busy) }
+                        }
+                        if session.submitted {
+                            AIconButton(.chevronDown, size: .sm, help: "Collapse session details") { session.expanded = false }
+                        }
+                    }.padding(.horizontal, Space.x12)
+                }
+                if !session.busy, let p = store.permissions(session.state.host), p.mode != "ask" {
+                    Text(PermissionMark.label(p.mode)).textStyle(.caption).foregroundStyle(p.mode == "unattended" ? P.warnFg : P.text3).padding(.horizontal, Space.x20)
+                }
+            } else {
+                HStack(spacing: Space.x8) {
+                    Text([session.state.kind.capitalized, session.state.runtime.isEmpty ? nil : RuntimeName.label(session.state.runtime)].compactMap { $0 }.joined(separator: " · ")).textStyle(.caption).foregroundStyle(P.text3)
+                    Spacer(minLength: 0)
+                    AButton("Session", kind: .quiet, size: .sm, help: "Show session details and model controls") { session.expanded = true }
+                }.padding(.horizontal, Space.x12)
+            }
+            if session.busy {
+                HStack(spacing: Space.x6) {
+                    ASpinner(size: 10, color: P.text3)
+                    Text(session.message).textStyle(.caption).foregroundStyle(P.text3)
+                }.padding(.horizontal, Space.x20)
+            } else if let failure = session.failure {
+                VStack(alignment: .leading, spacing: Space.x8) {
+                    ErrorBlock(message: failure.error?.message ?? "Could not start", hint: failureHint(failure),
+                               command: "airship " + Shell.join(CLIArgs.full(session.command, host: nil)))
+                    HStack(spacing: Space.x8) {
+                        if !session.submitted {
+                            AButton("Retry", kind: .secondary, size: .sm, help: "Retry this session") { store.retrySession(session) }
+                            if let host = store.hosts.first(where: { $0 != session.state.host && store.frames[$0]?.reachable != false }) {
+                                AButton("Try " + store.label(host), kind: .quiet, size: .sm, help: "Retry on another host") { store.retrySession(session, host: host) }
+                            }
+                            if let rt = ["claude", "codex"].first(where: { $0 != session.state.runtime }) {
+                                AButton("Try " + RuntimeName.label(rt), kind: .quiet, size: .sm, help: "Retry with another runtime") { store.retrySession(session, runtime: rt) }
+                            }
+                        }
+                    }
+                }.padding(.horizontal, Space.x20).padding(.bottom, Space.x8)
+            } else if !session.message.isEmpty {
+                Text(session.message).textStyle(.caption).foregroundStyle(P.text2).padding(.horizontal, Space.x20).textSelection(.enabled)
+            }
+            if session.laneOpen { laneInputs.padding(.horizontal, Space.x20).padding(.bottom, Space.x8) }
+        }
+        .padding(.vertical, session.submitted && !session.expanded ? 0 : Space.x6)
+        .hairline(.bottom)
+        .background(P.canvas)
+        .overlay(alignment: .topLeading) {
+            if session.previewPopover {
+                runtimeMenu.padding(Space.x6).frame(width: 210).background(P.raised, in: RoundedRectangle(cornerRadius: Radius.r3))
+                    .stroked(P.borderStrong, radius: Radius.r3).padding(.top, 36).padding(.leading, 130)
+            }
+        }
+    }
+
+    private func chip(_ value: String, _ key: String, editable: Bool) -> some View {
+        SessionChip(value: value, editable: editable, help: key.capitalized) {
+            folder = session.state.cwd
+            model = session.state.model
+            if session.submitted, let target = session.target,
+               let unit = store.units.first(where: { $0.0 == target.host && $0.1.displayName == target.target })?.1 {
+                model = ModelSelection(model: unit.model ?? "", effort: unit.effort ?? "", context: unit.ctx_limit.map(String.init) ?? "")
+            }
+            chooser = key
+        }
+        .frame(maxWidth: key == "folder" ? 116 : key == "model" ? 112 : nil)
+        .popover(isPresented: Binding(get: { chooser == key }, set: { if !$0 { chooser = nil; refocus() } }), arrowEdge: .bottom) {
+            chooserContent(key)
+        }
+    }
+
+    @ViewBuilder private func chooserContent(_ key: String) -> some View {
+        switch key {
+        case "kind":
+            AMenu(items: ["orchestrator", "agent", "lane"].map { kind in
+                AMenuItem(kind.capitalized, id: kind) {
+                    guard kind != session.state.kind else { chooser = nil; refocus(); return }
+                    if kind == "lane" { chooser = nil; if session.state.role.isEmpty { session.state.role = store.framework.laneRoles.first?.name ?? "" }; session.laneOpen = true }
+                    else { change { $0.kind = kind; $0.role = ""; $0.ref = ""; $0.runtime = ""; $0.model = ModelSelection() } }
+                }
+            }, selected: session.state.kind) { chooser = nil; refocus() }
+        case "runtime": runtimeMenu
+        case "host":
+            AMenu(items: store.hosts.map { host in AMenuItem(store.label(host), id: host) {
+                guard host != session.state.host else { chooser = nil; refocus(); return }
+                change { $0.host = host; $0.cwd = ""; $0.runtime = ""; $0.model = ModelSelection() }
+            } }, selected: session.state.host) { chooser = nil; refocus() }
+        case "folder":
+            APopoverBody(maxWidth: 300) {
+                AField("Folder", text: $folder, placeholder: "~", mono: true, onSubmit: { change { $0.cwd = folder } })
+                ForEach(RecentFolders.list(host: session.state.host, defaults: store.sessionPreferences), id: \.self) { path in
+                    AButton(FileEntry.abbreviated(path), kind: .quiet, size: .sm, help: path) { change { $0.cwd = path } }
+                }
+                AButton("Use folder", kind: .primary, size: .sm, help: "Replace the fresh session in this folder") { change { $0.cwd = folder } }
+            }.frame(width: 300)
+        default:
+            APopoverBody(maxWidth: 320) {
+                ModelControls(selection: $model, models: models, runtime: session.state.runtime, defaultLabel: session.submitted ? "Keep current" : "Default")
+                if session.submitted {
+                    APopup(value: ModelApply.label(apply), items: ModelApply.options.map { option in AMenuItem(option.label, id: option.id) { apply = option.id } }, selected: apply)
+                    Text("Model and effort restart the same conversation. Context applies as reported by the CLI.").textStyle(.caption).foregroundStyle(P.text3)
+                }
+                AButton("Apply", kind: .primary, size: .sm, help: "Apply model, effort and context") { saveModel() }
+            }.frame(width: 320)
+        }
+    }
+
+    private var runtimeMenu: some View {
+        AMenu(items: ["claude", "codex"].map { rt in
+            let runtime = session.roster.hosts?.first(where: { $0.id == session.state.host })?.runtimes?[rt]
+            return AMenuItem(RuntimeName.label(rt), id: rt, subtitle: runtime?.installed == false ? "Not installed on this host" : nil) {
+                guard rt != session.state.runtime else { chooser = nil; refocus(); return }
+                change { $0.runtime = rt; $0.model = ModelSelection() }
+            }
+        }, selected: session.state.runtime) { chooser = nil; session.previewPopover = false; refocus() }
+    }
+
+    @ViewBuilder private var laneInputs: some View {
+        let roles = store.framework.laneRoles
+        VStack(alignment: .leading, spacing: Space.x8) {
+            if roles.isEmpty {
+                Text("This framework has no lane roles.").textStyle(.small).foregroundStyle(P.text2)
+                AButton("Done", kind: .quiet, size: .sm, help: "Return to the session") { session.laneOpen = false; refocus() }
+            } else {
+                HStack(alignment: .bottom, spacing: Space.x8) {
+                    APopup(value: session.state.role.isEmpty ? "Role" : session.state.role,
+                           items: roles.map { role in AMenuItem(role.name ?? "Role", id: role.name ?? "", subtitle: role.summary) { session.state.role = role.name ?? "" } }, selected: session.state.role)
+                    AField(text: $session.state.ref, placeholder: roles.first(where: { $0.name == session.state.role })?.ref?.help ?? "Reference", mono: true)
+                    AButton("Start lane", kind: .primary, size: .sm, help: "Start this framework lane", action: startLane)
+                        .disabled(!validLane || session.busy)
+                    AButton("Cancel", kind: .quiet, size: .sm, help: "Cancel lane choices") { session.laneOpen = false; refocus() }
+                }
+            }
+        }
+    }
+    private var validLane: Bool {
+        guard let role = store.framework.laneRoles.first(where: { $0.name == session.state.role }) else { return false }
+        return role.ref?.type == "none" || role.accepts(ref: session.state.ref)
+    }
+    private func startLane() {
+        var next = session.state; next.kind = "lane"; next.ref = next.ref.trimmingCharacters(in: .whitespacesAndNewlines)
+        if next.role.isEmpty { next.role = store.framework.laneRoles.first?.name ?? "" }
+        session.laneOpen = false
+        Task { await store.replaceSession(session, with: next) }
+    }
+    private func change(_ mutate: (inout CreateState) -> Void) {
+        var next = session.state; mutate(&next); chooser = nil; session.previewPopover = false
+        if next.host != session.state.host || next.kind != session.state.kind { session.rememberRuntime = false }
+        else if next.runtime != session.state.runtime { session.rememberRuntime = true }
+        guard next.kind != session.state.kind || next.host != session.state.host || next.runtime != session.state.runtime || next.cwd != session.state.cwd || next.model != session.state.model else { refocus(); return }
+        Task { await store.replaceSession(session, with: next) }
+    }
+    private func saveModel() {
+        chooser = nil
+        if !session.submitted { change { $0.model = model }; return }
+        guard let target = session.target else { return }
+        let previous = store.units.first(where: { $0.0 == target.host && $0.1.displayName == target.target })?.1
+        let original = ModelSelection(model: previous?.model ?? "", effort: previous?.effort ?? "", context: previous?.ctx_limit.map(String.init) ?? "")
+        let args = model.unitArgv(target.target, apply: apply, previous: original)
+        guard !model.changedFlags(from: original).isEmpty else { refocus(); return }
+        Task {
+            session.busy = true
+            let result = await store.cli.run(args, host: target.host)
+            store.refresh(); session.busy = false
+            session.command = CLIArgs.full(args, host: target.host)
+            session.failure = result.succeeded ? nil : result
+            session.message = store.message(of: result)
+            if result.succeeded { session.state.model = model }
+            refocus()
+        }
+    }
+    private func failureHint(_ failure: Envelope) -> String? {
+        if let hint = failure.error?.hint { return hint }
+        switch failure.code {
+        case "runtime_not_installed", "runtime_logged_out": return "Choose an installed, signed-in runtime or try another host."
+        case "no_capacity": return "Try another host, or stop an idle session to free a slot."
+        case "unreachable", "timeout": return "Check the host connection, then retry or choose another host."
+        default: return failure.error?.details?.display
+        }
+    }
+    private func refocus() { NotificationCenter.default.post(name: .airshipFocusTerminal, object: nil) }
+}

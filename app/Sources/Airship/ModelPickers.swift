@@ -1,6 +1,6 @@
 import SwiftUI
 
-struct ModelSelection: Equatable {
+struct ModelSelection: Codable, Equatable {
     var model = ""
     var effort = ""
     var context = ""
@@ -142,7 +142,7 @@ struct WindowCaption: View {
     private func commit() { if let n = Int(text) { onSet?(n); editing = false } }
 }
 
-/// Model · Effort · Context for one unit or a create form (§6.8 Model & context). `defaultLabel` names the first
+/// Model · Effort · Context for one unit or a fresh session (§6.8 Model & context). `defaultLabel` names the first
 /// popup item ("Default", "Inherit", "Keep current").
 struct ModelControls: View {
     @Binding var selection: ModelSelection
@@ -165,13 +165,17 @@ struct ModelControls: View {
                 }
             }
         }
+        .onChange(of: selection.model) { _, value in
+            if let model = models.first(where: { $0.id == value }), !selection.effort.isEmpty,
+               model.efforts?.contains(selection.effort) == false { selection.effort = "" }
+        }
     }
 }
 
 // MARK: Sheet
 
 /// Model & context (`narrow`, ⌥⌘,) for one unit: the controls plus "Applies". Host defaults live in Settings →
-/// Models, where Host › Models… goes directly; this sheet never opens without a unit.
+/// Defaults, where Host › Defaults… goes directly; this sheet never opens without a unit.
 struct ModelPickers: View {
     @Environment(AirshipStore.self) var store
     @Environment(\.dismiss) var dismiss
@@ -226,74 +230,149 @@ enum ModelApply {
     static func label(_ id: String) -> String { options.first { $0.id == id }?.label ?? id }
 }
 
-// MARK: Settings → Models
+// MARK: Settings → Defaults
 
-/// Settings → Models (§6.10): scope, then a Claude × Codex grid of Orchestrator · Lane · Agent · Default cells
-/// that save on commit, and one "Refresh at" row per runtime.
-struct ModelsSettings: View {
+/// The usual choices stay visible; role, host, context and framework details share one disclosure.
+struct DefaultsSettings: View {
     @Environment(AirshipStore.self) var store
     @State private var host = ""
-    @State private var allHosts = true
+    @State private var scope = ""
+    @State private var role = "orchestrator"
+    @State private var overrides = false
     @State private var roster = ModelsList()
     @State private var defaults = ModelsDefaults()
+    @State private var config: JSONValue?
+    @State private var frameworks = FrameworkList()
     @State private var loaded = false
-    @State private var failed = false
-    private static let roles = ["orchestrator", "lane", "agent", "default"]
+    @State private var saving = false
+    @State private var rememberedRuntime = ""
+    @State private var failure: Envelope?
+    @State private var failedArgs: [String] = []
+
+    private var runtime: String { config?["defaults"]?["orchestrator_runtime"]?.string ?? defaults.role_runtimes?["orchestrator"] ?? "" }
+    private func row(_ rt: String, _ role: String, scope: String = "") -> DefaultRow {
+        let raw = scope.isEmpty ? config : config?["hosts"]?[scope]
+        return DefaultRow(model: raw?["models"]?[rt]?[role]?["model"]?.string,
+                          effort: raw?["models"]?[rt]?[role]?["effort"]?.string)
+    }
+    private func models(_ rt: String) -> [ModelEntry] { roster.hosts?.first(where: { $0.id == host })?.runtimes?[rt]?.models ?? [] }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Space.x16) {
-            HStack(spacing: Space.x12) {
-                ASegmented([ASegment(true, "All hosts"), ASegment(false, "This host")], selection: $allHosts, size: .sm).frame(width: 180)
-                if !allHosts {
-                    APopup(value: store.label(host), items: store.hosts.map { h in AMenuItem(store.label(h), id: h, subtitle: h == store.label(h) ? nil : h) { host = h } }, selected: host, size: .sm, help: "Host")
+        VStack(alignment: .leading, spacing: Space.x20) {
+            if !loaded { LoadingBlock(inset: false) }
+            else {
+                HStack {
+                    Text("Start with").textStyle(.small).foregroundStyle(P.text2)
+                    Spacer()
+                    APopup(value: runtime.isEmpty ? "Available runtime" : RuntimeName.label(runtime), items: runtimeItems, selected: runtime, size: .sm)
+                        .disabled(saving)
                 }
-                Spacer(minLength: 0)
-            }
-            if !loaded {
-                LoadingBlock(inset: false)
-            } else if failed, roster.hosts == nil {
-                ErrorBlock(message: "Roster unavailable", hint: "\(store.label(host)) did not answer; defaults update when it is reachable.", retry: { Task { await load(fresh: true) } })
-            } else {
-                HStack(alignment: .top, spacing: Space.x16) {
-                    ForEach(["claude", "codex"], id: \.self) { runtime in
-                        let models = roster.hosts?.first(where: { $0.id == host })?.runtimes?[runtime]?.models ?? []
-                        VStack(alignment: .leading, spacing: Space.x12) {
-                            Text(RuntimeName.label(runtime)).textStyle(.heading).foregroundStyle(P.text)
-                            Hairline()
-                            ForEach(Self.roles, id: \.self) { role in
-                                DefaultModelCell(runtime: runtime, role: role, host: allHosts ? nil : host, models: models, defaults: defaults.row(runtime, role))
-                                    .id("\(runtime):\(role):\(host):\(allHosts)")
-                            }
-                            Hairline()
-                            ContextDefaultRow(runtime: runtime, host: allHosts ? nil : host, defaults: defaults.row(runtime, "default"))
-                                .id("ctx:\(runtime):\(host):\(allHosts)")
-                        }.frame(maxWidth: .infinity, alignment: .leading)
+                VStack(spacing: Space.x16) {
+                    ForEach(["claude", "codex"], id: \.self) { rt in
+                        HStack(alignment: .top, spacing: Space.x12) {
+                            Text(RuntimeName.label(rt)).textStyle(.small).foregroundStyle(P.text2).frame(width: 96, height: 24, alignment: .leading)
+                            DefaultModelCell(runtime: rt, role: "default", host: nil, models: models(rt), defaults: row(rt, "default"), compact: true, onSaved: reloadConfig)
+                                .frame(maxWidth: .infinity, alignment: .trailing)
+                        }
                     }
                 }
-            }
-            HStack(spacing: Space.x4) {
-                Text("Applies to new units").textStyle(.caption).foregroundStyle(P.text2)
-                Info("Running units keep their model, effort and context until you change them from the unit's Model & context sheet.", size: .sm)
+                Text("New sessions use these defaults unless overridden.").textStyle(.caption).foregroundStyle(P.text3).fixedSize(horizontal: false, vertical: true)
+                Hairline()
+                ADisclosure("Overrides & framework", inset: 0, isExpanded: $overrides) {
+                    VStack(alignment: .leading, spacing: Space.x16) {
+                        HStack(spacing: Space.x8) {
+                            APopup(value: scope.isEmpty ? "All hosts" : store.label(scope), items: [AMenuItem("All hosts", id: "") { scope = "" }] + store.hosts.map { h in AMenuItem(store.label(h), id: h) { scope = h; host = h } }, selected: scope, size: .sm)
+                            APopup(value: role.capitalized, items: ["orchestrator", "agent", "lane", "default"].map { r in AMenuItem(r.capitalized, id: r) { role = r } }, selected: role, size: .sm)
+                        }
+                        if !scope.isEmpty {
+                            APopup(label: "Runtime on this host", value: rememberedRuntime.isEmpty ? "Use default" : RuntimeName.label(rememberedRuntime),
+                                   items: ([""] + ["claude", "codex"]).map { rt in AMenuItem(rt.isEmpty ? "Use default" : RuntimeName.label(rt), id: rt) {
+                                       rememberedRuntime = rt
+                                       if !store.mock {
+                                           if rt.isEmpty { store.sessionPreferences.removeObject(forKey: "newRuntime." + scope) }
+                                           else { store.sessionPreferences.set(rt, forKey: "newRuntime." + scope) }
+                                       }
+                                   } }, selected: rememberedRuntime, size: .sm)
+                        }
+                        if scope.isEmpty, role != "default" {
+                            APopup(label: "Runtime", value: RuntimeName.label(config?["defaults"]?[role + "_runtime"]?.string ?? defaults.role_runtimes?[role] ?? ""), items: ["claude", "codex"].map { rt in AMenuItem(RuntimeName.label(rt), id: rt) { Task { await setRuntime(rt, roles: [role]) } } }, size: .sm)
+                        }
+                        ForEach(["claude", "codex"], id: \.self) { rt in
+                            VStack(alignment: .leading, spacing: Space.x8) {
+                                Text(RuntimeName.label(rt)).textStyle(.small).foregroundStyle(P.text2)
+                                DefaultModelCell(runtime: rt, role: role, host: scope.isEmpty ? nil : scope, models: models(rt), defaults: row(rt, role, scope: scope), compact: true, inherited: true, onSaved: reloadConfig)
+                                    .id("\(rt):\(role):\(scope)")
+                                ContextDefaultRow(runtime: rt, host: scope.isEmpty ? nil : scope, defaults: defaults.row(rt, "default"))
+                                    .id("ctx:\(rt):\(scope)")
+                            }
+                        }
+                        Hairline()
+                        FrameworkSettings(frameworks: frameworks)
+                    }.padding(.top, Space.x12)
+                }
+                .task(id: overrides) {
+                    if overrides {
+                        let e = await store.cli.run(["framework", "ls"])
+                        frameworks = e.data(as: FrameworkList.self) ?? FrameworkList()
+                    }
+                }
+                if let failure { ErrorBlock(message: failure.error?.message ?? "Could not save defaults", hint: failure.error?.hint, command: "airship " + Shell.join(CLIArgs.full(failedArgs, host: nil))) }
             }
         }
         .task {
-            host = store.settingsModelHost ?? store.hosts.first ?? "local"
-            allHosts = store.settingsModelHost == nil
+            host = store.settingsModelHost ?? store.inventory.first(where: \.isLocal)?.id ?? store.hosts.first ?? "local"
+            scope = store.settingsModelHost ?? ""; overrides = !scope.isEmpty || store.settingsOverridesOpen
+            store.settingsOverridesOpen = false
+            await load()
         }
-        .task(id: host) { await load() }
+        .task(id: host) { if !host.isEmpty { await load() } }
+        .onChange(of: store.settingsModelHost) { _, value in
+            scope = value ?? ""; overrides = value != nil
+            host = value ?? store.inventory.first(where: \.isLocal)?.id ?? store.hosts.first ?? "local"
+        }
+        .onChange(of: store.settingsOverridesOpen) { _, value in
+            if value { overrides = true; store.settingsOverridesOpen = false }
+        }
+        .onChange(of: scope) { _, value in rememberedRuntime = store.mock ? "" : store.sessionPreferences.string(forKey: "newRuntime." + value) ?? "" }
     }
-    private func load(fresh: Bool = false) async {
+    private var runtimeItems: [AMenuItem] {
+        ["claude", "codex"].map { rt in AMenuItem(RuntimeName.label(rt), id: rt) { Task { await setRuntime(rt, roles: ["orchestrator", "agent", "lane"]) } } }
+    }
+    private func setRuntime(_ rt: String, roles: [String]) async {
+        saving = true; failure = nil
+        for role in roles {
+            let args = ["config", "set", "defaults." + role + "_runtime", rt]
+            let e = await store.cli.run(args)
+            if !e.succeeded { failure = e; failedArgs = args; break }
+        }
+        await load(); saving = false
+    }
+    private func reloadConfig() {
+        Task {
+            let e = await store.cli.run(["config", "get"])
+            if e.succeeded { config = e.data?["config"] }
+            else { failure = e; failedArgs = ["config", "get"] }
+        }
+    }
+    private func load() async {
         let requested = host
         guard !requested.isEmpty else { return }
-        let result = await store.roster(requested, fresh: fresh)
+        let cfg = await store.cli.run(["config", "get"])
+        let modelArgs = ["models", "ls", "--all"]
+        let models = await store.cli.run(modelArgs, host: requested)
+        let rows = await store.cli.run(["models", "defaults"], host: requested)
         guard host == requested else { return }
-        (roster, defaults) = result
-        failed = result.0.hosts == nil
+        config = cfg.data?["config"]
+        roster = models.data(as: ModelsList.self) ?? ModelsList()
+        defaults = rows.data(as: ModelsDefaults.self) ?? ModelsDefaults()
+        if !cfg.succeeded { failure = cfg; failedArgs = ["config", "get"] }
+        else if !models.succeeded { failure = models; failedArgs = CLIArgs.full(modelArgs, host: requested) }
+        else if !rows.succeeded { failure = rows; failedArgs = CLIArgs.full(["models", "defaults"], host: requested) }
         loaded = true
     }
 }
 
-/// One grid cell: role label, model popup, effort segmented; saves each change as it is made.
+/// Shared model and effort row; inherited values remain empty overrides.
 private struct DefaultModelCell: View {
     @Environment(AirshipStore.self) var store
     let runtime: String
@@ -301,6 +380,9 @@ private struct DefaultModelCell: View {
     let host: String?
     let models: [ModelEntry]
     let defaults: DefaultRow?
+    var compact = false
+    var inherited = false
+    var onSaved: (() -> Void)? = nil
     @State private var selection = ModelSelection()
     @State private var seeded: ModelSelection?
     @State private var saved = false
@@ -310,19 +392,19 @@ private struct DefaultModelCell: View {
     var body: some View {
         let selected = models.first { $0.id == selection.model }
         VStack(alignment: .leading, spacing: Space.x6) {
-            HStack(spacing: Space.x8) {
+            if !compact { HStack(spacing: Space.x8) {
                 Text(role.capitalized).textStyle(.captionMedium).foregroundStyle(P.text2)
 
                 Spacer(minLength: 0)
                 ASavedMark(shown: saved)
-            }
+            } }
             HStack(spacing: Space.x8) {
-                ModelPopup(model: $selection.model, models: models, runtime: runtime, defaultLabel: "Inherit", size: .sm)
-                EffortControl(effort: $selection.effort, efforts: selected?.efforts ?? [], defaultLabel: "Inherit", size: .sm, compact: true)
+                ModelPopup(model: $selection.model, models: models, runtime: runtime, defaultLabel: inherited ? "Inherit model" : compact ? "Default model" : "Inherit", size: .sm)
+                EffortControl(effort: $selection.effort, efforts: selected?.efforts ?? [], defaultLabel: inherited ? "Inherit effort" : compact ? "Default effort" : "Inherit", size: .sm, compact: true)
             }
-            WindowCaption(model: selected, onlyAssumed: true) { tokens in
+            if !compact || inherited { WindowCaption(model: selected, onlyAssumed: true) { tokens in
                 Task { await store.action(["config", "set", "models.\(runtime).windows.\(selection.model)", String(tokens)], host: host) }
-            }
+            } }
             if !message.isEmpty { Text(message).textStyle(.caption).foregroundStyle(P.warnFg).fixedSize(horizontal: false, vertical: true) }
         }
         .animation(Motion.fast, value: saved)
@@ -330,7 +412,12 @@ private struct DefaultModelCell: View {
             selection.model = defaults?.model ?? ""; selection.effort = defaults?.effort ?? ""
             seeded = selection
         }
-        .onChange(of: selection.model) { _, value in save("model", value) }
+        .onChange(of: selection.model) { _, value in
+            guard let seeded, seeded.model != value else { return }
+            if let model = models.first(where: { $0.id == value }), !selection.effort.isEmpty,
+               model.efforts?.contains(selection.effort) == false { selection.effort = "" }
+            save("model", value)
+        }
         .onChange(of: selection.effort) { _, value in save("effort", value) }
     }
     private func save(_ field: String, _ value: String) {
@@ -338,7 +425,7 @@ private struct DefaultModelCell: View {
         Task {
             let e = await store.action(ModelSelection.defaultArgv(runtime: runtime, role: role, field: field, value: value), host: host)
             message = e.error?.message ?? (e.warnings ?? []).compactMap(\.message).joined(separator: " · ")
-            if e.succeeded { self.seeded = selection; await flashSaved() }
+            if e.succeeded { self.seeded = selection; onSaved?(); await flashSaved() }
         }
     }
     private func flashSaved() async {

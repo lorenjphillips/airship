@@ -127,17 +127,14 @@ import AppKit
             s.paletteOpen.toggle()
         case .shortcuts: s.sheet = .shortcuts
         case .settings: s.settingsOpen = true; ShellSettingsWindow.shared.set(open: true, store: s)
-        case .new:
-            if case .new(let kind)? = s.sheet { let order = ["orchestrator", "lane", "agent"]; s.sheet = .new(order[((order.firstIndex(of: kind) ?? 0) + 1) % 3]) }
-            else { s.sheet = .new(UserDefaults.standard.string(forKey: "newKind") ?? "agent") }
-        case .newOrchestrator: s.sheet = .new("orchestrator")
-        case .newLane: s.sheet = .new("lane")
-        case .newAgent: s.sheet = .new("agent")
+        case .new, .newOrchestrator: s.beginNew("orchestrator")
+        case .newLane: s.beginNew("lane")
+        case .newAgent: s.beginNew("agent")
         case .addHost: s.sheet = .addHost
         case .close:
             if s.paletteOpen { s.paletteOpen = false }
             else if s.sheet != nil { s.sheet = nil }
-            else if s.terminal != nil { s.closeTerminal() }
+            else if s.terminal != nil || s.pendingSession != nil { s.closeTerminal() }
             else { NSApp.keyWindow?.performClose(nil) }
         case .closeWindow: (st.mainWindow ?? NSApp.keyWindow)?.performClose(nil)
         case .copyCommand: if let c = s.toast?.command { copyText(c) }
@@ -198,7 +195,7 @@ import AppKit
         case .selectFirst: st.panel.first(); st.terminalAutofocus = false; st.show(s)
         case .selectLast: st.panel.last(); st.terminalAutofocus = false; st.show(s)
         case .permissions: if let h = currentHost(s) { s.sheet = .permissions(h) }
-        case .hostModels: if let h = currentHost(s) { s.settingsModelHost = h; s.settingsTab = "Models"; s.settingsOpen = true }
+        case .hostModels: if let h = currentHost(s) { s.settingsModelHost = h; s.settingsTab = "Defaults"; s.settingsOpen = true }
         case .doctor: if let h = currentHost(s) { Task { let e = await s.action(["doctor"], host: h); s.sheet = .checks(e.data(as: CheckReport.self)?.checks ?? []) } }
         case .reap: if let h = currentHost(s) { s.perform(["reap"], host: h) }
         case .evacuate: if let h = currentHost(s) { s.sheet = .evacuate(h) }

@@ -241,8 +241,8 @@ struct SidebarHostSection: View {
         if let f = status?.framework, let code = ["framework_missing", "framework_incompatible"].first(where: { f.warningCodes.contains($0) }) {
             Label("Framework unavailable", systemImage: "puzzlepiece.extension")
                 .foregroundStyle(P.text2)
-                .help((f.warningMessage(code) ?? "The framework was not found on \(store.label(host)), so lane roles are off until it is installed or compatible") + " · Settings › Framework")
-                .contextMenu { PanelMenuItems(items: [AMenuItem("Framework Settings…") { store.settingsTab = "Framework"; store.settingsOpen = true }]) }
+                .help((f.warningMessage(code) ?? "The framework was not found on \(store.label(host)), so lane roles are off until it is installed or compatible") + " · Settings › Defaults")
+                .contextMenu { PanelMenuItems(items: [AMenuItem("Framework Settings…") { store.settingsTab = "Defaults"; store.settingsOverridesOpen = true; store.settingsOpen = true }]) }
         }
         if let source = store.drag, source.host != host { dropState }
     }
@@ -369,7 +369,7 @@ struct HostModeIndicator: View {
 @MainActor enum HostMenu {
     static func items(_ host: String, _ store: AirshipStore) -> [AMenuItem] {
         [AMenuItem("Permissions…", key: Shortcuts.key(.permissions)) { store.sheet = .permissions(host) },
-         AMenuItem("Models…", key: Shortcuts.key(.hostModels)) { store.settingsModelHost = host; store.settingsTab = "Models"; store.settingsOpen = true },
+         AMenuItem("Defaults…", key: Shortcuts.key(.hostModels)) { store.settingsModelHost = host; store.settingsTab = "Defaults"; store.settingsOpen = true },
          AMenuItem("Doctor", key: Shortcuts.key(.doctor)) { Task { let e = await store.action(["doctor"], host: host); store.sheet = .checks(e.data(as: CheckReport.self)?.checks ?? []) } },
          AMenuItem("Reap Finished Lanes", key: Shortcuts.key(.reap)) { store.perform(["reap"], host: host) },
          AMenuItem("Evacuate…", key: Shortcuts.key(.evacuate), separatorBefore: true) { store.sheet = .evacuate(host) },
@@ -645,9 +645,9 @@ struct PaneSidebarRow: View {
 /// The kinds of unit (and a machine) the toolbar's New menu, the File menu and the empty state create.
 @MainActor enum NewMenu {
     static func items(_ store: AirshipStore) -> [AMenuItem] {
-        [AMenuItem("Orchestrator…", key: Shortcuts.key(.newOrchestrator)) { store.sheet = .new("orchestrator") },
-         AMenuItem("Lane…", key: Shortcuts.key(.newLane)) { store.sheet = .new("lane") },
-         AMenuItem("Agent…", key: Shortcuts.key(.newAgent)) { store.sheet = .new("agent") },
+        [AMenuItem("Orchestrator…", key: Shortcuts.key(.newOrchestrator)) { store.beginNew("orchestrator") },
+         AMenuItem("Lane…", key: Shortcuts.key(.newLane)) { store.beginNew("lane") },
+         AMenuItem("Agent…", key: Shortcuts.key(.newAgent)) { store.beginNew("agent") },
          AMenuItem("Add Machine…", key: Shortcuts.key(.addHost), separatorBefore: true) { store.sheet = .addHost }]
     }
 }

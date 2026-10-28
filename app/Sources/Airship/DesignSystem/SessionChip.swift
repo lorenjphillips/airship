@@ -1,0 +1,42 @@
+import SwiftUI
+
+/// Quiet composer chip. Its full value stays in the tooltip when space is tight.
+struct SessionChip: View {
+    let value: String
+    var editable = true
+    let help: String
+    let action: () -> Void
+    @State private var hover = false
+    @FocusState private var focused: Bool
+    @Environment(\.aPreviewState) private var preview
+    @Environment(\.isEnabled) private var enabled
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: Space.x4) {
+                Text(value).textStyle(.captionMedium).lineLimit(1).truncationMode(.middle)
+                if editable { GlyphView(glyph: .chevronDown, size: .sm, color: P.text3).frame(width: 10, height: 10) }
+            }.foregroundStyle(P.text2)
+        }
+        .buttonStyle(SessionChipStyle(editable: editable, hover: hover))
+        .disabled(!editable).help(help)
+        .opacity(enabled ? 1 : 0.4)
+        .animation(Motion.hover, value: hover)
+        .focused($focused).focusEffectDisabled().focusRing(focused || preview == .focus)
+        .onHover { hover = $0 }
+        .accessibilityLabel(help + ": " + value)
+    }
+}
+
+private struct SessionChipStyle: ButtonStyle {
+    let editable: Bool
+    let hover: Bool
+    @Environment(\.aIncreasedContrast) private var increased
+    @Environment(\.aPreviewState) private var preview
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .padding(.horizontal, Space.x8).frame(height: 24)
+            .background(editable ? (configuration.isPressed || preview == .pressed ? P.active : hover || preview == .hover ? P.hover : P.inset) : .clear,
+                        in: RoundedRectangle(cornerRadius: Radius.r2))
+            .stroked(increased && editable ? P.borderStrong : .clear, radius: Radius.r2)
+    }
+}

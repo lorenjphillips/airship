@@ -3,7 +3,7 @@ import SwiftUI
 /// Compact interaction matrix, captured without moving the pointer or stealing keyboard focus.
 struct ControlStatesPreview: View {
     private let states: [(String, APreviewState)] = [("Rest", .normal), ("Hover", .hover), ("Pressed", .pressed), ("Disabled", .normal), ("Keyboard", .focus)]
-    private let rows = ["Primary", "Secondary", "Ghost", "Destructive", "Icon", "Field", "Multiline", "Select", "Tabs", "Switch", "Checkbox", "Radio", "Disclosure", "Count"]
+    private let rows = ["Primary", "Secondary", "Ghost", "Destructive", "Icon", "Field", "Multiline", "Select", "Tabs", "Switch", "Checkbox", "Radio", "Disclosure", "Count", "Session"]
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("Controls").textStyle(.title).foregroundStyle(P.text)
@@ -37,6 +37,7 @@ struct ControlStatesPreview: View {
         case "Switch": ASwitch("On", isOn: .constant(true))
         case "Checkbox": ACheck("Keep", isOn: .constant(true))
         case "Disclosure": SidebarDisclosure(open: true, label: "Example") {}
+        case "Session": SessionChip(value: "Codex", help: "Runtime") {}
         case "Count": ACount(count: 3, tone: .warn)
         default: ARadioRow("Ask", selected: true) {}
         }

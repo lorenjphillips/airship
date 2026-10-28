@@ -34,7 +34,7 @@ struct QueuedAnswer: Codable, Equatable {
 }
 
 enum AppSheet: Identifiable {
-    case removeHost(String), permissions(String), permissionUndo(String, String), models(String, Unit), new(String), addHost, move(PendingMove), evacuate(String), details(String), checks([Check]), shortcuts, send(String, Unit), rename(String, Unit), adopt(String, OtherPane)
+    case removeHost(String), permissions(String), permissionUndo(String, String), models(String, Unit), addHost, move(PendingMove), evacuate(String), details(String), checks([Check]), shortcuts, send(String, Unit), rename(String, Unit), adopt(String, OtherPane)
     var id: String { String(describing: self) }
 }
 
@@ -60,6 +60,8 @@ struct Toast {
     var writtenFiles: [String] = []
     var framework = FrameworkDescribe()
     var frameworkList = FrameworkList()
+    var pendingSession: SessionLaunch?
+    var sessions: [String: SessionLaunch] = [:]
     var terminal: TermTarget?
     var termEnded = false
     var termGeneration = 0
@@ -67,6 +69,7 @@ struct Toast {
     var settingsOpen = false
     var settingsTab = "General"
     var settingsModelHost: String?
+    var settingsOverridesOpen = false
     var focusedDecision: String?
     var paletteOpen = false
     var paletteQuery = ""
@@ -79,11 +82,10 @@ struct Toast {
     var showNumbers = false
     /// ⇧⌘E: the Explorer between the list and the terminal (Explorer.swift). Remembered across launches.
     var explorerOpen: Bool
-    /// Set by the Explorer's "New Agent Here…": the New sheet starts on this host and folder, then clears it.
-    var newPrefill: (host: String, cwd: String)?
     var cli: any CLIRunner
     let mock: Bool
     let fixtures: URL?
+    let sessionPreferences: UserDefaults
     let answers: AnswerQueue
     let notifier: Notifier
     private var feed: Feed?
@@ -94,13 +96,14 @@ struct Toast {
     private var frameworkIdentity: [String: String] = [:]
     private var toastGeneration = 0
 
-    init(env: [String: String] = ProcessInfo.processInfo.environment) {
+    init(env: [String: String] = ProcessInfo.processInfo.environment, runner: (any CLIRunner)? = nil, preferences: UserDefaults = .standard) {
+        sessionPreferences = preferences
         mock = env["AIRSHIP_MOCK"] == "1"
         explorerOpen = env["AIRSHIP_EXPLORER"] == "1" || (!mock && UserDefaults.standard.bool(forKey: "explorerOpen"))
         fixtures = mock ? Fixtures.directory(env: env) : nil
-        cli = mock ? MockCLI(fixtures: fixtures) : CLI(path: CLILocator.locate(env: env, override: UserDefaults.standard.string(forKey: CLILocator.overrideKey)))
-        answers = AnswerQueue(url: mock ? nil : AirshipPaths.support.appendingPathComponent("queued-answers.json"))
-        notifier = Notifier(url: mock ? nil : AirshipPaths.support.appendingPathComponent("notified.json"), enabled: !mock)
+        cli = runner ?? (mock ? MockCLI(fixtures: fixtures) : CLI(path: CLILocator.locate(env: env, override: UserDefaults.standard.string(forKey: CLILocator.overrideKey))))
+        answers = AnswerQueue(url: mock || runner != nil ? nil : AirshipPaths.support.appendingPathComponent("queued-answers.json"))
+        notifier = Notifier(url: mock || runner != nil ? nil : AirshipPaths.support.appendingPathComponent("notified.json"), enabled: !mock && runner == nil)
     }
 
     var hosts: [String] {
@@ -190,6 +193,9 @@ struct Toast {
         case .host(let id, let status, _):
             var visible = status
             if ProcessInfo.processInfo.environment["AIRSHIP_FIRSTRUN"] == "5" { visible.units = []; visible.decisions = []; visible.moves = []; visible.other = []; visible.history = []; visible.capacity?.used = 0; visible.capacity?.heavy_used = 0 }
+            for unit in visible.units ?? [] {
+                if unit.activity == "working" || unit.last_message?.isEmpty == false { sessions[id + "|" + unit.displayName]?.markSubmitted() }
+            }
             frames[id] = visible; lastSeen[id] = Date()
             notifier.consume(host: id, frame: status, focus: { [weak self] unit in self?.focus(host: id, unit: unit) }, decisionFocus: { [weak self] in self?.revealDecision($0) })
             if let identity = status.framework?.identity, identity != frameworkIdentity[id] {
@@ -249,8 +255,8 @@ struct Toast {
         let generation = toastGeneration
         if !value.error { Task { try? await Task.sleep(nanoseconds: UInt64(duration * 1_000_000_000)); if generation == toastGeneration { toast = nil } } }
     }
-    func openTerminal(_ host: String, _ target: String, title: String? = nil) { terminal = TermTarget(host: host, target: target, title: title ?? target); termEnded = false }
-    func closeTerminal() { terminal = nil; termEnded = false }
+    func openTerminal(_ host: String, _ target: String, title: String? = nil) { pendingSession = nil; terminal = TermTarget(host: host, target: target, title: title ?? target); termEnded = false }
+    func closeTerminal() { pendingSession = nil; terminal = nil; termEnded = false }
     func toggleExplorer() { explorerOpen.toggle(); if !mock { UserDefaults.standard.set(explorerOpen, forKey: "explorerOpen") } }
     /// The open unit's folder when it runs on this Mac; the Explorer marks it.
     var terminalFolder: String? {
@@ -258,8 +264,7 @@ struct Toast {
         return units.first { $0.0 == t.host && $0.1.displayName == t.target }?.1.dir
     }
     func newAgent(in dir: String) {
-        newPrefill = (inventory.first(where: \.isLocal)?.id ?? hosts.first ?? "local", dir)
-        sheet = .new("agent")
+        beginNew("agent", host: inventory.first(where: \.isLocal)?.id ?? "local", folder: dir)
     }
     /// Files dropped on (or inserted into) the open terminal: their paths are typed in, Terminal-style. A unit
     /// on another host can't read this Mac's disk, so `airship upload` copies them there first (app.md §11.3).

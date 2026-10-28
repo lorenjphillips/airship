@@ -351,6 +351,7 @@ struct RootView: View {
 
     /// The single window title names what the detail shows; state stays in Details and tooltips.
     private var title: String {
+        if let session = store.pendingSession { return "New " + session.state.kind }
         if let t = store.terminal { return t.title }
         return shell.page.title
     }
@@ -411,9 +412,16 @@ struct ShellToolbar: ToolbarContent {
             }.airshipToolbarChrome()
         }
         ToolbarItem(placement: .primaryAction) {
-            AButton("New", kind: toolbarButtonKind, size: .md, help: Shortcuts.help("New", .new)) {
-                ShellActions.perform(.new, store)
-            }
+            HStack(spacing: 2) {
+                AButton("New", kind: toolbarButtonKind, size: .md, help: Shortcuts.help("New orchestrator", .new)) {
+                    ShellActions.perform(.new, store)
+                }
+                AIconMenu(symbol: "chevron.down", help: "New session kind") {
+                    Button("Orchestrator  ⌘N") { store.beginNew("orchestrator") }
+                    Button("Agent  ⌥⌘N") { store.beginNew("agent") }
+                    Button("Lane  ⌃⌘N") { store.beginNew("lane") }
+                }
+            }.disabled(store.launchBusy)
             .tourAnchor(.new)
         }.airshipToolbarChrome()
         ToolbarItem(placement: .primaryAction) {
@@ -431,7 +439,6 @@ struct ShellToolbar: ToolbarContent {
     case .permissions(let h): PermissionsSheet(host: h, mode: store.permissions(h)?.mode)
     case .permissionUndo(let h, let mode): PermissionsSheet(host: h, mode: mode, currentMode: store.permissions(h)?.mode)
     case .models(let h, let u): ModelPickers(host: h, unit: u)
-    case .new(let kind): NewUnitView(kind: kind).onAppear { if !store.mock { UserDefaults.standard.set(kind, forKey: "newKind") } }
     case .addHost: AddHostSheet()
     case .move(let pending): MoveSheet(pending: pending)
     case .evacuate(let h): EvacuateSheet(host: h)
@@ -488,7 +495,7 @@ struct ShellWindowAccessor: NSViewRepresentable {
 }
 
 /// Settings in its own window (§5.1, §6.10): 720 wide, height 480–800, reopens on the last pane. Secondary
-/// sheets (Permissions, Models) present on this window while it is open.
+/// sheets (Permissions, Model & context) present on this window while it is open.
 @MainActor final class ShellSettingsWindow: NSObject, NSWindowDelegate {
     static let shared = ShellSettingsWindow()
     private var window: NSWindow?

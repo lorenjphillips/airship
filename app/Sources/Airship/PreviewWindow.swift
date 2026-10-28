@@ -56,6 +56,19 @@ import AppKit
             try? fm.createDirectory(atPath: (base as NSString).appendingPathComponent("Documents"), withIntermediateDirectories: true)
             return (project as NSString).appendingPathComponent("src")
         }
+        @MainActor func freshSession(_ s: AirshipStore) async {
+            guard let (h, u) = unit(s, "planner") else { return }
+            let draft = SessionLaunch(CreateState(kind: "orchestrator", name: u.displayName, host: h, runtime: u.runtime ?? "claude", cwd: u.dir ?? "~/src/app"))
+            let pair = await s.sessionRoster(h); draft.roster = pair.0; draft.defaults = pair.1
+            let target = TermTarget(host: h, target: u.displayName, title: u.displayName)
+            draft.target = target; s.sessions[target.id] = draft
+            let freshUnits = s.frames[h]?.units?.map { item in
+                var item = item; if item.displayName == u.displayName { item.activity = "idle"; item.last_message = nil }; return item
+            }
+            s.frames[h]?.units = freshUnits
+            s.openTerminal(h, u.displayName)
+            ShellState.shared.selection = .unit(host: h, name: u.displayName)
+        }
         return [
             // Main window: the sidebar and the detail its selection drives
             Screen(name: "main", kind: .window, note: "Needs You: the inbox of decisions and dialogs beside the sidebar") { s in AnyView(RootView().environment(s)) },
@@ -117,9 +130,25 @@ import AppKit
             Screen(name: "permissions", kind: .sheet(.standard), note: "Permissions for a host on Asks first") { s in let h = firstHost(s); return sheet(PermissionsSheet(host: h, mode: s.permissions(h)?.mode).environment(s)) },
             Screen(name: "permissions-unattended", kind: .sheet(.standard), note: "Permissions for an unattended host") { s in let h = s.hosts.first { s.permissions($0)?.mode == "unattended" } ?? firstHost(s); return sheet(PermissionsSheet(host: h, mode: s.permissions(h)?.mode).environment(s)) },
             Screen(name: "models-unit", kind: .sheet(.narrow), note: "Model & context for one unit") { s in let (h, u) = unit(s, "planner") ?? (firstHost(s), Unit()); return sheet(ModelPickers(host: h, unit: u).environment(s)) },
-            Screen(name: "new-orchestrator", kind: .sheet(.standard), note: "New orchestrator") { s in sheet(NewUnitView(kind: "orchestrator").environment(s)) },
-            Screen(name: "new-lane", kind: .sheet(.standard), note: "New lane") { s in sheet(NewUnitView(kind: "lane").environment(s)) },
-            Screen(name: "new-agent", kind: .sheet(.standard), note: "New agent") { s in sheet(NewUnitView(kind: "agent").environment(s)) },
+            Screen(name: "session-fresh", kind: .window, note: "Fresh orchestrator, expanded chips and native prompt", settle: 3.5, prepare: { s in await freshSession(s) }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "session-popover", kind: .window, note: "Fresh session with runtime chooser open", settle: 3.5, prepare: { s in
+                await freshSession(s); if let t = s.terminal { s.sessions[t.id]?.previewPopover = true }
+            }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "session-running", kind: .window, note: "Codex session underway, collapsed session bar", settle: 3.5, prepare: { s in
+                await freshSession(s); if let t = s.terminal { s.sessions[t.id]?.state.runtime = "codex"; s.sessions[t.id]?.markSubmitted() }
+            }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "session-failure", kind: .window, note: "Inline no capacity failure and alternate host/runtime retries", prepare: { s in
+                await freshSession(s)
+                if let t = s.terminal, let draft = s.sessions[t.id] {
+                    draft.target = nil; draft.state.name = ""; draft.command = draft.state.argv()
+                    draft.failure = .local("no_capacity", "No capacity on this host", hint: "All slots are in use. Try another host or stop an idle session.")
+                    s.terminal = nil; s.pendingSession = draft
+                }
+            }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "session-lane", kind: .window, note: "Only role and reference are requested inline", prepare: { s in
+                let draft = SessionLaunch(CreateState(kind: "lane", host: firstHost(s)))
+                draft.state.role = s.framework.laneRoles.first?.name ?? ""; draft.laneOpen = true; s.pendingSession = draft
+            }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "add-host", kind: .sheet(.standard), note: "Add a machine") { s in sheet(AddHostSheet().environment(s)) },
             Screen(name: "move-preflight", kind: .sheet(.wide), note: "Move sheet with the preflight report") { s in
                 let (h, u) = unit(s, "build-auth") ?? (firstHost(s), Unit())
@@ -176,8 +205,8 @@ import AppKit
             Screen(name: "settings-general", kind: .settings, note: "Settings · General", prepare: { $0.settingsTab = "General" }) { s in AnyView(SettingsView().environment(s)) },
             Screen(name: "settings-appearance", kind: .settings, note: "Settings · Appearance (theme and app icon)", prepare: { $0.settingsTab = "Appearance" }) { s in AnyView(SettingsView().environment(s)) },
             Screen(name: "settings-hosts", kind: .settings, note: "Settings · Hosts", prepare: { $0.settingsTab = "Hosts" }) { s in AnyView(SettingsView().environment(s)) },
-            Screen(name: "settings-models", kind: .settings, note: "Settings · Models", prepare: { $0.settingsTab = "Models" }) { s in AnyView(SettingsView().environment(s)) },
-            Screen(name: "settings-framework", kind: .settings, note: "Settings · Framework", prepare: { $0.settingsTab = "Framework" }) { s in AnyView(SettingsView().environment(s)) },
+            Screen(name: "settings-defaults", kind: .settings, note: "Settings · Defaults", prepare: { $0.settingsTab = "Defaults" }) { s in AnyView(SettingsView().environment(s)) },
+            Screen(name: "settings-overrides", kind: .settings, note: "Defaults with host overrides and framework disclosed", prepare: { s in s.settingsTab = "Defaults"; s.settingsModelHost = firstHost(s) }) { s in AnyView(SettingsView().environment(s)) },
             Screen(name: "settings-about", kind: .settings, note: "Settings · About", prepare: { $0.settingsTab = "About" }) { s in AnyView(SettingsView().environment(s)) },
             Screen(name: "theme-live", kind: .window, note: "theme changes on the existing Ghostty surface", settle: 4, prepare: { s in
                 ThemeState.shared.choose("airship-dark"); openUnit(s, "planner")

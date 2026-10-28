@@ -157,8 +157,8 @@ enum Shortcuts {
         Shortcut(id: .palette, title: "Search", chord: Chord("K"), scope: .global, menu: .go),
         Shortcut(id: .shortcuts, title: "Keyboard Shortcuts", chord: Chord("/"), scope: .global, menu: .help),
         Shortcut(id: .settings, title: "Settings…", chord: Chord(","), scope: .global, menu: .app),
-        Shortcut(id: .new, title: "New…", chord: Chord("N"), scope: .global, menu: .file),
-        Shortcut(id: .newOrchestrator, title: "New Orchestrator", chord: Chord("N", [.shift, .command]), scope: .global, menu: .file),
+        Shortcut(id: .new, title: "New Orchestrator", chord: Chord("N"), scope: .global, menu: .file),
+        Shortcut(id: .newOrchestrator, title: "New Orchestrator (alternate)", chord: Chord("N", [.shift, .command]), scope: .global, menu: .file),
         Shortcut(id: .newLane, title: "New Lane", chord: Chord("N", [.control, .command]), scope: .global, menu: .file),
         Shortcut(id: .newAgent, title: "New Agent", chord: Chord("N", [.option, .command]), scope: .global, menu: .file),
         Shortcut(id: .addHost, title: "Add Machine…", chord: Chord("N", [.option, .shift, .command]), scope: .global, menu: .file),
@@ -206,7 +206,7 @@ enum Shortcuts {
         Shortcut(id: .cardContext, title: "Collapse / expand", chord: Chord("←", []), scope: .list, alternates: ["→"], bindsInMenu: false),   // a focused disclosure or card's Context
         // List: host actions
         Shortcut(id: .permissions, title: "Permissions…", chord: Chord("P", [.option, .command]), scope: .list, menu: .host),
-        Shortcut(id: .hostModels, title: "Models…", chord: Chord(",", [.option, .shift, .command]), scope: .list, menu: .host),
+        Shortcut(id: .hostModels, title: "Defaults…", chord: Chord(",", [.option, .shift, .command]), scope: .list, menu: .host),
         Shortcut(id: .doctor, title: "Doctor", chord: Chord("D", [.shift, .command]), scope: .list, menu: .host),
         Shortcut(id: .reap, title: "Reap Finished Lanes", chord: Chord("⌫", [.option, .command]), scope: .list, menu: .host),
         Shortcut(id: .evacuate, title: "Evacuate…", chord: Chord("E", [.option, .command]), scope: .list, menu: .host),

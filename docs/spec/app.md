@@ -139,7 +139,7 @@ Login at startup is off by default. It is a toggle in Settings → General.
   3. **Arriving** rows for moves heading to this host.
   4. **Shells · N,** collapsed (§6.4).
 - **History** is a sidebar page: every host's closed units in a table, newest first. Resume runs `history resume <id> --host h`, then opens the terminal; Forget (a second press confirms) runs `history forget <id>`.
-- **Header menu** (right-click): Permissions…, Models…, Doctor, Reap finished lanes (`reap --host h`), Evacuate…, Remove host….
+- **Header menu** (right-click): Permissions…, Defaults…, Doctor, Reap finished lanes (`reap --host h`), Evacuate…, Remove host….
 - **Unreachable host:** after 2 missed intervals every status dot dims and stops pulsing and the section shows "Not reporting · 40 s". The last frame stays visible, dimmed.
 
 ### 5.2 Framework banner
@@ -243,43 +243,7 @@ Modes and copy come from `config.md` §6:
 - **Visibility.** The badge is in every host header at all times. It is text plus icon, never an icon alone.
 - **Badge dot.** A small dot is added when `permissions.policy_stale` or `permissions.degraded` is set. The tooltip says which: "box-a hasn't received the change yet (unreachable)" or "codex <ver> has no auto-review; running Asks first".
 - **Footer.** It shows "N hosts unattended" in amber whenever N > 0. Clicking it opens Settings → Hosts.
-- **Create forms** always show the target host's mode on one line ("Runs on box-a: Asks first").
-
-**Permissions sheet** (badge click, or header menu → Permissions…):
-1. **Three radio cards**, one per mode. Each has its one-line explanation, "What can go wrong", and a "Details" disclosure listing the exact flags per runtime, taken from `permissions.flags` in `host show <id> --json`.
-2. **"Affects running units"** lists the units the change would affect (`data.affected_units` from a dry run, which needs no phrase: `host set <id> --permissions M --dry-run --json`). The apply choice is a popup: "At their next idle point" (default when going stricter), "When they next restart" (default when going looser), or "Now (interrupts the current turn)".
-3. **Unattended confirmation.** The confirm button reads "Turn on unattended for box-a". It stays disabled until the operator types the host id into the field "Type box-a to confirm". It then runs `airship host set box-a --permissions unattended --confirm "unattended box-a" --apply <choice> --json`. Auto-review uses the phrase `auto box-a` behind the same field. Going stricter needs no typing.
-4. **Footer:** "Changed 3 min ago from Asks first by you · Undo".
-
-**Undo**
-- After a change, a toast "box-a is now Unattended · Undo" stays for 30 s.
-- The sheet's Undo stays available for 24 h. Undo runs `host set <id> --permissions <previous>`. Undoing back to a looser mode asks for the typed confirmation again.
-
-**Results**
-- An `ok` result shows `will_restart[]`, `unchanged[]` and `skipped[]` in the toast ("3 units restart in Asks first at their next idle point").
-- `partial` (host unreachable) shows "Saved; box-a applies it when reachable", and the badge gets its stale dot.
-
----
-
-## 8. Models and context
-
-The keys and resolution chain are in `config.md` and `runtimes.md`. The app only edits keys through `config set` and `set`.
-
-### 8.1 Settings → Models
-- **Scope:** "All hosts" edits global keys; "This host only: <host>" passes `--host`, which writes the `hosts.<id>` overlay.
-- **Layout:** two columns, Claude and Codex, with rows Orchestrator, Lane and Agent, plus a Default row. Each cell has:
-  - **Model popup.** The first item is "Inherit" (the next non-null configuration value, or the runtime default when the chain is empty).
-    - Codex: the roster sorted by priority, then "Show hidden".
-    - Claude: grouped Aliases / Seen recently / From your settings / Added by you, then "Add model id…".
-  - **Effort** segmented control filled from the selected model's `efforts`, with "Default" first.
-  - **Context:** "Refresh at [70] % of window = 700K".
-    - Codex shows "Codex's own compaction (≈ 450K)" unless overridden.
-    - The window source is shown. "assumed" has a "Set window…" link, which writes `models.<rt>.windows.<id>`.
-- Each change runs `airship config set <key> <value> [--host h] --json`. `warnings[]` (for example "<model> not in box-b's codex roster") show inline in amber under the cell. A `stale` host shows "box-b updates when reachable".
-- Changing a default never touches running units, and the pane says so in its footer.
-
-### 8.2 Per-unit
-- **Create forms** show one summary chip: "<model> · high · 700K". It is dimmed with the tooltip "from Settings" when it shows the defaults. Clicking it opens a popover with the same three pickers. A pick maps to `--model`, `--effort` and `--ctx-limit` on the create command.
+- **Session bar** shows the resolved model. Before submission its popover changes launch overrides; afterward it runs `set` and echoes the CLI's application message inline.
 - **Row → Model & context…** opens the same popover.
   - Under model and effort: "Restarts on the same conversation when it's next idle".
   - Under context: "applies now" (Claude) or "applies at restart" (Codex).
@@ -395,24 +359,28 @@ macOS charges privacy checks in a pane to the process that started its tmux serv
 ### 11.3 Explorer and file drops
 - **⇧⌘E** (View › Show Explorer, the toolbar's Explorer toggle, the palette) toggles a file tree of this Mac in the window's inspector column (200–420 pt, ideal 260) beside the terminal. It is remembered across launches.
 - It is rooted at the home folder (or `/` when the open unit's `dir` lies outside it). When the open unit runs on the local host, the folders from the root down to its `dir` are expanded, that row is highlighted with a chip carrying the unit's name and scrolled to the middle; hidden folders on that path always show. Other hidden items show on "Show Hidden Files" (the root's `…` menu); `.git` and `.DS_Store` never do. Expanded folders re-list every 3 s while the Explorer shows.
-- Click a folder to expand it, double-click a file to open it. Every row drags out as a file URL. The row menu: Insert Path in Session · New Agent Here… (the New sheet on the local host with this folder) · Open · Reveal in Finder · Copy Path.
+- Click a folder to expand it, double-click a file to open it. Every row drags out as a file URL. The row menu: Insert Path in Session · New Agent Here… (starts an agent on the local host in this folder, then focuses its terminal) · Open · Reveal in Finder · Copy Path.
 - **Drops.** The terminal surface accepts file URLs from the Explorer or Finder. For a unit on the local host the paths are typed into the session the way Terminal types a drop (shell-special characters backslash-escaped, space-separated, a trailing space). For a unit on another host the app runs `airship upload <files…> --host <h> --json` first and types the returned `paths` (on the host, under `$AIRSHIP_HOME/uploads/`); "Uploading <file> to <host>…" shows meanwhile and a failure toasts with its hint and command.
 
 ---
 
-## 12. Create forms
+## 12. New sessions
 
-⌘N opens the create panel on the last-used type. ⌘N again cycles Orchestrator → Lane → Agent; ⇧⌘N and ⌥⌘N go directly to a type. ⏎ starts and esc cancels, unless the terminal has focus. The cursor lands in the first field. Every form shows the host's permission line (§7) and the model chip (§8.2).
+New and ⌘N immediately start an orchestrator with `start --role orchestrator --idle --host H --runtime R --cwd D --json`, omitting the positional name so the CLI resolves it. No creation sheet or app prompt exists. On success the app uses the returned unit address and opens `airship attach H:NAME`; Ghostty focuses the runtime's own prompt. Claude Code, Codex and remote attachment share this route. Mock mode never starts or stops a session.
 
-| Form | Fields | Command |
-|---|---|---|
-| + Orchestrator | name, host, runtime (Claude/Codex; default from `models defaults`), goal | `start <name> --role orchestrator --host h --runtime r [--prompt <goal>] [model flags] --json` (the goal is rendered into the framework's kickoff), then open its terminal |
-| + Lane | role (lane roles from `framework describe`), ref (validated against `ref.pattern`, with `ref.help` as placeholder), flags (bool toggles), tier (from `tiers`, default the role's), host (`auto` default) | `lane <role> <ref> [--tier] [--host] [--<flag>] --json` |
-| + Lane, under `none` | name, command | `lane run <name> [--host] -- <argv> --json` |
-| + Agent | runtime, host, folder (a text field; the `clock` button lists the last 8 folders started on that host, kept per host in the app's defaults; the `folder` button opens NSOpenPanel for the local host), "new worktree" toggle, optional first prompt; the Explorer's "New Agent Here…" opens it filled in | `start <name> --role agent --runtime r --host h --cwd D [--worktree] [--prompt T] [model flags] --json` |
+Defaults resolve in this order:
 
-- Names are suggested from the role's name template, or `<runtime>-<n>`, and are editable.
-- `no_capacity` keeps the form open with each host's reason from `details`.
+- Host: sidebar selection (including its unit), then the local inventory host, then a reachable host with reported capacity, then implicit `local`. The CLI remains authoritative for admission and placement.
+- Runtime: last app choice on this host, explicitly configured `defaults.<role>_runtime`, an installed signed-in runtime from `models ls`, then `models defaults`' role runtime. No configured model is substituted.
+- Folder: Explorer's explicit folder, selected unit's directory on the chosen host, first configured checkout in `hosts.H.repos` sorted by key, last folder used on that host, then `~` on the destination. Idle starts use that directory directly; worktrees require explicit CLI `--worktree`. The returned directory is displayed and remembered.
+- Name: the CLI's role template. Templates without a sequence receive a collision suffix on repeated unnamed starts. Core-only starts use `<role>-N`. Explicit names retain their existing behavior.
+- Model, effort and context: remembered explicit app model overrides per host/runtime, otherwise the CLI's complete role/tier/host resolution chain. The result's resolved values are shown; inherited values are not copied into config.
+
+The slim session bar above the terminal has kind, runtime, host, folder and model chips. Before the first submission, a change detaches the fresh terminal, stops its unit, then starts the replacement. No replacement starts if stop fails. The bar shows progress inline and focuses the new terminal on success. A submit key (Return/keypad Return, Ctrl-J/M), potentially submitted multiline paste, or feed evidence of work locks kind/runtime/host/folder and collapses the bar. This observation is deliberately conservative: a runtime setup response can also lock the session. Existing sessions and sessions after app relaunch are always treated as underway. Model/effort/context stay available via `set`; its exact application message remains inline.
+
+New's small menu offers Orchestrator, Agent and Lane. The kind chip offers the same choices. A lane asks only for its framework role and reference inline, validates the framework pattern and then calls `lane ROLE [REF] --host H`; no sheet is used. Roles without a reference need none. Frameworks with no lane roles explain this inline; generic command lanes remain available through the CLI. A running framework lane may have no interactive runtime prompt; its runner terminal is attached as usual. Explorer's New Agent Here… starts directly in that local folder.
+
+Failures show the CLI message, hint/details and copyable attempted command in the bar, with Retry and alternate host/runtime actions. Creation never uses a modal alert. Progress and errors stay in the detail even before there is a terminal.
 
 ---
 
@@ -425,6 +393,8 @@ macOS charges privacy checks in a pane to the process that started its tmux serv
 
 | Key | Action |
 |---|---|
+| ⌘N | Start orchestrator and focus its runtime prompt |
+| ⇧⌘N / ⌃⌘N / ⌥⌘N | Alternate orchestrator shortcut / inline lane choices / start agent |
 | ⌃1–9, ⌥↑↓ | session order |
 | ⌃⇧↑↓ | agents only |
 | ⇧⌘R | rename the open session (`airship rename`) |
@@ -462,8 +432,7 @@ macOS charges privacy checks in a pane to the process that started its tmux serv
 |---|---|
 | General | CLI path and version; "Open at login" (off by default); "Hold ⌘Q to quit" (on by default); "Host the tmux server from Airship.app" (§11.2); notification permission state, with "Open System Settings" |
 | Hosts | Table: id, label, ssh, reachability, permission badge, version. Add… (§5.3), Remove…, Permissions… (§7), Update (`host deploy <id> --json`), Doctor (CheckList) |
-| Models | §8.1 |
-| Framework | Active framework, with a `framework use` picker fed by `framework ls`. A settings form generated from `framework describe` `settings[]` (by type: bool toggle, enum popup, number, string), each change running `framework settings <key> <value> --json`. "Validate" shows `framework validate --json` in CheckList. |
+| Defaults | Runtime, model and effort; one Overrides & framework disclosure contains role/host/context overrides and framework configuration (§8.1). |
 | About | App version, CLI version, `THIRD_PARTY_NOTICES` and `Terminal-Licenses.txt` |
 
 ---
@@ -550,13 +519,14 @@ required screen/size matrix are defined in the design system.
 | `main`, `decisions`, `main-numbers`, `main-stale`, `main-evacuate`, `main-drag`, `search`, `main-selected` | window | Needs You beside the sidebar; the second decision selected (its card answers ⌘⏎); ⌘ held; feed down; the evacuate offer; a unit being dragged; the sidebar search narrowing everything; ↓ ↓ through the router selecting a unit and showing its terminal |
 | `moves`, `history`, `empty`, `all-clear`, `toast`, `toast-error` | window | the Moves table; the History table; nothing running; nothing needs you; success toast; error toast with hint and command |
 | `setup-python`, `setup-location`, `setup-cli`, `setup-update`, `setup-tmux`, `setup-init` | window | the first-run states (Python missing, app outside Applications, CLI missing, CLI too old, tmux missing, init pending) |
+| `session-fresh`, `session-popover`, `session-running`, `session-failure`, `session-lane` | window | expanded fresh session; runtime chooser; collapsed Codex session; inline failure with retries; compact lane choices |
 | `terminal`, `terminal-explorer`, `sidebar-hidden`, `terminal-ended` | window | a unit's terminal with its toolbar actions; the Explorer inspector open on the unit's folder (a synthetic project under the throwaway HOME); the sidebar hidden; the terminal after attach ended |
 | `palette`, `palette-query`, `palette-empty` | window | ⌘K with an empty query, a ranked query, no matches |
-| `shortcuts`, `permissions`, `permissions-unattended`, `models-unit` | sheet | ⌘/ reference; Permissions (Asks first host; Unattended host); Model & context for a unit (host defaults live in Settings → Models) |
-| `new-orchestrator`, `new-lane`, `new-agent`, `add-host` | sheet | the create forms; Add a machine |
+| `shortcuts`, `permissions`, `permissions-unattended`, `models-unit` | sheet | ⌘/ reference; Permissions (Asks first host; Unattended host); Model & context for a unit (host defaults live in Settings → Defaults) |
+| `add-host` | sheet | Add a machine |
 | `move-preflight`, `move-progress`, `move-failure`, `evacuate` | sheet | Move sheet with the preflight report; move details of a running move; details of a frozen move; Evacuate |
 | `send`, `rename`, `adopt`, `remove-host`, `bring-back`, `checks` | sheet | Send message; Rename; Adopt as orchestrator; Remove a machine; confirm a frozen move's rollback; Doctor checks |
-| `settings-general`, `settings-appearance`, `settings-appearance-sync`, `settings-hosts`, `settings-models`, `settings-framework`, `settings-about` | settings | each Settings pane |
+| `settings-general`, `settings-appearance`, `settings-appearance-sync`, `settings-hosts`, `settings-defaults`, `settings-overrides`, `settings-about` | settings | each Settings pane |
 | `theme-<id>-main`, `theme-<id>-terminal` | window | inbox and Ghostty terminal in each theme below; these are listed automatically |
 | `controls-states`, `main-hover`, `main-collapsed`, `sidebar-long-labels`, `theme-live`, `palette-themes` | page/window | forced rest/hover/press/disabled/keyboard states; sidebar hover; collapsed hosts and long host labels with visible permissions; live recolouring of an existing terminal; searchable theme commands |
 | `quit-hud` | page | the Hold ⌘Q to Quit HUD mid-hold (system.md §3.19), on `raised` since the blur can't be snapshotted |
@@ -581,7 +551,7 @@ AIRSHIP_THEME=cyber-wave Preview/render-all.sh --no-build --screens main,termina
   - the fuzzy-match scoring;
   - CheckList grouping;
   - `Decision.isRecommended`;
-  - the argv builders (move, permissions, models, create forms);
+  - the argv builders (move, permissions, models, session launch);
   - the Explorer's listing, ancestor expansion, drop-path escaping and per-host recent folders;
   - the hold-to-quit state (only plain ⌘Q, repeats swallowed, letting go cancels);
   - the answer queue;
@@ -607,9 +577,9 @@ The predecessor's sources (`app/Sources/<P>`, written with the `<P>` placeholder
 | DecisionsView.swift | keep | DecisionsView.swift | `answer … --operator`, asker label, moving state with the answer queue. Add `DialogCard` (§6.3). |
 | (new) | new | UnitSheets.swift | Adopt-as-orchestrator, Send and Rename sheets (pane rows live in Sidebar.swift). |
 | (new) | new | PermissionsSheet.swift | §7: badge, sheet, typed confirmation, undo toast. |
-| (new) | new | ModelPickers.swift | §8: Settings → Models, chip popover, unit popover. |
-| NewLaneView.swift | rewrite | NewUnitView.swift | One create panel for three types, driven by `framework describe` and `models defaults` (§12). |
-| LocalSessions.swift | cut | — | Local agents are ordinary units on the local host. History lives in the CLI. Keep only the runtime enum, folded into NewUnitView. |
+| (new) | new | ModelPickers.swift | §8: Settings → Defaults, chip popover, unit popover. |
+| NewLaneView.swift | rewrite | SessionLaunch.swift, SessionBar.swift | Immediate start, safe fresh-session replacement, inline chips and lane choices (§12). |
+| LocalSessions.swift | cut | — | Local agents are ordinary units on the local host. History lives in the CLI. Keep only the runtime enum, folded into SessionLaunch. |
 | Moves.swift | keep UI, rewrite plumbing | Moves.swift | Drag and drop, MoveSheet, MoveBadge, Moves strip, EvacuateBanner, and the evacuate offer (the predecessor's `PowerWatch` type). Uses `move check --to all`, `move … --detach`, `move show`, `move resume`, `move rollback --dest-down`. The host alias map is replaced by inventory. |
 | (new) | new | CheckList.swift | Shared checks renderer (§10). |
 | (new) | new | Onboarding.swift | First-run states and the Add host sheet (§4, §5.3). |
@@ -635,6 +605,6 @@ The predecessor's sources (`app/Sources/<P>`, written with the `<P>` placeholder
 
 Help › Take the Tour, ⌘T, palette and empty-state actions show six theme-aware coach marks anchored to Needs You/sidebar, New, ⌘K, terminal, Details/Explorer, and Settings › Appearance. Back, Next, Skip and Esc are available; Return/→ advance and ← goes back. No CLI command or runtime is needed. With zero units, a labeled example spotlights the empty detail area; it never enters the store. Offer once after first setup via a modeless invitation. Restore window/tab, palette, sidebar visibility and keyboard focus after dismissal. All existing shell shortcuts remain.
 
-The CLI smoke test is reachable only as General › Run self-test. It calls `airship tour --runtime stub --json`, explains the two-slot requirement, and displays each returned result inline with duration/detail. Partial failure results, failure hint and a copyable command remain available. Framework data is loaded only when the Framework pane opens.
+The CLI smoke test is reachable only as General › Run self-test. It calls `airship tour --runtime stub --json`, explains the two-slot requirement, and displays each returned result inline with duration/detail. Partial failure results, failure hint and a copyable command remain available. The framework list is loaded only when the Defaults disclosure opens.
 
 Additional preview screens: `tour-sidebar`, `tour-new`, `tour-palette`, `tour-terminal`, `tour-details`, `tour-appearance`, `tour-invitation`, `tour-live-terminal`, `settings-self-test`. High contrast captures have a `-high.png` suffix. Each custom control exposes a visible increased-contrast boundary. Sidebar content has an explicit positive safe-area gap below the toolbar; native search stays 28 pt high at 13 pt with comfortable insets, matching the selection-pill width. Navigation is text-only; status is a single dot, counts share one right-aligned column and disclosure buttons trail. Headers, toolbar and sheets have no subtitles. See the binding design system for precise tokens and geometry.

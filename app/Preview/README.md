@@ -30,3 +30,9 @@ AIRSHIP_PREVIEW_CONTRAST=high AIRSHIP_MOCK=1 AIRSHIP_PREVIEW=1 AIRSHIP_PREVIEW_S
 High-contrast captures append `-high.png`. Normal captures retain their old names. `AIRSHIP_PREVIEW_RESUME=1` skips existing frames; `AIRSHIP_PREVIEW_BINARY` can pin a baseline binary while working on the next round. Use at most two render jobs on a small host. A theme without an appearance override defaults to Airship Dark; explicit `AIRSHIP_APPEARANCE=light|dark` still renders the configured pair.
 
 Tour screens: `tour-sidebar`, `tour-new`, `tour-palette`, `tour-terminal`, `tour-details`, `tour-appearance`, `tour-invitation`, `tour-live-terminal`. `settings-appearance-sync` covers the opt-in OS pair controls. The first six tour screens use zero units; all are purely in-app. `settings-self-test` shows partial results and a failure hint without executing the CLI test. For keyboard QA, `AIRSHIP_KEYS=cmd+t,return,return,esc` exercises the actual Help shortcut and tour navigation. `AIRSHIP_PREVIEW_TRACE=1` writes a JSON sidecar with effective appearance, tour state and mock CLI calls for each screenshot.
+
+New-session screens: `session-fresh` (expanded bar), `session-popover` (runtime chooser using the real menu content), `session-running` (collapsed Codex session), `session-failure` (inline failure and retries), `session-lane` (role/ref only), `settings-defaults`, and `settings-overrides` (the host scope disclosed). The old create-sheet, Models and Framework previews are removed. Terminal output is a labeled synthetic example; all new-session actions guard mock mode before start/stop. Render with:
+
+```sh
+Preview/render-all.sh --no-build --screens session-fresh,session-popover,session-running,session-failure,session-lane,settings-defaults --contrasts normal,high /path/to/out
+```

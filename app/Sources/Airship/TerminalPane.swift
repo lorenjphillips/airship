@@ -19,6 +19,7 @@ struct TerminalPane: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            if let session = store.sessions[term.id] { SessionBar(session: session).zIndex(1) }
             if store.termEnded {
                 HStack(spacing: 8) {
                     Image(systemName: "bolt.horizontal.circle").foregroundStyle(P.warnFg)
@@ -31,11 +32,20 @@ struct TerminalPane: View {
                 .hairline(.bottom)
                 .transition(.move(edge: .top).combined(with: .opacity))
             }
-            TerminalHost(term: term, cli: store.cli.path, mock: store.mock, fontSize: $fontSize, themeRevision: ThemeState.shared.revision, autofocus: ShellState.shared.terminalAutofocus,
+            TerminalHost(term: term, freshRuntime: store.sessions[term.id]?.state.runtime, underway: store.sessions[term.id]?.submitted == true, cli: store.cli.path, mock: store.mock, fontSize: $fontSize, themeRevision: ThemeState.shared.revision, autofocus: ShellState.shared.terminalAutofocus,
                          onEnded: { if store.terminal == term { store.termEnded = true } },
-                         onDrop: { store.dropFiles($0) })
+                         onDrop: { store.dropFiles($0) },
+                         onSubmit: { store.sessions[term.id]?.markSubmitted() })
                 .id("\(term.id)#\(store.termGeneration)")
                 .padding(.leading, 10).padding(.top, 6).padding(.bottom, 4)
+        }
+        .task(id: term.id) {
+            guard store.sessions[term.id] == nil,
+                  let unit = store.units.first(where: { $0.0 == term.host && $0.1.displayName == term.target })?.1 else { return }
+            let session = SessionLaunch(CreateState(kind: unit.roleName, name: unit.displayName, host: term.host, runtime: unit.runtime ?? "", cwd: unit.dir ?? "", model: ModelSelection(model: unit.model ?? "", effort: unit.effort ?? "", context: unit.ctx_limit.map(String.init) ?? "")))
+            session.target = term; session.markSubmitted(); store.sessions[term.id] = session
+            let (roster, defaults) = await store.sessionRoster(term.host)
+            session.roster = roster; session.defaults = defaults
         }
         .animation(Motion.fast, value: store.termEnded)
         .background(P.sidebar)
@@ -72,6 +82,17 @@ enum AirshipTerminal {
 final class AirshipGhosttyView: AppTerminalView {
     /// Files dropped from Finder or the Explorer; the store types their paths in (uploading first for a remote unit).
     var onDropFiles: (([URL]) -> Void)?
+    var onSubmit: (() -> Void)?
+
+    override func keyDown(with event: NSEvent) {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if ([36, 76].contains(event.keyCode) && !flags.contains(.shift))
+            || (flags.contains(.control) && ["j", "m"].contains(event.charactersIgnoringModifiers ?? ""))
+            || (flags.contains(.command) && event.charactersIgnoringModifiers == "v" && (NSPasteboard.general.string(forType: .string)?.contains("\n") == true)) {
+            onSubmit?()
+        }
+        super.keyDown(with: event)
+    }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -122,7 +143,7 @@ final class AirshipGhosttyView: AppTerminalView {
             || super.isAccessibilitySelectorAllowed(selector)
     }
     override func setAccessibilitySelectedText(_ text: String?) {
-        if let text, !text.isEmpty { paste(text: text) }
+        if let text, !text.isEmpty { if text.contains("\n") || text.contains("\r") { onSubmit?() }; paste(text: text) }
     }
     override func setAccessibilityValue(_ value: Any?) {
         if let text = value as? String, !text.isEmpty { paste(text: text) }
@@ -137,6 +158,8 @@ final class AirshipGhosttyView: AppTerminalView {
 
 private struct TerminalHost: NSViewRepresentable {
     let term: TermTarget
+    let freshRuntime: String?
+    let underway: Bool
     let cli: String?
     let mock: Bool
     @Binding var fontSize: Double
@@ -144,6 +167,7 @@ private struct TerminalHost: NSViewRepresentable {
     var autofocus = true
     let onEnded: () -> Void
     let onDrop: ([URL]) -> Void
+    let onSubmit: () -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(fontSize: $fontSize, onEnded: onEnded) }
 
@@ -151,6 +175,7 @@ private struct TerminalHost: NSViewRepresentable {
         let view = AirshipGhosttyView(frame: .zero)
         view.delegate = context.coordinator
         view.onDropFiles = onDrop
+        view.onSubmit = onSubmit
         if mock {
             let session = InMemoryTerminalSession(write: { _ in }, resize: { _ in })
             context.coordinator.mockSession = session
@@ -167,9 +192,17 @@ private struct TerminalHost: NSViewRepresentable {
         context.coordinator.view = view
         if let session = context.coordinator.mockSession {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                if let runtime = freshRuntime {
+                    session.receive("\u{1b}[2J\u{1b}[H\r\n  \(RuntimeName.label(runtime))  \u{1b}[90m· synthetic preview\u{1b}[0m\r\n\r\n")
+                    if underway {
+                        session.receive("  \u{1b}[90m› Review the project and suggest the next step.\u{1b}[0m\r\n\r\n  I’ll look through the project structure first.\r\n\r\n  \u{1b}[90mReading src/…\u{1b}[0m\r\n\r\n")
+                    }
+                    session.receive("  \u{1b}[90m──────────────────────────────────────────────\u{1b}[0m\r\n  › \u{1b}[90mAsk anything\u{1b}[0m\r\n  \u{1b}[90m──────────────────────────────────────────────\u{1b}[0m\r\n")
+                } else {
                 session.receive("\u{1b}[2J\u{1b}[H\u{1b}[36mAirship synthetic terminal\u{1b}[0m\r\n\r\nAttached to \(term.host):\(term.target) (fixture)\r\nNo agent session or shell is running.\r\n\r\nWaiting for your next instruction…\r\n")
                 let swatches = (0..<16).map { "\u{1b}[48;5;\($0)m  " }.joined() + "\u{1b}[0m"
                 session.receive("\r\nANSI palette · normal and bright\r\n" + swatches + "\r\n")
+                }
             }
         }
         // A click opens the terminal ready to type; arrowing through the sidebar leaves the keyboard there.
@@ -198,6 +231,7 @@ private struct TerminalHost: NSViewRepresentable {
         if let o = coordinator.focusObserver { NotificationCenter.default.removeObserver(o) }
         if let o = coordinator.pasteObserver { NotificationCenter.default.removeObserver(o) }
         (view as? AirshipGhosttyView)?.onDropFiles = nil
+        (view as? AirshipGhosttyView)?.onSubmit = nil
         view.delegate = nil
         view.controller = nil // Detach without stopping the unit.
     }
@@ -226,7 +260,10 @@ private struct TerminalHost: NSViewRepresentable {
             }
             pasteObserver = NotificationCenter.default.addObserver(forName: .airshipPasteTerminal, object: nil, queue: .main) { [weak self] n in
                 guard let text = n.object as? String else { return }
-                _ = MainActor.assumeIsolated { self?.view?.paste(text: text) }
+                _ = MainActor.assumeIsolated {
+                    if text.contains("\n") || text.contains("\r") { (self?.view as? AirshipGhosttyView)?.onSubmit?() }
+                    return self?.view?.paste(text: text)
+                }
             }
             keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
                 guard let self, let view = self.view, view.window?.firstResponder === view,
@@ -238,7 +275,9 @@ private struct TerminalHost: NSViewRepresentable {
                 case "-", "_": self.fontSize.wrappedValue = max(size - 1, AirshipTerminal.sizes.lowerBound)
                 case "0": self.fontSize.wrappedValue = 12
                 case "c": view.copySelectedTextToPasteboard() // no selection preserves a remote OSC 52 copy
-                case "v": view.performBindingAction("paste_from_clipboard")
+                case "v":
+                    if let text = NSPasteboard.general.string(forType: .string), text.contains("\n") || text.contains("\r") { (view as? AirshipGhosttyView)?.onSubmit?() }
+                    view.performBindingAction("paste_from_clipboard")
                 default: return event
                 }
                 return nil

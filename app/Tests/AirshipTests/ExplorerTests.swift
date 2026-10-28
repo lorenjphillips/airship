@@ -2,7 +2,7 @@ import XCTest
 @testable import Airship
 
 /// The Explorer and terminal drops (app.md §11.3): paths are typed the way Terminal types a drop, the tree
-/// opens down to the unit's folder, and the New sheet remembers folders per host.
+/// opens down to the unit's folder, and New remembers folders per host.
 final class ExplorerTests: XCTestCase {
     func testDroppedPathsAreEscapedLikeTerminal() {
         XCTAssertEqual(DropPaths.escape("/tmp/drop test.txt"), "/tmp/drop\\ test.txt")

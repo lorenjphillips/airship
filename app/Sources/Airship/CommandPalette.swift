@@ -83,7 +83,7 @@ enum PaletteLayout {
             c.append(PaletteCommand(id: "role-\(name)", group: "Create", title: "\(name.capitalized) \(q)", subtitle: "lane", keywords: q, mark: .plus) { s.perform(["lane", name, q, "--host", "auto"]) })
         }
         for (kind, key) in [("orchestrator", "⇧⌘N"), ("lane", "⌃⌘N"), ("agent", "⌥⌘N")] {
-            c.append(PaletteCommand(id: "new-\(kind)", group: "Create", title: "New \(kind)", keywords: "create start", key: key, mark: .plus) { s.sheet = .new(kind) })
+            c.append(PaletteCommand(id: "new-\(kind)", group: "Create", title: "New \(kind)", keywords: "create start", key: key, mark: .plus) { s.beginNew(kind) })
         }
         c.append(PaletteCommand(id: "add-host", group: "Create", title: "Add machine…", keywords: "host ssh remote", key: Shortcuts.key(.addHost), mark: .plus) { s.sheet = .addHost })
         for (host, decision) in s.decisions {
@@ -122,7 +122,7 @@ enum PaletteLayout {
             c.append(PaletteCommand(id: "doctor-\(host)", group: "Hosts", title: "Doctor — \(label)", keywords: "checks health", searchOnly: true, key: Shortcuts.key(.doctor)) {
                 Task { let e = await s.action(["doctor"], host: host); s.sheet = .checks(e.data(as: CheckReport.self)?.checks ?? []) }
             })
-            c.append(PaletteCommand(id: "hostmodels-\(host)", group: "Hosts", title: "Models — \(label)", keywords: "defaults roster", searchOnly: true, key: Shortcuts.key(.hostModels)) { s.settingsModelHost = host; s.settingsTab = "Models"; s.settingsOpen = true })
+            c.append(PaletteCommand(id: "hostmodels-\(host)", group: "Hosts", title: "Defaults — \(label)", keywords: "defaults roster", searchOnly: true, key: Shortcuts.key(.hostModels)) { s.settingsModelHost = host; s.settingsTab = "Defaults"; s.settingsOpen = true })
             c.append(PaletteCommand(id: "reap-\(host)", group: "Hosts", title: "Reap finished lanes — \(label)", keywords: "clean", searchOnly: true, key: Shortcuts.key(.reap)) { s.perform(["reap"], host: host) })
             c.append(PaletteCommand(id: "evacuate-\(host)", group: "Hosts", title: "Evacuate — \(label)", keywords: "move all", searchOnly: true, key: Shortcuts.key(.evacuate)) { s.sheet = .evacuate(host) })
             if s.inventory.first(where: { $0.id == host })?.isLocal != true {
@@ -150,7 +150,7 @@ enum PaletteLayout {
         }
         c.append(PaletteCommand(id: "refresh-status", group: "Airship", title: "Refresh status", keywords: "feed reload", searchOnly: true, key: Shortcuts.key(.reconnect), mark: .info) { s.refresh() })
         c.append(PaletteCommand(id: "settings", group: "Airship", title: "Settings", keywords: "preferences", key: Shortcuts.key(.settings), mark: .info) { s.settingsOpen = true })
-        for tab in ["General", "Appearance", "Hosts", "Models", "Framework", "About"] {
+        for tab in SettingsView.panes {
             c.append(PaletteCommand(id: "settings-\(tab)", group: "Airship", title: "Settings: \(tab)", keywords: "preferences", searchOnly: true, mark: .info) { s.settingsTab = tab; s.settingsOpen = true })
         }
         c.append(PaletteCommand(id: "shortcuts", group: "Airship", title: "Keyboard shortcuts", keywords: "keys help reference", key: Shortcuts.key(.shortcuts), mark: .info) { s.sheet = .shortcuts })

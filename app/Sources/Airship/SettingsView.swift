@@ -14,11 +14,9 @@ struct SettingsView: View {
     @Environment(AirshipStore.self) var store
     @AppStorage("cliPath") private var cliPath = ""
     @State private var login = SMAppService.mainApp.status == .enabled
-    @State private var frameworks = FrameworkList()
-    @State private var frameworksLoaded = false
     @AppStorage("terminalFontSize") private var terminalFontSize: Double = 12
     @AppStorage(QuitHold.defaultsKey) private var holdToQuit = true
-    static let panes = ["General", "Appearance", "Hosts", "Models", "Framework", "About"]
+    static let panes = ["General", "Appearance", "Defaults", "Hosts", "About"]
 
     var body: some View {
         HStack(spacing: 0) {
@@ -40,12 +38,7 @@ struct SettingsView: View {
         .foregroundStyle(P.text)
         .overlay { if GuidedTour.shared.step == 5 { TourStage(settings: true) } }
         .background { ForEach(Array(Self.panes.enumerated()), id: \.offset) { i, pane in ShortcutKey(KeyEquivalent(Character(String(i + 1)))) { store.settingsTab = pane } } }
-        .task(id: store.settingsTab) {
-            guard store.settingsTab == "Framework", !frameworksLoaded else { return }
-            let e = await store.cli.run(["framework", "ls"])
-            frameworks = e.data(as: FrameworkList.self) ?? FrameworkList(); frameworksLoaded = true
-            if !e.succeeded { store.show(e, args: ["framework", "ls"]) }
-        }
+
     }
 
     private var rail: some View {
@@ -66,8 +59,7 @@ struct SettingsView: View {
         case "General": general
         case "Appearance": appearance
         case "Hosts": HostsSettings()
-        case "Models": ModelsSettings()
-        case "Framework": FrameworkSettings(frameworks: frameworks, loaded: frameworksLoaded)
+        case "Defaults": DefaultsSettings()
         default: about
         }
     }

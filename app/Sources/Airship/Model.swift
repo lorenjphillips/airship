@@ -536,7 +536,8 @@ struct Role: Codable, Equatable {
         let v = value.trimmingCharacters(in: .whitespaces)
         guard !v.isEmpty else { return false }
         guard let p = ref?.pattern, let re = try? NSRegularExpression(pattern: p) else { return true }
-        return re.firstMatch(in: v, range: NSRange(v.startIndex..., in: v)) != nil
+        let range = NSRange(v.startIndex..., in: v)
+        return re.firstMatch(in: v, range: range)?.range == range
     }
 }
 
