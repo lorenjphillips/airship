@@ -4,6 +4,7 @@ Subprocess cases run with stdin closed (or an open pipe nobody writes), no contr
 terminal (start_new_session) and a timeout, so a prompt would show up as a timeout.
 """
 
+import io
 import json
 import os
 import subprocess
@@ -13,8 +14,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from airship import errors, util
+from airship import config, errors, inventory, paths, store, util
 from airship.cli import catalog, main
+from airship.host import platform
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -192,6 +194,56 @@ class TestParsing(InProcess):
     def test_raw_schema_output(self):
         env = main.dispatch(["schema", "envelope", "--raw"])
         self.assertEqual(env.data["$id"], "airship/v1/envelope")
+
+
+class TestMainEnvironment(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.enterContext(mock.patch.dict(os.environ, {
+            "HOME": self.tmp.name,
+            "AIRSHIP_HOME": str(Path(self.tmp.name) / "airship"),
+            "PATH": "/usr/bin:/bin",
+        }))
+        self.enterContext(mock.patch("sys.stdin", self.enterContext(open(os.devnull))))
+        self.stdout = self.enterContext(mock.patch("sys.stdout", new_callable=io.StringIO))
+
+    def test_common_prefixes_precede_inherited_path(self):
+        with mock.patch.object(platform, "setup_env", wraps=platform.setup_env) as setup:
+            self.assertEqual(main.main(["version", "--json"]), 0)
+        setup.assert_called_once()
+        entries = os.environ["PATH"].split(os.pathsep)
+        prefixes = [os.path.expanduser(p) for p in platform.COMMON_PREFIXES]
+        self.assertEqual(entries[:len(prefixes)], prefixes)
+        self.assertLess(entries.index(prefixes[-1]), entries.index("/usr/bin"))
+        self.assertLess(entries.index("/usr/bin"), entries.index("/bin"))
+        self.assertTrue(json.loads(self.stdout.getvalue())["ok"])
+
+    def test_controller_extra_path_is_first(self):
+        store.write_json(paths.config_file(), {
+            "self": "local", "hosts": {"local": {"extra_path": ["/opt/example/bin"]}},
+        })
+        self.assertEqual(main.main(["version", "--json"]), 0)
+        self.assertEqual(os.environ["PATH"].split(os.pathsep)[0], "/opt/example/bin")
+
+    def test_worker_extra_path_is_first(self):
+        cfg = config.Config(raw={"self": "local", "hosts": {
+            "local": {}, "box-a": {"extra_path": ["/opt/example/bin"]},
+        }})
+        store.write_json(paths.host_file(), inventory.host_doc(cfg, "box-a"))
+        self.assertEqual(main.main(["version", "--json"]), 0)
+        self.assertEqual(os.environ["PATH"].split(os.pathsep)[0], "/opt/example/bin")
+        self.assertEqual(json.loads(self.stdout.getvalue())["host"], "box-a")
+
+    def test_invalid_config_keeps_error_envelope(self):
+        store.write_json(paths.config_file(), {"hosts": []})
+        self.assertEqual(main.main(["version", "--json"]), 2)
+        result = json.loads(self.stdout.getvalue())
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["command"], "version")
+        self.assertEqual(result["error"]["kind"], "usage")
+        self.assertEqual(result["error"]["code"], "config_invalid")
+        self.assertEqual(os.environ["PATH"].split(os.pathsep)[0], platform.COMMON_PREFIXES[0])
 
 
 class TestSubprocess(unittest.TestCase):

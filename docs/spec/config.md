@@ -145,7 +145,7 @@ Env overrides config for a fixed list of variables. There is no generic mapping.
 | `permissions` | object | `{"mode": "ask"}` | See §6. Only `host set` writes it. |
 | `repos` | object | `{}` | Remote URL to checkout path on this host (`~` allowed). This is optional: moves and roles find repos without it (`moves.md` §8.2). |
 | `worktree_root` | path | `$AIRSHIP_HOME/worktrees` | Where airship creates worktrees. |
-| `extra_path` | list of paths | `[]` | Prepended to PATH for non-login ssh calls and pane commands. |
+| `extra_path` | list of paths | `[]` | Prepended to PATH for every airship command on this host, including non-login ssh calls, and for pane commands. |
 | `python` | path | set by `host deploy` | The absolute path of the Python ≥3.12 interpreter used by `~/.airship/bin/airship` on that host. |
 | `models`, `context`, `tiers`, `notify`, `moves` | objects | none | **Host overlays.** They are deep-merged over the global key for units that run on this host. |
 

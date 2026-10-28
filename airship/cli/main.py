@@ -16,9 +16,10 @@ import sys
 from typing import Any, Callable
 from pathlib import Path
 
-from .. import FRAMEWORK_API, MOVE_API, SCHEMA, VERSION, errors, paths, transport, util
+from .. import FRAMEWORK_API, MOVE_API, SCHEMA, VERSION, config, errors, paths, transport, util
 from ..context import Ctx
 from ..errors import AirshipError
+from ..host import platform
 from ..model import HOST_ID_RE, IMPLICIT_HOST, Envelope
 from . import catalog, envelope, text
 
@@ -674,6 +675,13 @@ def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     json_mode = _json_requested(argv)
     try:
+        try:
+            cfg = config.load()
+        except Exception:
+            # Keep config failures on the normal command error-reporting path.
+            platform.setup_env()
+        else:
+            platform.setup_env(cfg)
         try:
             spec, ns = parse(argv)
         except AirshipError as e:
