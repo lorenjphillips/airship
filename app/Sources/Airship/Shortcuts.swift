@@ -158,7 +158,7 @@ enum Shortcuts {
         Shortcut(id: .shortcuts, title: "Keyboard Shortcuts", chord: Chord("/"), scope: .global, menu: .help),
         Shortcut(id: .settings, title: "Settings…", chord: Chord(","), scope: .global, menu: .app),
         Shortcut(id: .new, title: "New Orchestrator", chord: Chord("N"), scope: .global, menu: .file),
-        Shortcut(id: .newOrchestrator, title: "New Orchestrator (alternate)", chord: Chord("N", [.shift, .command]), scope: .global, menu: .file),
+        Shortcut(id: .newOrchestrator, title: "New Orchestrator (alt)", chord: Chord("N", [.shift, .command]), scope: .global, menu: .file),
         Shortcut(id: .newLane, title: "New Lane", chord: Chord("N", [.control, .command]), scope: .global, menu: .file),
         Shortcut(id: .newAgent, title: "New Agent", chord: Chord("N", [.option, .command]), scope: .global, menu: .file),
         Shortcut(id: .addHost, title: "Add Machine…", chord: Chord("N", [.option, .shift, .command]), scope: .global, menu: .file),

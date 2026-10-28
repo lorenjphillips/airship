@@ -120,7 +120,7 @@ final class ShellShortcutTests: XCTestCase {
         // Digit ranges derive from the real counts.
         XCTAssertEqual(Shortcuts.find(.settingsPane).chord?.digitRange, 1...SettingsView.panes.count)
         XCTAssertEqual(Shortcuts.find(.sheetSegment).chord?.digitRange, 1...ASegmentedLimit.max)
-        XCTAssertEqual(SettingsView.panes.count, 6)
+        XCTAssertEqual(SettingsView.panes.count, 5)
     }
 
     /// Every user-facing action has a key (§8.1 rule 6), except the ones the spec leaves to menus by design.

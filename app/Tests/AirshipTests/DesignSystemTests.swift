@@ -95,7 +95,7 @@ final class DesignSystemTests: XCTestCase {
     @MainActor func testPreviewScreensAreUniqueAndCoverTheSpec() {
         let names = PreviewWindow.screens.map(\.name)
         XCTAssertEqual(Set(names).count, names.count, "duplicate preview screen names")
-        for required in ["main", "empty", "decisions", "permissions", "settings-general", "settings-appearance", "new-agent", "models-unit", "move-preflight", "move-progress", "move-failure", "terminal", "palette", "toast-error", "icon-picker", "design-system", "setup-cli", "shortcuts"] {
+        for required in ["main", "empty", "decisions", "permissions", "settings-general", "settings-appearance", "settings-defaults", "session-fresh", "session-failure", "models-unit", "move-preflight", "move-progress", "move-failure", "terminal", "palette", "toast-error", "icon-picker", "design-system", "setup-cli", "shortcuts"] {
             XCTAssertTrue(names.contains(required), "missing preview screen \(required)")
         }
         XCTAssertEqual(PreviewWindow.requestedScreen(env: ["AIRSHIP_PREVIEW_SCREEN": "empty"]), "empty")
