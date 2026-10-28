@@ -443,7 +443,7 @@ def _preview_start(ctx, spec, resume, prompt):
     if spec.kind != "command" and not runtime and not (spec.kind == "runner" and (spec.worktree or {}).get("runtime_none")):
         from ..config import get as config_get
         runtime = config_get(ctx.cfg, "defaults." + spec.role + "_runtime")
-    cwd = str(Path(spec.cwd or os.getcwd()).expanduser().resolve())
+    cwd = str(Path(spec.cwd or paths.default_cwd()).expanduser().resolve())
     owns = spec.cwd_strategy == "worktree"
     if owns:
         from ..repo.identity import identity
@@ -489,7 +489,7 @@ def _affinity_hosts(ctx, spec):
         return []
     from ..repo import checkout
     from ..repo.identity import identity
-    ident = identity(spec.cwd or os.getcwd())
+    ident = identity(spec.cwd or paths.default_cwd())
     preferred = []
     for host in inventory.hosts(ctx.cfg):
         if inventory.is_local(ctx.cfg, host.id):

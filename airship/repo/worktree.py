@@ -35,7 +35,7 @@ def prepare(ctx, strategy: str, opts: dict) -> tuple[str, bool]:
         p = paths.unit_dir(name)
         p.mkdir(parents=True, exist_ok=True)
         return str(p), False
-    cwd = os.path.realpath(os.path.expanduser(opts.get("cwd") or os.getcwd()))
+    cwd = os.path.realpath(os.path.expanduser(opts.get("cwd") or paths.default_cwd()))
     if strategy == "caller":
         if not os.path.isdir(cwd):
             raise errors.usage("cwd does not exist", "invalid_value")

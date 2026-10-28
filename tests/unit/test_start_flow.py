@@ -73,3 +73,11 @@ class TestStartFlow(UnitFixture):
     def test_idle_and_prompt_are_mutually_exclusive(self):
         with self.assertRaises(errors.AirshipError):
             self.args('--idle', '--prompt', 'first message')
+
+
+class TestDefaultCwd(UnitFixture):
+    def test_root_cwd_falls_back_to_home(self):
+        with mock.patch('os.getcwd', return_value='/'):
+            self.assertEqual(paths.default_cwd(), str(paths.Path.home()))
+        with mock.patch('os.getcwd', return_value=self.cwd):
+            self.assertEqual(paths.default_cwd(), self.cwd)

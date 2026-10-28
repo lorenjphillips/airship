@@ -477,6 +477,7 @@
   "airship.paths:config_file": "() -> 'Path'",
   "airship.paths:decision_file": "(decision_id: 'str') -> 'Path'",
   "airship.paths:decisions_dir": "() -> 'Path'",
+  "airship.paths:default_cwd": "() -> 'str'",
   "airship.paths:ensure_layout": "() -> 'Path'",
   "airship.paths:events_file": "() -> 'Path'",
   "airship.paths:frameworks_dir": "() -> 'Path'",

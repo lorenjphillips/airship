@@ -98,6 +98,7 @@ final class Feed: @unchecked Sendable {
     private let queue = DispatchQueue(label: "airship.feed")
     private var process: Process?
     private var stdin: FileHandle?
+    private var stdout: FileHandle?
     private var buffer = Data()
     private var diff = FrameDiff()
     private var attempt = 0
@@ -133,10 +134,7 @@ final class Feed: @unchecked Sendable {
             self.generation += 1
             self.pendingSwitch?.cancel()
             self.mockTimer?.cancel()
-            self.process?.terminationHandler = nil
-            self.process?.terminate()
-            self.process = nil
-            self.stdin = nil
+            self.teardown()
         }
     }
 
@@ -176,11 +174,21 @@ final class Feed: @unchecked Sendable {
 
     private func relaunch() {
         generation += 1
-        process?.terminationHandler = nil
-        process?.terminate()
-        process = nil
+        teardown()
         mockTimer?.cancel()
         launch()
+    }
+
+    /// Detach and end the current process. A pipe's readability handler fires on every pass of its
+    /// monitor once the writer is gone, so a handler left installed on a dead pipe spins a core forever.
+    private func teardown() {
+        stdout?.readabilityHandler = nil
+        stdout = nil
+        try? stdin?.close()
+        stdin = nil
+        process?.terminationHandler = nil
+        if process?.isRunning == true { process?.terminate() }
+        process = nil
     }
 
     private func launch() {
@@ -201,20 +209,20 @@ final class Feed: @unchecked Sendable {
         buffer = Data()
         outPipe.fileHandleForReading.readabilityHandler = { [weak self] fh in
             let chunk = fh.availableData
-            guard let self else { return }
+            // EOF: stop monitoring here, whatever the generation; a stale pipe must never keep firing.
+            if chunk.isEmpty { fh.readabilityHandler = nil; return }
+            guard let self else { fh.readabilityHandler = nil; return }
             self.queue.async {
                 guard gen == self.generation else { return }
-                if chunk.isEmpty { fh.readabilityHandler = nil; return }
                 self.consume(chunk)
             }
         }
         p.terminationHandler = { [weak self] _ in
+            outPipe.fileHandleForReading.readabilityHandler = nil
             guard let self else { return }
             self.queue.async {
                 guard gen == self.generation, !self.stopped else { return }
-                outPipe.fileHandleForReading.readabilityHandler = nil
-                self.process = nil
-                self.stdin = nil
+                self.teardown()
                 self.scheduleRestart(generation: gen)
             }
         }
@@ -222,6 +230,7 @@ final class Feed: @unchecked Sendable {
             try p.run()
             process = p
             stdin = inPipe.fileHandleForWriting
+            stdout = outPipe.fileHandleForReading
         } catch {
             NSLog("Airship: feed failed to start: \(error.localizedDescription)")
             outPipe.fileHandleForReading.readabilityHandler = nil

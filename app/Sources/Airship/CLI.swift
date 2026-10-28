@@ -55,10 +55,10 @@ enum Shell {
         defer { for reader in readers { try? reader.close() } }
         for reader in readers { _ = fcntl(reader.fileDescriptor, F_SETFL, O_NONBLOCK) }
         var output = [Data(), Data()], eof = [false, false], exited = false
+        var bytes = [UInt8](repeating: 0, count: 65536)
         let deadline = ProcessInfo.processInfo.systemUptime + timeout
         while true {
             for i in readers.indices where !eof[i] {
-                var bytes = [UInt8](repeating: 0, count: 65536)
                 for _ in 0..<64 {
                     let count = read(readers[i].fileDescriptor, &bytes, bytes.count)
                     if count > 0 { output[i].append(contentsOf: bytes.prefix(count)) }
@@ -76,7 +76,14 @@ enum Shell {
                 }
                 return ShellResult(status: -2, out: output[0], err: "timed out after \(timeout) s", timedOut: true)
             }
-            Thread.sleep(forTimeInterval: 0.005)
+            // Sleep until there is output, EOF or exit; never spin while a command runs.
+            let remaining = max(0, deadline - ProcessInfo.processInfo.systemUptime)
+            if eof.allSatisfy({ $0 }) {
+                exited = done.wait(timeout: .now() + remaining) == .success
+            } else {
+                var fds = readers.indices.filter { !eof[$0] }.map { pollfd(fd: readers[$0].fileDescriptor, events: Int16(POLLIN), revents: 0) }
+                _ = poll(&fds, nfds_t(fds.count), Int32(min(remaining, 0.05) * 1000))
+            }
         }
     }
 }

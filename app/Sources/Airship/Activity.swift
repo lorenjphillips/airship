@@ -101,17 +101,48 @@ struct StatusGlyph: View {
     private var working: Bool { info.staleNote == nil && [.working, .starting, .refreshing].contains(info.activity) }
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 0.1, paused: !working || reduceMotion || Motion.reduced)) { context in
-            let phase = context.date.timeIntervalSinceReferenceDate * .pi / 1.6
-            Circle().fill(info.activity.color)
-                .frame(width: 6, height: 6)
-                .opacity(info.staleNote != nil ? 0.45 : working && !reduceMotion && !Motion.reduced ? 0.75 + 0.25 * sin(phase) : 1)
-                .frame(width: 16, height: 16)
+        Group {
+            if working && !reduceMotion && !Motion.reduced {
+                PulseDot(color: NSColor(info.activity.color))
+            } else {
+                Circle().fill(info.activity.color).opacity(info.staleNote != nil ? 0.45 : 1)
+            }
         }
+        .frame(width: 6, height: 6)
+        .frame(width: 16, height: 16)
         .contentShape(Rectangle())
         .help(info.tooltip)
         .accessibilityLabel(info.tooltip)
     }
+}
+
+/// The working pulse (opacity 1 → 0.5 → 1 over 3.2 s) as a Core Animation layer animation: the render
+/// server drives it, so a list of working units costs the app no per-frame work.
+private struct PulseDot: NSViewRepresentable {
+    let color: NSColor
+
+    final class Dot: NSView {
+        var color: NSColor = .clear { didSet { needsDisplay = true } }
+        override func draw(_ dirtyRect: NSRect) { color.setFill(); NSBezierPath(ovalIn: bounds).fill() }
+        // Layers can drop animations when a reused row leaves the window; re-add on the way back.
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard window != nil, let layer, layer.animation(forKey: "pulse") == nil else { return }
+            let a = CABasicAnimation(keyPath: "opacity")
+            a.fromValue = 1; a.toValue = 0.5; a.duration = 1.6
+            a.autoreverses = true; a.repeatCount = .infinity
+            a.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            a.isRemovedOnCompletion = false
+            layer.add(a, forKey: "pulse")
+        }
+    }
+
+    func makeNSView(context: Context) -> Dot {
+        let v = Dot()
+        v.wantsLayer = true
+        return v
+    }
+    func updateNSView(_ v: Dot, context: Context) { v.color = color }
 }
 
 enum Fmt {

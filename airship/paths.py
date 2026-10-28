@@ -35,6 +35,13 @@ def _check(name: str, regex, what: str, code: str = "invalid_name") -> str:
     return name
 
 
+def default_cwd() -> str:
+    """The folder a unit starts in when none is given: this process's cwd, unless that is `/`, which is
+    what apps and service managers launch with and never a project, in which case the user's home."""
+    cwd = os.getcwd()
+    return str(Path.home()) if cwd == os.sep else cwd
+
+
 def config_file() -> Path:
     return home() / "config.json"
 
