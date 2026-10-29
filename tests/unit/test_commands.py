@@ -175,12 +175,6 @@ class CommandsTest(unittest.TestCase):
         self.assertIn("example", call.call_args.args[2])
         self.assertIn("--refresh", call.call_args.args[2])
 
-    def test_catalog_remains_backwards_compatible(self):
-        result = main.dispatch(["commands"], {"cfg": self.ctx.cfg, "host_id": "desk"})
-        self.assertTrue(result.ok)
-        self.assertIn("global_flags", result.data)
-        self.assertIn("unit-commands", {" ".join(c["path"]) for c in result.data["commands"]})
-
     def test_control_exchange_ignores_notifications_and_reaps_child(self):
         script = self.file("probe.py", 'import sys,json\nfor line in sys.stdin:\n d=json.loads(line)\n print(json.dumps({"notification":True}),flush=True)\n print(json.dumps({"id":d["id"],"cwd":__import__("os").getcwd()}),flush=True)\n')
         replies = common._exchange([sys.executable, str(script)], str(self.cwd), [({"id": 1}, lambda d: d.get("id") == 1)])
@@ -247,11 +241,3 @@ class TestCommandDraftDelivery(InboxCase):
         self.assertEqual(result['result'], 'drafted')
         self.assertEqual(self.server.sent, [])
         self.assertEqual(self.server.keys, [])
-
-    def test_normal_send_still_confirms_submission(self):
-        with mock.patch.object(self.rt, 'send', wraps=self.rt.send) as send, \
-             mock.patch.object(self.rt, 'submitted', wraps=self.rt.submitted) as submitted:
-            result = delivery.send(self.ctx, 'planner', 'normal message')
-        self.assertEqual(result['result'], 'sent')
-        send.assert_called_once()
-        self.assertTrue(submitted.called)

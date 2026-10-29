@@ -16,7 +16,9 @@ from unittest import mock
 
 from airship import config, errors, inventory, paths, store, util
 from airship.cli import catalog, main
+from airship.framework.model import Framework
 from airship.host import platform
+from airship.model import Caller
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -62,15 +64,13 @@ class InProcess(unittest.TestCase):
         self.env.stop()
         self.tmp.cleanup()
 
+    def dispatch(self, argv):
+        return main.dispatch(argv, {"caller": Caller(), "fw": Framework.none()})
+
 
 class TestDispatchEveryCommand(InProcess):
     """S15-style: every envelope command, with sample args, returns a schema-valid envelope
     whose exit code matches its error kind and is never internal."""
-
-    # One case dispatches the entire catalog, including native process and git
-    # probes. The ordinary single-command watchdog raced that whole table when
-    # unit and E2E matrices shared CPU; keep a bounded budget for the table.
-    watchdog_seconds = 90
 
     def test_every_command(self):
         env_schema = catalog.load_schema("envelope")
@@ -79,10 +79,12 @@ class TestDispatchEveryCommand(InProcess):
                 continue
             argv = sample_argv(spec)
             argv = [self.tmp.name if arg == "/tmp" else arg for arg in argv]
+            if spec.accepts_dry_run:
+                argv.append("--dry-run")
             if spec.path == ("init",):
                 argv.append("--no-scheduler")
             with self.subTest(command=spec.name, argv=argv):
-                env = main.dispatch(argv)
+                env = self.dispatch(argv)
                 j = env.to_json()
                 self.assertEqual(util.schema_errors(env_schema, j), [])
                 self.assertEqual(j["command"], spec.name)
@@ -97,7 +99,7 @@ class TestDispatchEveryCommand(InProcess):
                      ["guide"], ["guide", "--for", "lane"], ["schema"]):
             spec, _ = catalog.match(argv)
             with self.subTest(argv=argv):
-                env = main.dispatch(argv)
+                env = self.dispatch(argv)
                 self.assertTrue(env.ok, env.error)
                 doc = catalog.load_schema(spec.output_schema)
                 key = "data_" + "_".join(spec.path)
@@ -146,20 +148,20 @@ class TestParsing(InProcess):
                      ["status", "--host", "auto"], ["move", "x", "--to", "b", "--host", "c"],
                      ["start", "x", "--host", "Not_A_Host"]):
             with self.subTest(argv=argv):
-                env = main.dispatch(argv)
+                env = self.dispatch(argv)
                 self.assertEqual(env.exit_code, 2, env.error)
 
     def test_service_errors_use_registered_codes(self):
-        env = main.dispatch(["start", "w1"])
+        env = self.dispatch(["start", "w1"])
         self.assertEqual((env.exit_code, env.error["code"]), (4, "runtime_not_installed"))
-        env = main.dispatch(["answer", "d-7f3a2c91be04", "--accept", "--operator"])
+        env = self.dispatch(["answer", "d-7f3a2c91be04", "--accept", "--operator"])
         self.assertEqual((env.exit_code, env.error["code"]), (4, "decision_not_found"))
 
     def test_unexpected_exception_is_internal_with_log(self):
         def boom(ctx, a):
             raise RuntimeError("kaput")
         with mock.patch("airship.cli.main.resolve_handler", return_value=boom):
-            env = main.dispatch(["version"])
+            env = self.dispatch(["version"])
         self.assertEqual((env.exit_code, env.error["code"]), (1, "internal"))
         self.assertIn("log", env.error["details"])
 
@@ -167,7 +169,7 @@ class TestParsing(InProcess):
         def timeout(ctx, a):
             raise errors.not_ready("timed out", "timeout", data={"met": False})
         with mock.patch("airship.cli.main.resolve_handler", return_value=timeout):
-            env = main.dispatch(["version"])
+            env = self.dispatch(["version"])
         self.assertEqual((env.exit_code, env.data), (5, {"met": False}))
 
     def test_operator_check_runs_before_handler(self):
@@ -175,16 +177,16 @@ class TestParsing(InProcess):
         with mock.patch("airship.core.policy.require_operator",
                         side_effect=lambda ctx, flag: seen.append(flag)), \
                 mock.patch("airship.cli.main.resolve_handler", return_value=lambda c, a: {"ok": 1}):
-            main.dispatch(["answer", "d-7f3a2c91be04", "--accept"])
-            main.dispatch(["uninstall"])
-            main.dispatch(["dialog", "x"])
-            main.dispatch(["dialog", "x", "--choose", "1", "--fingerprint", "f", "--operator"])
-            main.dispatch(["evacuate", "box-a"])
-            main.dispatch(["evacuate", "box-a", "--when", "now"])
-            main.dispatch(["host", "set", "box-a", "--slots", "3"])
-            main.dispatch(["host", "set", "box-a", "--permissions", "ask"])
-            main.dispatch(["init"])
-            main.dispatch(["init", "--permissions", "auto"])
+            self.dispatch(["answer", "d-7f3a2c91be04", "--accept"])
+            self.dispatch(["uninstall"])
+            self.dispatch(["dialog", "x"])
+            self.dispatch(["dialog", "x", "--choose", "1", "--fingerprint", "f", "--operator"])
+            self.dispatch(["evacuate", "box-a"])
+            self.dispatch(["evacuate", "box-a", "--when", "now"])
+            self.dispatch(["host", "set", "box-a", "--slots", "3"])
+            self.dispatch(["host", "set", "box-a", "--permissions", "ask"])
+            self.dispatch(["init"])
+            self.dispatch(["init", "--permissions", "auto"])
         # answer (no --operator) → False; uninstall → True (no flag needed); dialog read → no check;
         # dialog --choose --operator → True; evacuate idle → no check; --when now → False;
         # host set --slots → no check; --permissions → True (phrase checked by the handler);
@@ -192,7 +194,7 @@ class TestParsing(InProcess):
         self.assertEqual(seen, [False, True, True, False, True, True])
 
     def test_raw_schema_output(self):
-        env = main.dispatch(["schema", "envelope", "--raw"])
+        env = self.dispatch(["schema", "envelope", "--raw"])
         self.assertEqual(env.data["$id"], "airship/v1/envelope")
 
 

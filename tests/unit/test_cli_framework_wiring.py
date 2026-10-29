@@ -15,6 +15,7 @@ from airship.model import Caller, Envelope, HostConfig, Unit
 
 class TestCLIFrameworkWiring(unittest.TestCase):
     def setUp(self):
+        self.enterContext(mock.patch.dict(main.LOADERS, {"fw": lambda ctx: loader.load(ctx.cfg)}))
         self.tmp=tempfile.TemporaryDirectory()
         self.env=mock.patch.dict(os.environ,{'AIRSHIP_HOME':self.tmp.name})
         self.env.start()

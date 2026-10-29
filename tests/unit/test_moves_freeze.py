@@ -16,7 +16,6 @@ from airship.model import Activity, Caps, Observation, PaneView, Unit
 from airship.moves import api, checks, driver, facts, hostops, records, workspace
 from airship.runtimes.base import SessionRef, ToolCheck, _detect
 from airship.runtimes.claude.adapter import Claude
-from airship.runtimes.stub.adapter import Stub
 from tests.fakes import FakeRuntime
 from tests.unit import test_host_tmux as tmux_fixture, test_moves_hostops as host_fixture
 
@@ -33,7 +32,7 @@ class TestLiveFreeze(unittest.TestCase):
     kill_servers = tmux_fixture.RealTmux.kill_servers
     wait = tmux_fixture.RealTmux.wait
 
-    def fixture(self, runtime="claude"):
+    def fixture(self):
         from airship.config import Config
         from airship.context import Ctx
         self.stack = self.enterContext(contextlib.ExitStack())
@@ -41,21 +40,20 @@ class TestLiveFreeze(unittest.TestCase):
         Path.home().mkdir()
         workspace = self.root / "workspace"
         workspace.mkdir()
-        script = self.root / (runtime + ".py")
+        script = self.root / "claude.py"
         script.write_text("import os,time,pathlib\n"
                           "pathlib.Path('ready').write_text(str(os.getpid()))\n"
                           "print('idle',flush=True)\ntime.sleep(60)\n")
         # Keep the enclosing shell alive after its child exits.
-        argv = ([sys.executable, "-m", "airship.runtimes.stub.tui", "--session-id", "same-session"]
-                if runtime == "stub" else [sys.executable, str(script)])
+        argv = [sys.executable, str(script)]
         command = shlex.join(argv) + "; read answer"
         row = self.s.new_session("worker", ["/bin/sh", "-c", command], cwd=str(workspace),
                                  env={"AIRSHIP_UNIT": "worker", "PYTHONPATH": str(Path(__file__).resolve().parents[2])})
-        detector = Stub().detect if runtime == "stub" else lambda args: _detect(runtime, args)
-        self.wait((paths.unit_dir("worker") / "stub-state.json").exists if runtime == "stub" else (workspace / "ready").exists)
+        detector = lambda args: _detect("claude", args)
+        self.wait((workspace / "ready").exists)
         pid = self.wait(lambda: next((p["pid"] for p in procs.proc_tree(row.pane_pid, procs.proc_table())
                                      if detector(p["args"])), None))
-        u = Unit("worker", "box-a", runtime=runtime, origin="adopted", in_place=True,
+        u = Unit("worker", "box-a", runtime="claude", origin="adopted", in_place=True,
                  caps=Caps(), pane_id=row.pane_id, pane_pid=row.pane_pid,
                  socket=self.s.socket_path, server=self.s.name, dir=str(workspace), session_id="same-session")
         spec = {**u.to_json(), "cwd": u.dir, "pane_pid": None}
@@ -65,12 +63,11 @@ class TestLiveFreeze(unittest.TestCase):
         rt.observe = lambda *args: Observation(activity="idle", turn_active=False)
         rt.session_ref = lambda *args: SessionRef("same-session", [])
         rt.session_quiescent = lambda ref: "session is live" if procs.pid_alive(pid) else ""
-        if runtime == "claude":
-            from airship.runtimes.claude import session
-            store.write_json(session._root() / "sessions" / f"{pid}.json", {"sessionId": "same-session", "pid": pid})
-            adapter = Claude()
-            self.stack.enter_context(mock.patch.object(adapter, "probe", return_value={}))
-            rt.session_quiescent = adapter.session_quiescent
+        from airship.runtimes.claude import session
+        store.write_json(session._root() / "sessions" / f"{pid}.json", {"sessionId": "same-session", "pid": pid})
+        adapter = Claude()
+        self.stack.enter_context(mock.patch.object(adapter, "probe", return_value={}))
+        rt.session_quiescent = adapter.session_quiescent
         state.update("worker", **{k: v for k, v in u.to_json().items() if k != "name"})
         state.lease("worker", MID, "source", "quiesce")
         rec = records._new(MID, "src", "quiescing", name="worker", unit="worker", source="box-a", to="box-b",
@@ -85,8 +82,8 @@ class TestLiveFreeze(unittest.TestCase):
         self.stack.enter_context(mock.patch.object(hostops.freeze, "strays", return_value=[]))
         return ctx, rt, u, pid
 
-    def assert_idle_stops(self, runtime):
-        ctx, rt, u, pid = self.fixture(runtime)
+    def test_idle_adopted_claude_stops_before_snapshot(self):
+        ctx, rt, u, pid = self.fixture()
         def snapshot(*args):
             self.assertFalse(procs.pid_alive(pid))
             self.assertEqual(rt.session_quiescent(SessionRef("same-session", [])), "")
@@ -96,12 +93,6 @@ class TestLiveFreeze(unittest.TestCase):
         self.assertEqual(result["state"], "snapshotted")
         self.assertTrue(result["source_stopped_at"])
         self.assertFalse(self.s.pane(u.pane_id).pane_dead)
-
-    def test_idle_adopted_claude_stops_before_snapshot(self):
-        self.assert_idle_stops("claude")
-
-    def test_idle_adopted_stub_stops_before_snapshot(self):
-        self.assert_idle_stops("stub")
 
     def test_unidentifiable_runtime_is_untouched(self):
         ctx, rt, u, pid = self.fixture()

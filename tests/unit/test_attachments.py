@@ -33,7 +33,7 @@ class AttachmentTests(InboxCase):
 
     def cli(self, *args):
         return main.dispatch(['send', self.u.name, '--text', 'Read these', *args],
-                             {'cfg': self.cfg, 'host_id': 'local', 'caller': self.ctx.caller})
+                             {'cfg': self.cfg, 'host_id': 'local', 'caller': self.ctx.caller, 'fw': self.fw})
 
     def test_send_stages_files_and_returns_descriptors_and_native_text(self):
         result = self.cli('--attach', str(self.file), '--attach', str(self.image))
@@ -244,6 +244,7 @@ class AttachmentTests(InboxCase):
                 selected.write_text('selected')
                 resolved = selected.resolve()
                 swapped = False
+                opened = []
                 def swap_then_open(path, flags, *args, **kwargs):
                     nonlocal swapped
                     if Path(path) == resolved:
@@ -253,7 +254,10 @@ class AttachmentTests(InboxCase):
                         elif replacement == 'directory': selected.mkdir()
                         elif replacement == 'fifo': os.mkfifo(selected)
                         else: selected.write_text('replaced')
-                    return original_open(path, flags, *args, **kwargs)
+                    fd = original_open(path, flags, *args, **kwargs)
+                    if Path(path) == resolved:
+                        opened.append(fd)
+                    return fd
                 snapshot = io.BytesIO()
                 with mock.patch.object(os, 'open', side_effect=swap_then_open):
                     with self.assertRaises(errors.AirshipError) as caught:
@@ -261,6 +265,9 @@ class AttachmentTests(InboxCase):
                 self.assertTrue(swapped)
                 self.assertIn(caught.exception.code, ('attachment_changed', 'attachment_type_unsupported', 'attachment_source_missing'))
                 self.assertEqual(snapshot.getvalue(), b'')
+                for fd in opened:
+                    with self.assertRaises(OSError):
+                        os.fstat(fd)
                 if replacement == 'directory': selected.rmdir()
                 else: selected.unlink()
 

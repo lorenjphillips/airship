@@ -27,6 +27,8 @@ class Isolated(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory(prefix="airship-cli-review-")
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
+        # Framework behavior uses fixture config, never the checkout's git overlay.
+        self.enterContext(mock.patch.dict(main.LOADERS, {"fw": lambda ctx: loader.load(ctx.cfg)}))
         patch = mock.patch.dict(os.environ, {"HOME": str(self.root), "AIRSHIP_HOME": str(self.root / "state"), "AIRSHIP_TEST": "1"})
         patch.start()
         self.addCleanup(patch.stop)

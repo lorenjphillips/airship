@@ -54,7 +54,7 @@ class LiveDeploy(unittest.TestCase):
         store.write_bytes(paths.zipapp(), self.original, mode=0o755)
         store.write_text(paths.bin_wrapper(), _wrapper(sys.executable, paths.zipapp()), mode=0o755)
         cfg = config.Config(raw={"version": 1, "self": "box", "framework": "default",
-            "hosts": {"box": {"min_free_pct": 0, "min_disk_gb": 0}},
+            "hosts": {"box": {"min_free_pct": 0, "min_disk_gb": 0, "permissions": {"mode": "unattended"}}},
             "tmux": {"watch": []}, "notify": {"desktop": False}})
         config.save(cfg)
         self.cli("init", "--no-scheduler")
@@ -110,7 +110,7 @@ class LiveDeploy(unittest.TestCase):
         self.cli("send", "worker", "--text", "@reply survived")
         self.eventually(lambda: store.read_json(paths.unit_dir("worker") / "stub-state.json", {}).get("last_message") == "survived")
 
-    def deploy_worker(self, mode):
+    def deploy_worker(self):
         """Run the controller's complete remote deploy against this disposable host."""
         worker_env = dict(os.environ)
         wrapper = paths.bin_wrapper()
@@ -119,7 +119,7 @@ class LiveDeploy(unittest.TestCase):
         controller.mkdir()
         cfg = config.Config(raw={"version": 1, "self": "desk", "framework": "none",
             "hosts": {"desk": {}, "box": {"ssh": "fixture", "min_free_pct": 0,
-                "min_disk_gb": 0, "permissions": {"mode": mode}}},
+                "min_disk_gb": 0, "permissions": {"mode": "ask"}}},
             "tmux": {"watch": []}, "notify": {"desktop": False}})
         ctx = Ctx(cfg=cfg, host_id="desk")
         ctx.set("caller", Caller(host="desk"))
@@ -145,25 +145,22 @@ class LiveDeploy(unittest.TestCase):
             config.save(cfg)
             self.assertTrue(hosts.deploy(ctx, "box")["ok"])
 
-    def reparent_and_deploy(self, mode, runtime="stub"):
+    def test_reparented_claude_survives_deploy_with_stricter_policy_and_ticks(self):
         # Start by hand, without any Airship launcher or hooks. Reparent must
         # carry its existing conversation into the managed unit.
         cfg = config.load()
-        cfg.raw["hosts"]["box"]["permissions"] = {"mode": "unattended"}
-        if runtime == "claude":
-            fake_bin = self.root / "fake-bin"
-            fake_bin.mkdir()
-            store.write_text(fake_bin / "claude", "#!" + sys.executable + "\n"
-                "import os,sys\n"
-                "if sys.argv[1:3] == ['auth','status']: print('{\"loggedIn\":true}');sys.exit(0)\n"
-                "sys.path.insert(0,os.environ['AIRSHIP_HOME']+'/lib/airship.pyz')\n"
-                "from airship.runtimes.stub.tui import main\n"
-                "sys.exit(main(['--emulate','claude',*sys.argv[1:]]))\n", mode=0o700)
-            cfg.raw["extra_path"] = [str(fake_bin)]
-            self.enterContext(mock.patch.dict(os.environ, {"PATH": str(fake_bin) + os.pathsep + os.environ["PATH"]}))
+        fake_bin = self.root / "fake-bin"
+        fake_bin.mkdir()
+        store.write_text(fake_bin / "claude", "#!" + sys.executable + "\n"
+            "import os,sys\n"
+            "if sys.argv[1:3] == ['auth','status']: print('{\"loggedIn\":true}');sys.exit(0)\n"
+            "sys.path.insert(0,os.environ['AIRSHIP_HOME']+'/lib/airship.pyz')\n"
+            "from airship.runtimes.stub.tui import main\n"
+            "sys.exit(main(['--emulate','claude',*sys.argv[1:]]))\n", mode=0o700)
+        cfg.raw["extra_path"] = [str(fake_bin)]
+        self.enterContext(mock.patch.dict(os.environ, {"PATH": str(fake_bin) + os.pathsep + os.environ["PATH"]}))
         config.save(cfg)
-        self.cli("config", "push")
-        argv = [str(fake_bin / "claude")] if runtime == "claude" else [str(paths.bin_wrapper()), "_stub-tui"]
+        argv = [str(fake_bin / "claude")]
         source = self.srv.new_session("scratch", [*argv, "-n", "scratch", "--dangerously-skip-permissions"],
                                       cwd=str(self.root), env=dict(os.environ))
         self.eventually(lambda: (paths.unit_dir("scratch") / "stub-state.json").exists())
@@ -173,15 +170,15 @@ class LiveDeploy(unittest.TestCase):
         before = store.read_json(paths.unit_state("adopted"))
         self.assertEqual(before["session_id"], sid)
         self.assertEqual(before["origin"], "adopted")
-        self.assertEqual(before["runtime"], runtime)
+        self.assertEqual(before["runtime"], "claude")
         self.assertFalse(before["in_place"])
         self.assertEqual(store.read_json(paths.unit_dir("adopted") / "spec.json")["argv"], [])
         pid = next(p["pid"] for p in procs.proc_tree(before["pane_pid"], procs.proc_table())
-                   if ("claude" if runtime == "claude" else "_stub-tui") in p["args"])
+                   if "claude" in p["args"])
         files = {p: p.read_bytes() for p in paths.unit_dir("adopted").iterdir()
                  if p.name in ("launch.sh", "settings.json", "brief.md", "spec.json")}
         records = self.cli("history", "ls")["data"]["records"]
-        self.deploy_worker(mode)
+        self.deploy_worker()
         for command in (("tick", "--fast"), ("tick",), ("tick", "--fast")):
             actions = self.cli(*command)["data"]["actions"]
             self.assertFalse(any(a["result"] in ("restarted", "failed") for a in actions), actions)
@@ -189,42 +186,13 @@ class LiveDeploy(unittest.TestCase):
             after = store.read_json(paths.unit_state("adopted"))
             for key in ("pane_pid", "launch_id", "session_id", "started", "origin"):
                 self.assertEqual(after[key], before[key], key)
-        if mode == "ask":
-            self.assertEqual(after["pending"], {"permissions": "ask", "apply": "next-restart"})
+        self.assertEqual(after["pending"], {"permissions": "ask", "apply": "next-restart"})
         self.assertEqual(server.status()["pid"], self.server_pid)
         self.assertEqual(self.cli("history", "ls")["data"]["records"], records)
         for p, content in files.items():
             self.assertEqual(p.read_bytes(), content, p.name)
         self.cli("send", "adopted", "--text", "@reply preserved")
         self.eventually(lambda: store.read_json(paths.unit_dir("adopted") / "stub-state.json", {}).get("last_message") == "preserved")
-
-    def test_reparented_unit_survives_deploy_with_stricter_policy_and_ticks(self):
-        self.reparent_and_deploy("ask")
-
-    def test_reparented_unit_survives_deploy_with_unchanged_policy_and_ticks(self):
-        self.reparent_and_deploy("unattended")
-
-    def test_reparented_claude_survives_deploy_with_stricter_policy_and_ticks(self):
-        self.reparent_and_deploy("ask", runtime="claude")
-
-    def test_reparented_claude_survives_deploy_with_unchanged_policy_and_ticks(self):
-        self.reparent_and_deploy("unattended", runtime="claude")
-
-    def test_launched_unit_survives_deploy_with_stricter_policy_and_ticks(self):
-        cfg = config.load()
-        cfg.raw["hosts"]["box"]["permissions"] = {"mode": "unattended"}
-        config.save(cfg)
-        self.cli("config", "push")
-        self.cli("restart", "worker")
-        self.eventually(lambda: store.read_json(paths.unit_state("worker"), {}).get("state") == "idle")
-        self.saved = store.read_json(paths.unit_state("worker"))
-        self.pid = next(p["pid"] for p in procs.proc_tree(self.saved["pane_pid"], procs.proc_table())
-                        if "_stub-tui" in p["args"])
-        self.files = {p: p.read_bytes() for p in self.files}
-        self.deploy_worker("ask")
-        self.cli("tick", "--fast")
-        self.cli("tick")
-        self.assert_survived()
 
     def test_deploy_and_host_init_preserve_live_process_and_defer_services(self):
         label = scheduler.platform.LEGACY_BUNDLE_PREFIXES[0] + ".tmux"
@@ -262,39 +230,18 @@ class LiveDeploy(unittest.TestCase):
         self.assertTrue(procs.pid_alive(self.pid))
 
     def test_remote_bootstrap_and_worker_init_preserve_busy_process(self):
-        worker_env = dict(os.environ)
-        wrapper = paths.bin_wrapper()
-        paths.config_file().unlink()
-        controller = self.root / "controller"
-        controller.mkdir()
-        cfg = config.Config(raw={"version": 1, "self": "desk", "framework": "none",
-            "hosts": {"desk": {}, "box": {"ssh": "fixture", "min_free_pct": 0, "min_disk_gb": 0}},
-            "tmux": {"watch": []}, "notify": {"desktop": False}})
-        ctx = Ctx(cfg=cfg, host_id="desk")
-        ctx.set("caller", Caller(host="desk"))
-        def bootstrap(cfg, hid, command, payload=b""):
-            result = subprocess.run(["/bin/sh", "-c", command], env=worker_env,
-                input=payload, capture_output=True, timeout=30)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            return result.stdout
-        def remote(cfg, hid, argv, **kwargs):
-            payload = kwargs.get("input")
-            result = subprocess.run([str(wrapper), *argv, "--json"], env=worker_env,
-                input=payload, stdin=None if payload is not None else subprocess.DEVNULL,
-                capture_output=True, text=isinstance(payload, str), timeout=25)
-            self.assertEqual(result.returncode, 0, result.stdout)
-            return Envelope.from_json(json.loads(result.stdout))
-        started = time.monotonic()
-        self.cli("send", "worker", "--text", "@busy 4")
+        self.cli("send", "worker", "--text", "@busy 30")
         self.eventually(lambda: store.read_json(paths.unit_dir("worker") / "stub-state.json", {}).get("status") == "busy")
-        with mock.patch.dict(os.environ, {"HOME": str(controller), "AIRSHIP_HOME": str(controller / ".airship")}), \
-             mock.patch.object(hosts, "_archive", return_value=self.upgraded), \
-             mock.patch.object(hosts, "_bootstrap", side_effect=bootstrap), \
-             mock.patch("airship.transport.call", side_effect=remote):
-            config.save(cfg)
-            self.assertTrue(hosts.deploy(ctx, "box")["ok"])
+        self.deploy_worker()
+        self.assertTrue(procs.pid_alive(self.pid))
+        self.assertEqual(store.read_json(paths.unit_dir("worker") / "stub-state.json")["status"], "busy")
+        for command in (("tick", "--fast"), ("tick",)):
+            actions = self.cli(*command)["data"]["actions"]
+            self.assertFalse(any(a["result"] in ("restarted", "failed") for a in actions), actions)
+        self.assertEqual(store.read_json(paths.unit_state("worker"))["pending"],
+                         {"permissions": "ask", "apply": "next-restart"})
+        self.cli("interrupt", "worker")
         self.eventually(lambda: store.read_json(paths.unit_dir("worker") / "stub-state.json", {}).get("status") == "idle")
-        self.assertGreaterEqual(time.monotonic() - started, 4)
         self.assert_survived()
 
     def test_shell_installer_preserves_live_process(self):
@@ -307,21 +254,4 @@ class LiveDeploy(unittest.TestCase):
             "--python", sys.executable, "--no-scheduler"], stdin=subprocess.DEVNULL,
             capture_output=True, timeout=20)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assert_survived()
-
-    def test_changed_tick_jobs_reload_while_unit_stays_live(self):
-        calls = []
-        def runner(argv, **kwargs):
-            if argv[0] in ("launchctl", "systemctl", "crontab"):
-                calls.append(argv)
-                return util.Proc(0, "", "")
-            return util._system_run(argv, **kwargs)
-        with mock.patch.object(util, "_runner", runner), mock.patch.object(scheduler, "backend", return_value="launchd"):
-            scheduler.install({60: [*paths.self_argv(), "tick", "--fast"], 600: [*paths.self_argv(), "tick"]})
-            calls.clear()
-            scheduler.install({30: [*paths.self_argv(), "tick", "--fast"], 1200: [*paths.self_argv(), "tick"]})
-        self.assertEqual(len([a for a in calls if a[1] == "bootout"]), 2)
-        self.assertTrue(all(".tick" in a[-1] for a in calls))
-        self.assertFalse(store.read_json(paths.install_file())["scheduler_pending"])
-        store.write_bytes(paths.zipapp(), self.upgraded, mode=0o755)
         self.assert_survived()

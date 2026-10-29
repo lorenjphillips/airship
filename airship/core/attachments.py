@@ -62,25 +62,29 @@ def _inspect(raw, lines=None, *, snapshot=None):
                                  hint='Choose a smaller file or a text excerpt.', details={'path': str(path), 'bytes': size, 'limit': MAX_FILE})
         digest = hashlib.sha256()
         # NONBLOCK prevents a concurrent FIFO replacement from hanging the CLI.
-        with os.fdopen(os.open(resolved, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
-            opened = os.fstat(stream.fileno())
-            if not stat.S_ISREG(opened.st_mode):
-                raise errors.usage('Attachments must be regular files', 'attachment_type_unsupported', hint='Choose individual files.')
-            if _identity(opened) != _identity(before):
-                raise errors.usage('Attachment changed before reading it', 'attachment_changed', hint='Choose the file again after it stops changing.')
-            sample = stream.read(8192)
-            digest.update(sample)
-            consume(sample)
-            read_size = len(sample)
-            while block := stream.read(1024 * 1024):
-                read_size += len(block)
-                if read_size > MAX_FILE:
-                    raise errors.refused('Attachment grew beyond the 20 MiB limit', 'attachment_too_large', hint='Choose a stable, smaller file.')
-                digest.update(block)
-                consume(block)
-            consume(b'', final=True)
-            if read_size != size or _identity(os.fstat(stream.fileno())) != _identity(opened):
-                raise errors.usage('Attachment changed while reading it', 'attachment_changed', hint='Choose the file again after it stops changing.')
+        fd = os.open(resolved, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            with os.fdopen(fd, 'rb', closefd=False) as stream:
+                opened = os.fstat(fd)
+                if not stat.S_ISREG(opened.st_mode):
+                    raise errors.usage('Attachments must be regular files', 'attachment_type_unsupported', hint='Choose individual files.')
+                if _identity(opened) != _identity(before):
+                    raise errors.usage('Attachment changed before reading it', 'attachment_changed', hint='Choose the file again after it stops changing.')
+                sample = stream.read(8192)
+                digest.update(sample)
+                consume(sample)
+                read_size = len(sample)
+                while block := stream.read(1024 * 1024):
+                    read_size += len(block)
+                    if read_size > MAX_FILE:
+                        raise errors.refused('Attachment grew beyond the 20 MiB limit', 'attachment_too_large', hint='Choose a stable, smaller file.')
+                    digest.update(block)
+                    consume(block)
+                consume(b'', final=True)
+                if read_size != size or _identity(os.fstat(stream.fileno())) != _identity(opened):
+                    raise errors.usage('Attachment changed while reading it', 'attachment_changed', hint='Choose the file again after it stops changing.')
+        finally:
+            os.close(fd)
     except (OSError, RuntimeError) as exc:  # resolve() reports symlink loops as RuntimeError on 3.12
         raise errors.usage(f'Cannot read attachment: {path.name}', 'attachment_source_missing',
                            hint='Choose the file again.', details={'path': str(path)}) from exc
@@ -224,8 +228,6 @@ def _validated(runtime, items, *, snapshot=False):
     result = []
     snapshots = []
     for item in items:
-        if not isinstance(item, dict) or not isinstance(item.get('host_path'), str) or not Path(item['host_path']).is_absolute():
-            raise errors.usage('Invalid host attachment descriptor', 'invalid_value')
         lines = [item.get('line_start'), item.get('line_end')] if 'line_start' in item or 'line_end' in item else None
         content = io.BytesIO() if snapshot else None
         actual = _inspect(item['host_path'], lines, snapshot=content)
@@ -234,8 +236,6 @@ def _validated(runtime, items, *, snapshot=False):
         actual['host'] = item.get('host')
         result.append(actual)
         snapshots.append(content)
-    _batch(result)
-    _support(runtime, result)
     if snapshot:
         # Native tools read later. Give them a private read-only copy of the exact
         # bytes just validated, retained under the existing upload lifecycle.

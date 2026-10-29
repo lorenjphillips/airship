@@ -50,8 +50,8 @@ def unit_json(u: Unit, act: Activity, obs: Observation) -> dict:
                move=st.get("move"), moved_from=st.get("moved_from"), moved_at=st.get("moved_at"), move_notes=st.get("move_notes", []))
     from .queue import _snapshot
     out["queue"] = _snapshot(st)
-    out["interrupt_supported"] = bool(u.runtime and runtimes.get(u.runtime).caps.interrupt)
     rt = runtimes.get(u.runtime) if u.runtime else None
+    out["interrupt_supported"] = bool(rt and rt.caps.interrupt)
     out['attachment_support'] = {'files': bool(rt and rt.caps.file_references),
                                  'images': bool(rt and rt.caps.image_references),
                                  'delivery': 'host_reference', 'max_file_bytes': attachments.MAX_FILE,

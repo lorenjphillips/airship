@@ -52,7 +52,7 @@ def _references(target=None):
         raise errors.not_ready('too many retained session references', 'timeout', hint='Narrow the unit scope or remove obsolete history.')
     files += list(paths.state_dir().glob('*.json'))
     for file in files:
-        raw = file if isinstance(file, dict) else store.read_json(file, {})
+        raw = store.read_json(file, {})
         if not isinstance(raw, dict) or not raw.get('name') or target and raw['name'] != target:
             continue
         if raw.get('session_id') and raw.get('runtime') and not raw.get('in_place'):
@@ -128,14 +128,13 @@ def _local(ctx, query, target, limit, token, identity):
           CREATE INDEX IF NOT EXISTS event_order ON events(ts DESC,unit DESC,session DESC,event DESC);
           CREATE INDEX IF NOT EXISTS event_call ON events(source,call_id,seq);
         ''')
-        sources = []
         complete = True
         if not cursor.get('snapshot'):
             budget = _BYTES
             for (unit, rt, sid), ref in sorted(refs.items()):
                 if cursor.get('scan_after') and [unit,rt,sid] <= cursor['scan_after']:
                     continue
-                key = hashlib.sha256(f'{unit}\0{rt}\0{sid}'.encode()).hexdigest(); sources.append(key)
+                key = hashlib.sha256(f'{unit}\0{rt}\0{sid}'.encode()).hexdigest()
                 if budget <= 0 or time.monotonic() >= deadline:
                     complete = False; break
                 runtime = runtimes.get(rt)
