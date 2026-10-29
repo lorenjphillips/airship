@@ -87,10 +87,17 @@ For a local unsigned packaging check:
 make release-artifacts PYTHON=python3.12
 app_dest=$(mktemp -d)
 AIRSHIP_APP_DEST="$app_dest" AIRSHIP_CLI_DIST="$PWD/dist" app/build.sh --no-open --stage "$app_dest"
+AIRSHIP_STAGED_APP="$app_dest/Airship.app" python3.12 app/Tests/test_dist.py -v
 app/dist/sign.sh --unsigned "$app_dest/Airship.app"
 app/dist/dmg.sh --unsigned --out dist "$app_dest/Airship.app"
 app/dist/verify.sh --unsigned dist/Airship-unsigned.dmg
 ```
+
+The distribution check launches a relocated mock app with build-directory access
+denied and verifies that icon, terminal and terminfo assets resolve inside the app.
+`build.sh` adapts SwiftPM's generated resource accessors at compilation so bundled
+assets load from the signed `Contents/Resources` directory. It uses two compiler
+jobs by default; set `AIRSHIP_BUILD_JOBS` to override that limit.
 
 A native local build verifies the current architecture; CI sets
 `AIRSHIP_ARCHS="arm64 x86_64"` and verifies both slices. `app/build.sh` builds each

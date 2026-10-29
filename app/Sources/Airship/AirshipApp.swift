@@ -4,6 +4,7 @@ import Network
 
 @main enum Launcher {
     @MainActor static func main() {
+        BundledResources.checkIfRequested()
         if CommandLine.arguments.contains(TmuxHost.flag) { TmuxHost.runServer() }
         if ProcessInfo.processInfo.environment["AIRSHIP_PREVIEW"] == "1" { PreviewWindow.prepareProcess() }
         if ProcessInfo.processInfo.environment["AIRSHIP_PREVIEW"] == "1", ProcessInfo.processInfo.environment["AIRSHIP_THEME_AUDIT"] == "1" {

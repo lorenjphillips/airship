@@ -116,6 +116,34 @@ class StagedBundleTests(unittest.TestCase):
                 and (p.suffix in (".dylib", ".so") or os.access(p, os.X_OK))]
         self.assertEqual(code, [])
 
+    @unittest.skipUnless(shutil.which("sandbox-exec"), "macOS sandbox unavailable")
+    def test_relocated_bundle_loads_resources_and_launches_without_build_tree(self):
+        with tempfile.TemporaryDirectory(prefix="airship-relocated-") as work:
+            root = Path(work)
+            app = root / "Airship.app"
+            shutil.copytree(self.app, app, symlinks=True)
+            home = root / "home"
+            home.mkdir()
+            snapshot = root / "preview.png"
+            env = {k: v for k, v in os.environ.items() if not k.startswith("AIRSHIP_")}
+            env.update(HOME=str(home), CFFIXED_USER_HOME=str(home), AIRSHIP_HOME=str(home / ".airship"),
+                       AIRSHIP_TEST_NO_SERVICES="1", AIRSHIP_MOCK="1", AIRSHIP_PREVIEW="1",
+                       AIRSHIP_FIXTURES=str(APP / "Fixtures"), AIRSHIP_ICON="paper",
+                       AIRSHIP_PREVIEW_SCREEN="settings-appearance", AIRSHIP_SNAPSHOT=str(snapshot))
+            # The original package accessor silently fell back to this absolute
+            # directory. A relocated bundle must work when that fallback is denied.
+            profile = '(version 1)(allow default)(deny file-read* (subpath ' + json.dumps(str(APP / ".build")) + '))'
+            command = ["sandbox-exec", "-p", profile,
+                       str(app / "Contents/MacOS" / self.plist["CFBundleExecutable"])]
+            probe = subprocess.run(command, env={**env, "AIRSHIP_CHECK_RESOURCES": "1"}, cwd=root,
+                                   stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+            self.assertEqual(probe.returncode, 0, probe.stdout + probe.stderr)
+            self.assertEqual(set(probe.stdout.splitlines()), {"icons: ok", "terminal: ok", "terminfo: ok"})
+            launch = subprocess.run(command, env=env, cwd=root, stdin=subprocess.DEVNULL,
+                                    capture_output=True, text=True, timeout=30)
+            self.assertEqual(launch.returncode, 0, launch.stdout + launch.stderr)
+            self.assertTrue(snapshot.is_file(), launch.stdout + launch.stderr)
+
     @unittest.skipUnless(shutil.which("codesign"), "codesign unavailable")
     def test_unsigned_signing_applies_hardened_runtime_and_verifies(self):
         with tempfile.TemporaryDirectory(prefix="airship-sign-") as work:

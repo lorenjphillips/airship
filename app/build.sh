@@ -24,12 +24,14 @@ app_dest="${AIRSHIP_APP_DEST:-$HOME/Applications}"
 version="${AIRSHIP_VERSION:-$(sed -n 's/^VERSION = "\([^"]*\)"$/\1/p' ../airship/__init__.py)}"
 build_number="${AIRSHIP_BUILD_NUMBER:-$(git -C .. rev-list --count HEAD 2>/dev/null || print 1)}"
 archs="${AIRSHIP_ARCHS:-$(uname -m)}"
+build_jobs="${AIRSHIP_BUILD_JOBS:-2}"
 sign_id="${MACOS_SIGN_IDENTITY:-${AIRSHIP_SIGN_ID:--}}"
 # The values are substituted into Info.plist.in with sed, so they must stay plain.
 [[ "$app_name" =~ '^[A-Za-z0-9][A-Za-z0-9 ._-]*$' ]] || { print -u2 "invalid app name: $app_name"; exit 2; }
 [[ "$bundle_id" =~ '^[A-Za-z0-9][A-Za-z0-9.-]*$' ]] || { print -u2 "invalid bundle id: $bundle_id"; exit 2; }
 [[ "$version" =~ '^[0-9][A-Za-z0-9.+-]*$' ]] || { print -u2 "invalid version: $version"; exit 2; }
 [[ "$build_number" =~ '^[0-9]+(\.[0-9]+)*$' ]] || { print -u2 "invalid build number: $build_number"; exit 2; }
+[[ "$build_jobs" =~ '^[1-9][0-9]*$' ]] || { print -u2 "invalid build jobs: $build_jobs"; exit 2; }
 
 # A Python 3.12+ for building and checking the bundled CLI, never Apple's developer-tools stub.
 find_python() {
@@ -44,6 +46,11 @@ find_python() {
   return 1
 }
 python=$(find_python) || { print -u2 'need Python 3.12+ (set AIRSHIP_PYTHON=/path/to/python3.12)'; exit 1; }
+
+# SwiftPM's command-line accessor searches the .app root, which cannot contain
+# unsealed resource bundles. Compile its generated accessors for Resources.
+export AIRSHIP_REAL_SWIFTC="${SWIFT_EXEC:-$(xcrun --find swiftc)}"
+export SWIFT_EXEC="$PWD/Tools/bundle-swiftc.py"
 
 if (( render_icon )); then mkdir -p .build && swiftc -O -o .build/render-icon Icon/Mark.swift Icon/render.swift && .build/render-icon; fi
 
@@ -61,7 +68,11 @@ for arch in "${target_archs[@]}"; do
   seen_archs+=("$arch")
 done
 for arch in "${target_archs[@]}"; do
-  build_flags=(-c release --build-system native --product Airship --arch "$arch" --scratch-path "$PWD/.build/dist/$arch")
+  build_flags=(-c release --build-system native --product Airship --arch "$arch" --scratch-path "$PWD/.build/dist/$arch" --jobs "$build_jobs")
+  # Regeneration ensures an incremental build cannot reuse the old accessor.
+  if [[ -d "$PWD/.build/dist/$arch" ]]; then
+    find "$PWD/.build/dist/$arch" -name resource_bundle_accessor.swift -type f -delete
+  fi
   swift build "${build_flags[@]}"
   slice_dir="$(swift build "${build_flags[@]}" --show-bin-path)"
   executables+=("$slice_dir/Airship")
