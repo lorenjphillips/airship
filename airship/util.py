@@ -279,7 +279,8 @@ def log(msg: str, *, file: str = "airship.log") -> None:
         p = paths.log_file(file)
         p.parent.mkdir(parents=True, exist_ok=True)
         stamp = _dt.datetime.fromtimestamp(now_f()).strftime("%Y-%m-%d %H:%M:%S")
-        line = f"{stamp} [{os.getpid()}] {msg.rstrip()}\n"
+        from .secrets import redact
+        line = redact(f"{stamp} [{os.getpid()}] {msg.rstrip()}\n")
         with open(p, "a", encoding="utf-8") as fh:
             fh.write(line)
     except Exception:

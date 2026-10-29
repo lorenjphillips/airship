@@ -7,6 +7,8 @@ import hashlib
 import json
 import math
 import os
+import re
+from urllib.parse import urlsplit
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -20,11 +22,12 @@ if TYPE_CHECKING:
 
 CONFIG_VERSION = 1
 PROTECTED_KEY_PATTERNS = ("hosts.*.permissions", "hosts.*.permissions.*")
-OVERLAYS = ("models", "context", "tiers", "notify", "moves")
+OVERLAYS = ("models", "context", "tiers", "notify", "moves", "providers")
 DEFAULTS = {
     "version": 1, "self": "local", "framework": "default", "framework_settings": {},
     "framework_overrides": {}, "defaults": {"orchestrator_runtime": "claude",
     "lane_runtime": "codex", "agent_runtime": "claude"},
+    "providers": {},
     "models": {rt: {**{role: {"model": None, "effort": None} for role in ("default", *ROLES)},
                     "windows": {}, "extra": []} for rt in ("claude", "codex")},
     "context": {"claude": {"limit": None, "limit_pct": 70},
@@ -175,6 +178,11 @@ def validate(raw: dict) -> list[str]:
     if not mapping(raw, "config"):
         return problems
     check(raw, DEFAULTS, "")
+    for provider, record in (raw.get("providers") or {}).items() if isinstance(raw.get("providers", {}), dict) else []:
+        try:
+            validate_provider(provider, record)
+        except errors.AirshipError:
+            bad("providers." + provider, "invalid provider record; use airship providers add")
     if "operator" in raw and (not isinstance(raw["operator"], str) or len(raw["operator"]) > 40):
         bad("operator", "must be a string of at most 40 characters")
     def host_id(value, key):
@@ -236,7 +244,7 @@ def validate(raw: dict) -> list[str]:
                 for runtime, record in values.items():
                     if mapping(record, f"tiers.{rt}.{runtime}"):
                         for k, v in record.items():
-                            if k in ("model", "effort") and v is not None and not isinstance(v, str):
+                            if k in ("model", "effort", "provider") and v is not None and not isinstance(v, str):
                                 bad(f"tiers.{rt}.{runtime}.{k}", "must be string or null")
             if key == "models":
                 for role, record in values.items():
@@ -247,7 +255,7 @@ def validate(raw: dict) -> list[str]:
                             if role == "windows":
                                 if type(v) is not int or v <= 0:
                                     bad(f"models.{rt}.windows.{k}", "must be positive integer")
-                            elif k in ("model", "effort") and v is not None and not isinstance(v, str):
+                            elif k in ("model", "effort", "provider") and v is not None and not isinstance(v, str):
                                 bad(f"models.{rt}.{role}.{k}", "must be string or null")
     notify = raw.get("notify", {})
     if isinstance(notify, dict):
@@ -310,6 +318,8 @@ def _known(key):
         return False
     if len(parts) == 1 or parts[0] in ("framework_settings", "framework_overrides"):
         return True
+    if parts[0] == "providers":
+        return len(parts) <= 2 or parts[2] in ("id", "name", "base_url", "wire_api", "headers", "models")
     if parts[0] in ("models", "context"):
         if parts[1] not in ("claude", "codex", "stub"):
             return False
@@ -321,9 +331,9 @@ def _known(key):
             return len(parts) >= 3
         if parts[2] == "extra":
             return len(parts) == 3
-        return parts[2] in ("default", *ROLES) and (len(parts) == 3 or len(parts) == 4 and parts[3] in ("model", "effort"))
+        return parts[2] in ("default", *ROLES) and (len(parts) == 3 or len(parts) == 4 and parts[3] in ("model", "effort", "provider"))
     if parts[0] == "tiers":
-        return len(parts) <= 2 or parts[2] in ("claude", "codex", "stub") and (len(parts) == 3 or len(parts) == 4 and parts[3] in ("model", "effort"))
+        return len(parts) <= 2 or parts[2] in ("claude", "codex", "stub") and (len(parts) == 3 or len(parts) == 4 and parts[3] in ("model", "effort", "provider"))
     return len(parts) == 2 and parts[1] in DEFAULTS[parts[0]]
 
 
@@ -641,3 +651,34 @@ def cmd__host_apply(ctx: Ctx, a: argparse.Namespace) -> dict:
     except (ValueError, UnicodeError) as exc:
         raise errors.usage("invalid host document JSON", "config_invalid") from exc
     return _apply(doc)
+
+
+def validate_provider(provider: str, record: dict) -> None:
+    from .secrets import validate_id
+    validate_id(provider)
+    if not isinstance(record, dict) or set(record) - {"id", "name", "base_url", "wire_api", "headers", "models"}:
+        raise errors.usage("invalid provider record; secrets belong in the host credential store", "invalid_provider")
+    if record.get("id", provider) != provider or not isinstance(record.get("name"), str) or not 1 <= len(record["name"]) <= 80:
+        raise errors.usage("provider needs an id and display name", "invalid_provider")
+    url = record.get("base_url")
+    try:
+        parsed = urlsplit(url) if isinstance(url, str) else None
+        valid = parsed and parsed.scheme in ("https", "http") and parsed.hostname and parsed.port != 0
+        valid = valid and not (parsed.username or parsed.password or parsed.query or parsed.fragment)
+    except ValueError:
+        valid = False
+    if not valid or any(c.isspace() or ord(c) < 32 for c in url or ""):
+        raise errors.usage("base URL must be HTTP(S), without credentials, query or fragment", "invalid_provider")
+    if record.get("wire_api", "responses") not in ("chat", "responses"):
+        raise errors.usage("wire API must be chat or responses", "invalid_provider")
+    headers = record.get("headers", {})
+    if not isinstance(headers, dict):
+        raise errors.usage("headers must be an object", "invalid_provider")
+    for name, value in headers.items():
+        if not re.fullmatch(r"[A-Za-z0-9-]+", name) or re.search(r"auth|key|token|secret|cookie", name, re.I):
+            raise errors.usage("extra headers must be nonsecret metadata", "invalid_provider")
+        if not isinstance(value, str) or any(ord(c) < 32 or ord(c) > 126 for c in value):
+            raise errors.usage("invalid extra header value", "invalid_provider")
+    models = record.get("models", [])
+    if not isinstance(models, list) or any(not isinstance(m, str) or not m or len(m) > 200 or any(ord(c) < 32 for c in m) for m in models):
+        raise errors.usage("models must be a list of model ids", "invalid_provider")

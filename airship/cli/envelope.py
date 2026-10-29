@@ -10,7 +10,7 @@ import json
 import sys
 from typing import Any, Callable, TextIO
 
-from .. import SCHEMA
+from .. import SCHEMA, secrets
 from ..errors import AirshipError
 from ..model import Envelope
 
@@ -18,24 +18,24 @@ Renderer = Callable[[Any], str]
 
 
 def ok(command: str, host: str, data: Any, warnings: list[dict] | None = None) -> Envelope:
-    return Envelope(command=command, host=host, ok=True, data=data,
-                    warnings=list(warnings or []))
+    return Envelope(command=command, host=host, ok=True, data=secrets.redact(data),
+                    warnings=secrets.redact(list(warnings or [])))
 
 
 def fail(command: str, host: str, err: AirshipError, warnings: list[dict] | None = None,
          data: Any = None) -> Envelope:
     """Failure envelope. `data` defaults to the error's partial data (cli.md §2.3)."""
-    return Envelope(command=command, host=host, ok=False, error=err.to_json(),
-                    data=err.data if data is None else data, warnings=list(warnings or []))
+    return Envelope(command=command, host=host, ok=False, error=secrets.redact(err.to_json()),
+                    data=secrets.redact(err.data if data is None else data), warnings=secrets.redact(list(warnings or [])))
 
 
 def event(command: str, host: str, ev: dict) -> dict[str, Any]:
     """One streaming event line (no `ok`)."""
-    return {"schema": SCHEMA, "command": command, "host": host, "event": ev}
+    return {"schema": SCHEMA, "command": command, "host": host, "event": secrets.redact(ev)}
 
 
 def dumps(obj: Any) -> str:
-    return json.dumps(obj, ensure_ascii=False, separators=(",", ":"), default=str)
+    return json.dumps(secrets.redact(obj), ensure_ascii=False, separators=(",", ":"), default=str)
 
 
 def write_event(line: dict, json_mode: bool, *, out: TextIO | None = None,

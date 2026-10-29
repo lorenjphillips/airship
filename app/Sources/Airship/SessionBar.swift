@@ -120,7 +120,7 @@ struct SessionBar: View {
         model = session.state.model
         if session.submitted, let target = session.target,
            let unit = store.units.first(where: { $0.0 == target.host && $0.1.displayName == target.target })?.1 {
-            model = ModelSelection(model: unit.model ?? "", effort: unit.effort ?? "", context: unit.ctx_limit.map(String.init) ?? "")
+            model = ModelSelection(model: unit.model ?? "", effort: unit.effort ?? "", context: unit.ctx_limit.map(String.init) ?? "", provider: unit.provider ?? "")
         }
         chooser = key; lastChooser = key
         if KeyRouter.debug { NSLog("Airship keys: session chip %@", key) }
@@ -212,7 +212,7 @@ struct SessionBar: View {
         if !session.submitted { change { $0.model = model }; return }
         guard let target = session.target else { return }
         let previous = store.units.first(where: { $0.0 == target.host && $0.1.displayName == target.target })?.1
-        let original = ModelSelection(model: previous?.model ?? "", effort: previous?.effort ?? "", context: previous?.ctx_limit.map(String.init) ?? "")
+        let original = ModelSelection(model: previous?.model ?? "", effort: previous?.effort ?? "", context: previous?.ctx_limit.map(String.init) ?? "", provider: previous?.provider ?? "")
         let args = model.unitArgv(target.target, apply: apply, previous: original)
         guard !model.changedFlags(from: original).isEmpty else { refocus(); return }
         Task {

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "airship/v1/models",
-  "title": "model rosters (cli.md §9.6), and `runtimes ls`",
+  "title": "model rosters (cli.md \u00a79.6), and `runtimes ls`",
   "type": "object",
   "properties": {
     "hosts": {
@@ -90,7 +90,10 @@
               "alias",
               "settings",
               "observed",
-              "config"
+              "config",
+              "provider",
+              "manual",
+              "fetched"
             ]
           }
         },
@@ -113,6 +116,18 @@
               }
             }
           }
+        },
+        "provider": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "provider_name": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [

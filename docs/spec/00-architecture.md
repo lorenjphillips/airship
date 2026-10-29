@@ -362,6 +362,7 @@ airship/
 | `errors.py` | `EXIT: dict[str,int]`; `class AirshipError(kind, message, *, code=None, hint=None, details=None)` with `.exit_code`, `.to_json()`; helpers `usage() not_found() not_ready() refused() no_capacity() unreachable() ambiguous() internal() confirmation_required()` |
 | `paths.py` | `home() config_file() host_file() state_dir() start_counter() unit_dir(name) decisions_dir() history_dir() moves_dir() logs_dir() frameworks_dir() builtin_frameworks_dir() worktrees_dir() uploads_dir() mirrors_dir() repos_index() events_file() audit_file() bin_wrapper() zipapp() self_argv() ensure_layout()` |
 | `util.py` | `Proc(rc,out,err)`; `run(argv,*,timeout,input,env,cwd)`, `run_to(argv,path)`, `spawn_detached(argv,log_path)`, `now()`, `sleep(s)`, `log(msg)`, `one_line`, `safe_name`, `parse_tokens("350k"\|"70%")`, `iso_epoch`, `ago`, `version_tuple`, `sha256_file`, `path_digest` (content + mode, or `link:`), `tail_text` |
+| `secrets.py` | `validate_id`, `get`, `set_`, `remove`, `available`, `redact`: host-local Keychain/file credentials; values never enter argv or diagnostics |
 | `store.py` | `read_json(path, default)`, `write_json(path, data)` (fsync'd), `locked(path)` ctx manager, `update_json(path, fn)` (locked read-modify-write), `append_jsonl(path, obj)` |
 | `model.py` | dataclasses shared by every module (each with `to_json/from_json`): `Caps`, `ROLE_PRESETS`, `PaneRow`, `Unit`, `UnitSpec`, `LaunchSpec`, `LaunchPlan`, `PaneView`, `Observation`, `Blocked`, `Activity`, `Decision`, `HistoryRecord`, `Check`, `Report`, `Capacity`, `Caller`, `HostConfig`, `Envelope`; constants `ROLES`, `ACTIVITIES`, `PERMISSION_MODES = ("ask","auto","unattended")` |
 | `context.py` | `Ctx(cfg, host_id, json, dry_run, forwarded, emit)` with cached `caller`, `fw`, `host` |
@@ -393,7 +394,7 @@ airship/
 | `runtimes/screen.py` | pure parsers: `undimmed input_draft last_line busy_hint question_tail options` |
 | `runtimes/caps.py` | per-CLI-version capability probes, cached in `state/caps.json` |
 | `runtimes/claude/` | `adapter.py` (`Claude`), `dialogs.py` (screen strings), `roster.py` (alias/settings/observed/config sources), `session.py` (`project_key pid_session transcript ctx_tokens last_assistant_text trust_folder settings_for` + hook payload mapping) |
-| `runtimes/codex/` | `adapter.py` (`Codex`, `size_window`), `dialogs.py`, `roster.py` (`codex debug models` → `models_cache.json`), `session.py` (`select is_rollout open_rollouts rollout_path ctx_tokens turn last_step`) |
+| `runtimes/codex/` | `adapter.py` (`Codex`, `size_window`), `dialogs.py`, `roster.py` (`codex debug models` → `models_cache.json`), `providers.py` (custom provider config overrides), `session.py` (`select is_rollout open_rollouts rollout_path ctx_tokens turn last_step`) |
 | `runtimes/stub/` | `adapter.py` (honours every flag and hook; directives in `runtimes.md` §15), `tui.py` (`airship _stub-tui`; `--emulate claude\|codex` is the fake CLI the test harness puts on PATH) |
 
 Core never branches on a runtime name: anything that differs per runtime is an adapter method or
@@ -433,6 +434,7 @@ a `RuntimeCaps` flag.
 | `core/placement.py` | `capacity(ctx, host) -> Capacity`, `fits(cap, role, weight)`, `place(ctx, role, weight, *, want, prefer, need_tags)`, `reserve(…)`/`release_reservation(…)`, `plan_evacuation(units, caps, src, cfg)` (pure) |
 | `core/policy.py` | caller identity and rules: `caller() -> Caller` (pane option, then process ancestry, then `AIRSHIP_UNIT`, then forwarded `AIRSHIP_CALLER`, else external; `cli.md` §4.1), `require_operator(ctx, flag)`, `asker_for(ctx, as_label)`, `forbid_forgery(text)`, `audit(ctx, command, args, result)`; `cmd_whoami` |
 | `core/permissions.py` | `effective_mode(host, unit_request)`, `confirm_phrase(mode, host)`, `change(ctx, host, mode, confirm, apply)`, `plan_apply(units, from_, to, apply)`, `drift(cfg, host_doc)`; `cmd_host_permissions` (the `host permissions` read; `host set` calls `change`) |
+| `core/providers.py` | provider metadata commands, explicit model discovery, host key availability and the internal execution helper |
 | `core/models.py` | `resolve(ctx, role, runtime, flags) -> {model, effort, ctx_window, ctx_limit, sources}`, `validate_effort`, `parse_ctx_limit`, `roster(ctx, runtime, refresh)`; `cmd_models_ls cmd_models_defaults cmd_models_use cmd_models_ctx` |
 | `core/decisions.py` | `ask(ctx, question, rec, options, context, as_label)`, `open_()`, `get(id)`, `answer(ctx, id, text, accept, choose, operator)`, `accept_all`, `answer_message(d)` (`[answer <id>] Q: … — A: …`), `pending_answers(unit)`, `mark_delivered`, `park(unit, move_id)`, `unpark(ids)`, `install_parked(files)`, `wait(id, timeout)`; `cmd_ask cmd_answer cmd_decisions_ls cmd_decisions_get` |
 | `core/delivery.py` | `ready(u, pv) -> ""\|reason` (the only gate before typing, in order: running, not moving, not refreshing, no dialog, not busy, no undimmed draft; `runtimes.md` §7), `claim(unit)`/`revert`, `send(ctx, name, text, queue)`, `deliver_answers(name, ds)`, `flush_outbox(name)`; `cmd_send cmd_dialog` |
@@ -622,3 +624,5 @@ and stub runtimes; the E2E matrix covers `default`, `none` and a deleted framewo
 20. **Scrub.** No personal names, private hostnames, user home paths, company product details,
     or dated history in code, docs, fixtures, commit metadata or binary assets. `test_scrub.py`
     runs on every commit.
+
+Provider configuration and model selection are described in [config.md §9](config.md#9-openai-compatible-providers). Credentials live outside unit directories and move bundles. `LaunchSpec.provider` carries nonsecret metadata; `LaunchPlan.secret_env` carries environment-name/provider-id references. The generated launcher invokes `_provider-exec` to resolve the host key immediately before executing the runtime.

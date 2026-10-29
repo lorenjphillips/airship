@@ -1,0 +1,9 @@
+{
+  "schema": "airship/v1",
+  "ok": true,
+  "command": "providers ls",
+  "data": {
+    "providers": []
+  },
+  "warnings": []
+}

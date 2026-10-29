@@ -59,14 +59,14 @@ def _archive(u, *, poll=None, reason="", exit=None, moved_to=None, move_id=None,
         spec = store.read_json(paths.unit_dir(u.name) / "spec.json", None)
         if spec is None:
             spec = UnitSpec(name=u.name, role=u.role, kind=u.kind, runtime=u.runtime,
-                            cwd=u.dir, caps=u.caps, model=u.model, effort=u.effort,
+                            cwd=u.dir, caps=u.caps, model=u.model, provider=u.provider, effort=u.effort,
                             ctx_limit=u.ctx_limit, tags=u.tags, weight=u.weight).to_json()
         text = pv.screen() if pv else st.get("last_message") or st.get("last") or ""
         rec = HistoryRecord(id=id, host=u.host, name=u.name, role=u.role, runtime=u.runtime,
                             cwd=u.dir, session_id=sid, started=u.started, closed=util.now(),
                             exit=exit if exit is not None else (row.dead_status if row else st.get("exit")),
                             last_line=text.rstrip().splitlines()[-1] if text.strip() else reason,
-                            model=u.model, tags=dict(u.tags), origin=u.origin, moved_to=moved_to,
+                            model=u.model, provider=u.provider, tags=dict(u.tags), origin=u.origin, moved_to=moved_to,
                             move_id=move_id, adopted_as=adopted_as, spec=spec,
                             resumable=bool(sid or spec.get("kind") in ("runner", "command")))
         store.write_json(file, rec.to_json())

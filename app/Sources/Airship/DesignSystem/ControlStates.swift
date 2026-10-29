@@ -3,7 +3,7 @@ import SwiftUI
 /// Compact interaction matrix, captured without moving the pointer or stealing keyboard focus.
 struct ControlStatesPreview: View {
     private let states: [(String, APreviewState)] = [("Rest", .normal), ("Hover", .hover), ("Pressed", .pressed), ("Disabled", .normal), ("Keyboard", .focus)]
-    private let rows = ["Primary", "Secondary", "Ghost", "Destructive", "Icon", "Field", "Multiline", "Select", "Tabs", "Switch", "Checkbox", "Radio", "Disclosure", "Count", "Session", "Chat mode", "Prompt", "File drop", "Choice", "Deny", "Tool", "Recommend", "Setup agent", "Usage"]
+    private let rows = ["Primary", "Secondary", "Ghost", "Destructive", "Icon", "Field", "Multiline", "Select", "Tabs", "Switch", "Checkbox", "Radio", "Disclosure", "Count", "Session", "Chat mode", "Prompt", "File drop", "Choice", "Deny", "Tool", "Recommend", "Setup agent", "Usage", "API key", "Provider"]
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("Controls").textStyle(.title).foregroundStyle(P.text)
@@ -26,6 +26,8 @@ struct ControlStatesPreview: View {
     @ViewBuilder private func sample(_ row: String) -> some View {
         switch row {
         case "Usage": AButton("Usage · 94%", kind: .quiet, size: .sm) {}
+        case "API key": ASecretField(text: .constant(""))
+        case "Provider": APopup(value: "Endpoint", items: [AMenuItem("Model", sectionTitle: "Endpoint") {}])
         case "Setup agent": ASegmented(["Claude", "Codex"], selection: .constant("Claude"), size: .sm)
         case "Primary": AButton("Run", kind: .primary, key: "⌘⏎") {}
         case "Secondary": AButton("Check", kind: .secondary) {}

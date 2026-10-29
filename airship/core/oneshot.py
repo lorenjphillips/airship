@@ -7,10 +7,11 @@ import contextlib
 import os
 import re
 import subprocess
+import threading
 import uuid
 from typing import TYPE_CHECKING
 
-from .. import errors, paths, store, util, runtimes
+from .. import secrets, errors, paths, store, util, runtimes
 from ..model import LaunchSpec
 from ..runtimes.base import Unsupported
 from . import units, state, models, permissions, policy
@@ -65,15 +66,19 @@ def run(ctx, opts: dict) -> dict:
         sid = None if opts.get("again") else previous.get("session_id")
         if sid:
             prompt = (state.get(name) or {}).get("move_resume_text") or "Continue from your last completed step."
-        flags = {"model": spec.get("model"), "effort": spec.get("effort"), "ctx_limit": spec.get("ctx_limit"),
-                 **{k: v for k in ("model", "effort") if (v := opts.get(k)) is not None}}
+        flags = {"model": spec.get("model"), "provider": spec.get("provider"), "effort": spec.get("effort"), "ctx_limit": spec.get("ctx_limit"),
+                 **{k: v for k in ("model", "effort", "provider") if (v := opts.get(k)) is not None}}
         resolved = models.resolve(ctx, u.role, runtime, flags)
+        provider = None
+        if resolved.get("provider"):
+            from . import providers
+            provider = providers.require(ctx, runtime, resolved["provider"], resolved["model"])
         mode = permissions.effective_mode(ctx.host, spec.get("permission"))
         brief = (ud / "brief.md").read_text() if (ud / "brief.md").exists() else ""
         env = {"AIRSHIP_HOME": str(paths.home()), "AIRSHIP_UNIT": name, "AIRSHIP_HOST": ctx.host_id,
                "AIRSHIP_ACCESS": access, "AIRSHIP_SPEC": str(ud / "spec.json")}
         ls = LaunchSpec(unit=name, role=u.role, cwd=u.dir, unit_dir=str(ud), mode="exec",
-                        model=resolved.get("model"), effort=resolved.get("effort"), ctx_limit=resolved.get("ctx_limit"),
+                        model=resolved.get("model"), provider=provider, effort=resolved.get("effort"), ctx_limit=resolved.get("ctx_limit"),
                         permission=mode, allow=list(allow.get("bash", [])), extra_dirs=list(allow.get("write_dirs", [])),
                         brief=brief, prompt=prompt, resume_id=sid,
                         session_id=sid or (str(uuid.uuid4()) if adapter.caps.session_id_at_launch else None), env=env)
@@ -101,13 +106,23 @@ def run(ctx, opts: dict) -> dict:
                     units.refuse_if_moving(u)
                     if (current.get("started"), current.get("pane_pid")) != (u.started, u.pane_pid):
                         raise errors.not_ready("runner changed before exec", "busy")
-                    proc = subprocess.Popen(plan.argv, cwd=u.dir, env={**os.environ, **env, **plan.env},
-                                            stdin=stdin, stdout=subprocess.PIPE, stderr=err, text=True,
+                    argv = paths.self_argv() + ["_provider-exec", provider["id"], "--", *plan.argv] if provider else plan.argv
+                    proc = subprocess.Popen(argv, cwd=u.dir, env={**os.environ, **env, **plan.env},
+                                            stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE if provider else err, text=True,
                                             start_new_session=True)
             except OSError as e:
                 raise errors.internal(f"cannot launch headless runtime: {e}") from e
+            error_thread = None
+            if provider:
+                def drain_errors():
+                    for line in proc.stderr:
+                        err.write(secrets.redact(line))
+                        err.flush()
+                error_thread = threading.Thread(target=drain_errors, daemon=True)
+                error_thread.start()
             try:
                 for line in proc.stdout:
+                    line = secrets.redact(line)
                     log.write(line)
                     log.flush()
                     event = adapter.parse_exec_line(line)
@@ -127,6 +142,9 @@ def run(ctx, opts: dict) -> dict:
                 raise
             finally:
                 proc.stdout.close()
+                if error_thread:
+                    error_thread.join(timeout=5)
+                    proc.stderr.close()
         record["finished"] = util.now()
         save()
         if opts.get("last_message"):

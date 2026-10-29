@@ -1035,3 +1035,5 @@ changes four things.
   - `none`: `lane build` → 4 `role_not_found`, `--tier` → 4 `tier_not_found`, refresh/tick/moves pass;
     a configured-but-deleted framework: the same commands → 14 `framework_missing`.
 - **Scrub:** shipped framework files contain no model ids and no company or person names.
+
+Custom role records may set `provider` and `model` together. These become the UnitSpec defaults; explicit `--provider` and `--model` flags override them. Provider metadata and host-local credentials follow config.md §9. A role never supplies a credential or runtime-specific config override.

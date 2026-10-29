@@ -156,10 +156,10 @@ Each code belongs to exactly one kind. Tests assert the mapping.
 
 | Kind | Codes |
 |---|---|
-| `usage` | `bad_args`, `confirmation_required`, `operator_flag_required`, `as_required`, `invalid_effort`, `invalid_ctx_limit`, `invalid_name`, `invalid_ref`, `reserved_name`, `field_too_long`, `no_tty`, `unknown_key`, `invalid_value`, `role_requires_reparent`, `stub_disabled`, `config_invalid`, `config_version`, `upload_source_missing` |
-| `not_found` | `unit_not_found`, `host_not_found`, `pane_not_found`, `decision_not_found`, `move_not_found`, `history_not_found`, `role_not_found`, `tier_not_found`, `runtime_not_installed` |
+| `usage` | `bad_args`, `confirmation_required`, `operator_flag_required`, `as_required`, `invalid_effort`, `invalid_ctx_limit`, `invalid_name`, `invalid_ref`, `reserved_name`, `field_too_long`, `no_tty`, `unknown_key`, `invalid_value`, `role_requires_reparent`, `stub_disabled`, `config_invalid`, `config_version`, `upload_source_missing`, `invalid_provider` |
+| `not_found` | `unit_not_found`, `host_not_found`, `pane_not_found`, `decision_not_found`, `move_not_found`, `history_not_found`, `role_not_found`, `tier_not_found`, `runtime_not_installed`, `provider_not_found` |
 | `not_ready` | `busy`, `dialog_open`, `draft_in_input`, `not_running`, `not_submitted`, `starting`, `refreshing`, `unit_moving`, `decision_moving`, `idle_timeout`, `blocked_wait`, `move_cancelled`, `dialog_changed`, `timeout`, `not_answered`, `sign_in_changed` |
-| `refused` | `operator_only`, `lane_cannot_ask`, `ask_cap`, `ask_cap_host`, `answer_forgery`, `outbox_full`, `not_managed`, `not_adoptable`, `permissions_exceed_host`, `needs_unattended`, `requirement_missing`, `role_refused`, `role_not_accepted`, `preflight_failed`, `single_host`, `past_freeze`, `nested_attach`, `protected_key`, `not_controller`, `version_skew`, `runtime_logged_out`, `exec_outside_runner`, `already_exists`, `already_answered`, `no_refresh_cap`, `host_has_units`, `units_running`, `upload_too_large`, `sign_in_unsupported` |
+| `refused` | `operator_only`, `lane_cannot_ask`, `ask_cap`, `ask_cap_host`, `answer_forgery`, `outbox_full`, `not_managed`, `not_adoptable`, `permissions_exceed_host`, `needs_unattended`, `requirement_missing`, `role_refused`, `role_not_accepted`, `preflight_failed`, `single_host`, `past_freeze`, `nested_attach`, `protected_key`, `not_controller`, `version_skew`, `runtime_logged_out`, `exec_outside_runner`, `already_exists`, `already_answered`, `no_refresh_cap`, `host_has_units`, `units_running`, `upload_too_large`, `sign_in_unsupported`, `provider_unsupported`, `provider_key_missing`, `provider_secret_unavailable`, `provider_in_use`, `provider_request_failed`, `provider_unavailable` |
 | `no_capacity` | `no_capacity` |
 | `unreachable` | `unreachable` |
 | `partial` | `partial`, `stale_hosts` |
@@ -308,8 +308,14 @@ Models and frameworks
   runtimes sign-in RUNTIME [--attempt ID (--code CODE | --cancel)]                       [W]* remote
   models ls [--runtime claude|codex] [--all] [--refresh]                               [R] fanout
   models defaults                                                                      [R] remote
-  models use claude|codex MODEL|default [--role default|orchestrator|lane|agent] [--tier T] [--effort E] [--host ID]   [W]*
+  models use claude|codex MODEL|default [--role default|orchestrator|lane|agent] [--tier T] [--effort E] [--provider ID] [--host ID]   [W]*
   models ctx claude|codex N|PCT|auto [--host ID]                                       [W]*   (auto = runtime-derived default)
+  providers add <id> --name NAME --base-url URL [--wire-api chat|responses] [--header NAME=VALUE]... [--model MODEL]... [--stdin] [--host ID] [W]!
+  providers ls                                                                        [R] remote
+  providers rm <id> [--host ID]                                                       [W]! controller
+  providers key <id> (--stdin | --remove)                                              [W]! remote
+  providers test <id>                                                                 [R] remote
+  providers models <id> [--refresh]                                                   [W] remote
   tiers ls                                                                             [R]
   role ls                                                                              [R]
   framework ls                                                                         [R]
@@ -349,7 +355,7 @@ Sessions
   close <target>                                                                       [W] remote
   rename <target> <new>                                                                [W] remote
   auto <target> on|off                                                                 [W] remote
-  set <target> [--model M] [--effort E] [--ctx-limit N] [--apply next-restart|idle|now]   [W] remote
+  set <target> [--provider ID] [--model M] [--effort E] [--ctx-limit N] [--apply next-restart|idle|now]   [W] remote
   history resume <id> [--as NAME] [--host ID]                                          [W] remote
   history forget <id>                                                                  [W]
   reap [--role R]                                                                      [W] fanout
@@ -387,6 +393,8 @@ Internal (hidden from help; listed by `commands --all`)
   _clear <unit> · _finish <unit> · _rehydrate <dir> · _host apply (host.json on stdin) · _upload (tar on stdin)
   _move check-source|check-dest|reserve|export|send|recv|prepare|fence|commit|release|finalize|abort|rollback|cancel|show|units|gc  <id> …
   _sign-in RUNTIME ATTEMPT
+
+  _provider-exec <id> -- ARGV…            no envelope (§8)
   _stub-tui [--emulate claude|codex]        no envelope (§8)
 ```
 
@@ -714,7 +722,7 @@ Omitting the name uses the role's framework template (with a suffix for repeated
 | `--worktree [--base REF] [--branch B]` | New git worktree under `$AIRSHIP_HOME/worktrees/<repo>/<name>`. `--base` default: the remote's default branch. Recorded as owned (moves release it). |
 | `--idle` | Start at the runtime input without a framework kickoff or first prompt. Mutually exclusive with `--prompt` and `--prompt-file`; carried through remote forwarding. Uses the selected/caller directory, without requiring a repository; a worktree is created only with explicit `--worktree`. Framework briefs, permissions and model defaults still apply. |
 | `--prompt T` / `--prompt-file F` | First message. Without one, the unit starts idle at its input box. For a role with a `kickoff` template, the prompt is rendered into it as `{{goal}}` and the kickoff is sent instead. Checked against the forgery pattern. |
-| `--tier T` / `--model M` / `--effort E` | Model selection. `--tier` resolves against the framework's tiers (unknown tier, or framework `none`: 4 `tier_not_found`; a broken configured framework: 14). |
+| `--provider ID` / `--tier T` / `--model M` / `--effort E` | Model selection. `--tier` resolves against the framework's tiers (unknown tier, or framework `none`: 4 `tier_not_found`; a broken configured framework: 14). |
 | `--ctx-limit N\|PCT` | Refresh/compact point. Default from config. |
 | `--weight light\|heavy` | Placement weight. |
 | `--permissions ask\|auto` | Stricter than the host only; looser exits 6 `permissions_exceed_host`. |
@@ -770,7 +778,7 @@ Omitting the name uses the role's framework template (with a suffix for repeated
 
 ### 6.7 Lanes
 
-**`lane <role> <ref>`** — compile a framework role into a start (`frameworks.md`). Options: `--tier T`, `--weight light|heavy`, `--host ID|auto` (default `auto`), `--runtime`, `--model`, `--effort`, `--permissions`, `--set k=v`, `--prompt T`, `--name NAME` (override the name template), plus the role's declared flags (e.g. `--draft`, `--prs 12,15`). The ref is validated against `ref.pattern` (else 2 `invalid_ref`).
+**`lane <role> <ref>`** — compile a framework role into a start (`frameworks.md`). Options: `--tier T`, `--weight light|heavy`, `--host ID|auto` (default `auto`), `--runtime`, `--provider`, `--model`, `--effort`, `--permissions`, `--set k=v`, `--prompt T`, `--name NAME` (override the name template), plus the role's declared flags (e.g. `--draft`, `--prs 12,15`). The ref is validated against `ref.pattern` (else 2 `invalid_ref`).
 - Unknown role, or framework `none`: 4 `role_not_found`, with hints for `lane run` and `start --worktree`. A broken configured framework: 14 (`framework_missing|framework_invalid|framework_incompatible`).
 - Role hook failure: 14 `framework_hook_failed`. A deliberate `refuse` from the role hook: 6 `role_refused`.
 - A command the role needs (`requires.commands`) missing on the target host: 6 `requirement_missing` with its remedy.
@@ -844,7 +852,7 @@ Used by framework runners inside lane panes to run one agent turn headless (`fra
 
 ```
 airship exec [--key K] (--prompt-file F | --prompt T) [--access read|write]
-             [--runtime R] [--model M] [--effort E] [--last-message F] [--again] [--json]
+             [--runtime R] [--provider ID] [--model M] [--effort E] [--last-message F] [--again] [--json]
 ```
 
 - Refused 6 `exec_outside_runner` unless `AIRSHIP_SPEC` is set and points at a live unit's `spec.json`.
@@ -1180,7 +1188,7 @@ Single destination:
 6. Operator-only commands are refused from a managed pane even with `AIRSHIP_UNIT` unset (ancestry check) and even with `--operator`.
 
 
-## 10. Usage
+## 11. Usage
 
 `airship usage [--host ID|all] [--json]` is a read-only, agent-safe command. Default: local
 host. `--host all` uses standard parallel transport aggregation; failed hosts return exit 8
@@ -1209,3 +1217,26 @@ produce null, including an empty host. Counts are cumulative session tokens, inc
 input where reported, rather than money or current-window quota consumption. A resumed or
 moved session includes its earlier tokens; these are not host-attributed billing totals.
 Purged sessions, separate child sessions and unrecorded one-shot executions are not included.
+
+## 12. Custom providers
+
+The catalog exposes `providers add|ls|rm|key|test|models`. See config.md §9 for
+metadata, credential storage, host overlays and exact request behavior. `add` and
+`rm` run on the controller; `--host` selects their host overlay and host-local
+credential. `ls`, `key`, `test` and `models` use normal remote transport. `key`
+requires exactly one of `--stdin` or `--remove`. No command accepts a key in argv.
+`add`, `rm` and `key` are operator-only; none prompts.
+
+`start`, `lane`, `exec`, `set` and `models use` accept `--provider ID` alongside
+`--model`. Framework roles accept the same pair in config. `_provider-exec` is an
+internal raw execution helper; it never exposes a raw-key read command.
+Provider outputs use `airship schema providers`. Model roster entries add optional
+`provider` and `provider_name`, with sources `provider`, `manual` and `fetched`.
+Units, resolved settings and history carry optional `provider` ids.
+
+`provider_not_found` means configure metadata; `provider_key_missing` means run
+`providers key ID --stdin --host H`. `provider_unsupported` means choose a capable
+runtime/wire API. `provider_unavailable` covers an incompatible destination endpoint
+or failed launcher execution. `provider_secret_unavailable` means unlock/fix the
+host's credential store. `provider_request_failed` gives a generic request failure;
+response bodies and credential-store diagnostics are never returned.

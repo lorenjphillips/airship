@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -204,3 +205,17 @@ def ensure_layout() -> Path:
 
 def usage_fixture() -> Path:
     return state_dir() / "stub-usage.json"
+
+
+def secrets_dir() -> Path:
+    return home() / "secrets"
+
+
+def provider_secret(provider: str) -> Path:
+    if not isinstance(provider, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", provider):
+        raise errors.usage("invalid provider id", "invalid_provider")
+    return secrets_dir() / (provider + ".key")
+
+
+def provider_models() -> Path:
+    return state_dir() / "provider-models.json"

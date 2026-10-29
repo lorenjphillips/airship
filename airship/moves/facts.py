@@ -184,6 +184,9 @@ def source_facts(ctx, unit: str, opts: dict) -> dict:
     caller = getattr(ctx, "_values", {}).get("caller")
     spec["procs"] = _unit_tree(spec, poll.procs)
     spec["unit"] = unit
+    if spec.get("provider"):
+        from ..core import providers
+        spec["provider_record"] = providers.get(ctx, spec["provider"])
     result = {"host": ctx.host_id, "version": VERSION, "spec": spec,
             "unit": {**spec, "exists": True, "alive": bool(row and not row.pane_dead),
                      "moving": st.get("move"), "adopted": u.origin == "adopted", "self": bool(caller and caller.unit == unit)},
@@ -300,7 +303,20 @@ def dest_facts(ctx, spec: dict, opts: dict) -> dict:
                                                  {**facts, "version": check.version, "runtime_version": check.version})
         session.update(strategy=strategy, strategy_reason=reason)
         model_source = spec.get("model_source", "default")
-        flags = {k: opts[k] for k in ("model", "effort", "ctx_limit") if opts.get(k) is not None}
+        flags = {"provider": spec.get("provider"), **{k: opts[k] for k in ("model", "effort", "ctx_limit") if opts.get(k) is not None}}
+        if spec.get("provider"):
+            from ..core import providers
+            try:
+                record = providers.require(ctx, spec["runtime"], spec["provider"], spec.get("model"))
+                original = spec.get("provider_record")
+                if original and any(record.get(key) != original.get(key) for key in ("base_url", "wire_api", "headers")):
+                    raise errors.refused("destination provider endpoint differs from the source", "provider_unavailable",
+                                         hint="configure the same endpoint on the destination before moving")
+                session["provider"] = {"ready": True}
+                session["dest_cli"]["logged_in"] = True
+            except errors.AirshipError as exc:
+                session["provider"] = {"ready": False, "code": exc.code, "message": exc.message, "hint": exc.hint}
+            flags["model"] = spec.get("model")
         if model_source == "explicit" and "model" not in flags:
             flags["model"] = spec.get("model")
         elif model_source.startswith("tier:"):
@@ -325,7 +341,7 @@ def dest_facts(ctx, spec: dict, opts: dict) -> dict:
         session["model"] = {"value": model, "source": resolved.get("model_source", model_source),
                             "changed": model != spec.get("model"),
                             "invalid": bool(model_error and model_error.code != "invalid_ctx_limit"),
-                            "missing": bool(model and roster and model not in {m.id for m in roster})}
+                            "missing": bool(not spec.get("provider") and model and roster and model not in {m.id for m in roster})}
         limit = resolved.get("ctx_limit")
         window = adapter.context_window(model)
         session["ctx_limit"] = {"value": limit, "window": window, "invalid": bool(model_error and model_error.code == "invalid_ctx_limit")}

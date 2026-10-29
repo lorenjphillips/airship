@@ -31,7 +31,7 @@ SCHEMA_NAMES: tuple[str, ...] = (
     "envelope", "event", "error-codes", "status", "host", "unit", "other", "decision", "history",
     "blocked", "check", "models", "models-defaults", "tiers", "roles", "framework-describe",
     "move-report", "move-result", "move-show", "manifest", "config", "framework", "hook-events",
-    "commands", "whoami", "audit", "transcript", "host-setup", "usage", "sign-in",
+    "providers", "commands", "whoami", "audit", "transcript", "host-setup", "usage", "sign-in",
 )
 
 GROUPS: tuple[tuple[str, str], ...] = (
@@ -400,6 +400,7 @@ C("models use", "Set the default model for a runtime (role, tier or host)", [
     F("--role", "which role default", choices=("default", *ROLE_BASE), default="default"),
     F("--tier", "write the tier's model instead", dynamic="tiers", metavar="T"),
     F("--effort", "also set the effort", metavar="E"),
+    F("--provider", "custom provider id"),
 ], "airship.core.models:cmd_models_use", effects="write", agent_safe=False,
   exits=(4, 6, 8, 14), output="models-defaults", host_flag="param")
 C("models ctx", "Set the context limit for a runtime", [
@@ -407,6 +408,29 @@ C("models ctx", "Set the context limit for a runtime", [
     P("limit", "tokens (350k), a share (70%), or auto", type="tokens", metavar="N|PCT|auto"),
 ], "airship.core.models:cmd_models_ctx", effects="write", agent_safe=False, exits=(4, 6, 8),
   output="models-defaults", host_flag="param")
+C("providers add", "Configure an OpenAI-compatible endpoint", [
+    P("id"), F("--name", required=True), F("--base-url", required=True),
+    F("--wire-api", choices=("chat", "responses"), default="responses"),
+    F("--header", "nonsecret header NAME=VALUE", repeatable=True),
+    F("--model", "manual model id", repeatable=True), B("--stdin", "read API key from stdin"),
+], "airship.core.providers:cmd_providers_add", effects="write", scope="controller", host_flag="param",
+  agent_safe=False, operator_only=True, reads_stdin=True, exits=(4, 6, 7, 8), output="providers")
+C("providers ls", "Configured providers and host key availability", [],
+  "airship.core.providers:cmd_providers_ls", scope="remote", exits=(7,), output="providers")
+C("providers rm", "Remove a provider and its key on the selected host", [P("id")],
+  "airship.core.providers:cmd_providers_rm", effects="write", scope="controller", host_flag="param",
+  agent_safe=False, operator_only=True, exits=(4, 6, 7, 8), output="providers")
+C("providers key", "Store or remove a host-local API key", [P("id"),
+    B("--stdin", "read key from stdin", group="key"), B("--remove", group="key")],
+  "airship.core.providers:cmd_providers_key", effects="write", scope="remote", agent_safe=False,
+  operator_only=True, reads_stdin=True, required_groups=("key",), exits=(6, 7), output="providers")
+C("providers test", "Test the connection with one GET models request", [P("id")],
+  "airship.core.providers:cmd_providers_test", scope="remote", agent_safe=False, exits=(4, 6, 7), output="providers")
+C("providers models", "List manual and fetched provider models", [P("id"), B("--refresh", "fetch GET models now")],
+  "airship.core.providers:cmd_providers_models", effects="write", scope="remote", exits=(4, 6, 7), output="providers")
+C("_provider-exec", "Resolve a provider key and execute the runtime", [P("id"), P("argv", type="argv", nargs="*")],
+  "airship.core.providers:cmd__provider_exec", effects="interactive", scope="local", internal=True,
+  envelope=False, host_flag="none", dry_run=False, exits=(6,))
 C("tiers ls", "The framework's tiers with resolved models", [],
   "airship.framework.tiers:cmd_tiers_ls", output="tiers")
 C("role ls", "The framework's roles", [], "airship.framework.roles:cmd_role_ls", output="roles")
@@ -521,6 +545,7 @@ C("dialog", "Read a unit's blocking dialog, or (operator) choose an option", [
 group("sessions")
 START_MODEL = [
     F("--tier", "framework tier", dynamic="tiers", metavar="T"),
+    F("--provider", "custom provider id", metavar="ID"),
     F("--model", "model id", dynamic="models", metavar="M"),
     F("--effort", "effort level", metavar="E"),
     F("--ctx-limit", "refresh/compact point (350k, 70%)", type="tokens", metavar="N|PCT"),
@@ -597,6 +622,7 @@ C("auto", "Turn tick nudges and restarts on or off for a unit", [
 ], "airship.core.units:cmd_auto", effects="write", scope="remote", exits=(4, 6, 7, 9))
 C("set", "Change model, effort or ctx limit of a running unit", [
     TARGET,
+    F("--provider", "custom provider id", metavar="ID"),
     F("--model", "model id", dynamic="models", metavar="M"),
     F("--effort", "effort level", metavar="E"),
     F("--ctx-limit", "refresh/compact point", type="tokens", metavar="N|PCT"),
@@ -624,6 +650,7 @@ C("lane", "Start a framework role as a lane", [
     F("--tier", "framework tier", dynamic="tiers", metavar="T"),
     F("--weight", "placement weight", choices=("light", "heavy")),
     F("--runtime", "agent runtime", dynamic="runtimes", metavar="claude|codex"),
+    F("--provider", "custom provider id", metavar="ID"),
     F("--model", "model id", dynamic="models", metavar="M"),
     F("--effort", "effort level", metavar="E"),
     F("--permissions", "stricter than the host only", choices=("ask", "auto")),
@@ -758,6 +785,7 @@ C("exec", "Run one headless agent turn (framework runners only)", [
     F("--prompt", "prompt text", metavar="T", group="prompt"),
     F("--access", "read or write", choices=("read", "write")),
     F("--runtime", "agent runtime", dynamic="runtimes", metavar="R"),
+    F("--provider", "custom provider id", metavar="ID"),
     F("--model", "model id", dynamic="models", metavar="M"),
     F("--effort", "effort level", metavar="E"),
     F("--last-message", "write the final message here", type="path", metavar="F"),

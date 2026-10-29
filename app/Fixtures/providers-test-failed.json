@@ -1,0 +1,13 @@
+{
+  "schema": "airship/v1",
+  "ok": false,
+  "command": "providers test",
+  "data": null,
+  "error": {
+    "kind": "refused",
+    "code": "provider_request_failed",
+    "message": "Provider connection failed",
+    "hint": "Check the endpoint URL and key, then test again"
+  },
+  "warnings": []
+}

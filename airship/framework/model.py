@@ -62,6 +62,8 @@ class RoleDef(JsonMixin):
     name_template: str | None = None  # `name` in framework.json
     runtime: str | None = None       # claude | codex | none | null (user default)
     tier: str | None = None
+    provider: str | None = None
+    model: str | None = None
     weight: str | None = None
     needs: dict[str, Any] = field(default_factory=dict)     # {host_tags: []}
     cwd: dict[str, Any] = field(default_factory=dict)       # {strategy, base, branch, reuse, detach}

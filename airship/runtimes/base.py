@@ -49,6 +49,8 @@ class RuntimeCaps(JsonMixin):
     exec_mode: bool              # headless one-shot supported
     idle_resume: bool            # resume with no prompt, idle at the input box
     roster_source: str           # "native" | "merged"
+    custom_providers: bool = False
+    provider_wire_apis: tuple[str, ...] = ("responses",)
 
 
 @dataclass(slots=True)
@@ -73,6 +75,8 @@ class ModelInfo(JsonMixin):
     hidden: bool = False
     priority: int | None = None
     sources: list[str] = field(default_factory=list)
+    provider: str | None = None
+    provider_name: str | None = None
     window_source: str = "assumed"   # roster | config | id | assumed
 
 

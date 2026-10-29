@@ -11,6 +11,14 @@ def write(name, data, command=None):
 
 
 def generate():
+    provider = {"id": "endpoint", "name": "Example endpoint", "base_url": "https://host.example/v1", "wire_api": "responses", "key_present": True, "models": []}
+    provider_model = {"id": "example-model", "label": "Example model", "provider": "endpoint", "provider_name": "Example endpoint", "sources": ["provider", "fetched"]}
+    write("providers-empty", {"providers": []}, command="providers ls")
+    write("providers-configured", {"providers": [provider]}, command="providers ls")
+    write("providers-models-loaded", {"providers": [{**provider, "models": [provider_model]}]}, command="providers ls")
+    write("providers-ls", {"providers": [{**provider, "models": [provider_model]}]}, command="providers ls")
+    (ROOT / "providers-test-failed.json").write_text(json.dumps({"schema": "airship/v1", "ok": False, "command": "providers test", "data": None,
+        "error": {"kind": "refused", "code": "provider_request_failed", "message": "Provider connection failed", "hint": "Check the endpoint URL and key, then test again"}, "warnings": []}, indent=2) + "\n")
     write("close", {"history": {"id": "h-abcdef123456", "name": "planner", "resumable": True}}, command="close")
     for phase in ("signed_out", "waiting", "signed_in", "failed", "expired", "cancelled"):
         for runtime in ("claude", "codex"):

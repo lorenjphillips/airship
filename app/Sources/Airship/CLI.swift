@@ -29,20 +29,21 @@ enum Shell {
         return (extra.filter { !parts.contains($0) } + parts).joined(separator: ":")
     }
 
-    static func run(_ exe: String, _ args: [String], env: [String: String]? = nil, timeout: TimeInterval) async -> ShellResult {
+    static func run(_ exe: String, _ args: [String], env: [String: String]? = nil, timeout: TimeInterval, input: String? = nil) async -> ShellResult {
         await withCheckedContinuation { cont in
             DispatchQueue.global(qos: .utility).async {
-                cont.resume(returning: runSync(exe, args, env: env, timeout: timeout))
+                cont.resume(returning: runSync(exe, args, env: env, timeout: timeout, input: input))
             }
         }
     }
 
-    static func runSync(_ exe: String, _ args: [String], env: [String: String]? = nil, timeout: TimeInterval) -> ShellResult {
+    static func runSync(_ exe: String, _ args: [String], env: [String: String]? = nil, timeout: TimeInterval, input: String? = nil) -> ShellResult {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: exe)
         p.arguments = args
         p.environment = env ?? ProcessInfo.processInfo.environment
-        p.standardInput = FileHandle.nullDevice
+        let inputPipe = input == nil ? nil : Pipe()
+        if let inputPipe { p.standardInput = inputPipe } else { p.standardInput = FileHandle.nullDevice }
         let outPipe = Pipe(), errPipe = Pipe()
         p.standardOutput = outPipe
         p.standardError = errPipe
@@ -50,6 +51,10 @@ enum Shell {
         p.terminationHandler = { _ in done.signal() }
         do { try p.run() } catch {
             return ShellResult(status: -1, out: Data(), err: error.localizedDescription)
+        }
+        if let input, let inputPipe {
+            try? inputPipe.fileHandleForWriting.write(contentsOf: Data(input.utf8))
+            try? inputPipe.fileHandleForWriting.close()
         }
         let readers = [outPipe.fileHandleForReading, errPipe.fileHandleForReading]
         defer { for reader in readers { try? reader.close() } }
@@ -137,7 +142,7 @@ enum CLIArgs {
     /// `args` plus `--host <h>` (unless already given) and `--json`.
     static func full(_ args: [String], host: String?) -> [String] {
         // Option values may themselves look like globals or the argv separator.
-        let valued: Set<String> = ["--host", "--tail", "--before", "--full", "--text", "--prompt", "--cwd", "--model", "--effort", "--ctx-limit", "--runtime", "--role", "--tier", "--apply", "--fingerprint", "--as", "--wait", "--to", "--when", "--leave", "--ssh", "--label", "--permissions", "--confirm", "--dest-down", "--note", "--attempt", "--code"]
+        let valued: Set<String> = ["--host", "--tail", "--before", "--full", "--text", "--prompt", "--cwd", "--model", "--effort", "--ctx-limit", "--runtime", "--role", "--tier", "--apply", "--fingerprint", "--as", "--wait", "--to", "--when", "--leave", "--ssh", "--label", "--permissions", "--confirm", "--dest-down", "--note", "--attempt", "--code", "--provider", "--name", "--base-url", "--wire-api", "--header"]
         var options: [String] = [], tail: [String] = []
         var hasHost = false, hasJSON = false, i = 0
         while i < args.count {
@@ -188,11 +193,15 @@ enum CLIArgs {
 protocol CLIRunner: AnyObject, Sendable {
     var path: String? { get }
     func run(_ args: [String], host: String?, timeout: TimeInterval?) async -> Envelope
+    func runInput(_ args: [String], host: String?, input: String) async -> Envelope
     /// Start a long job with its output in `log`, never a pipe, so quitting the app never kills it.
     func spawnDetached(_ args: [String], host: String?, log: String) -> Envelope
 }
 
 extension CLIRunner {
+    func runInput(_ args: [String], host: String?, input: String) async -> Envelope {
+        .local("internal", "This runner does not support secure input")
+    }
     func run(_ args: [String], host: String? = nil) async -> Envelope { await run(args, host: host, timeout: nil) }
 }
 
@@ -231,6 +240,14 @@ final class CLI: CLIRunner, @unchecked Sendable {
         if let env = CLIArgs.envelope(from: r.out) { return env }
         let tail = r.err.split(separator: "\n").last.map(String.init) ?? "exit \(r.status)"
         return .local("internal", tail, hint: "airship " + Shell.join(argv), command: CLIArgs.command(args))
+    }
+
+    func runInput(_ args: [String], host: String?, input: String) async -> Envelope {
+        guard let path else { return .local("cli_missing", "airship CLI not found") }
+        await gate.enter()
+        let result = await Shell.run(path, CLIArgs.full(args, host: host), env: CLIArgs.environment(), timeout: CLIArgs.timeout(for: args), input: input)
+        await gate.leave()
+        return CLIArgs.envelope(from: result.out) ?? .local("internal", "Provider command failed", hint: "Retry the provider command", command: CLIArgs.command(args))
     }
 
     func spawnDetached(_ args: [String], host: String?, log: String) -> Envelope {
@@ -281,6 +298,10 @@ final class MockCLI: CLIRunner, @unchecked Sendable {
         }
         if let first = words.first { names.append(first) }
         return names
+    }
+
+    func runInput(_ args: [String], host: String?, input: String) async -> Envelope {
+        await run(args, host: host, timeout: nil)
     }
 
     func run(_ args: [String], host: String?, timeout: TimeInterval?) async -> Envelope {

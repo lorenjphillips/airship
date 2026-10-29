@@ -1,0 +1,107 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "airship/v1/providers",
+  "title": "Provider configuration and explicit discovery",
+  "type": "object",
+  "properties": {
+    "providers": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/provider"
+      }
+    },
+    "provider": {
+      "$ref": "#/$defs/provider"
+    },
+    "id": {
+      "type": "string"
+    },
+    "models": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "connected": {
+      "type": "boolean"
+    },
+    "key_present": {
+      "type": "boolean"
+    },
+    "removed": {
+      "type": "string"
+    },
+    "model_count": {
+      "type": "integer"
+    }
+  },
+  "$defs": {
+    "provider": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "base_url": {
+          "type": "string"
+        },
+        "wire_api": {
+          "enum": [
+            "chat",
+            "responses"
+          ]
+        },
+        "headers": {
+          "type": "object"
+        },
+        "models": {
+          "type": "array"
+        },
+        "key_present": {
+          "type": "boolean"
+        }
+      }
+    },
+    "data_providers_ls": {
+      "type": "object",
+      "properties": {
+        "providers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/provider"
+          }
+        }
+      }
+    },
+    "data_providers_test": {
+      "type": "object",
+      "properties": {
+        "connected": {
+          "type": "boolean"
+        }
+      }
+    }
+  },
+  "x-shapes": {
+    "providers ls": "{providers:[{id,name,base_url,wire_api,headers,key_present,models:[]}]}",
+    "providers models": "{id,models:[]}",
+    "providers test": "{id,connected,model_count}"
+  }
+}

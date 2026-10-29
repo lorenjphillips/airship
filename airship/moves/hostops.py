@@ -85,7 +85,7 @@ def _lease_source(ctx, move_id, args):
     spec = store.read_json(paths.unit_dir(name) / "spec.json", {})
     spec.update(args.get("spec") or {})
     spec.setdefault("name", name)
-    for key in ("runtime", "role", "kind", "caps", "model", "effort", "ctx_limit", "framework",
+    for key in ("runtime", "role", "kind", "caps", "provider", "model", "effort", "ctx_limit", "framework",
                 "session_id", "owns_worktree", "branch_created", "in_place"):
         value = st.get(key, u.to_json().get(key))
         if value is not None:
@@ -520,7 +520,7 @@ def _start(ctx, rec, rollback=False):
         spec["settings"] = {**spec.get("settings", {}), "move_rollback": rec["id"]}
     if not rollback:
         for key, source_key in (("model", "model_source"), ("ctx_limit", "ctx_limit_source")):
-            if spec.get(source_key) and spec[source_key] != "explicit":
+            if spec.get(source_key) and spec[source_key] != "explicit" and not (key == "model" and spec.get("provider")):
                 spec[key] = None
         for key in ("model", "effort", "ctx_limit"):
             if opts.get(key) is not None:

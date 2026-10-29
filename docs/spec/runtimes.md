@@ -842,11 +842,11 @@ Other docs must agree with these:
    `dialogs.py roster.py session.py` for claude and codex), plus `screen.py` and `caps.py`.
 
 
-## 16. Local usage
+## 17. Local usage
 
 `usage(sessions)` is the sole runtime usage adapter method. Input sessions carry `session_id`
 and `dir`. Return `accounts[]` and `sessions{session_id:{tokens,observed_at}}` as specified by
-CLI §10. No credentials, keychain, auth files or provider requests are read or executed.
+CLI §11. No credentials, keychain, auth files or provider requests are read or executed.
 
 Codex reads only `sessions/**/rollout-*.jsonl` under its existing runtime root. A bounded
 512 KiB tail provides `event_msg/token_count` rate-limit snapshots and `total_token_usage`;
@@ -885,7 +885,7 @@ nor account identity. Those values stay null. No auth files, tokens or provider 
 The usage adapter reads these unit snapshots, selecting the latest observation independently
 per account and window without adding percentages. Unknown identities share a null identity
 bucket and are never inferred from a plan or host. The source is `local_statusline`; freshness,
-staleness and reset-passed handling follow CLI §10. Older units need their normal restart to
+staleness and reset-passed handling follow CLI §11. Older units need their normal restart to
 receive the wrapper; no existing runtime or global settings are modified by the usage read.
 
 Before wrapping, settings resolution reads only `statusLine` configuration from user settings,
@@ -904,3 +904,20 @@ The stub reads a synthetic runtime-neutral snapshot from the path returned by
 cover healthy, near-limit, exhausted, reset-passed, stale and missing observations. The stub
 `@usage JSON` directive feeds a synthetic native statusline payload to the configured wrapper
 so collection and usage aggregation can be tested without a runtime account.
+
+## 18. Custom provider capability
+
+`RuntimeCaps.custom_providers` defaults to false. `provider_wire_apis` lists allowed
+wire APIs when supported. Codex supports `responses`; stub supports `chat` and
+`responses` without contacting an endpoint. Other adapters refuse with
+`provider_unsupported`. `LaunchSpec.provider` contains validated nonsecret metadata;
+`LaunchPlan.secret_env` maps the key environment variable to a provider id. The
+launcher resolves it through Airship immediately before runtime execution.
+
+Codex's `providers.py` builds only `-c` overrides: `model_provider`,
+`model_providers.<generated-id>.{name,base_url,env_key,wire_api,http_headers,requires_openai_auth}`.
+The provider id is namespaced and supplied model ids are passed unchanged. The
+key never appears in config overrides, plan files, argv or native global config.
+Fresh, resume, exec and exec-resume plans share these overrides. Current Codex
+accepts Responses only; a Chat-only endpoint needs a Responses-compatible gateway.
+See the [official config reference](https://learn.chatgpt.com/docs/config-file/config-reference).

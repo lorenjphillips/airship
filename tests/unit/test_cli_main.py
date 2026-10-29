@@ -33,7 +33,7 @@ SAMPLE_BY_TYPE = {"target": "box-a:planner", "host": "box-a", "path": "/tmp", "i
                   "duration": "5", "tokens": "350k", "json": "1", "string": "x"}
 REQUIRED_FLAG_VALUES = {"--to": "box-b", "--until": "idle", "--question": "q", "--rec": "r",
                         "--ssh": "box-b"}
-GROUP_SAMPLES = {"input": ["--text", "hi"], "target": ["--claude"], "prompt": ["--prompt", "hi"]}
+GROUP_SAMPLES = {"input": ["--text", "hi"], "target": ["--claude"], "prompt": ["--prompt", "hi"], "key": ["--remove"]}
 
 
 def sample_argv(spec):

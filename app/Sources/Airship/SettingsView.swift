@@ -16,7 +16,7 @@ struct SettingsView: View {
     @State private var login = SMAppService.mainApp.status == .enabled
     @AppStorage("terminalFontSize") private var terminalFontSize: Double = 12
     @AppStorage(QuitHold.defaultsKey) private var holdToQuit = true
-    static let panes = ["General", "Appearance", "Defaults", "Hosts", "About"]
+    static let panes = ["General", "Appearance", "Defaults", "Hosts", "Providers", "About"]
 
     var body: some View {
         HStack(spacing: 0) {
@@ -26,8 +26,12 @@ struct SettingsView: View {
                 Text(store.settingsTab).textStyle(.title).foregroundStyle(P.text)
                     .padding(.horizontal, Space.x24).padding(.top, Space.x20).padding(.bottom, Space.x12)
                 Hairline()
-                ScrollView {
-                    pane.padding(Space.x24).frame(maxWidth: .infinity, alignment: .leading)
+                if store.settingsTab == "Providers" {
+                    ProvidersSettings().padding(Space.x24)
+                } else {
+                    ScrollView {
+                        pane.padding(Space.x24).frame(maxWidth: .infinity, alignment: .leading)
+                    }
                 }
             }
             .background(P.canvas)
@@ -59,6 +63,7 @@ struct SettingsView: View {
         case "General": general
         case "Appearance": appearance
         case "Hosts": HostsSettings()
+        case "Providers": ProvidersSettings()
         case "Defaults": DefaultsSettings()
         default: about
         }

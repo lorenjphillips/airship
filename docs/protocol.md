@@ -123,10 +123,10 @@ fields `x-exit`, `x-codes`, `x-warnings`):
 
 | Kind | Codes |
 |---|---|
-| `usage` | `bad_args` `confirmation_required` `operator_flag_required` `as_required` `invalid_effort` `invalid_ctx_limit` `invalid_name` `invalid_ref` `reserved_name` `field_too_long` `no_tty` `unknown_key` `invalid_value` `role_requires_reparent` `stub_disabled` `config_invalid` `config_version` `upload_source_missing` |
-| `not_found` | `unit_not_found` `host_not_found` `pane_not_found` `decision_not_found` `move_not_found` `history_not_found` `role_not_found` `tier_not_found` `runtime_not_installed` |
-| `not_ready` | `busy` `dialog_open` `draft_in_input` `not_running` `not_submitted` `starting` `refreshing` `unit_moving` `decision_moving` `idle_timeout` `blocked_wait` `move_cancelled` `dialog_changed` `timeout` `not_answered` |
-| `refused` | `operator_only` `lane_cannot_ask` `ask_cap` `ask_cap_host` `answer_forgery` `outbox_full` `not_managed` `not_adoptable` `permissions_exceed_host` `needs_unattended` `requirement_missing` `role_refused` `role_not_accepted` `preflight_failed` `single_host` `past_freeze` `nested_attach` `protected_key` `not_controller` `version_skew` `runtime_logged_out` `exec_outside_runner` `already_exists` `already_answered` `no_refresh_cap` `host_has_units` `units_running` `upload_too_large` |
+| `usage` | `bad_args` `confirmation_required` `operator_flag_required` `as_required` `invalid_effort` `invalid_ctx_limit` `invalid_name` `invalid_ref` `reserved_name` `field_too_long` `no_tty` `unknown_key` `invalid_value` `role_requires_reparent` `stub_disabled` `config_invalid` `config_version` `upload_source_missing` `invalid_provider` |
+| `not_found` | `unit_not_found` `host_not_found` `pane_not_found` `decision_not_found` `move_not_found` `history_not_found` `role_not_found` `tier_not_found` `runtime_not_installed` `provider_not_found` |
+| `not_ready` | `busy` `dialog_open` `draft_in_input` `not_running` `not_submitted` `starting` `refreshing` `unit_moving` `decision_moving` `idle_timeout` `blocked_wait` `move_cancelled` `dialog_changed` `timeout` `not_answered` `sign_in_changed` |
+| `refused` | `operator_only` `lane_cannot_ask` `ask_cap` `ask_cap_host` `answer_forgery` `outbox_full` `not_managed` `not_adoptable` `permissions_exceed_host` `needs_unattended` `requirement_missing` `role_refused` `role_not_accepted` `preflight_failed` `single_host` `past_freeze` `nested_attach` `protected_key` `not_controller` `version_skew` `runtime_logged_out` `exec_outside_runner` `already_exists` `already_answered` `no_refresh_cap` `host_has_units` `units_running` `upload_too_large` `sign_in_unsupported` `provider_unsupported` `provider_key_missing` `provider_secret_unavailable` `provider_in_use` `provider_request_failed` `provider_unavailable` |
 | `no_capacity` | `no_capacity` |
 | `unreachable` | `unreachable` |
 | `partial` | `partial` `stale_hosts` |
@@ -413,7 +413,7 @@ history is excluded. Session totals include earlier resumed/moved work, so they 
 usage attributed to the collecting host. Purged, child and unrecorded one-shot sessions are
 outside this scope. Neither token totals nor context usage estimates plan utilization.
 Unavailable local data stays null. `--host all` retains successful host rows on exit 8,
-with failed-host errors in `error.details.hosts`. See `airship schema usage` and CLI §10.
+with failed-host errors in `error.details.hosts`. See `airship schema usage` and CLI §11.
 
 Claude plan windows may originate from `local_statusline`: managed sessions install a per-unit
 statusline wrapper, which stores only numeric quota observations and an explicit plan label
@@ -451,3 +451,24 @@ New errors: `sign_in_changed` (not_ready, exit 5; stale attempt or input not rea
 `runtime_not_installed` (exit 4), `invalid_value`/`bad_args` (exit 2) and `unreachable`
 (exit 7) apply. There are no new warning codes. No tokens, API keys, raw native output,
 credential paths or account identity fields are returned.
+
+## 11. Custom providers
+
+Provider commands use the `providers` schema. `providers ls` returns
+`{providers:[{id,name,base_url,wire_api,headers,key_present,models:[]}]}`. Each model
+has `{id,label,provider,provider_name,sources}`. Sources include `provider` plus
+`manual` or `fetched`; runtime rosters include these entries only for capable
+adapters. Model identity is the `(provider,id)` pair, with null provider meaning
+the runtime's own provider. Unit, history and model-resolution objects add optional
+`provider`. `providers models ID [--refresh]` returns `{id,models:[]}`;
+`providers test ID` returns `{id,connected:true,model_count}` after one GET /models.
+`providers add` returns `{provider,host}`, `rm` returns `{removed}`, and `key`
+returns `{id,key_present}`. Keys never occur in these outputs.
+
+Provider metadata is controller-authored and pushed through the existing config
+transport. Keys are host-local and can only be written on stdin through `providers
+add --stdin` or `providers key --stdin`; the latter forwards stdin over the existing
+transport. `move check` includes `session.provider`, with a fail and exact remedy
+when the destination lacks metadata/key or points at a different endpoint. It is
+not leavable. Current Codex refuses Chat-only provider launches with
+`provider_unsupported`; a Responses-compatible gateway is required.

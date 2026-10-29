@@ -46,7 +46,7 @@ final class ActionTests: XCTestCase {
     }
     func testModelAndCreateArgv() {
         let model = ModelSelection(model: "example-model", effort: "high", context: "280k")
-        XCTAssertEqual(model.unitArgv("planner", apply: "idle"), ["set", "planner", "--model", "example-model", "--effort", "high", "--ctx-limit", "280k", "--apply", "idle"])
+        XCTAssertEqual(model.unitArgv("planner", apply: "idle"), ["set", "planner", "--model", "example-model", "--provider", "", "--effort", "high", "--ctx-limit", "280k", "--apply", "idle"])
         XCTAssertTrue(ModelSelection().flags.isEmpty)
         let agent = CreateState(name: "agent-1", host: "box-a", cwd: "/home/you/example", prompt: "  Keep spacing\n", worktree: true, model: model)
         XCTAssertTrue(agent.argv().contains("--worktree")); XCTAssertTrue(agent.argv().contains("  Keep spacing\n"))

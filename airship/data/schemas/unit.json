@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "airship/v1/unit",
-  "title": "the unit object (cli.md §9.1), and unit read outputs",
+  "title": "the unit object (cli.md \u00a79.1), and unit read outputs",
   "$ref": "#/$defs/unit",
   "$defs": {
     "blocked": {
@@ -796,6 +796,12 @@
           "items": {
             "type": "string"
           }
+        },
+        "provider": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [

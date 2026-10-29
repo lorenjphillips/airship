@@ -30,7 +30,7 @@ class Stub(_Claude):
     """The `stub` runtime adapter (runtimes.md)."""
 
     name = "stub"
-    caps = RuntimeCaps(hooks=True, session_id_at_launch=True, refresh_mode="handoff", exec_mode=True, idle_resume=True, roster_source="native")
+    caps = RuntimeCaps(hooks=True, session_id_at_launch=True, refresh_mode="handoff", exec_mode=True, idle_resume=True, roster_source="native", custom_providers=True, provider_wire_apis=("chat", "responses"))
     min_version = "1"
     blocking_screens: dict[str, list[re.Pattern]] = _Claude.blocking_screens
 
@@ -217,6 +217,8 @@ class Stub(_Claude):
     def _plan(self, spec, resuming):
         plan = super()._plan(spec, resuming)
         plan.argv = [*paths.self_argv(), "_stub-tui", *plan.argv[1:]]
+        if spec.provider:
+            plan.secret_env = {"AIRSHIP_PROVIDER_KEY": spec.provider["id"]}
         plan.env["AIRSHIP_TEST"] = "1"  # Also enables the stub's native hook subprocesses.
         return plan
 

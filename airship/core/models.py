@@ -40,6 +40,10 @@ def roster(ctx, runtime: str, refresh: bool = False) -> list:
     for m in result:
         if m.id in windows:
             m.window, m.window_source = windows[m.id], "config"
+    if rt.caps.custom_providers:
+        from . import providers
+        for provider in providers.records(ctx):
+            result += [ModelInfo.from_json(m) for m in providers.models(ctx, provider)]
     return result
 
 
@@ -81,26 +85,42 @@ def resolve(ctx, role: str, runtime: str, flags: dict) -> dict:
         raise errors.not_found(f"no tier {tier}", "tier_not_found")
     sources, values = {}, {}
     recorded = flags.get("state") or flags.get("unit_state") or {}
-    for field in ("model", "effort"):
+    for field in ("model", "effort", "provider"):
         candidates = [(flags.get(field), "explicit"), (recorded.get(field), "unit")]
         if tier:
             candidates.append((_conf(cfg, f"tiers.{tier}.{runtime}.{field}", None, host=host), f"tier:{tier}"))
             if level:
-                table = getattr(level, field)
+                table = getattr(level, field, {})
                 candidates.append((table.get(runtime, table.get("*")), f"tier:{tier}"))
         for key in (f"models.{runtime}.{role}.{field}", f"models.{runtime}.default.{field}"):
             candidates.extend([(_dig(_raw(cfg), f"hosts.{host}.{key}"), f"config:hosts.{host}.{key}"),
                                (_dig(_raw(cfg), key), f"config:{key}")])
         values[field], sources[field] = next(((v, src) for v, src in candidates if v is not None),
                                              (None, "runtime default" if field == "model" else "none"))
+    values["provider"] = values.get("provider") or None
+    provider = values["provider"]
+    if provider:
+        from . import providers
+        if not rt.caps.custom_providers:
+            raise errors.refused("runtime does not support custom providers", "provider_unsupported")
+        record = providers.get(ctx, provider)
+        if record["wire_api"] not in rt.caps.provider_wire_apis:
+            raise errors.refused("runtime does not support this provider wire API", "provider_unsupported",
+                                 hint="configure a gateway exposing the Responses API")
+        if not values["model"]:
+            raise errors.usage("select a model with the provider", "invalid_provider")
+        if sources["effort"].startswith("tier:"):
+            values["effort"] = None
+            sources["effort"] = "none"
     models = roster(ctx, runtime)
-    entry = next((m for m in models if m.id == values["model"]), None)
-    window = entry.window if entry and entry.window else rt.context_window(values["model"])
+    entry = next((m for m in models if m.id == values["model"] and m.provider == provider), None)
+    window = entry.window if entry and entry.window else None if provider else rt.context_window(values["model"])
     warning = None
     if values["model"] and (not entry or entry.sources == ["config"]):
         warning = f"{values['model']} not in {runtime} roster"
         ctx.warn("model_unverified", warning)
-    values["effort"] = validate_effort(ctx, runtime, values["model"], values["effort"])
+    if not provider:
+        values["effort"] = validate_effort(ctx, runtime, values["model"], values["effort"])
     candidates = [(flags.get("ctx_limit"), "explicit"), (_environment("AIRSHIP_CTX_LIMIT"), "env:AIRSHIP_CTX_LIMIT"),
                   (recorded.get("ctx_limit"), "unit"), (_conf(cfg, f"context.{runtime}.limit", None, host=host), f"config:context.{runtime}.limit")]
     limit, source = next(((v, s) for v, s in candidates if v is not None), (None, "runtime native"))
@@ -164,9 +184,12 @@ def _save_changes(ctx, changes, host):
 
 def cmd_models_use(ctx: Ctx, a: argparse.Namespace) -> dict:
     model = None if a.model == "default" else a.model
-    validate_effort(ctx, a.runtime, model, a.effort)
+    if not getattr(a, "provider", None):
+        validate_effort(ctx, a.runtime, model, a.effort)
     prefix = f"tiers.{a.tier}.{a.runtime}" if a.tier else f"models.{a.runtime}.{a.role}"
     changes = {prefix + ".model": model}
+    if (provider := getattr(a, "provider", None)) is not None:
+        changes[prefix + ".provider"] = provider
     if a.effort is not None:
         changes[prefix + ".effort"] = a.effort
     _save_changes(ctx, changes, getattr(a, "host", None))

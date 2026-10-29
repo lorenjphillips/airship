@@ -53,7 +53,7 @@ import XCTest
         let screens = Set(PreviewWindow.screens.map(\.name))
         for old in ["new-orchestrator", "new-agent", "new-lane", "settings-models", "settings-framework"] { XCTAssertFalse(screens.contains(old)) }
         for new in ["session-fresh", "session-popover", "session-running", "session-failure", "session-lane", "settings-defaults"] { XCTAssertTrue(screens.contains(new)) }
-        XCTAssertEqual(SettingsView.panes, ["General", "Appearance", "Defaults", "Hosts", "About"])
+        XCTAssertEqual(SettingsView.panes, ["General", "Appearance", "Defaults", "Hosts", "Providers", "About"])
     }
 }
 

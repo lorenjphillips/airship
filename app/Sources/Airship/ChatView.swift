@@ -28,7 +28,7 @@ struct UnitWorkspace: View {
     }
     private func ensureSession() async {
         guard store.sessions[term.id] == nil, let unit else { return }
-        let session = SessionLaunch(CreateState(kind: unit.roleName, name: unit.displayName, host: term.host, runtime: unit.runtime ?? "", cwd: unit.dir ?? "", model: ModelSelection(model: unit.model ?? "", effort: unit.effort ?? "", context: unit.ctx_limit.map(String.init) ?? "")))
+        let session = SessionLaunch(CreateState(kind: unit.roleName, name: unit.displayName, host: term.host, runtime: unit.runtime ?? "", cwd: unit.dir ?? "", model: ModelSelection(model: unit.model ?? "", effort: unit.effort ?? "", context: unit.ctx_limit.map(String.init) ?? "", provider: unit.provider ?? "")))
         session.target = term; session.markSubmitted(); store.sessions[term.id] = session
         let pair = await store.sessionRoster(term.host)
         session.roster = pair.0; session.defaults = pair.1

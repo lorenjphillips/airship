@@ -511,6 +511,7 @@ Stop and Close share `UnitActions` across buttons, menus, palette and keyboard. 
 | General | CLI path and version; "Open at login" (off by default); "Hold ⌘Q to quit" (on by default); "Host the tmux server from Airship.app" (§11.2); notification permission state, with "Open System Settings" |
 | Hosts | Table: id, label, ssh, reachability, permission badge, version. Add… (§5.3), Remove…, Permissions… (§7), Update (`host deploy <id> --json`), Doctor (CheckList) |
 | Defaults | Runtime, model and effort; one Overrides & framework disclosure contains role/host/context overrides and framework configuration (§8.1). |
+| Providers | Native form: host, endpoint name/id/URL, SecureField key, wire API, manual models; test, fetch, pick and remove through CLI JSON. |
 | About | App version, CLI version, `THIRD_PARTY_NOTICES` and `Terminal-Licenses.txt` |
 
 ---
@@ -785,3 +786,14 @@ Synthetic `app/Fixtures/sign-in-*.json` and preview screens `sign-in-signed_out`
 `sign-in-waiting`, `sign-in-signed_in`, `sign-in-failed`, `sign-in-expired`,
 `sign-in-cancelled` cover both runtimes. The sign-in control uses Tab/Space and the existing
 shared native window/control system; no global shortcut is assigned.
+
+## 23. Providers
+
+Providers Settings uses `providers ls` on the selected host. Save sends the
+SecureField's value through CLI stdin, clears the field and never persists it in
+preferences or command descriptions. Test performs the explicit models request;
+Fetch models refreshes the host cache. Use model saves a host default with
+`models use --provider`. Failures keep the CLI message, hint and a copyable command.
+The session model popup groups entries by provider and preserves provider identity
+when model ids coincide. Preview fixtures: `providers-empty`,
+`providers-configured`, `providers-test-failed`, `providers-models-loaded`.

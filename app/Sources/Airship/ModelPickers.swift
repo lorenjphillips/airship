@@ -4,15 +4,17 @@ struct ModelSelection: Codable, Equatable {
     var model = ""
     var effort = ""
     var context = ""
+    var provider = ""
     var flags: [String] {
         var a: [String] = []
-        if !model.isEmpty { a += ["--model", model] }
+        if !model.isEmpty { a += ["--model", model, "--provider", provider] }
         if !effort.isEmpty { a += ["--effort", effort] }
         if !context.isEmpty { a += ["--ctx-limit", context] }
         return a
     }
     func changedFlags(from previous: ModelSelection) -> [String] {
         var a: [String] = []
+        if provider != previous.provider { a += ["--provider", provider] }
         if model != previous.model && !model.isEmpty { a += ["--model", model] }
         if effort != previous.effort && !effort.isEmpty { a += ["--effort", effort] }
         if context != previous.context && !context.isEmpty { a += ["--ctx-limit", context] }
@@ -61,25 +63,34 @@ struct ModelPopup: View {
     let models: [ModelEntry]
     var runtime = "claude"
     var defaultLabel = "Inherit"
+    var provider: Binding<String>? = nil
     var defaultDetail: String? = nil
     var size: AButtonSize = .md
     @State private var showHidden = false
     @State private var custom = false
 
     private var sorted: [ModelEntry] {
-        models.filter { $0.id != nil && (showHidden || $0.hidden != true || $0.id == model) }
-            .sorted { ($0.priority ?? 100, $0.id ?? "") < ($1.priority ?? 100, $1.id ?? "") }
+        models.filter { $0.id != nil && (provider != nil || $0.provider == nil) && (showHidden || $0.hidden != true || $0.id == model) }
+            .sorted { ($0.provider_name ?? "", $0.priority ?? 100, $0.id ?? "") < ($1.provider_name ?? "", $1.priority ?? 100, $1.id ?? "") }
     }
     private var value: String {
         if model.isEmpty { return defaultDetail.map { "\(defaultLabel) · \($0)" } ?? defaultLabel }
-        return models.first { $0.id == model }?.label ?? model
+        return models.first { $0.id == model && ($0.provider ?? "") == (provider?.wrappedValue ?? "") }?.label ?? model
     }
     private var items: [AMenuItem] {
-        var out = [AMenuItem(defaultLabel, id: "", subtitle: defaultDetail) { model = "" }]
-        out += sorted.map { m in AMenuItem(m.label ?? m.id ?? "Unknown", id: m.id ?? "", subtitle: m.label == nil || m.label == m.id ? nil : m.id) { model = m.id ?? "" } }
+        var out = [AMenuItem(defaultLabel, id: "", subtitle: defaultDetail) { model = ""; provider?.wrappedValue = "" }]
+        var previousGroup: String? = nil
+        for m in sorted {
+            let group = m.provider_name ?? RuntimeName.label(runtime)
+            let groupChanged = previousGroup != group
+            out.append(AMenuItem(m.label ?? m.id ?? "Unknown", id: (m.provider ?? "") + ":" + (m.id ?? ""), sectionTitle: groupChanged ? group : nil) {
+                model = m.id ?? ""; provider?.wrappedValue = m.provider ?? ""
+            })
+            previousGroup = group
+        }
         if !model.isEmpty, !models.contains(where: { $0.id == model }) { out.append(AMenuItem(model, id: model) {}) }
         if runtime == "codex" { out.append(AMenuItem(showHidden ? "Hide hidden models" : "Show hidden models", id: "hidden", separatorBefore: true) { showHidden.toggle() }) }
-        if runtime != "codex" { out.append(AMenuItem("Add model id…", id: "custom", separatorBefore: true) { custom = true }) }
+        out.append(AMenuItem("Add model id…", id: "custom", separatorBefore: true) { custom = true })
         return out
     }
     var body: some View {
@@ -89,7 +100,7 @@ struct ModelPopup: View {
                 AButton("Done", kind: .quiet, size: .sm, key: "⏎") { custom = false }
             }
         } else {
-            APopup(value: value, items: items, selected: model, size: size, help: "Model")
+            APopup(value: value, items: items, selected: (provider?.wrappedValue ?? "") + ":" + model, size: size, help: "Model")
         }
     }
 }
@@ -152,9 +163,9 @@ struct ModelControls: View {
     var defaultDetail: String? = nil
     var onSetWindow: ((String, Int) -> Void)? = nil
     var body: some View {
-        let selected = models.first { $0.id == selection.model }
+        let selected = models.first { $0.id == selection.model && ($0.provider ?? "") == selection.provider }
         VStack(alignment: .leading, spacing: Space.formGap) {
-            ALabelled("Model") { ModelPopup(model: $selection.model, models: models, runtime: runtime, defaultLabel: defaultLabel, defaultDetail: defaultDetail) }
+            ALabelled("Model") { ModelPopup(model: $selection.model, models: models, runtime: runtime, defaultLabel: defaultLabel, provider: $selection.provider, defaultDetail: defaultDetail) }
             ALabelled("Effort") { EffortControl(effort: $selection.effort, efforts: selected?.efforts ?? [], defaultLabel: defaultLabel == "Keep current" ? "Keep" : "Default") }
             VStack(alignment: .leading, spacing: Space.x4) {
                 AField("Context", text: $selection.context, placeholder: defaultLabel == "Keep current" ? "70% · 700K" : "70% · 700K · auto", mono: true,
@@ -166,7 +177,7 @@ struct ModelControls: View {
             }
         }
         .onChange(of: selection.model) { _, value in
-            if let model = models.first(where: { $0.id == value }), !selection.effort.isEmpty,
+            if let model = models.first(where: { $0.id == value && ($0.provider ?? "") == selection.provider }), !selection.effort.isEmpty,
                model.efforts?.contains(selection.effort) == false { selection.effort = "" }
         }
     }
@@ -211,7 +222,7 @@ struct ModelPickers: View {
         .task {
             let (roster, _) = await store.roster(host)
             models = roster.hosts?.first(where: { $0.id == host })?.runtimes?[runtime]?.models ?? []
-            selection = ModelSelection(model: unit.model ?? "", effort: unit.effort ?? "", context: unit.ctx_limit.map(String.init) ?? "")
+            selection = ModelSelection(model: unit.model ?? "", effort: unit.effort ?? "", context: unit.ctx_limit.map(String.init) ?? "", provider: unit.provider ?? "")
             original = selection
             loaded = true
         }
@@ -414,7 +425,7 @@ private struct DefaultModelCell: View {
         }
         .onChange(of: selection.model) { _, value in
             guard let seeded, seeded.model != value else { return }
-            if let model = models.first(where: { $0.id == value }), !selection.effort.isEmpty,
+            if let model = models.first(where: { $0.id == value && ($0.provider ?? "") == selection.provider }), !selection.effort.isEmpty,
                model.efforts?.contains(selection.effort) == false { selection.effort = "" }
             save("model", value)
         }
@@ -477,5 +488,15 @@ private struct ContextDefaultRow: View {
                 if g == generation { saved = false }
             }
         }
+    }
+}
+
+extension ModelSelection {
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        model = try values.decodeIfPresent(String.self, forKey: .model) ?? ""
+        effort = try values.decodeIfPresent(String.self, forKey: .effort) ?? ""
+        context = try values.decodeIfPresent(String.self, forKey: .context) ?? ""
+        provider = try values.decodeIfPresent(String.self, forKey: .provider) ?? ""
     }
 }

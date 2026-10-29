@@ -52,6 +52,9 @@ def _from_state(st, row=None):
                     pane_id=row.pane_id, pane_pid=row.pane_pid)
     data.setdefault("host", inventory.self_id())
     data.setdefault("caps", ROLE_PRESETS.get(data.get("role"), Caps()).to_json())
+    if data.get("provider"):
+        from .. import secrets
+        secrets.available(data["provider"])
     return Unit.from_json(data)
 
 
@@ -181,7 +184,10 @@ def _launcher(spec, plan, cwd, env, caps):
     q = shlex.quote
     lines = ["#!/bin/sh", *[f"export {k}={q(str(v))}" for k, v in env.items()],
              f"cd {q(cwd)} || exit 97"]
-    cmd = shlex.join(["direnv", "exec", cwd, *plan.argv] if spec.settings.get("direnv") else plan.argv)
+    argv = plan.argv
+    if plan.secret_env:
+        argv = paths.self_argv() + ["_provider-exec", next(iter(plan.secret_env.values())), "--", *argv]
+    cmd = shlex.join(["direnv", "exec", cwd, *argv] if spec.settings.get("direnv") else argv)
     if plan.stdin:
         cmd += " < " + q(plan.stdin)
     lines += [cmd, "rc=$?", f'echo; echo "[airship: {spec.name} exited ($rc) — airship restart {spec.name}]"']
@@ -230,15 +236,18 @@ def _launch(ctx, spec, resume, prompt, restarting=False):
         check = adapter.check()
         if not check.installed:
             raise errors.not_found(f"runtime {spec.runtime} is not installed", "runtime_not_installed")
-        if check.logged_in is False:
-            raise errors.refused(f"runtime {spec.runtime} is logged out", "runtime_logged_out")
         if adapter.caps.hooks and adapter.probe().get("hooks_blocked") is True:
             caps.refresh = False
             caps_reason = "runtime settings block session hooks; refresh is unavailable"
             ctx.warn("hooks_unavailable", caps_reason, "ask the administrator to allow per-session hooks")
         resolved = models.resolve(ctx, spec.role, spec.runtime, spec.to_json())
-        for key in ("model", "effort", "ctx_limit"):
+        for key in ("model", "effort", "ctx_limit", "provider"):
             setattr(spec, key, resolved.get(key))
+        if spec.provider:
+            from . import providers
+            providers.require(ctx, spec.runtime, spec.provider, spec.model)
+        elif check.logged_in is False:
+            raise errors.refused(f"runtime {spec.runtime} is logged out", "runtime_logged_out")
     else:
         spec.runtime = None
     requirements = (spec.worktree or {}).get("requires", {}).get("commands", {})
@@ -311,6 +320,7 @@ def _launch(ctx, spec, resume, prompt, restarting=False):
         if adapter and spec.kind == "session":
             ls = LaunchSpec(unit=spec.name, role=spec.role, cwd=cwd, unit_dir=str(ud), model=spec.model,
                             effort=spec.effort, ctx_limit=spec.ctx_limit, permission=mode,
+                            provider=providers.get(ctx, spec.provider) if spec.provider else None,
                             allow=list(spec.allow.get("bash", [])), brief=brief, prompt=goal,
                             session_id=sid or (str(uuid.uuid4()) if adapter.caps.session_id_at_launch else None),
                             resume_id=sid, hooks=adapter.caps.hooks, env=env, skills_dir=skills_dir,
@@ -448,6 +458,8 @@ def _preview_start(ctx, spec, resume, prompt):
     if spec.kind != "command" and not runtime and not (spec.kind == "runner" and (spec.worktree or {}).get("runtime_none")):
         from ..config import get as config_get
         runtime = config_get(ctx.cfg, "defaults." + spec.role + "_runtime")
+    if spec.provider and runtime:
+        models.resolve(ctx, spec.role, runtime, spec.to_json())
     cwd = str(Path(spec.cwd or paths.default_cwd()).expanduser().resolve())
     owns = spec.cwd_strategy == "worktree"
     if owns:
@@ -457,7 +469,7 @@ def _preview_start(ctx, spec, resume, prompt):
         cwd = str(paths.unit_dir(spec.name))
     return Unit(name=spec.name, host=ctx.host_id, role=spec.role, caps=caps, runtime=runtime,
                 kind=spec.kind, socket=tmux.managed(ctx.cfg).socket_path, target=spec.name + ":0",
-                session_id=resume or spec.resume_id, dir=cwd, model=spec.model, effort=spec.effort,
+                session_id=resume or spec.resume_id, dir=cwd, model=spec.model, provider=spec.provider, effort=spec.effort,
                 ctx_limit=spec.ctx_limit, permission=mode, weight=spec.weight, tier=spec.tier,
                 parent=spec.parent, tags=dict(spec.tags), framework=spec.framework or ctx.fw.identity)
 
@@ -529,7 +541,7 @@ def _remote_start_argv(spec, resume, prompt):
             argv += ["--resume", resume or spec.resume_id]
         if spec.add_caps:
             argv += ["--cap", ",".join("+" + c for c in spec.add_caps)]
-    for key, flag in (("runtime", "--runtime"), ("model", "--model"), ("effort", "--effort"),
+    for key, flag in (("runtime", "--runtime"), ("provider", "--provider"), ("model", "--model"), ("effort", "--effort"),
                       ("ctx_limit", "--ctx-limit"), ("tier", "--tier"), ("weight", "--weight"),
                       ("permission", "--permissions")):
         value = getattr(spec, key)
@@ -624,7 +636,7 @@ def restart(ctx, name: str, *, message: str | None = None, fresh: bool = False) 
         raw = store.read_json(paths.unit_dir(name) / "spec.json", {})
         spec = UnitSpec.from_json({**raw, "name": name, "cwd": u.dir})
         pending = current.get("pending") or {}
-        for k in ("model", "effort", "ctx_limit"):
+        for k in ("model", "effort", "ctx_limit", "provider"):
             if k in pending:
                 setattr(spec, k, pending[k])
         # A host policy can tighten below the request stored at the previous launch.
@@ -897,7 +909,7 @@ def _start_result(ctx, u):
               "permissions": {"mode": u.permission, "label": PERMISSION_LABELS[u.permission],
                               "explanation": "Host permission policy applies to this unit.",
                               "undo": f"airship host set {u.host} --permissions ask"},
-              "resolved": {k: st.get(k) for k in ("model", "effort", "ctx_limit")} |
+              "resolved": {k: st.get(k) for k in ("model", "effort", "ctx_limit", "provider")} |
                           {"sources": {"model": st.get("model_source"), "ctx_limit": st.get("ctx_limit_source")}}}
     return dry_run_result(ctx, result, u)
 
@@ -913,7 +925,7 @@ def cmd_start(ctx: Ctx, a: argparse.Namespace) -> dict:
         spec = UnitSpec(name=a.name or a.role, role=a.role, kind="session", runtime=a.runtime,
                         host=getattr(a, "host", None), cwd=a.cwd, cwd_strategy="worktree" if a.worktree else "caller",
                         worktree={"base": a.base, "branch": a.branch} if a.worktree else None,
-                        prompt=a.prompt, prompt_file=a.prompt_file, tier=a.tier, model=a.model,
+                        prompt=a.prompt, prompt_file=a.prompt_file, tier=a.tier, model=a.model, provider=getattr(a, "provider", None),
                         effort=a.effort, ctx_limit=a.ctx_limit, weight=a.weight, permission=a.permissions,
                         tags=_pairs(a.tag), settings=_pairs(a.set),
                         add_caps=[v.lstrip("+") for v in (a.cap or "").split(",") if v],
@@ -1023,7 +1035,7 @@ def cmd_set(ctx: Ctx, a: argparse.Namespace) -> dict:
         refuse_if_moving(u)
         if u.in_place:
             raise errors.refused("adopted in place: reparent to change settings", "not_adoptable")
-        pending = {k: v for k in ("model", "effort", "ctx_limit") if (v := getattr(a, k)) is not None}
+        pending = {k: v for k in ("model", "effort", "ctx_limit", "provider") if (v := getattr(a, k, None)) is not None}
         if not pending:
             raise errors.usage("provide a model, effort or context limit")
         return {"unit": u.id, "pending": {**pending, "apply": a.apply}, "apply": a.apply}
@@ -1035,10 +1047,10 @@ def cmd_set(ctx: Ctx, a: argparse.Namespace) -> dict:
             raise errors.refused("adopted in place: reparent to change settings", "not_adoptable")
         if not u.runtime:
             raise errors.usage("command units have no model settings")
-        flags = {k: v for k in ("model", "effort", "ctx_limit") if (v := getattr(a, k)) is not None}
+        flags = {k: v for k in ("model", "effort", "ctx_limit", "provider") if (v := getattr(a, k, None)) is not None}
         if not flags:
             raise errors.usage("provide a model, effort or context limit")
-        resolved = models.resolve(ctx, u.role, u.runtime, {"model": u.model, "effort": u.effort, "ctx_limit": u.ctx_limit, **flags})
+        resolved = models.resolve(ctx, u.role, u.runtime, {"model": u.model, "provider": u.provider, "effort": u.effort, "ctx_limit": u.ctx_limit, **flags})
         pending = {k: resolved[k] for k in flags} | {"apply": a.apply}
         if "ctx_limit" in flags and runtimes.get(u.runtime).caps.refresh_mode == "handoff":
             state.update(u.name, ctx_limit=resolved["ctx_limit"], ctx_limit_source=resolved.get("sources", {}).get("ctx_limit"))

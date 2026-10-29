@@ -62,6 +62,22 @@ struct AField: View {
     }
 }
 
+struct ASecretField: View {
+    @Binding var text: String
+    @FocusState private var focused: Bool
+    @Environment(\.aPreviewState) private var preview
+    var body: some View {
+        SecureField("API key", text: $text)
+            .textFieldStyle(.plain).textStyle(.body).foregroundStyle(P.text)
+            .focused($focused)
+            .padding(.horizontal, Space.x8).frame(height: 28)
+            .background(P.inset, in: RoundedRectangle(cornerRadius: Radius.r2))
+            .stroked(focused || preview == .focus ? P.accent : P.borderStrong, radius: Radius.r2)
+            .focusRing(focused || preview == .focus)
+            .accessibilityLabel("API key")
+    }
+}
+
 /// `ATextArea("Goal", text: $goal, placeholder: "…")` (§3.4): 2–6 lines, then scrolls; `mono` for arguments.
 struct ATextArea: View {
     var label: String? = nil
@@ -237,6 +253,7 @@ struct AMenuItem: Identifiable {
     let id: String
     let title: String
     var subtitle: String? = nil
+    var sectionTitle: String? = nil
     var key: String? = nil
     var destructive = false
     var disabledReason: String? = nil
@@ -244,8 +261,8 @@ struct AMenuItem: Identifiable {
     /// A toggle that is currently on: the check column in `AMenu`, the system check mark in a context menu.
     var checked = false
     let action: () -> Void
-    init(_ title: String, id: String? = nil, subtitle: String? = nil, key: String? = nil, destructive: Bool = false, disabledReason: String? = nil, separatorBefore: Bool = false, checked: Bool = false, action: @escaping () -> Void) {
-        self.id = id ?? title; self.title = title; self.subtitle = subtitle; self.key = key; self.destructive = destructive; self.disabledReason = disabledReason; self.separatorBefore = separatorBefore; self.checked = checked; self.action = action
+    init(_ title: String, id: String? = nil, subtitle: String? = nil, key: String? = nil, destructive: Bool = false, disabledReason: String? = nil, separatorBefore: Bool = false, checked: Bool = false, sectionTitle: String? = nil, action: @escaping () -> Void) {
+        self.id = id ?? title; self.title = title; self.sectionTitle = sectionTitle; self.subtitle = subtitle; self.key = key; self.destructive = destructive; self.disabledReason = disabledReason; self.separatorBefore = separatorBefore; self.checked = checked; self.action = action
     }
 }
 
@@ -257,6 +274,7 @@ struct AMenu: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(items) { item in
+                if let title = item.sectionTitle { Text(title).textStyle(.captionMedium).foregroundStyle(P.text2).padding(Space.x8) }
                 if item.separatorBefore { Hairline().padding(.vertical, Space.x4) }
                 AMenuRow(item: item, selected: item.id == selected) { item.action(); onClose() }
             }

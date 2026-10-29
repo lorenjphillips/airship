@@ -779,7 +779,7 @@ JSON schema: `airship schema models-defaults`; data reference `#/$defs/data_mode
 Set the default model for a runtime (role, tier or host).
 
 ```text
-airship models use <runtime> <model> [--role default|orchestrator|lane|agent] [--tier T] [--effort E]
+airship models use <runtime> <model> [--role default|orchestrator|lane|agent] [--tier T] [--effort E] [--provider PROVIDER]
 ```
 
 Effects: write. Agent safe: no. Scope: local.
@@ -797,6 +797,7 @@ Related JSON schema: `airship schema models-defaults`.
 | `--role` | which role default |
 | `--tier` | write the tier's model instead |
 | `--effort` | also set the effort |
+| `--provider` | custom provider id |
 ### `models ctx`
 
 Set the context limit for a runtime.
@@ -817,6 +818,149 @@ Related JSON schema: `airship schema models-defaults`.
 |---|---|
 | `runtime` | runtime |
 | `limit` | tokens (350k), a share (70%), or auto |
+### `providers add`
+
+Configure an OpenAI-compatible endpoint.
+
+```text
+airship providers add <id> --name NAME --base-url BASE_URL [--wire-api chat|responses] [--header HEADER]... [--model MODEL]... [--stdin]
+```
+
+Effects: write. Agent safe: no. Scope: controller.
+
+Exits: 0, 1, 2, 4, 6, 7, 8.
+
+`--host`: host id. `--dry-run`: accepted.
+
+Operator only: always.
+
+Related JSON schema: `airship schema providers`.
+
+| Argument | Meaning |
+|---|---|
+| `id` |  |
+| `--name` |  |
+| `--base-url` |  |
+| `--wire-api` |  |
+| `--header` | nonsecret header NAME=VALUE |
+| `--model` | manual model id |
+| `--stdin` | read API key from stdin |
+### `providers ls`
+
+Configured providers and host key availability.
+
+```text
+airship providers ls
+```
+
+Effects: read. Agent safe: yes. Scope: remote.
+
+Exits: 0, 1, 2, 7.
+
+`--host`: host id. `--dry-run`: unsupported.
+
+JSON schema: `airship schema providers`; data reference `#/$defs/data_providers_ls`.
+### `providers rm`
+
+Remove a provider and its key on the selected host.
+
+```text
+airship providers rm <id>
+```
+
+Effects: write. Agent safe: no. Scope: controller.
+
+Exits: 0, 1, 2, 4, 6, 7, 8.
+
+`--host`: host id. `--dry-run`: accepted.
+
+Operator only: always.
+
+Related JSON schema: `airship schema providers`.
+
+| Argument | Meaning |
+|---|---|
+| `id` |  |
+### `providers key`
+
+Store or remove a host-local API key.
+
+```text
+airship providers key <id> (--stdin | --remove)
+```
+
+Effects: write. Agent safe: no. Scope: remote.
+
+Exits: 0, 1, 2, 6, 7.
+
+`--host`: host id. `--dry-run`: accepted.
+
+Operator only: always.
+
+Related JSON schema: `airship schema providers`.
+
+| Argument | Meaning |
+|---|---|
+| `id` |  |
+| `--stdin` | read key from stdin |
+| `--remove` |  |
+### `providers test`
+
+Test the connection with one GET models request.
+
+```text
+airship providers test <id>
+```
+
+Effects: read. Agent safe: no. Scope: remote.
+
+Exits: 0, 1, 2, 4, 6, 7.
+
+`--host`: host id. `--dry-run`: unsupported.
+
+JSON schema: `airship schema providers`; data reference `#/$defs/data_providers_test`.
+
+| Argument | Meaning |
+|---|---|
+| `id` |  |
+### `providers models`
+
+List manual and fetched provider models.
+
+```text
+airship providers models <id> [--refresh]
+```
+
+Effects: write. Agent safe: yes. Scope: remote.
+
+Exits: 0, 1, 2, 4, 6, 7.
+
+`--host`: host id. `--dry-run`: accepted.
+
+Related JSON schema: `airship schema providers`.
+
+| Argument | Meaning |
+|---|---|
+| `id` |  |
+| `--refresh` | fetch GET models now |
+### `_provider-exec`
+
+Resolve a provider key and execute the runtime.
+
+```text
+airship _provider-exec <id> -- ARGV…
+```
+
+Effects: interactive. Agent safe: yes. Scope: local.
+
+Exits: 0, 1, 2, 6.
+
+`--host`: unsupported. `--dry-run`: unsupported.
+
+| Argument | Meaning |
+|---|---|
+| `id` |  |
+| `argv` |  |
 ### `tiers ls`
 
 The framework's tiers with resolved models.
@@ -1256,7 +1400,7 @@ JSON schema: `airship schema blocked`; data reference `#/$defs/data_dialog`.
 Start a managed unit in its own tmux session.
 
 ```text
-airship start [<name>] [--idle | --prompt T | --prompt-file F] [--role ROLE] [--runtime claude|codex] [--cwd DIR] [--worktree] [--base REF] [--branch B] [--tier T] [--model M] [--effort E] [--ctx-limit N|PCT] [--weight light|heavy] [--permissions ask|auto] [--tag k=v]... [--cap +cap,…] [--set key=value]... [--resume SID]
+airship start [<name>] [--idle | --prompt T | --prompt-file F] [--role ROLE] [--runtime claude|codex] [--cwd DIR] [--worktree] [--base REF] [--branch B] [--tier T] [--provider ID] [--model M] [--effort E] [--ctx-limit N|PCT] [--weight light|heavy] [--permissions ask|auto] [--tag k=v]... [--cap +cap,…] [--set key=value]... [--resume SID]
 ```
 
 Effects: write. Agent safe: yes. Scope: auto.
@@ -1280,6 +1424,7 @@ Related JSON schema: `airship schema unit`.
 | `--prompt` | first message |
 | `--prompt-file` | first message from a file |
 | `--tier` | framework tier |
+| `--provider` | custom provider id |
 | `--model` | model id |
 | `--effort` | effort level |
 | `--ctx-limit` | refresh/compact point (350k, 70%) |
@@ -1503,7 +1648,7 @@ Exits: 0, 1, 2, 4, 6, 7, 9.
 Change model, effort or ctx limit of a running unit.
 
 ```text
-airship set <target> [--model M] [--effort E] [--ctx-limit N|PCT] [--apply next-restart|idle|now]
+airship set <target> [--provider ID] [--model M] [--effort E] [--ctx-limit N|PCT] [--apply next-restart|idle|now]
 ```
 
 Effects: write. Agent safe: yes. Scope: remote.
@@ -1515,6 +1660,7 @@ Exits: 0, 1, 2, 4, 5, 6, 7, 9.
 | Argument | Meaning |
 |---|---|
 | `target` | [host:]name, or a pane ([host:]server:%pane) |
+| `--provider` | custom provider id |
 | `--model` | model id |
 | `--effort` | effort level |
 | `--ctx-limit` | refresh/compact point |
@@ -1581,7 +1727,7 @@ Exits: 0, 1, 2, 7, 8.
 Start a framework role as a lane.
 
 ```text
-airship lane <role> [<ref>] [--tier T] [--weight light|heavy] [--runtime claude|codex] [--model M] [--effort E] [--permissions ask|auto] [--set k=v]... [--prompt T] [--name NAME]
+airship lane <role> [<ref>] [--tier T] [--weight light|heavy] [--runtime claude|codex] [--provider ID] [--model M] [--effort E] [--permissions ask|auto] [--set k=v]... [--prompt T] [--name NAME]
 ```
 
 Effects: write. Agent safe: yes. Scope: auto.
@@ -1599,6 +1745,7 @@ Related JSON schema: `airship schema unit`.
 | `--tier` | framework tier |
 | `--weight` | placement weight |
 | `--runtime` | agent runtime |
+| `--provider` | custom provider id |
 | `--model` | model id |
 | `--effort` | effort level |
 | `--permissions` | stricter than the host only |
@@ -1944,7 +2091,7 @@ Related JSON schema: `airship schema move-result`.
 Run one headless agent turn (framework runners only).
 
 ```text
-airship exec [--key K] (--prompt-file F | --prompt T) [--access read|write] [--runtime R] [--model M] [--effort E] [--last-message F] [--again]
+airship exec [--key K] (--prompt-file F | --prompt T) [--access read|write] [--runtime R] [--provider ID] [--model M] [--effort E] [--last-message F] [--again]
 ```
 
 Effects: write. Agent safe: no. Scope: local.
@@ -1960,6 +2107,7 @@ Exits: 0, 1, 2, 4, 5, 6, 7.
 | `--prompt` | prompt text |
 | `--access` | read or write |
 | `--runtime` | agent runtime |
+| `--provider` | custom provider id |
 | `--model` | model id |
 | `--effort` | effort level |
 | `--last-message` | write the final message here |

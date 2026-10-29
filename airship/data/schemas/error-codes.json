@@ -42,6 +42,7 @@
         "config_invalid",
         "config_version",
         "upload_source_missing",
+        "invalid_provider",
         "unit_not_found",
         "host_not_found",
         "pane_not_found",
@@ -51,6 +52,7 @@
         "role_not_found",
         "tier_not_found",
         "runtime_not_installed",
+        "provider_not_found",
         "busy",
         "dialog_open",
         "draft_in_input",
@@ -96,6 +98,12 @@
         "units_running",
         "upload_too_large",
         "sign_in_unsupported",
+        "provider_unsupported",
+        "provider_key_missing",
+        "provider_secret_unavailable",
+        "provider_in_use",
+        "provider_request_failed",
+        "provider_unavailable",
         "no_capacity",
         "unreachable",
         "partial",
@@ -152,7 +160,8 @@
       "stub_disabled",
       "config_invalid",
       "config_version",
-      "upload_source_missing"
+      "upload_source_missing",
+      "invalid_provider"
     ],
     "not_found": [
       "unit_not_found",
@@ -163,7 +172,8 @@
       "history_not_found",
       "role_not_found",
       "tier_not_found",
-      "runtime_not_installed"
+      "runtime_not_installed",
+      "provider_not_found"
     ],
     "not_ready": [
       "busy",
@@ -212,7 +222,13 @@
       "host_has_units",
       "units_running",
       "upload_too_large",
-      "sign_in_unsupported"
+      "sign_in_unsupported",
+      "provider_unsupported",
+      "provider_key_missing",
+      "provider_secret_unavailable",
+      "provider_in_use",
+      "provider_request_failed",
+      "provider_unavailable"
     ],
     "no_capacity": [
       "no_capacity"

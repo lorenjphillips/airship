@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "airship/v1/models-defaults",
-  "title": "`models defaults` data (cli.md §9.6)",
+  "title": "`models defaults` data (cli.md \u00a79.6)",
   "type": "object",
   "properties": {
     "host": {
@@ -49,6 +49,12 @@
               "additionalProperties": {
                 "type": "string"
               }
+            },
+            "provider": {
+              "type": [
+                "string",
+                "null"
+              ]
             }
           }
         }
@@ -104,6 +110,12 @@
                   "additionalProperties": {
                     "type": "string"
                   }
+                },
+                "provider": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
                 }
               }
             }

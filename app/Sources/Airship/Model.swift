@@ -335,6 +335,7 @@ struct Unit: Codable, Equatable, Identifiable {
     var last_message: String?
     var session_id: String?
     var model: String?
+    var provider: String?
     var model_source: String?
     var model_warning: String?
     var effort: String?
@@ -454,6 +455,7 @@ struct HistoryEntry: Codable, Equatable, Identifiable {
     var exit: Int?
     var last_line: String?
     var model: String?
+    var provider: String?
     var origin: String?
     var moved_to: String?
     var resumable: Bool?
@@ -586,6 +588,8 @@ struct FrameworkEntry: Codable, Equatable { var name: String?; var version: Stri
 struct FrameworkList: Codable { var active: String?; var frameworks: [FrameworkEntry]? }
 
 struct ModelEntry: Codable, Equatable, Identifiable {
+    var provider: String?
+    var provider_name: String?
     var id: String?
     var label: String?
     var window: Int?
@@ -612,6 +616,7 @@ struct ModelsList: Codable { var hosts: [HostRoster]? }
 
 struct DefaultRow: Codable, Equatable {
     var model: String?
+    var provider: String?
     var effort: String?
     var ctx_window: Int?
     var ctx_limit: Int?
@@ -763,3 +768,14 @@ struct HostUsage: Codable, Equatable {
 }
 
 struct UsageData: Codable { var hosts: [HostUsage]? }
+
+struct ProviderRecord: Codable, Identifiable {
+    var id: String?
+    var name: String?
+    var base_url: String?
+    var wire_api: String?
+    var key_present: Bool?
+    var models: [ModelEntry]?
+}
+struct ProvidersList: Codable { var providers: [ProviderRecord]? }
+struct ProviderModels: Codable { var models: [ModelEntry]? }

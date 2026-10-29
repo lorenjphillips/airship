@@ -147,7 +147,7 @@ Env overrides config for a fixed list of variables. There is no generic mapping.
 | `worktree_root` | path | `$AIRSHIP_HOME/worktrees` | Where airship creates worktrees. |
 | `extra_path` | list of paths | `[]` | Prepended to PATH for every airship command on this host, including non-login ssh calls, and for pane commands. |
 | `python` | path | set by `host deploy` | The absolute path of the Python ≥3.12 interpreter used by `~/.airship/bin/airship` on that host. |
-| `models`, `context`, `tiers`, `notify`, `moves` | objects | none | **Host overlays.** They are deep-merged over the global key for units that run on this host. |
+| `models`, `context`, `tiers`, `notify`, `moves`, `providers` | objects | none | **Host overlays.** They are deep-merged over the global key for units that run on this host. |
 
 Commands (full flags in `cli.md`):
 
@@ -617,3 +617,61 @@ The e2e gate asserts that after `uninstall` on a fresh harness host, none of the
   - Codex window sizing matches the ported predecessor math;
   - `models use`/`models ctx` write the documented keys.
 - Uninstall: the before and after `$HOME` snapshot (§8.2); a dirty worktree is kept; an edited skill is kept; a pre-existing Claude trust entry is left alone.
+
+## 9. OpenAI-compatible providers
+
+`providers` maps operator-chosen ids to `{id,name,base_url,wire_api,headers,models}`.
+Ids contain lowercase letters, digits and hyphens (1–32 characters). `wire_api`
+defaults to `responses`; `chat` is also a configuration value. `models` is a list
+of manual model ids. Every field is nonsecret. Unknown provider record fields,
+credential headers, URL credentials, URL query strings and fragments are rejected.
+HTTP and HTTPS are accepted, including local servers and self-hosted gateways.
+Use HTTPS for endpoints reached over an untrusted network.
+
+`providers add ID --name NAME --base-url URL [--wire-api responses|chat]
+[--model MODEL]... [--header NAME=VALUE]... [--stdin] [--host H]` writes metadata
+on the controller and uses the existing config push. Without `--host`, the record
+is global; with it, the record is a host overlay. `--stdin` stores the API key on
+that one selected host (the local host by default). No key is pushed with config.
+`providers key ID --stdin --host H` sets or rotates a host key; `--remove` deletes it.
+These writes and provider removal are operator-only. `add` can omit `--stdin` to
+configure metadata before supplying a host key. Dry runs never read a key or write.
+
+On macOS, a small L0 secrets module uses `/usr/bin/security`, namespacing the
+Keychain service by the Airship home. To save, it sends a quoted command on stdin
+to `security -i`, with a strict input-size bound; no credential is an OS argument.
+On Linux, keys live in `secrets/<id>.key` (0600, directory 0700), written atomically.
+Credential-store failures return generic errors without subprocess output.
+Known keys are redacted in shared text/JSON writes, Airship logs and envelopes.
+
+`providers ls` reads metadata, model sources and `key_present` on its target host.
+`providers models ID` lists manual and cached fetched models. Only `--refresh`
+fetches `GET <base_url>/models` and updates `state/provider-models.json`; manual
+entries survive refreshes. Cached models are ignored if the endpoint URL changes.
+`providers test ID` makes exactly one GET of the same endpoint, without updating
+the model cache or generating tokens. Both use a ten-second timeout, a 2 MiB
+response cap and no redirects, retries or response-body diagnostics. No status,
+roster read, launch or dry run contacts the provider. Extra headers are nonsecret
+metadata only; authentication uses the host-local key.
+
+`start` and `lane` accept `--provider ID --model MODEL`. Framework role records
+accept `provider` and `model`. Role/default model config and `models use` also
+accept a provider alongside the model. `set --provider ID` changes it at restart;
+an empty provider value selects the runtime's own provider. Resolution keeps model
+ids distinct by provider, passes manual/unknown models unchanged, and does not
+borrow a native model's context window or tier effort for a custom endpoint.
+
+Codex uses per-session `-c` overrides for provider name, URL, env key, wire API,
+nonsecret headers and `requires_openai_auth=false`; global runtime config is never
+edited. Current Codex supports Responses only. Chat-only records can be tested
+and listed but launch returns `provider_unsupported` with a gateway remedy.
+The stub accepts both wire APIs without credentials or network calls for tests.
+Other runtimes refuse custom providers through the capability check.
+
+Keys reach a runtime only through an environment variable resolved by the internal
+Airship execution helper at launch. Unit specs/state/history and move manifests
+carry provider ids, never keys. Move preflight requires destination metadata and a
+host-local key, rejects different endpoint settings, and never transfers secrets.
+A provider used by a managed unit cannot be removed. Global removal checks every
+inventory host; only the selected host's key is deleted. Keys retained on other
+hosts can be removed explicitly with `providers key ID --remove --host H`.

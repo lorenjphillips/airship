@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "airship/v1/history",
-  "title": "a closed session record (cli.md §9.1)",
+  "title": "a closed session record (cli.md \u00a79.1)",
   "$ref": "#/$defs/history",
   "$defs": {
     "history": {
@@ -99,6 +99,12 @@
         },
         "resumable": {
           "type": "boolean"
+        },
+        "provider": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [

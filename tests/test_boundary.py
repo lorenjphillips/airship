@@ -27,7 +27,7 @@ PKG = ROOT / "airship"
 
 LAYERS: tuple[tuple[int, tuple[str, ...]], ...] = (
     (0, ("airship", "airship.errors", "airship.paths", "airship.util", "airship.store",
-         "airship.model", "airship.context", "airship.data")),
+         "airship.model", "airship.context", "airship.secrets", "airship.data")),
     (1, ("airship.config", "airship.inventory", "airship.transport", "airship.host")),
     (2, ("airship.runtimes",)),
     (3, ("airship.repo",)),

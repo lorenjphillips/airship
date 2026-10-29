@@ -76,12 +76,14 @@ def write_bytes(path: str | os.PathLike, data: bytes, *, mode: int = FILE_MODE) 
 
 def write_json(path: str | os.PathLike, data: Any, *, mode: int = FILE_MODE) -> None:
     """Atomically write `data` as JSON (sorted keys off, 2-space indent, trailing newline)."""
-    text = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+    from .secrets import redact
+    text = json.dumps(redact(data), indent=2, ensure_ascii=False) + "\n"
     write_bytes(path, text.encode("utf-8"), mode=mode)
 
 
 def write_text(path: str | os.PathLike, text: str, *, mode: int = FILE_MODE) -> None:
-    write_bytes(path, text.encode("utf-8"), mode=mode)
+    from .secrets import redact
+    write_bytes(path, redact(text).encode("utf-8"), mode=mode)
 
 
 @contextlib.contextmanager
@@ -130,7 +132,8 @@ def append_jsonl(path: str | os.PathLike, obj: Any) -> None:
     """Append one JSON line, under an exclusive flock on the file itself (one write call)."""
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
-    line = (json.dumps(obj, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+    from .secrets import redact
+    line = (json.dumps(redact(obj), ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
     fd = os.open(p, os.O_WRONLY | os.O_APPEND | os.O_CREAT, FILE_MODE)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)

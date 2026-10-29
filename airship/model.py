@@ -257,6 +257,7 @@ class Unit(JsonMixin):
     pane_pid: int | None = None
     session_id: str | None = None
     model: str | None = None
+    provider: str | None = None
     effort: str | None = None
     tier: str | None = None
     weight: str | None = None
@@ -292,6 +293,7 @@ class UnitSpec(JsonMixin):
     prompt_file: str | None = None
     tier: str | None = None
     model: str | None = None
+    provider: str | None = None
     model_source: str | None = None
     effort: str | None = None
     ctx_limit: int | None = None
@@ -321,6 +323,7 @@ class LaunchSpec(JsonMixin):
     unit_dir: str
     mode: str = "tui"                      # tui | exec
     model: str | None = None
+    provider: dict | None = None
     effort: str | None = None
     ctx_limit: int | None = None
     permission: str = "ask"
@@ -343,6 +346,7 @@ class LaunchPlan(JsonMixin):
     stdin: str | None = None
     session_id: str | None = None
     notes: list[str] = field(default_factory=list)
+    secret_env: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -420,6 +424,7 @@ class HistoryRecord(JsonMixin):
     exit: int | None = None
     last_line: str = ""
     model: str | None = None
+    provider: str | None = None
     tags: dict[str, str] = field(default_factory=dict)
     origin: str = "launched"
     moved_to: str | None = None

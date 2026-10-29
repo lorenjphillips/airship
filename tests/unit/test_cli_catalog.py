@@ -8,7 +8,7 @@ SPEC_PATHS = """
 guide|commands|help|schema|whoami|version|doctor|init|uninstall|tour|host setup-prompt|host propose|host approve|host add|host ls|host show|
 host check|host deploy|host set|host permissions|host rm|config get|config set|config unset|
 config push|config validate|repo ls|repo trust|repo untrust|skill install|server status|
-server ensure|server rehost|runtimes ls|runtimes sign-in|runtimes sign-in-status|models ls|models defaults|models use|models ctx|tiers ls|
+server ensure|server rehost|runtimes ls|runtimes sign-in|runtimes sign-in-status|models ls|models defaults|models use|models ctx|providers add|providers ls|providers rm|providers key|providers test|providers models|_provider-exec|tiers ls|
 role ls|framework ls|framework show|framework describe|framework use|framework new|
 framework eject|framework diff|framework validate|framework settings|usage|status|ls|show|peek|transcript|wait|
 history ls|decisions ls|decisions get|dialog|start|adopt|release|send|upload|attach|stop|restart|
@@ -87,7 +87,7 @@ class TestCatalog(unittest.TestCase):
                                      "move wait", "transcript"})
         self.assertEqual(catalog.find("status").streaming, "--watch")
         no_env = {c.name for c in catalog.COMMANDS if not c.envelope}
-        self.assertEqual(no_env, {"hook", "attach", "_move send", "_stub-tui"})
+        self.assertEqual(no_env, {"hook", "attach", "_move send", "_stub-tui", "_provider-exec"})
 
     def test_agent_safe_spot_checks(self):
         for path in ("start", "send", "adopt", "lane", "ask", "move", "status", "decisions get"):

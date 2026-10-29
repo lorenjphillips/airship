@@ -18,7 +18,7 @@ struct CreateState {
     func argv() -> [String] {
         if kind == "lane" {
             if role.isEmpty { return ["lane", "run", name, "--host", host, "--json", "--"] + command }
-            return ["lane", role] + (ref.isEmpty ? [] : [ref]) + ["--host", host] + (tier.isEmpty ? [] : ["--tier", tier]) + flags.sorted().map { "--" + $0 }
+            return ["lane", role] + (ref.isEmpty ? [] : [ref]) + ["--host", host] + (tier.isEmpty ? [] : ["--tier", tier]) + flags.sorted().map { "--" + $0 } + model.flags
         }
         var a = ["start"] + (name.isEmpty ? [] : [name]) + ["--role", kind, "--host", host]
         if !runtime.isEmpty { a += ["--runtime", runtime] }
@@ -132,7 +132,7 @@ enum RecentFolders {
             draft.message = ""; return
         }
         draft.retryState = nil
-        draft.resolvedModel = ModelSelection(model: decoded.model ?? "", effort: decoded.effort ?? "", context: decoded.ctx_limit.map(String.init) ?? "")
+        draft.resolvedModel = ModelSelection(model: decoded.model ?? "", effort: decoded.effort ?? "", context: decoded.ctx_limit.map(String.init) ?? "", provider: decoded.provider ?? "")
         draft.state.name = name; draft.state.host = host
         draft.state.runtime = decoded.runtime ?? (draft.state.kind == "lane" ? "" : draft.state.runtime)
         draft.state.cwd = decoded.dir ?? draft.state.cwd

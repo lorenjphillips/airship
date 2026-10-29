@@ -9,7 +9,7 @@ from ..model import Check, verdict
 
 _GROUPS = {
     "unit": "exists alive not_moving on_move runtime_movable adopted self",
-    "session": "id strategy sidecars exclusive dest_cli model ctx_limit trust mcp",
+    "session": "id strategy sidecars exclusive dest_cli model ctx_limit trust mcp provider",
     "shared": "idle hard_wait blockers stack strays containers children",
     "git": "op_in_progress conflicts index_lock submodule_dirty lfs stash",
     "ws": "mode source_kept carry_size ignored left_behind nested_repo case_collision history repo_config",
@@ -193,6 +193,9 @@ def run_dest(facts: dict, opts: dict) -> list[Check]:
     older = cli.get("version") and s.get("source_version") and util.version_tuple(cli["version"]) < util.version_tuple(s["source_version"])
     add("session.dest_cli", "fail" if bad else "warn" if older else "pass", cli.get("version", ""), remedy=cli.get("remedy") or CHECKS["session.dest_cli"]["remedy"])
     add("session.strategy", "fail" if s.get("strategy") == "handoff" and opts.get("carry") == "resume" else "warn" if s.get("strategy") == "handoff" else "info", s.get("strategy_reason", s.get("strategy", "resume")))
+    provider = s.get("provider", {})
+    add("session.provider", "fail" if provider.get("ready") is False else "pass",
+        provider.get("code", ""), remedy=provider.get("hint"))
     add("session.model", "fail" if s.get("model", {}).get("invalid") else "warn" if s.get("model", {}).get("missing") or s.get("model", {}).get("changed") else "info", s.get("resolution_error") or s.get("model", {}))
     add("session.ctx_limit", "fail" if s.get("ctx_limit", {}).get("invalid") else "pass", s.get("ctx_limit", {}))
     add("session.trust", "info", "airship-created workspace trust is recorded on the destination")

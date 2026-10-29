@@ -31,7 +31,7 @@ class Codex:
     """The `codex` runtime adapter (runtimes.md)."""
 
     name = "codex"
-    caps = RuntimeCaps(hooks=False, session_id_at_launch=False, refresh_mode="compact", exec_mode=True, idle_resume=True, roster_source="native")
+    caps = RuntimeCaps(hooks=False, session_id_at_launch=False, refresh_mode="compact", exec_mode=True, idle_resume=True, roster_source="native", custom_providers=True)
     min_version = "0"  # Behavioural support is gated by per-version probes.
     blocking_screens: dict[str, list[re.Pattern]] = _dialogs.PATTERNS
 
@@ -254,10 +254,13 @@ class Codex:
         if spec.brief is not None:
             files[str(directory / "brief.md")] = spec.brief
             argv += ["-c", "developer_instructions=" + json.dumps(spec.brief, ensure_ascii=False)]
+        if spec.provider:
+            from .providers import overrides
+            argv += overrides(spec.provider)
         if spec.model is not None:
             argv += ["-m", spec.model]
         if spec.effort is not None:
-            efforts = self.efforts(spec.model)
+            efforts = [] if spec.provider else self.efforts(spec.model)
             if efforts and spec.effort not in efforts:
                 raise errors.usage("invalid effort; valid: " + ", ".join(efforts), "invalid_effort")
             argv += ["-c", "model_reasoning_effort=" + json.dumps(spec.effort)]
@@ -294,7 +297,10 @@ class Codex:
                 files[stdin] = spec.prompt or ""
         elif spec.prompt is not None:
             argv += ["--", spec.prompt]
-        return LaunchPlan(argv, dict(spec.env), files, stdin, spec.resume_id if resuming else None, notes)
+        plan = LaunchPlan(argv, dict(spec.env), files, stdin, spec.resume_id if resuming else None, notes)
+        if spec.provider:
+            plan.secret_env = {"AIRSHIP_PROVIDER_KEY": spec.provider["id"]}
+        return plan
 
     def _selected(self, pv, state, cache):
         ps = _common._runtime_procs(self, pv)

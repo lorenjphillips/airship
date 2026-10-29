@@ -457,7 +457,7 @@ Evacuate offer: `ABanner(warn)` above Needs-you: "Evacuate this Mac?" `small` wi
 
 ### 6.10 Settings window (⌘,)
 
-720 wide, 480–800 tall (the rail and the pane's scroll view take the window's height). Left rail 180 pt, `sidebar`: General ⌘1 · Appearance ⌘2 · Defaults ⌘3 · Hosts ⌘4 · About ⌘5 as 32 h rows (selected neutral `active` pill). Right: `canvas`, 24 pt padding, pane title `title`, hairline, then rows: label column 160 pt `small` `text2` leading-aligned, control column fills and never widens the pane (previews assert it); an `Info` after any label that needs explanation. Host › Defaults… opens this window on Defaults; there is no host-defaults sheet.
+720 wide, 480–800 tall (the rail and the pane's scroll view take the window's height). Left rail 180 pt, `sidebar`: General ⌘1 · Appearance ⌘2 · Defaults ⌘3 · Hosts ⌘4 · Providers ⌘5 · About ⌘6 as 32 h rows (selected neutral `active` pill). Right: `canvas`, 24 pt padding, pane title `title`, hairline, then rows: label column 160 pt `small` `text2` leading-aligned, control column fills and never widens the pane (previews assert it); an `Info` after any label that needs explanation. Host › Defaults… opens this window on Defaults; there is no host-defaults sheet.
 
 - **General**: CLI — `mono` path + version, `sm` `secondary` "Reinstall" (`Info` "Airship bundles its own copy of the CLI and installs it to ~/.airship/bin"); "Advanced ›" disclosure with the path override field. "Open at login" `ASwitch`. "Hold ⌘Q to quit" `ASwitch` + `Info` (on by default, §3.19). "Host tmux from Airship" `ASwitch` + `Info` ("Stops repeated macOS privacy prompts by making Airship the process that owns the tmux server") + `caption` status "hosted by app" / "switches when the server next starts". Notifications: state `caption` + `sm` `secondary` "Enable" / "Open System Settings". "Files written outside ~/.airship" disclosure with `mono` paths.
 - **Appearance**: every row `stacked` (label above its control at the pane's left edge; one pane never mixes a stacked row with the label column), 20 pt apart. `ThemePicker`: three columns of preview cards, each showing sidebar, card and terminal colours. Clicking applies and persists immediately. Airship Dark is selected on first launch; Sync with OS is off until enabled and selects independent light/dark presets; existing ⌃⌘1–3 Appearance shortcuts select the matching pair. App icon picker (§4.4), the well spanning the pane, with one `Info` on the label ("Dock, ⌘-Tab and window icon while Airship runs. Finder and Launchpad keep the default…"). Terminal font size stepper 8–28 (same store as ⌘+/−). "Reduce Motion" row showing "On · from System" / "Off · from System" with an `Info`.
@@ -773,3 +773,11 @@ Keep Usage in the sidebar footer with the shared quiet button, monospaced percen
 leading-aligned host/account groups, native linear `ProgressView`s, theme accent/warning tokens,
 and quiet observation/reset timestamps. Unknown and stale snapshots show text instead of an
 active meter. Token spend lives in a disclosure per host. The compact window stays scrollable.
+
+Providers Settings uses a native Form with the shared field, button and popup
+visuals. The API key uses a plain SecureField inside the same inset surface and
+contrast-aware boundary as other inputs; it is cleared after submission and when
+the pane closes. Provider rows expose Test, Fetch models, Remove and each model's
+Use model action. Model menus show provider headers and preserve the provider/model
+pair. Empty, configured, failed and models-loaded fixtures are synthetic. Provider
+controls appear in `controls-states`; no additional window chrome is introduced.
