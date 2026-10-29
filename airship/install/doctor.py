@@ -81,7 +81,8 @@ def _mesh(cfg):
         remote = str((result.data or {}).get("version", ""))
         if remote and remote != VERSION:
             rows.append(_row(f"mesh.{host.id}.version", "fail" if remote.split(".")[0] != VERSION.split(".")[0] else "warn", f"{host.id} version {remote} differs from {VERSION}", remedy=remedy))
-        # Each worker checks its peers directly. No --mesh here, avoiding recursion.
+        # host check uses transport's terminal, read-only doctor hop to each peer.
+        # No --mesh or other doctor flags are allowed on that forwarded hop.
         for peer in entries:
             if peer.id == host.id:
                 continue

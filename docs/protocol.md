@@ -265,6 +265,9 @@ Doctor ids are extensible strings. macOS adds `power.sleep`, `power.autorestart`
 [doctor row contract](spec/cli.md#always-on-mac-doctor-rows) for levels and remedies.
 Mesh route rows (`mesh.<source>.<peer>`) report reachability independently of the peer's health;
 nonpassing peer checks retain their detail/remedy under `mesh.<source>.<peer>.<check-id>`.
+Workers use a terminal read-only `doctor` hop with no flags or stdin for peer checks,
+the sole exception to the transport call forwarding guard. Blocked calls return usage
+`bad_args` and do not receive the mesh SSH remedy. No check fields or schemas change.
 Runtime login details identify managed versus shell context; macOS split-store diagnostics
 contain classified status only. The check shape is unchanged.
 

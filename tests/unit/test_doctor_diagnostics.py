@@ -1,9 +1,13 @@
 """Mesh and account diagnostics using fake transport and native status results only."""
+import copy
 import json
+import os
+import subprocess
 from types import SimpleNamespace
 from unittest import mock
 
-from airship import VERSION, errors, store, paths, util
+from airship import VERSION, config, errors, store, paths, transport, util
+from airship.context import Ctx
 from airship.host import _context, tmux
 from airship.install import doctor, hosts
 from airship.model import Check, Envelope, Report
@@ -57,6 +61,72 @@ class TestMesh(HomeTest):
                                   error=errors.refused('version mismatch', 'version_skew', hint='airship host deploy desk').to_json()))
         self.assertEqual(rows['mesh.box-a.desk'].level, 'pass')
         self.assertEqual(rows['mesh.box-a.desk.check'].remedy, 'airship host deploy desk')
+        self.assertFalse(any('SSH' in (row.remedy or '') for row in rows.values()))
+
+    def mesh_through_workers(self, peer_result):
+        self.cfg.raw['hosts']['desk'].pop('ssh')
+        self.cfg.raw['hosts']['box-b'] = {'ssh': 'peer-route'}
+
+        def respond(host, argv):
+            if argv == ['version']:
+                return Envelope('version', host, data={'version': VERSION})
+            if argv == ['doctor']:
+                return peer_result if host == 'box-b' else Envelope('doctor', host, data=Report([]).to_json())
+            self.assertEqual(argv[:2], ['host', 'check'])
+            raw = copy.deepcopy(self.cfg.raw)
+            raw['self'] = host
+            ctx = Ctx(cfg=config.Config(raw=raw), host_id=host, forwarded=True)
+            with mock.patch.dict(os.environ, {'AIRSHIP_FORWARDED': '1'}):
+                try:
+                    return Envelope('host check', host, data=hosts.check(ctx, argv[2]))
+                except errors.AirshipError as exc:
+                    return Envelope('host check', host, ok=False, error=exc.to_json(), data=exc.data)
+
+        fake = FakeTransport({'box-a': respond, 'box-b': respond})
+
+        def run(argv, **kwargs):
+            # Keep real call/decoding/forwarding guards; fake only the SSH boundary.
+            result = fake.call(None, argv[2], argv[4:])
+            return subprocess.CompletedProcess(argv, result.exit_code, json.dumps(result.to_json()).encode(), b'')
+
+        with mock.patch.dict(os.environ, {'AIRSHIP_FORWARDED': '0'}), \
+             mock.patch.object(transport, 'ssh_argv', side_effect=fake.ssh_argv), \
+             mock.patch.object(transport.subprocess, 'run', side_effect=run):
+            rows = {row.id: row for row in doctor._mesh(self.cfg)}
+        self.assertIn(('call', 'box-a', ['host', 'check', 'box-b']), fake.calls)
+        self.assertIn(('call', 'box-b', ['doctor']), fake.calls)
+        return rows
+
+    def test_controller_worker_peer_probe_passes(self):
+        rows = self.mesh_through_workers(Envelope('doctor', 'box-b', data=Report([]).to_json()))
+        self.assertEqual(rows['mesh.box-a.box-b'].level, 'pass')
+        self.assertIsNone(rows['mesh.box-a.box-b'].remedy)
+        self.assertTrue(all(row.level == 'pass' for row in rows.values()))
+
+    def test_controller_worker_peer_probe_passes_with_failing_peer_checks_retained(self):
+        report = Report([Check('python', 'fail', 'Python is too old', remedy='install Python 3.12')]).to_json()
+        rows = self.mesh_through_workers(Envelope('doctor', 'box-b', ok=False, data=report,
+            error=errors.refused('checks failed', 'requirement_missing').to_json()))
+        self.assertEqual(rows['mesh.box-a.box-b'].level, 'pass')
+        self.assertIsNone(rows['mesh.box-a.box-b'].remedy)
+        self.assertEqual(rows['mesh.box-a.box-b.python'].remedy, 'install Python 3.12')
+        self.assertFalse(any('SSH' in (row.remedy or '') for row in rows.values()))
+
+    def test_controller_worker_unreachable_peer_retains_ssh_remedy(self):
+        rows = self.mesh_through_workers(Envelope('doctor', 'box-b', ok=False,
+            error=errors.unreachable('peer unavailable').to_json()))
+        self.assertEqual(rows['mesh.box-a.box-b'].level, 'fail')
+        self.assertIn('SSH alias', rows['mesh.box-a.box-b'].remedy)
+        self.assertNotIn('mesh.box-a.box-b.check', rows)
+
+    def test_forwarding_refusal_is_a_check_error_without_ssh_advice(self):
+        with mock.patch.dict(os.environ, {'AIRSHIP_FORWARDED': '1'}), \
+             mock.patch.object(transport.subprocess, 'run', side_effect=AssertionError('no SSH')):
+            refusal = transport.call(self.cfg, 'box-a', ['doctor', '--mesh'])
+        rows = self.mesh(refusal)
+        self.assertEqual(rows['mesh.box-a.desk'].level, 'pass')
+        self.assertEqual(rows['mesh.box-a.desk.check'].level, 'fail')
+        self.assertIn('cannot forward again', rows['mesh.box-a.desk.check'].detail)
         self.assertFalse(any('SSH' in (row.remedy or '') for row in rows.values()))
 
 

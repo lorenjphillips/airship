@@ -16,7 +16,7 @@ This doc and `00-architecture.md` are the authorities for command names, flags, 
 
 - `airship --version` is an alias for `airship version`; both accept `--json`.
 - One binary: `~/.airship/bin/airship` (a sh wrapper that runs `dist/airship.pyz` with an absolute Python ≥ 3.12). `python -m airship` is equivalent.
-- Remote calls run `ssh -o BatchMode=yes <alias> .airship/bin/airship <args> --json` over a shared ControlMaster, with `AIRSHIP_FORWARDED=1`. The path is relative because ssh starts in `$HOME` and a quoted `~` does not expand. A forwarded call never forwards or fans out again. Option values retain their text, including a leading `-`; those values travel as `--flag=value` so they cannot become command flags.
+- Remote calls run `ssh -o BatchMode=yes <alias> .airship/bin/airship <args> --json` over a shared ControlMaster, with `AIRSHIP_FORWARDED=1`. The path is relative because ssh starts in `$HOME` and a quoted `~` does not expand. A forwarded call never forwards or fans out again, except for the terminal read-only `doctor` peer probe described in §6. Option values retain their text, including a leading `-`; those values travel as `--flag=value` so they cannot become command flags.
 - **Nothing prompts.** No command reads stdin unless a flag asks it to (`--stdin`, `--file -`, `--follow`, `hook`, `_move recv`, `_upload`). `attach` is the only interactive command. Every place that would need a human is either an exit code with a hint, or a decision in the inbox.
 
 ### 1.2 Names and targets
@@ -56,7 +56,7 @@ Accepted by every command (the catalog marks the few where one is meaningless; p
 | `AIRSHIP_HOME` | State root (default `~/.airship`). |
 | `AIRSHIP_JSON=1` | JSON mode by default. |
 | `AIRSHIP_UNIT` | Set by airship in every pane it launches. A launch hint for caller identity (§4.1); never trusted alone for operator checks. |
-| `AIRSHIP_FORWARDED=1` | Set on forwarded calls. Disables forwarding and fan-out. |
+| `AIRSHIP_FORWARDED=1` | Set on forwarded calls. Disables forwarding and fan-out except for a plain read-only `doctor` peer probe (§6). |
 | `AIRSHIP_CALLER` | Set by the invoking host on forwarded calls: the caller object it resolved (JSON). Used for policy, audit and asker identity on the receiving host (§4.4). |
 | `AIRSHIP_CLIENT` | `app` when the macOS app or mobile bridge spawned the call (default `cli`). Forwarded to remote hosts. Recorded in audit and `answered_by`; an `app` client reading `status` updates `state/app_seen.json` (desktop-notification rule, `tmux-and-decisions.md` §5.2). |
 | `AIRSHIP_TMUX_SOCKET` | Override the managed socket name (test harnesses, or a second install on one machine). |
@@ -433,6 +433,10 @@ errors in `error.details.hosts`. `error.details.unreachable` contains transport 
 `mesh.<source>.<peer>` even when its verdict fails. Its failing checks (and warnings/waits)
 follow as `mesh.<source>.<peer>.<check-id>` with the original detail and remedy. SSH alias
 advice applies only to unreachable routes; other command failures retain their own remedy.
+The worker's `host check` may make exactly one terminal read-only `doctor` transport call
+to the peer, with no flags or stdin. That probe runs only the peer's local checks;
+`--mesh`, `--repair`, canaries and routing flags remain blocked on forwarded calls.
+Other blocked `transport.call` requests return usage `bad_args`, not unreachability.
 
 `doctor` and registered-host `host check` report `runtime.<name>.login` freshly in the managed
 tmux context, or explicitly the calling shell context when no managed server exists. On macOS,

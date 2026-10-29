@@ -134,8 +134,24 @@ class TestTransport(unittest.TestCase):
 
     def test_forwarded_never_forwards_again(self):
         with mock.patch.dict(os.environ, {"AIRSHIP_FORWARDED": "1"}), mock.patch.object(transport.subprocess, "run", side_effect=AssertionError()):
-            self.assertFalse(transport.call(self.cfg, "box-a", ["echo"]).ok)
+            for argv in (["echo"], ["version"], ["host", "check", "box-b"],
+                         ["doctor", "--mesh"], ["doctor", "--repair"], ["doctor", "--canary"],
+                         ["doctor", "--host", "box-b"], ["doctor", "--host", "all"]):
+                with self.subTest(argv=argv):
+                    result = transport.call(self.cfg, "box-a", argv)
+                    self.assertFalse(result.ok)
+                    self.assertEqual(result.error["kind"], "usage")
+                    self.assertEqual(result.error["code"], "bad_args")
+            self.assertFalse(transport.call(self.cfg, "box-a", ["doctor"], input=b"payload").ok)
             self.assertFalse(transport.stream(self.cfg, "box-a", ["echo"], on_event=lambda e: None).ok)
+            self.assertFalse(transport.stream(self.cfg, "box-a", ["doctor"], on_event=lambda e: None).ok)
+
+    def test_forwarded_plain_doctor_is_a_terminal_read_only_hop(self):
+        with mock.patch.dict(os.environ, {"AIRSHIP_FORWARDED": "1"}):
+            result = transport.call(self.cfg, "box-a", ["doctor"])
+            down = transport.call(self.cfg, "down", ["doctor"])
+        self.assertTrue(result.ok, result.error)
+        self.assertEqual(down.error["kind"], "unreachable")
 
     def test_stream_events_arrive_before_completion(self):
         events = []

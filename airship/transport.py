@@ -132,8 +132,11 @@ def call(cfg, host: str, argv: list[str], *, timeout: float | None = 60,
     inventory.get(cfg, host)
     if inventory.is_local(cfg, host):
         return _local(cfg, host, argv, input)
-    if os.environ.get("AIRSHIP_FORWARDED") == "1":
-        return _failure(host, argv, "a forwarded invocation cannot forward again")
+    # ASSUMED(A plain doctor request is the terminal read-only hop for mesh peer checks.)
+    # No flags or stdin: it cannot request mesh recursion, repair, canaries or routing.
+    if os.environ.get("AIRSHIP_FORWARDED") == "1" and not (argv == ["doctor"] and input is None):
+        return Envelope(command=" ".join(argv[:2]), host=host, ok=False,
+                        error=errors.usage("a forwarded invocation cannot forward again", "bad_args").to_json())
     try:
         proc = subprocess.run(ssh_argv(cfg, host, argv), input=input.encode() if isinstance(input, str) else input or b"",
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
