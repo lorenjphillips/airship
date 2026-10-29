@@ -1,5 +1,34 @@
 # Changelog
 
+## Unreleased
+
+- Honor the host permission mode when resolving role access: a role's `allow` narrowing now applies
+  only to `ask` and `auto` launches, so orchestrators on unattended hosts are no longer read-only.
+  Status and `show` report the applied mode and `permissions.read_only`. Running units keep their
+  old launch flags until restarted (`airship restart <unit>`).
+- Stamp framework tick nudges once: core owns the `[airship-tick HH:MM id]` prefix and strips stamps
+  that older hooks still add.
+- `doctor --mesh` reports reachability separately from a peer's own failing checks and shows those
+  checks' remedies. Runtime login checks name the managed or shell context and, on macOS, explain
+  split credential stores with the `airship runtimes sign-in claude --host H` remedy.
+- Detect expired Claude and Codex sign-in screens as `login` blocks, so units show Needs You and
+  notify instead of looking idle.
+- Explain slot use: help and docs say every live unit (including orchestrators and in-place
+  adoptees) and reservations occupy slots; `no_capacity` lists what occupies them, names the host
+  and suggests `--host auto` or the hosts that accept the role. Explicit `--host` starts report only
+  that host.
+- Adopted sessions without model or effort flags show them as unknown (runtime default), and
+  reparent or restart never adds them. `adopt --reparent` warns about `remain-on-exit` and wrapper
+  shells; the docs describe migrating sessions from another supervisor.
+- Add `framework show --render ROLE [--host H]` to preview the brief a role receives, read-only.
+- Fix the Terminal tab on remote units: `init`/`host deploy` install the bundled terminfo entry
+  (recorded for uninstall) and remote attach falls back to `xterm-256color` when it is missing.
+- Add Open Shell (`attach UNIT --shell`): a plain login shell in the unit's working directory on its
+  host, beside the agent's Terminal.
+- Trust the folder Codex and Claude actually check for linked git worktrees, so worktree lanes no
+  longer stop at the trust dialog.
+- Make the test bootstrap guard robust to concurrent test runs and live runtimes on the same host.
+
 ## 1.0.0
 
 Initial release.
