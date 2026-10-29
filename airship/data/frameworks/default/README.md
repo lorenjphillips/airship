@@ -8,3 +8,10 @@ Tiers set effort only. Configure models through airship. Tune settings with `air
 settings`; replace one block with `airship framework new mine --extends default --block roles.build`.
 Use `airship framework eject` to own the entire policy, or `airship framework use none` for core only.
 Replace `bin/forge.py` to use a different forge. Runners checkpoint completed steps in `runner.json`.
+
+When a build PR's owner label is missing, the forge helper creates it with `gh label create`
+and retries the PR step (an already-existing label is harmless). If label creation fails,
+the PR opens without that label, with a note in its body and an `owner label missing`
+warning chip in the lane result. Other PR errors still fail the step. Rerunning after a
+PR failure reuses completed fetch, agent, commit and push checkpoints and retries only
+the PR step; a completed PR checkpoint also retains any label warning.

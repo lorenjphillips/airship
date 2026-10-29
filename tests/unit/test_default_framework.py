@@ -124,6 +124,7 @@ if sys.argv[1]=='_rehydrate':print(json.dumps({'ok':True,'data':{}}));sys.exit(0
 d=json.loads(calls.read_text());d['agent']+=1;calls.write_text(json.dumps(d))
 unit=Path(os.environ['AIRSHIP_UNIT_DIR'])
 text='SUMMARY:\\n- Implemented task\\nBLOCKED: Choose rollout — recommend: flag off'
+if os.environ.get('FAKE_NO_BLOCKED'):text='SUMMARY: Implemented task'
 if os.environ.get('FAKE_ROLE')=='review':text='[BLOCKER] code.py:1 — issue — fix\\nVERDICT: changes-needed'
 if os.environ.get('FAKE_ROLE')=='resolve':text='RESOLUTION:\\n| finding | fixed |'
 if os.environ.get('FAKE_ROLE')!='review':Path.cwd().joinpath('code.py').write_text('# ASSUMED(flag off)\\nvalue = 1\\n')
@@ -134,11 +135,25 @@ print(json.dumps({'ok':True,'data':{'last_message':text}}))
         fake_gh='''import json,sys,os
 from pathlib import Path
 calls=Path(os.environ['FAKE_ROOT'])/'calls.json';d=json.loads(calls.read_text());args=sys.argv[1:]
+d.setdefault('gh_calls',[]).append(args);calls.write_text(json.dumps(d))
+if args[:2]==['label','create']:
+ d['label_create']=d.get('label_create',0)+1
+ mode=os.environ.get('FAKE_LABEL')
+ if mode!='refused':d['label_exists']=True
+ calls.write_text(json.dumps(d))
+ if mode in ('refused','exists'):
+  print('permission denied' if mode=='refused' else 'already exists',file=sys.stderr);sys.exit(1)
+ sys.exit(0)
 if args[:2]==['issue','view']:result={'number':42,'title':'Task','body':'Do it','labels':[],'comments':[]}
 elif args[:2]==['pr','view']:result={'number':1,'title':'Task','body':'Closes #42','headRefName':'airship/build-task','baseRefName':'main','reviews':[],'comments':[]}
 elif args[:2]==['pr','list']:result=d['prs']
 elif args[:2]==['pr','create']:
- d['create']+=1
+ d['create']+=1;calls.write_text(json.dumps(d))
+ if '--label' in args and os.environ.get('FAKE_LABEL') and not d.get('label_exists'):
+  print("could not add label: '"+args[args.index('--label')+1]+"' not found",file=sys.stderr);sys.exit(1)
+ if os.environ.get('FAKE_PR_FAIL'):
+  print('PR creation unavailable',file=sys.stderr);sys.exit(1)
+ d['labels']=[args[i+1] for i,arg in enumerate(args) if arg=='--label']
  body=args[args.index('--body')+1];d['body']=body;d['draft']='--draft' in args
  d['prs']=[{'number':1,'url':'https://github.com/you/app/pull/1'}]
  calls.write_text(json.dumps(d));print('https://github.com/you/app/pull/1');sys.exit(0)
@@ -150,7 +165,7 @@ print(json.dumps(result))
 '''
         for name,body in [('airship',fake_agent),('gh',fake_gh)]:
             file=self.bin/name;file.write_text('#!'+sys.executable+'\n'+body);file.chmod(0o700)
-        self.env={**os.environ,'AIRSHIP_HOME':str(self.root/'home'),'AIRSHIP_SPEC':str(self.specfile),'AIRSHIP_UNIT_DIR':str(self.unit),
+        self.env={**os.environ,'HOME':str(self.root),'AIRSHIP_HOME':str(self.root/'home'),'AIRSHIP_SPEC':str(self.specfile),'AIRSHIP_UNIT_DIR':str(self.unit),
                   'AIRSHIP_BIN':str(self.bin/'airship'),'FAKE_ROOT':str(self.root),'PATH':str(self.bin)+os.pathsep+os.environ['PATH']}
 
     def tearDown(self):
@@ -184,6 +199,83 @@ print(json.dumps(result))
         self.assertEqual(self.run_runner('build').returncode,2)
         record=json.loads(self.calls.read_text())
         self.assertEqual((record['agent'],record['create']),(1,1))
+
+    def test_missing_owner_label_is_created_and_pr_retried(self):
+        for mode in ('created', 'exists'):
+            with self.subTest(mode=mode):
+                # Exercise the helper directly so each mode starts with no label.
+                self.calls.write_text(json.dumps({'create': 0, 'prs': []}))
+                data = {'cwd': str(self.repo), 'repo': {'remote': 'you/app'},
+                        'title': 'Task', 'body': 'Summary', 'head': 'feature',
+                        'labels': ['team:planner']}
+                with mock.patch.dict(os.environ, {**self.env, 'FAKE_LABEL': mode}):
+                    result = module('forge')._call('pr-create', data)
+                self.assertEqual(result['number'], 1)
+                self.assertNotIn('warnings', result)
+                record = json.loads(self.calls.read_text())
+                self.assertEqual((record['create'], record['label_create']), (2, 1))
+                self.assertEqual(record['labels'], ['team:planner'])
+                self.assertIn(['label', 'create', 'team:planner', '--repo', 'you/app'], record['gh_calls'])
+                self.assertTrue(all(args[-2:] == ['--repo', 'you/app'] for args in record['gh_calls']))
+
+    def test_refused_owner_label_opens_pr_with_persisted_warning(self):
+        self.env.update(FAKE_LABEL='refused', FAKE_NO_BLOCKED='1')
+        result = self.run_runner('build')
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        outcome = json.loads((self.unit/'result.json').read_text())
+        self.assertEqual(outcome['status'], 'done')
+        chip = next(c for c in outcome['chips'] if c['text'] == 'owner label missing')
+        self.assertEqual(chip['tone'], 'warn')
+        self.assertIn('airship:planner', chip['hint'])
+        record = json.loads(self.calls.read_text())
+        self.assertEqual(record['labels'], [])
+        self.assertIn(outcome['data']['warnings'][0], record['body'])
+        self.assertEqual((record['agent'], record['create'], record['label_create']), (1, 2, 1))
+        checkpoint = json.loads((self.unit/'runner.json').read_text())
+        self.assertEqual(checkpoint['steps']['pr']['warnings'], outcome['data']['warnings'])
+        self.assertEqual(self.run_runner('build').returncode, 0)
+        self.assertEqual(json.loads((self.unit/'result.json').read_text()), outcome)
+        self.assertEqual(json.loads(self.calls.read_text()), record)
+
+    def test_label_creation_timeout_falls_back_but_other_pr_errors_fail(self):
+        forge = module('forge')
+        data = {'title': 'Task', 'body': 'Summary', 'head': 'feature', 'labels': ['airship:planner']}
+        missing = subprocess.CompletedProcess([], 1, '', "could not add label: 'airship:planner' not found")
+        opened = subprocess.CompletedProcess([], 0, 'https://github.com/you/app/pull/1', '')
+        with mock.patch.object(forge, '_run', side_effect=[missing, subprocess.TimeoutExpired('gh', 60), opened]) as run:
+            result = forge._call('pr-create', data)
+        self.assertTrue(result['warnings'])
+        self.assertNotIn('--label', run.call_args.args[0])
+        unavailable = subprocess.CompletedProcess([], 1, '', 'PR creation unavailable')
+        with mock.patch.object(forge, '_run', return_value=unavailable) as run:
+            with self.assertRaisesRegex(RuntimeError, 'PR creation unavailable'):
+                forge._call('pr-create', data)
+        self.assertEqual(run.call_count, 1)
+
+    def test_pr_failure_rerun_retries_only_pr_step(self):
+        self.env.update(FAKE_PR_FAIL='1', FAKE_LABEL='refused', FAKE_NO_BLOCKED='1')
+        result = self.run_runner('build')
+        self.assertEqual(result.returncode, 1, result.stderr + result.stdout)
+        checkpoint = json.loads((self.unit/'runner.json').read_text())
+        self.assertEqual(set(checkpoint['steps']), {'fetch', 'agent', 'finalize', 'push'})
+        head = self.git('rev-parse', 'HEAD')
+        record = json.loads(self.calls.read_text())
+        self.assertEqual((record['create'], record['label_create']), (2, 1))
+        # Make a repeated push fail, even if it would otherwise be a harmless no-op.
+        hook = self.repo/'.git/hooks/pre-push'
+        hook.write_text('#!/bin/sh\nexit 1\n'); hook.chmod(0o700)
+        self.env.pop('FAKE_PR_FAIL')
+        self.env.update(AIRSHIP_RESUME='1', FAKE_LABEL='created')
+        result = self.run_runner('build')
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertEqual(self.git('rev-parse', 'HEAD'), head)
+        retried = json.loads(self.calls.read_text())
+        self.assertEqual(retried['agent'], 1)
+        self.assertEqual([args[:2] for args in retried['gh_calls'][len(record['gh_calls']):]],
+                         [['pr', 'list'], ['pr', 'create'], ['label', 'create'], ['pr', 'create']])
+        steps = json.loads((self.unit/'runner.json').read_text())['steps']
+        self.assertEqual({key: steps[key] for key in checkpoint['steps']}, checkpoint['steps'])
+        self.assertIn('pr', steps)
 
     def test_review_posts_comment_and_severity_counts_once(self):
         self.spec.update(role='review',ref='1')

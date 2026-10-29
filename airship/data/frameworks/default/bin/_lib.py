@@ -218,9 +218,12 @@ def _agent_runner(role, spec, unit_dir, step):
         chips.append({"text": "blocked", "tone": "warn"})
     if denied:
         chips.append({"text": f"{len(denied)} denied", "tone": "warn"})
+    warnings = pr_record.get("warnings", [])
+    if warnings:
+        chips.append({"text": "owner label missing", "tone": "warn", "hint": "\n".join(warnings)})
     return {"status": "blocked" if blocked else "done", "summary": f"PR #{number}", "chips": chips,
             "links": [{"label": f"PR #{number}", "url": pr_record.get("url", "")}], "blocked": blocked,
-            "assumed": assumed, "denied": denied, "data": {"pr": number, "branch": branch}}
+            "assumed": assumed, "denied": denied, "data": {"pr": number, "branch": branch, "warnings": warnings}}
 
 
 def _gate_command(spec):

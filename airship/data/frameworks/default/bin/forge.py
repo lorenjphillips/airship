@@ -5,9 +5,13 @@ import subprocess
 import sys
 
 
+def _run(argv, data):
+    return subprocess.run(["gh", *argv], cwd=data.get("cwd"), stdin=subprocess.DEVNULL,
+                          capture_output=True, text=True, timeout=60)
+
+
 def _call(op, data):
     repo = data.get("repo", {}).get("remote") or data.get("remote")
-    base = ["gh"]
     ref = str(data.get("ref", ""))
     metadata = "number,title,body,url,headRefName,baseRefName,labels,createdAt,isDraft,reviewDecision,statusCheckRollup"
     if op == "issue-get":
@@ -40,14 +44,41 @@ def _call(op, data):
         raise ValueError("unknown forge operation: " + op)
     if repo:
         argv += ["--repo", repo]
-    proc = subprocess.run(base + argv, cwd=data.get("cwd"), stdin=subprocess.DEVNULL,
-                          capture_output=True, text=True, timeout=60)
+    proc = _run(argv, data)
+    warnings = []
+    repaired = set()
+    while proc.returncode and op == "pr-create":
+        missing = next((label for label in data.get("labels", []) if label not in repaired
+                        and any(f"{quote}{label}{quote} not found" in proc.stderr for quote in ("'", '"'))), None)
+        if missing is None:
+            break
+        repaired.add(missing)
+        create = ["label", "create", missing]
+        if repo:
+            create += ["--repo", repo]
+        try:
+            label_proc = _run(create, data)
+            available = not label_proc.returncode or "already exists" in (label_proc.stderr + label_proc.stdout).lower()
+        except (OSError, subprocess.TimeoutExpired):
+            available = False
+        if not available:
+            # ASSUMED(Owner labeling is advisory; publishing completed work takes priority.)
+            warning = f"PR opened without owner label {missing}: label creation failed."
+            warnings.append(warning)
+            index = next(i for i in range(len(argv) - 1) if argv[i:i + 2] == ["--label", missing])
+            del argv[index:index + 2]
+            body_index = argv.index("--body") + 1
+            argv[body_index] += "\n\n## Label warning\n" + warning
+        proc = _run(argv, data)
     if proc.returncode:
         raise RuntimeError(proc.stderr.strip() or "gh failed")
     if op in ("pr-create", "pr-comment", "pr-review"):
         url = proc.stdout.strip()
         match = re.search(r"/pull/(\d+)", url)
-        return {"url": url, "number": int(match.group(1)) if match else None}
+        result = {"url": url, "number": int(match.group(1)) if match else None}
+        if warnings:
+            result["warnings"] = warnings
+        return result
     result = json.loads(proc.stdout)
     if op == "issue-get":
         result["comments"] = result.get("comments", [])[-20:]

@@ -803,8 +803,20 @@ with `allow.bash` = `airship`, `gh pr`, `gh issue`, `gh run view`, `git fetch`, 
    `<issue title> (#<ref>)`; body = the agent's `SUMMARY:` block, `Closes #<ref>`, `## Notes`
    (ASSUMED list, BLOCKED lines, "Not run here: …" for denials), footer
    `airship lane build-<ref> · tier balanced · ask`; label `airship:<parent>` when there is a
-   parent; draft when `--draft` or any BLOCKED line.
-7. **report:** `result.json` with chips such as `PR #<n>`, `blocked`, `2 denied`. Exit 0/2/1.
+   parent; draft when `--draft` or any BLOCKED line. If `gh` reports the owner label missing,
+   run `gh label create` in the same repository and retry PR creation; ignore an
+   already-existing label (including a concurrent creation). If label creation fails or
+   times out, omit that label, append a label warning to the PR body and open the PR.
+   `forge pr-create` returns any such notes as `warnings: [string]` beside `url` and `number`;
+   the PR checkpoint retains them. Other PR errors still fail the step.
+7. **report:** `result.json` with chips such as `PR #<n>`, `blocked`, `2 denied`, and
+   `owner label missing` (`tone: warn`, note in `hint`) when needed. Label notes are also
+   in `result.data.warnings`. Exit 0/2/1; a label warning alone does not fail the lane.
+
+A PR failure leaves the completed fetch, agent, finalize and push checkpoints intact.
+A rerun retries only the PR step, including the branch lookup for an already-open PR;
+it does not rerun the agent, commit or push. Once the PR checkpoint is saved, reruns
+rebuild the report from it, retaining any label warning without another forge write.
 
 **`review.py`**: `fetch → agent → post → report`
 
