@@ -18,7 +18,7 @@ HOME_MODE = 0o700
 # Subdirectories created by ensure_layout().
 LAYOUT_DIRS: tuple[str, ...] = (
     "run", "bin", "lib", "lib/frameworks", "frameworks", "frameworks/.synced",
-    "state", "state/framework", "state/plugins", "state/sign-in", "units", "decisions", "history",
+    "state", "state/framework", "state/plugins", "state/sign-in", "units", "decisions", "history", "transcripts",
     "moves", "moves/retained", "repos", "worktrees", "workspaces", "uploads", "jobs", "logs",
 )
 
@@ -61,6 +61,14 @@ def run_dir() -> Path:
 
 def state_dir() -> Path:
     return home() / "state"
+
+
+def search_index() -> Path:
+    return state_dir() / "search.sqlite3"
+
+
+def transcript_refs() -> Path:
+    return home() / "transcripts"
 
 
 def command_cache(key: str) -> Path:

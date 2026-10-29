@@ -1290,7 +1290,7 @@ JSON schema: `airship schema unit`; data reference `#/$defs/data_peek`.
 Structured conversation events for a unit.
 
 ```text
-airship transcript <target> [--tail N] [--before CURSOR] [--follow] [--full EVENT_ID]
+airship transcript <target> [--tail N] [--before CURSOR] [--follow] [--session SESSION_ID] [--around EVENT_ID] [--full EVENT_ID]
 ```
 
 Effects: read. Agent safe: yes. Scope: remote.
@@ -1307,7 +1307,31 @@ JSON schema: `airship schema transcript`; data reference `#/$defs/data_transcrip
 | `--tail` | last N events |
 | `--before` | page before this opaque cursor |
 | `--follow` | follow file growth until stdin closes or the session changes |
+| `--session` | read a retained session id |
+| `--around` | context centered on this event |
 | `--full` | one event with untruncated text and diff |
+### `search`
+
+Search retained conversation history, newest first.
+
+```text
+airship search <query> [<target>] [--limit N] [--before CURSOR]
+```
+
+Effects: read. Agent safe: yes. Scope: fanout.
+
+Exits: 0, 1, 2, 4, 5, 7, 8.
+
+`--host`: host id or all. `--dry-run`: unsupported.
+
+JSON schema: `airship schema search`; data reference `#/$defs/data_search`.
+
+| Argument | Meaning |
+|---|---|
+| `query` | literal case-insensitive substring |
+| `target` | unit name or host:unit (omit for all units) |
+| `--limit` | results per page (1–100) |
+| `--before` | continue this query with an opaque cursor |
 ### `wait`
 
 Block until a unit reaches a condition.

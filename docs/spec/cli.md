@@ -334,7 +334,8 @@ Read
   status [--brief] [--watch [--interval S]]                                            [R] fanout  streaming(--watch)
   ls [--role R] [--parent UNIT] [--other] [--dead]                                     [R] fanout
   show <target>                                                                        [R] remote
-  transcript <unit> [--tail N] [--before CURSOR] [--follow] [--full EVENT_ID]          [R] remote  streaming(--follow)
+  search <query> [target] [--limit N] [--before CURSOR]                            [R] fanout
+  transcript <unit> [--session SESSION_ID] [--around EVENT_ID] [--tail N] [--before CURSOR] [--follow] [--full EVENT_ID]          [R] remote  streaming(--follow)
   peek <target> [--lines N] [--escapes]                                                [R] remote
   wait <target> --until idle|ready|exited|needs_you|answered [--timeout S]             [R] remote  streaming
   history ls [--limit N] [--name NAME]                                                 [R] fanout
@@ -714,6 +715,62 @@ skipped. Compressed Codex `.jsonl.zst` histories use the optional `zstd` executa
 if unavailable or decoding fails, a notice explains that history is unavailable.
 No runtime is launched, no native configuration is modified, and the status feed
 is unchanged. Turn interruption is cataloged as `interrupt`; lifecycle Stop remains a separate action. Schema: `airship schema transcript`.
+
+**`search <query> [target]`** — retained conversation search, read-only, agent-safe.
+
+```
+airship search 'retry boundary' [host:unit] [--host ID|all] [--limit N] [--before CURSOR] --json
+airship transcript unit --host ID --session SESSION_ID --around EVENT_ID --tail 40 --json
+airship transcript unit --host ID --session SESSION_ID --full EVENT_ID --json
+```
+
+The default scope is all recorded units on the current host. An optional unit narrows it; an explicit
+`host:unit` or `--host ID` selects a host, and `--host all` searches inventory hosts concurrently (eight
+at a time, eight-second transport deadline). Unqualified names are local; search never guesses a remote
+unit or infers ownership from a working directory. Live state, closed history and durable session
+references establish ownership. Session changes recorded after installation retain both old and new IDs,
+including `/clear` and refresh; preexisting closed history supplies older IDs. Unknown earlier ownership
+cannot be reconstructed safely. Codex lookup includes `archived_sessions`.
+
+Only literal Unicode case-folded substring matching is supported. There are no regexes, globbing, word
+operators, stemming or fuzzy matching. Whitespace is significant. A query must contain non-whitespace
+and have at most 256 Unicode scalars. Put `--` before a query beginning with a dash. Search covers
+normalized message/thinking/notice text, tool titles, serialized input, output and diffs; it excludes
+native metadata and subagent transcripts. `--limit` defaults to 30 and accepts 1–100.
+
+Each result has `{host, unit, runtime, session_id, event_id, ts, snippet, ranges}`. `ranges` are up to
+32 half-open Unicode-scalar offsets in the original snippet, including case folds that expand a scalar.
+Snippets have up to 336 scalars (80 before a 256-scalar match); timestamps are event timestamps with a
+0 fallback. Ordering is `(ts, host, unit, session_id, event_id)` descending; missing timestamps sort last.
+The top-level data object is `{results, complete, before, cursor, warnings}` (schema `search`).
+
+Snippet maps are built over bounded overlapping chunks, and query/context payloads are prepared one at a time; a result page can stop early at its deadline and provide a continuation.
+
+The host maintains a private, derived SQLite index through `store.sqlite_index`, under
+`paths.search_index()`. Each index pass targets 8 MiB of complete JSONL records and two seconds; one record, capped at 4 MiB, may cross the remaining byte budget. Parsing stays in runtime
+adapters. A partial index pass returns `complete:false`, empty results and a non-null `before`;
+continue with the same query and cursor. Results are withheld until the index is complete so unseen
+sessions cannot upset newest-first ordering. Substring queries and indexed context reads have their own
+two-second SQLite progress deadline; lock waits are 250 ms. Timeouts use exit 5 `timeout`, with a narrow
+scope/retry hint. Native transcript fallback discovery is bounded to 250 ms / 50,000 directory entries per lookup; missing or undiscovered files produce a coverage warning. Metadata discovery is capped at 10,000 retained references. Oversized/malformed
+records, missing files and compressed `.zst` histories are explicitly reported in `warnings`; decompress
+compressed histories to search them. No runtime is launched. This search index is a disposable local
+copy of normalized conversation text, mode 0600; removing it invalidates cursors and rebuilds on search.
+
+Once complete, a cursor pins immutable indexed event versions and a keyset boundary. Appends, tool
+updates and transcript replacement do not duplicate or reorder the remaining snapshot results. New
+queries see updates; changing query scope invalidates the cursor (exit 2 `invalid_value`). Multi-host
+cursors retain one snapshot/boundary per host and merge newest-first. Host failures use exit 8 `partial`
+with successful results in `data` and failures in `error.details.hosts`. Warnings cap at 20 entries.
+
+A result anchor is the tuple `(host, unit, session_id, event_id)`. Explicit `transcript --session` reads
+that retained session from the index, even if the unit has closed or now runs a different session.
+`--around EVENT_ID` returns up to 101 bounded chronological events centered on the hit (`--tail` caps
+at 100 for context). `--full EVENT_ID` returns one indexed event with text/diff caps lifted. Tool input
+caps remain. `--before` pages the same indexed session. These reads never follow a historical session.
+`--session` conflicts with `--follow`; `--around` conflicts with `--full`, `--follow` and `--before`
+(exit 2 `bad_args`). Unknown session/event/cursor uses `invalid_value`. `--around` without `--session`
+selects context in the current transcript. Existing tail/full/follow behavior stays compatible.
 
 **`wait <target> --until COND`** — block until the condition holds. Conditions: `idle` (activity idle), `ready` (idle, no dialog, no draft — the send gate), `exited` (pane dead or unit stopped/done/failed), `needs_you`, `answered` (all decisions the unit asked are answered). `--timeout` default 600. Emits `waiting` events. `data`: `{unit, until, met:true, activity, waited_s}`. On timeout: exit 5 `timeout` with `data.met:false` and the current activity.
 

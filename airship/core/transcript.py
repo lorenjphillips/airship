@@ -33,16 +33,36 @@ def _source(runtime, st, cache):
 
 
 def cmd_transcript(ctx: Ctx, a: argparse.Namespace) -> dict:
+    around = getattr(a, 'around', None)
+    session = getattr(a, 'session', None)
+    if around and (a.full or a.follow or a.before) or session and a.follow:
+        raise errors.usage('--around and --session are read-only context selectors', 'bad_args')
     if a.tail < 1:
         raise errors.usage('--tail must be positive', 'invalid_value')
     if a.full and (a.follow or a.before):
         raise errors.usage('--full cannot be combined with --follow or --before', 'bad_args')
+    if session:
+        from .search import _context
+        before_id = None
+        if a.before:
+            try:
+                before_sid, before_id = json.loads(base64.b64decode(a.before + '=' * (-len(a.before) % 4), altchars=b'-_', validate=True))
+                if before_sid != session or not isinstance(before_id, str):
+                    raise ValueError
+            except (ValueError, TypeError):
+                raise errors.usage('invalid transcript cursor', 'invalid_value') from None
+        runtime, events, older = _context(a.target, session, around or a.full, min(a.tail, 100), bool(a.full), before_id)
+        return {'unit': a.target, 'host': ctx.host_id, 'runtime': runtime, 'session_id': session,
+                'events': events,
+                'before': _cursor(session, events[0]['id']) if older and not a.full else None,
+                'cursor': _cursor(session, events[-1]['id'])}
     st = state.get(a.target)
     u = units._from_state(st) if st else units.find(a.target)
     st = st or u.to_json()
     runtime = runtimes.get(u.runtime) if u.runtime else None
     source_cache = {}
-    sid, path = _source(runtime, st, source_cache) if runtime else (None, None)
+    sid, path = ((session, runtime.transcript(session, st.get('dir') or '')) if session and runtime
+                 else _source(runtime, st, source_cache) if runtime else (None, None))
     data = {'unit': u.name, 'host': ctx.host_id, 'runtime': u.runtime, 'session_id': sid,
             'events': [], 'before': None, 'cursor': None}
     reader = Reader(path, runtime.transcript_parser(sid)) if path else None
@@ -51,6 +71,11 @@ def cmd_transcript(ctx: Ctx, a: argparse.Namespace) -> dict:
     events = list(reader.parser.events.values()) if reader else []
     end = _before(a.before, sid, events) if a.before else len(events)
     start = max(0, end - a.tail)
+    if around:
+        index = next((i for i, e in enumerate(events) if e['id'] == around), None)
+        if index is None:
+            raise errors.usage('unknown transcript event id', 'invalid_value')
+        start, end = max(0, index - min(a.tail, 100)//2), index + min(a.tail, 100)//2 + 1
     if a.full:
         selected = [e for e in events if e['id'] == a.full]
         if not selected:

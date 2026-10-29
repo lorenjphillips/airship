@@ -67,7 +67,12 @@ def rollout_path(session_id: str) -> str | None:
     if not isinstance(session_id, str) or not _ID.fullmatch(session_id):
         return None
     try:
-        files = [p for p in (_root() / "sessions").rglob("rollout-*-" + session_id + ".jsonl*") if p.is_file() and is_rollout(str(p))]
+        import time
+        from ..transcript import _files
+        deadline = time.monotonic() + 0.25
+        files = [p for directory in ("sessions", "archived_sessions")
+                 for p in _files(_root() / directory, deadline=deadline)
+                 if p.name.endswith((session_id + ".jsonl", session_id + ".jsonl.zst")) and is_rollout(str(p))]
         return str(max(files, key=lambda p: p.stat().st_mtime)) if files else None
     except OSError:
         return None

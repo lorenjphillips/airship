@@ -163,3 +163,18 @@ def read_jsonl(path: str | os.PathLike, *, limit: int | None = None) -> list[Any
         except ValueError:
             continue
     return out
+
+
+@contextlib.contextmanager
+def sqlite_index(path: str | os.PathLike):
+    """Private, transactional derived index. SQLite serializes writers with a bounded wait."""
+    import sqlite3
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    db = sqlite3.connect(p, timeout=0.25)
+    os.chmod(p, FILE_MODE)
+    try:
+        with db:
+            yield db
+    finally:
+        db.close()

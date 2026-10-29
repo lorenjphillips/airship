@@ -9,6 +9,7 @@ from __future__ import annotations
 
 
 import os
+import hashlib
 from typing import Callable
 
 from .. import errors, paths, store, util
@@ -35,10 +36,20 @@ def mutate(name: str, fn: Callable[[dict], dict | None]) -> dict:
     """Locked read-modify-write. `fn` may mutate in place (return None) or return a new dict."""
     def apply(cur):
         cur = cur if isinstance(cur, dict) else {}
+        previous = dict(cur)
         out = fn(cur)
         out = cur if out is None else out
         out.setdefault("name", name)
         out["updated"] = util.now()
+        # Retain ownership before a later refresh or close removes this state.
+        for source in (previous, out):
+            sid, rt = source.get("session_id"), source.get("runtime")
+            if sid and rt and not source.get("in_place"):
+                key = hashlib.sha256(f"{name}\0{rt}\0{sid}".encode()).hexdigest()
+                file = paths.transcript_refs() / (key + ".json")
+                if not file.exists():
+                    store.write_json(file, {"name": name, "runtime": rt, "session_id": sid,
+                                            "dir": source.get("dir", ""), "host": source.get("host")})
         return out
     return store.update_json(_path(name), apply, default={})
 

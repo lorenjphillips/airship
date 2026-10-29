@@ -258,6 +258,8 @@ a path under the home.
     prompts/  logs/
   decisions/<id>.json         one file per decision
   history/<id>.json           closed sessions (resumable)
+  transcripts/<digest>.json   retained unit/runtime/session ownership references
+  state/search.sqlite3        derived normalized transcript versions and search snapshots
   moves/                      <id>.src.json · <id>.dst.json · <id>.drive.json · <id>.events.jsonl ·
                               <id>/ (bundle or staged copy) · <id>.partial/ · <id>.lock · <id>.<op>.log ·
                               retained/<id>/
@@ -372,7 +374,7 @@ airship/
 | `paths.py` | `home() config_file() host_file() state_dir() start_counter() unit_dir(name) decisions_dir() history_dir() moves_dir() logs_dir() frameworks_dir() builtin_frameworks_dir() worktrees_dir() uploads_dir() mirrors_dir() repos_index() events_file() audit_file() bin_wrapper() zipapp() self_argv() ensure_layout()` |
 | `util.py` | `Proc(rc,out,err)`; `run(argv,*,timeout,input,env,cwd)`, `run_to(argv,path)`, `spawn_detached(argv,log_path)`, `now()`, `sleep(s)`, `log(msg)`, `one_line`, `safe_name`, `parse_tokens("350k"\|"70%")`, `iso_epoch`, `ago`, `version_tuple`, `sha256_file`, `path_digest` (content + mode, or `link:`), `tail_text` |
 | `secrets.py` | `validate_id`, `get`, `set_`, `remove`, `available`, `redact`: host-local Keychain/file credentials; values never enter argv or diagnostics |
-| `store.py` | `read_json(path, default)`, `write_json(path, data)` (fsync'd), `locked(path)` ctx manager, `update_json(path, fn)` (locked read-modify-write), `append_jsonl(path, obj)` |
+| `store.py` | `read_json(path, default)`, `write_json(path, data)` (fsync'd), `locked(path)` ctx manager, `update_json(path, fn)` (locked read-modify-write), `append_jsonl(path, obj)`; `sqlite_index(path)` (private transactional derived index, bounded writer wait) |
 | `model.py` | dataclasses shared by every module (each with `to_json/from_json`): `Caps`, `ROLE_PRESETS`, `PaneRow`, `Unit`, `UnitSpec`, `LaunchSpec`, `LaunchPlan`, `PaneView`, `Observation`, `Blocked`, `Activity`, `Decision`, `HistoryRecord`, `Check`, `Report`, `Capacity`, `Caller`, `HostConfig`, `Envelope`; constants `ROLES`, `ACTIVITIES`, `PERMISSION_MODES = ("ask","auto","unattended")` |
 | `context.py` | `Ctx(cfg, host_id, json, dry_run, forwarded, emit)` with cached `caller`, `fw`, `host` |
 
@@ -437,6 +439,7 @@ a `RuntimeCaps` flag.
 | `core/state.py` | `get(name)`, `update(name, **kw)`, `mutate(name, fn)`, `delete`, `rename`, `names()`; `lease(name, move_id, role, phase)`, `release_lease(name)`, `leased(name) -> dict\|None` |
 | `core/units.py` | `list_units(role=None, poll=None)`, `find(name)`, `start(ctx, spec, *, resume, prompt) -> Unit` (the single launch path, also used by restart, history resume, adopt reparent and move resume/rollback as `start(ctx, spec, resume=sid, prompt=…)`), `stop`, `restart`, `close`, `rename`, `set_auto`, `wait_until`, `peek`, `show`, `refuse_if_moving(u)`; `cmd_start cmd_stop cmd_restart cmd_close cmd_rename cmd_auto cmd_show cmd_peek cmd_wait cmd_attach cmd_lane_run cmd_set` |
 | `core/usage.py` | `host_usage(ctx)`, `cmd_usage`: local snapshots and retained session token totals |
+| `core/search.py` | `cmd_search`: bounded derived transcript index, immutable result snapshots and multi-host keyset pagination |
 | `core/transcript.py` | `cmd_transcript`: session-scoped pagination, full events and read-only incremental following |
 | `core/oneshot.py` | `airship exec`: headless agent step for runners (`--key` resumable, host permission policy applied, records `exec.json`, denials); `cmd_exec` |
 | `core/adopt.py` | `adopt(ctx, pane_ref, *, name, role, mode, wait, force) -> Unit` (in-place or reparent), `release(ctx, name)`; `cmd_adopt cmd_release` |

@@ -628,3 +628,18 @@ def _usage_duration(seconds):
 
 
 RENDERERS["usage"] = _usage
+
+
+def _search(data):
+    lines = [f"{r['host']}:{r['unit']} · {r['session_id']} · {r['event_id']}\n  {r['snippet']}" for r in data.get('results', [])]
+    if not data.get('complete', True):
+        lines.append('Indexing history; continue with --before.')
+    elif not lines:
+        lines.append('No matches.')
+    lines.extend(data.get('warnings', []))
+    if data.get('before'):
+        lines.append('Next: --before ' + data['before'])
+    return "\n".join(lines)
+
+
+RENDERERS['search'] = _search

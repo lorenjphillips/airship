@@ -174,3 +174,59 @@ def source_processes(runtime, state, cache, *, refresh=False):
         cache['tree_pids'] = [p['pid'] for p in tree]
         cache['process_key'] = key
     return cache.get('processes', [])
+
+
+def scan_records(path, offset, *, deadline, byte_limit=8 * 1024 * 1024):
+    """Bounded JSONL scan for the derived search index; yields offsets and native records.
+
+    A complete oversized line is skipped, with a sentinel, rather than allocated in memory.
+    Incomplete trailing lines are retried on the next read.
+    """
+    import time
+    with open(path, 'rb') as stream:
+        stream.seek(offset)
+        start = offset
+        while time.monotonic() < deadline and stream.tell() - start < byte_limit:
+            begin = stream.tell()
+            raw = stream.readline(4 * 1024 * 1024 + 1)
+            if not raw:
+                return
+            if len(raw) > 4 * 1024 * 1024:
+                # Keep a bounded allocation even for a corrupt giant record.
+                while raw and not raw.endswith(b'\n'):
+                    raw = stream.readline(65536)
+                    if time.monotonic() >= deadline:
+                        yield begin, stream.tell(), None
+                        return
+                yield begin, stream.tell(), None
+                continue
+            if not raw.endswith(b'\n'):
+                return
+            try:
+                record = json.loads(raw)
+            except (ValueError, UnicodeError):
+                record = None
+            yield begin, stream.tell(), record if isinstance(record, dict) else None
+
+
+def _files(root, *, deadline, depth=6):
+    """Bound native transcript discovery without following directory symlinks."""
+    import os
+    import time
+    from pathlib import Path
+    pending = [(root, depth)]
+    visited = 0
+    while pending and visited < 50000 and time.monotonic() < deadline:
+        directory, remaining = pending.pop()
+        try:
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    visited += 1
+                    if visited >= 50000 or time.monotonic() >= deadline:
+                        return
+                    if entry.is_dir(follow_symlinks=False) and remaining:
+                        pending.append((entry.path, remaining-1))
+                    elif entry.is_file(follow_symlinks=False):
+                        yield Path(entry.path)
+        except OSError:
+            continue

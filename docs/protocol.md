@@ -556,3 +556,21 @@ Error registry additions: usage `attachment_source_missing`, `attachment_type_un
 `attachment_range_invalid`, `attachment_changed`; refused `attachment_too_large`,
 `attachment_upload_failed`, `attachments_unsupported`, `attachment_images_unsupported`.
 All fields remain optional to readers. See `docs/spec/cli.md` §14 for delivery and receipt limits.
+
+### Conversation search and stable context anchors
+
+`search QUERY [UNIT] --host ID|all --limit 30 --before CURSOR --json` returns
+`data:{results,complete,before,cursor,warnings}`. Each hit carries `host`, `unit`, `runtime`,
+`session_id`, `event_id`, `ts`, `snippet` and `ranges` (half-open Unicode-scalar pairs in the snippet).
+Matching is literal, Unicode case-folded substring; results sort newest-first with stable anchor ties.
+`complete:false` means an index pass needs continuation: keep querying with `before`; no ranked results
+are returned until indexing finishes. Complete result pages pin indexed versions across appends;
+`before:null` ends the snapshot. Keep query and scope unchanged. All-host errors use the usual partial
+error envelope and retain successful results in `data`. See schema `search` and CLI spec for byte/time caps.
+
+Open a hit with `transcript UNIT --host ID --session SESSION_ID --around EVENT_ID --tail 40 --json`.
+It returns the normal chronological transcript page, including a `before` cursor, with context around
+the indexed event. Historical reads are read-only and never attach or resume the unit. The same
+session selector works with `--full` and `--before`, including closed units. Full content belongs to
+the indexed version; a new search refreshes it. Clients should display coverage warnings and indexing,
+empty, loading and error states and keep the original anchor when changing selection asynchronously.

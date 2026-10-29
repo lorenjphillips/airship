@@ -31,7 +31,7 @@ SCHEMA_NAMES: tuple[str, ...] = (
     "envelope", "event", "error-codes", "status", "host", "unit", "other", "decision", "history",
     "blocked", "check", "models", "models-defaults", "tiers", "roles", "framework-describe",
     "move-report", "move-result", "move-show", "manifest", "config", "framework", "hook-events",
-    "providers", "commands", "queue", "interrupt", "send", "unit-commands", "whoami", "audit", "transcript", "host-setup", "usage", "sign-in",
+    "providers", "commands", "queue", "interrupt", "send", "unit-commands", "whoami", "audit", "transcript", "search", "host-setup", "usage", "sign-in",
 )
 
 GROUPS: tuple[tuple[str, str], ...] = (
@@ -510,9 +510,17 @@ C("transcript", "Structured conversation events for a unit", [
     F("--tail", "last N events", type="int", default=200, metavar="N"),
     F("--before", "page before this opaque cursor", metavar="CURSOR"),
     B("--follow", "follow file growth until stdin closes or the session changes"),
+    F("--session", "read a retained session id", metavar="SESSION_ID"),
+    F("--around", "context centered on this event", metavar="EVENT_ID"),
     F("--full", "one event with untruncated text and diff", metavar="EVENT_ID"),
 ], "airship.core.transcript:cmd_transcript", scope="remote", streaming="--follow",
   reads_stdin=True, exits=(4, 7, 9), output="transcript")
+C("search", "Search retained conversation history, newest first", [
+    P("query", "literal case-insensitive substring"),
+    P("target", "unit name or host:unit (omit for all units)", nargs="?"),
+    F("--limit", "results per page (1–100)", type="int", default=30, metavar="N"),
+    F("--before", "continue this query with an opaque cursor", metavar="CURSOR"),
+], "airship.core.search:cmd_search", scope="fanout", host_flag="param", exits=(4, 5, 7, 8), output="search")
 C("wait", "Block until a unit reaches a condition", [
     UNIT_TARGET,
     F("--until", "condition", required=True,

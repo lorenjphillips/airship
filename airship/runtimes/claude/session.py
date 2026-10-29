@@ -34,7 +34,10 @@ def transcript(session_id: str, cwd: str) -> str | None:
     try:
         if p.is_file():
             return str(p)
-        matches = [p for p in (_root() / "projects").glob("*/" + glob.escape(session_id) + ".jsonl") if p.is_file()]
+        import time
+        from ..transcript import _files
+        matches = [p for p in _files(_root() / "projects", deadline=time.monotonic()+0.25, depth=1)
+                   if p.name == session_id + ".jsonl"]
         return str(max(matches, key=lambda f: f.stat().st_mtime)) if matches else None
     except OSError:
         return None
