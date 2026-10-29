@@ -42,7 +42,7 @@ machines you own, connected over plain ssh. No daemon, no relay, no account.
   only; any block is replaceable.
 - **Clients**: the macOS app, the Claude plugin/skill, scripts and other agents all call the
   same CLI. Nothing talks to tmux, ssh or the runtimes except the CLI (one exception: the app's
-  `--tmux-server` launchd helper, §4.5).
+  `--tmux-server` launchd helper, §4.5). The optional mobile HTTP adapter (§3.7) also calls the CLI.
 
 Names (fixed): brand **airship**; command `airship`; Python import package `airship`;
 distribution/PyPI/Homebrew name `agentairship`; home `~/.airship` (`AIRSHIP_HOME`); env prefix
@@ -89,8 +89,8 @@ distribution/PyPI/Homebrew name `agentairship`; home `~/.airship` (`AIRSHIP_HOME
 
 ## 3. Process model (no daemon)
 
-Work happens only in these execution contexts. None is long-lived except the tmux server and
-the panes it hosts.
+Work happens only in these execution contexts. None is long-lived except the tmux server,
+the panes it hosts and the explicitly started foreground mobile bridge (§3.7).
 
 ### 3.1 CLI invocation
 - `airship <cmd> …` parses via the catalog, builds `Ctx`, resolves the target host
@@ -164,6 +164,25 @@ All shared files are written under `fcntl.flock` via `store.py`. Lock scopes:
 Every operation reachable from more than one context (hook, tick, watcher, CLI, move job) is
 idempotent and re-checks state under the lock right before acting.
 
+### 3.7 Optional mobile bridge
+
+`airship mobile serve --operator --https-origin URL [--port N]` is an explicit opt-in
+exception to the short-lived CLI process model. It runs in the foreground on IPv4 loopback
+only, with no scheduler, service installation or automatic startup. A trusted HTTPS reverse
+proxy supplies TLS; the native client accepts HTTPS only and rejects redirects. The bridge
+stops on Ctrl-C or SIGTERM, draining bounded in-flight work. Its HTTP adapter lives at L7 in
+`cli/mobile.py` and invokes only five existing CLI operations in bounded subprocesses, with
+closed stdin, discarded stderr and no retries. It does not access runtimes directly or add
+core policy. The private runner seam supports tests with fake CLI results.
+
+Every request needs the 256-bit bearer credential in `mobile.token` (owner-only regular file,
+0600). The token never appears in events, envelopes, HTTP logs or subprocess arguments.
+Requests enforce the configured HTTPS authority or the exact loopback upstream authority,
+reject Origin and browser fetch metadata, and expose no CORS. Framing, bodies, subprocess
+output, deadlines and concurrency are bounded. The route contract and foreground setup are
+in `docs/mobile.md` and `docs/protocol.md` (Optional mobile HTTP transport). Agent callers must never start this bridge;
+managed callers are refused by the ordinary operator guard, even with `--operator`.
+
 ---
 
 ## 4. Transport and hosts
@@ -226,6 +245,7 @@ a path under the home.
   host.json                   this host: id, policy (permissions), inventory copy; written by the push
   install.json                every file airship wrote outside the home (reversed by uninstall)
   audit.jsonl                 operator actions (answer, dialog --choose, permission changes, …)
+  mobile.token                optional mobile bridge bearer credential (0600; never printed)
   events.jsonl                notification events with per-host `seq` (app, desktop, notify.command)
   run/                        ssh ControlMaster sockets (cm-%C); private sign-in input FIFOs (removed on completion)
   bin/airship                 sh wrapper (absolute python ≥3.12 + lib/airship.pyz)
@@ -373,7 +393,7 @@ airship/
 | Module | Public interface |
 |---|---|
 | `errors.py` | `EXIT: dict[str,int]`; `class AirshipError(kind, message, *, code=None, hint=None, details=None)` with `.exit_code`, `.to_json()`; helpers `usage() not_found() not_ready() refused() no_capacity() unreachable() ambiguous() internal() confirmation_required()` |
-| `paths.py` | `home() config_file() host_file() state_dir() start_counter() unit_dir(name) decisions_dir() history_dir() moves_dir() logs_dir() frameworks_dir() builtin_frameworks_dir() worktrees_dir() uploads_dir() mirrors_dir() repos_index() events_file() audit_file() bin_wrapper() zipapp() self_argv() ensure_layout()` |
+| `paths.py` | `home() config_file() host_file() mobile_token_file() state_dir() start_counter() unit_dir(name) decisions_dir() history_dir() moves_dir() logs_dir() frameworks_dir() builtin_frameworks_dir() worktrees_dir() uploads_dir() mirrors_dir() repos_index() events_file() audit_file() bin_wrapper() zipapp() self_argv() ensure_layout()` |
 | `util.py` | `Proc(rc,out,err)`; `run(argv,*,timeout,input,env,cwd)`, `run_to(argv,path)`, `spawn_detached(argv,log_path)`, `now()`, `sleep(s)`, `log(msg)`, `one_line`, `safe_name`, `parse_tokens("350k"\|"70%")`, `iso_epoch`, `ago`, `version_tuple`, `sha256_file`, `path_digest` (content + mode, or `link:`), `tail_text` |
 | `secrets.py` | `validate_id`, `get`, `set_`, `remove`, `available`, `redact`: host-local Keychain/file credentials; values never enter argv or diagnostics |
 | `store.py` | `read_json(path, default)`, `write_json(path, data)` (fsync'd), `locked(path)` ctx manager, `update_json(path, fn)` (locked read-modify-write), `append_jsonl(path, obj)`; `sqlite_index(path)` (private transactional derived index, bounded writer wait) |
@@ -502,6 +522,7 @@ a `RuntimeCaps` flag.
 | `cli/envelope.py` | `ok(command, host, data, warnings)`, `fail(command, host, err)`, `event(command, host, ev)`, `write(env, json_mode, renderer)` |
 | `cli/text.py` | `RENDERERS` (text mode: results to stdout; progress, warnings and errors to stderr; `cli.md` §1.3) |
 | `cli/guide.py` | `render(ctx, for_, fmt)` (`md \| skill \| agents-md`); `cmd_guide` |
+| `cli/mobile.py` | `cmd_mobile_serve(ctx, a)`; foreground loopback HTTP adapter with an injectable private bounded CLI runner (§3.7) |
 
 ### Data and repo-level files
 ```
@@ -596,12 +617,14 @@ and stub runtimes; the E2E matrix covers `default`, `none` and a deleted framewo
 2. **Python 3.12+, stdlib only.** No third-party imports anywhere in `airship/`. The zipapp must
    run from any cwd with the interpreter named in the wrapper.
 3. **No daemon.** New background work goes into the tick, a hook, or a detached helper that logs
-   to a file and is idempotent.
+   to a file and is idempotent. The explicit foreground mobile bridge (§3.7) is the opt-in
+   exception; it installs no service.
 4. **Never prompt, never block on a human.** No interactive step in any command except `attach`.
    Anything needing the operator becomes a decision, a `needs_you` state, a notification, or a
    refusal whose message is the explanation plus the exact command to run.
 5. **Envelope and exit codes.** Library code raises `AirshipError`; only `cli/main.py` prints or
-   exits. New error cases reuse an exit kind from §8.2 with a new `error.code`.
+   exits. The mobile adapter serializes the same envelopes to HTTP sockets, with no access log.
+   New error cases reuse an exit kind from §8.2 with a new `error.code`.
 6. **One catalog.** Every command, flag, `agent_safe` value and output schema is declared in
    `cli/catalog.py`. Help, `commands --json`, the guide and `docs/cli.md` are generated from it;
    the drift test fails otherwise.
@@ -626,6 +649,8 @@ and stub runtimes; the E2E matrix covers `default`, `none` and a deleted framewo
 13. **Testability seams.** Time, sleep, subprocess, tmux and transport go through `util`,
     `host.tmux`, and `transport` so the fakes can replace them. Only `paths`, `config`,
     `core.policy.caller` and `host.platform.setup_env` read `os.environ` for configuration.
+    The mobile adapter's private runner owns bounded subprocess I/O and copies the environment
+    only to identify its CLI children as app calls; it preserves caller identity hints.
 14. **Moves safety.** Never two live copies; the source keeps everything until the destination
     verifies; nothing changes before preflight passes; never push, never force-move a ref, never
     delete work that differs from what was verified.

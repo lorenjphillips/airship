@@ -1,0 +1,94 @@
+import Foundation
+
+// A complete in-memory path through the same HTTP client and wire decoding as a connection.
+// It never opens a socket, invokes the CLI, or persists credentials or messages.
+public actor DemoTransport: HTTPTransport {
+    private var offline = false
+    private var answered: Set<String> = []
+    private var messages: [String: [String]] = [:]
+
+    public init() {}
+    public func setOffline(_ value: Bool) { offline = value }
+    public nonisolated func cancel() {}
+
+    public func data(for request: URLRequest) async throws -> HTTPResult {
+        try Task.checkCancellation()
+        if offline { throw URLError(.notConnectedToInternet) }
+        let path = request.url?.path ?? ""
+        let command = path == "/v1/decisions" ? "decisions ls" : String(path.split(separator: "/").last ?? "")
+        guard request.value(forHTTPHeaderField: "Authorization") == "Bearer demo-only" else {
+            return try response(request, command: command, error: ["kind": "refused", "code": "operator_only", "message": "Connection refused"], status: 401)
+        }
+        switch (request.httpMethod, path) {
+        case ("GET", "/v1/status"):
+            return HTTPResult(data: try fixture("status"), response: HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        case ("GET", "/v1/decisions"):
+            return try response(request, command: command, data: ["decisions": try openDecisions()])
+        case ("GET", "/v1/peek"):
+            let target = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "target" }?.value ?? ""
+            guard try targetExists(target) else { return try notFound(request, command: command) }
+            let object = try JSONSerialization.jsonObject(with: fixture("peek")) as! [String: Any]
+            var payload = object["data"] as! [String: Any]
+            payload["unit"] = target.split(separator: ":").last.map(String.init)
+            payload["host"] = target.split(separator: ":").first.map(String.init)
+            let base = payload["lines"] as? [String] ?? []
+            payload["lines"] = Array((base + (messages[target] ?? [])).suffix(100))
+            return try response(request, command: command, data: payload)
+        case ("POST", "/v1/send"):
+            let body = try JSONDecoder().decode([String: String].self, from: request.httpBody ?? Data())
+            guard let target = body["target"], let text = body["text"], try targetExists(target) else { return try notFound(request, command: command) }
+            messages[target, default: []].append(contentsOf: ["", "> " + text, "Message queued for the next ready point."])
+            return try response(request, command: command, data: ["unit": target, "result": "queued", "reason": "busy", "bytes": text.utf8.count])
+        case ("POST", "/v1/answer"):
+            let body = try JSONDecoder().decode([String: String].self, from: request.httpBody ?? Data())
+            guard let id = body["id"], let host = body["host"], let text = body["text"],
+                  var decision = try openDecisions().first(where: { $0["id"] as? String == id && $0["host"] as? String == host }) else {
+                return try notFound(request, command: command)
+            }
+            if decision["status"] as? String == "moving" {
+                return try response(request, command: command, error: ["kind": "not_ready", "code": "decision_moving", "message": "Decision is moving", "hint": "Answer after the move finishes."])
+            }
+            answered.insert("\(host):\(id)")
+            decision["status"] = "answered"
+            decision["answer"] = text
+            return try response(request, command: command, data: ["decision": decision, "delivery": "queued", "reason": "busy"])
+        default:
+            return try notFound(request, command: command)
+        }
+    }
+
+    private func fixture(_ name: String) throws -> Data {
+        guard let url = Bundle.module.url(forResource: name, withExtension: "json") else {
+            throw MobileError(.invalidResponse, "Demo fixture unavailable")
+        }
+        return try Data(contentsOf: url)
+    }
+
+    private func openDecisions() throws -> [[String: Any]] {
+        let object = try JSONSerialization.jsonObject(with: fixture("decisions")) as! [String: Any]
+        let data = object["data"] as! [String: Any]
+        return (data["decisions"] as! [[String: Any]]).filter {
+            !answered.contains("\($0["host"] as? String ?? ""):\($0["id"] as? String ?? "")")
+        }
+    }
+
+    private func targetExists(_ target: String) throws -> Bool {
+        let envelope = try JSONDecoder().decode(Envelope<StatusData>.self, from: fixture("status"))
+        return envelope.data?.hosts?.contains { host in
+            host.units?.contains { $0.reference(on: host.id ?? "")?.id == target } == true
+        } == true
+    }
+
+    private func notFound(_ request: URLRequest, command: String) throws -> HTTPResult {
+        try response(request, command: command, error: ["kind": "not_found", "code": "unit_not_found", "message": "No longer available"])
+    }
+
+    private func response(_ request: URLRequest, command: String, data: [String: Any]? = nil,
+                          error: [String: String]? = nil, status: Int = 200) throws -> HTTPResult {
+        var object: [String: Any] = ["schema": "airship/v1", "ok": error == nil, "command": command, "host": "workshop", "warnings": []]
+        object["data"] = data ?? NSNull() as Any
+        if let error { object["error"] = error }
+        return HTTPResult(data: try JSONSerialization.data(withJSONObject: object),
+                          response: HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!)
+    }
+}

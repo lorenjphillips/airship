@@ -1,0 +1,32 @@
+{
+  "schema": "airship/v1",
+  "ok": true,
+  "command": "decisions ls",
+  "host": "workshop",
+  "warnings": [],
+  "data": {
+    "decisions": [
+      {
+        "id": "d-a1b2c3d4e5f6",
+        "host": "workshop",
+        "asker": {"kind": "unit", "unit": "planner"},
+        "status": "open",
+        "question": "Keep the search change behind a flag?",
+        "recommendation": "Yes, keep it off until the checks pass.",
+        "options": ["Enable it now", "Leave it out"],
+        "context": "The implementation is ready. The larger test suite is still running."
+      },
+      {
+        "id": "d-123456abcdef",
+        "host": "workshop",
+        "asker": {"kind": "unit", "unit": "planner"},
+        "status": "moving",
+        "moving_to": "build-box",
+        "question": "Keep the larger cache?",
+        "recommendation": "Keep the existing limit.",
+        "options": ["Increase the limit"],
+        "context": "This decision can be answered when the move finishes."
+      }
+    ]
+  }
+}

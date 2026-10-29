@@ -59,6 +59,11 @@ def run_dir() -> Path:
     return home() / "run"
 
 
+def mobile_token_file() -> Path:
+    """Operator-owned bearer credential for the optional foreground mobile bridge."""
+    return home() / "mobile.token"
+
+
 def state_dir() -> Path:
     return home() / "state"
 

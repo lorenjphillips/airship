@@ -42,6 +42,11 @@ shared keyboard action table. Build bundles with `--no-open` and a temporary
 `AIRSHIP_APP_DEST`; do not replace an installed app or change login services during tests.
 See [app/AGENTS.md](app/AGENTS.md) for preview commands and GUI-only tests.
 
+For the iOS companion, run `python3 ios/Scripts/check.py`. It checks the Swift core with
+fake networking and credentials, plus project metadata, without a simulator. Native iOS
+compilation and device layout checks require the SDK listed in the
+[iOS guide](docs/mobile-ios.md); the core check does not replace them.
+
 Keep examples synthetic. Run scrub before sharing patches; use the public contributor
 identity configured in `tests/scrub/identity.json` for commit metadata. Do not weaken
 scrub rules to admit private information. Include the problem, resulting behavior,

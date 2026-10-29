@@ -8,7 +8,7 @@ SPEC_PATHS = """
 guide|commands|unit-commands|help|schema|whoami|version|doctor|init|uninstall|tour|host setup-prompt|host propose|host approve|host add|host ls|host show|
 host check|host deploy|host set|host permissions|host rm|config get|config set|config unset|
 config push|config validate|repo ls|repo trust|repo untrust|skill install|server status|
-server ensure|server rehost|runtimes ls|runtimes sign-in|runtimes sign-in-status|models ls|models defaults|models use|models ctx|providers add|providers ls|providers rm|providers key|providers test|providers models|_provider-exec|tiers ls|
+server ensure|server rehost|mobile serve|runtimes ls|runtimes sign-in|runtimes sign-in-status|models ls|models defaults|models use|models ctx|providers add|providers ls|providers rm|providers key|providers test|providers models|_provider-exec|tiers ls|
 role ls|framework ls|framework show|framework describe|framework use|framework new|
 framework eject|framework diff|framework validate|framework settings|usage|status|ls|show|peek|transcript|search|wait|
 history ls|decisions ls|decisions get|decisions resolve|dialog|start|adopt|release|send|interrupt|queue ls|queue cancel|queue edit|queue reorder|upload|attach|stop|restart|
@@ -60,7 +60,7 @@ class TestCatalog(unittest.TestCase):
         expected = {"answer": None, "dialog": "--choose", "host set": "--permissions",
                     "init": "--permissions!=ask", "host add": "--permissions!=ask",
                     "move rollback": "--dest-down", "evacuate": "--when=now",
-                    "repo trust": None, "uninstall": None}
+                    "repo trust": None, "uninstall": None, "mobile serve": None}
         for path, cond in expected.items():
             c = catalog.find(path)
             with self.subTest(command=path):
@@ -84,7 +84,7 @@ class TestCatalog(unittest.TestCase):
     def test_streaming_and_envelope_flags(self):
         streaming = {c.name for c in catalog.COMMANDS if c.streaming}
         self.assertEqual(streaming, {"move", "evacuate", "status", "tour", "adopt", "wait",
-                                     "move wait", "transcript"})
+                                     "move wait", "transcript", "mobile serve"})
         self.assertEqual(catalog.find("status").streaming, "--watch")
         no_env = {c.name for c in catalog.COMMANDS if not c.envelope}
         self.assertEqual(no_env, {"hook", "attach", "_move send", "_stub-tui", "_provider-exec"})

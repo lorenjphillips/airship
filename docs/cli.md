@@ -683,6 +683,29 @@ JSON schema: `airship schema host`; data reference `#/$defs/data_server_rehost`.
 |---|---|
 | `owner` | who hosts the server |
 | `--app` | with `app`: the Airship.app bundle to use instead of the Applications folders |
+### `mobile serve`
+
+Serve the mobile companion through a trusted HTTPS proxy (foreground).
+
+```text
+airship mobile serve --https-origin URL [--port N] [--operator]
+```
+
+Effects: write. Agent safe: no. Scope: local.
+
+Exits: 0, 1, 2, 6, 7.
+
+`--host`: unsupported. `--dry-run`: accepted.
+
+Operator only: always.
+
+JSON schema: `airship schema mobile`; data reference `#/$defs/data_mobile_serve`.
+
+| Argument | Meaning |
+|---|---|
+| `--https-origin` | trusted HTTPS origin (no path) |
+| `--port` | loopback HTTP port |
+| `--operator` | confirm an operator action from an external caller |
 
 ## Models and frameworks
 

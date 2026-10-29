@@ -1,0 +1,20 @@
+{
+  "schema": "airship/v1",
+  "ok": true,
+  "command": "peek",
+  "host": "workshop",
+  "warnings": [],
+  "data": {
+    "activity": "working",
+    "lines": [
+      "Reviewing the search changes",
+      "",
+      "  ✓ Query matching",
+      "  ✓ Keyboard navigation",
+      "  ✓ Empty results",
+      "",
+      "The focused checks passed.",
+      "Running the remaining checks before wrapping up."
+    ]
+  }
+}

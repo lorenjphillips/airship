@@ -1,0 +1,88 @@
+import Foundation
+
+struct CheckFailure: Error, CustomStringConvertible {
+    let description: String
+    init(_ message: String, file: StaticString = #fileID, line: UInt = #line) {
+        description = "\(file):\(line): \(message)"
+    }
+}
+
+func expectEqual<T: Equatable>(_ actual: T, _ expected: T,
+                               file: StaticString = #fileID, line: UInt = #line) throws {
+    guard actual == expected else { throw CheckFailure("Expected \(expected), received \(actual)", file: file, line: line) }
+}
+func expectTrue(_ value: Bool, file: StaticString = #fileID, line: UInt = #line) throws {
+    guard value else { throw CheckFailure("Expected true", file: file, line: line) }
+}
+func expectFalse(_ value: Bool, file: StaticString = #fileID, line: UInt = #line) throws {
+    guard !value else { throw CheckFailure("Expected false", file: file, line: line) }
+}
+func expectNil<T>(_ value: T?, file: StaticString = #fileID, line: UInt = #line) throws {
+    guard value == nil else { throw CheckFailure("Expected nil", file: file, line: line) }
+}
+func expectThrows<T>(_ expression: @autoclosure () throws -> T, _ message: String = "", file: StaticString = #fileID, line: UInt = #line) throws {
+    do { _ = try expression() } catch { return }
+    throw CheckFailure("Expected an error. \(message)", file: file, line: line)
+}
+func require<T>(_ value: T?, file: StaticString = #fileID, line: UInt = #line) throws -> T {
+    guard let value else { throw CheckFailure("Required a value", file: file, line: line) }
+    return value
+}
+func fail(_ message: String, file: StaticString = #fileID, line: UInt = #line) throws -> Never {
+    throw CheckFailure(message, file: file, line: line)
+}
+
+@main
+struct MobileChecks {
+    @MainActor
+    static func main() async throws {
+        var failures: [String] = []
+        var passed = 0
+        func run(_ name: String, _ test: () async throws -> Void) async {
+            do { try await test(); passed += 1; print("PASS \(name)") }
+            catch { failures.append(name); print("FAIL \(name): \(error)") }
+        }
+        let client = ClientTests()
+        await run("connection validation", client.testConnectionRejectsInsecureAndAmbiguousAddresses)
+        await run("routes and verbatim bodies", client.testOnlyAgreedRoutesAndVerbatimBodies)
+        await run("tolerant wire models", client.testTolerantModelsAndQualifiedTargets)
+        await run("partial status", client.testPartialStatusRemainsUsable)
+        await run("server refusal and redaction", client.testServerRefusalRetainsMessageHintAndCodeWithoutSecret)
+        await run("redirect refusal", client.testEveryRedirectIsRefusedAndWritesAreNeverRetried)
+        await run("uncertain writes without retry", client.testUnknownWriteOutcomeDoesNotRetry)
+        await run("response validation", client.testReadRejectsWrongSchemaOriginAndOversizedResponse)
+        await run("input validation before request", client.testValidationDoesNotIssueARequest)
+        await run("bridge UTF-8 text boundary", client.testBridgeTextLimitAcceptsExactUTF8Boundary)
+        await run("answer receipt identity and delivery", client.testAnswerRequiresMatchingAnsweredDecisionAndKnownDelivery)
+        await run("ephemeral session and redirect delegate", client.testSessionDisablesPersistenceAndDelegateNeverFollowsRedirects)
+        await run("interactive demo and offline", client.testDemoExercisesReadsWritesAndOfflineWithoutServices)
+        let keychain = KeychainTests()
+        await run("device-only Keychain attributes", keychain.testDeviceOnlyStorageRoundTripAndExplicitRemoval)
+        await run("Keychain failure without fallback", keychain.testLockedKeychainNeverFallsBackOrDeletesOldCredentials)
+        let store = StoreTests()
+        await run("demo isolation and offline snapshot", store.testDemoDoesNotReadOrWriteCredentialsAndRetainsOfflineSnapshot)
+        await run("connection and credential failures", store.testConnectFailureAndCredentialFailureDoNotEstablishConnection)
+        await run("connection generation replacement", store.testOldConnectCannotReplaceNewConnectionOrSaveOldToken)
+        await run("late status and output after disconnect", store.testDisconnectRejectsLateStatusAndOutput)
+        await run("foreground write cancellation without replay", store.testForegroundTransitionCancelsWriteAndNeverReplaysIt)
+        await run("cancelled reads release loading state", store.testCancelledReadTasksReleaseLoadingFlags)
+        await run("inbox failure disables answers", store.testInboxFailureKeepsDecisionsVisibleButDisablesAnswers)
+        await run("verbatim recommendation and queue receipt", store.testAnswerUsesExactRecommendationAndReportsQueuedDelivery)
+        await run("failed credential removal and retry", store.testFailedForgetClosesConnectionAndOffersExplicitRetry)
+        await run("older inbox read after answer", store.testOlderInboxReadCannotResurrectAcknowledgedAnswer)
+        await run("duplicate send suppression", store.testDuplicateSendWhilePendingIsNotSubmitted)
+        await run("cancelled connect cleanup", store.testCancelledConnectDoesNotPersistCredentialsOrStayConnecting)
+        await run("detail selection polling ownership", store.testOldDetailCannotClearNewDetailPollingForSameSession)
+        await run("connection-scoped drafts across selections", store.testDraftsSurviveSelectionChangesAndAreScopedToConnectionAndWriteKey)
+        await run("slow send exact UTF-8 draft clearing", store.testSlowSendClearsOnlyExactSubmittedUTF8Draft)
+        await run("slow answer draft preservation", store.testSlowAnswerPreservesNewerDraftAndClearsOnlySubmittedDraft)
+        await run("failed and uncertain draft recovery", store.testFailedAndUncertainWritesKeepDraftsAndRequireExplicitRecovery)
+        await run("late write after connection replacement", store.testLateWriteCannotClearReplacementConnectionDraft)
+        await run("partial inbox retention and recovery", store.testPartialInboxRetainsFailedHostAndOnlyPausesItsAnswers)
+        await run("unreachable host cached state and write gating", store.testUnreachableHostKeepsCachedSessionsAndDisablesWrites)
+        await run("current uncertain answer retains draft and card", store.testCurrentUnknownAnswerRetainsDraftAndCardWithoutReplay)
+        await run("queued answer later becomes unknown", store.testQueuedAnswerCanReturnAsUnknownWithoutEnablingAnswer)
+        print("\(passed) checks passed; \(failures.count) failed")
+        if !failures.isEmpty { throw CheckFailure("Failed: " + failures.joined(separator: ", ")) }
+    }
+}

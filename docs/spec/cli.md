@@ -58,7 +58,7 @@ Accepted by every command (the catalog marks the few where one is meaningless; p
 | `AIRSHIP_UNIT` | Set by airship in every pane it launches. A launch hint for caller identity (§4.1); never trusted alone for operator checks. |
 | `AIRSHIP_FORWARDED=1` | Set on forwarded calls. Disables forwarding and fan-out. |
 | `AIRSHIP_CALLER` | Set by the invoking host on forwarded calls: the caller object it resolved (JSON). Used for policy, audit and asker identity on the receiving host (§4.4). |
-| `AIRSHIP_CLIENT` | `app` when the macOS app spawned the call (default `cli`). Forwarded to remote hosts. Recorded in audit and `answered_by`; an `app` client reading `status` updates `state/app_seen.json` (desktop-notification rule, `tmux-and-decisions.md` §5.2). |
+| `AIRSHIP_CLIENT` | `app` when the macOS app or mobile bridge spawned the call (default `cli`). Forwarded to remote hosts. Recorded in audit and `answered_by`; an `app` client reading `status` updates `state/app_seen.json` (desktop-notification rule, `tmux-and-decisions.md` §5.2). |
 | `AIRSHIP_TMUX_SOCKET` | Override the managed socket name (test harnesses, or a second install on one machine). |
 | `AIRSHIP_TEST_NO_SERVICES=1` | Refuses scheduler/service registration and removal; deploy initializes with `--no-scheduler`. The harness preserves this even when runtime-test flags are cleared. |
 | `AIRSHIP_TEST=1` | Enables the `stub` runtime and the test seams (`AIRSHIP_MOVE_FAULT`, `AIRSHIP_TICK_NOW`); disables native service registration. Never set in production. |
@@ -102,7 +102,7 @@ Every field in `data` is optional to readers: clients (the app, `Model.swift`) m
 
 ### 2.4 Streaming commands
 
-`move`, `evacuate`, `status --watch`, `tour`, `adopt --wait`, `wait`, `move wait` and `transcript --follow` emit progress in JSON mode as **one event line per step**, then the final envelope:
+`move`, `evacuate`, `status --watch`, `tour`, `adopt --wait`, `wait`, `move wait`, `transcript --follow` and `mobile serve` emit progress in JSON mode as **one event line per step**, then the final envelope:
 
 ```json
 {"schema":"airship/v1","command":"move","host":"studio","event":{"ts":1792000041,"type":"phase","phase":"transfer","host":"box-a","msg":"1.8 MB"}}
@@ -159,9 +159,9 @@ Each code belongs to exactly one kind. Tests assert the mapping.
 | `usage` | `bad_args`, `confirmation_required`, `operator_flag_required`, `as_required`, `invalid_effort`, `invalid_ctx_limit`, `invalid_name`, `invalid_ref`, `reserved_name`, `field_too_long`, `no_tty`, `unknown_key`, `invalid_value`, `role_requires_reparent`, `stub_disabled`, `config_invalid`, `config_version`, `upload_source_missing`, `invalid_provider`, `attachment_source_missing`, `attachment_type_unsupported`, `attachment_range_invalid`, `attachment_changed` |
 | `not_found` | `unit_not_found`, `host_not_found`, `pane_not_found`, `decision_not_found`, `move_not_found`, `history_not_found`, `role_not_found`, `tier_not_found`, `runtime_not_installed`, `provider_not_found`, `queue_message_not_found` |
 | `not_ready` | `busy`, `dialog_open`, `draft_in_input`, `not_running`, `not_submitted`, `starting`, `refreshing`, `unit_moving`, `decision_moving`, `idle_timeout`, `blocked_wait`, `move_cancelled`, `dialog_changed`, `dialog_closed`, `dialog_unconfirmed`, `dialog_unanswerable`, `timeout`, `not_answered`, `sign_in_changed`, `queue_changed`, `queue_delivering`, `interrupt_timeout`, `decision_delivery_unknown`, `decision_not_unknown` |
-| `refused` | `operator_only`, `lane_cannot_ask`, `ask_cap`, `ask_cap_host`, `answer_forgery`, `outbox_full`, `not_managed`, `not_adoptable`, `permissions_exceed_host`, `needs_unattended`, `requirement_missing`, `role_refused`, `role_not_accepted`, `preflight_failed`, `single_host`, `past_freeze`, `nested_attach`, `protected_key`, `not_controller`, `version_skew`, `runtime_logged_out`, `exec_outside_runner`, `already_exists`, `already_answered`, `no_refresh_cap`, `host_has_units`, `units_running`, `upload_too_large`, `sign_in_unsupported`, `provider_unsupported`, `provider_key_missing`, `provider_secret_unavailable`, `provider_in_use`, `provider_request_failed`, `provider_unavailable`, `interrupt_unsupported`, `attachment_too_large`, `attachment_upload_failed`, `attachments_unsupported`, `attachment_images_unsupported` |
+| `refused` | `operator_only`, `lane_cannot_ask`, `ask_cap`, `ask_cap_host`, `answer_forgery`, `outbox_full`, `not_managed`, `not_adoptable`, `permissions_exceed_host`, `needs_unattended`, `requirement_missing`, `role_refused`, `role_not_accepted`, `preflight_failed`, `single_host`, `past_freeze`, `nested_attach`, `protected_key`, `not_controller`, `version_skew`, `runtime_logged_out`, `exec_outside_runner`, `already_exists`, `already_answered`, `no_refresh_cap`, `host_has_units`, `units_running`, `upload_too_large`, `sign_in_unsupported`, `provider_unsupported`, `provider_key_missing`, `provider_secret_unavailable`, `provider_in_use`, `provider_request_failed`, `provider_unavailable`, `interrupt_unsupported`, `attachment_too_large`, `attachment_upload_failed`, `attachments_unsupported`, `attachment_images_unsupported`, `mobile_unauthorized`, `mobile_request_refused`, `mobile_token_invalid` |
 | `no_capacity` | `no_capacity` |
-| `unreachable` | `unreachable` |
+| `unreachable` | `unreachable`, `mobile_outcome_unknown` |
 | `partial` | `partial`, `stale_hosts` |
 | `ambiguous` | `ambiguous` |
 | `rolled_back` | `move_rolled_back` |
@@ -306,6 +306,7 @@ Setup
   server status                                                                        [R]
   server ensure                                                                        [W]
   server rehost app|launchd|systemd|cli [--app PATH]                                                [W]*
+  mobile serve --https-origin URL [--port N] [--operator]                              [W]! streaming
 
 Models and frameworks
   runtimes ls                                                                          [R] remote
@@ -516,6 +517,24 @@ copy the app to Applications first. App hosting uses `<bundle id>.tmux`, normall
 `party.airship.app.tmux`; CLI launchd hosting uses `party.airship.tmux`. Reinstall
 retires legacy labels before installing replacements only when the managed server
 is stopped; otherwise `services_pending` records the deferred migration.
+
+**`mobile serve`** — explicitly start the optional mobile companion bridge in the foreground.
+Requires `--operator`; managed callers and forwarded starts are refused. `--https-origin URL`
+is the trusted reverse proxy's HTTPS origin, without a path or credentials. `--port N` defaults
+to 8765; the bind address is always `127.0.0.1`. `--host` is rejected. `--dry-run` returns the
+plan without creating a credential or opening a socket.
+- A missing `mobile.token` under `$AIRSHIP_HOME` is generated with 256 bits of entropy and mode
+  0600. Existing unsafe or invalid files exit 6 `mobile_token_invalid`. No token is printed.
+- A startup event contains only the loopback address, HTTPS origin and token file path. Ctrl-C
+  or SIGTERM stops the bridge, with exit 130; no service is installed or restarted.
+- Only status, decisions, peek, queued send and single text answer routes are exposed. CLI
+  policies remain authoritative. HTTP responses use `airship/v1` envelopes. Authentication
+  failures use `mobile_unauthorized`; forbidden browser/Host requests use `mobile_request_refused`.
+  A lost, timed-out, oversized or malformed CLI result uses exit kind `unreachable`, code
+  `mobile_outcome_unknown`, with `details:{outcome:"unknown",retry:false}`. A write may already
+  have happened: clients must inspect state and never retry or replay it automatically.
+- `data` (dry-run): `{bind, port, https_origin, token_file, foreground:true}`. Setup, route
+  schemas, limits and proxy requirements: `docs/mobile.md`, `airship schema mobile`.
 
 ### 6.2 Permission modes
 
@@ -1032,7 +1051,7 @@ Managed units learn about it through their brief (all runtimes) and, for hook ru
 
 `schema` with no name: `data`: `{schemas:[name]}`. `schema <name>`: `data` is the JSON Schema (draft 2020-12) document; `--raw` prints the bare document with no envelope.
 
-Names: `envelope`, `event`, `error-codes`, `status`, `host`, `unit`, `other`, `decision`, `history`, `blocked`, `check`, `models`, `models-defaults`, `tiers`, `roles`, `framework-describe`, `move-report`, `move-result`, `move-show`, `manifest`, `config`, `framework`, `hook-events`, `commands`, `whoami`, `audit`. Every read command's `output_schema` is one of these; `tests/test_contract.py` validates real outputs against them.
+Names: `envelope`, `event`, `error-codes`, `status`, `host`, `unit`, `other`, `decision`, `history`, `blocked`, `check`, `models`, `models-defaults`, `tiers`, `roles`, `framework-describe`, `move-report`, `move-result`, `move-show`, `manifest`, `config`, `framework`, `hook-events`, `commands`, `whoami`, `audit`, `mobile`. Every read command's `output_schema` is one of these; `tests/test_contract.py` validates real outputs against them.
 
 ### 7.4 `whoami`
 

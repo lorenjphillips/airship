@@ -69,7 +69,7 @@ LAYOUT: frozenset[str] = frozenset({
     "airship.moves.evacuate", "airship.moves.gc", "airship.install", "airship.install.init",
     "airship.install.host_setup", "airship.install.doctor", "airship.install.uninstall", "airship.install.hosts",
     "airship.install.skill", "airship.install.tour", "airship.cli", "airship.cli.catalog",
-    "airship.cli.main", "airship.cli.envelope", "airship.cli.text", "airship.cli.guide",
+    "airship.cli.main", "airship.cli.envelope", "airship.cli.text", "airship.cli.guide", "airship.cli.mobile",
     "airship.data", "airship.secrets", "airship.core.providers", "airship.runtimes.codex.providers",
 })
 

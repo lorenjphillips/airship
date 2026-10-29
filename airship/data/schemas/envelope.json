@@ -209,7 +209,11 @@
             "framework_hook_failed",
             "framework_checks_failed",
             "internal",
-            "not_implemented"
+            "not_implemented",
+            "mobile_unauthorized",
+            "mobile_request_refused",
+            "mobile_token_invalid",
+            "mobile_outcome_unknown"
           ]
         },
         "message": {
@@ -244,6 +248,8 @@
             "model_unverified",
             "effort_clamped",
             "permissions_degraded",
+            "hooks_unavailable",
+            "session_missing",
             "policy_stale",
             "config_stale",
             "as_ignored",

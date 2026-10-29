@@ -150,3 +150,5 @@ jobs:
         working-directory: app
       - run: swift test --skip TerminalClipboardTests
         working-directory: app
+      - name: iOS core and project checks
+        run: python3 ios/Scripts/check.py

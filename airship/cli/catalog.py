@@ -31,7 +31,7 @@ SCHEMA_NAMES: tuple[str, ...] = (
     "envelope", "event", "error-codes", "status", "host", "unit", "other", "decision", "history",
     "blocked", "check", "models", "models-defaults", "tiers", "roles", "framework-describe",
     "move-report", "move-result", "move-show", "manifest", "config", "framework", "hook-events",
-    "providers", "commands", "queue", "interrupt", "send", "unit-commands", "whoami", "audit", "transcript", "search", "host-setup", "usage", "sign-in",
+    "providers", "commands", "queue", "interrupt", "send", "unit-commands", "whoami", "audit", "transcript", "search", "host-setup", "usage", "sign-in", "mobile",
 )
 
 GROUPS: tuple[tuple[str, str], ...] = (
@@ -370,6 +370,12 @@ C("server rehost", "Change what hosts the managed tmux server", [
     P("owner", "who hosts the server", choices=("app", "launchd", "systemd", "cli")),
     F("--app", "with `app`: the Airship.app bundle to use instead of the Applications folders", type="path", metavar="PATH"),
 ], "airship.host.server:cmd_server_rehost", effects="write", agent_safe=False, exits=(6,), output="host")
+C("mobile serve", "Serve the mobile companion through a trusted HTTPS proxy (foreground)", [
+    F("--https-origin", "trusted HTTPS origin (no path)", required=True, metavar="URL"),
+    F("--port", "loopback HTTP port", type="int", default=8765, metavar="N"),
+    OPERATOR,
+], "airship.cli.mobile:cmd_mobile_serve", effects="write", agent_safe=False,
+  operator_only=True, operator_flag=True, host_flag="none", exits=(6, 7), streaming=True, output="mobile")
 
 # ---------------------------------------------------------------------------------------------
 # Models and frameworks

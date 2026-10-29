@@ -138,7 +138,11 @@
         "framework_hook_failed",
         "framework_checks_failed",
         "internal",
-        "not_implemented"
+        "not_implemented",
+        "mobile_unauthorized",
+        "mobile_request_refused",
+        "mobile_token_invalid",
+        "mobile_outcome_unknown"
       ]
     }
   },
@@ -264,13 +268,17 @@
       "attachment_too_large",
       "attachment_upload_failed",
       "attachments_unsupported",
-      "attachment_images_unsupported"
+      "attachment_images_unsupported",
+      "mobile_unauthorized",
+      "mobile_request_refused",
+      "mobile_token_invalid"
     ],
     "no_capacity": [
       "no_capacity"
     ],
     "unreachable": [
-      "unreachable"
+      "unreachable",
+      "mobile_outcome_unknown"
     ],
     "partial": [
       "partial",

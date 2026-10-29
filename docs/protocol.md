@@ -141,9 +141,9 @@ fields `x-exit`, `x-codes`, `x-warnings`):
 | `usage` | `bad_args` `confirmation_required` `operator_flag_required` `as_required` `invalid_effort` `invalid_ctx_limit` `invalid_name` `invalid_ref` `reserved_name` `field_too_long` `no_tty` `unknown_key` `invalid_value` `role_requires_reparent` `stub_disabled` `config_invalid` `config_version` `upload_source_missing` `invalid_provider` |
 | `not_found` | `unit_not_found` `host_not_found` `pane_not_found` `decision_not_found` `move_not_found` `history_not_found` `role_not_found` `tier_not_found` `runtime_not_installed` `provider_not_found` |
 | `not_ready` | `busy` `dialog_open` `draft_in_input` `not_running` `not_submitted` `starting` `refreshing` `unit_moving` `decision_moving` `idle_timeout` `blocked_wait` `move_cancelled` `dialog_changed`, `dialog_closed`, `dialog_unconfirmed`, `dialog_unanswerable` `timeout` `not_answered` `sign_in_changed` `decision_delivery_unknown` `decision_not_unknown` |
-| `refused` | `operator_only` `lane_cannot_ask` `ask_cap` `ask_cap_host` `answer_forgery` `outbox_full` `not_managed` `not_adoptable` `permissions_exceed_host` `needs_unattended` `requirement_missing` `role_refused` `role_not_accepted` `preflight_failed` `single_host` `past_freeze` `nested_attach` `protected_key` `not_controller` `version_skew` `runtime_logged_out` `exec_outside_runner` `already_exists` `already_answered` `no_refresh_cap` `host_has_units` `units_running` `upload_too_large` `sign_in_unsupported` `provider_unsupported` `provider_key_missing` `provider_secret_unavailable` `provider_in_use` `provider_request_failed` `provider_unavailable` |
+| `refused` | `operator_only` `lane_cannot_ask` `ask_cap` `ask_cap_host` `answer_forgery` `outbox_full` `not_managed` `not_adoptable` `permissions_exceed_host` `needs_unattended` `requirement_missing` `role_refused` `role_not_accepted` `preflight_failed` `single_host` `past_freeze` `nested_attach` `protected_key` `not_controller` `version_skew` `runtime_logged_out` `exec_outside_runner` `already_exists` `already_answered` `no_refresh_cap` `host_has_units` `units_running` `upload_too_large` `sign_in_unsupported` `provider_unsupported` `provider_key_missing` `provider_secret_unavailable` `provider_in_use` `provider_request_failed` `provider_unavailable` `mobile_unauthorized` `mobile_request_refused` `mobile_token_invalid` |
 | `no_capacity` | `no_capacity` |
-| `unreachable` | `unreachable` |
+| `unreachable` | `unreachable` `mobile_outcome_unknown` |
 | `partial` | `partial` `stale_hosts` |
 | `ambiguous` | `ambiguous` |
 | `rolled_back` | `move_rolled_back` |
@@ -600,3 +600,43 @@ Decision native delivery persists `status:delivery_unknown`, `delivered:false` b
 Both ticks, status, decision reads and submit hooks reconcile late confirmation without input against a saved host-local attempt. Runtime, pane/socket/process, launch/start and session must match. Exact submit-hook prompt text, an exact native transcript user event (whole batch text, timestamp no earlier than one second before input for native precision), or the adapter's existing submit signal confirms delivery. The generic signal is eligible only before another native input attempt supersedes it, and cannot borrow an unrelated hook prompt's timestamp. Exact transcript evidence remains eligible afterwards. Confirmation clears `delivery_hint`, `delivery_error` and `delivery_pending`, and removes the decision from `status.decisions[]`; clients remove the Check Terminal card on that frame. Legacy unknown records without attempt metadata require explicit resolution.
 
 `decisions resolve <id> --operator` closes uncertainty as `resolved` with `resolved_at`, retains `delivered:false`, and sends no input. It is idempotent, audited, operator-only (`operator_only` for agents, `operator_flag_required` without the flag); other states fail `decision_not_unknown`. The output is `{decision}`. Resolved records never replay or re-open. `decisions ls --status delivery_unknown|resolved|answered|all` provides explicit filters; default open includes uncertain and moving records. Accept-all excludes uncertainty.
+
+## Optional mobile HTTP transport
+
+The operator explicitly starts `mobile serve --operator --https-origin URL [--port N]` on the
+controller. It binds only to `127.0.0.1` (default port 8765), behind an operator-configured
+trusted HTTPS reverse proxy, and never installs a service. The native client requires HTTPS,
+rejects redirects, saves URL/token in Keychain and supports explicit disconnect. Foreground
+polling only; no subscriptions, terminal or host administration.
+
+Every request requires `Authorization: Bearer <token>`. The token is generated in
+`$AIRSHIP_HOME/mobile.token`, mode 0600, and never printed or logged. The configured HTTPS
+authority and exact loopback upstream authorities are the only accepted Host values. Any
+Origin or browser fetch metadata is refused; there is no CORS. See [foreground setup and
+limits](mobile.md). Request schemas: `airship schema mobile`.
+
+| HTTP request | CLI contract |
+|---|---|
+| `GET /v1/status` | `status --host all` |
+| `GET /v1/decisions` | `decisions ls --host all` |
+| `GET /v1/peek?target=host%3Aunit` | `peek host:unit --lines 100` |
+| `POST /v1/send` with `{"target":"host:unit","text":"..."}` | `send host:unit --queue --text=...` |
+| `POST /v1/answer` with `{"host":"host-id","id":"decision-id","text":"..."}` | `answer decision-id --host host-id --operator --text=...` |
+
+Responses reuse the `airship/v1` envelope and existing status, decision, peek, send and answer
+data shapes without remapping. A completed CLI operation uses HTTP 200, including `ok:false`
+and partial results. Bridge errors also have envelopes, with a suitable HTTP 4xx or 502.
+`command` names the existing CLI operation; errors before route validation use `mobile serve`.
+No token/header/body is reflected in bridge errors.
+
+Send and answer text pass to the CLI unchanged; its existing validation applies. The current
+`answer --text` contract strips trailing whitespace at storage time. Recommendations and
+options use their text through the answer route, never an index or accept-all.
+Only qualified unit targets are allowed. No extra query fields,
+JSON keys, duplicate keys, arbitrary argv or alternate flags are accepted.
+
+A request executes at most once. Neither bridge nor client retries or replays writes. A lost
+connection or `mobile_outcome_unknown` (kind `unreachable`, details
+`{"outcome":"unknown","retry":false}`) can follow an applied send or answer. Inspect current
+status/decisions before a new deliberate operator action. The CLI exit-code retry guidance
+elsewhere in this document does not authorize automatic mobile write retries.

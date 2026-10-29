@@ -178,6 +178,14 @@ airship config set models.claude.windows '{"<model>": 200000}'
 
 Replace `<model>` with your choice. Use `--host box-a` for host defaults, or `start --model` / `--effort` / `--ctx-limit` for one unit. `models ctx` controls the refresh/compaction threshold, not the maximum window. If discovery cannot find a window, set `models.<runtime>.windows` to a JSON map of ids to token counts. Defaults affect future launches; `airship set` changes an existing unit. See [model and context resolution](docs/spec/config.md#7-models-and-context).
 
+## iOS companion
+
+A native companion is available in source under `ios/`: sessions, recent output, messages,
+and individual decision answers, with an offline demo. It connects through the optional
+[mobile bridge](docs/mobile.md) and a private HTTPS proxy, such as Tailscale Serve.
+The [iOS guide](docs/mobile-ios.md) covers connection setup, iPhone Duo layouts, and checks.
+This development preview still needs native iOS compilation and device validation before distribution.
+
 ## Docs and contributing
 
 - [CLI reference](docs/cli.md) · [JSON protocol](docs/protocol.md)

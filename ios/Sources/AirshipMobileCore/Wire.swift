@@ -1,0 +1,232 @@
+import Foundation
+
+// Mirrors docs/protocol.md and app/Sources/Airship/Model.swift. Data fields are optional;
+// missing, unknown and mistyped fields must not discard an otherwise useful fleet frame.
+extension KeyedDecodingContainer {
+    func decodeIfPresent<T: Decodable>(_ type: T.Type, forKey key: Key) throws -> T? {
+        try? decode(type, forKey: key)
+    }
+    func decodeIfPresent<T: Decodable>(_ type: [T].Type, forKey key: Key) throws -> [T]? {
+        (try? decode([Lossy<T>].self, forKey: key))?.compactMap(\.value)
+    }
+    func decodeIfPresent(_ type: String.Type, forKey key: Key) throws -> String? { try? decode(type, forKey: key) }
+    func decodeIfPresent(_ type: Bool.Type, forKey key: Key) throws -> Bool? { try? decode(type, forKey: key) }
+    func decodeIfPresent(_ type: Double.Type, forKey key: Key) throws -> Double? { try? decode(type, forKey: key) }
+    func decodeIfPresent(_ type: Int.Type, forKey key: Key) throws -> Int? { try? decode(type, forKey: key) }
+}
+
+private struct Lossy<T: Decodable>: Decodable {
+    let value: T?
+    init(from decoder: Decoder) { value = try? T(from: decoder) }
+}
+
+public struct WireError: Codable, Equatable, Sendable {
+    public var kind: String?
+    public var code: String?
+    public var message: String?
+    public var hint: String?
+    public var details: WireErrorDetails?
+}
+
+public struct WireErrorDetails: Codable, Equatable, Sendable {
+    public var hosts: [String: WireError]?
+}
+
+public struct WireWarning: Codable, Equatable, Sendable {
+    public var code: String?
+    public var message: String?
+    public var hint: String?
+}
+
+public struct Envelope<Payload: Codable & Sendable>: Codable, Sendable {
+    public var schema: String?
+    public var ok: Bool?
+    public var command: String?
+    public var host: String?
+    public var data: Payload?
+    public var error: WireError?
+    public var warnings: [WireWarning]?
+}
+
+public struct StatusData: Codable, Equatable, Sendable {
+    public var ts: Double?
+    public var hosts: [HostStatus]?
+}
+
+public struct HostStatus: Codable, Equatable, Sendable {
+    public var id: String?
+    public var label: String?
+    public var reachable: Bool?
+    public var stale_s: Double?
+    public var permissions: Permissions?
+    public var capacity: Capacity?
+    public var units: [UnitStatus]?
+    public var decisions: [Decision]?
+    public var error: WireError?
+
+    public var displayName: String { label ?? id ?? "Unknown host" }
+    public var isReachable: Bool { reachable == true }
+}
+
+public struct Capacity: Codable, Equatable, Sendable {
+    public var slots: Int?
+    public var used: Int?
+}
+
+public struct Permissions: Codable, Equatable, Sendable {
+    public var mode: String?
+    public var label: String?
+    public var policy_stale: Bool?
+    public var exceeds_host: Bool?
+
+    public var displayName: String {
+        switch mode {
+        case "ask": return "Asks first"
+        case "auto": return "Auto-review"
+        case "unattended": return "Unattended"
+        default: return label ?? "Permissions unknown"
+        }
+    }
+}
+
+public struct UnitStatus: Codable, Equatable, Sendable {
+    public var id: String?
+    public var name: String?
+    public var host: String?
+    public var role: String?
+    public var runtime: String?
+    public var activity: String?
+    public var reason: String?
+    public var last_message: String?
+    public var permissions: Permissions?
+    public var blocked: Blocked?
+
+    public var displayName: String { name ?? id?.split(separator: ":").last.map(String.init) ?? "Unknown session" }
+    public var activityLabel: String {
+        switch activity {
+        case "needs_you", "asked": return "Needs you"
+        case "working": return "Working"
+        case "idle": return "Idle"
+        case "starting": return "Starting"
+        case "refreshing": return "Refreshing"
+        case "moving": return "Moving"
+        case "stopped": return "Stopped"
+        case "done": return "Done"
+        case "failed": return "Failed"
+        case "shell": return "Shell"
+        case "running": return "Running"
+        default: return "Unknown"
+        }
+    }
+
+    // Never use a tmux target (unit.target) as an API target. Always qualify the unit name.
+    public func reference(on hostID: String) -> UnitReference? {
+        if let host, host != hostID { return nil }
+        if let name {
+            guard let reference = try? UnitReference(host: hostID, unit: name), id == nil || id == reference.id else { return nil }
+            return reference
+        }
+        guard let id else { return nil }
+        let parts = id.split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count == 2, parts[0] == hostID else { return nil }
+        return try? UnitReference(host: hostID, unit: String(parts[1]))
+    }
+}
+
+public struct Blocked: Codable, Equatable, Sendable {
+    public var kind: String?
+    public var text: String?
+}
+
+public struct Asker: Codable, Equatable, Sendable {
+    public var kind: String?
+    public var unit: String?
+    public var label: String?
+    public var displayName: String { unit ?? label ?? "Unknown asker" }
+}
+
+public struct Decision: Codable, Equatable, Sendable {
+    public var id: String?
+    public var host: String?
+    public var asker: Asker?
+    public var created: Double?
+    public var status: String?
+    public var question: String?
+    public var recommendation: String?
+    public var options: [String]?
+    public var context: String?
+    public var answer: String?
+    public var moving_to: String?
+    public var delivery_pending: Bool?
+    public var delivery_hint: String?
+
+    public var reference: DecisionReference? {
+        guard let host, let id else { return nil }
+        return try? DecisionReference(host: host, decisionID: id)
+    }
+    public var isOpen: Bool { status == "open" }
+    public var deliveryLabel: String {
+        if status == "delivery_unknown" {
+            return delivery_pending == true ? "Confirming answer…" : "Check Terminal"
+        }
+        return status == "moving" ? "Moving · answer after arrival" : "Unavailable"
+    }
+}
+
+public struct DecisionsData: Codable, Equatable, Sendable {
+    public var decisions: [Decision]?
+}
+
+public struct PeekData: Codable, Equatable, Sendable {
+    public var unit: String?
+    public var host: String?
+    public var target: String?
+    public var activity: String?
+    public var lines: [String]?
+    public var captured_at: Double?
+}
+
+public struct MutationData: Codable, Equatable, Sendable {
+    public var unit: String?
+    public var result: String?
+    public var delivery: String?
+    public var decision: Decision?
+    public var reason: String?
+}
+
+public struct UnitReference: Hashable, Sendable, Identifiable {
+    public let host: String
+    public let unit: String
+    public var id: String { "\(host):\(unit)" }
+
+    public init(host: String, unit: String) throws {
+        guard validHost(host), matches(unit, "^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$"),
+              !["all", "auto", "local", "check", "ls", "show", "wait", "resume", "cancel", "rollback", "run", "stop", "reap"].contains(unit) else {
+            throw MobileError(.invalidInput, "Choose a managed session.")
+        }
+        self.host = host
+        self.unit = unit
+    }
+}
+
+public struct DecisionReference: Hashable, Sendable, Identifiable {
+    public let host: String
+    public let decisionID: String
+    public var id: String { "\(host):\(decisionID)" }
+
+    public init(host: String, decisionID: String) throws {
+        guard validHost(host), matches(decisionID, "^d-[0-9a-f]{12}$") else {
+            throw MobileError(.invalidInput, "This decision has no valid host or ID.")
+        }
+        self.host = host
+        self.decisionID = decisionID
+    }
+}
+
+private func validHost(_ value: String) -> Bool {
+    matches(value, "^[a-z0-9][a-z0-9-]{0,31}$") && !["all", "auto"].contains(value)
+}
+
+private func matches(_ value: String, _ pattern: String) -> Bool {
+    value.range(of: pattern, options: .regularExpression) == value.startIndex..<value.endIndex
+}
