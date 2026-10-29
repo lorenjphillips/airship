@@ -4,7 +4,10 @@ from __future__ import annotations
 import json
 import hashlib
 import codecs
+import io
+import os
 import stat
+import tarfile
 from pathlib import Path
 
 from .. import errors, inventory, runtimes, transport
@@ -21,7 +24,11 @@ _TEXT = {'.txt', '.md', '.rst', '.log', '.csv', '.tsv', '.json', '.jsonl', '.yam
          '.patch', '.svg', '.ini', '.cfg'}
 
 
-def _inspect(raw, lines=None):
+def _identity(st):
+    return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+
+def _inspect(raw, lines=None, *, snapshot=None):
     path = Path(raw).expanduser().absolute()
     suffix = path.suffix.lower()
     decoder = codecs.getincrementaldecoder('utf-8')() if suffix in _TEXT or not suffix else None
@@ -30,6 +37,8 @@ def _inspect(raw, lines=None):
     last = b''
     def consume(block, final=False):
         nonlocal valid_text, line_count, last
+        if snapshot is not None:
+            snapshot.write(block)
         line_count += block.count(b'\n')
         if block:
             last = block[-1:]
@@ -41,16 +50,24 @@ def _inspect(raw, lines=None):
             except UnicodeError:
                 valid_text = False
     try:
-        mode = path.stat().st_mode
-        if not stat.S_ISREG(mode):
+        # Resolve supported selection symlinks once, then refuse a new final link.
+        resolved = path.resolve(strict=True)
+        before = resolved.stat(follow_symlinks=False)
+        if not stat.S_ISREG(before.st_mode):
             raise errors.usage('Attachments must be regular files; directories are not uploaded',
                                'attachment_type_unsupported', hint='Choose individual files.', details={'path': str(path)})
-        size = path.stat().st_size
+        size = before.st_size
         if size > MAX_FILE:
             raise errors.refused(f'{path.name} exceeds the 20 MiB attachment limit', 'attachment_too_large',
                                  hint='Choose a smaller file or a text excerpt.', details={'path': str(path), 'bytes': size, 'limit': MAX_FILE})
         digest = hashlib.sha256()
-        with path.open('rb') as stream:
+        # NONBLOCK prevents a concurrent FIFO replacement from hanging the CLI.
+        with os.fdopen(os.open(resolved, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
+            opened = os.fstat(stream.fileno())
+            if not stat.S_ISREG(opened.st_mode):
+                raise errors.usage('Attachments must be regular files', 'attachment_type_unsupported', hint='Choose individual files.')
+            if _identity(opened) != _identity(before):
+                raise errors.usage('Attachment changed before reading it', 'attachment_changed', hint='Choose the file again after it stops changing.')
             sample = stream.read(8192)
             digest.update(sample)
             consume(sample)
@@ -62,9 +79,9 @@ def _inspect(raw, lines=None):
                 digest.update(block)
                 consume(block)
             consume(b'', final=True)
-            if read_size != size:
+            if read_size != size or _identity(os.fstat(stream.fileno())) != _identity(opened):
                 raise errors.usage('Attachment changed while reading it', 'attachment_changed', hint='Choose the file again after it stops changing.')
-    except OSError as exc:
+    except (OSError, RuntimeError) as exc:  # resolve() reports symlink loops as RuntimeError on 3.12
         raise errors.usage(f'Cannot read attachment: {path.name}', 'attachment_source_missing',
                            hint='Choose the file again.', details={'path': str(path)}) from exc
     kind = 'image' if suffix in _IMAGES else 'file'
@@ -90,6 +107,26 @@ def _inspect(raw, lines=None):
             raise errors.usage('The attachment range extends past the last line', 'attachment_range_invalid', hint='Choose lines within the file.')
         out.update(line_start=lines[0], line_end=lines[1])
     return out
+
+
+def _pack_snapshots(items, snapshots):
+    """Archive only inspected bytes, never reopen a selected source path."""
+    buf = io.BytesIO()
+    names = set()
+    with tarfile.open(fileobj=buf, mode='w', format=tarfile.PAX_FORMAT) as tar:
+        for item, snapshot in zip(items, snapshots):
+            name = item['name']
+            n = 2
+            while name in names:
+                p = Path(item['name'])
+                name = f'{p.stem} ({n}){p.suffix}'
+                n += 1
+            names.add(name)
+            member = tarfile.TarInfo(name)
+            member.size, member.mode = item['size'], 0o400
+            snapshot.seek(0)
+            tar.addfile(member, snapshot)
+    return buf.getvalue()
 
 
 def _batch(items):
@@ -141,12 +178,18 @@ def _prepare(ctx, ns):
         raise errors.usage('Local attachment inputs must be staged before forwarding', 'bad_args')
     if len(inputs) + len(staged) > MAX_COUNT:
         raise errors.refused('Use at most 10 attachments', 'attachment_too_large', hint='Send fewer files.')
-    items = [_inspect(p, lines) for p, lines in inputs]
-    _batch(items + staged)
+    host = ns.host or ctx.host_id
+    remote = not inventory.is_local(ctx.cfg, host)
+    snapshots = []
+    items = []
+    for p, lines in inputs:
+        snapshot = io.BytesIO() if remote and not ctx.dry_run else None
+        items.append(_inspect(p, lines, snapshot=snapshot))
+        snapshots.append(snapshot)
+        _batch(items + staged)
     from . import policy
     policy.forbid_forgery(ns.text or '')
-    host = ns.host or ctx.host_id
-    if inventory.is_local(ctx.cfg, host):
+    if not remote:
         from . import delivery
         unit = delivery._unit(ns.target)
         runtime = unit.runtime
@@ -157,7 +200,10 @@ def _prepare(ctx, ns):
         runtime = ((env.data or {}).get('unit') or {}).get('runtime')
     _support(runtime, items + staged)
     try:
-        result = uploads.upload(ctx.cfg, host, [x['host_path'] for x in items], dry_run=ctx.dry_run)
+        if remote and not ctx.dry_run:
+            result = uploads._upload_payload(ctx.cfg, host, _pack_snapshots(items, snapshots))
+        else:
+            result = uploads.upload(ctx.cfg, host, [x['host_path'] for x in items], dry_run=ctx.dry_run)
     except (errors.AirshipError, OSError) as exc:
         raise errors.refused('Attachment upload failed', 'attachment_upload_failed',
                              hint='Check the destination host and retry the send.',
@@ -172,21 +218,31 @@ def _prepare(ctx, ns):
     ns.attach, ns.attach_range = [], []
 
 
-def _validated(runtime, items):
+def _validated(runtime, items, *, snapshot=False):
     _batch(items)
     _support(runtime, items)
     result = []
+    snapshots = []
     for item in items:
         if not isinstance(item, dict) or not isinstance(item.get('host_path'), str) or not Path(item['host_path']).is_absolute():
             raise errors.usage('Invalid host attachment descriptor', 'invalid_value')
         lines = [item.get('line_start'), item.get('line_end')] if 'line_start' in item or 'line_end' in item else None
-        actual = _inspect(item['host_path'], lines)
+        content = io.BytesIO() if snapshot else None
+        actual = _inspect(item['host_path'], lines, snapshot=content)
         if actual['size'] != item.get('size') or actual['kind'] != item.get('kind') or (item.get('sha256') and actual['sha256'] != item['sha256']):
             raise errors.usage('Attachment changed; choose the file again', 'attachment_changed', hint='Remove and reattach the changed file.')
         actual['host'] = item.get('host')
         result.append(actual)
+        snapshots.append(content)
     _batch(result)
     _support(runtime, result)
+    if snapshot:
+        # Native tools read later. Give them a private read-only copy of the exact
+        # bytes just validated, retained under the existing upload lifecycle.
+        uploaded = uploads.receive(io.BytesIO(_pack_snapshots(result, snapshots)))
+        for item, path in zip(result, uploaded['paths']):
+            Path(path).chmod(0o400)
+            item['host_path'] = path
     return result
 
 

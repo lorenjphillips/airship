@@ -110,6 +110,10 @@ def upload(cfg: Any, host: str, files: list[str], *, dry_run: bool = False) -> d
         return {"host": target, "dir": None, "paths": [str(p) for p in sources]}
     names = _arcnames(sources)
     payload = pack(sources, names)
+    return _upload_payload(cfg, target, payload)
+
+
+def _upload_payload(cfg, target, payload):
     env = transport.call(cfg, target, ["_upload"], input=payload,
                          timeout=120 + len(payload) / (1024 * 1024))
     if not env.ok:

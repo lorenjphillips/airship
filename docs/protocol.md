@@ -564,8 +564,13 @@ its own host, with native permissions; it is distinct from direct multimodal ima
 Runtime caps expose `file_references` / `image_references`, default false. Queued files are checked
 for existence, type, size and digest before delivery; a failure leaves a pending row with optional
 `error:{kind,code,message,hint,details}`. Edit/reorder preserve descriptors. Cancel and reattach to
-replace a missing/changed file. Remote uploads retain the existing seven-day lifecycle; local
-paths remain original files. Dry runs never upload and remote plans retain source paths.
+replace a missing/changed file. Remote archives use bytes retained during inspection, without
+reopening source paths. Send results and pending queue descriptors retain source paths; final
+host validation copies the same bytes it hashes into a private delivery snapshot. Native references
+and transcript receipts use that snapshot, so later source edits or replacements cannot change
+what native file tools read. Snapshots use 0700 directories, read-only files and the existing
+seven-day upload lifecycle. Local originals must remain available until delivery. Dry runs never
+upload or create snapshots, and remote plans retain source paths. Descriptor fields are unchanged.
 
 Error registry additions: usage `attachment_source_missing`, `attachment_type_unsupported`,
 `attachment_range_invalid`, `attachment_changed`; refused `attachment_too_large`,

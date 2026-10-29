@@ -263,7 +263,7 @@ def _emit(u, text, claimed, *, internal=False, draft=False):
         rt = runtimes.get(u.runtime)
         items = claimed.get('attachments') or []
         if items:
-            items = attachment_service._validated(u.runtime, items)
+            items = attachment_service._validated(u.runtime, items, snapshot=True)
             native = attachment_service._text(u.runtime, text, items)
             policy.forbid_forgery(native)
             if not draft:

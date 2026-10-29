@@ -1449,8 +1449,12 @@ line range; it may repeat. The composer exposes this through a file chip. Image/
 are refused. The path may contain colons; the last two components are the range.
 
 The invoking CLI validates every input and discovers the target runtime before uploading,
-then uses the existing `upload` path and forwards typed descriptors, never controller paths,
-to the unit host. Local uploads retain the original absolute file path. `--attachment JSON`
+then uses the existing `_upload` transport and forwards typed descriptors, never controller paths,
+to the unit host. Remote archives contain only the bytes retained during inspection; packing
+never reopens selected paths. Inspection resolves supported selection symlinks once, opens the
+resolved file without following a replacement final symlink, checks the open descriptor's regular
+type and dev/inode/size/mtime/ctime before and after reading, and hashes the same bytes it retains.
+Local pending descriptors retain the original absolute file path. `--attachment JSON`
 accepts an already staged descriptor on the unit host; host validation is still mandatory.
 A forwarded invocation refuses unstaged `--attach` paths. No directory, device or socket is
 accepted; top-level file symlinks follow the existing upload behavior. Limits apply equally
@@ -1469,8 +1473,13 @@ TUI. No runtime restart, clipboard operation, direct API turn or permission chan
 
 `send.data.attachments[]` and queue messages carry `{name,host_path,size,kind,host,delivery,sha256,
 line_start?,line_end?}`. `kind` is `file|image`, sizes are bytes, delivery is `host_reference`.
-The host validates type, size and SHA-256 again immediately before input. Edits/reorders preserve
-attachment descriptors. A missing/changed queued file keeps its pending row with `error` metadata
+The host validates type, size and SHA-256 again immediately before input. During that check it
+retains the inspected bytes and creates a private snapshot for native file tools to read later,
+so replacing or editing the source after validation cannot change the delivered context. These
+snapshots use the existing seven-day upload retention, 0700 directories and read-only files.
+Send results and pending queue descriptors identify the source; native references and transcript
+receipts identify the delivery snapshot. Descriptor fields and schemas are unchanged.
+Edits/reorders preserve attachment descriptors. A missing/changed queued file keeps its pending row with `error` metadata
 and never touches the pane; cancel it and reattach to send a replacement. Unconfirmed submission
 retains the existing unknown-delivery behavior. Dry run validates local inputs, capabilities and
 the ready gate without uploading or writing; remote dry-run descriptors retain source paths
