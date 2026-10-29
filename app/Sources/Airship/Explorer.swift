@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import Observation
 
 /// A local file source for the selected unit, hosted by the window's native trailing inspector.
 /// The CLI uploads local files before paths are inserted into a remote session.
@@ -7,7 +8,8 @@ struct ExplorerPane: View {
     @Environment(AirshipStore.self) private var store
     @AppStorage("explorerHidden") private var showHidden = false
     @State private var expanded: Set<String> = []
-    @State private var children: [String: [FileEntry]] = [:]
+    @State private var listings = ExplorerListings()
+    @State private var pendingReveal: String?
     @State private var selection = Set<String>()
     @FocusState private var keyboardFocused: Bool
 
@@ -15,6 +17,8 @@ struct ExplorerPane: View {
 
     private var cwd: String? { store.terminalFolder }
     private var root: String { cwd.map { $0 == home || $0.hasPrefix(home + "/") ? home : "/" } ?? home }
+
+    private var listingContext: ExplorerListings.Context { .init(root: root, hidden: showHidden, cwd: cwd) }
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -27,7 +31,7 @@ struct ExplorerPane: View {
                         Spacer(minLength: 4)
                         AIconMenu(help: "Explorer options") {
                             Button((showHidden ? "✓ " : "") + "Show Hidden Files") { showHidden.toggle() }.help(Shortcuts.help("Show hidden files", .explorerHidden))
-                            Button("Reveal the Unit’s Folder") { selection = Set(cwd.map { [$0] } ?? []); expandAncestors(); if let cwd { proxy.scrollTo(cwd, anchor: .center) } }
+                            Button("Reveal the Unit’s Folder") { reveal(proxy) }
                                 .disabled(cwd == nil).help(Shortcuts.help("Reveal unit folder", .explorerOrigin))
                         }
                     }
@@ -49,7 +53,7 @@ struct ExplorerPane: View {
             }
             .focused($keyboardFocused)
             .onChange(of: keyboardFocused) { _, focused in ShellState.shared.explorerFocused = focused }
-            .onDisappear { ShellState.shared.explorerFocused = false }
+            .onDisappear { ShellState.shared.explorerFocused = false; listings.stop() }
             .onChord(Shortcuts.key(.explorerOpen)!) { if let path = selection.sorted().first { if isDir(path) { toggle(path) } else { NSWorkspace.shared.open(URL(fileURLWithPath: path)) } } }
             .onChord(Shortcuts.key(.explorerInsert)!) { insertSelection() }
             .onChord(Shortcuts.key(.explorerCopy)!) { if !selection.isEmpty { copyText(selection.sorted().joined(separator: "\n")) } }
@@ -58,6 +62,8 @@ struct ExplorerPane: View {
             .onChord(Shortcuts.key(.explorerOrigin)!) { reveal(proxy) }
             .onAppear { reveal(proxy) }
             .onChange(of: cwd) { reveal(proxy) }
+            .onChange(of: showHidden) { syncListings() }
+            .onChange(of: listings.revision) { scrollToRevealedFolder(proxy) }
         }
         .modifier(ASidePanelInsets())
         .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -69,17 +75,20 @@ struct ExplorerPane: View {
             }
         }
         .modifier(ExplorerDropZone())
-        .task(id: "\(showHidden)|\(cwd ?? "")") {
-            // Expanded folders re-list every few seconds so files the agent writes show up.
+        .task(id: listingContext) {
+            guard !Task.isCancelled else { return }
+            syncListings()
+            // Refreshes coalesce with expansion/reveal work; only one directory scan runs at a time.
             while !Task.isCancelled {
-                for dir in [root] + expanded { children[dir] = FileEntry.list(dir, hidden: showHidden, keep: cwd) }
-                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                listings.refresh()
+                do { try await Task.sleep(nanoseconds: 3_000_000_000) }
+                catch { return }
             }
         }
     }
 
     private func rows(of dir: String, depth: Int = 0) -> AnyView {
-        AnyView(ForEach(children[dir] ?? []) { entry in
+        AnyView(ForEach(listings.children[dir] ?? []) { entry in
             HStack(spacing: 8) {
                 ExplorerRow(entry: entry, isCwd: entry.path == cwd, unit: store.terminal?.title)
                 if entry.isDir {
@@ -103,8 +112,8 @@ struct ExplorerPane: View {
     private func toggle(_ path: String) {
         if expanded.remove(path) == nil {
             expanded.insert(path)
-            children[path] = FileEntry.list(path, hidden: showHidden, keep: cwd)
         }
+        syncListings()
     }
 
     /// Inserts every selected path into the open unit, in the mode it is showing (the ⌘-key twin of the menu item).
@@ -127,25 +136,108 @@ struct ExplorerPane: View {
         return out
     }
 
-    /// Expand from the root down to the unit's folder and scroll it to the middle.
+    private func syncListings() {
+        listings.configure(listingContext, directories: [root] + expanded.sorted())
+    }
+
+    /// Keep disclosure state while loading ancestors, then scroll once the target row exists.
     private func reveal(_ proxy: ScrollViewProxy) {
-        children[root] = FileEntry.list(root, hidden: showHidden, keep: cwd)
-        guard let cwd else { return }
-        selection = [cwd]
+        pendingReveal = cwd
+        if let cwd { selection = [cwd] }
         expandAncestors()
-        DispatchQueue.main.async { withAnimation(Motion.fast) { proxy.scrollTo(cwd, anchor: .center) } }
+        syncListings()
+        scrollToRevealedFolder(proxy)
+    }
+
+    private func scrollToRevealedFolder(_ proxy: ScrollViewProxy) {
+        guard let path = pendingReveal, path == cwd,
+              listings.children.values.contains(where: { $0.contains(where: { $0.path == path }) }) else { return }
+        pendingReveal = nil
+        DispatchQueue.main.async { withAnimation(Motion.fast) { proxy.scrollTo(path, anchor: .center) } }
     }
 
     private func expandAncestors() {
         guard let cwd else { return }
-        for dir in FileEntry.ancestors(of: cwd, below: root) {
-            expanded.insert(dir)
-            children[dir] = FileEntry.list(dir, hidden: showHidden, keep: cwd)
+        expanded.formUnion(FileEntry.ancestors(of: cwd, below: root))
+    }
+}
+
+/// Single-flight directory loader. Blocking enumeration and Finder sorting never run on the main actor.
+/// Invalidating a request does not release its slot until the blocking call returns: repeated context
+/// changes cannot create a growing set of detached scans. Pending work is bounded by wanted folders.
+@MainActor @Observable
+final class ExplorerListings {
+    struct Context: Equatable, Hashable, Sendable {
+        let root: String
+        let hidden: Bool
+        let cwd: String?
+    }
+    typealias Listing = @Sendable (String, Bool, String?) -> [FileEntry]
+
+    private(set) var children: [String: [FileEntry]] = [:]
+    private(set) var revision: UInt = 0
+    private var context: Context?
+    private var wanted: [String: UUID] = [:]
+    private var pending: [String] = []
+    private var running: (path: String, token: UUID)?
+    private let list: Listing
+
+    init(list: @escaping Listing = { FileEntry.list($0, hidden: $1, keep: $2) }) {
+        self.list = list
+    }
+
+    func configure(_ context: Context, directories: [String]) {
+        if self.context != context {
+            self.context = context
+            wanted.removeAll()
+            pending.removeAll()
+            children.removeAll()
+        }
+        let paths = Set(directories)
+        wanted = wanted.filter { paths.contains($0.key) }
+        pending.removeAll { !paths.contains($0) }
+        for path in directories where wanted[path] == nil {
+            wanted[path] = UUID()
+            if !pending.contains(path) { pending.append(path) }
+        }
+        startNext()
+    }
+
+    func refresh() {
+        for path in wanted.keys.sorted() where !pending.contains(path) {
+            if let running, running.path == path, running.token == wanted[path] { continue }
+            pending.append(path)
+        }
+        startNext()
+    }
+
+    func stop() {
+        context = nil
+        wanted.removeAll()
+        pending.removeAll()
+    }
+
+    private func startNext() {
+        guard running == nil, let context, !pending.isEmpty else { return }
+        let path = pending.removeFirst()
+        guard let token = wanted[path] else { startNext(); return }
+        running = (path, token)
+        let list = list
+        Task {
+            let entries = await Task.detached(priority: .utility) {
+                list(path, context.hidden, context.cwd)
+            }.value
+            if self.context == context, self.wanted[path] == token {
+                self.children[path] = entries
+                self.revision &+= 1
+            }
+            self.running = nil
+            self.startNext()
         }
     }
 }
 
-struct FileEntry: Identifiable, Equatable {
+struct FileEntry: Identifiable, Equatable, Sendable {
     let name: String
     let path: String
     let isDir: Bool
