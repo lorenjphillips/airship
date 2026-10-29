@@ -43,10 +43,12 @@ class ChatStubTests(unittest.TestCase):
             try:
                 run('init', '--no-scheduler', '--framework', 'none')
                 run('start', 'worker', '--runtime', 'stub', '--idle', '--cwd', temporary)
-                until(lambda: read('units/worker/stub-state.json').get('status') == 'idle')
+                until(lambda: read('units/worker/stub-state.json').get('status') == 'idle'
+                      and read('state/worker.json').get('state') == 'idle')
                 before = read('state/worker.json')
                 run('send', 'worker', '--text', '@busy 30')
-                until(lambda: read('units/worker/stub-state.json').get('status') == 'busy')
+                until(lambda: read('units/worker/stub-state.json').get('status') == 'busy'
+                      and read('state/worker.json').get('state') == 'working')
                 first = run('send', 'worker', '--text', 'first', '--queue')
                 second = run('send', 'worker', '--text', 'second', '--queue')
                 snapshot = run('queue', 'ls', 'worker')
@@ -56,11 +58,13 @@ class ChatStubTests(unittest.TestCase):
                 self.assertLess(time.monotonic() - began, 15)
                 after = read('state/worker.json')
                 self.assertEqual([after[k] for k in ('session_id', 'pane_id', 'pane_pid')], [before[k] for k in ('session_id', 'pane_id', 'pane_pid')])
-                until(lambda: read('units/worker/stub-state.json').get('status') == 'idle')
+                until(lambda: read('units/worker/stub-state.json').get('status') == 'idle'
+                      and read('state/worker.json').get('state') == 'idle')
                 for _ in range(3):
                     run('tick', '--fast')
                     if not read('state/worker.json').get('outbox'): break
-                    until(lambda: read('units/worker/stub-state.json').get('status') == 'idle')
+                    until(lambda: read('units/worker/stub-state.json').get('status') == 'idle'
+                      and read('state/worker.json').get('state') == 'idle')
                 delivered = run('queue', 'ls', 'worker')
                 self.assertEqual([m['status'] for m in delivered['messages']], ['delivered', 'delivered'])
                 self.assertEqual([m['text'] for m in delivered['messages']], ['first', 'second'])
