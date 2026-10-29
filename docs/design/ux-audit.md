@@ -176,3 +176,22 @@ Review passes:
 Synthetic setup controls are covered by `app/Tests/test_host_setup.py`; they never
 start a runtime or mutate hosts. Full app tests also contain model, mock mutation guards,
 launch arguments, bulk-acceptance exclusion and preview coverage in HostSetupTests.
+
+## Whole-app zoom audit
+
+The shared zoom spans 80%, 100% and 140%. Synthetic captures include all ten palettes,
+820×540 and 1440×1000 windows, normal and Increase Contrast, native titlebars, sidebar
+tops, chat, approval choices, the composer, Terminal and the shortcut reference.
+
+| Review | Finding and correction |
+|---|---|
+| `.renders/round-1` | Fixed 32 pt sidebar rows and count columns did not follow type; control samples were too narrow; the 148 pt Chat/Terminal selector truncated Terminal at 140%. Scale shared row/control geometry, keycap columns and selector width with type. Grow the synthetic control cells and allow shortcut titles to wrap. Native editor inset and placeholder metrics follow the same scale. |
+| `.renders/round-2` | Control samples and mode labels fit. The shortcut sheet still had nested scroll viewports based on unscaled header/footer estimates; use the shared sheet scroller and measured chrome, with Zoom first in the reference. Add scaled vertical clearance to the shared composer session footer, and scale chip width caps. |
+| `.renders/round-3` | Broad Settings review found a fixed 96 pt runtime label column and a long single-line hosting label truncating at 140%. Scale the runtime column and allow shared Settings labels to wrap. Dynamic keyboard zoom also exposed stale proposal widths in preview assertions; compare settled paired measurements. |
+| `.renders/round-4` | Corrected Settings labels fit at all three zoom levels. A live keyboard sequence exposed a lazy-stack offset estimate leaving blank history after repeated zoom, despite valid launch-at-zoom captures. |
+| `.renders/round-5` | Resolve the live-tail or visible-message ID through the native scroll proxy after zoom reflows text. Live and browsed history remain visible at 140%; the draft and Jump to latest stay intact. Regression tests exercise both paths. |
+| `.renders/round-6` | Programmatically anchored selectable text could paint into native chrome. Isolate the history’s compositing group before clipping; the full toolbar remains visible. Verify the browsed state across all ten palettes, both sizes and contrasts at 140%, plus live keyboard regressions. |
+
+Window geometry and native split-column widths stay in points. Long unit names and session chips
+retain their intentional truncation and complete help; terminal content reflows at the shared font
+size. App zoom updates the existing Ghostty surface. No runtime, host or service is used by previews.

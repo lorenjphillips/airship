@@ -12,7 +12,7 @@ struct KeyCap: View {
     init(_ keys: String, dim: Bool = false, onFill: Color? = nil, compact: Bool = false) { self.keys = keys; self.dim = dim; self.onFill = onFill; self.compact = compact }
     var body: some View {
         Text(KeyCap.display(keys)).textStyle(.captionMedium).foregroundStyle(onFill ?? P.text3)
-            .padding(.horizontal, compact ? 3 : 4).frame(minWidth: compact ? 14 : 16, minHeight: compact ? 14 : 16)
+            .padding(.horizontal, compact ? 3 : 4).frame(minWidth: Space.scaled(compact ? 14 : 16), minHeight: Space.scaled(compact ? 14 : 16))
             .background(onFill?.opacity(0.18) ?? P.inset, in: RoundedRectangle(cornerRadius: Radius.r1, style: .continuous))
             .stroked(onFill == nil ? P.border : .clear, radius: Radius.r1)
             .opacity(dim && onFill == nil ? 0.6 : 1)

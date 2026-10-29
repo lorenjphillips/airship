@@ -56,7 +56,7 @@ struct ThemeCard: View {
                 HStack(spacing: 4) {
                     Text(theme.name).textStyle(.small).foregroundStyle(P.text).lineLimit(1)
                     Spacer(minLength: 0)
-                    if selected { Image(systemName: "checkmark.circle.fill").font(.system(size: 12)).foregroundStyle(P.accent) }
+                    if selected { Image(systemName: "checkmark.circle.fill").font(.appSystem(size: 12)).foregroundStyle(P.accent) }
                 }
             }
             .padding(8)

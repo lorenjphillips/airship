@@ -183,9 +183,9 @@ import AppKit
             if enabled(id, s) { NotificationCenter.default.post(name: .airshipSessionChip, object: id == .sessionNext ? 1 : -1) }
         case .chatMode: if let target = s.terminal, !target.isPane { s.terminalModes[target.id] = !(s.terminalModes[target.id] == true) }
         case .toggleExplorer: if s.terminal != nil { s.toggleExplorer() }
-        case .fontBigger: adjustFont(1)
-        case .fontSmaller: adjustFont(-1)
-        case .fontReset: UserDefaults.standard.set(12.0, forKey: "terminalFontSize")
+        case .fontBigger: ZoomState.shared.step(1); logZoom()
+        case .fontSmaller: ZoomState.shared.step(-1); logZoom()
+        case .fontReset: ZoomState.shared.set(0); logZoom()
         case .focusList: NotificationCenter.default.post(name: .airshipFocusList, object: nil)
         case .focusTerminal: NotificationCenter.default.post(name: .airshipFocusTerminal, object: nil)
         case .nextUnit: step(s, 1)
@@ -241,10 +241,8 @@ import AppKit
         }
     }
 
-    private static func adjustFont(_ delta: Double) {
-        let d = UserDefaults.standard
-        let current = d.object(forKey: "terminalFontSize") as? Double ?? 12
-        d.set(min(AirshipTerminal.sizes.upperBound, max(AirshipTerminal.sizes.lowerBound, current + delta)), forKey: "terminalFontSize")
+    private static func logZoom() {
+        if KeyRouter.debug { NSLog("Airship keys: zoom level %d", ZoomState.shared.level) }
     }
 
     /// Selectable rows in visual order, as the list reports them (`PanelSelection.order`).

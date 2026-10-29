@@ -14,7 +14,9 @@ struct SettingsView: View {
     @Environment(AirshipStore.self) var store
     @AppStorage("cliPath") private var cliPath = ""
     @State private var login = SMAppService.mainApp.status == .enabled
-    @AppStorage("terminalFontSize") private var terminalFontSize: Double = 12
+    private var zoomLevel: Binding<Double> {
+        Binding(get: { Double(ZoomState.shared.level) }, set: { ZoomState.shared.set(Int($0)) })
+    }
     @AppStorage(QuitHold.defaultsKey) private var holdToQuit = true
     static let panes = ["General", "Appearance", "Defaults", "Hosts", "Providers", "About"]
 
@@ -40,6 +42,7 @@ struct SettingsView: View {
         .frame(maxHeight: .infinity)
         .background(P.canvas)
         .foregroundStyle(P.text)
+        .font(AType.body.font)
         .overlay { if GuidedTour.shared.step == 5 { TourStage(settings: true) } }
         .background { ForEach(Array(Self.panes.enumerated()), id: \.offset) { i, pane in ShortcutKey(KeyEquivalent(Character(String(i + 1)))) { store.settingsTab = pane } } }
 
@@ -126,7 +129,7 @@ struct SettingsView: View {
         return s
     }
 
-    /// Settings → Appearance (system.md §6.10): theme, app icon, terminal font size, Reduce Motion (read-only).
+    /// Settings → Appearance (system.md §6.10): theme, app icon, app zoom, Reduce Motion (read-only).
     /// Every row is `stacked` (label above its control) because the six icon tiles need the whole pane, and one
     /// pane never mixes a stacked row with the 180 pt label column.
     private var appearance: some View {
@@ -136,8 +139,8 @@ struct SettingsView: View {
             ASettingsRow("App icon", info: "Dock, ⌘-Tab and window icon while Airship runs. Finder and Launchpad keep the default: the app bundle is never modified, so its signature stays valid.", stacked: true) {
                 AppIconPicker()
             }
-            ASettingsRow("Terminal font", info: "Also ⌘= and ⌘− while the terminal is focused; ⌘0 resets.", stacked: true) {
-                AStepper(value: $terminalFontSize, range: AirshipTerminal.sizes)
+            ASettingsRow("App zoom", info: "Scales text, controls, spacing and the terminal together. ⌘+ or ⌘= zooms in, ⌘− zooms out; ⌘0 restores 100%.", stacked: true) {
+                AStepper(value: zoomLevel, range: Double(ZoomState.levels.lowerBound)...Double(ZoomState.levels.upperBound), format: { "\(Int((ZoomState.scale(for: Int($0)) * 100).rounded()))%" })
             }
             ASettingsRow("Reduce Motion", info: "Follows System Settings → Accessibility → Display. Airship halves its animations and swaps the working arc for a pulse.", stacked: true) {
                 Text(Motion.reduced ? "On · from System" : "Off · from System").textStyle(.small).foregroundStyle(P.text2)

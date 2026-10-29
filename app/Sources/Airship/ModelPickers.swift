@@ -281,7 +281,7 @@ struct DefaultsSettings: View {
                 VStack(spacing: Space.x16) {
                     ForEach(["claude", "codex"], id: \.self) { rt in
                         HStack(alignment: .top, spacing: Space.x12) {
-                            Text(RuntimeName.label(rt)).textStyle(.small).foregroundStyle(P.text2).frame(width: 96, height: 24, alignment: .leading)
+                            Text(RuntimeName.label(rt)).textStyle(.small).foregroundStyle(P.text2).frame(width: Space.scaled(96), height: Space.scaled(24), alignment: .leading)
                             DefaultModelCell(runtime: rt, role: "default", host: nil, models: models(rt), defaults: row(rt, "default"), compact: true, onSaved: reloadConfig)
                                 .frame(maxWidth: .infinity, alignment: .trailing)
                         }

@@ -7,8 +7,8 @@ enum AButtonKind { case primary, secondary, quiet, destructive, destructiveFille
 
 enum AButtonSize {
     case sm, md, lg
-    var height: CGFloat { switch self { case .sm: return 24; case .md: return 28; case .lg: return 32 } }
-    var pad: CGFloat { switch self { case .sm: return 8; case .md: return 12; case .lg: return 16 } }
+    var height: CGFloat { switch self { case .sm: return Space.scaled(24); case .md: return Space.scaled(28); case .lg: return Space.scaled(32) } }
+    var pad: CGFloat { switch self { case .sm: return Space.x8; case .md: return Space.x12; case .lg: return Space.x16 } }
     var minWidth: CGFloat { self == .sm ? 0 : 64 }
     var type: AType { self == .sm ? .captionMedium : .bodyMedium }
 }
@@ -160,7 +160,7 @@ struct AIconButton: View {
     }
     var body: some View {
         Button(action: action) {
-            if let symbol { Image(systemName: symbol).font(.system(size: 14, weight: .regular)) }
+            if let symbol { Image(systemName: symbol).font(.appSystem(size: 14, weight: .regular)) }
             else { GlyphView(glyph: glyph, size: .md, color: tint ?? P.text2, lineWidth: 1.25).scaleEffect(0.875) }
         }
         .buttonStyle(AIconStyle(size: size, tint: tint, active: active))
@@ -183,7 +183,7 @@ struct AIconStyle: ButtonStyle {
         let hovering = hover || preview == .hover
         configuration.label
             .foregroundStyle(tint ?? (hovering || active ? P.text : P.text2))
-            .frame(width: size == .sm ? 24 : 28, height: size == .sm ? 24 : 28)
+            .frame(width: size.height, height: size.height)
             .background(enabled && (pressed || active) ? P.active : enabled && hovering ? P.hover : .clear,
                         in: RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
             .stroked(increasedContrast ? P.borderStrong : .clear)
@@ -219,7 +219,7 @@ struct APill<Content: View>: View {
     var body: some View {
         Button(action: action) {
             content
-                .padding(.horizontal, Space.x4).frame(minHeight: 20)
+                .padding(.horizontal, Space.x4).frame(minHeight: Space.scaled(20))
                 .contentShape(RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
         }
         .buttonStyle(APillStyle(hover: hover))
@@ -275,7 +275,7 @@ struct ASegmented<T: Hashable>: View {
                     .foregroundStyle(selected ? P.text : P.text2)
                     .padding(.horizontal, 10)
                     .frame(maxWidth: .infinity)
-                    .frame(height: (size == .sm ? 24 : 28) - 4)
+                    .frame(height: size.height - Space.x4)
                     .background {
                         if selected {
                             RoundedRectangle(cornerRadius: Radius.r2 - 1, style: .continuous)

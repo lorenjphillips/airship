@@ -12,23 +12,22 @@ struct ShortcutsSheet: View {
     /// The body's width; below `oneColumnBelow` the groups stack in one column (a sheet clamped to a narrow window).
     @State private var bodyWidth: CGFloat = 520
     private static let oneColumnBelow: CGFloat = 720
-    private static let capColumn: CGFloat = 120
-    @State private var atBottom = true
-    @State private var contentHeight: CGFloat = 0
-    @Environment(\.sheetPresenterHeight) private var presenterHeight
+    private static var capColumn: CGFloat { Space.scaled(120) }
 
     private struct Group: Identifiable { let id: String; let rows: [Shortcut] }
 
     private var groups: [Group] {
         let q = filter.trimmingCharacters(in: .whitespaces).lowercased()
+        let zoom: [ShortcutID] = [.fontBigger, .fontSmaller, .fontReset]
         func rows(_ list: [Shortcut]) -> [Shortcut] {
             list.filter { !$0.reference && ($0.chord != nil || $0.id == .removeHost) }
-                .filter { q.isEmpty || $0.scope.title.lowercased().contains(q) || (q == "conversation" && ([.chatMode, .focusComposer].contains($0.id) || $0.scope == .slash)) || $0.title.lowercased().contains(q) || $0.keys.joined().lowercased().contains(q) }
+                .filter { q.isEmpty || $0.scope.title.lowercased().contains(q) || (q == "conversation" && ([.chatMode, .focusComposer].contains($0.id) || $0.scope == .slash)) || $0.title.lowercased().contains(q) || (q == "zoom" && zoom.contains($0.id)) || $0.keys.joined().lowercased().contains(q) }
         }
         // Small groups balance into two columns without a header ever losing its rows at the fold.
         let navigate: [ShortcutID] = [.filter, .focusList, .focusTerminal, .nextUnit, .previousUnit, .unitN, .hostN, .selectDown, .selectUp, .selectFirst, .selectLast, .cardContext]
-        let terminal: [ShortcutID] = [.toggleTerminal, .reconnect, .fontBigger, .fontSmaller, .fontReset]
+        let terminal: [ShortcutID] = [.toggleTerminal, .reconnect]
         let sections: [(String, [Shortcut])] = [
+            ("Zoom", zoom.map(Shortcuts.find)),
             ("Conversation", [.focusComposer, .chatMode].map(Shortcuts.find) + Shortcuts.scope(.chat) + Shortcuts.scope(.slash)),
             ("General", Shortcuts.all.filter { ($0.scope == .global || $0.menu == .edit) && !$0.system && [.go, .help, .app, .view, .edit, .none].contains($0.menu) && !navigate.contains($0.id) && !terminal.contains($0.id) }),
             ("Navigate", navigate.map(Shortcuts.find)),
@@ -56,35 +55,26 @@ struct ShortcutsSheet: View {
 
     var body: some View {
         ASheet("Keyboard shortcuts", width: .wide,
-               info: "Shortcuts apply to the named surface. Stop and Close to History act immediately. Their toast offers Restart or Bring back with ⌘Z for 30 seconds. Find actions in menus, visible keycaps or Search (⌘K). Stop/Close toast undo takes priority over editor undo while visible; dismiss the toast to restore editor undo. Other text editing keeps its keys. In Terminal, app navigation uses ⌘; other keys pass to the runtime. Approval digits work only outside text fields. Tab reaches controls; Space activates them. ⌘. cancels and passes through in Terminal.",
+               info: "Shortcuts apply to the named surface. Stop and Close to History act immediately. Their toast offers Restart or Bring back with ⌘Z for 30 seconds. Find actions in menus, visible keycaps or Search (⌘K). Stop/Close toast undo takes priority over editor undo while visible; dismiss the toast to restore editor undo. Other text editing keeps its keys. Zoom applies to the whole app, including Terminal. In Terminal, app navigation uses ⌘; other keys pass to the runtime. Approval digits work only outside text fields. Tab reaches controls; Space activates them. ⌘. cancels and passes through in Terminal.",
                onCancel: { dismiss() }) {
             AField(text: $filter, placeholder: "Filter", leading: .search, clearable: true)
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { bodyWidth = $0 }
             let gs = groups
-            // The sheet's own scroller would clip mid-row without a fade; scroll here with one instead.
-            let limit = max(160, (presenterHeight ?? 760) - 80 - 56 - 52 - 2 - 2 * Space.sheetPad - 28 - Space.formGap)
-            ScrollView {
-                VStack(alignment: .leading, spacing: Space.x16) {
-                    if gs.isEmpty {
-                        Text("No matches").textStyle(.small).foregroundStyle(P.text3).frame(maxWidth: .infinity, minHeight: 80, alignment: .center)
-                    } else if bodyWidth < Self.oneColumnBelow {
-                        column(gs)
-                    } else {
-                        let (left, right) = balanced(gs)
-                        HStack(alignment: .top, spacing: Space.x24) {
-                            column(left)
-                            column(right)
-                        }
+            // ASheet owns scrolling, measured header/footer heights and the bottom fade.
+            // A second scroll viewport with fixed height estimates clips enlarged rows.
+            VStack(alignment: .leading, spacing: Space.x16) {
+                if gs.isEmpty {
+                    Text("No matches").textStyle(.small).foregroundStyle(P.text3).frame(maxWidth: .infinity, minHeight: 80, alignment: .center)
+                } else if bodyWidth < Space.scaled(Self.oneColumnBelow) {
+                    column(gs)
+                } else {
+                    let (left, right) = balanced(gs)
+                    HStack(alignment: .top, spacing: Space.x24) {
+                        column(left)
+                        column(right)
                     }
-                    if filter.isEmpty { legend }
                 }
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
-            }
-            .frame(height: contentHeight > 0 ? min(contentHeight, limit) : limit)
-            .onScrollGeometryChange(for: Bool.self) { g in g.contentOffset.y + g.containerSize.height >= g.contentSize.height - 1 } action: { _, v in atBottom = v }
-            .overlay(alignment: .bottom) {
-                LinearGradient(colors: [P.canvas.opacity(0), P.canvas], startPoint: .top, endPoint: .bottom)
-                    .frame(height: 16).allowsHitTesting(false).opacity(atBottom ? 0 : 1)
+                if filter.isEmpty { legend }
             }
         } footer: {
             Spacer(minLength: 0)
@@ -111,12 +101,12 @@ struct ShortcutsSheet: View {
                     Text(g.id).textStyle(.micro).foregroundStyle(P.text3).frame(height: Space.groupH)
                     ForEach(g.rows) { sc in
                         HStack(spacing: Space.x8) {
-                            Text(sc.title).textStyle(.small).foregroundStyle(sc.destructive ? P.badFg : sc.system ? P.text2 : P.text).lineLimit(1).truncationMode(.tail)
+                            Text(sc.title).textStyle(.small).foregroundStyle(sc.destructive ? P.badFg : sc.system ? P.text2 : P.text).fixedSize(horizontal: false, vertical: true)
                             Spacer(minLength: Space.x8)
                             SwiftUI.Group { if sc.keys.isEmpty { Text("menu only").textStyle(.caption).foregroundStyle(P.text3) } else { KeyCaps(keys: sc.keys) } }
                                 .frame(width: Self.capColumn, alignment: .trailing)
                         }
-                        .frame(height: 28)
+                        .frame(minHeight: Space.scaled(28))
                     }
                 }
             }
@@ -134,8 +124,8 @@ struct ShortcutsSheet: View {
     }
     private func legendRow(_ info: ActivityInfo, _ title: String, _ meaning: String) -> some View {
         HStack(alignment: .top, spacing: Space.x8) {
-            StatusGlyph(info: info).frame(width: 16, height: 16).padding(.top, 1)
-            Text(title).textStyle(.small).foregroundStyle(P.text).lineLimit(1).frame(width: 136, alignment: .leading)
+            StatusGlyph(info: info).frame(width: 16, height: Space.scaled(16)).padding(.top, 1)
+            Text(title).textStyle(.small).foregroundStyle(P.text).lineLimit(1).frame(width: Space.scaled(136), alignment: .leading)
             Text(meaning).textStyle(.caption).foregroundStyle(P.text2).lineLimit(2).fixedSize(horizontal: false, vertical: true)
         }
         .padding(.vertical, Space.x4)

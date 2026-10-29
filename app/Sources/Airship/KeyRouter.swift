@@ -62,7 +62,7 @@ import AppKit
         if Self.debug { NSLog("Airship keys: code %d mods %@ key=%d sheet=%d settings=%d field=%d terminal=%d row=%@ responder=%@", e.keyCode, Mods(e.modifierFlags.intersection(.deviceIndependentFlagsMask)).display, st.mainWindowIsKey ? 1 : 0, s.sheet == nil ? 0 : 1, s.settingsOpen ? 1 : 0, st.fieldFocused ? 1 : 0, st.terminalFocused ? 1 : 0, st.panel.id ?? "none", String(describing: type(of: (NSApp.keyWindow ?? PreviewWindow.window)?.firstResponder as Any))) }
         // These global entry points must work before a menu has ever been opened, including immediately
         // after setup and while a text field or Settings owns focus. Consume the event once here.
-        for id: ShortcutID in [.tour, .palette] {
+        for id: ShortcutID in [.tour, .palette, .fontBigger, .fontSmaller, .fontReset] {
             if Shortcuts.find(id).chord?.match(e) != nil, ShellActions.enabled(id, s) {
                 ShellActions.perform(id, s); return nil
             }
@@ -91,8 +91,7 @@ import AppKit
         if !st.fieldFocused && !st.terminalFocused && !st.sidebarFocused && !st.explorerFocused && DialogKeys.route(e) { return nil }
         // Route catalog globals once, including before a menu has been opened. Scoped controls
         // and the terminal retain everything outside this explicit set of app navigation.
-        let terminalOwned: Set<ShortcutID> = [.fontBigger, .fontSmaller, .fontReset]
-        for sc in Shortcuts.all where sc.scope == .global && !sc.system && !terminalOwned.contains(sc.id) && sc.chord?.mods.contains(.command) == true {
+        for sc in Shortcuts.all where sc.scope == .global && !sc.system && sc.chord?.mods.contains(.command) == true {
             if st.terminalFocused && !Shortcuts.terminalAppActions.contains(sc.id) { continue }
             if let n = sc.chord?.match(e), ShellActions.enabled(sc.id, s) { ShellActions.perform(sc.id, s, n: n); return nil }
         }
@@ -132,13 +131,10 @@ import AppKit
             }
         }
         if st.terminalFocused {
-            // Every non-⌘ key belongs to the agent; the terminal's own monitor takes ⌘C ⌘V ⌘= ⌘− ⌘0. ⌘. is the
+            // Every non-⌘ key belongs to the agent; the terminal's own monitor takes ⌘C ⌘V. ⌘. is the
             // terminal's interrupt, never an app action (§8.4).
             guard modsOnly.contains(.command), Shortcuts.cancelChord.match(e) == nil else { return e }
             for sc in Shortcuts.all where sc.scope == .terminal { if let c = sc.chord, c.match(e) != nil { return e } }
-            if let c = Shortcuts.find(.fontBigger).chord, c.match(e) != nil { return e }
-            if let c = Shortcuts.find(.fontSmaller).chord, c.match(e) != nil { return e }
-            if let c = Shortcuts.find(.fontReset).chord, c.match(e) != nil { return e }
             for sc in Shortcuts.all where Shortcuts.terminalAppActions.contains(sc.id) && !sc.system && !sc.reference {
                 if let c = sc.chord, let n = c.match(e), ShellActions.enabled(sc.id, s) || sc.scope == .global { ShellActions.perform(sc.id, s, n: n); return nil }
             }

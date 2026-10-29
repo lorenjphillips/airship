@@ -23,7 +23,7 @@ struct ExplorerPane: View {
                     rows(of: root)
                 } header: {
                     HStack(spacing: 6) {
-                        Text(FileEntry.abbreviated(root)).font(.system(size: 11, weight: .semibold)).foregroundStyle(P.text2).textCase(nil).lineLimit(1).truncationMode(.head)
+                        Text(FileEntry.abbreviated(root)).font(.appSystem(size: 11, weight: .semibold)).foregroundStyle(P.text2).textCase(nil).lineLimit(1).truncationMode(.head)
                         Spacer(minLength: 4)
                         AIconMenu(help: "Explorer options") {
                             Button((showHidden ? "✓ " : "") + "Show Hidden Files") { showHidden.toggle() }.help(Shortcuts.help("Show hidden files", .explorerHidden))
@@ -200,13 +200,13 @@ private struct ExplorerRow: View {
                     HStack(spacing: 6) {
                         name.fixedSize()
                         Spacer(minLength: 4)
-                        Text(unit).font(.system(size: 11)).foregroundStyle(P.text2).fixedSize()
+                        Text(unit).font(.appSystem(size: 11)).foregroundStyle(P.text2).fixedSize()
                     }
                 }
                 name.frame(maxWidth: .infinity, alignment: .leading)
             }
         } icon: {
-            Image(systemName: entry.isDir ? "folder" : "doc").font(.system(size: 13)).foregroundStyle(P.text2).frame(width: 16)
+            Image(systemName: entry.isDir ? "folder" : "doc").font(.appSystem(size: 13)).foregroundStyle(P.text2).frame(width: 16)
         }
         .help(FileEntry.abbreviated(entry.path) + (isCwd ? " · " + (unit ?? "Open unit") : ""))
     }

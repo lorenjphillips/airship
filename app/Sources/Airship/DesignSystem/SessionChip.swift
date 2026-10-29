@@ -34,7 +34,7 @@ private struct SessionChipStyle: ButtonStyle {
     @Environment(\.aPreviewState) private var preview
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .padding(.horizontal, Space.x8).frame(height: 24)
+            .padding(.horizontal, Space.x8).frame(height: Space.scaled(24))
             .background(editable ? (configuration.isPressed || preview == .pressed ? P.active : hover || preview == .hover ? P.hover : P.inset) : .clear,
                         in: RoundedRectangle(cornerRadius: Radius.r2))
             .stroked(increased && editable ? P.borderStrong : .clear, radius: Radius.r2)

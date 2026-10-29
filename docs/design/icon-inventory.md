@@ -63,3 +63,7 @@ clipboard behavior and theme application are retained.
 Machine setup reuses the existing disclosure, check marks, primary/secondary controls
 and shortcut caps. No new symbol is introduced. Approval uses a text summary with
 full check rows behind Check details; health uses the shared CheckRow marks.
+
+Whole-app zoom introduces no symbols or assets. Existing plus/minus stepper glyphs, disclosure
+chevrons, toolbar symbols and keycaps follow the DesignSystem type/spacing scale. Native window
+controls keep their system geometry.

@@ -37,6 +37,21 @@ class ShortcutCatalogTests(unittest.TestCase):
             if os.environ.get("AIRSHIP_SHORTCUT_INVENTORY"):
                 Path(os.environ["AIRSHIP_SHORTCUT_INVENTORY"]).write_text(run.stdout)
 
+    def test_zoom_persistence_and_limits(self):
+        with tempfile.TemporaryDirectory(prefix="airship-zoom-contract-") as tmp:
+            exe = Path(tmp) / "zoom"
+            build = subprocess.run(["lockf", str(Path.home() / "airship-swift.lock"), "nice", "-n", "10", "swiftc", "-swift-version", "5",
+                                    str(APP / "Sources/Airship/DesignSystem/Zoom.swift"),
+                                    str(APP / "Tests/ZoomHarness.swift"), "-o", str(exe)],
+                                   stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=600)
+            self.assertEqual(build.returncode, 0, build.stderr)
+            env = {**os.environ, "HOME": tmp, "CFFIXED_USER_HOME": tmp}
+            run = subprocess.run([str(exe)], env=env, stdin=subprocess.DEVNULL,
+                                 capture_output=True, text=True, timeout=30)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertIn("zoom checks passed", run.stdout)
+            print(run.stdout.strip())
+
 
 if __name__ == "__main__":
     unittest.main()

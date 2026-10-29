@@ -406,7 +406,7 @@ import AppKit
         UserDefaults.standard.setVolatileDomain([
             "AppleAccentColor": 4, "AppleHighlightColor": "0.698039 0.843137 1.000000 Blue",
             "theme": env["AIRSHIP_THEME"] ?? (env["AIRSHIP_APPEARANCE"] == "light" ? "airship-light" : "airship-dark"), "lightTheme": "airship-light", "darkTheme": "airship-dark",
-            "appearance": env["AIRSHIP_APPEARANCE"] ?? "system", "terminalFontSize": 12,
+            "appearance": env["AIRSHIP_APPEARANCE"] ?? "system",
             "paletteRecents": [], "appIcon": env["AIRSHIP_ICON"] ?? "ink", "explorerHidden": false,
         ], forName: UserDefaults.argumentDomain)
         if let m = class_getInstanceMethod(NSApplication.self, #selector(getter: NSApplication.isActive)) {

@@ -16,7 +16,7 @@ struct SetupScreen: View {
             VStack(alignment: .leading, spacing: Space.x20) {
                 VStack(alignment: .leading, spacing: Space.x8) {
                     PanelMarkView(size: 24)
-                    Text("Set Up This Mac").font(.title.weight(.semibold))
+                    Text("Set Up This Mac").font(AType.display.font.weight(.semibold))
                     Text(subtitle(rows)).foregroundStyle(P.text2).lineLimit(2)
                 }
                 if model.needsAppMove {

@@ -11,7 +11,7 @@ struct DesignSystemGallery: View {
     @State private var segment = "Lane"
     @State private var theme = "System"
     @State private var expanded = true
-    @State private var fontSize = 12.0
+    @State private var zoomLevel = 0.0
     @State private var radio = "ask"
 
     var body: some View {
@@ -128,7 +128,7 @@ struct DesignSystemGallery: View {
             HStack(spacing: Space.x24) {
                 APopup(label: "Host", value: "Studio", items: [AMenuItem("Studio") {}, AMenuItem("Box A", subtitle: "auto-review") {}, AMenuItem("Remove…", destructive: true, separatorBefore: true) {}], selected: "Studio")
                 APopup(label: "Apply", value: "At next idle", items: [AMenuItem("At next idle") {}, AMenuItem("At next restart") {}, AMenuItem("Now") {}], selected: "At next idle", info: "Now interrupts the current turn")
-                AStepper(label: "Terminal font", value: $fontSize, range: 8...28)
+                AStepper(label: "App zoom", value: $zoomLevel, range: -2...4, format: { "\(Int((ZoomState.scale(for: Int($0)) * 100).rounded()))%" })
             }
             VStack(spacing: 0) {
                 ARadioRow("Asks first", detail: "Agents ask before running tools", selected: radio == "ask") { radio = "ask" }

@@ -49,7 +49,7 @@ final class DesignSystemTests: XCTestCase {
     func testTypeScaleIsConsistent() {
         for style in AType.allCases {
             XCTAssertGreaterThan(style.lineHeight, style.size, style.rawValue)
-            XCTAssertLessThanOrEqual(style.lineHeight - style.size, 6, style.rawValue)
+            XCTAssertLessThanOrEqual(style.lineHeight - style.size, 6 * ZoomState.shared.scale, style.rawValue)
         }
         XCTAssertEqual(AType.display.weight, .semibold)
         XCTAssertTrue(AType.mono.isMono && AType.monoCaption.isMono)
@@ -58,7 +58,7 @@ final class DesignSystemTests: XCTestCase {
 
     func testSpacingUsesTheFourPointRhythm() {
         for v in [Space.gutter, Space.markCol, Space.textEdge, Space.rowH1, Space.headerH, Space.groupH, Space.sheetPad, Space.cardPad] {
-            XCTAssertEqual(v.truncatingRemainder(dividingBy: 4), 0, "\(v) is off the 4 pt grid")
+            XCTAssertEqual((v / ZoomState.shared.scale).truncatingRemainder(dividingBy: 4), 0, "\(v) is off the 4 pt grid")
         }
         XCTAssertEqual(Space.textEdge, Space.gutter + Space.markCol)
     }

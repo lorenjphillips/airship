@@ -99,7 +99,12 @@ SF Pro Text ≤ 19 pt, SF Pro Display ≥ 20 pt (SwiftUI `.system` does this). S
 | `micro` | 10 / 12 | semibold, uppercase | +0.6 | group labels (ORCHESTRATORS), palette groups, section titles |
 | `mono` | 12 / 16 | SF Mono regular | 0 | commands, paths, ids |
 | `monoCaption` | 11 / 14 | SF Mono regular | 0 | ids inline, flags, code in popovers |
-| terminal | 12 / 1.2 | SF Mono | — | ⌘+ / ⌘− in 1 pt steps 8–28; ⌘0 resets |
+| terminal | 12 / 1.2 | SF Mono | — | 12 pt at 100%; follows whole-app zoom |
+
+Whole-app zoom uses one persisted `ZoomState` level: 80–140% in 10% steps. ⌘+ or ⌘= increases,
+⌘− decreases and ⌘0 restores 100%. Scale type, tracking, line heights, spacing and shared control
+heights through the tokens; keep native window geometry and split-column widths in points.
+The native composer and existing terminal surface receive the same scale.
 
 Rules: one `title` per sheet; body copy is never bold; never two weights on one line unless one is `text2`. Rows never wrap: primary line `lineLimit(1)` tail-truncated; paths and ids middle-truncated. Card questions, dialog text and banners wrap to 3 lines, then an inline "more".
 
@@ -460,7 +465,7 @@ Evacuate offer: `ABanner(warn)` above Needs-you: "Evacuate this Mac?" `small` wi
 720 wide, 480–800 tall (the rail and the pane's scroll view take the window's height). Left rail 180 pt, `sidebar`: General ⌘1 · Appearance ⌘2 · Defaults ⌘3 · Hosts ⌘4 · Providers ⌘5 · About ⌘6 as 32 h rows (selected neutral `active` pill). Right: `canvas`, 24 pt padding, pane title `title`, hairline, then rows: label column 160 pt `small` `text2` leading-aligned, control column fills and never widens the pane (previews assert it); an `Info` after any label that needs explanation. Host › Defaults… opens this window on Defaults; there is no host-defaults sheet.
 
 - **General**: CLI — `mono` path + version, `sm` `secondary` "Reinstall" (`Info` "Airship bundles its own copy of the CLI and installs it to ~/.airship/bin"); "Advanced ›" disclosure with the path override field. "Open at login" `ASwitch`. "Hold ⌘Q to quit" `ASwitch` + `Info` (on by default, §3.19). "Host tmux from Airship" `ASwitch` + `Info` ("Stops repeated macOS privacy prompts by making Airship the process that owns the tmux server") + `caption` status "hosted by app" / "switches when the server next starts". Notifications: state `caption` + `sm` `secondary` "Enable" / "Open System Settings". "Files written outside ~/.airship" disclosure with `mono` paths.
-- **Appearance**: every row `stacked` (label above its control at the pane's left edge; one pane never mixes a stacked row with the label column), 20 pt apart. `ThemePicker`: three columns of preview cards, each showing sidebar, card and terminal colours. Clicking applies and persists immediately. Airship Dark is selected on first launch; Sync with OS is off until enabled and selects independent light/dark presets; existing ⌃⌘1–3 Appearance shortcuts select the matching pair. App icon picker (§4.4), the well spanning the pane, with one `Info` on the label ("Dock, ⌘-Tab and window icon while Airship runs. Finder and Launchpad keep the default…"). Terminal font size stepper 8–28 (same store as ⌘+/−). "Reduce Motion" row showing "On · from System" / "Off · from System" with an `Info`.
+- **Appearance**: every row `stacked` (label above its control at the pane's left edge; one pane never mixes a stacked row with the label column), 20 pt apart. `ThemePicker`: three columns of preview cards, each showing sidebar, card and terminal colours. Clicking applies and persists immediately. Airship Dark is selected on first launch; Sync with OS is off until enabled and selects independent light/dark presets; existing ⌃⌘1–3 Appearance shortcuts select the matching pair. App icon picker (§4.4), the well spanning the pane, with one `Info` on the label ("Dock, ⌘-Tab and window icon while Airship runs. Finder and Launchpad keep the default…"). App zoom stepper 80–140% (same level as ⌘+/−/0). "Reduce Motion" row showing "On · from System" / "Off · from System" with an `Info`.
 - **Hosts**: a table: Host · SSH · Permissions · Status · Version, 32 h rows with hairlines; hover reveals `more` (Permissions…, Update, Doctor, ─, Remove…). Status cell: dot + "reporting" `okFg` / "stale" `warnFg` / "unreachable" `badFg`. `md` `secondary` "Add…" beneath.
 - **Defaults**: one runtime chooser, then one compact row per runtime, with model and effort aligned in a shared trailing column. Empty controls read Default model and Default effort (Inherit model / Inherit effort inside an override scope); no role grid appears in the visible area. One Overrides & framework disclosure contains scope, role, override model/effort, context and the framework selector/settings/validation. Values save through the CLI. Context and window details belong behind the disclosure or in the session's model popover. Defaults affect new sessions.
 - **About**: the stacked `BrandLockup` (§4.2), "Airship 1.0.0 · CLI 1.0.0", "Built by Marker.", `link`s "Licenses" and "Third-party notices" opening a `wide` sheet in `monoCaption`.
@@ -474,7 +479,7 @@ Evacuate offer: `ABanner(warn)` above Needs-you: "Evacuate this Mac?" `small` wi
 - **Host**: Permissions… ⌥⌘P · Defaults… ⌥⇧⌘, · Doctor ⇧⌘D · Reap Finished Lanes ⌥⌘⌫ · ─ · Evacuate… ⌥⌘E · Remove….
 - **Needs You**: Accept ⌘⏎ (router-scoped: Send Message owns the menu equivalent) · Accept All ⇧⌘A · Next ⌥⌘J · Previous ⌥⇧⌘J.
 - **Go**: Search ⌘K · Filter ⌘F · Focus List ⌥⌘← · Focus Terminal ⌥⌘→ · Next Unit ⌥⌘↓ · Previous Unit ⌥⌘↑ · Unit 1–9 ⌘1–9 · Host 1–7 ⌥⌘1–7.
-- **View**: Show/Hide Sidebar ⌃⌘S (`SidebarCommands`) · Appearance › System ⌃⌘1 / Light ⌃⌘2 / Dark ⌃⌘3 · Show Terminal ⌃⌘T · Show Explorer ⇧⌘E · Reconnect ⌘R · Bigger ⌘= · Smaller ⌘− · Actual Size ⌘0 · ─ · Enter Full Screen ⌃⌘F.
+- **View**: Show/Hide Sidebar ⌃⌘S (`SidebarCommands`) · Appearance › System ⌃⌘1 / Light ⌃⌘2 / Dark ⌃⌘3 · Show Terminal ⌃⌘T · Show Explorer ⇧⌘E · Reconnect ⌘R · Zoom In ⌘+ or ⌘= · Zoom Out ⌘− · Actual Size ⌘0 · ─ · Enter Full Screen ⌃⌘F.
 - **Window**: Minimize ⌘M · Zoom · ─ · Settings… ⌘, (standard list).
 - **Help**: Keyboard Shortcuts ⌘/ · Take the Tour ⌘T · Airship Help (airship.party/docs).
 
@@ -578,7 +583,7 @@ After setup the screen becomes the normal list with the "Nothing running" `Empty
 | ⇧⌘A | Accept all recommendations (two-step) |
 | ⌘Z | Undo the visible toast action (permission change, Stop or Close; 30 s; Stop/Close toast takes priority over editor undo) |
 | ⇧⌘C | Copy the command offered by a toast, error block or check row |
-| ⌘= / ⌘− / ⌘0 | Terminal font bigger / smaller / reset (terminal focused) |
+| ⌘+ or ⌘= / ⌘− / ⌘0 | Whole-app zoom in / out / actual size (all focus contexts) |
 | ⌘T | Take the tour (Help menu; the empty state's button and the palette carry it; the app has no tabs) |
 | ⌃⌘1 / ⌃⌘2 / ⌃⌘3 | Appearance System / Light / Dark (View › Appearance) |
 | ⌥⇧⌘E | Snooze the evacuate offer for 30 minutes (while its banner shows; no menu item, the router and the palette carry it) |
@@ -621,7 +626,7 @@ Remove host and Forget-all have no key by design; they are in menus and the pale
 
 **Explorer focused**: ⌘O or Return opens the selected file/folder; ⌘Return inserts its path; ⌘C copies the path; ⇧⌘R reveals it in Finder; ⇧⌘. toggles hidden files; ⌃⌘O reveals the unit folder. Context menus/options carry catalog caps or help. Explorer keeps native list selection and disclosure; list-unit commands do not route into it.
 
-**Terminal focused**: ⌘C / ⌘V copy (OSC 52 for remote) / paste and ⌘= ⌘− ⌘0 stay with Ghostty. `Shortcuts.terminalAppActions` explicitly allows app navigation: search, Settings, new, close, reconnect, mode/Explorer toggles, focus, unit/host navigation, tour and appearance. All other keys pass to the runtime, including ⌘., digits, Esc, Control C/R, Stop and chat tool/history/chip keys. List/Needs You menu equivalents are disabled while Terminal owns focus.
+**Terminal focused**: ⌘C / ⌘V copy (OSC 52 for remote) / paste stay with Ghostty. ⌘+ / ⌘= / ⌘− / ⌘0 change the shared app zoom once, including the terminal font. `Shortcuts.terminalAppActions` explicitly allows app navigation: search, Settings, new, close, reconnect, mode/Explorer toggles, focus, unit/host navigation, tour, appearance and zoom. All other keys pass to the runtime, including ⌘., digits, Esc, Control C/R, Stop and chat tool/history/chip keys. List/Needs You menu equivalents are disabled while Terminal owns focus.
 
 **Sheets, palette, Settings**
 
@@ -666,7 +671,7 @@ Resolutions:
 | ⇧⌘C (Copy report) | the Doctor sheet's rows already bind ⇧⌘C for Copy fix | ⌥⇧⌘C |
 | ⌥⌘T (Take the tour) | Show/Hide Toolbar | ⌘T (no tabs to open) |
 | ⌘⌫ (close to history) | delete-to-line-start in fields | kept: list-only |
-| ⌘0 | terminal font reset vs any list use | terminal only; nothing else binds ⌘0 |
+| ⌘0 | terminal reset vs app zoom | one app-wide Actual Size action; Ghostty zoom defaults unbound |
 | ⌘1–9 vs ⌘1–6 in Settings | different windows | no overlap; Settings owns them only while key |
 | ⌘Z | text undo | one Edit › Undo item: the field wins while focused; otherwise it undoes the visible toast action; a Stop/Close toast takes priority over editor undo while visible |
 | ⌘F, ⌘W, ⌘R | standard find / close / reload | semantics preserved |

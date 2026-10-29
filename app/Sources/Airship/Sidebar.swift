@@ -31,7 +31,7 @@ struct SidebarView: View {
                     pageRow(.history, count: store.frames.values.reduce(0) { $0 + ($1.history?.count ?? 0) })
                 }
                 if store.hosts.isEmpty {
-                    Text("No machines yet").font(.system(size: 11)).foregroundStyle(P.text2)
+                    Text("No machines yet").font(.appSystem(size: 11)).foregroundStyle(P.text2)
                         .listRowInsets(EdgeInsets(top: 12, leading: 0, bottom: 0, trailing: 0))
                 }
                 ForEach(hosts, id: \.self) { SidebarHostSection(host: $0) }
@@ -41,10 +41,10 @@ struct SidebarView: View {
             }
             .listStyle(.sidebar)
             .buttonStyle(.plain)
-            .environment(\.defaultMinListRowHeight, 32)
+            .environment(\.defaultMinListRowHeight, Space.rowH1)
             .scrollContentBackground(.hidden)
             .contentMargins(.horizontal, 0, for: .scrollContent)
-            .contentMargins(.top, 8, for: .scrollContent)
+            .contentMargins(.top, Space.x8, for: .scrollContent)
             .modifier(ASidebarBackground())
             .background(AListChrome())
             .onAppear {
@@ -68,7 +68,7 @@ struct SidebarView: View {
 
     private func pageRow(_ page: SidebarPage, count: Int) -> some View {
         HStack(spacing: 8) {
-            Text(page.title).font(.system(size: 13, weight: .regular)).lineLimit(1).truncationMode(.tail)
+            Text(page.title).font(.appSystem(size: 13, weight: .regular)).lineLimit(1).truncationMode(.tail)
             Spacer(minLength: 4)
             ACount(count: count, tone: page != .history && count > 0 ? .warn : .neutral)
         }
@@ -81,7 +81,7 @@ struct SidebarView: View {
     private var reconnecting: some View {
         HStack(spacing: 6) {
             ProgressView().controlSize(.small)
-            Text("Reconnecting…").font(.subheadline).foregroundStyle(P.text2).lineLimit(1)
+            Text("Reconnecting…").font(AType.small.font).foregroundStyle(P.text2).lineLimit(1)
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 16).padding(.vertical, 10)
@@ -214,7 +214,7 @@ struct SidebarHostSection: View {
                         HStack(spacing: 6) {
                             Text(move.unit.map { $0.components(separatedBy: ":").last ?? $0 } ?? "unit").lineLimit(1)
                             Spacer(minLength: 4)
-                            Text(MovePhase.label(move.phase)).font(.subheadline).foregroundStyle(P.text3).lineLimit(1)
+                            Text(MovePhase.label(move.phase)).font(AType.small.font).foregroundStyle(P.text3).lineLimit(1)
                         }
                     } icon: {
                         StatusGlyph(info: ActivityInfo(activity: .moving))
@@ -253,7 +253,7 @@ struct SidebarHostSection: View {
             .help("No frame from \(store.label(host)) for two intervals · rows show their last state")
         }
         if let error = status?.error, status?.reachable == false {
-            Text(error.message ?? "Host error").font(.subheadline).foregroundStyle(P.text2).lineLimit(2)
+            Text(error.message ?? "Host error").font(AType.small.font).foregroundStyle(P.text2).lineLimit(2)
         }
         if let f = status?.framework, let code = ["framework_missing", "framework_incompatible"].first(where: { f.warningCodes.contains($0) }) {
             Label("Framework unavailable", systemImage: "puzzlepiece.extension")
@@ -292,9 +292,9 @@ struct SidebarHostSection: View {
             HStack(spacing: 8) {
                 Text("Other Terminals").foregroundStyle(P.text2).lineLimit(1).truncationMode(.tail)
                 Spacer(minLength: 4)
-                Image(systemName: "chevron.right").font(.system(size: 9, weight: .medium))
+                Image(systemName: "chevron.right").font(.appSystem(size: 9, weight: .medium))
                     .rotationEffect(.degrees(shell.openPanes.contains(host) ? 90 : 0)).foregroundStyle(P.text3)
-                    .frame(width: 20, height: 24)
+                    .frame(width: 20, height: Space.scaled(24))
                 ACount(count: panes.count, suffix: truncated ? "+" : "")
             }
             }
@@ -325,14 +325,14 @@ struct SidebarHostHeader: View {
         let label = store.label(host)
         let stale = store.isStale(host)
         HStack(spacing: 6) {
-            Text(label).font(.system(size: 11, weight: .semibold)).foregroundStyle(P.text2).lineLimit(1).truncationMode(.tail).layoutPriority(1)
+            Text(label).font(.appSystem(size: 11, weight: .semibold)).foregroundStyle(P.text2).lineLimit(1).truncationMode(.tail).layoutPriority(1)
             HostModeIndicator(mode: store.permissions(host)?.mode, note: staleNote).layoutPriority(2)
             Spacer(minLength: 0)
             SidebarDisclosure(open: !ShellState.shared.collapsedHosts.contains(host), label: label) {
                 if !ShellState.shared.collapsedHosts.insert(host).inserted { ShellState.shared.collapsedHosts.remove(host) }
             }
         }
-        .textCase(nil).frame(minHeight: 28)
+        .textCase(nil).frame(minHeight: Space.scaled(28))
         .opacity(stale ? 0.7 : 1)
         .help(tooltip)
         .contentShape(Rectangle())
@@ -374,7 +374,7 @@ struct HostModeIndicator: View {
     var body: some View {
         if mode == "auto" || mode == "unattended" {
             Text(PermissionMark.label(mode))
-                .font(.system(size: 11, weight: .regular))
+                .font(.appSystem(size: 11, weight: .regular))
                 .foregroundStyle(mode == "unattended" || note != nil ? P.warnFg : P.text3)
                 .lineLimit(1).fixedSize()
                 .help(note ?? "Permissions: \(PermissionMark.label(mode))")
@@ -416,16 +416,16 @@ struct UnitSidebarRow: View {
         HStack(spacing: 8) {
             StatusGlyph(info: ActivityInfo(unit.activity, reason: unit.reason, since: unit.since, runtime: unit.runtime, staleNote: stale ? "Host not reporting" : nil))
             HStack(spacing: 6) {
-                Text(unit.displayName).font(.system(size: 13, weight: .regular)).lineLimit(1).truncationMode(.tail)
+                Text(unit.displayName).font(.appSystem(size: 13, weight: .regular)).lineLimit(1).truncationMode(.tail)
                     .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                     .foregroundStyle(stale ? AnyShapeStyle(P.text2) : AnyShapeStyle(P.text))
                 Spacer(minLength: 24)
                 if let index, index < 9 {
-                    Text("⌘\(index + 1)").font(.system(size: 11)).foregroundStyle(P.text2)
+                    Text("⌘\(index + 1)").font(.appSystem(size: 11)).foregroundStyle(P.text2)
                 } else if attention > 0 {
                     AttentionBadge(count: attention)
                 } else if let age {
-                    Text(age).font(.system(size: 11, design: .monospaced)).foregroundStyle(P.text3).frame(width: 28, alignment: .trailing)
+                    Text(age).font(.appSystem(size: 11, design: .monospaced)).foregroundStyle(P.text3).frame(width: Space.scaled(28), alignment: .trailing)
                 }
             }
         }
@@ -579,23 +579,23 @@ struct PanelUnitDetails: View {
     var body: some View {
         let info = ActivityInfo(unit.activity, reason: unit.reason, since: unit.since, runtime: unit.runtime)
         VStack(alignment: .leading, spacing: 8) {
-            Text(unit.displayName).font(.headline)
-            Text(info.tooltip).font(.subheadline).foregroundStyle(P.text2).fixedSize(horizontal: false, vertical: true)
+            Text(unit.displayName).font(AType.heading.font)
+            Text(info.tooltip).font(AType.small.font).foregroundStyle(P.text2).fixedSize(horizontal: false, vertical: true)
             let specs = [unit.runtime.map { $0 == "codex" ? "Codex" : $0 == "claude" ? "Claude" : $0 }, unit.model, unit.effort, unit.ctx_limit.map { l in (unit.ctx_tokens.map { "\(Fmt.tokens($0)) of " } ?? "") + Fmt.tokens(l) }].compactMap { $0 }
-            if !specs.isEmpty { Text(specs.joined(separator: " · ")).font(.subheadline).lineLimit(2) }
+            if !specs.isEmpty { Text(specs.joined(separator: " · ")).font(AType.small.font).lineLimit(2) }
             if let count = unit.ctx_tokens, let limit = unit.ctx_limit, limit > 0, unit.caps?.refresh == true {
                 ProgressView(value: min(1, Double(count) / Double(limit))) { EmptyView() } currentValueLabel: {
-                    Text("\(Fmt.tokens(count)) of \(Fmt.tokens(limit)) · refresh at limit (\(unit.ctx_limit_source ?? "unknown source"))").font(.caption).foregroundStyle(P.text2)
+                    Text("\(Fmt.tokens(count)) of \(Fmt.tokens(limit)) · refresh at limit (\(unit.ctx_limit_source ?? "unknown source"))").font(AType.caption.font).foregroundStyle(P.text2)
                 }
             }
             if let session = unit.session_id {
                 HStack(spacing: 6) {
-                    Text(session).font(.caption.monospaced()).foregroundStyle(P.text2).lineLimit(1).truncationMode(.middle)
+                    Text(session).font(AType.caption.font.monospaced()).foregroundStyle(P.text2).lineLimit(1).truncationMode(.middle)
                     AButton(copied ? "Copied" : "Copy", kind: .link, size: .sm) { copyText(session); copied = true }
                 }
             }
-            if let started = unit.started { Text("Started \(Fmt.elapsed(since: started)) ago").font(.caption).foregroundStyle(P.text2) }
-            if let dir = unit.dir { Text(dir).font(.caption.monospaced()).foregroundStyle(P.text2).lineLimit(1).truncationMode(.middle) }
+            if let started = unit.started { Text("Started \(Fmt.elapsed(since: started)) ago").font(AType.caption.font).foregroundStyle(P.text2) }
+            if let dir = unit.dir { Text(dir).font(AType.caption.font.monospaced()).foregroundStyle(P.text2).lineLimit(1).truncationMode(.middle) }
             let chips = UnitChips.items(unit)
             if !chips.isEmpty { AChipRow(items: chips, limit: 8) }
         }
@@ -613,7 +613,7 @@ struct UnitDetailsButton: View {
     @State private var open = false
     var body: some View {
         let id = RowID.unit(host: host, name: unit.displayName)
-        Button { open.toggle() } label: { Image(systemName: "info.circle").font(.system(size: 14, weight: .regular)) }
+        Button { open.toggle() } label: { Image(systemName: "info.circle").font(.appSystem(size: 14, weight: .regular)) }
             .help(Shortcuts.help("Details", .details).replacingOccurrences(of: "Space", with: "⌘I"))
             .popover(isPresented: $open, arrowEdge: .bottom) { PanelUnitDetails(host: host, unit: unit) }
             .onChange(of: ShellState.shared.detailsRequest) { _, r in if r == id { ShellState.shared.detailsRequest = nil; open = true } }
@@ -640,7 +640,7 @@ struct PaneSidebarRow: View {
                 Text(pane.title).lineLimit(1).truncationMode(.tail)
                     .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                 Spacer(minLength: 4)
-                Text(pane.statusLabel).font(.system(size: 11)).foregroundStyle(pane.blocked != nil || pane.activity == "needs_you" || pane.activity == "asked" ? P.warnFg : P.text2).lineLimit(1)
+                Text(pane.statusLabel).font(.appSystem(size: 11)).foregroundStyle(pane.blocked != nil || pane.activity == "needs_you" || pane.activity == "asked" ? P.warnFg : P.text2).lineLimit(1)
             }
         } icon: {
             StatusGlyph(info: ActivityInfo(pane.activity, reason: pane.activity_reason, since: pane.activity_since, runtime: pane.runtime, staleNote: store.isStale(host) ? "Host not reporting" : nil))
@@ -671,12 +671,12 @@ struct PaneSidebarRow: View {
     }
     private var detailsBody: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(pane.title).font(.headline)
-            Text(ActivityInfo(pane.activity, reason: pane.activity_reason, since: pane.activity_since, runtime: pane.runtime).tooltip).font(.subheadline).foregroundStyle(P.text2)
-            if let c = pane.command { Text(c).font(.caption.monospaced()).lineLimit(2) }
-            if let cwd = pane.cwd { Text(cwd).font(.caption.monospaced()).foregroundStyle(P.text2).lineLimit(1).truncationMode(.middle) }
-            Text(pane.paneRef).font(.caption.monospaced()).foregroundStyle(P.text2)
-            if let reason = pane.adoptable?.reason { Text(reason).font(.caption).foregroundStyle(P.text2) }
+            Text(pane.title).font(AType.heading.font)
+            Text(ActivityInfo(pane.activity, reason: pane.activity_reason, since: pane.activity_since, runtime: pane.runtime).tooltip).font(AType.small.font).foregroundStyle(P.text2)
+            if let c = pane.command { Text(c).font(AType.caption.font.monospaced()).lineLimit(2) }
+            if let cwd = pane.cwd { Text(cwd).font(AType.caption.font.monospaced()).foregroundStyle(P.text2).lineLimit(1).truncationMode(.middle) }
+            Text(pane.paneRef).font(AType.caption.font.monospaced()).foregroundStyle(P.text2)
+            if let reason = pane.adoptable?.reason { Text(reason).font(AType.caption.font).foregroundStyle(P.text2) }
         }
         .padding(14)
         .frame(width: 300, alignment: .leading)
@@ -704,9 +704,9 @@ struct SidebarDisclosure: View {
     @FocusState private var focused: Bool
     var body: some View {
         Button(action: action) {
-            Image(systemName: "chevron.right").font(.system(size: 9, weight: .medium))
+            Image(systemName: "chevron.right").font(.appSystem(size: 9, weight: .medium))
                 .rotationEffect(.degrees(open ? 90 : 0))
-                .foregroundStyle(P.text3).frame(width: 20, height: 24)
+                .foregroundStyle(P.text3).frame(width: 20, height: Space.scaled(24))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain).focused($focused).focusEffectDisabled().focusRing(focused)
@@ -730,11 +730,11 @@ struct SidebarFilter: View {
             GlyphView(glyph: .search, size: .sm, color: P.text3)
             TextField("", text: $text)
                 .textFieldStyle(.plain)
-                .font(.system(size: 13))
+                .font(.appSystem(size: 13))
                 .foregroundStyle(P.text)
                 .overlay(alignment: .leading) {
                     if text.isEmpty {
-                        Text("Filter").font(.system(size: 13)).foregroundStyle(P.text3)
+                        Text("Filter").font(.appSystem(size: 13)).foregroundStyle(P.text3)
                             .allowsHitTesting(false).accessibilityHidden(true)
                     }
                 }
@@ -743,13 +743,13 @@ struct SidebarFilter: View {
                 .onExitCommand { if text.isEmpty { focused.wrappedValue = false } else { text = "" } }
             if !text.isEmpty {
                 Button { text = "" } label: {
-                    Image(systemName: "xmark.circle.fill").font(.system(size: 11)).foregroundStyle(P.text3)
+                    Image(systemName: "xmark.circle.fill").font(.appSystem(size: 11)).foregroundStyle(P.text3)
                 }
                 .buttonStyle(.plain).help("Clear")
             }
         }
         .padding(.horizontal, 8)
-        .frame(height: 28)
+        .frame(height: Space.scaled(28))
         .background(hover || focused.wrappedValue ? P.hover : P.inset, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 7, style: .continuous)

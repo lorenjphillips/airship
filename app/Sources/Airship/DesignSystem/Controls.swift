@@ -49,7 +49,7 @@ struct AField: View {
                 if let trailing, !trailing.isEmpty { Text(trailing).textStyle(.caption).foregroundStyle(P.text3).lineLimit(1).fixedSize() }
                 if clearable, !text.isEmpty { AIconButton(.close, help: "Clear") { text = "" } }
             }
-            .padding(.horizontal, Space.x8).frame(height: 28)
+            .padding(.horizontal, Space.x8).frame(height: Space.scaled(28))
             .background(P.inset, in: RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
             .stroked(error != nil ? P.badFg : (focused || preview == .focus) ? P.accent : P.border, radius: Radius.r2)
             .focusRing(focused || preview == .focus)
@@ -70,7 +70,7 @@ struct ASecretField: View {
         SecureField("API key", text: $text)
             .textFieldStyle(.plain).textStyle(.body).foregroundStyle(P.text)
             .focused($focused)
-            .padding(.horizontal, Space.x8).frame(height: 28)
+            .padding(.horizontal, Space.x8).frame(height: Space.scaled(28))
             .background(P.inset, in: RoundedRectangle(cornerRadius: Radius.r2))
             .stroked(focused || preview == .focus ? P.accent : P.borderStrong, radius: Radius.r2)
             .focusRing(focused || preview == .focus)
@@ -95,7 +95,7 @@ struct ATextArea: View {
     }
 
     var body: some View {
-        let lineH: CGFloat = 16
+        let lineH = AType.body.lineHeight
         VStack(alignment: .leading, spacing: Space.x4) {
             if let label { ALabel(label, info: info) }
             TextEditor(text: $text)
@@ -104,7 +104,7 @@ struct ATextArea: View {
                 .foregroundStyle(P.text)
                 .focused($focused)
                 .padding(.horizontal, Space.x4).padding(.vertical, Space.x6)
-                .frame(minHeight: CGFloat(lines.lowerBound) * lineH + 12, maxHeight: CGFloat(lines.upperBound) * lineH + 12)
+                .frame(minHeight: CGFloat(lines.lowerBound) * lineH + Space.x12, maxHeight: CGFloat(lines.upperBound) * lineH + Space.x12)
                 .overlay(alignment: .topLeading) {
                     if text.isEmpty { Text(placeholder).textStyle(mono ? .mono : .body).foregroundStyle(P.text3).padding(.horizontal, Space.x8).padding(.vertical, Space.x6).allowsHitTesting(false) }
                 }
@@ -131,8 +131,8 @@ struct ASwitch: View {
     var body: some View {
         HStack(spacing: Space.x8) {
             ZStack(alignment: isOn ? .trailing : .leading) {
-                Capsule(style: .continuous).fill(isOn ? P.accent : P.borderStrong).frame(width: 26, height: 16)
-                Circle().fill(.white).frame(width: 12, height: 12).padding(Space.x2).shadow(color: .black.opacity(0.15), radius: 1, y: 0.5)
+                Capsule(style: .continuous).fill(isOn ? P.accent : P.borderStrong).frame(width: Space.scaled(26), height: Space.scaled(16))
+                Circle().fill(.white).frame(width: Space.scaled(12), height: Space.scaled(12)).padding(Space.x2).shadow(color: .black.opacity(0.15), radius: 1, y: 0.5)
             }
             .stroked(P.borderStrong, radius: 8)
             .focusRing(focused, radius: 8)
@@ -173,7 +173,7 @@ struct ACheck: View {
                     .stroked(isOn ? P.accent : P.borderStrong, radius: Radius.r1)
                 if isOn { GlyphView(glyph: .check, size: .sm, color: P.onAccent, lineWidth: 1.75).frame(width: 10, height: 10) }
             }
-            .frame(width: 14, height: 14)
+            .frame(width: Space.scaled(14), height: Space.scaled(14))
             .focusRing(focused, radius: Radius.r1)
             Text(label).textStyle(.body).foregroundStyle(P.text).lineLimit(1)
             if let info, InfoPurpose.isRisk(info) { Info(info, code: code) }
@@ -215,8 +215,8 @@ struct ARadioRow<Mark: View>: View {
         HStack(alignment: .top, spacing: Space.x8) {
             ZStack {
                 Circle().stroke(selected ? P.accent : P.borderStrong, lineWidth: 1.25)
-                if selected { Circle().fill(P.accent).frame(width: 6, height: 6) }
-            }.frame(width: 14, height: 14).padding(.top, Space.x2)
+                if selected { Circle().fill(P.accent).frame(width: Space.x6, height: Space.x6) }
+            }.frame(width: Space.scaled(14), height: Space.scaled(14)).padding(.top, Space.x2)
             VStack(alignment: .leading, spacing: Space.x2) {
                 HStack(spacing: Space.x6) {
                     mark
@@ -227,7 +227,7 @@ struct ARadioRow<Mark: View>: View {
             }
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, Space.x8).padding(.vertical, Space.x6).frame(minHeight: 36)
+        .padding(.horizontal, Space.x8).padding(.vertical, Space.x6).frame(minHeight: Space.scaled(36))
         .background(selected ? P.active : hover ? P.hover : .clear, in: RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
         .contentShape(Rectangle())
         .onHover { hover = $0 }
@@ -280,7 +280,7 @@ struct AMenu: View {
             }
         }
         .padding(Space.x6)
-        .frame(minWidth: 160, maxWidth: 320, alignment: .leading)
+        .frame(minWidth: Space.scaled(160), maxWidth: Space.scaled(320), alignment: .leading)
         .background(P.raised)
         .presentationBackground(P.raised)
     }
@@ -305,7 +305,7 @@ private struct AMenuRow: View {
             if let key = item.key { KeyCap(key) }
         }
         .foregroundStyle(disabled ? P.text4 : item.destructive ? P.badFg : P.text)
-        .padding(.horizontal, Space.x8).frame(minHeight: 28)
+        .padding(.horizontal, Space.x8).frame(minHeight: Space.scaled(28))
         .background(hover && !disabled ? P.hover : .clear, in: RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
         .contentShape(Rectangle())
         .onHover { hover = $0 }
@@ -397,7 +397,7 @@ struct APopup: View {
         }
         .foregroundStyle(muted ? P.text2 : P.text)
         .padding(.horizontal, size.pad).frame(height: size.height)
-        .frame(minWidth: 96, maxWidth: fill ? .infinity : maxWidth)
+        .frame(minWidth: Space.scaled(96), maxWidth: fill ? .infinity : maxWidth)
         .background(open ? P.active : hover ? P.hover : P.inset, in: RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
         .stroked(P.border, radius: Radius.r2)
         .contentShape(RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
@@ -417,10 +417,10 @@ struct AStepper: View {
             if let label { ALabel(label) }
             HStack(spacing: 0) {
                 AIconButton(.minus, help: "Smaller") { value = max(range.lowerBound, value - step) }.disabled(value <= range.lowerBound)
-                Text(format(value)).textStyle(.mono).foregroundStyle(P.text).frame(minWidth: 28)
+                Text(format(value)).textStyle(.mono).foregroundStyle(P.text).frame(minWidth: Space.scaled(40))
                 AIconButton(.plus, help: "Bigger") { value = min(range.upperBound, value + step) }.disabled(value >= range.upperBound)
             }
-            .padding(.horizontal, Space.x2).frame(height: 28)
+            .padding(.horizontal, Space.x2).frame(height: Space.scaled(28))
             .background(P.inset, in: RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
             .stroked(P.borderStrong, radius: Radius.r2)
         }

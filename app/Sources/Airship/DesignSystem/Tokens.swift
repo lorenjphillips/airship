@@ -186,7 +186,8 @@ enum Tone: String, CaseIterable {
 enum AType: String, CaseIterable {
     case display, title, search, heading, body, bodyMedium, small, caption, captionMedium, micro, mono, monoCaption
 
-    var size: CGFloat {
+    var size: CGFloat { Space.scaled(baseSize) }
+    private var baseSize: CGFloat {
         switch self {
         case .display: return 20
         case .title, .search: return 15
@@ -196,7 +197,8 @@ enum AType: String, CaseIterable {
         case .micro: return 10
         }
     }
-    var lineHeight: CGFloat {
+    var lineHeight: CGFloat { Space.scaled(baseLineHeight) }
+    private var baseLineHeight: CGFloat {
         switch self {
         case .display: return 24
         case .title, .search: return 20
@@ -213,7 +215,8 @@ enum AType: String, CaseIterable {
         default: return .regular
         }
     }
-    var tracking: CGFloat {
+    var tracking: CGFloat { Space.scaled(baseTracking) }
+    private var baseTracking: CGFloat {
         switch self {
         case .display: return -0.4
         case .title: return -0.2
@@ -223,6 +226,13 @@ enum AType: String, CaseIterable {
     }
     var isMono: Bool { self == .mono || self == .monoCaption }
     var isUppercase: Bool { self == .micro }
+    static func richText(_ value: AttributedString) -> AttributedString {
+        var result = value
+        for run in value.runs where run.inlinePresentationIntent?.contains(.code) == true {
+            result[run.range].font = .appSystem(size: 12, design: .monospaced)
+        }
+        return result
+    }
     var font: Font { .system(size: size, weight: weight, design: isMono ? .monospaced : .default) }
 }
 
@@ -230,7 +240,7 @@ struct ATypeModifier: ViewModifier {
     let style: AType
     func body(content: Content) -> some View {
         content.font(style.font).tracking(style.tracking)
-            .lineSpacing(max(0, style.lineHeight - style.size - 4))
+            .lineSpacing(max(0, style.lineHeight - style.size - Space.x4))
             .textCase(style.isUppercase ? .uppercase : nil)
             .monospacedDigit()
     }
@@ -244,17 +254,27 @@ extension View {
 // MARK: Spacing (§2.3), radius (§2.4), borders (§2.5)
 
 enum Space {
-    static let x2: CGFloat = 2, x4: CGFloat = 4, x6: CGFloat = 6, x8: CGFloat = 8, x12: CGFloat = 12, x16: CGFloat = 16
-    static let x20: CGFloat = 20, x24: CGFloat = 24, x32: CGFloat = 32, x40: CGFloat = 40
-    static let gutter: CGFloat = 16
-    static let markCol: CGFloat = 24
-    static let textEdge: CGFloat = 40          // gutter + markCol: the mark sits at the gutter, text follows its column
-    static let rowH1: CGFloat = 32
-    static let headerH: CGFloat = 44, groupH: CGFloat = 24
-    static let cardPad: CGFloat = 12
-    static let controlGap: CGFloat = 8
-    static let formGap: CGFloat = 12
-    static let sheetPad: CGFloat = 20
+    static func scaled(_ points: CGFloat) -> CGFloat { points * ZoomState.shared.scale }
+    static var x2: CGFloat { scaled(2) }
+    static var x4: CGFloat { scaled(4) }
+    static var x6: CGFloat { scaled(6) }
+    static var x8: CGFloat { scaled(8) }
+    static var x12: CGFloat { scaled(12) }
+    static var x16: CGFloat { scaled(16) }
+    static var x20: CGFloat { scaled(20) }
+    static var x24: CGFloat { scaled(24) }
+    static var x32: CGFloat { scaled(32) }
+    static var x40: CGFloat { scaled(40) }
+    static var gutter: CGFloat { scaled(16) }
+    static var markCol: CGFloat { scaled(24) }
+    static var textEdge: CGFloat { scaled(40) }
+    static var rowH1: CGFloat { scaled(32) }
+    static var headerH: CGFloat { scaled(44) }
+    static var groupH: CGFloat { scaled(24) }
+    static var cardPad: CGFloat { scaled(12) }
+    static var controlGap: CGFloat { scaled(8) }
+    static var formGap: CGFloat { scaled(12) }
+    static var sheetPad: CGFloat { scaled(20) }
 }
 
 enum Radius {
@@ -392,5 +412,12 @@ private struct ControlBoundary: ViewModifier {
 extension EnvironmentValues {
     var aIncreasedContrast: Bool {
         colorSchemeContrast == .increased || ProcessInfo.processInfo.environment["AIRSHIP_PREVIEW_CONTRAST"] == "high"
+    }
+}
+
+extension Font {
+    /// Explicit-size typography still goes through the same DesignSystem scale.
+    static func appSystem(size: CGFloat, weight: Font.Weight = .regular, design: Font.Design = .default) -> Font {
+        .system(size: Space.scaled(size), weight: weight, design: design)
     }
 }

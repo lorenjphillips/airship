@@ -329,6 +329,7 @@ struct RootView: View {
         }
         .tint(P.accent)
         .foregroundStyle(P.text)
+        .font(AType.body.font)
         .modifier(AWindowBackground())
         .background(ShellWindowAccessor())
         .overlay { if store.paletteOpen { paletteStage } }
@@ -405,7 +406,7 @@ struct ShellToolbar: ToolbarContent {
                 HStack(spacing: 6) {
                     if !target.isPane {
                         ASegmented(["Chat", "Terminal"], selection: Binding(get: { store.terminalModes[target.id] == true ? "Terminal" : "Chat" }, set: { store.terminalModes[target.id] = $0 == "Terminal" }), size: .sm)
-                            .frame(width: 148).help(Shortcuts.help("Switch Chat / Terminal", .chatMode))
+                            .frame(width: Space.scaled(148)).help(Shortcuts.help("Switch Chat / Terminal", .chatMode))
                     }
                     if let u = store.units.first(where: { $0.0 == target.host && $0.1.displayName == target.target })?.1 {
                         ChatUnitMenu(term: target, unit: u).tourAnchor(.details)

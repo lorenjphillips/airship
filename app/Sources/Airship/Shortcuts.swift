@@ -76,7 +76,9 @@ struct Chord: Hashable, CustomStringConvertible {
     /// Matches an AppKit event; for digit ranges returns the digit (1…9), otherwise 0 when matched, nil when not.
     func match(_ e: NSEvent) -> Int? {
         let flags = e.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting([.numericPad, .function, .capsLock])
-        guard Mods(flags) == mods else { return nil }
+        let actual = Mods(flags)
+        let shiftedPlus = key == "=" && mods == .command && actual == [.shift, .command]
+        guard actual == mods || shiftedPlus else { return nil }
         if let code = Chord.codes[key] { return e.keyCode == code ? 0 : nil }
         let typed = (e.charactersIgnoringModifiers ?? "").lowercased()
         if let range = digitRange { if let n = Int(typed), range.contains(n) { return n }; return nil }
@@ -215,8 +217,8 @@ enum Shortcuts {
         Shortcut(id: .toggleTerminal, title: "Show Terminal", chord: Chord("T", [.control, .command]), scope: .global, menu: .view),   // ⌥⌘T is Show/Hide Toolbar (§8.4)
         Shortcut(id: .toggleExplorer, title: "Show Explorer", chord: Chord("E", [.shift, .command]), scope: .global, menu: .view),   // ⌘E is Use Selection for Find (§8.4)
         Shortcut(id: .filter, title: "Filter", chord: Chord("F"), scope: .global, menu: .go),
-        Shortcut(id: .fontBigger, title: "Bigger", chord: Chord("="), scope: .global, menu: .view),
-        Shortcut(id: .fontSmaller, title: "Smaller", chord: Chord("-"), scope: .global, menu: .view),
+        Shortcut(id: .fontBigger, title: "Zoom In", chord: Chord("="), scope: .global, menu: .view, alternates: ["⌘+"]),
+        Shortcut(id: .fontSmaller, title: "Zoom Out", chord: Chord("-"), scope: .global, menu: .view),
         Shortcut(id: .fontReset, title: "Actual Size", chord: Chord("0"), scope: .global, menu: .view),
         Shortcut(id: .focusList, title: "Focus List", chord: Chord("←", [.option, .command]), scope: .global, menu: .go),
         Shortcut(id: .focusTerminal, title: "Focus Terminal", chord: Chord("→", [.option, .command]), scope: .global, menu: .go),
@@ -304,7 +306,7 @@ enum Shortcuts {
         .palette, .shortcuts, .settings, .new, .newOrchestrator, .newLane, .newAgent, .addHost,
         .close, .closeWindow, .reconnect, .toggleTerminal, .chatMode, .toggleExplorer, .focusComposer,
         .filter, .focusList, .focusTerminal, .unitN, .hostN, .nextUnit, .previousUnit,
-        .tour, .appearance,
+        .tour, .appearance, .fontBigger, .fontSmaller, .fontReset,
     ]
     static var composerReturn: Chord { Chord(find(.chatSend).alternates[0], []) }
     static let chatCommands: [ShortcutID] = [.chatSend, .chatLatest, .chatEarlier, .toolToggle, .copyLastReply, .sessionNext, .sessionPrevious]

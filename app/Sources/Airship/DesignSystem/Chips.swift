@@ -27,7 +27,7 @@ struct AChip: View {
             if url != nil { GlyphView(glyph: .external, size: .sm, color: t.fg, lineWidth: 1.25).frame(width: 10, height: 10) }
         }
         .foregroundStyle(t.fg)
-        .padding(.horizontal, Space.x6).frame(height: 18)
+        .padding(.horizontal, Space.x6).frame(height: Space.scaled(18))
         .background(t.soft.opacity(url != nil && hover ? 0.8 : 1), in: RoundedRectangle(cornerRadius: Radius.r1, style: .continuous))
         .stroked(increasedContrast ? P.borderStrong : .clear, radius: Radius.r1)
         .frame(maxWidth: 160, alignment: .leading)
@@ -49,7 +49,7 @@ struct Badge: View {
     var body: some View {
         if count > 0 {
             Text(count > 99 ? "99+" : "\(count)").textStyle(.captionMedium).foregroundStyle(P.onBad)
-                .padding(.horizontal, 5).frame(minWidth: 16, minHeight: 16)
+                .padding(.horizontal, 5).frame(minWidth: Space.x16, minHeight: Space.x16)
                 .background(P.badFg, in: Capsule(style: .continuous))
                 .accessibilityLabel("\(count) need you")
         }

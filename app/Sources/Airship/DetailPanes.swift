@@ -150,18 +150,18 @@ struct MovesPane: View {
                             Text("\(store.label(r.move.from ?? "?")) → \(store.label(r.move.to ?? "?"))").fixedSize()
                             Text("\(store.label(r.move.from ?? "?")) →\n\(store.label(r.move.to ?? "?"))").lineLimit(2)
                         }
-                        .font(.system(size: 12)).foregroundStyle(P.text2)
+                        .font(.appSystem(size: 12)).foregroundStyle(P.text2)
                         .help("\(store.label(r.move.from ?? "?")) → \(store.label(r.move.to ?? "?"))")
                     }
                     .width(min: 90, ideal: 100)
                     TableColumn("State") { r in
-                        Text(Self.state(r.move)).font(.system(size: 12)).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                        Text(Self.state(r.move)).font(.appSystem(size: 12)).lineLimit(2).fixedSize(horizontal: false, vertical: true)
                             .foregroundStyle(r.move.state == "frozen" ? P.badFg : r.move.isTerminal ? P.warnFg : P.text)
                             .help(MovePhase.explanation(r.move))
                     }
                     .width(min: 120, ideal: 160)
                     TableColumn("When") { r in
-                        Text(Self.updated(r.move)).font(.system(size: 11)).foregroundStyle(P.text2).monospacedDigit().lineLimit(2)
+                        Text(Self.updated(r.move)).font(.appSystem(size: 11)).foregroundStyle(P.text2).monospacedDigit().lineLimit(2)
                     }
                     .width(min: 50, ideal: 56, max: 120)
                     TableColumn("Actions") { r in actions(r.move) }

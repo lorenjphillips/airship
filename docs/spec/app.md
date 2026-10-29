@@ -360,7 +360,7 @@ A "Moves" strip appears above the hosts only while a terminal-state move exists:
 ## 11. Embedded terminal and tmux hosting
 
 ### 11.1 Terminal
-- The engine is Ghostty via `libghostty-spm`, pinned exactly in `Package.swift`. The integration is kept unchanged: the PTY, rendering, OSC 52 copy, bracketed paste, font-size persistence and scroll handling.
+- The engine is Ghostty via `libghostty-spm`, pinned exactly in `Package.swift`. The integration is kept unchanged: the PTY, rendering, OSC 52 copy, bracketed paste, live font configuration and scroll handling.
 - **Command:** `/bin/sh -c '<cli> attach <host>:<id>; touch <exit-file>'`.
   - `<id>` is a unit name, or `<server>:<pane>` for an `other` row.
   - For a remote host the CLI itself execs `ssh -t … .airship/bin/airship attach <id>` (`cli.md`), so the app holds no ssh code.
@@ -456,7 +456,7 @@ runs and keeps the palette open. Up/Down select, Command Up/Down jump, Esc or Co
 | Copy offered command / Doctor report | ⇧⌘C / ⌥⇧⌘C | Error/check tooltip; Doctor footer |
 | Undo last action | ⌘Z, while its toast is visible (30 seconds) | Edit; Restart / Bring back toast; palette; permission undo yields to fields |
 | Take tour / next / back / close | ⌘T / Return or → / ← / Esc | Help; palette; coach controls |
-| Terminal font larger / smaller / reset | ⌘= / ⌘− / ⌘0 | View; reference |
+| Zoom In / Zoom Out / Actual Size (whole app) | ⌘+ or ⌘= / ⌘− / ⌘0 | View; reference; Appearance |
 | Appearance System / Light / Dark | ⌃⌘1 / ⌃⌘2 / ⌃⌘3 | View › Appearance; palette |
 | Toggle sidebar / full screen / minimize / hide | ⌃⌘S / ⌃⌘F / ⌘M / ⌘H | Native View, Window and app menus |
 | Quit | Hold ⌘Q for one second | App menu; tap HUD; General setting |
@@ -471,8 +471,11 @@ with only Send Message binding it in the menu bar. Approval digits remain plain 
 Text movement, selection, undo, copy/paste and Emacs keys belong to fields. ⌘. only cancels.
 
 Terminal focus has an explicit catalog allowlist for app navigation (search, Settings, new, close,
-reconnect, mode/Explorer toggles, focus and unit/host navigation, tour, appearance). Ghostty owns
-copy/paste and font keys. Every other key passes through, including Esc, digits, Control C/R,
+reconnect, mode/Explorer toggles, focus and unit/host navigation, tour, appearance and zoom). App zoom scales DesignSystem type and spacing, including chat, sidebar,
+composer and terminal font, from 80% to 140% in 10% steps. Actual Size restores 100%; the level
+persists across launches. It works in fields, sheets, palette and Settings as well as the main window.
+The router consumes each zoom key once; Ghostty font bindings are unbound and its existing surface
+receives the shared font size without reconnecting. Ghostty owns copy/paste. Every other key passes through, including Esc, digits, Control C/R,
 Command Period, Stop and tool/history/session-chip keys. List actions are disabled in menus while
 Terminal or Explorer has focus. System shortcuts such as ⌘Space, ⌘Tab, ⌥⌘8 and ⌥⌘T stay reserved.
 
@@ -576,6 +579,10 @@ required screen/size matrix are defined in the design system.
 ---
 
 ## 18. Dev aids and tests
+
+`AIRSHIP_PREVIEW_ZOOM=-2|0|4` selects 80%, 100% or 140% in mock previews without writing
+preferences. Other integer levels clamp to that range. Pass the environment variable through
+`Preview/render-all.sh` to render each zoom level.
 
 | Env | Effect |
 |---|---|

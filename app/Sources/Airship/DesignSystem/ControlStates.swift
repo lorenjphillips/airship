@@ -3,28 +3,29 @@ import SwiftUI
 /// Compact interaction matrix, captured without moving the pointer or stealing keyboard focus.
 struct ControlStatesPreview: View {
     private let states: [(String, APreviewState)] = [("Rest", .normal), ("Hover", .hover), ("Pressed", .pressed), ("Disabled", .normal), ("Keyboard", .focus)]
-    private let rows = ["Primary", "Secondary", "Ghost", "Destructive", "Icon", "Field", "Multiline", "Select", "Tabs", "Switch", "Checkbox", "Radio", "Disclosure", "Count", "Session", "Chat mode", "Prompt", "Slash row", "File drop", "Choice", "Deny", "Tool", "Recommend", "Setup agent", "Usage", "API key", "Provider"]
+    private let rows = ["Zoom", "Primary", "Secondary", "Ghost", "Destructive", "Icon", "Field", "Multiline", "Select", "Tabs", "Switch", "Checkbox", "Radio", "Disclosure", "Count", "Session", "Chat mode", "Prompt", "Slash row", "File drop", "Choice", "Deny", "Tool", "Recommend", "Setup agent", "Usage", "API key", "Provider"]
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: Space.x16) {
             Text("Controls").textStyle(.title).foregroundStyle(P.text)
             HStack {
-                Color.clear.frame(width: 88, height: 1)
-                ForEach(states.indices, id: \.self) { i in Text(states[i].0).textStyle(.captionMedium).foregroundStyle(P.text2).frame(width: 110) }
+                Color.clear.frame(width: Space.scaled(88), height: 1)
+                ForEach(states.indices, id: \.self) { i in Text(states[i].0).textStyle(.captionMedium).foregroundStyle(P.text2).frame(width: Space.scaled(180)) }
             }
             ForEach(rows, id: \.self) { row in
-                HStack(spacing: 8) {
-                    Text(row).textStyle(.small).foregroundStyle(P.text2).frame(width: 88, alignment: .leading)
+                HStack(spacing: Space.x8) {
+                    Text(row).textStyle(.small).foregroundStyle(P.text2).frame(width: Space.scaled(88), alignment: .leading)
                     ForEach(states.indices, id: \.self) { i in
-                        sample(row).frame(width: 110, alignment: .leading)
+                        sample(row).frame(width: Space.scaled(180), alignment: .leading)
                             .environment(\.aPreviewState, states[i].1).disabled(i == 3)
                     }
                 }
             }
         }
-        .padding(24).background(P.canvas)
+        .padding(Space.x24).background(P.canvas)
     }
     @ViewBuilder private func sample(_ row: String) -> some View {
         switch row {
+        case "Zoom": AStepper(value: .constant(Double(ZoomState.shared.level)), range: -2...4, format: { _ in ZoomState.shared.percentage })
         case "Usage": AButton("Usage · 94%", kind: .quiet, size: .sm) {}
         case "API key": ASecretField(text: .constant(""))
         case "Provider": APopup(value: "Endpoint", items: [AMenuItem("Model", sectionTitle: "Endpoint") {}])
@@ -41,8 +42,8 @@ struct ControlStatesPreview: View {
         case "Recommend": AChoiceRow(label: "Accept", key: "⌘⏎", primary: true) {}
         case "Choice": AChoiceRow(label: "Allow once", number: 1, primary: true) {}
         case "Deny": AChoiceRow(label: "No", number: 2, destructive: true) {}
-        case "Tool": Button {} label: { Text("Read file").frame(maxWidth: .infinity).frame(height: 36) }.buttonStyle(AChatToolStyle()).stroked(P.border, radius: Radius.r3)
-        case "Prompt": ChatPrompt(text: .constant("A short goal"), onSend: {}).frame(height: 48).background(P.surface).stroked(P.borderStrong).focusRing(false)
+        case "Tool": Button {} label: { Text("Read file").textStyle(.mono).frame(maxWidth: .infinity).frame(height: Space.scaled(36)) }.buttonStyle(AChatToolStyle()).stroked(P.border, radius: Radius.r3)
+        case "Prompt": ChatPrompt(text: .constant("A short goal"), onSend: {}).frame(height: Space.scaled(60)).background(P.surface).stroked(P.borderStrong).focusRing(false)
         case "Slash row": ASlashRow(command: .init(name: "check", description: "Run checks", source: "user", group: "skill"), selected: false) {}
         case "File drop": Text("Drop files").textStyle(.captionMedium).foregroundStyle(P.accentText)
             .frame(width: 104, height: 32).background(P.accentSoft, in: RoundedRectangle(cornerRadius: 7))

@@ -19,8 +19,8 @@ struct ChatPrompt: NSViewRepresentable {
         scroll.drawsBackground = false; scroll.hasVerticalScroller = true
         let editor = PromptTextView()
         editor.isRichText = false; editor.drawsBackground = false
-        editor.font = .systemFont(ofSize: 14)
-        editor.textContainerInset = NSSize(width: 0, height: 6)
+        editor.font = .systemFont(ofSize: Space.scaled(14))
+        editor.textContainerInset = NSSize(width: 0, height: Space.x6)
         editor.isVerticallyResizable = true; editor.isHorizontallyResizable = false
         editor.autoresizingMask = [.width]
         editor.textContainer?.widthTracksTextView = true
@@ -46,8 +46,11 @@ struct ChatPrompt: NSViewRepresentable {
         return scroll
     }
     func updateNSView(_ view: NSScrollView, context: Context) {
+        let fontSize = Space.scaled(14)
         context.coordinator.parent = self
         guard let editor = view.documentView as? PromptTextView else { return }
+        if editor.font?.pointSize != fontSize { editor.font = .systemFont(ofSize: fontSize) }
+        editor.textContainerInset = NSSize(width: 0, height: Space.x6)
         if editor.string != text {
             editor.string = text
             editor.setSelectedRange(NSRange(location: (text as NSString).length, length: 0))
@@ -112,10 +115,10 @@ final class PromptTextView: NSTextView {
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         if string.isEmpty {
-            ("Message…" as NSString).draw(at: NSPoint(x: 5, y: 6), withAttributes: [.font: NSFont.systemFont(ofSize: 14), .foregroundColor: P.nsColor("text3")])
+            ("Message…" as NSString).draw(at: NSPoint(x: 5, y: Space.x6), withAttributes: [.font: font ?? NSFont.systemFont(ofSize: Space.scaled(14)), .foregroundColor: P.nsColor("text3")])
         } else if !argumentHint.isEmpty, string.hasSuffix(" "), !string.contains("\n"), let layoutManager, let textContainer {
             let end = layoutManager.boundingRect(forGlyphRange: NSRange(location: 0, length: layoutManager.numberOfGlyphs), in: textContainer)
-            (argumentHint as NSString).draw(at: NSPoint(x: end.maxX + textContainerOrigin.x + 4, y: textContainerOrigin.y), withAttributes: [.font: NSFont.systemFont(ofSize: 14), .foregroundColor: P.nsColor("text3")])
+            (argumentHint as NSString).draw(at: NSPoint(x: end.maxX + textContainerOrigin.x + 4, y: textContainerOrigin.y), withAttributes: [.font: font ?? NSFont.systemFont(ofSize: Space.scaled(14)), .foregroundColor: P.nsColor("text3")])
         }
     }
 }

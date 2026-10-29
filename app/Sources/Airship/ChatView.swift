@@ -43,6 +43,7 @@ struct ChatPane: View {
     @Bindable var chat: ChatSession
     @State private var atBottom = true
     @State private var userScrolling = false
+    @State private var visibleEvent: String?
     @State private var position = ScrollPosition(edge: .bottom)
     @State private var composerFocused = false
     @State private var slashHeight: CGFloat = 0
@@ -74,14 +75,14 @@ struct ChatPane: View {
                                 Text("Loading conversation…").textStyle(.small).foregroundStyle(P.text3).padding(.top, 32)
                             } else if chat.history.items.isEmpty && chat.failure == nil {
                                 VStack(alignment: .leading, spacing: 8) {
-                                    Text("What shall we work on?").font(.system(size: 22, weight: .medium)).foregroundStyle(P.text)
+                                    Text("What shall we work on?").font(.appSystem(size: 22, weight: .medium)).foregroundStyle(P.text)
                                     Text("Send a message to get started.").textStyle(.body).foregroundStyle(P.text3)
                                 }.frame(maxWidth: .infinity, minHeight: 200, alignment: .center).padding(.top, 32)
                             }
                             ForEach(chat.history.items) { item in
                                 ChatEventRow(item: item, expandedByDefault: store.chatPreviewExpanded) {
                                     Task { await chat.full(item.event, target: term, store: store) }
-                                }.equatable().padding(.bottom, item.event.kind == "tool" ? 6 : item.event.kind == "thinking" ? 8 : 24).id(item.id)
+                                }.equatable().padding(.bottom, Space.scaled(item.event.kind == "tool" ? 6 : item.event.kind == "thinking" ? 8 : 24)).id(item.id)
                             }
                             Color.clear.frame(height: 1).id("chat-bottom")
                         }
@@ -90,7 +91,8 @@ struct ChatPane: View {
                         .padding(.horizontal, 28).padding(.top, 28).padding(.bottom, 12)
                         .frame(maxWidth: .infinity)
                     }
-                    .clipped()
+                    // Isolate selectable text layers before clipping below the native toolbar.
+                    .compositingGroup().clipped()
                     .padding(.top, 1)
                     .scrollPosition($position)
                     .defaultScrollAnchor(.bottom, for: .initialOffset)
@@ -105,6 +107,20 @@ struct ChatPane: View {
                         atBottom = new.bottom
                         if userScrolling && new.offset < old.offset - 2 && !new.bottom { chat.history.browsing = true }
                         if userScrolling && new.top && !old.top && chat.history.browsing { page(proxy) }
+                    }
+                    .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.01) { ids in
+                        let visible = Set(ids)
+                        visibleEvent = chat.history.items.first { visible.contains($0.id) }?.id
+                        if KeyRouter.debug { NSLog("Airship keys: chat visible %d", visibleEvent == nil ? 0 : 1) }
+                    }
+                    .onChange(of: ZoomState.shared.level) { _, _ in
+                        // Reflow invalidates the lazy stack's estimated offsets. Resolve a concrete
+                        // message after layout, keeping the reading location or the live tail.
+                        let browsing = chat.history.browsing
+                        let target = browsing ? visibleEvent : "chat-bottom"
+                        DispatchQueue.main.async {
+                            if let target { proxy.scrollTo(target, anchor: browsing ? .top : .bottom) }
+                        }
                     }
                     .onChange(of: chat.history.revision) { _, _ in
                         if store.mock, let anchor = store.chatPreviewAnchor {
@@ -179,7 +195,7 @@ struct ChatPane: View {
         }
     }
 
-    private var promptHeight: CGFloat { min(144, max(60, CGFloat(chat.draft.components(separatedBy: "\n").count) * 20 + 24)) }
+    private var promptHeight: CGFloat { Space.scaled(min(144, max(60, CGFloat(chat.draft.components(separatedBy: "\n").count) * 20 + 24))) }
     private var working: Bool { ["working", "starting", "refreshing"].contains(activity ?? "") }
     @State private var noticeHeight: CGFloat = 260
     private func dock(noticeLimit: CGFloat, popupLimit: CGFloat) -> some View {
@@ -283,7 +299,7 @@ struct ChatEventRow: View, Equatable {
             case "user":
                 HStack {
                     Spacer(minLength: 64)
-                    Text(item.event.text ?? "").font(.system(size: 14)).lineSpacing(4).textSelection(.enabled)
+                    Text(item.event.text ?? "").font(.appSystem(size: 14)).lineSpacing(Space.x4).textSelection(.enabled)
                         .foregroundStyle(P.text).padding(.horizontal, 16).padding(.vertical, 12)
                         .background(P.inset, in: RoundedRectangle(cornerRadius: 14, style: .continuous)).stroked(P.border, radius: 14)
                 }
@@ -309,12 +325,12 @@ struct ChatEventRow: View, Equatable {
         VStack(alignment: .leading, spacing: 0) {
             Button { store.chat.selectedToolID = item.id; expanded.toggle() } label: {
                 HStack(spacing: 10) {
-                    Image(systemName: toolGlyph).font(.system(size: 12)).foregroundStyle(P.text3).frame(width: 16)
-                    Text(item.event.tool?.title ?? item.event.tool?.name ?? "Tool call").font(.system(size: 12, design: .monospaced)).foregroundStyle(P.text2).lineLimit(1).truncationMode(.middle)
+                    Image(systemName: toolGlyph).font(.appSystem(size: 12)).foregroundStyle(P.text3).frame(width: 16)
+                    Text(item.event.tool?.title ?? item.event.tool?.name ?? "Tool call").font(.appSystem(size: 12, design: .monospaced)).foregroundStyle(P.text2).lineLimit(1).truncationMode(.middle)
                     Spacer(minLength: 4)
                     Text(toolStatus).textStyle(.caption).foregroundStyle(item.event.tool?.status == "error" ? P.badFg : P.text3)
                     GlyphView(glyph: expanded ? .chevronDown : .chevronRight, size: .sm).foregroundStyle(P.text3)
-                }.padding(.horizontal, 12).frame(height: 36).contentShape(Rectangle())
+                }.padding(.horizontal, 12).frame(height: Space.scaled(36)).contentShape(Rectangle())
             }.buttonStyle(AChatToolStyle()).accessibilityLabel("\(item.event.tool?.title ?? "Tool") · \(toolStatus)").accessibilityValue(expanded ? "Expanded" : "Collapsed")
             .focused($toolFocused).focusEffectDisabled().focusRing(toolFocused)
             .help(Shortcuts.help((item.event.tool?.title ?? item.event.tool?.name ?? "Tool call") + "; Space when focused", .toolToggle))
@@ -332,7 +348,7 @@ struct ChatEventRow: View, Equatable {
                         ScrollView(.horizontal) {
                             VStack(alignment: .leading, spacing: 0) {
                                 ForEach(Array(item.diff.enumerated()), id: \.offset) { _, line in
-                                    Text(line.isEmpty ? " " : line).font(.system(size: 11, design: .monospaced)).textSelection(.enabled)
+                                    Text(line.isEmpty ? " " : line).font(.appSystem(size: 11, design: .monospaced)).textSelection(.enabled)
                                         .foregroundStyle(addition(line) ? P.okFg : removal(line) ? P.badFg : P.text2)
                                         .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.vertical, 2)
                                         .background(addition(line) ? P.okSoft : removal(line) ? P.badSoft : P.inset)
@@ -341,7 +357,7 @@ struct ChatEventRow: View, Equatable {
                         }
                     }
                     if let output = item.event.tool?.result?.text, !output.isEmpty {
-                        ScrollView(.horizontal) { Text(output).font(.system(size: 11, design: .monospaced)).foregroundStyle(P.text2).textSelection(.enabled).padding(12) }
+                        ScrollView(.horizontal) { Text(output).font(.appSystem(size: 11, design: .monospaced)).foregroundStyle(P.text2).textSelection(.enabled).padding(12) }
                     }
                     HStack {
                         Text(item.event.tool?.name ?? "Tool").textStyle(.caption).foregroundStyle(P.text3)
@@ -379,12 +395,12 @@ struct MarkdownBlocks: View {
                             AButton("Copy code", kind: .quiet, size: .sm) { copyText(block.text) }
                         }.padding(.horizontal, 12).padding(.vertical, 4)
                         ScrollView(.horizontal) {
-                            Text(block.text).font(.system(size: 12, design: .monospaced)).foregroundStyle(P.text).textSelection(.enabled).padding(12)
+                            Text(block.text).font(.appSystem(size: 12, design: .monospaced)).foregroundStyle(P.text).textSelection(.enabled).padding(12)
                         }
                     }.background(P.inset, in: RoundedRectangle(cornerRadius: 8)).stroked(P.border, radius: 8)
                 } else {
-                    Text(block.rich).font(.system(size: block.kind == "h1" ? 21 : block.kind == "h2" ? 17 : block.kind == "h3" ? 15 : 14, weight: block.kind.hasPrefix("h") ? .semibold : .regular))
-                        .lineSpacing(5).foregroundStyle(P.text).tint(P.accentText).textSelection(.enabled)
+                    Text(AType.richText(block.rich)).font(.appSystem(size: block.kind == "h1" ? 21 : block.kind == "h2" ? 17 : block.kind == "h3" ? 15 : 14, weight: block.kind.hasPrefix("h") ? .semibold : .regular))
+                        .lineSpacing(Space.scaled(5)).foregroundStyle(P.text).tint(P.accentText).textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
                 }
             }

@@ -42,7 +42,7 @@ enum Glyph: String, CaseIterable, Identifiable {
 }
 
 enum GlyphSize { case sm, md
-    var points: CGFloat { self == .sm ? 12 : 16 }
+    var points: CGFloat { Space.scaled(self == .sm ? 12 : 16) }
 }
 
 /// Draws a glyph in `color` (default `text2`); callers switch to `text` on hover.

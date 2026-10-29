@@ -214,6 +214,16 @@ final class ShellShortcutTests: XCTestCase {
         }
     }
 
+    func testZoomIsGlobalAndDiscoverable() {
+        for id: ShortcutID in [.fontBigger, .fontSmaller, .fontReset] {
+            XCTAssertEqual(Shortcuts.find(id).scope, .global)
+            XCTAssertEqual(Shortcuts.find(id).menu, .view)
+            XCTAssertTrue(Shortcuts.terminalAppActions.contains(id))
+        }
+        XCTAssertEqual(Shortcuts.find(.fontBigger).alternates, ["⌘+"])
+        XCTAssertEqual(Shortcuts.key(.fontReset), "⌘0")
+    }
+
     func testConversationActionsAreDiscoverable() {
         for id in Shortcuts.chatCommands where id != .chatSend {
             XCTAssertNotEqual(Shortcuts.find(id).menu, .none)

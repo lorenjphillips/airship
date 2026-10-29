@@ -61,6 +61,19 @@ import AppKit
             let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command, .shift], timestamp: 0, windowNumber: 0, context: nil, characters: raw, charactersIgnoringModifiers: raw, isARepeat: false, keyCode: keyCode)!
             check(Shortcuts.find(id).chord!.match(event) != nil, "shift punctuation: \(id)")
         }
+        for id: ShortcutID in [.fontBigger, .fontSmaller, .fontReset] {
+            check(Shortcuts.terminalAppActions.contains(id), "zoom must cross terminal focus")
+            check(Shortcuts.find(id).menu == .view, "zoom discovery")
+        }
+        check(Shortcuts.find(.fontBigger).alternates == ["⌘+"], "plus alias discovery")
+        for (raw, mods, matches): (String, NSEvent.ModifierFlags, Bool) in [
+            ("=", .command, true), ("+", .command, true),
+            ("+", [.command, .shift], true), ("=", [.command, .shift], true),
+            ("=", [], false), ("+", [.command, .option], false),
+        ] {
+            let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: mods, timestamp: 0, windowNumber: 0, context: nil, characters: raw, charactersIgnoringModifiers: raw, isARepeat: false, keyCode: 24)!
+            check((Shortcuts.find(.fontBigger).chord!.match(event) != nil) == matches, "zoom alias \(raw) \(mods)")
+        }
         print("\(checks) checks passed; \(all.count) catalog actions; \(all.filter { $0.chord != nil }.count) keyed; \(all.filter { $0.chord == nil }.count) intentional menu-only")
         for sc in all { print("\(sc.id.rawValue)\t\(sc.title)\t\(sc.keys.joined(separator: " / "))\t\(sc.scope.rawValue)\t\(sc.menu.rawValue)") }
     }

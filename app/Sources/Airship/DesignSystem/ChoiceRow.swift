@@ -21,12 +21,12 @@ struct AChoiceRow: View {
     private var control: some View {
         Button(action: action) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                if let cap = number.map(String.init) ?? key { KeyCap(cap, compact: true).frame(minWidth: 16) }
-                Text(label).font(.system(size: 13, weight: primary ? .medium : .regular))
+                if let cap = number.map(String.init) ?? key { KeyCap(cap, compact: true).frame(minWidth: Space.scaled(16)) }
+                Text(label).font(.appSystem(size: 13, weight: primary ? .medium : .regular))
                     .lineLimit(nil).multilineTextAlignment(.leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
-            }.padding(.horizontal, 8).padding(.vertical, 4).frame(minHeight: 28)
+            }.padding(.horizontal, Space.scaled(8)).padding(.vertical, Space.scaled(4)).frame(minHeight: Space.scaled(28))
         }
         .buttonStyle(AChoiceStyle(primary: primary, destructive: destructive))
         .focusEffectDisabled().focusRing(focused || focus?.wrappedValue == focusValue || preview == .focus, radius: Radius.r2)

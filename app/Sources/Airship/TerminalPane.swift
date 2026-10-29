@@ -16,7 +16,7 @@ struct TermTarget: Equatable, Identifiable {
 struct TerminalPane: View {
     @Environment(AirshipStore.self) private var store
     let term: TermTarget
-    @AppStorage("terminalFontSize") private var fontSize: Double = 12
+    private var fontSize: Double { ZoomState.shared.terminalFontSize }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -39,7 +39,7 @@ struct TerminalPane: View {
                 .transition(.move(edge: .top).combined(with: .opacity))
             }
             FileTransferFeedback(target: term).padding(.horizontal, 12)
-            TerminalHost(term: term, freshRuntime: store.sessions[term.id]?.state.runtime, underway: store.sessions[term.id]?.submitted == true, cli: store.cli.path, mock: store.mock, fontSize: $fontSize, themeRevision: ThemeState.shared.revision, autofocus: ShellState.shared.terminalAutofocus,
+            TerminalHost(term: term, freshRuntime: store.sessions[term.id]?.state.runtime, underway: store.sessions[term.id]?.submitted == true, cli: store.cli.path, mock: store.mock, fontSize: fontSize, themeRevision: ThemeState.shared.revision, autofocus: ShellState.shared.terminalAutofocus,
                          onEnded: { if store.terminal == term { store.termEnded = true } },
                          onDrop: { store.dropFiles($0) },
                          onSubmit: { store.sessions[term.id]?.markSubmitted() })
@@ -68,8 +68,6 @@ struct TerminalPane: View {
 /// Airship owns configuration and attachment; Ghostty owns the PTY, rendering,
 /// selection, mouse/trackpad reporting, IME and clipboard protocol.
 enum AirshipTerminal {
-    static let sizes: ClosedRange<Double> = 8...28
-
     static func command(for term: TermTarget, cli: String) -> String {
         Shell.join([cli, "attach", term.host + ":" + term.target])
     }
@@ -79,6 +77,9 @@ enum AirshipTerminal {
         TerminalController(theme: P.terminalTheme) {
             $0.withFontFamily("SF Mono")
             $0.withFontSize(Float(fontSize))
+            for key in ["super+equal", "super+shift+equal", "super+minus", "super+zero"] {
+                $0.withCustom("keybind", key + "=unbind")
+            }
             $0.withCustom("term", "xterm-ghostty")
             $0.withCustom("shell-integration", "none")
             $0.withCustom("clipboard-read", "deny")
@@ -189,14 +190,14 @@ private struct TerminalHost: NSViewRepresentable {
     let underway: Bool
     let cli: String?
     let mock: Bool
-    @Binding var fontSize: Double
+    let fontSize: Double
     let themeRevision: Int
     var autofocus = true
     let onEnded: () -> Void
     let onDrop: ([URL]) -> Void
     let onSubmit: () -> Void
 
-    func makeCoordinator() -> Coordinator { Coordinator(fontSize: $fontSize, onEnded: onEnded) }
+    func makeCoordinator() -> Coordinator { Coordinator(fontSize: fontSize, onEnded: onEnded) }
 
     func makeNSView(context: Context) -> AppTerminalView {
         let view = AirshipGhosttyView(frame: .zero)
@@ -238,7 +239,6 @@ private struct TerminalHost: NSViewRepresentable {
     }
 
     func updateNSView(_ view: AppTerminalView, context: Context) {
-        context.coordinator.fontSize = $fontSize
         context.coordinator.onEnded = onEnded
         if context.coordinator.appliedThemeRevision != themeRevision {
             // Update the existing Ghostty surface. Palette changes never detach or restart an agent.
@@ -249,6 +249,7 @@ private struct TerminalHost: NSViewRepresentable {
             // Update the live surface, not its identity: no SSH reconnect on zoom.
             view.controller?.setTerminalConfiguration(TerminalConfiguration().fontSize(Float(fontSize)))
             context.coordinator.appliedFontSize = fontSize
+            if KeyRouter.debug { NSLog("Airship keys: terminal font %.1f", fontSize) }
         }
     }
 
@@ -265,7 +266,6 @@ private struct TerminalHost: NSViewRepresentable {
 
     final class Coordinator: NSObject, TerminalSurfaceClipboardConfirmationDelegate {
         weak var view: AppTerminalView?
-        var fontSize: Binding<Double>
         var appliedFontSize: Double
         var appliedThemeRevision = ThemeState.shared.revision
         var keyMonitor: Any?
@@ -277,10 +277,9 @@ private struct TerminalHost: NSViewRepresentable {
             .appendingPathComponent("airship-term-\(UUID().uuidString)")
         private var exitTimer: Timer?
 
-        init(fontSize: Binding<Double>, onEnded: @escaping () -> Void) {
-            self.fontSize = fontSize
+        init(fontSize: Double, onEnded: @escaping () -> Void) {
             self.onEnded = onEnded
-            appliedFontSize = fontSize.wrappedValue
+            appliedFontSize = fontSize
             super.init()
             focusObserver = NotificationCenter.default.addObserver(forName: .airshipFocusTerminal, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { _ = self?.view?.acquireProgrammaticFocus() }
@@ -296,11 +295,7 @@ private struct TerminalHost: NSViewRepresentable {
                 guard let self, let view = self.view, view.window?.firstResponder === view,
                       event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting([.shift, .numericPad]) == .command
                 else { return event }
-                let size = self.fontSize.wrappedValue
                 switch event.charactersIgnoringModifiers {
-                case "=", "+": self.fontSize.wrappedValue = min(size + 1, AirshipTerminal.sizes.upperBound)
-                case "-", "_": self.fontSize.wrappedValue = max(size - 1, AirshipTerminal.sizes.lowerBound)
-                case "0": self.fontSize.wrappedValue = 12
                 case "c": view.copySelectedTextToPasteboard() // no selection preserves a remote OSC 52 copy
                 case "v":
                     if let text = NSPasteboard.general.string(forType: .string), text.contains("\n") || text.contains("\r") { (view as? AirshipGhosttyView)?.onSubmit?() }

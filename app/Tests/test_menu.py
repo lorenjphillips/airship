@@ -6,6 +6,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from tests import bootstrap  # noqa: F401
 import os
+import re
 import json
 import shutil
 import subprocess
@@ -51,6 +52,9 @@ class MenuAuditTests(unittest.TestCase):
         self.assertEqual(keyed.get("Unit › Stop"), "⌃⌘.")
         self.assertEqual(keyed.get("Help › Take the Tour"), "⌘T")
         self.assertEqual(keyed.get("View › Appearance › Dark"), "⌃⌘3")
+        self.assertEqual(keyed.get("View › Zoom In"), "⌘=")
+        self.assertEqual(keyed.get("View › Zoom Out"), "⌘-")
+        self.assertEqual(keyed.get("View › Actual Size"), "⌘0")
         self.assertEqual(keyed.get("Go › Focus Composer"), "⇧⌘L")
         self.assertEqual(keyed.get("View › Switch Chat / Terminal"), "⇧⌘J")
         self.assertEqual(keyed.get("Go › Jump to Latest"), "⌥⇧⌘↓")
@@ -63,6 +67,56 @@ class MenuAuditTests(unittest.TestCase):
         self.assertNotIn("⌥⌘T", keyed.values())
         self.assertNotIn("⌘J", keyed.values())
         self.assertNotIn("⌘.", keyed.values(), "⌘. is Cancel on macOS and never a menu equivalent")
+
+    def assert_zoom_dispatch(self, screen, prefix="", keys="cmd+=,cmd+shift+=,cmd+-,cmd+0", levels=(1, 2, 1, 0)):
+        exe = binary()
+        if exe is None:
+            self.skipTest("no built Airship binary")
+        with self.subTest(screen=screen), tempfile.TemporaryDirectory(prefix="airship-zoom-keys-") as home:
+            env = {**os.environ, "HOME": home, "CFFIXED_USER_HOME": home,
+                   "AIRSHIP_HOME": home + "/.airship", "AIRSHIP_MOCK": "1", "AIRSHIP_PREVIEW": "1",
+                   "AIRSHIP_PREVIEW_SCREEN": screen, "AIRSHIP_PREVIEW_ZOOM": "0", "AIRSHIP_SIZE": "small",
+                   "AIRSHIP_KEYS": prefix + keys, "AIRSHIP_DEBUG_KEYS": "1",
+                   "AIRSHIP_SNAPSHOT_DELAY": "6", "AIRSHIP_SNAPSHOT": home + "/zoom.png"}
+            run = subprocess.run([str(exe)], cwd=APP, env=env, stdin=subprocess.DEVNULL,
+                                 capture_output=True, text=True, timeout=30)
+            self.assertEqual(run.returncode, 0, run.stderr[-3000:])
+            self.assertEqual(re.findall(r"Airship keys: zoom level (-?\d+)", run.stderr),
+                             [str(level) for level in levels], run.stderr[-5000:])
+            if screen == "chat-terminal":
+                self.assertIn("terminal=1", run.stderr, "terminal must actually own focus")
+                self.assertEqual(re.findall(r"Airship keys: terminal font ([\d.]+)", run.stderr),
+                                 ["13.2", "14.4", "13.2", "12.0"], run.stderr[-5000:])
+                self.assertNotIn("configuration rejected", run.stderr.lower())
+            if screen in ("chat-working", "chat-browsing"):
+                visible = re.findall(r"Airship keys: chat visible (\d+)", run.stderr)
+                self.assertTrue(visible and int(visible[-1]) > 0, "zoom left history blank: " + run.stderr[-5000:])
+            if screen == "chat-working":
+                self.assertIn("field=1", run.stderr, "composer must actually own focus")
+
+    def test_zoom_with_composer_focus(self):
+        self.assert_zoom_dispatch("chat-working", "cmd+shift+l,")
+
+    def test_zoom_in_keeps_live_history_visible(self):
+        self.assert_zoom_dispatch("chat-working", "cmd+shift+l,", keys="cmd+=,cmd+=,cmd+=,cmd+=", levels=(1, 2, 3, 4))
+
+    def test_zoom_in_keeps_browsed_history_visible(self):
+        self.assert_zoom_dispatch("chat-browsing", "cmd+shift+l,", keys="cmd+=,cmd+=,cmd+=,cmd+=", levels=(1, 2, 3, 4))
+
+    def test_zoom_with_terminal_focus(self):
+        self.assert_zoom_dispatch("chat-terminal", "cmd+opt+right,")
+
+    def test_zoom_with_sidebar_focus(self):
+        self.assert_zoom_dispatch("sidebar-narrow", "cmd+opt+left,")
+
+    def test_zoom_with_sheet_focus(self):
+        self.assert_zoom_dispatch("shortcuts", "")
+
+    def test_zoom_with_settings_focus(self):
+        self.assert_zoom_dispatch("settings-appearance", "")
+
+    def test_zoom_with_palette_focus(self):
+        self.assert_zoom_dispatch("search", "")
 
     def test_details_keys_and_text_editing_scope(self):
         exe = binary()

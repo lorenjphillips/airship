@@ -19,7 +19,7 @@ struct ASurface: ViewModifier {
 
 struct ASectionHeader: View {
     let title: String
-    var body: some View { Text(title).textStyle(.captionMedium).foregroundStyle(P.text3).textCase(nil).frame(minHeight: 24, alignment: .leading) }
+    var body: some View { Text(title).textStyle(.captionMedium).foregroundStyle(P.text3).textCase(nil).frame(minHeight: Space.groupH, alignment: .leading) }
 }
 
 struct ASidebarRow: ViewModifier {
@@ -29,7 +29,7 @@ struct ASidebarRow: ViewModifier {
     @Environment(\.aPreviewState) private var preview
     func body(content: Content) -> some View {
         content.textStyle(.body).foregroundStyle(P.text)
-            .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading).padding(.horizontal, 8)
+            .frame(maxWidth: .infinity, minHeight: Space.rowH1, alignment: .leading).padding(.horizontal, 8)
             .background(selected ? P.active : hover || preview == .hover ? P.hover : .clear,
                         in: RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
             .stroked(selected && increasedContrast ? P.borderStrong : .clear)
@@ -46,9 +46,9 @@ struct ACount: View {
     var tone: Tone = .neutral
     var suffix = ""
     var body: some View {
-        Text((count > 99 ? "99+" : String(count)) + suffix).font(.system(size: 11, design: .monospaced))
+        Text((count > 99 ? "99+" : String(count)) + suffix).font(.appSystem(size: 11, design: .monospaced))
             .foregroundStyle(tone == .neutral ? P.text3 : P.tone(tone).fg)
-            .frame(width: 28, height: 18, alignment: .trailing)
+            .frame(width: Space.scaled(28), height: Space.scaled(18), alignment: .trailing)
     }
 }
 
@@ -63,6 +63,8 @@ struct AListChrome: NSViewRepresentable {
         context.coordinator.start(); return anchor
     }
     func updateNSView(_ view: NSView, context: Context) {
+        context.coordinator.rowHeight = Space.scaled(sidebar ? 32 : 36)
+        context.coordinator.headerFontSize = Space.scaled(11)
         context.coordinator.tableWidth = tableWidth
         context.coordinator.colors = [P.nsColor("sidebar"), P.nsColor("canvas"), P.nsColor("inset"), P.nsColor("text"), P.nsColor("accent"), P.nsColor("text3")]
         let coordinator = context.coordinator
@@ -72,6 +74,8 @@ struct AListChrome: NSViewRepresentable {
     final class Coordinator {
         weak var anchor: NSView?
         var sidebar = true
+        var rowHeight: CGFloat = 32
+        var headerFontSize: CGFloat = 11
         var tableWidth: CGFloat?
         var colors: [NSColor] = []
         var timer: Timer?
@@ -100,7 +104,7 @@ struct AListChrome: NSViewRepresentable {
                 if let table = view as? NSTableView, abs(frame.minX - area.minX) < 40 || area.intersects(frame) {
                     table.backgroundColor = sidebar && AWindowChrome.usesNativeSurfaces ? .clear : colors[sidebar ? 0 : 1]
                     if table.usesAlternatingRowBackgroundColors { table.usesAlternatingRowBackgroundColors = false }
-                    if table.rowHeight != (sidebar ? 32 : 36) { table.rowHeight = sidebar ? 32 : 36 }
+                    if table.rowHeight != rowHeight { table.rowHeight = rowHeight }
                     if sidebar {
                         if table.selectionHighlightStyle != .none { table.selectionHighlightStyle = .none }
                         if table.intercellSpacing != .zero { table.intercellSpacing = .zero }
@@ -109,7 +113,7 @@ struct AListChrome: NSViewRepresentable {
                     }
                     else {
                         for column in table.tableColumns {
-                            column.headerCell.font = .systemFont(ofSize: 11, weight: .medium)
+                            column.headerCell.font = .systemFont(ofSize: headerFontSize, weight: .medium)
                             column.headerCell.textColor = colors[5]
                         }
                         for row in 0..<table.numberOfRows { table.rowView(atRow: row, makeIfNecessary: false)?.isEmphasized = false }
@@ -158,7 +162,7 @@ struct AToolbarMenuLabel: View {
     @State private var hover = false
     @Environment(\.isEnabled) private var enabled
     var body: some View {
-        Image(systemName: symbol).font(.system(size: width == 20 ? 10 : 14))
+        Image(systemName: symbol).font(.appSystem(size: width == 20 ? 10 : 14))
             .foregroundStyle(hover ? P.text : P.text2).frame(width: width, height: 28)
             .background(hover && enabled ? P.hover : .clear, in: RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
             .stroked(increasedContrast ? P.borderStrong : .clear)

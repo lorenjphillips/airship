@@ -91,7 +91,7 @@ struct SessionBar: View {
             let index = current.map { ($0 + delta + keys.count) % keys.count } ?? (delta > 0 ? 0 : keys.count - 1)
             openChooser(keys[index])
         }
-        .padding(.vertical, session.submitted && !session.expanded ? 0 : Space.x6)
+        .padding(.vertical, composer || !session.submitted || session.expanded ? Space.x6 : 0)
         .overlay(alignment: .bottom) { if !composer { Hairline() } }
         .background(composer ? Color.clear : P.canvas)
         .overlay(alignment: .topLeading) {
@@ -106,7 +106,7 @@ struct SessionBar: View {
         SessionChip(value: value, editable: editable, help: Shortcuts.help(key.capitalized + "; previous " + (Shortcuts.key(.sessionPrevious) ?? ""), .sessionNext)) {
             openChooser(key)
         }
-        .frame(maxWidth: key == "folder" ? 116 : key == "model" ? 112 : nil)
+        .frame(maxWidth: key == "folder" ? Space.scaled(116) : key == "model" ? Space.scaled(112) : nil)
         .popover(isPresented: Binding(get: { chooser == key }, set: { if !$0 { chooser = nil; refocus() } }), arrowEdge: .bottom) {
             chooserContent(key)
         }

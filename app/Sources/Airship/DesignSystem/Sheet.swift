@@ -93,6 +93,7 @@ struct ASheet<Content: View, Footer: View>: View {
         .environment(\.aCompact, frameWidth < 360)
         .background(P.canvas)
         .foregroundStyle(P.text)
+        .font(AType.body.font)
         .modifier(ASheetChrome())
         .onExitCommand { onCancel?() }
         .accessibilityElement(children: .contain)

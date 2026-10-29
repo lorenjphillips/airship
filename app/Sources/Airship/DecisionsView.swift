@@ -132,7 +132,7 @@ struct DecisionCard: View {
                     }
                 }
                 if queued {
-                    Label("Queued · sent when the move finishes", systemImage: "clock").font(.subheadline).foregroundStyle(P.warnFg)
+                    Label("Queued · sent when the move finishes", systemImage: "clock").font(AType.small.font).foregroundStyle(P.warnFg)
                         .help("Kept across restarts")
                 }
             }

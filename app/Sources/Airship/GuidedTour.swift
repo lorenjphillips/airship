@@ -155,7 +155,7 @@ struct TourStage: View {
     private func coach(_ index: Int, _ stop: GuidedTour.Stop) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("\(index + 1) / \(GuidedTour.stops.count)").font(.system(size: 11, design: .monospaced)).foregroundStyle(P.text3)
+                Text("\(index + 1) / \(GuidedTour.stops.count)").font(.appSystem(size: 11, design: .monospaced)).foregroundStyle(P.text3)
                 Spacer()
                 AButton("Skip", kind: .quiet, size: .sm, help: Shortcuts.help("Close tour", .tourClose)) { tour.finish(store) }
             }
