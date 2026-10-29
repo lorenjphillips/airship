@@ -691,6 +691,7 @@
           ]
         },
         "ctx_limit_source": {
+          "description": "Saved context policy: derived:<pct>% follows the current window; explicit, environment and config sources retain absolute operator inputs. Legacy missing provenance is ambiguous.",
           "type": [
             "string",
             "null"
@@ -957,7 +958,23 @@
           "$ref": "#/$defs/unit"
         },
         "spec": {
-          "type": "object"
+          "type": "object",
+          "properties": {
+            "ctx_limit_source": {
+              "type": ["string", "null"],
+              "description": "Policy provenance retained alongside the resolved token count."
+            },
+            "context_snapshot": {
+              "type": ["object", "null"],
+              "description": "Optional exact-session context observation carried on resume; discarded for fresh sessions and model overrides.",
+              "properties": {
+                "session_id": {"type": "string"},
+                "window": {"type": "integer", "minimum": 1},
+                "model": {"type": ["string", "null"]},
+                "observed_at": {"type": "integer"}
+              }
+            }
+          }
         },
         "decisions": {
           "type": "array",

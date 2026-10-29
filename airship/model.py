@@ -312,6 +312,7 @@ class UnitSpec(JsonMixin):
     on_move: str | None = None             # resume | restart | refuse
     brief: str | None = None
     allow: dict = field(default_factory=dict)
+    context_snapshot: dict | None = None   # exact-session observation carried on resume
 
 
 @dataclass(slots=True)

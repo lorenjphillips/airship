@@ -90,7 +90,7 @@ def adopt(ctx, pane_ref: str, *, name: str | None = None, role: str = "agent", m
         if not current or current.pane_pid != expected_pid:
             raise errors.refused("source pane changed", "not_adoptable")
         fresh = _source(ctx, pane_ref)
-        _, fresh_row, fresh_view, fresh_adapter, fresh_process, fresh_obs, _ = fresh
+        _, fresh_row, fresh_view, fresh_adapter, fresh_process, fresh_obs, observed = fresh
         if (fresh_row.socket, fresh_row.pane_pid, fresh_process["pid"], fresh_obs.session_id) != (source_socket, expected_pid, process["pid"], sid):
             raise errors.refused("source runtime changed", "not_adoptable")
         if mode == "reparent" and not force:
@@ -100,16 +100,21 @@ def adopt(ctx, pane_ref: str, *, name: str | None = None, role: str = "agent", m
             if why:
                 raise errors.not_ready(f"pane is {why}", delivery._REASONS.get(why, "busy"))
         poll = fresh[0]
+        recorded = existing if owned_source else {"session_id": sid, "model": observed.get("model")}
+        resolved = models.resolve(ctx, role, adapter.name, {**observed, "state": recorded})
         u = Unit(name=name, host=ctx.host_id, role=role, caps=Caps() if mode == "in_place" else ROLE_PRESETS[role],
                  runtime=adapter.name, origin="adopted", server=row.server, socket=row.socket, target=row.target,
                  pane_id=row.pane_id, pane_pid=row.pane_pid, session_id=sid, dir=row.cwd,
-                 model=observed.get("model"), effort=observed.get("effort"), ctx_limit=observed.get("ctx_limit"),
+                 model=resolved["model"], effort=resolved["effort"], ctx_limit=resolved["ctx_limit"],
                  permission=observed.get("permission") or "ask", in_place=True, started=util.now())
+        spec = UnitSpec(name=name, role=role, runtime=adapter.name, cwd=row.cwd, model=u.model,
+                        effort=u.effort, ctx_limit=u.ctx_limit, ctx_limit_source=resolved["ctx_limit_source"],
+                        context_snapshot=recorded.get("context_snapshot"))
         if mode == "in_place":
             paths.unit_dir(name).mkdir(parents=True, exist_ok=True, mode=0o700)
-            state.update(name, **{k: v for k, v in u.to_json().items() if k != "name"}, permission_source="observed")
-            models._refresh_context(ctx, name)
-            spec = UnitSpec(name=name, role=role, runtime=adapter.name, cwd=row.cwd, model=u.model, effort=u.effort)
+            state.update(name, **{k: v for k, v in u.to_json().items() if k != "name"}, permission_source="observed",
+                         ctx_limit_source=resolved["ctx_limit_source"], ctx_window=resolved["ctx_window"],
+                         window_source=resolved["window_source"])
             store.write_json(paths.unit_dir(name) / "spec.json", spec.to_json())
             try:
                 tmux.AdoptedPane(srv, row.pane_id).set_tags({"unit": name, "origin": "adopted", "host": ctx.host_id})
@@ -121,6 +126,8 @@ def adopt(ctx, pane_ref: str, *, name: str | None = None, role: str = "agent", m
         why = placement.fits(placement.capacity(ctx, ctx.host_id), role, None)
         if why and not owned_source:
             raise errors.no_capacity(why)
+        if not owned_source:
+            store.write_json(paths.unit_dir(name) / "spec.json", spec.to_json())
         history.archive(u, reason="reparented", adopted_as=name)
         pids = [p["pid"] for p in procs.proc_tree(process["pid"], poll.procs)]
         remaining = procs.kill_pids(list(reversed(pids)))
@@ -129,8 +136,6 @@ def adopt(ctx, pane_ref: str, *, name: str | None = None, role: str = "agent", m
         if owned_source:
             tmux.AdoptedPane(srv, row.pane_id).set_tags({"unit": None, "origin": None, "host": None})
             state.delete(name)
-        spec = UnitSpec(name=name, role=role, runtime=adapter.name, cwd=row.cwd, model=u.model,
-                        effort=u.effort, ctx_limit=u.ctx_limit)
         new = units.start(ctx, spec, resume=sid)
         state.update(name, origin="adopted")
         tmux.managed(ctx.cfg).set_tags(new.pane_id, {"origin": "adopted"})

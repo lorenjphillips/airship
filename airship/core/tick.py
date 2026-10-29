@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 from .. import errors, paths, runtimes, store, util
 from ..model import PERMISSION_MODES
 from ..framework import exec as fw_exec
-from . import activity, decisions, delivery, history, notify, others, policy, state, units
+from . import activity, decisions, delivery, history, models, notify, others, policy, state, units
 
 if TYPE_CHECKING:
     import argparse
@@ -194,6 +194,9 @@ def _run(ctx, fast, dry):
                 if st.get("phase"):
                     actions.append({"unit": u.name, "step": "skip", "result": "refreshing"})
                     continue
+                if not dry:
+                    st = models._refresh_context(ctx, u.name)
+                    u.ctx_limit = st.get("ctx_limit")
                 pv = poll.view(row) if row else None
                 act, obs = activity.unit_activity(u, pv, st, [])
                 views[u.name] = _hook_unit(u, act, obs)

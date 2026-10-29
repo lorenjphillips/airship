@@ -7,8 +7,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from airship import config, paths, store
-from airship.core import adopt, models, refresh, state, status, units
-from airship.model import Activity, LaunchSpec, Observation
+from airship.core import adopt, history, models, refresh, state, status, tick, units
+from airship.model import Activity, LaunchSpec, Observation, UnitSpec
 from airship.runtimes.base import ModelInfo
 from airship.runtimes.claude.adapter import Claude
 from airship.runtimes.claude.statusline import _record
@@ -83,6 +83,110 @@ class TestSessionWindows(_RuntimeTest):
 class TestContextLifecycle(UnitFixture):
     def observe_window(self, unit, window):
         state.update(unit.name, context_snapshot={"session_id": unit.session_id, "window": window})
+
+    def test_in_place_adoption_saves_derived_policy_and_follows_observation(self):
+        row = self.foreign_pane()
+        with patch.object(self.rt, "context_window", return_value=200000):
+            u = adopt.adopt(self.ctx, "default:" + row.pane_id)
+        saved = state.get(u.name)
+        self.assertEqual((saved["ctx_limit"], saved["ctx_limit_source"]), (140000, "derived:70%"))
+        spec = store.read_json(paths.unit_dir(u.name) / "spec.json")
+        self.assertEqual((spec["ctx_limit"], spec["ctx_limit_source"]), (140000, "derived:70%"))
+        self.observe_window(u, 1000000)
+        tick.tick(self.ctx, fast=True)
+        self.assertEqual(state.get(u.name)["ctx_limit"], 700000)
+        self.assertEqual(state.get(u.name)["pane_pid"], row.pane_pid)
+
+    def test_reparent_keeps_the_existing_units_context_policy(self):
+        for source, limit, expected in (("derived:60%", 120000, 600000), ("explicit", 200000, 200000)):
+            with self.subTest(source=source):
+                row = self.foreign_pane(session="scratch-" + str(limit))
+                u = adopt.adopt(self.ctx, "default:" + row.pane_id)
+                state.update(u.name, ctx_limit=limit, ctx_limit_source=source)
+                self.observe_window(u, 1000000)
+                new = adopt.adopt(self.ctx, "default:" + row.pane_id, name=u.name, role="orchestrator", mode="reparent")
+                self.assertEqual((state.get(new.name)["ctx_limit"], state.get(new.name)["ctx_limit_source"]), (expected, source))
+                spec = store.read_json(paths.unit_dir(new.name) / "spec.json")
+                self.assertEqual((spec["ctx_limit"], spec["ctx_limit_source"]), (expected, source))
+
+    def test_saved_policy_is_not_an_explicit_flag_even_without_resume_id(self):
+        for model, old, expected in (("stub-small", 200000, 140000), ("stub-large", 140000, 700000)):
+            with self.subTest(model=model):
+                u = units.start(self.ctx, UnitSpec(name=model, runtime="fake", cwd=self.cwd,
+                    model=model, ctx_limit=old, ctx_limit_source="derived:70%"))
+                self.assertEqual((state.get(u.name)["ctx_limit"], state.get(u.name)["ctx_limit_source"]), (expected, "derived:70%"))
+
+    def test_operator_and_config_percentages_retain_their_share(self):
+        for flags in ({"ctx_limit": "60%"}, {}):
+            with self.subTest(flags=flags):
+                self.cfg.raw["context"] = {"fake": {"limit": "60%"}}
+                result = models.resolve(self.ctx, "agent", "fake", {"model": "stub-small", **flags})
+                self.assertEqual((result["ctx_limit"], result["ctx_limit_source"]), (120000, "derived:60%"))
+                resumed = models.resolve(self.ctx, "agent", "fake", {"state": {**result,
+                    "session_id": "session", "context_snapshot": {"session_id": "session", "window": 1000000}}})
+                self.assertEqual((resumed["ctx_limit"], resumed["ctx_limit_source"]), (600000, "derived:60%"))
+
+    def test_configured_absolute_limit_survives_observation_and_reparent(self):
+        self.cfg.raw["context"] = {"fake": {"limit": 200000}}
+        row = self.foreign_pane()
+        with patch.object(self.rt, "context_window", return_value=200000):
+            u = adopt.adopt(self.ctx, "default:" + row.pane_id)
+        self.observe_window(u, 1000000)
+        new = adopt.adopt(self.ctx, "default:" + row.pane_id, name=u.name, mode="reparent")
+        self.assertEqual((state.get(new.name)["ctx_limit"], state.get(new.name)["ctx_limit_source"]),
+                         (200000, "config:context.fake.limit"))
+
+    def test_move_launch_and_rollback_keep_policy_and_honor_new_limit(self):
+        from airship.moves import hostops
+        for rollback, override, source, expected in ((False, None, "derived:60%", 600000),
+                (True, None, "derived:60%", 600000), (False, 350000, "explicit", 350000),
+                (False, None, "explicit", 200000)):
+            with self.subTest(rollback=rollback, override=override, source=source):
+                name = "moved-" + str(rollback) + str(expected)
+                spec = UnitSpec(name=name, runtime="fake", cwd=self.cwd, model="stub-large",
+                    model_source="explicit", ctx_limit=200000, ctx_limit_source="explicit" if expected == 200000 else "derived:60%")
+                rec = {"id": "move-example", "name": name, "spec": {**spec.to_json(), "session_id": "same-session"},
+                       "opts": {"ctx_limit": override}, "path_map": {}}
+                u = hostops._start(self.ctx, rec, rollback=rollback)
+                self.assertEqual((state.get(u.name)["ctx_limit"], state.get(u.name)["ctx_limit_source"]), (expected, source))
+
+    def test_move_preflight_uses_the_same_session_window_as_launch(self):
+        from airship.moves import facts
+        spec = {"name": "moved", "runtime": "fake", "role": "agent", "model": "stub-small",
+                "model_source": "explicit", "ctx_limit": 350000, "ctx_limit_source": "explicit",
+                "session_id": "same-session", "context_snapshot": {"session_id": "same-session", "window": 1000000}}
+        with patch.object(facts, "_tools", return_value={}), patch.object(facts.platform, "case_insensitive", return_value=False):
+            dest = facts.dest_facts(self.ctx, spec, {})
+            overridden = facts.dest_facts(self.ctx, spec, {"model": "stub-small"})
+        self.assertFalse(dest["session"]["ctx_limit"]["invalid"])
+        self.assertEqual(dest["session"]["ctx_limit"]["window"], 1000000)
+        self.assertTrue(overridden["session"]["ctx_limit"]["invalid"])
+
+    def test_history_fallback_carries_source_when_spec_is_missing(self):
+        u = self.launch(model="stub-small")
+        paths.unit_dir(u.name).joinpath("spec.json").unlink()
+        record = history.archive(u)
+        self.assertEqual(record.spec["ctx_limit_source"], "derived:70%")
+
+    def test_tick_repairs_uninitialized_adoption_without_typing_or_restarting(self):
+        u = self.launch(model="stub-small")
+        state.update(u.name, origin="adopted", ctx_limit=None, ctx_limit_source=None)
+        self.observe_window(u, 1000000)
+        self.server.calls.clear()
+        with patch.object(units, "restart") as restart, patch.object(refresh, "request") as request:
+            tick.tick(self.ctx, fast=True)
+        self.assertEqual((state.get(u.name)["ctx_limit"], state.get(u.name)["ctx_limit_source"]), (700000, "derived:70%"))
+        restart.assert_not_called()
+        request.assert_not_called()
+        self.assertFalse(any(verb in ("send-keys", "respawn-pane", "kill-pane") for verb, _ in self.server.calls))
+
+    def test_ambiguous_legacy_explicit_limit_is_preserved(self):
+        u = self.launch(role="orchestrator", model="stub-small", ctx_limit=200000)
+        state.update(u.name, origin="adopted")
+        self.observe_window(u, 1000000)
+        tick.tick(self.ctx, fast=True)
+        units.restart(self.ctx, u.name)
+        self.assertEqual((state.get(u.name)["ctx_limit"], state.get(u.name)["ctx_limit_source"]), (200000, "explicit"))
 
     def test_first_observation_repairs_derived_limit_and_prevents_premature_refresh(self):
         u = self.launch(role="orchestrator", model="stub-small")

@@ -1200,6 +1200,7 @@
           ]
         },
         "ctx_limit_source": {
+          "description": "Saved context policy: derived:<pct>% follows the current window; explicit, environment and config sources retain absolute operator inputs. Legacy missing provenance is ambiguous.",
           "type": [
             "string",
             "null"

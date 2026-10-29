@@ -245,9 +245,11 @@ def _launch(ctx, spec, resume, prompt, restarting=False):
         flags = spec.to_json()
         if restarting and "ctx_limit" not in (recorded.get("pending") or {}):
             flags.pop("ctx_limit", None)
-        elif sid and spec.ctx_limit_source:
-            recorded.update(ctx_limit=spec.ctx_limit, ctx_limit_source=spec.ctx_limit_source)
-            flags.pop("ctx_limit", None)
+            flags.pop("ctx_limit_source", None)
+        elif restarting:
+            flags["ctx_limit_source"] = None  # pending input is a new operator choice
+        if sid and spec.context_snapshot and not restarting:
+            recorded["context_snapshot"] = spec.context_snapshot
         # Exact-session discovery also applies to first adoption and history/move resumes.
         recorded.setdefault("model", spec.model)
         recorded.setdefault("provider", spec.provider)
@@ -255,6 +257,10 @@ def _launch(ctx, spec, resume, prompt, restarting=False):
         resolved = models.resolve(ctx, spec.role, spec.runtime, flags)
         for key in ("model", "effort", "ctx_limit", "provider"):
             setattr(spec, key, resolved.get(key))
+        spec.ctx_limit_source = resolved.get("ctx_limit_source")
+        if not sid or any(getattr(spec, k) != recorded.get(k) for k in ("model", "provider")):
+            recorded.pop("context_snapshot", None)
+        spec.context_snapshot = recorded.get("context_snapshot")
         if spec.provider:
             from . import providers
             providers.require(ctx, spec.runtime, spec.provider, spec.model)
@@ -400,7 +406,7 @@ def _launch(ctx, spec, resume, prompt, restarting=False):
               "ctx_limit_source": resolved.get("sources", {}).get("ctx_limit"),
               "pending": None, "exited_seen": None, "restart_giveup": False, "caps_reason": caps_reason, "hooks_disabled": bool(caps_reason)}
         if not previous or any(previous.get(k) != st.get(k) for k in ("session_id", "model", "provider")):
-            st["context_snapshot"] = None
+            st["context_snapshot"] = spec.context_snapshot if st.get("session_id") == sid else None
         st.setdefault("origin", "launched")
         if getattr(ctx, "_airship_restart_expected", None) and st.get("restart_times"):
             st["restart_times"] = [*st["restart_times"][:-1], started]

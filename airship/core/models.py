@@ -93,6 +93,15 @@ def _context_limit(runtime, window, entry):
     return window
 
 
+def _default_limit(ctx, runtime):
+    limit = _conf(ctx.cfg, f"context.{runtime}.limit", None, host=ctx.host_id)
+    if limit is not None:
+        return limit, f"config:context.{runtime}.limit"
+    rt = runtimes.get(runtime)
+    pct = _conf(ctx.cfg, f"context.{runtime}.limit_pct", 70 if rt.caps.refresh_mode == "handoff" else None, host=ctx.host_id)
+    return (f"{pct}%", f"derived:{pct}%") if pct is not None else (None, "runtime native")
+
+
 def _refresh_context(ctx, name):
     """Reconcile stored thresholds without initiating a refresh or restarting a runtime."""
     from . import state
@@ -107,8 +116,16 @@ def _refresh_context(ctx, name):
         window, source, entry = _context(ctx, recorded["runtime"], recorded.get("model"), recorded.get("provider"), recorded)
         fields = {"ctx_window": window, "window_source": source}
         limit, limit_source = recorded.get("ctx_limit"), recorded.get("ctx_limit_source")
-        if window and limit_source and limit_source.startswith("derived:"):
-            limit = parse_ctx_limit(limit_source.removeprefix("derived:"), window)
+        # Old in-place adoptions never initialized a policy. An existing numeric
+        # limit is ambiguous: even an assumed-window-sized value may be deliberate.
+        if limit is None and not limit_source:
+            limit, limit_source = _default_limit(ctx, recorded["runtime"])
+            if limit is not None and util.parse_tokens(limit)[0] == "pct":
+                limit_source = f"derived:{util.parse_tokens(limit)[1]:g}%"
+        if limit_source and limit_source.startswith("derived:"):
+            limit = parse_ctx_limit(limit_source.removeprefix("derived:"), window) if window else None
+        elif limit is not None and not isinstance(limit, int):
+            limit = parse_ctx_limit(limit, None)
         maximum = _context_limit(recorded["runtime"], window, entry)
         if limit is not None and maximum is not None:
             limit = min(limit, maximum)
@@ -170,26 +187,29 @@ def resolve(ctx, role: str, runtime: str, flags: dict) -> dict:
         ctx.warn("model_unverified", warning)
     if not provider:
         values["effort"] = validate_effort(ctx, runtime, values["model"], values["effort"])
-    recorded_limit = recorded.get("ctx_limit")
-    recorded_source = recorded.get("ctx_limit_source") or "unit"
+    saved = flags if flags.get("ctx_limit_source") else recorded
+    recorded_limit = saved.get("ctx_limit")
+    recorded_source = saved.get("ctx_limit_source") or "unit"
     if recorded_source.startswith("derived:"):
         recorded_limit = recorded_source.removeprefix("derived:") if window else None
-    candidates = [(flags.get("ctx_limit"), "explicit"), (_environment("AIRSHIP_CTX_LIMIT"), "env:AIRSHIP_CTX_LIMIT"),
-                  (recorded_limit, recorded_source), (_conf(cfg, f"context.{runtime}.limit", None, host=host), f"config:context.{runtime}.limit")]
+    candidates = [(None if flags.get("ctx_limit_source") else flags.get("ctx_limit"), "explicit"),
+                  (_environment("AIRSHIP_CTX_LIMIT"), "env:AIRSHIP_CTX_LIMIT"), (recorded_limit, recorded_source)]
     limit, source = next(((v, s) for v, s in candidates if v is not None), (None, "runtime native"))
     if limit is None:
-        pct = _conf(cfg, f"context.{runtime}.limit_pct", 70 if rt.caps.refresh_mode == "handoff" else None, host=host)
-        if pct is not None:
-            source = f"derived:{pct}%"
-            if window:
-                limit = f"{pct}%"
+        if recorded_source.startswith("derived:"):
+            source = recorded_source
+        else:
+            limit, source = _default_limit(ctx, runtime)
+        if source.startswith("derived:"):
+            limit = source.removeprefix("derived:") if window else None
     if limit is not None:
         maximum = _context_limit(runtime, window, entry)
         # Stored limits can outlive a window change; new explicit values must still validate.
-        if source == recorded_source and flags.get("ctx_limit") is None and maximum and isinstance(limit, int):
+        if source == recorded_source and (flags.get("ctx_limit") is None or flags.get("ctx_limit_source")) and maximum and isinstance(limit, int):
             limit = min(limit, maximum)
         try:
             if util.parse_tokens(limit)[0] == "pct":
+                source = f"derived:{util.parse_tokens(limit)[1]:g}%"
                 limit = parse_ctx_limit(limit, window)
             limit = parse_ctx_limit(limit, maximum)
         except errors.AirshipError as exc:

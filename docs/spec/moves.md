@@ -550,6 +550,7 @@ The unit resumes under **D's** permission mode (`ask`, `auto` or `unattended`; d
 - `ctx_limit` travels in unit state:
   - a limit that was set explicitly is kept, and validated against D's window range (FAIL `session.ctx_limit` with the valid range when it is out of range);
   - a derived or default limit is re-derived on D (INFO when it changes).
+  - derived policies retain their percentage and source through launch and rollback; a new `--ctx-limit` replaces the carried policy. An explicitly retained model can carry its exact-session window observation; a re-resolved or overridden model discards that observation.
 - The report and the resume prompt name the model actually used.
 
 ---

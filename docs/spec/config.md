@@ -449,7 +449,7 @@ ctx_limit --ctx-limit > AIRSHIP_CTX_LIMIT > unit state (restart/resume)
           > runtime-native: Codex compacts at its own point, and no window flags are passed
 ```
 
-- **Unit state sticks.** On restart and resume, the unit keeps its recorded `model`, `effort` and `ctx_limit`. Changing a default never touches a running or restarting unit. Only `airship set <unit>` (§7.4) does.
+- **Unit state sticks.** On restart and resume, the unit keeps its recorded `model`, `effort` and context policy. Absolute limits retain their token value; derived limits retain their percentage of the current best window. Changing a default never touches a recorded policy. Only `airship set <unit>` (§7.4) does.
 - **On a move**, the unit's `model_source` decides (`moves.md` §11.7):
   - `explicit` is kept; if the destination's roster lacks it, the move warns and launches it unchanged;
   - `tier:<t>` and `default` are re-resolved there.
@@ -458,6 +458,8 @@ ctx_limit --ctx-limit > AIRSHIP_CTX_LIMIT > unit state (restart/resume)
 - **Claude** refreshes (handoff, then `/clear`, then resume) when the transcript crosses the limit (`runtimes.md` §9).
 - Window resolution uses the exact session's runtime observation first, then the roster/config, then the adapter's assumption. Claude reports `context_window.context_window_size` through its per-unit statusline; this works with the runtime default model and adopted sessions without an extended-window suffix. Codex reports its usable window in token-count events (normalized to the full window by the adapter).
 - Adoption and resume re-resolve the window. Derived limits retain their percentage and are recalculated; explicit token limits retain their value when valid and are clamped when above the new ceiling. Reconciliation does not initiate a refresh. A corrected 1M window with a derived 70% limit becomes 700000 before the next automatic refresh check.
+- A resolved token count with `ctx_limit_source` is saved policy, not a new flag. Percentages supplied by the operator or config are also retained as `derived:<pct>%`; absolute inputs retain their explicit, environment or config source. In-place adoption records the same policy as reparenting. Reparent, restart and history resume preserve its source. Moves retain explicit limits or derived percentages while re-resolving destination defaults (moves.md §11.7). Resumable specs can carry an optional `context_snapshot` for the same session; fresh sessions and model overrides discard it.
+- Both tick modes reconcile context metadata without typing, refreshing or restarting for that reconciliation. Legacy records with neither a limit nor a source acquire the configured policy. Legacy numeric limits marked `explicit` (or missing provenance) are ambiguous and remain unchanged: the value matching an assumed window or the unit being adopted does not prove that the operator never chose it. They are not silently converted to percentages.
 - Results are recorded in unit state as `{model, effort, ctx_window, window_source, ctx_limit, sources: {model: "config:models.codex.lane", effort: "tier:best", ctx_limit: "derived:70%"}}`. Status shows them as `model`, `effort`, `model_source`, `model_warning`, `ctx_tokens`, `ctx_window`, `window_source`, `ctx_limit` and `ctx_limit_source`.
 
 **Validation.**

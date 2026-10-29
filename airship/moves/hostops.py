@@ -86,7 +86,7 @@ def _lease_source(ctx, move_id, args):
     spec = store.read_json(paths.unit_dir(name) / "spec.json", {})
     spec.update(args.get("spec") or {})
     spec.setdefault("name", name)
-    for key in ("runtime", "role", "kind", "caps", "provider", "model", "effort", "ctx_limit", "framework",
+    for key in ("runtime", "role", "kind", "caps", "provider", "model", "effort", "ctx_limit", "ctx_limit_source", "context_snapshot", "framework",
                 "session_id", "owns_worktree", "branch_created", "in_place"):
         value = st.get(key, u.to_json().get(key))
         if value is not None:
@@ -557,9 +557,17 @@ def _start(ctx, rec, rollback=False):
         for key, source_key in (("model", "model_source"), ("ctx_limit", "ctx_limit_source")):
             if spec.get(source_key) and spec[source_key] != "explicit" and not (key == "model" and spec.get("provider")):
                 spec[key] = None
+                if key == "ctx_limit" and not spec[source_key].startswith("derived:"):
+                    spec[source_key] = None
+                if key == "model":
+                    spec["context_snapshot"] = None
         for key in ("model", "effort", "ctx_limit"):
             if opts.get(key) is not None:
                 spec[key] = opts[key]
+                if key == "ctx_limit":
+                    spec["ctx_limit_source"] = None
+                elif key == "model":
+                    spec["context_snapshot"] = None
         spec.setdefault("settings", {})
         spec["settings"] = {**spec["settings"], "env": {
             **spec["settings"].get("env", {}), "AIRSHIP_RESUME": "1"}, "move_id": rec["id"],

@@ -332,6 +332,11 @@ def dest_facts(ctx, spec: dict, opts: dict) -> dict:
             flags["effort"] = spec["effort"]
         if spec.get("ctx_limit_source") == "explicit" and "ctx_limit" not in flags:
             flags["ctx_limit"] = spec.get("ctx_limit")
+        elif (spec.get("ctx_limit_source") or "").startswith("derived:") and "ctx_limit" not in flags:
+            flags["ctx_limit_source"] = spec["ctx_limit_source"]
+        if model_source == "explicit" and opts.get("model") is None and spec.get("context_snapshot"):
+            flags["state"] = {"session_id": spec.get("session_id"), "model": spec.get("model"),
+                              "provider": spec.get("provider"), "context_snapshot": spec["context_snapshot"]}
         resolve_ctx = ctx
         if not ctx.has("fw") and "fw" not in getattr(ctx, "_loaders", {}):
             from ..context import Ctx
@@ -350,7 +355,7 @@ def dest_facts(ctx, spec: dict, opts: dict) -> dict:
                             "invalid": bool(model_error and model_error.code != "invalid_ctx_limit"),
                             "missing": bool(not spec.get("provider") and model and roster and model not in {m.id for m in roster})}
         limit = resolved.get("ctx_limit")
-        window = adapter.context_window(model)
+        window = resolved.get("ctx_window", adapter.context_window(model))
         session["ctx_limit"] = {"value": limit, "window": window, "invalid": bool(model_error and model_error.code == "invalid_ctx_limit")}
         if model_error:
             session["resolution_error"] = model_error.message

@@ -192,6 +192,7 @@ airship release <unit>          # undo an in-place adopt; nothing is killed
 - **Needs:** a live claude or codex process and a known session id. Idle is not required.
 - **Writes** pane options on that one pane only: `@airship_unit`, `@airship_origin=adopted` and `@airship_host`.
 - **State records** `{server, socket, pane_id, pane_pid, origin: "adopted", in_place: true}`. Every read checks that `pane_pid` still matches. When it doesn't, the unit becomes `stopped` with the reason "adopted pane is gone" and is archived to history with its session id.
+- State and the resumable spec also record the context policy and its source. Without an observed absolute limit or configured override, this is a percentage of the current best window, recalculated as observations improve (config.md §7.2).
 - **The `AdoptedPane` handle allows:**
   - `send-keys` through the ready gate (§3.6);
   - bracketed paste (§3.6);
@@ -214,6 +215,7 @@ airship release <unit>          # undo an in-place adopt; nothing is killed
    - Otherwise the user's shell stays, and airship never types into it.
 4. **Restart.** Run `start NAME --runtime R --role ROLE --resume <sid> --cwd <cwd>` on the airship server.
    - The model, effort and ctx limit come from the old argv when they are readable, and from config defaults otherwise.
+   - Reparenting an already adopted unit keeps its recorded context policy and exact-session window observation. Resolving a default never turns it into an explicit token choice.
    - Permission flags come from **this host's** policy, never from the old argv.
 5. **Return** `{unit, target, session_id, mode: "reparent", from: {server, pane_id}}` (cli.md §6.6).
 

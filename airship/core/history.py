@@ -60,7 +60,11 @@ def _archive(u, *, poll=None, reason="", exit=None, moved_to=None, move_id=None,
         if spec is None:
             spec = UnitSpec(name=u.name, role=u.role, kind=u.kind, runtime=u.runtime,
                             cwd=u.dir, caps=u.caps, model=u.model, provider=u.provider, effort=u.effort,
-                            ctx_limit=u.ctx_limit, tags=u.tags, weight=u.weight).to_json()
+                            ctx_limit=u.ctx_limit, ctx_limit_source=st.get("ctx_limit_source"),
+                            context_snapshot=st.get("context_snapshot"), tags=u.tags, weight=u.weight).to_json()
+        for key in ("ctx_limit", "ctx_limit_source", "context_snapshot"):
+            if key in st:
+                spec[key] = st[key]
         text = pv.screen() if pv else st.get("last_message") or st.get("last") or ""
         rec = HistoryRecord(id=id, host=u.host, name=u.name, role=u.role, runtime=u.runtime,
                             cwd=u.dir, session_id=sid, started=u.started, closed=util.now(),

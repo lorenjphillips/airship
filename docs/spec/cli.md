@@ -1160,6 +1160,11 @@ their desktop levels because portability could not be established.
 
 `decisions` are the open ones this unit asked; `history` are previous sessions with the same name (≤ 5).
 
+The resumable `spec` retains `ctx_limit_source` alongside its resolved token count.
+An optional `context_snapshot` carries the exact-session window on resume. Derived
+sources retain their percentage across adoption, reparenting and subsequent launches;
+absolute operator inputs retain their explicit, environment or config source (config.md §7.2).
+
 ### 9.5 `decisions ls` / `decisions get` / `history ls`
 
 - `decisions ls`: `{decisions:[<decision>…]}`, oldest first (the inbox order). With `--host all`, every host's decisions with `host` set.
