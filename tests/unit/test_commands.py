@@ -2,8 +2,10 @@
 import argparse
 import json
 import os
+import signal
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -189,6 +191,27 @@ class CommandsTest(unittest.TestCase):
             with self.assertRaises(errors.AirshipError) as raised:
                 common._exchange(argv, str(self.cwd), [({"id": 1}, lambda d: False)])
             self.assertTrue(raised.exception.hint)
+
+    def test_control_exchange_kills_descendant_after_leader_exits(self):
+        ready = self.root / "child-ready"
+        child = self.file("child.py", 'import pathlib,signal,sys,time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\npathlib.Path(sys.argv[1]).touch()\nwhile True: time.sleep(0.05)\n')
+        script = self.file("leader.py", 'import json,os,pathlib,subprocess,sys,time\njson.loads(sys.stdin.readline())\nchild=subprocess.Popen([sys.executable,sys.argv[1],sys.argv[2]])\nwhile not pathlib.Path(sys.argv[2]).exists(): time.sleep(0.01)\nprint(json.dumps({"id":1,"child":child.pid,"group":os.getpid()}),flush=True)\ntime.sleep(30)\n')
+        reply = common._exchange([sys.executable, str(script), str(child), str(ready)], str(self.cwd),
+                                 [({"id": 1}, lambda d: d.get("id") == 1)])[0]
+        try:
+            for _ in range(100):
+                try:
+                    os.kill(reply["child"], 0)
+                except ProcessLookupError:
+                    break
+                time.sleep(0.01)
+            else:
+                self.fail("command discovery left a SIGTERM-resistant descendant running")
+        finally:
+            try:
+                os.killpg(reply["group"], signal.SIGKILL)
+            except ProcessLookupError:
+                pass
 
 
 class TestCommandDraftDelivery(InboxCase):

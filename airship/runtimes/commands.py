@@ -35,6 +35,8 @@ def _exchange(argv, cwd, requests):
                 if matches is None:
                     continue
                 while True:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError
                     if b"\n" in buffer:
                         line, buffer = buffer.split(b"\n", 1)
                         try:
@@ -63,8 +65,13 @@ def _exchange(argv, cwd, requests):
         try:
             process.wait(timeout=1)
         except subprocess.TimeoutExpired:
+            pass
+        finally:
+            # The leader may exit on TERM while descendants ignore it. Reap the
+            # entire private group even when waiting for the leader succeeded.
             with contextlib.suppress(OSError):
                 os.killpg(process.pid, signal.SIGKILL)
+        if process.poll() is None:
             with contextlib.suppress(ProcessLookupError):
                 process.kill()
             process.wait()
