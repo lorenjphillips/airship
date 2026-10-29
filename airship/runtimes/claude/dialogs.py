@@ -9,8 +9,15 @@ from ...model import Blocked
 from .. import screen as _screen
 from ..base import _blocked
 
+# Native auth errors can leave the input box visible. Keep these narrower than
+# general login instructions, which still require a blocking screen below.
+_LOGIN_ERROR = re.compile(
+    r"^(?:⎿\s*)?(?:API Error:\s*(?:401\s*)?)?"
+    r"(?:Login expired(?:\s*·\s*Please run /login)?[.!]?|"
+    r"OAuth token (?:unavailable|has expired|is expired)(?:[.!](?:\s.*)?|\s*·\s*Please run /login)?)$", re.I)
+
 PATTERNS: dict[str, list] = {
-    "login": [re.compile(r"/login|Invalid API key|\bLOGIN\b|Not logged in", re.I)],
+    "login": [_LOGIN_ERROR, re.compile(r"/login|Invalid API key|\bLOGIN\b|Not logged in", re.I)],
     "trust": [re.compile(r"trust (?:this|the) (?:folder|directory)|trust the files", re.I)],
     "picker": [re.compile(r"Select a conversation|Resume Session", re.I)],
     "permission": [re.compile(r"Esc to cancel", re.I)],
@@ -20,6 +27,9 @@ PATTERNS: dict[str, list] = {
 
 def detect(screen: str) -> Blocked | None:
     lines = _screen.dialog_lines(screen)
+    errors = [line for line in lines[-4:] if _LOGIN_ERROR.search(line)]
+    if errors:
+        return _blocked("login", "\n".join(errors)[:200], [])
     region = _screen.menu_region(lines)
     tail = "\n".join(region)
     # Recovery messages must be anchored UI lines. Transcript prose containing

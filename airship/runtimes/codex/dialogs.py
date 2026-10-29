@@ -9,19 +9,27 @@ from ...model import Blocked
 from .. import screen as _screen
 from ..base import _blocked
 
+# Codex renders native errors with a square bullet, unlike assistant prose's
+# round bullet. Auth failures leave the composer available for another attempt.
+_LOGIN_ERROR = re.compile(
+    r"^(?:■\s*)?Your access token could not be refreshed(?:\.| because\b|$).*", re.I)
+
 PATTERNS: dict[str, list] = {
     "permission": [re.compile(r"Yes, proceed|Yes, just this once|No, and tell Codex what to do differently")],
     "question": [re.compile(r"to navigate questions|Type your answer")],
     "trust": [re.compile(r"Trust this folder\?|Do you trust (?:the contents of )?this directory", re.I)],
     "picker": [re.compile(r"Working directory\s*·\s*resume|Select a session to resume", re.I)],
-    "login": [re.compile(r"Sign in with ChatGPT|codex login|Invalid API key|Not logged in", re.I)],
+    "login": [_LOGIN_ERROR, re.compile(r"Sign in with (?:ChatGPT|Device Code)|codex login|Invalid API key|Not logged in", re.I)],
 }
 
 
 def detect(screen: str) -> Blocked | None:
     lines = _screen.dialog_lines(screen)
+    errors = [line for line in lines[-4:] if _LOGIN_ERROR.search(line)]
+    if errors:
+        return _blocked("login", "\n".join(errors)[:200], [])
     region = _screen.menu_region(lines)
-    special = {"login": r"^(?:Sign in with ChatGPT|codex login|Invalid API key|Not logged in)",
+    special = {"login": r"^(?:(?:[❯›>]\s*)?\d+[.)]\s+)?(?:Sign in with (?:ChatGPT|Device Code)|codex login|Invalid API key|Not logged in)",
                "trust": r"^(?:Trust this folder\?|Do you trust (?:the contents of )?this directory)",
                "picker": r"^(?:Working directory\s*·\s*resume|Select a session to resume)"}
     for kind, pattern in special.items():

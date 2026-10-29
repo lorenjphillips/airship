@@ -3,7 +3,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from airship import store
-from airship.core import activity
+from airship.core import activity, notify, tick
 from airship.model import PaneRow, PaneView
 from airship.runtimes import screen
 from airship.runtimes.claude import dialogs as claude, session
@@ -16,6 +16,43 @@ FIXTURES = Path(__file__).resolve().parents[1] / "fixtures/dialogs"
 
 
 class DialogSafety(_RuntimeTest):
+    def test_login_screens_override_idle_and_close_the_ready_gate(self):
+        screens = FIXTURES.parent / "screens"
+        for rt in (Claude(), Codex()):
+            for fixture in (screens / rt.name).rglob("login*.txt"):
+                with self.subTest(runtime=rt.name, fixture=fixture.name):
+                    pv = self.pane(rt.name, frame=fixture.read_text())
+                    state = {"state": "idle"}
+                    obs = rt.observe(pv, state, {})
+                    self.assertEqual(obs.activity, "needs_you")
+                    self.assertEqual(obs.blocked.kind, "login")
+                    self.assertEqual(obs.blocked.source, "screen")
+                    self.assertEqual(rt.ready_for_input(pv, state, obs), "dialog open")
+                    self.assertEqual(pv.capture.call_count, 1)
+                    self.assertTrue(any(pattern.search(line) for pattern in rt.blocking_screens["login"]
+                                        for line in screen.dialog_lines(fixture.read_text())))
+
+    def test_auth_words_in_output_leave_runtime_idle(self):
+        for rt in (Claude(), Codex()):
+            fixture = FIXTURES.parent / "screens" / rt.name / "synthetic-v1/idle--auth-output.txt"
+            with self.subTest(runtime=rt.name):
+                pv = self.pane(rt.name, frame=fixture.read_text())
+                obs = rt.observe(pv, {"state": "idle"}, {})
+                self.assertIsNone(obs.blocked)
+                self.assertEqual(obs.activity, "idle")
+
+    def test_login_blocks_fire_deduplicated_urgent_notifications(self):
+        for rt, name in ((Claude(), "login--expired"), (Codex(), "login--refresh-expired")):
+            fixture = FIXTURES.parent / "screens" / rt.name / "synthetic-v1" / (name + ".txt")
+            blocked = rt.observe(self.pane(rt.name, frame=fixture.read_text()), {"state": "idle"}, {}).blocked
+            with patch.object(notify, "_desktop"), patch.object(notify, "_command"):
+                tick._blocked(rt.name, blocked, False)
+                tick._blocked(rt.name, blocked, False)
+            events = [event for event in notify._recent() if event["unit"] == rt.name]
+            self.assertEqual(len(events), 1)
+            self.assertEqual((events[0]["type"], events[0]["level"], events[0]["data"]["kind"]),
+                             ("blocked", "urgent", "login"))
+
     def test_rules_never_become_reasons_and_selection_does_not_change_identity(self):
         frame = (FIXTURES / "claude-permission.txt").read_text()
         blocked = claude.detect(frame)

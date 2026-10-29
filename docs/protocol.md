@@ -226,6 +226,10 @@ that controller remains in the inventory. A configured alias that fails is still
 
 **blocked** (schema `blocked`): `{kind, text, options[], fingerprint, since, source}`;
 `kind` ∈ `permission question bypass_confirm trust login`; `source` ∈ `hook session screen`.
+Native sign-in-required and expired-authentication screens use `kind: "login"` with
+`activity: "needs_you"`, even if an input composer remains visible. These use the same blocked
+notifications and sign-in recovery UI as other login blocks; authentication words in ordinary
+assistant output do not imply a block.
 
 **other** (schema `other`): a pane airship doesn't manage —
 `{id:"default:%7", server, socket, target, session, window, pane_id, pane_pid, command, cwd,

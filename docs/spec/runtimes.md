@@ -966,6 +966,17 @@ Login, trust, bypass confirmation and picker detectors return only matching line
 unrelated question text. Generic menu fallbacks use readable instructions. Full screen diagnostics
 belong only to `dialog.screen_tail` (4000 characters maximum), outside fingerprints and status frames.
 
+Native authentication errors produce `blocked.kind: "login"` and `activity: "needs_you"`,
+including when the runtime leaves its composer visible. Claude recognizes `Login expired ·
+Please run /login`, `OAuth token unavailable` and expired OAuth-token errors. Codex recognizes
+its ChatGPT/device-code sign-in menu and native access-token refresh failures (expired, reused,
+revoked or changed-account tokens). Patterns remain in each runtime's `dialogs.py`; ordinary
+assistant output mentioning authentication does not create a block. Login blocks use the existing
+blocked notification and the app's host-specific sign-in recovery card.
+
+Codex error wording follows the upstream [authentication manager](https://github.com/openai/codex/blob/main/codex-rs/login/src/auth/manager.rs)
+and its [sign-in menu](https://github.com/openai/codex/blob/main/codex-rs/tui/src/onboarding/auth.rs).
+
 Claude lifecycle notices map compaction, local commands, session starts and API errors to readable
 labels. Stop-hook metadata without human content is omitted; a human stop reason is preserved.
 Codex compaction, interruption, error and warning fallbacks are readable labels as well.

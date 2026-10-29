@@ -46,7 +46,7 @@ class TestScreen(unittest.TestCase):
             for file in (FIXTURES / runtime).rglob("*.txt"):
                 with self.subTest(file=file):
                     raw = file.read_text()
-                    kind = file.stem
+                    kind = file.stem.split("--", 1)[0]
                     b = parser.detect(raw)
                     if kind in ("idle", "draft", "busy"):
                         self.assertIsNone(b)
