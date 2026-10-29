@@ -388,6 +388,8 @@ def cmd_dialog(ctx: Ctx, a: argparse.Namespace) -> dict:
         while True:
             with store.locked(store.lock_path(paths.unit_state(u.name))):
                 st = state.get(u.name) or {}
+                if (st.get("socket"), st.get("pane_id"), st.get("pane_pid"), st.get("started")) != (u.socket, u.pane_id, u.pane_pid, u.started):
+                    raise errors.not_ready("unit pane changed", "not_running")
                 identity = [u.socket, u.pane_id, u.pane_pid, st.get("launch_id"), u.started]
                 if st.get("move"):
                     raise errors.not_ready("unit is moving", "unit_moving")
@@ -480,6 +482,8 @@ def cmd_interrupt(ctx: Ctx, a: argparse.Namespace) -> dict:
             claimed = claim(u.name)
         with store.locked(store.lock_path(paths.unit_state(u.name))):
             st = state.get(u.name) or {}
+            if (st.get("socket"), st.get("pane_id"), st.get("pane_pid"), st.get("started")) != (u.socket, u.pane_id, u.pane_pid, u.started):
+                raise errors.not_ready("unit pane changed", "not_running")
             if st.get("move"):
                 raise errors.not_ready("unit is moving", "unit_moving")
             if st.get("phase"):

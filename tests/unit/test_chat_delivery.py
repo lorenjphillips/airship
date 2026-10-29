@@ -4,12 +4,36 @@ from dataclasses import replace
 from unittest import mock
 
 from airship import errors
-from airship.core import delivery, queue, state
+from airship.core import delivery, queue, state, units
 from airship.runtimes.base import Unsupported
 from tests.unit.test_inbox import InboxCase
 
 
 class ChatDeliveryTests(InboxCase):
+    def replace_before_claim(self):
+        original = delivery.claim
+        def replace_unit(name):
+            with mock.patch.object(units, '_server', return_value=self.server):
+                units.rename(self.ctx, name, 'previous')
+            self.unit(name)
+            return original(name)
+        return mock.patch.object(delivery, 'claim', side_effect=replace_unit)
+
+    def test_dialog_cannot_answer_a_unit_renamed_before_claim(self):
+        self.server.screens[self.u.pane_id] = 'Do you want to proceed?\n1. Yes\n2. No'
+        blocked = self.rt.blocked(delivery._view(self.u)[1], {})
+        args = argparse.Namespace(target=self.u.name, choose=1, fingerprint=blocked.fingerprint, operator=True)
+        with self.replace_before_claim():
+            self.assertError('not_running', delivery.cmd_dialog, self.ctx, args)
+        self.assertEqual(self.server.keys, [])
+
+    def test_interrupt_cannot_type_into_a_unit_renamed_before_claim(self):
+        self.rt.caps = replace(self.rt.caps, interrupt=True)
+        self.server.screens[self.u.pane_id] = 'esc to interrupt'
+        with self.replace_before_claim():
+            self.assertError('not_running', delivery.cmd_interrupt, self.ctx, argparse.Namespace(target=self.u.name))
+        self.assertEqual(self.server.keys, [])
+
     def operation(self, action='ls', **kw):
         return queue.cmd_queue(self.ctx, argparse.Namespace(target=self.u.name, action=action, **kw))
 
