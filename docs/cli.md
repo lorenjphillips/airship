@@ -60,6 +60,26 @@ JSON schema: `airship schema commands`; data reference `#/$defs/data_commands`.
 | Argument | Meaning |
 |---|---|
 | `--all` | include runner and internal commands |
+### `unit-commands`
+
+Commands and skills available to a unit on its host.
+
+```text
+airship unit-commands <target> [--refresh]
+```
+
+Effects: read. Agent safe: yes. Scope: remote.
+
+Exits: 0, 1, 2, 3, 4, 7, 9.
+
+`--host`: host id. `--dry-run`: unsupported.
+
+JSON schema: `airship schema unit-commands`; data reference `#/$defs/data_unit-commands`.
+
+| Argument | Meaning |
+|---|---|
+| `target` | unit target |
+| `--refresh` | reload runtime command metadata instead of the 30-second cache |
 ### `help`
 
 Help for one command.
@@ -1482,7 +1502,7 @@ Exits: 0, 1, 2, 4, 6, 7, 9.
 Type a message into a unit through the ready gate.
 
 ```text
-airship send <target> (--text T | --file F | --stdin) [--queue]
+airship send <target> (--text T | --file F | --stdin) [--queue] [--draft]
 ```
 
 Effects: write. Agent safe: yes. Scope: remote.
@@ -1498,6 +1518,7 @@ Exits: 0, 1, 2, 4, 5, 6, 7, 9.
 | `--file` | message from a file (- = stdin) |
 | `--stdin` | message from stdin |
 | `--queue` | if not ready, deliver at the next ready point |
+| `--draft` | type without Return through the ready gate; cannot be queued |
 ### `upload`
 
 Copy local files to a host and print their paths there.

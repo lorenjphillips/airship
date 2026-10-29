@@ -800,3 +800,18 @@ compress and truncate at the tail. The detail has no fixed 440 pt minimum compet
 Explorer's own native minimum. Keep the 220–380 pt native sidebar range, positive gutters and
 List selection/keyboard behavior. The filter and rows must share a stable leading edge at narrow
 window widths; do not correct overflow with negative insets or forced horizontal scroll offsets.
+
+## 15. Composer command popup
+
+`DesignSystem/SlashPopup.swift` floats 8 pt above the existing native prompt, aligned to its width.
+Use `raised`, a 10 pt continuous corner, `borderStrong` with the shared contrast-aware stroke and
+raised elevation. It overlays history, keeps the composer visible, and caps the scrolling result
+area to 300 pt or the available height. Rows are 46 pt with 13 pt medium names, one 12 pt description,
+11 pt source tags and a quiet Terminal label. Group headings are 11 pt medium. Selection is neutral
+`active` with a contrast-aware boundary; hover is `hover`. All colors come from the ten theme tokens.
+
+The footer reads the composer-command keys from `Shortcuts.swift`. Keys stay local to the native
+text editor and yield to IME composition. Loading, no commands, no matches and errors occupy the
+same anchored surface. Errors use ErrorBlock with hint, copyable command and Retry. Argument hints
+are prompt placeholders, never an extra caption row. Inspect popup, composer, toolbar and sidebar in
+normal and Increase Contrast at both window sizes. Controls states includes a synthetic command row.

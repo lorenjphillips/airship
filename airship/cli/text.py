@@ -79,6 +79,8 @@ def _agent_safe(row: dict) -> bool:
 
 def _commands(d: dict) -> str:
     from .catalog import GROUPS
+    if "unit" in d:
+        return "\n".join(f"/{c['name']:<24} {c['description']} [{c['source']}; {c['behavior']}]" for c in d.get("commands", [])) or "No commands available"
     by_group: dict[str, list[dict]] = {}
     for c in d.get("commands", []):
         by_group.setdefault(c.get("group", ""), []).append(c)
@@ -122,6 +124,7 @@ def _guide(d: dict) -> str:
 RENDERERS: dict[str, Renderer] = {
     "version": _version,
     "commands": _commands,
+    "unit-commands": _commands,
     "help": _help,
     "schema": _schema,
     "guide": _guide,

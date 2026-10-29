@@ -10,10 +10,12 @@ import Observation
     var command: [String] = []
     var ended = false
     var draft = ""
+    let composerCommands = ComposerCommands()
     var sending = false
     var sendFailure: Envelope?
     var failedSendCommand: [String] = []
     var dialogOutput: String?
+    var failedSendTargetID: String?
     var dialog: Blocked?
     var dialogFailure: Envelope?
     private var stream: Transcript?
@@ -130,19 +132,24 @@ import Observation
     }
     func send(_ target: TermTarget, store: AirshipStore) {
         guard !loading, !sending, store.sessions[target.id]?.busy != true, store.chatVisible, store.terminal?.id == target.id, !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        let text = draft, activeTarget = currentTarget
+        guard !draft.hasPrefix("/") || composerCommands.isReady(for: ComposerCommands.identity(target, store: store)) else { return }
+        let original = draft, activeTarget = currentTarget
+        let command = ComposerMatch.command(draft, in: composerCommands.rows)
+        guard command?.behavior != "unsupported" else { return }
+        let text = ComposerMatch.nativeText(draft, command: command)
         // Freeze replacement synchronously, before the ready gate can receive input.
         store.sessions[target.id]?.markSubmitted(); sending = true
+        if command?.behavior == "terminal" { store.terminalModes[target.id] = true }
         Task {
-            let args = ["send", target.target, "--text", text]
+            let args = ["send", target.target, "--text", text] + (command?.behavior == "terminal" ? ["--draft"] : [])
             let result = await store.cli.run(args, host: target.host)
             sending = false; store.refresh()
             guard currentTarget == activeTarget, store.terminal?.id == target.id else { return }
             if result.succeeded {
-                sendFailure = nil; if draft == text { draft = "" }
+                sendFailure = nil; if draft == original { draft = "" }
                 if stream == nil && store.chatVisible && store.terminalModes[target.id] != true { await open(target, store: store) }
             }
-            else { sendFailure = result; failedSendCommand = args }
+            else { sendFailure = result; failedSendCommand = args; failedSendTargetID = target.id }
         }
     }
 }

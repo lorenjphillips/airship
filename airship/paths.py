@@ -63,6 +63,12 @@ def state_dir() -> Path:
     return home() / "state"
 
 
+def command_cache(key: str) -> Path:
+    if not re.fullmatch(r"[a-f0-9]{24}", key):
+        raise errors.usage("invalid command cache key", "invalid_value")
+    return state_dir() / "commands" / (key + ".json")
+
+
 def sign_in_file(runtime: str) -> Path:
     return state_dir() / "sign-in" / f"{_check(runtime, UNIT_NAME_RE, 'runtime')}.json"
 

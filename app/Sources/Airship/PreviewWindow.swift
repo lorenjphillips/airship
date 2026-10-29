@@ -101,7 +101,15 @@ import AppKit
                 openUnit(s, "test-queue")
             }) { s in AnyView(RootView().environment(s)) }
         }
-        return signInScreens + blockedScreens + [
+        let commandScreens: [Screen] = ["empty", "filtered", "long", "terminal", "failure", "loading", "hint"].map { state in
+            Screen(name: "chat-slash-" + state, kind: .window, note: "Synthetic composer commands: " + state, settle: state == "hint" ? 4 : 2, prepare: { s in
+                await freshSession(s)
+                (s.cli as? MockCLI)?.useTranscriptFixture("transcript-empty")
+                s.commandPreview = state
+                s.chat.draft = ["filtered", "hint"].contains(state) ? "/rvch" : state == "terminal" ? "/model" : "/"
+            }, keys: state == "hint" ? "cmd+shift+l,return" : nil) { s in AnyView(RootView().environment(s)) }
+        }
+        return signInScreens + blockedScreens + commandScreens + [
             Screen(name: "sidebar-narrow", kind: .window, note: "Long remote unit names, selected Chat and Explorer at narrow width", prepare: { s in
                 let dir = explorerTree()
                 for host in s.hosts {
@@ -563,6 +571,8 @@ import AppKit
                         "highContrast": env["AIRSHIP_PREVIEW_CONTRAST"] == "high", "accessibilityContrast": NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast, "tourStep": GuidedTour.shared.step ?? -1,
                         "paletteOpen": store.paletteOpen, "settingsTab": store.settingsTab, "terminal": store.terminal?.target ?? "", "views": views,
                         "chatDraft": store.chat.draft, "chatBrowsing": store.chat.history.browsing,
+                        "slashSelected": store.chat.composerCommands.selected,
+                        "slashDismissed": store.chat.composerCommands.dismissed ?? "",
                         "selectedTool": store.chat.selectedToolID ?? "", "terminalMode": store.terminal.map { store.terminalModes[$0.id] == true } ?? false,
                         "responder": String(describing: type(of: w.firstResponder as Any)),
                         "explorerOpen": store.explorerOpen,

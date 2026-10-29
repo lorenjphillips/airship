@@ -96,12 +96,13 @@ struct Chord: Hashable, CustomStringConvertible {
 
 /// Where a shortcut is live (§8.1 rule 4 and §8.3).
 enum ShortcutScope: String, CaseIterable {
-    case global, chat, list, rows, needsYou, dialog, terminal, sheet, palette, settings, controls, tour, explorer
+    case global, chat, slash, list, rows, needsYou, dialog, terminal, sheet, palette, settings, controls, tour, explorer
     var title: String {
         switch self {
         case .explorer: return "Explorer"; case .chat: return "Conversation"; case .controls: return "Controls"; case .tour: return "Tour"
         case .global: return "General"; case .list: return "List"; case .rows: return "Panes & history"; case .needsYou: return "Needs you"; case .terminal: return "Terminal"
         case .dialog: return "Dialog choices"
+        case .slash: return "Composer commands"
         case .sheet: return "Sheets"; case .palette: return "Palette"; case .settings: return "Settings"
         }
     }
@@ -119,6 +120,7 @@ enum ShortcutID: String, CaseIterable {
     case fontBigger, fontSmaller, fontReset, escape, undoAction, tour, appearance, snoozeEvacuate
     // Conversation; plain keys remain local to the focused control.
     case focusComposer, chatSend, chatNewline, chatLatest, chatEarlier, toolToggle, copyLastReply, sessionNext, sessionPrevious
+    case slashOpen, slashNext, slashPrevious, slashComplete, slashClose
     case explorerOpen, explorerInsert, explorerCopy, explorerReveal, explorerHidden, explorerOrigin
     case usage, controlActivate, controlMenu, tourNext, tourBack, tourClose
     // List (unit)
@@ -169,6 +171,11 @@ struct Shortcut: Identifiable, Hashable {
 
 enum Shortcuts {
     static let all: [Shortcut] = [
+        Shortcut(id: .slashOpen, title: "Commands at Message Start", chord: Chord("/", []), scope: .slash, bindsInMenu: false),
+        Shortcut(id: .slashNext, title: "Next Command", chord: Chord("↓", []), scope: .slash, bindsInMenu: false),
+        Shortcut(id: .slashPrevious, title: "Previous Command", chord: Chord("↑", []), scope: .slash, bindsInMenu: false),
+        Shortcut(id: .slashComplete, title: "Complete Command", chord: Chord("⇥", []), scope: .slash, alternates: ["⏎"], bindsInMenu: false),
+        Shortcut(id: .slashClose, title: "Close Commands", chord: Chord("⎋", []), scope: .slash, bindsInMenu: false),
         Shortcut(id: .chatMode, title: "Switch Chat / Terminal", chord: Chord("J", [.command, .shift]), scope: .global, menu: .view),
         Shortcut(id: .focusComposer, title: "Focus Composer", chord: Chord("L", [.shift, .command]), scope: .global, menu: .go),
         Shortcut(id: .chatSend, title: "Send", chord: Chord("⏎"), scope: .chat, alternates: ["⏎"], bindsInMenu: false),

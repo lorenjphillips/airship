@@ -56,6 +56,12 @@ struct TerminalPane: View {
         }
         .animation(Motion.fast, value: store.termEnded)
         .background(P.sidebar)
+        .overlay(alignment: .bottom) {
+            if store.chat.failedSendTargetID == term.id, let failure = store.chat.sendFailure {
+                ErrorBlock(message: failure.error?.message ?? "Command was not sent", hint: failure.error?.hint ?? "Return to Chat to edit or retry the preserved draft.", command: "airship " + Shell.join(CLIArgs.full(store.chat.failedSendCommand, host: term.host)))
+                    .padding(16).background(P.surface)
+            }
+        }
     }
 }
 

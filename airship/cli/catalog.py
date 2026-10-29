@@ -31,7 +31,7 @@ SCHEMA_NAMES: tuple[str, ...] = (
     "envelope", "event", "error-codes", "status", "host", "unit", "other", "decision", "history",
     "blocked", "check", "models", "models-defaults", "tiers", "roles", "framework-describe",
     "move-report", "move-result", "move-show", "manifest", "config", "framework", "hook-events",
-    "providers", "commands", "whoami", "audit", "transcript", "host-setup", "usage", "sign-in",
+    "providers", "commands", "unit-commands", "whoami", "audit", "transcript", "host-setup", "usage", "sign-in",
 )
 
 GROUPS: tuple[tuple[str, str], ...] = (
@@ -231,6 +231,10 @@ C("guide", "Agent-facing guide to airship, rendered for the caller", [
 C("commands", "The command catalog (machine-readable with --json)", [
     B("--all", "include runner and internal commands"),
 ], "airship.cli.catalog:cmd_commands", output="commands")
+C("unit-commands", "Commands and skills available to a unit on its host", [
+    P("target", "unit target", type="target", dynamic="units"),
+    B("--refresh", "reload runtime command metadata instead of the 30-second cache"),
+], "airship.core.commands:cmd_commands", scope="remote", exits=(3, 4, 7, 9), output="unit-commands")
 C("help", "Help for one command", [
     P("command", "command path, e.g. `move check`", nargs="*"),
 ], "airship.cli.catalog:cmd_help", output="commands")
@@ -590,6 +594,7 @@ C("send", "Type a message into a unit through the ready gate", [
     F("--file", "message from a file (- = stdin)", type="path", metavar="F", group="input"),
     B("--stdin", "message from stdin", group="input"),
     B("--queue", "if not ready, deliver at the next ready point"),
+    B("--draft", "type without Return through the ready gate; cannot be queued"),
 ], "airship.core.delivery:cmd_send", effects="write", scope="remote", exits=(4, 5, 6, 7, 9),
   reads_stdin=True, required_groups=("input",))
 C("upload", "Copy local files to a host and print their paths there", [

@@ -265,6 +265,7 @@ More rules:
 ```
 Discover
   guide [--for auto|external|orchestrator|lane] [--format md|skill|agents-md]          [R]
+  unit-commands <target> [--refresh]                                                    [R] remote
   commands [--all]                                                                     [R]
   help <command…>                                                                      [R]
   schema [<name>] [--raw]                                                              [R]
@@ -346,7 +347,7 @@ Sessions
   adopt <pane> [--as NAME] [--role agent|orchestrator] [--in-place|--reparent]
                [--wait S] [--force]                                                    [W] remote  streaming(--wait)
   release <target>                                                                     [W] remote
-  send <target> (--text T | --file F | --stdin) [--queue]                              [W] remote
+  send <target> (--text T | --file F | --stdin) [--queue] [--draft]                              [W] remote
   upload <file>… [--host ID]                                                           [W] controller
   attach <target> [--nest]                                                             [I]* remote(ssh -t)  (--dry-run prints the argv)
   stop <target>                                                                        [W] remote
@@ -755,9 +756,10 @@ Omitting the name uses the role's framework template (with a suffix for repeated
 **`send <target>`** — type a message into a unit through the ready gate (idle, no dialog, no undimmed draft).
 - Exactly one of `--text`, `--file F` (`-` = stdin), `--stdin`.
 - Not ready: exit 5 (`not_running`, `refreshing`, `starting`, `dialog_open`, `busy`, `draft_in_input`), unless `--queue`, which stores it in the unit's outbox (at most 20 entries, else 6 `outbox_full`) for the tick to deliver at the next ready point. A move lease always refuses with 5 `unit_moving`, including with `--queue`.
-- Delivery is a bracketed paste then Enter, confirmed within 5 s (one retry); unconfirmed exits 5 `not_submitted` and the text is left in the box (`runtimes.md` §10).
+- `--draft` types a bracketed paste without Return, through the same claim and ready gate. It returns `result: "drafted"`, performs no submission retry and cannot be combined with `--queue`. The user submits it in Terminal.
+- Normal delivery is a bracketed paste then Enter, confirmed within 5 s (one retry); unconfirmed exits 5 `not_submitted` and the text is left in the box (`runtimes.md` §10).
 - Refused 6 `answer_forgery` if the text matches the forgery pattern (§4.2).
-- `data`: `{unit, result:"sent"|"queued", reason, bytes}` (`reason` is the gate's reason when queued).
+- `data`: `{unit, result:"sent"|"queued"|"drafted", reason, bytes}` (`reason` is the gate's reason when queued).
 
 **`upload <file>…`** — copy local files or directories to a host so a unit there can read them (the app uses it for files dropped on a remote unit's terminal). It runs on the invoking host: `--host` names the destination (default: the local host) and is never forwarded.
 - Local destination: nothing is copied; the inputs come back as absolute paths and `dir` is `null`.
@@ -1265,3 +1267,42 @@ managed context too, without creating a pane or logging native authentication ou
 Transcript notices use human lifecycle labels. Empty Claude stop-hook summaries are omitted;
 human hook reasons remain. Compaction, local commands, session starts, API errors and Codex
 interruption/error/warning events never fall back to internal subtype names.
+
+## 13. Unit commands and skills
+
+`airship unit-commands <target> [--refresh] --json` reads the unit's runtime and working directory
+on its host, using normal target resolution and forwarding. It leaves `airship commands --json`
+(the CLI catalog) unchanged. No user prompt or inference turn is issued by discovery.
+
+Output schema: `airship schema unit-commands`. Data contains `unit`, `host`, `runtime`, `cwd`,
+`commands`, `mid_message` and optional `discovery`. Each command has:
+
+| Field | Meaning |
+|---|---|
+| `name` | Completion name, without the leading slash |
+| `description` | One-line display description |
+| `argument_hint` | Argument placeholder; empty when unavailable |
+| `source` | `built-in`, `user`, `project`, `plugin` or `prompt`; system skills use `built-in` |
+| `group` | `builtin`, `skill` or `custom` |
+| `behavior` | `send`, `terminal` or `unsupported` |
+| `invocation` | Native text to send, without arguments; usually `/name`, `$name` for Codex skills |
+
+Clients complete `/name ` in the composer, preserve the argument suffix verbatim, and replace
+only the command prefix with `invocation` before using `send --text`. Interactive `terminal`
+commands open Terminal and use `send --draft --text` through the same ready gate. The user presses Return in Terminal; discovery and completion never submit interactive picker choices. Unsupported commands are
+shown disabled. Current adapters report `mid_message: false`: slash dispatch begins a message.
+A literal slash later in prose is left alone.
+
+The host caches successful discovery for 30 seconds per runtime and cwd. A changed runtime or
+cwd uses a different key immediately; `--refresh` bypasses the cache. Failures produce the normal
+error envelope with a hint, never a successful empty list. Units with no runtime return an empty
+list. Missing runtimes use `runtime_not_installed`; failed control exchanges use `timeout`.
+
+Claude Code uses a metadata-only SDK initialize request with hooks disabled and session persistence
+disabled. Native command visibility wins; bounded local frontmatter annotates user/project sources.
+Known local TUI commands supplement older SDKs. Codex uses `skills/list` and `config/read` without
+starting a thread. Its TUI built-ins use an adapter-owned presentation catalog because app-server
+has no slash-command listing API. Skills use native scope, plugin and enabled metadata; legacy
+user prompt metadata is shown only for older TUI versions. Runtime-local configuration may enable
+session-only features that a fresh metadata probe cannot observe; Terminal always provides the
+unit's authoritative interactive menu.

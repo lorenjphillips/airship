@@ -43,6 +43,17 @@ struct ChatPane: View {
     @State private var userScrolling = false
     @State private var position = ScrollPosition(edge: .bottom)
     @State private var composerFocused = false
+    @State private var slashHeight: CGFloat = 0
+    private var commands: ComposerCommands { chat.composerCommands }
+    private var commandIdentity: String { ComposerCommands.identity(term, store: store) }
+    private var slashQuery: String? { ComposerMatch.query(chat.draft) }
+    private var slashRequested: Bool { chat.draft.hasPrefix("/") }
+    private var slashOpen: Bool { slashQuery != nil && commands.dismissed != chat.draft && (composerFocused || store.commandPreview != nil) }
+    private var slashMatches: [ComposerCommand] { ComposerMatch.filter(commands.rows, slashQuery ?? "") }
+    private var commandHint: String {
+        guard let row = ComposerMatch.command(chat.draft, in: commands.rows), chat.draft == "/" + row.name + " " else { return "" }
+        return row.argument_hint
+    }
     private var proposals: [(String, Decision)] { store.decisions.filter { $0.1.action?.kind == "host.add" && $0.1.asker?.unit == term.target && $0.0 == term.host } }
     private var activity: String? { store.units.first { $0.0 == term.host && $0.1.displayName == term.target }?.1.activity }
 
@@ -113,7 +124,7 @@ struct ChatPane: View {
                         }
                     }
                 }
-                dock(noticeLimit: max(100, geometry.size.height - promptHeight - 110 - (working ? 36 : 0)))
+                dock(noticeLimit: max(100, geometry.size.height - promptHeight - 110 - (working ? 36 : 0)), popupLimit: max(80, min(300, geometry.size.height - promptHeight - 120)))
                     .layoutPriority(1)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -122,6 +133,11 @@ struct ChatPane: View {
         .clipped()
         .accessibilityLabel("Conversation with \(term.title)")
         .modifier(FileDropZone(target: term, destination: .chat, highlightFromComposer: true))
+        .task(id: commandIdentity + "|\(slashRequested)") {
+            commands.invalidate(commandIdentity)
+            if slashRequested { await commands.load(term, identity: commandIdentity, store: store) }
+        }
+        .onChange(of: slashQuery) { _, _ in commands.selected = 0; commands.dismissed = nil }
     }
     private func page(_ proxy: ScrollViewProxy) {
         guard !chat.paging, chat.history.before != nil else { return }
@@ -132,6 +148,11 @@ struct ChatPane: View {
         }
     }
     @ViewBuilder private func notices(limit noticeLimit: CGFloat) -> some View {
+        if slashRequested && !slashOpen, let failure = commands.failure {
+            ErrorBlock(message: failure.error?.message ?? "Could not load commands", hint: failure.error?.hint ?? "Check the host connection and retry.", command: "airship " + Shell.join(CLIArgs.full(["unit-commands", term.target, "--refresh"], host: term.host)), retry: {
+                Task { await commands.load(term, identity: commandIdentity, store: store, refresh: true) }
+            })
+        }
         ForEach(proposals, id: \.1.id) { host, decision in
             DecisionCard(host: host, decision: decision, current: proposals.first?.1.id == decision.id && chat.dialog == nil)
         }
@@ -159,10 +180,10 @@ struct ChatPane: View {
     private var promptHeight: CGFloat { min(144, max(60, CGFloat(chat.draft.components(separatedBy: "\n").count) * 20 + 24)) }
     private var working: Bool { ["working", "starting", "refreshing"].contains(activity ?? "") }
     @State private var noticeHeight: CGFloat = 260
-    private func dock(noticeLimit: CGFloat) -> some View {
+    private func dock(noticeLimit: CGFloat, popupLimit: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             FileTransferFeedback(target: term)
-            if !proposals.isEmpty || chat.dialog != nil || chat.dialogFailure != nil || chat.sendFailure != nil || chat.failure != nil || chat.ended {
+            if !proposals.isEmpty || chat.dialog != nil || chat.dialogFailure != nil || chat.sendFailure != nil || chat.failure != nil || chat.ended || (slashRequested && !slashOpen && commands.failure != nil) {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) { notices(limit: noticeLimit) }
                         .padding(3)
@@ -186,22 +207,57 @@ struct ChatPane: View {
             VStack(spacing: 0) {
                 ChatPrompt(text: $chat.draft, autofocus: ShellState.shared.terminalAutofocus, enabled: !chat.sending && store.sessions[term.id]?.busy != true, onSend: { chat.send(term, store: store) }, onFiles: { urls in
                     Task { await store.insertFiles(urls, target: term, destination: .chat) }
-                }, onFileHover: { store.fileDropHover = $0 ? term.id : nil }, onFocusChange: { composerFocused = $0 })
+                }, onFileHover: { store.fileDropHover = $0 ? term.id : nil }, onFocusChange: { composerFocused = $0 }, argumentHint: commandHint, onCommandKey: commandKey)
                     .frame(height: promptHeight)
                     .padding(.horizontal, 14).padding(.top, 8)
                 HStack(alignment: .bottom, spacing: 4) {
                     if let session = store.sessions[term.id] { SessionBar(session: session, composer: true).frame(maxWidth: .infinity, alignment: .leading) }
                     AIconButton("arrow.up", size: .md, active: !chat.draft.isEmpty, help: Shortcuts.help("Send; Return (Shift Return for a newline)", .chatSend)) { chat.send(term, store: store) }
-                        .disabled(chat.loading || chat.sending || chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.sessions[term.id]?.busy == true)
+                        .disabled(chat.loading || chat.sending || chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.sessions[term.id]?.busy == true || (slashRequested && !commands.ready))
                         .padding(.trailing, 10).padding(.bottom, 10)
                 }
             }
             .background(P.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             .stroked(P.borderStrong, radius: 16)
             .focusRing(composerFocused, radius: 16)
+            .overlay(alignment: .topLeading) {
+                if slashOpen {
+                    SlashPopup(commands: commands, matches: slashMatches,
+                               recovery: "airship " + Shell.join(CLIArgs.full(["unit-commands", term.target, "--refresh"], host: term.host)),
+                               maximumHeight: popupLimit, complete: completeCommand) {
+                        Task { await commands.load(term, identity: commandIdentity, store: store, refresh: true) }
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { slashHeight = $0 }
+                    .offset(y: -slashHeight - 8).zIndex(10)
+                }
+            }
         }
         .frame(maxWidth: 720).padding(.horizontal, 24).padding(.top, 10).padding(.bottom, 12)
         .frame(maxWidth: .infinity).background(P.canvas)
+    }
+    private func completeCommand(_ row: ComposerCommand) {
+        guard !commands.loading, commands.failure == nil, row.behavior != "unsupported" else { return }
+        chat.draft = "/" + row.name + " "
+        commands.dismissed = chat.draft
+        NotificationCenter.default.post(name: .airshipFocusTerminal, object: nil)
+    }
+    private func commandKey(_ event: NSEvent) -> Bool {
+        guard slashOpen else { return false }
+        if Shortcuts.find(.slashClose).chord?.match(event) != nil { commands.dismissed = chat.draft; return true }
+        if Shortcuts.find(.slashNext).chord?.match(event) != nil || Shortcuts.find(.slashPrevious).chord?.match(event) != nil {
+            guard !slashMatches.isEmpty else { return true }
+            commands.selected = (commands.selected + (Shortcuts.find(.slashNext).chord?.match(event) != nil ? 1 : slashMatches.count - 1)) % slashMatches.count
+            let row = slashMatches[commands.selected]
+            NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
+                                 userInfo: [.announcement: "/\(row.name), \(row.description), \(row.source)", .priority: NSAccessibilityPriorityLevel.medium.rawValue])
+            return true
+        }
+        if Shortcuts.find(.slashComplete).chord?.match(event) != nil || [36, 76].contains(event.keyCode) {
+            if slashMatches.indices.contains(commands.selected) { completeCommand(slashMatches[commands.selected]) }
+            return true
+        }
+        return false
     }
 }
 private struct ChatScrollGeometry: Equatable { var offset: CGFloat; var bottom: Bool; var top: Bool }

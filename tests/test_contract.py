@@ -36,6 +36,8 @@ SIGNATURES_FILE = ROOT / "tests" / "contract_signatures.json"
 
 # 00-architecture.md §7 (+ the subpackage __init__ files).
 LAYOUT: frozenset[str] = frozenset({
+    "airship.core.commands", "airship.runtimes.commands",
+    "airship.runtimes.claude.commands", "airship.runtimes.codex.commands",
     "airship", "airship.__main__", "airship.errors", "airship.paths", "airship.util",
     "airship.store", "airship.model", "airship.context", "airship.config", "airship.inventory",
     "airship.transport", "airship.host", "airship.host.tmux", "airship.host.server", "airship.host._context",

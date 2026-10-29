@@ -71,3 +71,11 @@ compress and truncate at the tail. The detail has no fixed 440 pt minimum compet
 Explorer's own native minimum. Keep the 220–380 pt native sidebar range, positive gutters and
 List selection/keyboard behavior. The filter and rows must share a stable leading edge at narrow
 window widths; do not correct overflow with negative insets or forced horizontal scroll offsets.
+
+Composer commands live in ComposerCommands.swift and DesignSystem/SlashPopup.swift. ChatView only
+anchors the surface and wires keys; ChatPrompt retains native editing/IME. Read `unit-commands`
+through CLI; never scan skills in Swift. Invalidate on unit/runtime/cwd changes and bound long lists.
+Complete `/name `, then send the native invocation through ChatSession and the existing ready gate.
+Interactive entries switch to Terminal on Send; keep errors and failed drafts recoverable there.
+Local popup keys live in the shortcut catalog and Conversation reference. Preview `chat-slash-*`
+uses synthetic rows only, including empty/loading/failure. Render all themes and both contrasts.

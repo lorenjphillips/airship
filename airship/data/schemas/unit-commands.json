@@ -1,0 +1,96 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "airship/v1/unit-commands",
+  "$ref": "#/$defs/data_unit-commands",
+  "$defs": {
+    "data_unit-commands": {
+      "type": "object",
+      "required": [
+        "unit",
+        "host",
+        "runtime",
+        "cwd",
+        "commands",
+        "mid_message"
+      ],
+      "properties": {
+        "unit": {
+          "type": "string"
+        },
+        "host": {
+          "type": "string"
+        },
+        "runtime": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "commands": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/runtime_command"
+          }
+        },
+        "mid_message": {
+          "type": "boolean"
+        },
+        "discovery": {
+          "type": "string"
+        }
+      }
+    },
+    "runtime_command": {
+      "type": "object",
+      "required": [
+        "name",
+        "description",
+        "argument_hint",
+        "source",
+        "group",
+        "behavior",
+        "invocation"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "argument_hint": {
+          "type": "string"
+        },
+        "invocation": {
+          "type": "string"
+        },
+        "source": {
+          "enum": [
+            "built-in",
+            "user",
+            "project",
+            "plugin",
+            "prompt"
+          ]
+        },
+        "group": {
+          "enum": [
+            "builtin",
+            "skill",
+            "custom"
+          ]
+        },
+        "behavior": {
+          "enum": [
+            "send",
+            "terminal",
+            "unsupported"
+          ]
+        }
+      }
+    }
+  }
+}

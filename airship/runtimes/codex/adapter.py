@@ -88,6 +88,10 @@ class Codex:
         _caps.store(self.name, version, flags)
         return flags
 
+    def commands(self, cwd: str, *, refresh: bool = False) -> dict:
+        from .commands import discover
+        return discover(cwd, refresh=refresh)
+
     def roster(self, *, refresh: bool = False) -> list[ModelInfo]:
         return _roster.roster(refresh=refresh)
 

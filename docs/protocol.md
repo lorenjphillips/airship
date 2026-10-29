@@ -479,3 +479,11 @@ not leavable. Current Codex refuses Chat-only provider launches with
 `provider_unsupported`; a Responses-compatible gateway is required.
 
 `_provider-exec` is bound to the current unit and saved launch generation, provider and exact runtime argv. `--key STEP` selects an unfinished runner step. Mismatches return `provider_unavailable` before credential lookup. `providers key --stdin --dry-run` neither reads stdin nor sends a key to a remote host.
+
+## Unit command completion
+
+Clients read `unit-commands <target> --json` on demand. The `unit-commands` schema describes
+names, hints, sources, groups, behavior and native invocations. Replace only the completed slash
+command prefix with `invocation`, retaining the argument suffix exactly, before ordinary `send`.
+For `terminal` commands, switch to Terminal and call `send --draft --text` through the same ready
+gate. The user submits in the TUI. Never submit a second Return to confirm a picker command.

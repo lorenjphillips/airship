@@ -949,3 +949,17 @@ belong only to `dialog.screen_tail` (4000 characters maximum), outside fingerpri
 Claude lifecycle notices map compaction, local commands, session starts and API errors to readable
 labels. Stop-hook metadata without human content is omitted; a human stop reason is preserved.
 Codex compaction, interruption, error and warning fallbacks are readable labels as well.
+
+### Command discovery
+
+`commands(cwd: str, *, refresh: bool = False) -> dict` returns `commands[]`, `mid_message` and
+optional `discovery` for the host's working directory. Rows follow the `unit-commands` schema in
+`cli.md` §13. Runtime adapters own built-ins, skills, prompt discovery, visibility, order and native
+invocations; core only resolves the unit. The stub returns an empty list. Metadata discovery sends
+no user prompt, performs no inference and never resumes the unit. Control processes have a 12-second
+deadline, bounded output, closed pipes and process-group cleanup. Successful results have a 30-second
+cache under `paths.command_cache`, with explicit refresh and separate keys per runtime and cwd.
+
+`send --draft` keeps the claim and ready gate, then types a bracketed paste with `enter=False`.
+It never calls runtime submission confirmation or retries Return. This is the client route for local
+TUI commands whose results and pickers live in Terminal. Normal send behavior is unchanged.

@@ -122,7 +122,7 @@ def revert(unit: str, claim: dict) -> None:
     _release(unit, claim)
 
 
-def _emit(u, text, claimed, *, internal=False):
+def _emit(u, text, claimed, *, internal=False, draft=False):
     # Do not hold the state lock during submit confirmation: hooks write submitted_at.
     with store.locked(store.lock_path(paths.unit_state(u.name))):
         st = state.get(u.name) or {}
@@ -141,6 +141,9 @@ def _emit(u, text, claimed, *, internal=False):
         rt = runtimes.get(u.runtime)
         t0 = util.now_f()
     # The claim fences lifecycle changes while native hooks acquire the state lock.
+    if draft:
+        server.send_text(u.pane_id, text, paste=True, enter=False)
+        return
     rt.send(server, u.pane_id, text)
     def submitted():
         end = util.monotonic() + 5
@@ -166,11 +169,13 @@ def _send_internal(name, text, *, expected=None):
         _release(name, claimed)
 
 
-def send(ctx, name: str, text: str, queue: bool = False) -> dict:
-    return _send(ctx, name, text, queue)
+def send(ctx, name: str, text: str, queue: bool = False, *, draft: bool = False) -> dict:
+    return _send(ctx, name, text, queue, draft=draft)
 
 
-def _send(ctx, name, text, queue=False, *, expected=None):
+def _send(ctx, name, text, queue=False, *, expected=None, draft=False):
+    if draft and queue:
+        raise errors.usage('--draft cannot be combined with --queue', 'bad_args')
     if not (text or "").strip():
         raise errors.usage("message is empty", "bad_args", hint="pass --text, --file or --stdin with content")
     policy.forbid_forgery(text)
@@ -182,14 +187,17 @@ def _send(ctx, name, text, queue=False, *, expected=None):
             raise errors.not_ready(why, _REASONS.get(why, "busy"))
         if why and len((state.get(name) or {}).get("outbox") or []) >= OUTBOX_MAX:
             raise errors.refused("outbox is full", "outbox_full")
-        return {"unit": u.id, "result": "queued" if why else "sent", **({"reason": why} if why else {})}
+        return {"unit": u.id, "result": "queued" if why else "drafted" if draft else "sent", **({"reason": why} if why else {})}
     u = _unit(name)
     claimed = None
     try:
         claimed = claim(name)
         claimed["expected"] = expected or {}
-        _emit(u, text, claimed)
-        return {"unit": u.id, "result": "sent"}
+        if draft:
+            _emit(u, text, claimed, draft=True)
+        else:
+            _emit(u, text, claimed)
+        return {"unit": u.id, "result": "drafted" if draft else "sent"}
     except errors.AirshipError as e:
         if not queue or e.kind != "not_ready" or e.code in ("not_submitted", "unit_moving"):
             raise
@@ -281,7 +289,7 @@ def cmd_send(ctx: Ctx, a: argparse.Namespace) -> dict:
             text = Path(a.file).read_text(encoding="utf-8")
     except (OSError, UnicodeError) as e:
         raise errors.usage(f"cannot read message: {e}", "invalid_value") from e
-    return send(ctx, a.target, text, a.queue)
+    return send(ctx, a.target, text, a.queue, draft=True) if getattr(a, 'draft', False) else send(ctx, a.target, text, a.queue)
 
 
 def cmd_dialog(ctx: Ctx, a: argparse.Namespace) -> dict:

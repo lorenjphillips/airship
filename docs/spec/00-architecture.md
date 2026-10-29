@@ -390,7 +390,10 @@ airship/
 |---|---|
 | `runtimes/__init__.py` | `get(name) -> Runtime`, `names(include_stub=False)` (`["claude","codex"]`), `detect(args) -> str\|None`; `cmd_runtimes_ls` |
 | `runtimes/setup.py` | Runtime-specific setup steps and credential-free remote health probe |
-| `runtimes/base.py` | `RuntimeCaps(hooks, session_id_at_launch, refresh_mode, exec_mode, idle_resume, roster_source)`, `ToolCheck`, `ModelInfo`, `LaunchSpec`, `LaunchPlan`, `Observation`, `Blocked`, `SessionRef` (including preflight carry warnings), `ExecEvent`, `Unsupported`, `undo_import(item)` (reverse imported metadata); the `Runtime` Protocol exactly as listed in `runtimes.md` §2 (`check detect probe roster context_window observed_window efforts permission_argv launch resume parse_exec_line session_id transcript transcript_source transcript_parser hook_settings normalize_hook hook_response observe blocked idle_reason ready_for_input ctx_tokens refresh_text clear_text send submitted interrupt session_ref session_quiescent export_session import_session carry_strategy verify_resumed verify_session_files last_step parse_observed blocking_screens`) |
+| `runtimes/base.py` | `RuntimeCaps(hooks, session_id_at_launch, refresh_mode, exec_mode, idle_resume, roster_source)`, `ToolCheck`, `ModelInfo`, `LaunchSpec`, `LaunchPlan`, `Observation`, `Blocked`, `SessionRef` (including preflight carry warnings), `ExecEvent`, `Unsupported`, `undo_import(item)` (reverse imported metadata); the `Runtime` Protocol exactly as listed in `runtimes.md` §2 (`check detect probe roster commands context_window observed_window efforts permission_argv launch resume parse_exec_line session_id transcript transcript_source transcript_parser hook_settings normalize_hook hook_response observe blocked idle_reason ready_for_input ctx_tokens refresh_text clear_text send submitted interrupt session_ref session_quiescent export_session import_session carry_strategy verify_resumed verify_session_files last_step parse_observed blocking_screens`) |
+| `runtimes/commands.py` | bounded metadata control exchange, frontmatter hints and 30-second host-local command cache; no user turns |
+| `runtimes/claude/commands.py` | SDK initialization command metadata plus local source annotations |
+| `runtimes/codex/commands.py` | native `skills/list`, TUI built-ins and legacy prompt metadata |
 | `runtimes/usage.py` | private runtime-neutral usage normalization and incremental JSONL input |
 | `runtimes/claude/usage.py` | local transcript token accounting and sanitized statusline quota observations |
 | `runtimes/claude/statusline.py` | per-unit quota collection and user statusline chaining |
@@ -440,6 +443,7 @@ a `RuntimeCaps` flag.
 | `core/policy.py` | caller identity and rules: `caller() -> Caller` (pane option, then process ancestry, then `AIRSHIP_UNIT`, then forwarded `AIRSHIP_CALLER`, else external; `cli.md` §4.1), `require_operator(ctx, flag)`, `asker_for(ctx, as_label)`, `forbid_forgery(text)`, `audit(ctx, command, args, result)`; `cmd_whoami` |
 | `core/permissions.py` | `effective_mode(host, unit_request)`, `confirm_phrase(mode, host)`, `change(ctx, host, mode, confirm, apply)`, `plan_apply(units, from_, to, apply)`, `drift(cfg, host_doc)`; `cmd_host_permissions` (the `host permissions` read; `host set` calls `change`) |
 | `core/providers.py` | provider metadata commands, explicit model discovery, host key availability and the internal execution helper |
+| `core/commands.py` | `cmd_commands(ctx, a)`: host-local unit command catalog; delegates discovery to its adapter |
 | `core/models.py` | `resolve(ctx, role, runtime, flags) -> {model, effort, ctx_window, ctx_limit, sources}`, `validate_effort`, `parse_ctx_limit`, `roster(ctx, runtime, refresh)`; `cmd_models_ls cmd_models_defaults cmd_models_use cmd_models_ctx` |
 | `core/decisions.py` | `ask(ctx, question, rec, options, context, as_label)`, `open_()`, `get(id)`, `answer(ctx, id, text, accept, choose, operator)`, `accept_all`, `answer_message(d)` (`[answer <id>] Q: … — A: …`), `pending_answers(unit)`, `mark_delivered`, `park(unit, move_id)`, `unpark(ids)`, `install_parked(files)`, `wait(id, timeout)`; `cmd_ask cmd_answer cmd_decisions_ls cmd_decisions_get` |
 | `core/delivery.py` | `ready(u, pv) -> ""\|reason` (the only gate before typing, in order: running, not moving, not refreshing, no dialog, not busy, no undimmed draft; `runtimes.md` §7), `claim(unit)`/`revert`, `send(ctx, name, text, queue)`, `deliver_answers(name, ds)`, `flush_outbox(name)`; `cmd_send cmd_dialog` |
@@ -631,3 +635,8 @@ and stub runtimes; the E2E matrix covers `default`, `none` and a deleted framewo
     runs on every commit.
 
 Provider configuration and model selection are described in [config.md §9](config.md#9-openai-compatible-providers). Credentials live outside unit directories and move bundles. `LaunchSpec.provider` carries nonsecret metadata; `LaunchPlan.secret_env` carries environment-name/provider-id references. The generated launcher invokes `_provider-exec` to resolve the host key immediately before executing the runtime.
+
+Unit command metadata is cached under `state/commands/<digest>.json`, keyed by runtime and working
+directory, for 30 seconds. `paths.command_cache(key)` owns that path. `unit-commands --refresh`
+bypasses it. The app reads only this CLI surface; runtime configuration and skill files stay on the
+unit’s host. Discovery never sends a user prompt or resumes a conversation.

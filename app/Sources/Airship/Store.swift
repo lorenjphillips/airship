@@ -69,6 +69,7 @@ struct Toast {
     var terminalModes: [String: Bool] = [:]
     var chatVisible = true
     var chatPreviewExpanded = false
+    var commandPreview: String?
     var chatPreviewAnchor: String?
     var chat = ChatSession()
     var termEnded = false

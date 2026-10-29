@@ -63,6 +63,9 @@ class FakeRuntime:
     def roster(self, *, refresh: bool = False) -> list[ModelInfo]:
         return list(self.models)
 
+    def commands(self, cwd: str, *, refresh: bool = False) -> dict:
+        return {"commands": [], "mid_message": False}
+
     def context_window(self, model: str | None) -> int | None:
         m = next((x for x in self.models if x.id == model), None)
         return m.window if m else None

@@ -11,6 +11,8 @@ struct ChatPrompt: NSViewRepresentable {
     var onFiles: (([URL]) -> Void)? = nil
     var onFileHover: ((Bool) -> Void)? = nil
     var onFocusChange: (Bool) -> Void = { _ in }
+    var argumentHint = ""
+    var onCommandKey: ((NSEvent) -> Bool)? = nil
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     func makeNSView(context: Context) -> NSScrollView {
         let scroll = NSScrollView()
@@ -30,6 +32,7 @@ struct ChatPrompt: NSViewRepresentable {
             editor.onFileHover = { [weak coordinator = context.coordinator] in coordinator?.parent.onFileHover?($0) }
         }
         editor.onSend = { [weak coordinator = context.coordinator] in coordinator?.parent.onSend() }
+        editor.onCommandKey = { [weak coordinator = context.coordinator] in coordinator?.parent.onCommandKey?($0) ?? false }
         editor.onFocusChange = { [weak coordinator = context.coordinator] focused in
             DispatchQueue.main.async { coordinator?.parent.onFocusChange(focused) }
         }
@@ -45,7 +48,12 @@ struct ChatPrompt: NSViewRepresentable {
     func updateNSView(_ view: NSScrollView, context: Context) {
         context.coordinator.parent = self
         guard let editor = view.documentView as? PromptTextView else { return }
-        if editor.string != text { editor.string = text }
+        if editor.string != text {
+            editor.string = text
+            editor.setSelectedRange(NSRange(location: (text as NSString).length, length: 0))
+        }
+        editor.argumentHint = argumentHint
+        editor.setAccessibilityHelp(argumentHint.isEmpty ? "Type / at the start for commands and skills" : argumentHint)
         editor.isEditable = enabled && environmentEnabled
         editor.textColor = P.nsColor(enabled && environmentEnabled ? "text" : "text4"); editor.insertionPointColor = P.nsColor("text")
         editor.needsDisplay = true
@@ -62,6 +70,8 @@ struct ChatPrompt: NSViewRepresentable {
 }
 final class PromptTextView: NSTextView {
     var onSend: (() -> Void)?
+    var onCommandKey: ((NSEvent) -> Bool)?
+    var argumentHint = ""
     var onFiles: (([URL]) -> Void)?
     var onFileHover: ((Bool) -> Void)?
     private func fileURLs(_ sender: NSDraggingInfo) -> [URL] {
@@ -95,6 +105,7 @@ final class PromptTextView: NSTextView {
     }
     override func keyDown(with event: NSEvent) {
         let flags = event.modifierFlags.intersection([.shift, .option, .command, .control])
+        if flags.isEmpty, !hasMarkedText(), onCommandKey?(event) == true { return }
         if (Shortcuts.composerReturn.match(event) != nil || (event.keyCode == 76 && flags.isEmpty)), !hasMarkedText() { onSend?(); return }
         super.keyDown(with: event)
     }
@@ -102,6 +113,9 @@ final class PromptTextView: NSTextView {
         super.draw(dirtyRect)
         if string.isEmpty {
             ("Message…" as NSString).draw(at: NSPoint(x: 5, y: 6), withAttributes: [.font: NSFont.systemFont(ofSize: 14), .foregroundColor: P.nsColor("text3")])
+        } else if !argumentHint.isEmpty, string.hasSuffix(" "), !string.contains("\n"), let layoutManager, let textContainer {
+            let end = layoutManager.boundingRect(forGlyphRange: NSRange(location: 0, length: layoutManager.numberOfGlyphs), in: textContainer)
+            (argumentHint as NSString).draw(at: NSPoint(x: end.maxX + textContainerOrigin.x + 4, y: textContainerOrigin.y), withAttributes: [.font: NSFont.systemFont(ofSize: 14), .foregroundColor: P.nsColor("text3")])
         }
     }
 }

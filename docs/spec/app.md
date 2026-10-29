@@ -424,6 +424,7 @@ runs and keeps the palette open. Up/Down select, Command Up/Down jump, Esc or Co
 | Search commands / keyboard reference / Settings | ⌘K / ⌘/ / ⌘, | Go, Help, app menus; toolbar; palette |
 | New orchestrator / agent / lane | ⌘N (also ⇧⌘N) / ⌥⌘N / ⌃⌘N | File; New tooltip; palette |
 | Add machine | ⌥⇧⌘N | File; Settings; palette |
+| Composer commands | `/` at message start; ↑/↓ navigate; Tab or Return complete; Esc closes | Composer popup; Conversation shortcut reference |
 | Focus composer | ⇧⌘L | Go; palette; opens Chat when in Terminal |
 | Send / new line | Return in composer or ⌘Return / ⇧Return | Composer tooltip; palette; reference |
 | Switch Chat / Terminal | ⇧⌘J | View; mode tooltip; palette |
@@ -820,3 +821,29 @@ window widths; do not correct overflow with negative insets or forced horizontal
 
 Recovery retains the first observed timestamp for a visible block across screen refreshes, and
 resets that observation when its host, target or fingerprint changes.
+
+### Composer commands and skills
+
+Typing `/` at the start of a message opens a floating command list above the composer. The app
+reads `unit-commands <target> --json`; it never reads runtime configuration or skill directories.
+Runtime/cwd/target changes invalidate the visible catalog. Opening after 30 seconds refreshes it;
+Retry calls `--refresh`. Mock mode uses only synthetic command rows and never calls a runtime.
+
+Built-ins, skills and custom commands have group headings, a one-line description and source tags.
+Matching ranks exact names, prefixes, then fuzzy subsequences while keeping discovery order for ties.
+Up/Down wrap the selection and scroll it into view; Tab/Return insert `/name ` without sending.
+Escape closes until the draft changes. Completion leaves native text selection, IME and Shift Return
+editing intact. The argument hint is a placeholder at the insertion point and an accessibility hint.
+VoiceOver labels describe each command, source and Terminal behavior; arrows announce the selection.
+
+Send uses the existing chat send/ready gate and preserves failed drafts. Native `invocation` replaces
+only the completed command prefix, so Codex skill selections become `$name` plus the unchanged
+argument suffix. Terminal commands switch tabs when sent and type through the same CLI gate with `send --draft`;
+the user presses Return in Terminal to open the picker. No submission retry can choose a picker option;
+errors remain visible in Terminal with message, hint and copyable command. Slash inside prose never
+opens this popup because neither supported runtime uses it for direct slash dispatch.
+
+The popup is bounded by available window height, scrolls long lists, and has explicit loading, empty,
+no-match and failure states. Failures show recovery text, copyable CLI argv and Retry. Preview screens:
+`chat-slash-empty`, `chat-slash-filtered`, `chat-slash-long`, `chat-slash-terminal`,
+`chat-slash-failure`, `chat-slash-loading`, `chat-slash-hint`. Render both sizes and contrasts and all ten themes.

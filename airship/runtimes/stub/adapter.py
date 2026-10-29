@@ -85,6 +85,9 @@ class Stub(_Claude):
     def probe(self) -> dict[str, bool]:
         return {"permission_modes": True, "permission_prompts": True, "effort_levels": True, "agents_json": False}
 
+    def commands(self, cwd: str, *, refresh: bool = False) -> dict:
+        return {"commands": [], "mid_message": False}
+
     def roster(self, *, refresh: bool = False) -> list[ModelInfo]:
         return [ModelInfo("stub-standard", "Stub standard", 200_000, 1_000_000, 0.95, self.efforts(None), "medium", sources=["roster"], window_source="roster"),
                 ModelInfo("stub-assumed", "Stub assumed", 200_000, efforts=self.efforts(None), sources=["roster"], window_source="assumed")]

@@ -120,3 +120,16 @@ compress and truncate at the tail. The detail has no fixed 440 pt minimum compet
 Explorer's own native minimum. Keep the 220–380 pt native sidebar range, positive gutters and
 List selection/keyboard behavior. The filter and rows must share a stable leading edge at narrow
 window widths; do not correct overflow with negative insets or forced horizontal scroll offsets.
+
+Composer command previews contain synthetic skills only: `chat-slash-empty`, `chat-slash-filtered`
+(fuzzy name match), `chat-slash-long` (scrolling groups), `chat-slash-terminal` (picker command),
+`chat-slash-failure` (hint, copyable command and Retry), `chat-slash-loading`, and
+`chat-slash-hint` (completed command with an empty argument placeholder).
+
+```sh
+Preview/render-all.sh --no-build --screens chat-slash-empty,chat-slash-filtered,chat-slash-long,chat-slash-terminal,chat-slash-failure,chat-slash-loading --contrasts normal,high <output-directory>
+Preview/render-all.sh --no-build --screens chat-slash-long --themes all --contrasts normal,high <output-directory>
+```
+
+Tab/Return complete, arrows move the selection and Escape closes. These actions never start runtime
+sessions in mock mode. Commands and sources are example strings, independent of installed skills.
