@@ -37,9 +37,10 @@ _native_runtime_paths = {str(Path(p).resolve()) for name in ("ssh", "claude", "c
 # Runtime CLIs also replace their global config while running. Its metadata
 # cannot identify a test write; keep it write-protected without reading it or
 # treating an independent writer as an airship integration change.
+# This includes ~/.claude/settings.json: airship never writes it, but live
+# runtime processes do. The whole real ~/.claude tree stays write-protected.
 WATCHED = (ORIGINAL_HOME / ".claude" / "skills" / "airship",
            ORIGINAL_HOME / ".claude" / "plugins" / "airship",
-           ORIGINAL_HOME / ".claude" / "settings.json",
            ORIGINAL_HOME / ".codex" / "skills" / "airship")
 
 
@@ -52,7 +53,13 @@ def snapshot():
         except FileNotFoundError:
             result[str(p)] = None
             return
-        result[str(p)] = (s.st_mode, s.st_ino, s.st_size, s.st_mtime_ns)
+        if p.parent == ORIGINAL_SOCKET_DIR and stat.S_ISSOCK(s.st_mode):
+            # tmux changes socket permissions and timestamps as clients attach
+            # and detach. Only creation, removal or replacement is evidence here;
+            # the directory remains protected by the audit/native write guards.
+            result[str(p)] = (stat.S_IFMT(s.st_mode), s.st_ino)
+        else:
+            result[str(p)] = (s.st_mode, s.st_ino, s.st_size, s.st_mtime_ns)
         if stat.S_ISDIR(s.st_mode):
             for child in sorted(p.iterdir()):
                 visit(child)

@@ -17,9 +17,13 @@ Python audit guards reject access to real sockets, runtime execution and real ru
 macOS also protects native subprocess writes with its file sandbox. The final guard compares
 the airship integration paths' listings and metadata. Runtime journals, caches, SQLite
 sidecars and the global runtime config may change independently while tests run. The
-global config is never read by this guard and remains protected by Python audit and native
-write guards; its metadata is not evidence of a test write. Airship skill/plugin paths,
-settings and real airship sockets remain in the final snapshot check.
+global config and `~/.claude/settings.json` are never read by this guard and remain
+protected by Python audit and native write guards; their metadata is not evidence of a
+test write. Airship never writes that settings file, but live runtime processes do.
+Airship skill/plugin paths and real airship sockets remain in the final snapshot check.
+Sockets in the original socket directory are compared only by existence, file type and
+inode to detect creation, removal or replacement. tmux changes their permissions and
+timestamps as clients attach or detach, so mode bits, size and mtime are ignored.
 Sockets named `airship-test-*` are excluded from that snapshot because independent
 test runs can create or remove them concurrently. The entire original socket directory,
 including those test sockets, remains protected against test access and native writes.

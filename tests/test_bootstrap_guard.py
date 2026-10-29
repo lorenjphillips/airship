@@ -4,7 +4,10 @@ import tempfile
 import os
 import subprocess
 import json
+import socket
+import stat
 import sys
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -13,23 +16,78 @@ from tests import bootstrap
 
 class SnapshotScope(unittest.TestCase):
     def test_global_config_background_writes_do_not_mask_write_protection(self):
+        for relative in (".claude.json", ".claude/settings.json"):
+            with self.subTest(path=relative):
+                self._check_background_config_writes(relative)
+
+    def _check_background_config_writes(self, relative):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
             watched = tuple(root / p.relative_to(bootstrap.ORIGINAL_HOME) for p in bootstrap.WATCHED)
-            config = root / ".claude.json"
+            config = root / relative
+            config.parent.mkdir(parents=True, exist_ok=True)
             with mock.patch.object(bootstrap, "WATCHED", watched), \
                     mock.patch.object(bootstrap, "ORIGINAL_SOCKET_DIR", root / "tmux"):
                 before = bootstrap.snapshot()
                 config.write_text('{"counter": 1}')
                 self.assertEqual(bootstrap.snapshot(), before)
                 config.write_text('{"counter": 2}')
+                config.chmod(0o600)
+                os.utime(config, ns=(1_000_000_000, 1_000_000_000))
                 self.assertEqual(bootstrap.snapshot(), before)
             # Independent changes are ignored; attempted test writes still fail
             # before open() can truncate a config. No real config is read.
-            with mock.patch.object(bootstrap, "PROTECTED", (config,)):
+            protected = root / ".claude" if relative.startswith(".claude/") else config
+            with mock.patch.object(bootstrap, "PROTECTED", (protected,)):
                 with self.assertRaises(AssertionError):
                     config.write_text("forbidden")
+                with self.assertRaises(AssertionError):
+                    config.chmod(0o644)
             self.assertEqual(config.read_text(), '{"counter": 2}')
+
+    def test_socket_metadata_changes_do_not_affect_snapshot(self):
+        with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+            root = Path(tmp)
+            path = root / "airship"
+            with socket.socket(socket.AF_UNIX) as server:
+                server.bind(str(path))
+                with mock.patch.object(bootstrap, "WATCHED", ()), \
+                        mock.patch.object(bootstrap, "ORIGINAL_SOCKET_DIR", root):
+                    before = bootstrap.snapshot()
+                    metadata = path.lstat()
+                    path.chmod(0o700)
+                    os.utime(path, ns=(1_000_000_000, 1_000_000_000))
+                    self.assertEqual(bootstrap.snapshot(), before)
+                    # Simulate size changes too, regardless of platform behavior.
+                    changed = SimpleNamespace(st_mode=stat.S_IFSOCK | 0o777,
+                                              st_ino=metadata.st_ino,
+                                              st_size=metadata.st_size + 1,
+                                              st_mtime_ns=metadata.st_mtime_ns + 1)
+                    with mock.patch.object(Path, "lstat", return_value=changed):
+                        self.assertEqual(bootstrap.snapshot(), before)
+                with mock.patch.object(bootstrap, "PROTECTED", (root.resolve(),)):
+                    with self.assertRaises(AssertionError):
+                        path.chmod(0o600)
+
+    def test_socket_removal_replacement_and_type_changes_are_detected(self):
+        with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+            root = Path(tmp)
+            path = root / "airship"
+            with socket.socket(socket.AF_UNIX) as server, \
+                    socket.socket(socket.AF_UNIX) as replacement, \
+                    mock.patch.object(bootstrap, "WATCHED", ()), \
+                    mock.patch.object(bootstrap, "ORIGINAL_SOCKET_DIR", root):
+                server.bind(str(path))
+                before = bootstrap.snapshot()
+                replacement_path = root / "replacement"
+                replacement.bind(str(replacement_path))
+                path.unlink()
+                self.assertNotEqual(bootstrap.snapshot(), before)
+                replacement_path.rename(path)
+                self.assertNotEqual(bootstrap.snapshot(), before)
+                path.unlink()
+                path.touch()
+                self.assertNotEqual(bootstrap.snapshot(), before)
 
     def test_unrelated_journals_and_sync_do_not_affect_snapshot(self):
         with tempfile.TemporaryDirectory() as tmp:
