@@ -331,7 +331,11 @@ def _forward_argv(spec, ns):
                 argv.append(arg.flags[-1])
         else:
             for item in value if arg.repeatable else [value]:
-                argv.extend([arg.flags[-1], str(item)])
+                text = str(item)
+                if text.startswith("-"):
+                    argv.append(f"{arg.flags[-1]}={text}")
+                else:
+                    argv.extend([arg.flags[-1], text])
     for key, flag in (("dry_run", "--dry-run"), ("quiet", "--quiet"), ("verbose", "--verbose")):
         if getattr(ns, key, False):
             argv.append(flag)
@@ -536,6 +540,11 @@ def _run(spec: catalog.CommandSpec, ns: argparse.Namespace, ctx: Ctx,
             ctx.stdin = sys.stdin.buffer
         if spec.path == ("send",):
             _send_input(ctx, ns)
+        elif spec.path == ("start",) and ns.prompt_file:
+            from ..core import units
+            # Read on the invoking host before explicit or automatic routing.
+            ns.prompt = units._read_prompt(ns.prompt_file)
+            ns.prompt_file = None
         if spec.path == ("runtimes", "sign-in") and ns.code is not None:
             from .. import runtimes
             runtimes.get(ns.runtime).sign_in_input(ns.code)

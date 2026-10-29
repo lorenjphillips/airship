@@ -149,6 +149,37 @@ class TestUpload(UploadTest):
         self.assertFalse(os.path.lexists(up / "proj" / "link"))
         self.assertEqual(stat.S_IMODE(up.stat().st_mode), 0o700)
 
+    def test_repeated_and_hard_linked_inputs_keep_every_file(self):
+        source = self.src / "first.txt"
+        source.write_bytes(b"same bytes\n")
+        os.link(source, self.src / "second.txt")
+        with mock.patch.object(transport, "call", self.fake_call):
+            env = self.upload("first.txt", "second.txt", "first.txt", "--host", "box-a")
+        self.assertTrue(env.ok, env.error)
+        up = Path(env.data["dir"])
+        expected = [up / name for name in ("first.txt", "second.txt", "first (2).txt")]
+        self.assertEqual(env.data["paths"], list(map(str, expected)))
+        for file in expected:
+            self.assertEqual(file.read_bytes(), b"same bytes\n")
+
+    def test_directory_upload_keeps_hard_links_and_skips_symbolic_links(self):
+        folder = self.src / "folder"
+        (folder / "nested").mkdir(parents=True)
+        (folder / "first").write_bytes(b"contents")
+        os.link(folder / "first", folder / "nested" / "second")
+        (folder / "file-link").symlink_to("first")
+        (folder / "dir-link").symlink_to("nested", target_is_directory=True)
+        (self.src / "folder-link").symlink_to("folder", target_is_directory=True)
+        with mock.patch.object(transport, "call", self.fake_call):
+            env = self.upload("folder-link", "--host", "box-a")
+        self.assertTrue(env.ok, env.error)
+        copied = Path(env.data["paths"][0])
+        self.assertEqual(copied.name, "folder-link")
+        self.assertEqual((copied / "first").read_bytes(), b"contents")
+        self.assertEqual((copied / "nested" / "second").read_bytes(), b"contents")
+        self.assertFalse((copied / "file-link").exists())
+        self.assertFalse((copied / "dir-link").exists())
+
     def test_missing_source_is_a_usage_error(self):
         (self.src / "here.txt").write_text("x")
         with mock.patch.object(transport, "call", self.no_call):

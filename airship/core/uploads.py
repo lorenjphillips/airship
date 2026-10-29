@@ -83,9 +83,19 @@ def _member(ti: tarfile.TarInfo) -> tarfile.TarInfo | None:
 def pack(sources: list[Path], names: list[str]) -> bytes:
     """One uncompressed tar of `sources` under the top-level `names` (same order)."""
     buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w", format=tarfile.PAX_FORMAT) as tar:
+    with tarfile.open(fileobj=buf, mode="w", format=tarfile.PAX_FORMAT, dereference=True) as tar:
+        def add(src, name):
+            # Store hard-linked files as separate payloads. Walk explicitly so dereference
+            # cannot also follow symbolic links inside an uploaded directory.
+            if src.is_symlink():
+                return
+            tar.add(src, arcname=name, recursive=False, filter=_member)
+            if src.is_dir():
+                for child in sorted(src.iterdir()):
+                    add(child, name + "/" + child.name)
+
         for src, name in zip(sources, names):
-            tar.add(os.path.realpath(src), arcname=name, recursive=True, filter=_member)
+            add(Path(os.path.realpath(src)), name)
     return buf.getvalue()
 
 
