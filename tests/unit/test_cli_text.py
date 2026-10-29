@@ -55,6 +55,15 @@ class TestParsing(unittest.TestCase):
 
 
 class TestRenderers(unittest.TestCase):
+    def test_status_shows_applied_unit_permissions_and_read_only(self):
+        unit = {"name": "worker", "permissions": {"mode": "ask", "read_only": True}}
+        host = {"id": "host-a", "permissions": {"mode": "unattended"}, "units": [unit]}
+        rendered = text.render("status", {"hosts": [host]})
+        self.assertIn("UNATTENDED", rendered)
+        self.assertIn("asks first (read-only)", rendered)
+        unit["permissions"] = {"mode": "unattended", "read_only": False}
+        self.assertNotIn("read-only", text.render("status", {"hosts": [host]}))
+
     def test_other_rows_prefer_detected_runtime_and_fall_back_to_command(self):
         rows = [{"id": "default:%7", "name": "session", "command": "zsh", "runtime": "claude",
                  "activity": "working", "cwd": "/workspace"},

@@ -53,6 +53,23 @@ class TestOneshot(UnitFixture):
         self.assertEqual(self.rt.launched[-1].permission, 'unattended')
         self.assertIsNone(self.rt.launched[-1].resume_id)
 
+    def test_role_read_access_resolves_for_each_host_mode(self):
+        self.runner(allow={"access": "read", "bash": ["git"]})
+        for mode in ("ask", "auto", "unattended"):
+            with self.subTest(mode=mode):
+                self.host.permissions = {"mode": mode}
+                with patch.object(self.rt, 'launch', side_effect=self.scripted):
+                    oneshot.run(self.ctx, {'key': mode, 'prompt': 'work'})
+                spec = self.rt.launched[-1]
+                self.assertEqual(spec.permission, 'unattended' if mode == 'unattended' else 'ask')
+                self.assertEqual(spec.env['AIRSHIP_ACCESS'], 'write' if mode == 'unattended' else 'read')
+                self.assertEqual(spec.allow, [] if mode == 'unattended' else ['git'])
+        # ASSUMED(An explicit exec --access read remains a restriction on unattended hosts.)
+        with patch.object(self.rt, 'launch', side_effect=self.scripted):
+            oneshot.run(self.ctx, {'key': 'explicit', 'prompt': 'work', 'access': 'read'})
+        self.assertEqual(self.rt.launched[-1].permission, 'ask')
+        self.assertEqual(self.rt.launched[-1].env['AIRSHIP_ACCESS'], 'read')
+
     def test_access_cannot_widen_and_invalid_keys_refused(self):
         self.runner(allow={'access': 'read'})
         self.assertCode('permissions_exceed_host', oneshot.run, self.ctx, {'prompt': 'work', 'access': 'write'})

@@ -210,7 +210,7 @@ that controller remains in the inventory. A configured alias that fails is still
  "session_id":"5b7e…","model":"<model>","model_source":"config:models.claude.orchestrator","model_warning":null,
  "effort":"high","tier":"balanced","weight":null,
  "ctx_tokens":182000,"ctx_window":1000000,"window_source":"observed","ctx_limit":700000,"ctx_limit_source":"derived:70%",
- "permissions":{"mode":"ask","source":"host","matches_host":true,"exceeds_host":false,"pending":null,"degraded":null},
+ "permissions":{"mode":"ask","read_only":false,"source":"host","matches_host":true,"exceeds_host":false,"pending":null,"degraded":null},
  "pending":null,"auto":true,"parent":null,"dir":"/home/you/.airship/worktrees/app/planner","started":1791990000,
  "tags":{},"framework":{"chips":[{"text":"3 merged/2h","tone":"ok"}],"data":{}},"result":null,
  "caps_reason":null,"refresh":{"phase":"","cooldown_until":null},

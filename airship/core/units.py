@@ -125,6 +125,7 @@ def _brief(ctx, spec, cwd, caps):
     repo = identity(cwd)
     metadata = spec.worktree or {}
     described = describe(ctx.fw, ctx.cfg)
+    mode, _ = permissions.resolve_launch(ctx.host, spec.permission, spec.allow)
     data = {"unit": {**spec.to_json(), "caps": caps.to_json(), "dir": cwd,
                      "unit_dir": str(paths.unit_dir(spec.name)),
                      "handoff_path": str(paths.unit_dir(spec.name) / "handoff.md")},
@@ -134,8 +135,8 @@ def _brief(ctx, spec, cwd, caps):
             "repo": repo, "roles": described.get("roles", []), "tiers": described.get("tiers", []),
             "core": {"version": VERSION}, "operator": "operator", "ctx_limit": spec.ctx_limit,
             "ref": metadata.get("ref") or "", "vars": metadata.get("vars", {}), "parent": spec.parent,
-            "permission": {"mode": permissions.effective_mode(ctx.host, spec.permission),
-                           **{m: permissions.effective_mode(ctx.host, spec.permission) == m for m in ("ask", "auto", "unattended")}},
+            "permission": {"mode": mode,
+                           **{m: mode == m for m in ("ask", "auto", "unattended")}},
             "decisions": {"max_open": _conf(ctx.cfg, "decisions.max_open", 5)},
             "goal": spec.prompt or "", "runtime": {name: name == spec.runtime for name in runtimes.names(include_stub=True)}}
     template = resources.files("airship.data").joinpath("mechanics.md.tmpl").read_text()
@@ -280,6 +281,7 @@ def _launch(ctx, spec, resume, prompt, restarting=False):
     mode = permissions.effective_mode(ctx.host, spec.permission)
     if (spec.worktree or {}).get("requires_unattended") == "required" and mode != "unattended":
         raise errors.refused("role requires unattended permission mode", "needs_unattended")
+    mode, allow = permissions.resolve_launch(ctx.host, spec.permission, spec.allow)
     degraded = None
     srv = tmux.managed(ctx.cfg)
     lock = paths.unit_state(spec.name)
@@ -321,9 +323,9 @@ def _launch(ctx, spec, resume, prompt, restarting=False):
                "AIRSHIP_FORWARDED": "0", "AIRSHIP_CALLER": "",
                "AIRSHIP_SPEC": str(ud / "spec.json"), "AIRSHIP_FRAMEWORK": spec.framework or ctx.fw.identity,
                "AIRSHIP_FRAMEWORK_DIR": (spec.worktree or {}).get("framework_dir") or ctx.fw.path or "",
-               "AIRSHIP_PARENT": spec.parent or "", "AIRSHIP_MODE": mode,
-               "AIRSHIP_ACCESS": spec.allow.get("access", "write")}
+               "AIRSHIP_PARENT": spec.parent or "", "AIRSHIP_MODE": mode}
         env.update({str(k): str(v) for k, v in spec.settings.get("env", {}).items()})
+        env["AIRSHIP_ACCESS"] = allow.get("access", "write")
         env["AIRSHIP_LAUNCH_ID"] = uuid.uuid4().hex
         if restarting or sid:
             env["AIRSHIP_RESUME"] = "1"
@@ -342,10 +344,10 @@ def _launch(ctx, spec, resume, prompt, restarting=False):
             ls = LaunchSpec(unit=spec.name, role=spec.role, cwd=cwd, unit_dir=str(ud), model=spec.model,
                             effort=spec.effort, ctx_limit=spec.ctx_limit, permission=mode,
                             provider=providers.get(ctx, spec.provider) if spec.provider else None,
-                            allow=list(spec.allow.get("bash", [])), brief=brief, prompt=goal,
+                            allow=list(allow.get("bash", [])), brief=brief, prompt=goal,
                             session_id=sid or (str(uuid.uuid4()) if adapter.caps.session_id_at_launch else None),
                             resume_id=sid, hooks=adapter.caps.hooks, env=env, skills_dir=skills_dir,
-                            extra_dirs=list(spec.allow.get("write_dirs", [])))
+                            extra_dirs=list(allow.get("write_dirs", [])))
             if adapter.caps.hooks:
                 settings = adapter.hook_settings(ls, paths.self_argv() + ["hook", adapter.name])
                 if settings:
@@ -393,7 +395,7 @@ def _launch(ctx, spec, resume, prompt, restarting=False):
                                             "ctx_limit_source": resolved.get("sources", {}).get("ctx_limit", spec.ctx_limit_source)})
         started = util.now()
         st = {**(previous or {}), **spec.to_json(), "caps": caps.to_json(), "host": ctx.host_id,
-              "permission": mode, "permission_source": "unit" if spec.permission else "host",
+              "permission": mode, "permission_read_only": env["AIRSHIP_ACCESS"] == "read", "permission_source": "unit" if spec.permission else "host",
               "dir": cwd, "owns_worktree": owns, "session_id": plan.session_id or sid,
               "started": started, "state": "starting", "phase": "", "exit": None,
               "ctx_tokens": None, "ctx_window": resolved.get("ctx_window"), "window_source": resolved.get("window_source"), "in_place": False,
@@ -481,7 +483,7 @@ def _preview_start(ctx, spec, resume, prompt):
         caps = caps.with_added(spec.add_caps)
     except ValueError as e:
         raise errors.usage(str(e)) from e
-    mode = permissions.effective_mode(ctx.host, spec.permission)
+    mode, _ = permissions.resolve_launch(ctx.host, spec.permission, spec.allow)
     runtime = spec.runtime
     if spec.kind != "command" and not runtime and not (spec.kind == "runner" and (spec.worktree or {}).get("runtime_none")):
         from ..config import get as config_get

@@ -352,7 +352,7 @@ class Claude:
             argv += ["-n", spec.unit]
             self._trust_folder(spec.cwd)
         read_only = spec.env.get("AIRSHIP_ACCESS", "write") == "read"
-        argv += self.permission_argv("ask" if read_only else spec.permission, spec.mode)
+        argv += self.permission_argv(spec.permission, spec.mode)
         if read_only:
             argv += ["--disallowedTools", "Edit", "Write", "NotebookEdit"]
         if spec.mode == "exec" and (spec.permission == "ask" or read_only):

@@ -246,6 +246,12 @@ how it is chosen, confirmed and displayed):
 | `auto` | `--permission-mode auto` | `--permission-mode auto --permission-prompts none` | `--approve-for-me` | `--approve-for-me` (exec only; `exec resume` falls back to the `ask` row) |
 | `unattended` | `--dangerously-skip-permissions` + `skipDangerousModePermissionPrompt: true` in the per-session settings | `--dangerously-skip-permissions` | `--dangerously-bypass-approvals-and-sandbox` | `--dangerously-bypass-approvals-and-sandbox` |
 
+- Core resolves role `allow` only on `ask` and `auto` hosts; `unattended` hosts ignore it.
+  Read-only narrowing resolves the launch mode to `ask` and sets `AIRSHIP_ACCESS=read`.
+  Adapters translate this resolved decision: Claude adds `--disallowedTools Edit Write NotebookEdit`
+  and omits write tools from exec allowlists; Codex uses `sandbox_mode="read-only"` with
+  `approval_policy="on-request"` for TUI or `"never"` for exec. They do not choose a different mode.
+  Status and `show` expose the applied mode and `permissions.read_only`.
 - The `-c` form is used for Codex exec because `codex exec resume` has no `-s`.
 - `permission_argv()` checks `probe()` (§14). A mode the installed CLI lacks raises `Unsupported`.
   Core then uses `ask` and records `permissions.degraded` with the reason. **No mode ever falls back

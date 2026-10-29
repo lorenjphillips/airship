@@ -33,6 +33,25 @@ def effective_mode(host, unit_request: str | None) -> str:
     return request
 
 
+def resolve_launch(host, unit_request: str | None, allow: dict, access: str | None = None) -> tuple[str, dict]:
+    """Resolve role narrowing once, before adapters translate the launch decision.
+
+    An explicit exec access request remains a unit restriction on every host.
+    Read-only launches use ask semantics in both runtimes.
+    """
+    mode = effective_mode(host, unit_request)
+    resolved = dict(allow) if _mode(host) != "unattended" else {}
+    if access is not None:
+        if access not in ("read", "write"):
+            raise errors.usage("invalid access", "invalid_value")
+        if access == "write" and resolved.get("access") == "read":
+            raise errors.refused("exec cannot widen the role's access", "permissions_exceed_host")
+        resolved["access"] = access
+    if resolved.get("access") == "read":
+        mode = "ask"
+    return mode, resolved
+
+
 def confirm_phrase(mode: str, host: str) -> str:
     return f"{mode} {host}"
 

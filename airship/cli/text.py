@@ -164,7 +164,8 @@ def render(command: str, data: Any, *, verbose: bool = False, quiet: bool = Fals
 
 def _permission(value):
     mode = value.get("mode", "ask") if isinstance(value, dict) else value or "ask"
-    return {"ask": "asks first", "auto": "auto-review", "unattended": "UNATTENDED"}.get(mode, mode)
+    label = {"ask": "asks first", "auto": "auto-review", "unattended": "UNATTENDED"}.get(mode, mode)
+    return label + (" (read-only)" if isinstance(value, dict) and value.get("read_only") else "")
 
 
 def _logged_in(value):
@@ -187,7 +188,8 @@ def _units(d):
             if reason:
                 activity += ": " + reason
         rows.append("  ".join(str(x) for x in (u.get("host", ""), u.get("name", ""), u.get("role", ""),
-                    u.get("runtime") or "command", activity, model, context, chips) if x))
+                    u.get("runtime") or "command", activity, model, context,
+                    _permission(u["permissions"]) if u.get("permissions") else "", chips) if x))
     for row in d.get("other", []):
         runtime = row.get("runtime") or row.get("command", "")
         rows.append(f"{row.get('id', '')}  {runtime}  {row.get('activity', '')}  {row.get('cwd', '')}")

@@ -140,6 +140,7 @@
   "airship.core.permissions:drift": "(cfg, host_doc: 'dict') -> 'list[str]'",
   "airship.core.permissions:effective_mode": "(host, unit_request: 'str | None') -> 'str'",
   "airship.core.permissions:plan_apply": "(units: 'list', from_: 'str', to: 'str', apply: 'str | None') -> 'dict'",
+  "airship.core.permissions:resolve_launch": "(host, unit_request: 'str | None', allow: 'dict', access: 'str | None' = None) -> 'tuple[str, dict]'",
   "airship.core.placement:capacity": "(ctx, host: 'str') -> 'Capacity'",
   "airship.core.placement:fits": "(cap: 'Capacity', role: 'str', weight: 'str | None') -> 'str'",
   "airship.core.placement:place": "(ctx, role: 'str', weight: 'str | None', *, want: 'str | None' = None, prefer: 'tuple[str, ...] | list[str]' = (), need_tags: 'tuple[str, ...] | list[str]' = ()) -> 'str'",

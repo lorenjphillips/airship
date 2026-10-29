@@ -10,7 +10,7 @@ from unittest import mock
 
 from airship import config, errors, inventory, paths, store, transport, util
 from airship.cli import main
-from airship.core import activity, delivery, hooks, oneshot, state, status, units
+from airship.core import activity, delivery, hooks, oneshot, permissions, state, status, units
 from airship.model import Activity, Caller, Envelope, LaunchSpec, Observation, UnitSpec
 from airship.moves import deps, driver, facts, hostops
 from airship.runtimes.claude.adapter import Claude
@@ -22,6 +22,75 @@ from tests.unit.test_runtimes_base import _RuntimeTest
 
 
 class TestUnitBoundaries(UnitFixture):
+    def test_role_access_launch_and_report_matrix(self):
+        self.host.slots = 100
+        with mock.patch.dict(os.environ, HOME=self.tmp, CLAUDE_CONFIG_DIR=self.tmp + "/claude", CODEX_HOME=self.tmp + "/codex"), mock.patch.object(util, "run", return_value=util.Proc(1, "", "")):
+            for adapter in (Claude(), Codex()):
+                for host_mode in ("ask", "auto", "unattended"):
+                    for read in (False, True):
+                        with self.subTest(runtime=adapter.name, host_mode=host_mode, read=read):
+                            self.host.permissions = {"mode": host_mode}
+                            allow = {"access": "read", "bash": ["git"], "write_dirs": [self.cwd]} if read else {}
+                            name = f"{adapter.name}-{host_mode}-{read}"
+                            plans = []
+                            def launch(spec):
+                                plan = adapter.launch(spec)
+                                plans.append(plan)
+                                return plan
+                            with mock.patch.object(adapter, "probe", return_value={"permission_modes": True, "permission_prompts": True, "approve_for_me": True}), mock.patch.object(Claude, "_trust_folder"), mock.patch.object(self.rt, "launch", side_effect=launch):
+                                u = self.launch(name=name, allow=allow)
+                            narrowed = read and host_mode != "unattended"
+                            mode = "ask" if narrowed else host_mode
+                            plan = plans[-1]
+                            self.assertEqual(u.permission, mode)
+                            self.assertEqual(plan.env["AIRSHIP_ACCESS"], "read" if narrowed else "write")
+                            script = (paths.unit_dir(name) / "launch.sh").read_text()
+                            self.assertIn("AIRSHIP_MODE=" + mode, script)
+                            if adapter.name == "claude":
+                                self.assertEqual("--dangerously-skip-permissions" in plan.argv, mode == "unattended")
+                                self.assertEqual("--disallowedTools" in plan.argv, narrowed)
+                                if mode != "unattended":
+                                    self.assertEqual(plan.argv[plan.argv.index("--permission-mode") + 1], "auto" if mode == "auto" else "acceptEdits")
+                                settings = store.read_json(paths.unit_dir(name) / "settings.json")
+                                self.assertEqual(bool(settings.get("skipDangerousModePermissionPrompt")), mode == "unattended")
+                            else:
+                                self.assertEqual("--dangerously-bypass-approvals-and-sandbox" in plan.argv, mode == "unattended")
+                                self.assertEqual('sandbox_mode="read-only"' in plan.argv, narrowed)
+                                self.assertEqual("--approve-for-me" in plan.argv, mode == "auto")
+                                if mode == "ask" and not narrowed:
+                                    self.assertEqual(plan.argv[plan.argv.index("-s") + 1], "workspace-write")
+                            shown = units.show(self.ctx, name)["unit"]["permissions"]
+                            reported = next(row for row in status.host_status(self.ctx)["units"] if row["name"] == name)["permissions"]
+                            for actual in (shown, reported):
+                                self.assertEqual(actual["mode"], mode)
+                                self.assertEqual(actual["read_only"], narrowed)
+                                self.assertEqual(actual["matches_host"], mode == host_mode)
+                            # Reporting must retain launch permissions when host policy changes.
+                            self.host.permissions = {"mode": "ask" if host_mode == "unattended" else "unattended"}
+                            self.assertEqual(units.show(self.ctx, name)["unit"]["permissions"]["read_only"], narrowed)
+
+    def test_restart_recomputes_role_narrowing_on_unattended_host(self):
+        u = self.launch(allow={"access": "read"})
+        self.assertTrue(units.show(self.ctx, u.name)["unit"]["permissions"]["read_only"])
+        self.host.permissions = {"mode": "unattended"}
+        units.restart(self.ctx, u.name)
+        self.assertEqual(units.find(u.name).permission, "unattended")
+        self.assertEqual(self.rt.launched[-1].env["AIRSHIP_ACCESS"], "write")
+        self.assertFalse(units.show(self.ctx, u.name)["unit"]["permissions"]["read_only"])
+        self.assertEqual(store.read_json(paths.unit_dir(u.name) / "spec.json")["allow"], {"access": "read"})
+
+    def test_legacy_read_only_launch_reports_adapter_permissions(self):
+        u = self.launch(allow={"access": "read"})
+        def legacy(st):
+            st.pop("permission_read_only")
+            st["permission"] = "unattended"
+            st["host_permission"] = "unattended"
+        state.mutate(u.name, legacy)
+        shown = units.show(self.ctx, u.name)["unit"]["permissions"]
+        self.assertEqual(shown["mode"], "ask")
+        self.assertTrue(shown["read_only"])
+        self.assertFalse(shown["matches_host"])
+
     def test_runtime_free_runner_and_declaring_framework_directory(self):
         with mock.patch("airship.runtimes.get", side_effect=AssertionError("runner has no runtime")):
             u = self.launch(kind="runner", role="lane", run="/tmp/runner.py",
@@ -204,9 +273,42 @@ class TestConfigBoundaries(HomeTest):
 
 
 class TestAccessBoundaries(_RuntimeTest):
+    def test_exec_resolved_permissions_matrix(self):
+        for adapter in (Claude(), Codex()):
+            for host_mode in ("ask", "auto", "unattended"):
+                for read in (False, True):
+                    for resume in (False, True):
+                        with self.subTest(runtime=adapter.name, host_mode=host_mode, read=read, resume=resume), mock.patch.object(adapter, "probe", return_value={"permission_modes": True, "permission_prompts": True, "approve_for_me": True}):
+                            mode, allow = permissions.resolve_launch(host_mode, None, {"access": "read"} if read else {})
+                            spec = LaunchSpec(unit="sample", role="lane", unit_dir=str(self.root / "unit"), cwd=str(self.root),
+                                mode="exec", permission=mode, resume_id="session-one" if resume else None,
+                                env={"AIRSHIP_ACCESS": allow.get("access", "write")})
+                            plan = adapter.resume(spec) if resume else adapter.launch(spec)
+                            narrowed = read and host_mode != "unattended"
+                            if adapter.name == "claude":
+                                self.assertEqual("--dangerously-skip-permissions" in plan.argv, mode == "unattended")
+                                self.assertEqual("--disallowedTools" in plan.argv, narrowed)
+                                if mode != "unattended":
+                                    self.assertEqual(plan.argv[plan.argv.index("--permission-mode") + 1], "auto" if mode == "auto" else "dontAsk")
+                            else:
+                                self.assertEqual("--dangerously-bypass-approvals-and-sandbox" in plan.argv, mode == "unattended")
+                                self.assertEqual('sandbox_mode="read-only"' in plan.argv, narrowed)
+                                if narrowed:
+                                    self.assertIn('approval_policy="never"', plan.argv)
+                                elif mode == "ask" or (mode == "auto" and resume):
+                                    self.assertIn('sandbox_mode="workspace-write"', plan.argv)
+                                    self.assertIn('approval_policy="never"', plan.argv)
+                                elif mode == "auto":
+                                    self.assertIn("--approve-for-me", plan.argv)
+
+    def test_unattended_ignores_role_allow_but_keeps_unit_mode_override(self):
+        mode, allow = permissions.resolve_launch("unattended", "ask", {"access": "read", "bash": ["git"], "write_dirs": ["/tmp/work"]})
+        self.assertEqual(mode, "ask")
+        self.assertEqual(allow, {})
+
     def test_claude_read_access_removes_write_tools_and_bypass(self):
         plan = Claude().launch(LaunchSpec(unit="sample", role="lane", unit_dir=str(self.root / "unit"), cwd=str(self.root),
-            mode="exec", permission="unattended", env={"AIRSHIP_ACCESS": "read"}))
+            mode="exec", permission="ask", env={"AIRSHIP_ACCESS": "read"}))
         self.assertNotIn("--dangerously-skip-permissions", plan.argv)
         tools = plan.argv[plan.argv.index("--allowedTools") + 1:]
         self.assertNotIn("Edit", tools)
@@ -215,7 +317,7 @@ class TestAccessBoundaries(_RuntimeTest):
 
     def test_codex_read_access_never_uses_a_write_sandbox(self):
         plan = Codex().launch(LaunchSpec(unit="sample", role="lane", unit_dir=str(self.root / "unit"), cwd=str(self.root),
-            mode="exec", permission="unattended", env={"AIRSHIP_ACCESS": "read"}))
+            mode="exec", permission="ask", env={"AIRSHIP_ACCESS": "read"}))
         self.assertIn('sandbox_mode="read-only"', plan.argv)
         self.assertNotIn("--dangerously-bypass-approvals-and-sandbox", plan.argv)
         self.assertNotIn('sandbox_mode="workspace-write"', plan.argv)

@@ -932,6 +932,9 @@
     "unit_permissions": {
       "type": "object",
       "properties": {
+        "read_only": {
+          "type": "boolean"
+        },
         "mode": {
           "enum": [
             "ask",

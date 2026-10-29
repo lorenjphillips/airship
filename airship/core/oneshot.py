@@ -34,12 +34,8 @@ def run(ctx, opts: dict) -> dict:
     units.refuse_if_moving(units.find(name))
     ud = paths.unit_dir(name)
     spec = store.read_json(ud / "spec.json", {})
-    allow = spec.get("allow") or {}
-    access = opts.get("access") or allow.get("access", "write")
-    if access not in ("read", "write"):
-        raise errors.usage("invalid access", "invalid_value")
-    if access == "write" and allow.get("access") == "read":
-        raise errors.refused("exec cannot widen the role's access", "permissions_exceed_host")
+    mode, allow = permissions.resolve_launch(ctx.host, spec.get("permission"), spec.get("allow") or {}, opts.get("access"))
+    access = allow.get("access", "write")
     key = opts.get("key") or "step-" + uuid.uuid4().hex[:12]
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}", key):
         raise errors.usage("invalid exec key", "invalid_name")
@@ -76,7 +72,6 @@ def run(ctx, opts: dict) -> dict:
         if resolved.get("provider"):
             from . import providers
             provider = providers.require(ctx, runtime, resolved["provider"], resolved["model"])
-        mode = permissions.effective_mode(ctx.host, spec.get("permission"))
         brief = (ud / "brief.md").read_text() if (ud / "brief.md").exists() else ""
         env = {"AIRSHIP_HOME": str(paths.home()), "AIRSHIP_UNIT": name, "AIRSHIP_HOST": ctx.host_id,
                "AIRSHIP_ACCESS": access, "AIRSHIP_SPEC": str(ud / "spec.json"),

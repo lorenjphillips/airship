@@ -1116,7 +1116,7 @@ All fields optional to readers (§2.3). Timestamps are Unix seconds (int). Sizes
  "session_id":"5b7e…","model":"<model>","model_source":"config:models.claude.orchestrator","model_warning":null,
  "effort":"high","tier":"balanced","weight":null,
  "ctx_tokens":182000,"ctx_window":1000000,"window_source":"observed","ctx_limit":700000,"ctx_limit_source":"derived:70%",
- "permissions":{"mode":"ask","source":"host","matches_host":true,"exceeds_host":false,"pending":null,"degraded":null},
+ "permissions":{"mode":"ask","read_only":false,"source":"host","matches_host":true,"exceeds_host":false,"pending":null,"degraded":null},
  "pending":null,"auto":true,"parent":null,"dir":"/home/you/.airship/worktrees/app/planner","started":1791990000,
  "tags":{},"framework":{"chips":[{"text":"3 merged/2h","tone":"ok"}],"data":{}},"result":null,
  "caps_reason":null,"refresh":{"phase":"","cooldown_until":null},
@@ -1330,6 +1330,11 @@ absolute operator inputs retain their explicit, environment or config source (co
 ```
 
 Under `none`: `{identity:"none@1.0.0+…", roles:[], tiers:[], settings:[], ticks:[]}`. The same shape appears in `frameworks.md` §11.
+
+Unit `permissions.mode` is the applied launch mode; `read_only` records whether file-write narrowing
+was applied. These values persist until the next launch, even when the host policy or role changes.
+On `ask` and `auto` hosts, role read access resolves to `mode: "ask", read_only: true`.
+On `unattended` hosts, role `allow` is ignored and `read_only` is false.
 
 ### 9.8 Host permissions (in `status`, `host show`)
 

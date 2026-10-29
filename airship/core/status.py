@@ -28,6 +28,10 @@ if TYPE_CHECKING:
 def unit_json(u: Unit, act: Activity, obs: Observation) -> dict:
     st = models._refresh_context(None, u.name)
     host_mode = st.get("host_permission", u.permission)
+    # Older launches applied role read access inside the adapter, without saving it.
+    read_only = st.get("permission_read_only", bool(
+        not u.in_place and u.kind == "session" and (st.get("allow") or {}).get("access") == "read"))
+    mode = "ask" if read_only else u.permission
     ranks = {m: i for i, m in enumerate(PERMISSION_MODES)}
     out = u.to_json()
     out.update(id=u.id, caps=u.caps.public(), activity=act.activity, reason=act.reason, since=act.since,
@@ -37,9 +41,9 @@ def unit_json(u: Unit, act: Activity, obs: Observation) -> dict:
                model_source=st.get("model_source"), model_warning=st.get("model_warning"),
                ctx_tokens=obs.ctx_tokens if obs.ctx_tokens is not None else st.get("ctx_tokens"), ctx_window=st.get("ctx_window"),
                window_source=st.get("window_source"), ctx_limit=st.get("ctx_limit", u.ctx_limit), ctx_limit_source=st.get("ctx_limit_source"),
-               permissions={"mode": u.permission, "source": st.get("permission_source", "observed" if u.in_place else "host"),
-                            "matches_host": u.permission == host_mode,
-                            "exceeds_host": ranks.get(u.permission, 0) > ranks.get(host_mode, 0),
+               permissions={"mode": mode, "read_only": read_only, "source": st.get("permission_source", "observed" if u.in_place else "host"),
+                            "matches_host": mode == host_mode,
+                            "exceeds_host": ranks.get(mode, 0) > ranks.get(host_mode, 0),
                             "pending": (st.get("pending") or {}).get("permissions"), "degraded": st.get("permissions_degraded")},
                pending=st.get("pending"), tags=dict(u.tags),
                framework=st.get("framework_status") or {"chips": [], "data": {}},
@@ -162,8 +166,8 @@ def host_status(ctx, brief: bool = False) -> dict:
                 if current and all(current.get(k) == st.get(k) for k in ("launch_id", "session_id", "pane_pid")):
                     state.update(u.name, session_id=obs.session_id)
         data = unit_json(u, act, obs)
-        data["permissions"]["matches_host"] = u.permission == ctx.host.mode
-        data["permissions"]["exceeds_host"] = PERMISSION_MODES.index(u.permission) > PERMISSION_MODES.index(ctx.host.mode)
+        data["permissions"]["matches_host"] = data["permissions"]["mode"] == ctx.host.mode
+        data["permissions"]["exceeds_host"] = PERMISSION_MODES.index(data["permissions"]["mode"]) > PERMISSION_MODES.index(ctx.host.mode)
         unit_rows.append(data)
         with store.locked(store.lock_path(paths.unit_state(u.name))):
             current = state.get(u.name) or {}
