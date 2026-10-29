@@ -11,6 +11,26 @@ def write(name, data, command=None):
 
 
 def generate():
+    # Synthetic parent graph and programmatic detail reads; never run the sample command.
+    programmatic = [
+        {"name": "coordinator", "role": "orchestrator", "kind": "session", "runtime": "codex", "activity": "working"},
+        {"name": "worker", "role": "agent", "kind": "session", "runtime": "codex", "parent": "coordinator", "activity": "working"},
+        {"name": "command", "role": "lane", "kind": "command", "runtime": None, "parent": "worker", "activity": "working", "started": -135},
+        {"name": "finished", "role": "lane", "kind": "runner", "runtime": "codex", "parent": "coordinator", "activity": "done", "result": {
+            "status": "done", "summary": "Updated the retry checks", "commits": ["abc1234"],
+            "links": [{"label": "PR #42", "url": "https://example.com/pull/42"}],
+            "blocked": ["BLOCKED: waiting for review"], "assumed": ["ASSUMED(Use the existing retry limit.)"], "denied": ["deploy --production"]}},
+        {"name": "orphan", "role": "agent", "kind": "session", "runtime": "codex", "parent": "host-b:missing", "activity": "idle"},
+    ]
+    for row in programmatic:
+        row.update(id="host-a:" + row["name"], host="host-a", dir="/workspace/project", session_id="synthetic-" + row["name"])
+    write("programmatic-tree", {"units": programmatic}, command="ls")
+    for row in programmatic:
+        write("show-" + row["name"], {"unit": row, "spec": {"argv": ["make", "check"]}, "exec": {},
+              "result": row.get("result"), "exit": 0 if row["activity"] == "done" else None,
+              "finished": None, "paths": {}, "history": [], "decisions": []}, command="show")
+    write("peek-command", {"unit": "command", "host": "host-a", "target": "command", "activity": "working",
+                           "lines": ["Checking sources…", "12 checks passed", "Checking documentation…"], "captured_at": -1}, command="peek")
     provider = {"id": "endpoint", "name": "Example endpoint", "base_url": "https://host.example/v1", "wire_api": "responses", "key_present": True, "models": []}
     provider_model = {"id": "example-model", "label": "Example model", "provider": "endpoint", "provider_name": "Example endpoint", "sources": ["provider", "fetched"]}
     write("providers-empty", {"providers": []}, command="providers ls")

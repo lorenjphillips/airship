@@ -663,7 +663,7 @@ Full contract: `frameworks.md`.
 
 **`ls`** — flat unit list across hosts. See §9.3.
 
-**`show <target>`** — one unit in full. See §9.4.
+**`show <target>`** — one unit in full. See §9.4. Optional `exit` is the observed pane exit code (null when unknown); `finished` is the first recorded exit observation in epoch seconds, or null. Command argv remains in `spec.argv`; `peek --lines 200` reads the retained live output tail.
 
 **`peek <target>`** — `data`: `{unit, host, target, activity, lines:[string], captured_at}`. `--lines` default 40, max 2000. `--escapes` keeps SGR sequences. Works on `other` rows.
 
@@ -1284,7 +1284,7 @@ their desktop levels because portability could not be established.
 ### 9.4 `show`
 
 ```json
-{"unit":<unit>,
+{"unit":<unit>, "exit":null, "finished":null,
  "spec":{"runtime":"codex","role":"lane","cwd":"…","model":"<model>","model_source":"tier:balanced","effort":"medium",
          "ctx_limit":280000,"mode":"tui","tags":{},"owns_worktree":true,"branch":"airship/build-42","prompt_file":"…"},
  "decisions":[<decision>…],

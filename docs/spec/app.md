@@ -112,7 +112,7 @@ Moves, evacuations and adopts that wait (`adopt --wait`) run detached. The app p
 ```
 
 - macOS 26 uses 28 pt custom toolbar controls without shared glass, a canvas-blended titlebar and an unpainted native full-height sidebar; native sheets/popovers own their outer frames and Increase Contrast outlines. Preserve content safe areas and macOS 15 chrome with compiler (6.2+) and OS availability guards.
-- A `NavigationSplitView` with a unified toolbar. The sidebar (220–380 pt, ideal 260) lists Needs You, Moves and History, then one collapsible section per host whose header carries only nondefault permission text; units are one line each, lanes nested under the orchestrator that started them (`unit.parent`). View › Show/Hide Sidebar is ⌃⌘S.
+- A `NavigationSplitView` with a unified toolbar. The sidebar (220–380 pt, ideal 260) lists Needs You, Moves and History, then one collapsible section per host whose header carries only nondefault permission text; units are one line each, children recursively nested under the unit that started them (`unit.parent`), collapsed by default. View › Show/Hide Sidebar is ⌃⌘S.
 - The selection drives the detail. A unit opens Chat by default; other panes open Terminal; units without transcripts keep Chat with a reason and Open Terminal action (⌘W closes the detail and only detaches); a page shows the inbox or a table. The window title is the selection's name, there is no subtitle. Host and state appear in Details and tooltips.
 - The toolbar carries Chat / Terminal and a unit-actions menu (Explorer, Details, Restart, Move, Stop), New (⌘N; choose the kind in its small menu) and Search (⌘K). The sidebar's filter narrows everything by name; ⌘F focuses it from the sidebar and opens conversation find from Chat.
 - System text styles and semantic colours throughout (13 pt body, 11 pt metadata, monospaced digits). Orange means attention or Full Access; detail pages are leading-aligned with 20 pt margins (system.md §5).
@@ -141,7 +141,7 @@ Login at startup is off by default. It is a toggle in Settings → General.
 - The section order comes from `host ls --json`, which follows config order. The app's own host is marked "this Mac" and comes first. The legacy alias-to-host mapping is gone; ids and labels come from inventory.
 - Each section shows:
   1. **Header:** the host name, plus a quiet Auto-review label or amber Full Access label when nondefault; Asks first is omitted from the header; the id, "this Mac", memory free (`metrics.mem_free_pct`) and capacity (`2/4 · heavy 1/1`) are its tooltip.
-  2. **Units,** each orchestrator followed by the units it started (`parent`, nested), then the remaining lanes and agents, each sorted by name.
+  2. **Units,** a recursive tree of same-host `parent` relationships, collapsed by default, with orphaned units at the top level and siblings sorted by role then name.
   3. **Arriving** rows for moves heading to this host.
   4. **Other Terminals · N,** collapsed (§6.4).
 - **History** is a sidebar page: every host's closed units in a table, newest first. Resume runs `history resume <id> --host h`, then opens the terminal; Forget (a second press confirms) runs `history forget <id>`.
@@ -973,3 +973,34 @@ in the main window. The app preflights `attach UNIT --shell --dry-run`, retains 
 errors/hints/copyable commands, then runs only `airship attach HOST:UNIT --shell`.
 Closing the window closes its shell; the agent keeps running. An ended shell offers
 Open Again and a selectable recovery command. Mock mode starts no shell or window.
+
+## 26. Programmatic sessions
+
+The host source list recursively nests every unit under its same-host `parent`, including
+agent-created lanes. Bare parent names and same-host qualified names are supported. Missing,
+cross-host and cyclic references appear as roots. All branches begin collapsed; direct-child
+counts and trailing disclosure triangles share the ordinary 32 pt/13 pt row and activity mark.
+Each level indents 16 pt. Left/Right and visible-order keyboard navigation follow the tree.
+Filtering presents matching units flat. The operator's minimal tree supersedes extra status chips.
+
+Lanes, runner units and parented agents are treated as programmatic, including orphaned
+children. Command lanes (`kind:command`, or lanes with no runtime) open command details,
+not Terminal. Details read `show` for `spec.argv`, nullable observed `exit`/`finished`, and `peek
+--lines 200` for the live output tail. While a command is running and its detail is visible,
+these bounded reads refresh every two seconds, sequentially; switching, hiding or locking
+ends the refresh task. Mock mode reads once and starts no process. The tail is retained pane
+output, not a durable log; absent output says so. Unknown exit/time data never imply success.
+
+Finished programmatic units show a bounded, scrolling result card (status, summary, recorded
+commits/links, blocked/assumed notes and denied commands) above read-only Chat. `show.exec`
+provides recorded final responses and additional denied commands when available. No app reads
+runtime files or host paths. Running programmatic Chat is read only until an explicit Take over.
+Authorization is in memory, scoped to host/unit/session/start identity, and cannot enable a
+finished or command unit. Send, interrupt and queue mutations enforce that gate as well as the
+visible composer. This changes neither CLI permissions nor the ready gate. Missing units are
+read only except an app-created fresh session awaiting its first status frame.
+
+Chat keeps its explicit unavailable reason with Retry/Open Terminal, including read-only
+views. The terminal attachment is created only after an explicit Terminal action. Synthetic
+fixtures are generated by `Fixtures/generate.py`; previews are
+`programmatic-tree/command/finished/running/takeover/unavailable`, with no real runtime launch.

@@ -506,7 +506,7 @@ C("ls", "Flat unit list across hosts", [
     B("--other", "include panes airship doesn't manage"),
     B("--dead", "only dead and stopped units"),
 ], "airship.core.status:cmd_ls", scope="fanout", exits=(7, 8), output="unit")
-C("show", "One unit in full", [UNIT_TARGET],
+C("show", "One unit in full, including observed exit status", [UNIT_TARGET],
   "airship.core.units:cmd_show", scope="remote", exits=(4, 7, 9), output="unit")
 C("peek", "The tail of a unit's screen", [
     TARGET,

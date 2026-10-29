@@ -919,3 +919,28 @@ separator/version formatter; unknown providers use a neutral model glyph. Keep e
 identifiers in selection/CLI requests and in model tooltips/custom-ID entry. Provider
 marks use the shared text token and 14 pt box; preserve their aspect ratio. The composer
 chip permits 160 pt before truncation so common model names remain readable.
+
+### Programmatic sessions
+
+The source list is a minimal recursive file tree built from `unit.parent` on each host.
+Parents begin collapsed. Their existing row carries a plain direct-child count and trailing
+triangle; the activity dot remains the status indicator. Every depth uses the same 32 pt row,
+13 pt label and a further 16 pt indent. Do not add group headers, cards or status badges.
+Left collapses a branch, then selects its parent; Right expands. Filtering shows matching units
+as roots. Missing parents, cross-host references and cycles remain visible at the top level.
+
+Command lanes open a native detail with selectable command argv, folder, host, elapsed time,
+observed exit status and a bounded live output tail, plus explicit Open Terminal. Finished
+programmatic units show a surface-token result card above their read-only native conversation:
+status, summary, available commits/links, BLOCKED/ASSUMED notes and denied commands. Missing
+command metadata stays explicitly unknown; absent optional result sections are omitted. Recorded final text is available in a disclosure.
+
+Running programmatic conversations have no composer or answer controls until Take over is
+chosen. It enables typing for that unit's session only, in this app process. Finished units
+remain read only. Take over uses the existing secondary button, with Tab/Space discovery and
+no global key. Chat failures remain in place with their reason, Retry and Open Terminal;
+never select Terminal automatically because a runtime or transcript is unavailable.
+
+Synthetic screens `programmatic-tree/command/finished/running/takeover/unavailable` cover these
+states; Take over also appears in `controls-states`. Use the usual all-theme, two-size and
+normal/increased-contrast matrix on an eligible preview host.

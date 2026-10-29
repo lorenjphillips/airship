@@ -68,6 +68,16 @@ struct Toast {
     var sessions: [String: SessionLaunch] = [:]
     var terminal: TermTarget?
     var terminalModes: [String: Bool] = [:]
+    // ASSUMED(Take over lasts only for this app process and this unit session identity.)
+    var takenOver: Set<String> = []
+    func takeoverKey(_ target: TermTarget) -> String {
+        let unit = units.first { $0.0 == target.host && $0.1.displayName == target.target }?.1
+        return target.id + "|" + (unit?.takeoverIdentity ?? "unknown")
+    }
+    func canCompose(_ target: TermTarget) -> Bool {
+        guard let unit = units.first(where: { $0.0 == target.host && $0.1.displayName == target.target })?.1 else { return historyHit == nil && sessions[target.id]?.submitted == false }
+        return unit.allowsComposition(takenOver: takenOver.contains(takeoverKey(target)))
+    }
     var chatVisible = true
     let historySearch = HistorySearch()
     var historyHit: HistoryHit?
@@ -318,11 +328,6 @@ struct Toast {
         if terminal?.id != id { chat.close() }
         let destination = TermTarget(host: host, target: target, title: title ?? target)
         if destination.isPane { terminalModes[id] = true }
-        if terminalModes[id] == nil {
-            let unit = units.first { $0.0 == host && $0.1.displayName == target }?.1
-            let shell = frames[host]?.other?.contains { $0.paneRef == target } == true
-            if shell || (unit != nil && unit?.runtime?.isEmpty != false) { terminalModes[id] = true }
-        }
         chat.selectDraft(destination, store: self)
         pendingSession = nil
         terminal = destination; termEnded = false

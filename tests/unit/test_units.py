@@ -236,8 +236,12 @@ class TestUnits(UnitFixture):
         self.server.screens[u.pane_id] = "first\nsecond\nthird"
         self.assertEqual(units.peek(self.ctx, u.name, 2)["lines"], ["second", "third"])
         result = units.show(self.ctx, u.name)
-        self.assertEqual(set(result), {"unit", "spec", "decisions", "exec", "result", "paths", "history"})
+        self.assertEqual(set(result), {"unit", "spec", "decisions", "exec", "result", "paths", "history", "exit", "finished"})
         self.assertEqual(result["unit"]["activity"], "idle")
+        self.assertIsNone(result["exit"])
+        self.server.rows[u.pane_id].pane_dead = True
+        self.server.rows[u.pane_id].dead_status = 7
+        self.assertEqual(units.show(self.ctx, u.name)["exit"], 7)
         self.assertCode("invalid_value", units.peek, self.ctx, u.name, 2001)
 
     def test_wait_ready_timeout_and_answered(self):
@@ -257,6 +261,15 @@ class TestUnits(UnitFixture):
     def test_command_lane_has_null_runtime_and_dies_on_exit(self):
         u = units.start(self.ctx, UnitSpec(name="command-worker", role="lane", kind="command", cwd=self.cwd, argv=["echo", "hello"]))
         self.assertIsNone(u.runtime)
+        shown = units.show(self.ctx, u.name)
+        self.assertEqual(shown["spec"]["argv"], ["echo", "hello"])
+        self.assertIsNone(shown["exit"])
+        self.server.rows[u.pane_id].pane_dead = True
+        self.server.rows[u.pane_id].dead_status = 0
+        state.update(u.name, exited_seen=1234)
+        shown = units.show(self.ctx, u.name)
+        self.assertEqual(shown["exit"], 0)
+        self.assertEqual(shown["finished"], 1234)
         self.assertTrue(u.caps.oneshot)
         script = (paths.unit_dir(u.name) / "launch.sh").read_text()
         self.assertIn("echo hello", script)

@@ -37,7 +37,7 @@ No tiers. Use `--effort`.
 - `airship ls [--role orchestrator|lane|agent] [--parent UNIT] [--other] [--dead]`
   Flat unit list across hosts.
 - `airship show <target>`
-  One unit in full.
+  One unit in full, including observed exit status.
 - `airship peek <target> [--lines N] [--escapes]`
   The tail of a unit's screen.
 - `airship wait <target> --until idle|ready|exited|needs_you|answered [--timeout S]`

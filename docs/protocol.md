@@ -280,7 +280,7 @@ the schema in `output_schema`.
 |---|---|---|
 | `status` | `status` | `{ts, hosts:[host]}`; each host: `id, label, reachable, stale_s, ts, version, os, metrics, capacity, permissions, tmux, units[], other[], decisions[], history[], moves[], events[], framework{}, roster_at, config_stale, truncated, error`. `--brief`: `id, label, reachable, version, metrics, capacity, permissions` only. Unreachable host: `reachable:false` and `error:{code, message}`. |
 | `ls`, `lane ls` | `unit` | `{units:[unit], other:[other]}` |
-| `show` | `unit` | `{unit, spec, decisions[], exec, result, paths, history[]}` |
+| `show` | `unit` | `{unit, spec, decisions[], exec, result, paths, history[], exit?, finished?}` |
 | `transcript` | `transcript` | `{unit, host, runtime, session_id, events[], before, cursor}` (§8.1) |
 | `peek` | `unit` | `{unit, host, target, activity, lines[], captured_at}` |
 | `wait` | `unit` | `{unit, until, met, activity, waited_s}` (timeout: exit 5 with `met:false`) |

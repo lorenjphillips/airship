@@ -9,9 +9,11 @@ struct UnitWorkspace: View {
     var body: some View {
         Group {
             if terminalMode { TerminalPane(term: term) }
-            else { ChatPane(term: term, chat: store.chat) }
+            else if let unit, store.historyHit == nil, unit.isCommand || unit.isFinished && unit.isProgrammatic {
+                LaneDetail(term: term, unit: unit)
+            } else { ChatPane(term: term, chat: store.chat) }
         }
-        .task(id: "\(term.id)|\(terminalMode)|\(store.chatVisible)|\(store.termGeneration)|\(store.historyHit?.id ?? "")") {
+        .task(id: "\(term.id)|\(terminalMode)|\(store.chatVisible)|\(store.termGeneration)|\(store.historyHit?.id ?? "")|\(unit?.isCommand == true)") {
             guard !Task.isCancelled, store.terminal?.id == term.id else { return }
             store.chat.close()
             guard store.chatVisible else { return }
@@ -21,6 +23,7 @@ struct UnitWorkspace: View {
             }
             ensureSession()
             guard !Task.isCancelled, store.terminal?.id == term.id, !terminalMode, store.chatVisible else { return }
+            guard unit?.isCommand != true else { return }
             await store.chat.open(term, store: store)
             await store.chat.readDialog(term, blocked: unit?.blocked, store: store)
         }
@@ -98,7 +101,7 @@ struct ChatPane: View {
                             }
                             if chat.loading {
                                 Text("Loading conversation…").textStyle(.small).foregroundStyle(P.text3).padding(.top, 32)
-                            } else if chat.history.items.isEmpty && chat.failure == nil && chat.unavailable == nil {
+                            } else if store.canCompose(term) && chat.history.items.isEmpty && chat.failure == nil && chat.unavailable == nil {
                                 VStack(alignment: .leading, spacing: 8) {
                                     Text("What shall we work on?").font(.appSystem(size: 22, weight: .medium)).foregroundStyle(P.text)
                                     Text("Send a message to get started.").textStyle(.body).foregroundStyle(P.text3)
@@ -186,7 +189,8 @@ struct ChatPane: View {
                         }
                     }
                 }
-                if chat.contextSession == nil { dock(noticeLimit: max(100, geometry.size.height - promptHeight - 110 - (working ? 36 : 0)), popupLimit: max(80, min(300, geometry.size.height - promptHeight - 120)))
+                if chat.contextSession == nil && !store.canCompose(term) { readOnlyFooter }
+                if chat.contextSession == nil && store.canCompose(term) { dock(noticeLimit: max(100, geometry.size.height - promptHeight - 110 - (working ? 36 : 0)), popupLimit: max(80, min(300, geometry.size.height - promptHeight - 120)))
                     .layoutPriority(1) }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -194,10 +198,10 @@ struct ChatPane: View {
         .background(P.canvas)
         .clipped()
         .accessibilityLabel("Conversation with \(term.title)")
-        .modifier(FileDropZone(target: term, destination: .chat, highlightFromComposer: true))
-        .task(id: commandIdentity + "|\(slashRequested)") {
+        .modifier(FileDropZone(target: term, destination: .chat, highlightFromComposer: true, enabled: store.canCompose(term)))
+        .task(id: commandIdentity + "|\(slashRequested)|\(store.canCompose(term))") {
             commands.invalidate(commandIdentity)
-            if slashRequested { await commands.load(term, identity: commandIdentity, store: store) }
+            if store.canCompose(term) && slashRequested { await commands.load(term, identity: commandIdentity, store: store) }
         }
         .onChange(of: unit?.session_id) { _, _ in chat.selectDraft(term, store: store) }
         .onChange(of: commands.selected) { _, _ in chat.persistDraft() }
@@ -265,13 +269,37 @@ struct ChatPane: View {
         }
     }
 
+    private var readOnlyFooter: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let reason = chat.unavailable {
+                ErrorBlock(message: "Chat unavailable", hint: reason, command: "airship " + Shell.join(CLIArgs.full(chat.command, host: term.host)))
+            } else if let failure = chat.failure {
+                ErrorBlock(message: failure.error?.message ?? "Could not load conversation", hint: failure.error?.hint,
+                           command: "airship " + Shell.join(CLIArgs.full(chat.command, host: term.host)))
+            } else if chat.ended { Text("Conversation disconnected").textStyle(.caption).foregroundStyle(P.text2) }
+            HStack {
+                Text(unit?.isFinished == true ? "Finished conversation · read only" : "Agent conversation · read only").textStyle(.caption).foregroundStyle(P.text2)
+                Spacer()
+                if chat.unavailable != nil || chat.failure != nil || chat.ended {
+                    AButton("Retry", kind: .quiet, size: .sm) { Task { await chat.open(term, store: store) } }
+                }
+                AButton("Open Terminal", kind: .link, size: .sm) { store.terminalModes[term.id] = true }
+                if unit?.needsTakeover == true {
+                    AButton("Take over", kind: .secondary, size: .sm, help: Shortcuts.help("Enable typing for this agent conversation", .takeOver)) {
+                        store.takenOver.insert(store.takeoverKey(term))
+                    }
+                }
+            }
+        }.padding(.horizontal, Space.x24).padding(.vertical, Space.x12)
+    }
+
     private var promptHeight: CGFloat { Space.scaled(min(144, max(60, CGFloat(chat.draft.components(separatedBy: "\n").count) * 20 + 24))) }
     private var working: Bool { ["working", "starting", "refreshing"].contains(activity ?? "") }
     @State private var noticeHeight: CGFloat = 260
     private func dock(noticeLimit: CGFloat, popupLimit: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             FileTransferFeedback(target: term)
-            if !proposals.isEmpty || chat.dialog != nil || chat.dialogFailure != nil || chat.sendFailure != nil || chat.interruptFailure != nil || chat.queueFailure != nil || chat.attachmentFailure != nil || chat.failure != nil || chat.ended || (slashRequested && !slashOpen && commands.failure != nil) {
+            if !proposals.isEmpty || chat.dialog != nil || chat.dialogFailure != nil || chat.sendFailure != nil || chat.interruptFailure != nil || chat.queueFailure != nil || chat.attachmentFailure != nil || chat.unavailable != nil || chat.failure != nil || chat.ended || (slashRequested && !slashOpen && commands.failure != nil) {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) { notices(limit: noticeLimit) }
                         .padding(3)

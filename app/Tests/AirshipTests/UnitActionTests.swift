@@ -117,9 +117,9 @@ final class UnitActionTests: XCTestCase {
     }
     @MainActor func testPaletteStopAndCloseRunOnFirstActivation() async {
         let state = ShellState.shared
-        let hosts = state.collapsedHosts, parents = state.collapsedParents
-        defer { state.collapsedHosts = hosts; state.collapsedParents = parents }
-        state.collapsedHosts = []; state.collapsedParents = []
+        let hosts = state.collapsedHosts, parents = state.expandedParents
+        defer { state.collapsedHosts = hosts; state.expandedParents = parents }
+        state.collapsedHosts = []; state.expandedParents = []
         for closing in [false, true] {
             let s = AirshipStore(env: ["AIRSHIP_MOCK": "1"])
             let cli = UnitActionCLI([.success()]); s.cli = cli

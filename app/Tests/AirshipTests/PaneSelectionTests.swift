@@ -19,7 +19,7 @@ final class PaneSelectionTests: XCTestCase {
     @MainActor private func reset() {
         let shell = ShellState.shared
         shell.panel.id = nil; shell.panel.order = []; shell.panel.scrollers = [:]
-        shell.collapsedHosts = []; shell.collapsedParents = []; shell.openPanes = []
+        shell.collapsedHosts = []; shell.expandedParents = []; shell.openPanes = []
         shell.filterText = ""; shell.fieldFocused = false; shell.terminalFocused = false
     }
 

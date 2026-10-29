@@ -1273,7 +1273,7 @@ JSON schema: `airship schema unit`; data reference `#/$defs/data_ls`.
 | `--dead` | only dead and stopped units |
 ### `show`
 
-One unit in full.
+One unit in full, including observed exit status.
 
 ```text
 airship show <target>

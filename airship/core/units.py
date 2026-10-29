@@ -923,9 +923,11 @@ def peek(ctx, name: str, lines: int = 40, escapes: bool = False) -> dict:
 def show(ctx, name: str) -> dict:
     from . import history, decisions
     from .status import unit_json
-    u, _, act, obs = _snapshot(name)
+    u, pv, act, obs = _snapshot(name)
     ud = paths.unit_dir(name)
-    return {"unit": unit_json(u, act, obs), "spec": store.read_json(ud / "spec.json", {}),
+    st = state.get(name) or {}
+    return {"exit": pv.row.dead_status if pv and pv.row.pane_dead else st.get("exit"),
+            "finished": st.get("exited_seen"), "unit": unit_json(u, act, obs), "spec": store.read_json(ud / "spec.json", {}),
             "decisions": [decisions._public(d) for d in decisions.open_() if d.asker.get("unit") == name],
             "exec": store.read_json(ud / "exec.json", {}), "result": store.read_json(ud / "result.json", None),
             "paths": {"unit_dir": str(ud), "state": str(paths.unit_state(name)), "handoff": str(ud / "handoff.md"),

@@ -1,0 +1,33 @@
+{
+  "schema": "airship/v1",
+  "ok": true,
+  "command": "show",
+  "data": {
+    "unit": {
+      "name": "orphan",
+      "role": "agent",
+      "kind": "session",
+      "runtime": "codex",
+      "parent": "host-b:missing",
+      "activity": "idle",
+      "id": "host-a:orphan",
+      "host": "host-a",
+      "dir": "/workspace/project",
+      "session_id": "synthetic-orphan"
+    },
+    "spec": {
+      "argv": [
+        "make",
+        "check"
+      ]
+    },
+    "exec": {},
+    "result": null,
+    "exit": null,
+    "finished": null,
+    "paths": {},
+    "history": [],
+    "decisions": []
+  },
+  "warnings": []
+}

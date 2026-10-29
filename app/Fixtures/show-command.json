@@ -1,0 +1,34 @@
+{
+  "schema": "airship/v1",
+  "ok": true,
+  "command": "show",
+  "data": {
+    "unit": {
+      "name": "command",
+      "role": "lane",
+      "kind": "command",
+      "runtime": null,
+      "parent": "worker",
+      "activity": "working",
+      "started": -135,
+      "id": "host-a:command",
+      "host": "host-a",
+      "dir": "/workspace/project",
+      "session_id": "synthetic-command"
+    },
+    "spec": {
+      "argv": [
+        "make",
+        "check"
+      ]
+    },
+    "exec": {},
+    "result": null,
+    "exit": null,
+    "finished": null,
+    "paths": {},
+    "history": [],
+    "decisions": []
+  },
+  "warnings": []
+}

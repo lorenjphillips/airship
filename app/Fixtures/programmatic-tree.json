@@ -1,0 +1,92 @@
+{
+  "schema": "airship/v1",
+  "ok": true,
+  "command": "ls",
+  "data": {
+    "units": [
+      {
+        "name": "coordinator",
+        "role": "orchestrator",
+        "kind": "session",
+        "runtime": "codex",
+        "activity": "working",
+        "id": "host-a:coordinator",
+        "host": "host-a",
+        "dir": "/workspace/project",
+        "session_id": "synthetic-coordinator"
+      },
+      {
+        "name": "worker",
+        "role": "agent",
+        "kind": "session",
+        "runtime": "codex",
+        "parent": "coordinator",
+        "activity": "working",
+        "id": "host-a:worker",
+        "host": "host-a",
+        "dir": "/workspace/project",
+        "session_id": "synthetic-worker"
+      },
+      {
+        "name": "command",
+        "role": "lane",
+        "kind": "command",
+        "runtime": null,
+        "parent": "worker",
+        "activity": "working",
+        "started": -135,
+        "id": "host-a:command",
+        "host": "host-a",
+        "dir": "/workspace/project",
+        "session_id": "synthetic-command"
+      },
+      {
+        "name": "finished",
+        "role": "lane",
+        "kind": "runner",
+        "runtime": "codex",
+        "parent": "coordinator",
+        "activity": "done",
+        "result": {
+          "status": "done",
+          "summary": "Updated the retry checks",
+          "commits": [
+            "abc1234"
+          ],
+          "links": [
+            {
+              "label": "PR #42",
+              "url": "https://example.com/pull/42"
+            }
+          ],
+          "blocked": [
+            "BLOCKED: waiting for review"
+          ],
+          "assumed": [
+            "ASSUMED(Use the existing retry limit.)"
+          ],
+          "denied": [
+            "deploy --production"
+          ]
+        },
+        "id": "host-a:finished",
+        "host": "host-a",
+        "dir": "/workspace/project",
+        "session_id": "synthetic-finished"
+      },
+      {
+        "name": "orphan",
+        "role": "agent",
+        "kind": "session",
+        "runtime": "codex",
+        "parent": "host-b:missing",
+        "activity": "idle",
+        "id": "host-a:orphan",
+        "host": "host-a",
+        "dir": "/workspace/project",
+        "session_id": "synthetic-orphan"
+      }
+    ]
+  },
+  "warnings": []
+}

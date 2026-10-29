@@ -21,6 +21,7 @@ import Foundation
         defer { prefs.removePersistentDomain(forName: suite) }
         let runner = AttachmentRunner()
         let store = AirshipStore(env: [:], runner: runner, preferences: prefs)
+        store.frames["box-a"] = HostStatus(id: "box-a", units: [Unit(name: "first", role: "agent", runtime: "stub", activity: "idle")])
         let chat = store.chat
         func finishSend() async {
             for _ in 0..<1000 where runner.pending == nil { await Task.yield() }

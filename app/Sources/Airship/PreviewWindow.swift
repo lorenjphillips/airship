@@ -32,7 +32,11 @@ import AppKit
         @MainActor func unit(_ s: AirshipStore, _ name: String) -> (String, Unit)? { s.units.first { $0.1.name == name } ?? s.units.first }
         @MainActor func firstHost(_ s: AirshipStore) -> String { s.hosts.first ?? "studio" }
         @MainActor func openUnit(_ s: AirshipStore, _ name: String) {
-            if let (h, u) = unit(s, name) { ShellState.shared.activate(RowID.unit(host: h, name: u.displayName).key, s, focusTerminal: false) }
+            if let (h, u) = unit(s, name) {
+                ShellState.shared.activate(RowID.unit(host: h, name: u.displayName).key, s, focusTerminal: false)
+                // Existing composer/approval scenes model an operator who has taken over.
+                if u.needsTakeover, let target = s.terminal { s.takenOver.insert(s.takeoverKey(target)) }
+            }
         }
         @MainActor func clearUnits(_ s: AirshipStore) {
             for id in s.frames.keys {
@@ -187,6 +191,22 @@ import AppKit
                     await s.historySearch.run(store: s)
                 }
             }) { s in AnyView(HistorySearchSheet(search: s.historySearch).environment(s)) }
+        }
+        let programmaticScreens: [Screen] = ["tree", "command", "finished", "running", "takeover", "unavailable"].map { state in
+            Screen(name: "programmatic-" + state, kind: .window, note: "Synthetic programmatic session " + state, prepare: { s in
+                let response = await s.cli.run(["programmatic-tree"], host: nil)
+                let host = firstHost(s)
+                s.frames[host]?.units = response.data?["units"]?.decode([Unit].self)
+                ShellState.shared.expandedParents = state == "tree" ? [host + ":coordinator", host + ":worker"] : []
+                let name = state == "command" ? "command" : state == "finished" ? "finished" : state == "tree" ? "coordinator" : "worker"
+                if state == "unavailable" {
+                    (s.cli as? MockCLI)?.useChatResponse("transcript", .success(.object(["events": .array([]), "reason": .string("transcript_missing")])))
+                }
+                if let (h, u) = unit(s, name) {
+                    ShellState.shared.activate(RowID.unit(host: h, name: u.displayName).key, s, focusTerminal: false)
+                }
+                if state == "takeover", let target = s.terminal { s.takenOver.insert(s.takeoverKey(target)) }
+            }) { s in AnyView(RootView().environment(s)) }
         }
         let staticScreens: [Screen] = [
             Screen(name: "chat-find-context", kind: .window, note: "Read-only historical anchor with native message formatting", prepare: { s in
@@ -488,7 +508,7 @@ import AppKit
         }
         // Grouped sums keep this closure within the type checker's budget.
         let featureScreens: [Screen] = commandScreens + chatWorkScreens + attachmentScreens + findScreens + searchScreens
-        return signInScreens + blockedScreens + featureScreens + staticScreens + themeScreens
+        return programmaticScreens + signInScreens + blockedScreens + featureScreens + staticScreens + themeScreens
     }()
 
     static func screen(named name: String) -> Screen? { screens.first { $0.name == name } }

@@ -126,9 +126,11 @@ struct FileDropZone: ViewModifier {
     let destination: FileDestination
     var preview = false
     var highlightFromComposer = false
+    var enabled = true
     @State private var targeted = false
     func body(content: Content) -> some View {
         content.onDrop(of: FileDropProviders.types, isTargeted: $targeted) { providers in
+            guard enabled else { return false }
             Task {
                 let urls = await FileDropProviders.urls(from: providers)
                 let images = destination == .chat ? await FileDropProviders.imageData(from: providers) : []
@@ -141,7 +143,7 @@ struct FileDropZone: ViewModifier {
         }
         .onDisappear { if highlightFromComposer && store.fileDropHover == target.id { store.fileDropHover = nil } }
         .overlay {
-            if targeted || preview || (highlightFromComposer && store.fileDropHover == target.id) {
+            if enabled && (targeted || preview || (highlightFromComposer && store.fileDropHover == target.id)) {
                 RoundedRectangle(cornerRadius: 8).strokeBorder(P.accent, lineWidth: 2)
                     .padding(3).overlay(alignment: .top) {
                         Text("Add files to \(target.title)").textStyle(.captionMedium).foregroundStyle(P.accentText)

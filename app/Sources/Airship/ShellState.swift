@@ -82,7 +82,7 @@ enum RowID: Hashable {
     var terminalAutofocus = true
     /// Collapsed host sections, collapsed orchestrators and expanded "Other Terminals" groups in the sidebar.
     var collapsedHosts: Set<String> = []
-    var collapsedParents: Set<String> = []
+    var expandedParents: Set<String> = []
     var openPanes: Set<String> = []
     weak var mainWindow: NSWindow?
 

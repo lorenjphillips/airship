@@ -1,0 +1,76 @@
+{
+  "schema": "airship/v1",
+  "ok": true,
+  "command": "show",
+  "data": {
+    "unit": {
+      "name": "finished",
+      "role": "lane",
+      "kind": "runner",
+      "runtime": "codex",
+      "parent": "coordinator",
+      "activity": "done",
+      "result": {
+        "status": "done",
+        "summary": "Updated the retry checks",
+        "commits": [
+          "abc1234"
+        ],
+        "links": [
+          {
+            "label": "PR #42",
+            "url": "https://example.com/pull/42"
+          }
+        ],
+        "blocked": [
+          "BLOCKED: waiting for review"
+        ],
+        "assumed": [
+          "ASSUMED(Use the existing retry limit.)"
+        ],
+        "denied": [
+          "deploy --production"
+        ]
+      },
+      "id": "host-a:finished",
+      "host": "host-a",
+      "dir": "/workspace/project",
+      "session_id": "synthetic-finished"
+    },
+    "spec": {
+      "argv": [
+        "make",
+        "check"
+      ]
+    },
+    "exec": {},
+    "result": {
+      "status": "done",
+      "summary": "Updated the retry checks",
+      "commits": [
+        "abc1234"
+      ],
+      "links": [
+        {
+          "label": "PR #42",
+          "url": "https://example.com/pull/42"
+        }
+      ],
+      "blocked": [
+        "BLOCKED: waiting for review"
+      ],
+      "assumed": [
+        "ASSUMED(Use the existing retry limit.)"
+      ],
+      "denied": [
+        "deploy --production"
+      ]
+    },
+    "exit": 0,
+    "finished": null,
+    "paths": {},
+    "history": [],
+    "decisions": []
+  },
+  "warnings": []
+}

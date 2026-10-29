@@ -26,6 +26,7 @@ final class FileDropTests: XCTestCase {
         // Injection disables durable drafts, notifications and recovery-file writes.
         let store = AirshipStore(env: mock ? ["AIRSHIP_MOCK": "1"] : [:], runner: runner)
         store.inventory = [InventoryHost(id: "studio", local: local)]
+        store.frames["studio"] = HostStatus(id: "studio", units: [Unit(name: "worker", role: "agent", runtime: "stub", activity: "idle")])
         let target = TermTarget(host: "studio", target: "worker", title: "worker")
         store.openTerminal(target.host, target.target)
         return (store, runner, target)

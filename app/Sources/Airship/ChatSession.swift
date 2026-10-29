@@ -234,7 +234,7 @@ import Observation
         } else { dialogFailure = result }
     }
     func send(_ target: TermTarget, store: AirshipStore) {
-        guard store.historyHit == nil, contextSession == nil, draftTarget == target.id, !loading, !sending, store.sessions[target.id]?.busy != true, store.chatVisible, store.terminal?.id == target.id, (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !draftAttachments.isEmpty) else { return }
+        guard store.canCompose(target), store.historyHit == nil, contextSession == nil, draftTarget == target.id, !loading, !sending, store.sessions[target.id]?.busy != true, store.chatVisible, store.terminal?.id == target.id, (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !draftAttachments.isEmpty) else { return }
         guard !draft.hasPrefix("/") || composerCommands.isReady(for: ComposerCommands.identity(target, store: store)) else { return }
         let original = draft, originalAttachments = draftAttachments, activeTarget = target.id
         let command = ComposerMatch.command(draft, in: composerCommands.rows)
@@ -271,7 +271,7 @@ import Observation
         }
     }
     func interrupt(_ target: TermTarget, store: AirshipStore) {
-        guard contextSession == nil, !interrupting, store.terminal?.id == target.id else { return }
+        guard store.canCompose(target), contextSession == nil, !interrupting, store.terminal?.id == target.id else { return }
         interrupting = true; interruptFailure = nil
         Task {
             let result = await store.cli.run(["interrupt", target.target], host: target.host)
@@ -291,7 +291,7 @@ import Observation
     }
     func queue(_ unit: Unit?) -> MessageQueue { queueOverride ?? unit?.queue ?? MessageQueue() }
     func changeQueue(_ action: String, message: QueuedMessage? = nil, order: [String] = [], revision: Int? = nil, target: TermTarget, store: AirshipStore) {
-        guard !queueBusy else { return }
+        guard store.canCompose(target), !queueBusy else { return }
         let unit = store.units.first { $0.0 == target.host && $0.1.displayName == target.target }?.1
         let snapshot = queue(unit)
         let args = ["queue", action, target.target] + (action == "reorder" ? order : [message?.id ?? ""])

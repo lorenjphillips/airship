@@ -5,7 +5,7 @@ import AppKit
 
 /// The window's source list: Needs You, Moves and History, then one collapsible section per host with its
 /// units (lanes nested under the orchestrator that started them) and its other panes. Selecting a row drives
-/// the detail: a unit or pane opens its terminal, a page shows that page.
+/// the detail: units open their native conversation or lane detail, panes open Terminal, pages show that page.
 struct SidebarView: View {
     @Environment(AirshipStore.self) private var store
     @State private var shell = ShellState.shared
@@ -91,29 +91,14 @@ struct SidebarView: View {
 
 // MARK: Order
 
-/// One unit in the sidebar and the units it started (`parent`), shown nested under it.
-struct SidebarNode: Identifiable {
-    let unit: Unit
-    var children: [Unit]
-    var id: String { unit.displayName }
-}
-
 @MainActor enum SidebarTree {
-    static let roles = ["orchestrator", "lane", "agent"]
-
-    /// A host's units in sidebar order: each orchestrator followed by the units it started, then the remaining
-    /// lanes and agents, each group by name. While the search holds text the tree flattens to the matches.
-    static func nodes(_ host: String, _ s: AirshipStore) -> [SidebarNode] {
-        let units = (s.frames[host]?.units ?? []).filter { roles.contains($0.roleName) }
-        if s.filterActive { return byRole(units.filter { s.matchesFilter($0.displayName) }).map { SidebarNode(unit: $0, children: []) } }
-        let orchestrators = units.filter { $0.roleName == "orchestrator" }.sorted { $0.displayName < $1.displayName }
-        let names = Set(orchestrators.map(\.displayName))
-        func parent(_ u: Unit) -> String? { u.roleName == "orchestrator" ? nil : u.parent.flatMap { names.contains($0) ? $0 : nil } }
-        var nodes = orchestrators.map { o in SidebarNode(unit: o, children: byRole(units.filter { parent($0) == o.displayName })) }
-        nodes += byRole(units.filter { $0.roleName != "orchestrator" && parent($0) == nil }).map { SidebarNode(unit: $0, children: []) }
-        return nodes
+    static func tree(_ host: String, _ s: AirshipStore) -> SessionTree {
+        SessionTree(units: s.frames[host]?.units ?? [], host: host)
     }
-
+    static func rows(_ host: String, _ s: AirshipStore) -> [SessionTree.Row] {
+        tree(host, s).rows(expanded: ShellState.shared.expandedParents,
+                          matching: s.filterActive ? { s.matchesFilter($0.displayName) } : nil)
+    }
     static func disclose(_ expanded: Bool, _ s: AirshipStore) -> Bool {
         let shell = ShellState.shared
         switch shell.selection {
@@ -121,13 +106,14 @@ struct SidebarNode: Identifiable {
             if expanded { shell.collapsedHosts.remove(host) } else { shell.collapsedHosts.insert(host) }
             return true
         case .unit(let host, let name)?:
-            if let node = nodes(host, s).first(where: { $0.unit.displayName == name }), !node.children.isEmpty {
+            if let row = rows(host, s).first(where: { $0.unit.displayName == name }), row.childCount > 0,
+               expanded || shell.expandedParents.contains(host + ":" + name) {
                 let key = host + ":" + name
-                if expanded { shell.collapsedParents.remove(key) } else { shell.collapsedParents.insert(key) }
+                if expanded { shell.expandedParents.insert(key) } else { shell.expandedParents.remove(key) }
                 return true
             }
-            if !expanded, let parent = nodes(host, s).first(where: { $0.children.contains { $0.displayName == name } }) {
-                shell.activate(RowID.unit(host: host, name: parent.unit.displayName).key, s, focusTerminal: false)
+            if !expanded, let parent = tree(host, s).parent(of: name) {
+                shell.activate(RowID.unit(host: host, name: parent).key, s, focusTerminal: false)
                 return true
             }
         case .pane(let host, _)?:
@@ -137,31 +123,16 @@ struct SidebarNode: Identifiable {
         }
         return false
     }
-
-    static func byRole(_ units: [Unit]) -> [Unit] {
-        roles.flatMap { r in units.filter { $0.roleName == r }.sorted { $0.displayName < $1.displayName } }
-    }
-
-    /// Units in visual order across hosts, as the rows show them (collapsed sections and parents hide theirs).
     static func visibleUnits(_ s: AirshipStore) -> [(String, Unit)] {
-        let shell = ShellState.shared
-        return s.hosts.flatMap { host -> [(String, Unit)] in
-            guard !shell.collapsedHosts.contains(host) else { return [] }
-            return nodes(host, s).flatMap { n in
-                [(host, n.unit)] + (shell.collapsedParents.contains(host + ":" + n.unit.displayName) ? [] : n.children.map { (host, $0) })
-            }
+        s.hosts.flatMap { host in
+            ShellState.shared.collapsedHosts.contains(host) && !s.filterActive ? [] : rows(host, s).map { (host, $0.unit) }
         }
     }
-
-    /// Every unit and pane row in visual order (`RowID.key` strings), for ↑ ↓ through the selection.
     static func order(_ s: AirshipStore) -> [String] {
         let shell = ShellState.shared
         return s.hosts.flatMap { host -> [String] in
             guard !shell.collapsedHosts.contains(host) || s.filterActive else { return [] }
-            let units = nodes(host, s).flatMap { node in
-                [node.unit] + (shell.collapsedParents.contains(host + ":" + node.unit.displayName) && !s.filterActive ? [] : node.children)
-            }
-            var keys = units.map { RowID.unit(host: host, name: $0.displayName).key }
+            var keys = rows(host, s).map { RowID.unit(host: host, name: $0.unit.displayName).key }
             if shell.openPanes.contains(host) || s.filterActive {
                 keys += (s.frames[host]?.other ?? []).filter { s.matchesFilter($0.title) }.map { RowID.pane(host: host, ref: $0.paneRef).key }
             }
@@ -191,23 +162,8 @@ struct SidebarHostSection: View {
             if status == nil {
                 HStack(spacing: 6) { ProgressView().controlSize(.small); Text("Loading…").foregroundStyle(P.text2) }
             } else {
-                ForEach(SidebarTree.nodes(host, store)) { node in
-                    if node.children.isEmpty {
-                        unitRow(node.unit)
-                    } else {
-                        let key = host + ":" + node.unit.displayName
-                        unitRow(node.unit)
-                            .overlay(alignment: .trailing) {
-                                SidebarDisclosure(open: !shell.collapsedParents.contains(key), label: node.unit.displayName) {
-                                    if !shell.collapsedParents.insert(key).inserted { shell.collapsedParents.remove(key) }
-                                }.padding(.trailing, 36)
-                            }
-                            .onKeyPress(.leftArrow) { shell.collapsedParents.insert(key); return .handled }
-                            .onKeyPress(.rightArrow) { shell.collapsedParents.remove(key); return .handled }
-                        if !shell.collapsedParents.contains(key) || store.filterActive {
-                            ForEach(node.children, id: \.displayName) { unitRow($0, child: true) }
-                        }
-                    }
+                ForEach(SidebarTree.rows(host, store), id: \.unit.displayName) { row in
+                    unitRow(row)
                 }
                 ForEach(arriving(status), id: \.id) { move in
                     Label {
@@ -232,10 +188,11 @@ struct SidebarHostSection: View {
         }
     }
 
-    private func unitRow(_ unit: Unit, child: Bool = false) -> some View {
+    private func unitRow(_ row: SessionTree.Row) -> some View {
+        let unit = row.unit
         let key = RowID.unit(host: host, name: unit.displayName).key
-        return UnitSidebarRow(host: host, unit: unit)
-            .padding(.leading, child ? 16 : 0)
+        return UnitSidebarRow(host: host, unit: unit, childCount: row.childCount)
+            .padding(.leading, CGFloat(row.depth) * 16)
             .modifier(ASidebarRow(selected: ShellState.shared.shownKey(store) == key)).tag(key).id(key)
     }
 
@@ -405,6 +362,7 @@ struct UnitSidebarRow: View {
     @Environment(AirshipStore.self) private var store
     let host: String
     let unit: Unit
+    var childCount = 0
     @State private var details = false
 
     private var rowID: RowID { .unit(host: host, name: unit.displayName) }
@@ -420,7 +378,14 @@ struct UnitSidebarRow: View {
                     .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                     .foregroundStyle(stale ? AnyShapeStyle(P.text2) : AnyShapeStyle(P.text))
                 Spacer(minLength: 24)
-                if let index, index < 9 {
+                // ASSUMED(The minimal tree keeps activity dots and plain counts instead of aggregate status chips.)
+                if childCount > 0 {
+                    Text(String(childCount)).font(.appSystem(size: 11)).monospacedDigit().foregroundStyle(P.text3)
+                    SidebarDisclosure(open: ShellState.shared.expandedParents.contains(host + ":" + unit.displayName), label: unit.displayName) {
+                        let key = host + ":" + unit.displayName
+                        if !ShellState.shared.expandedParents.insert(key).inserted { ShellState.shared.expandedParents.remove(key) }
+                    }
+                } else if let index, index < 9 {
                     Text("⌘\(index + 1)").font(.appSystem(size: 11)).foregroundStyle(P.text2)
                 } else if attention > 0 {
                     AttentionBadge(count: attention)
@@ -630,6 +595,7 @@ struct PaneSidebarRow: View {
     @Environment(AirshipStore.self) private var store
     let host: String
     let pane: OtherPane
+    var childCount = 0
     @State private var details = false
 
     private var key: String { RowID.pane(host: host, ref: pane.paneRef).key }

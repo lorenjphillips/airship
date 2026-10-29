@@ -26,6 +26,7 @@ import XCTest
             for close in [false, true] {
                 let runner = DeferredChatCLI()
                 let store = AirshipStore(env: ["AIRSHIP_MOCK": "1"], runner: runner)
+                store.frames["studio"] = HostStatus(id: "studio", units: [Unit(name: "worker", role: "agent", runtime: "stub", activity: "idle")])
                 store.openTerminal("studio", "worker")
                 store.chat.draft = "Original"
                 store.chat.send(store.terminal!, store: store)

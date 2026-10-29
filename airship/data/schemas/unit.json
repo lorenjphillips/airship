@@ -1013,6 +1013,8 @@
     "data_show": {
       "type": "object",
       "properties": {
+        "exit": {"type": ["integer", "null"], "description": "Observed pane exit status, or null when unavailable."},
+        "finished": {"type": ["number", "null"], "description": "First observed exit time in epoch seconds, when recorded."},
         "unit": {
           "$ref": "#/$defs/unit"
         },

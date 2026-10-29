@@ -41,6 +41,10 @@ class FixtureTests(unittest.TestCase):
             "host-show": "host show", "move-show": "move show",
             "move-check": "move check", "move-check-dest": "move check",
         }
+        commands["programmatic-tree"] = "ls"
+        commands["peek-command"] = "peek"
+        for name in ("coordinator", "worker", "command", "finished", "orphan"):
+            commands["show-" + name] = "show"
         for kind in ("login", "trust", "bypass_confirm", "picker"):
             commands["dialog-" + kind] = "dialog"
         commands["runtimes-sign-in-status"] = "runtimes sign-in-status"

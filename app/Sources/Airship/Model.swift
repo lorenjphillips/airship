@@ -347,6 +347,8 @@ struct Unit: Codable, Equatable, Identifiable {
     var name: String?
     var host: String?
     var role: String?
+    var kind: String?
+    var result: JSONValue?
     var caps: UnitCaps?
     var runtime: String?
     var server: String?
