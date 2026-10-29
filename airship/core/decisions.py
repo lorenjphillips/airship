@@ -68,7 +68,22 @@ def ask(ctx, question: str, rec: str, options: list[str], context: str, as_label
 
 
 def open_() -> list[Decision]:
-    return [d for d in _all() if d.status in ("open", "moving")]
+    return [d for d in _all() if d.status in ("open", "moving", "delivery_unknown")]
+
+
+def _is_unknown(d):
+    return d.status == "delivery_unknown" or d.status == "moving" and d.moving_from_status == "delivery_unknown"
+
+
+def _unknown(d):
+    return errors.not_ready("Answer delivery is unknown; it will never be replayed automatically",
+                            "decision_delivery_unknown", hint=_delivery_hint(d),
+                            data={"decision": _public(d), "delivery": "delivery_unknown"})
+
+
+def _delivery_hint(d):
+    return ("Check Terminal for " + d.asker.get("unit", "the asker") +
+            "; then close this record with airship decisions resolve " + d.id + " --operator --host " + d.host)
 
 
 def get(id: str) -> Decision:
@@ -85,6 +100,8 @@ def answer(ctx, id: str, text: str | None = None, accept: bool = False, choose: 
             raise errors.usage("choose exactly one of --text, --accept or --choose")
         with _lock():
             d = get(id)
+            if _is_unknown(d):
+                raise _unknown(d)
             if d.status == "moving":
                 raise errors.not_ready("decision is moving", "decision_moving")
             if d.status != "open":
@@ -113,6 +130,8 @@ def answer(ctx, id: str, text: str | None = None, accept: bool = False, choose: 
         from . import delivery
         name = d.asker["unit"]
         delivery.deliver_answers(name, pending_answers(name))
+        if _is_unknown(get(id)):
+            raise _unknown(get(id))
         result = "sent" if get(id).delivered else "queued"
         if result == "queued":
             try:
@@ -127,6 +146,8 @@ def accept_all(ctx, ids: list[str] | None = None, asker: str | None = None) -> d
     policy.require_operator(ctx, True)
     accepted, skipped = [], []
     for d in open_():
+        if _is_unknown(d):
+            continue
         if ids is not None and d.id not in ids or asker and _asker_key(d.asker)[1] != asker:
             continue
         try:
@@ -164,14 +185,38 @@ def _claim(unit: str, via: str, ids=None) -> list[Decision]:
     with _lock():
         ds = [d for d in pending_answers(unit) if ids is None or d.id in ids]
         for d in ds:
-            mark_delivered(d.id, via)
+            if via == "send":
+                # Persist uncertainty before any possible native input, including
+                # process death. Only a confirmed send may turn this into delivered.
+                d.status, d.delivered = "delivery_unknown", False
+                d.delivered_at, d.delivered_via = util.now(), via
+                _write(d)
+            else:
+                mark_delivered(d.id, via)
         return ds
 
 
-def _revert(ds):
+def _confirm(ds):
     with _lock():
         for old in ds:
             d = get(old.id)
+            if d.status == "delivery_unknown":
+                d.status, d.delivered = "answered", True
+                d.delivered_at = util.now()
+                _write(d)
+
+
+def _revert(ds, *, input_attempted=False, error=None):
+    with _lock():
+        for old in ds:
+            d = get(old.id)
+            if d.status != "delivery_unknown":
+                continue
+            if input_attempted:
+                d.delivery_error = error
+                _write(d)
+                continue
+            d.status = "answered"
             d.delivered, d.delivered_at, d.delivered_via = False, None, None
             _write(d)
 
@@ -180,7 +225,7 @@ def park(unit: str, move_id: str) -> list[str]:
     ids = []
     with _lock():
         for d in _all():
-            if d.asker.get("kind") == "unit" and d.asker.get("unit") == unit and (d.status == "open" or d.status == "answered" and not d.delivered):
+            if d.asker.get("kind") == "unit" and d.asker.get("unit") == unit and (d.status in ("open", "delivery_unknown") or d.status == "answered" and not d.delivered):
                 d.moving_from_status, d.status, d.moving_to = d.status, "moving", move_id
                 _write(d)
                 ids.append(d.id)
@@ -222,6 +267,10 @@ def wait(id: str, timeout: float) -> Decision:
     while True:
         with _lock():
             d = get(id)
+            if _is_unknown(d):
+                raise _unknown(d)
+            if d.status == "resolved":
+                return d
             if d.status == "answered":
                 if d.delivery == "poll":
                     mark_delivered(id, "poll")
@@ -236,6 +285,7 @@ def wait(id: str, timeout: float) -> Decision:
 def _public(d):
     from . import state, history
     d.age_s = max(0, util.now() - d.created)
+    d.delivery_hint = _delivery_hint(d) if _is_unknown(d) else None
     if d.asker.get("kind") == "unit":
         name = d.asker["unit"]
         d.asker_live = bool(state.get(name)) or bool(history.records(name=name))
@@ -246,7 +296,8 @@ def _prune(cfg):
     cutoff = util.now() - notify._conf(cfg, "decisions.keep_days", 90) * 86400
     with _lock():
         for d in _all():
-            if d.status == "answered" and d.delivered and (d.answered or d.created) < cutoff:
+            if ((d.status == "answered" and d.delivered and (d.answered or d.created) < cutoff)
+                    or (d.status == "resolved" and (d.resolved_at or d.created) < cutoff)):
                 paths.decision_file(d.id).unlink()
 
 
@@ -264,7 +315,7 @@ def cmd_answer(ctx: Ctx, a: argparse.Namespace) -> dict:
 
 
 def cmd_decisions_ls(ctx: Ctx, a: argparse.Namespace) -> dict:
-    ds = _all() if a.status == "all" else [d for d in _all() if d.status == "answered"] if a.status == "answered" else open_()
+    ds = _all() if a.status == "all" else open_() if a.status == "open" else [d for d in _all() if d.status == a.status]
     return {"decisions": [_public(d) for d in ds if not a.asker or _asker_key(d.asker)[1] == a.asker]}
 
 
@@ -274,3 +325,34 @@ def cmd_decisions_get(ctx: Ctx, a: argparse.Namespace) -> dict:
         mark_delivered(d.id, "poll")
         d = get(d.id)
     return {"decision": _public(d)}
+
+
+def cmd_decisions_resolve(ctx: Ctx, a: argparse.Namespace) -> dict:
+    policy.require_operator(ctx, a.operator)
+    try:
+        # Match the delivery lock order and do not close a live input attempt.
+        d = get(a.id)
+        name = d.asker.get("unit")
+        with store.locked(store.lock_path(paths.unit_state(name))) if name else _lock():
+            from . import state
+            active = ((state.get(name) or {}).get("delivery_claim") or {}) if name else {}
+            if active and util.now_f() - active.get("at", 0) < 120:
+                raise errors.not_ready("answer delivery is still in progress", "busy")
+            with _lock():
+                d = get(a.id)
+                if d.status == "moving":
+                    raise errors.not_ready("decision is moving; resolve after the move", "decision_moving")
+                if d.status not in ("delivery_unknown", "resolved"):
+                    raise errors.not_ready("decision has no uncertain delivery to resolve", "decision_not_unknown")
+                if d.status != "resolved":
+                    d.status, d.resolved_at = "resolved", util.now()
+                    if not ctx.dry_run:
+                        if active:
+                            # A paused sender must fail its token check if it resumes.
+                            state.update(name, delivery_claim={})
+                        _write(d)
+        policy.audit(ctx, "decisions resolve", {"id": a.id}, "ok")
+        return {"decision": _public(d)}
+    except errors.AirshipError as e:
+        policy.audit(ctx, "decisions resolve", {"id": a.id}, e.code)
+        raise

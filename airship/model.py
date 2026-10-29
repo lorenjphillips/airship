@@ -35,7 +35,7 @@ WEIGHTS: tuple[str, ...] = ("light", "heavy")
 BLOCKED_KINDS: tuple[str, ...] = ("permission", "question", "bypass_confirm", "trust", "login",
                                   "picker")
 CHECK_LEVELS: tuple[str, ...] = ("pass", "info", "warn", "wait", "fail")
-DECISION_STATUSES: tuple[str, ...] = ("open", "answered", "moving")
+DECISION_STATUSES: tuple[str, ...] = ("open", "answered", "moving", "delivery_unknown", "resolved")
 DELIVERY_CHANNELS: tuple[str, ...] = ("send", "hook_stop", "hook_session_start", "tick", "poll")
 WAIT_CONDITIONS: tuple[str, ...] = ("idle", "ready", "exited", "needs_you", "answered")
 
@@ -409,6 +409,9 @@ class Decision(JsonMixin):
     asker_live: bool | None = None
     age_s: int | None = None
     action: dict[str, Any] | None = None
+    delivery_error: dict[str, Any] | None = None
+    delivery_hint: str | None = None
+    resolved_at: int | None = None
 
 
 @dataclass(slots=True)

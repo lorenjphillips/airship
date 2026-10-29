@@ -234,6 +234,8 @@ The sidebar's first page (badge = open items) and the detail when nothing else i
   - `dialog_changed` refreshes the card in place.
 - `login` offers the shared per-host runtime sign-in flow and keeps Open Terminal as a fallback. `trust` continues in Terminal.
 
+Uncertain decision answers (`delivery_unknown`) remain in Needs You and the asker’s Chat. Show the saved answer, “Answer delivery unknown” and a “Check Terminal” hint. Replace answer options and reply fields with the existing compact Open Terminal and Mark resolved controls. Resolution calls `decisions resolve <id> --operator`, sends no input and never asserts receipt. Unknown cards have no answer shortcuts; Accept All and queued move-answer retries exclude them. Failures retain their message, hint and copyable resolve command.
+
 ### 6.4 Other Terminals
 - **"Other Terminals · N"** is a collapsed disclosure under the host's units. Rows come from `host.other[]`. Help reads “Terminal sessions on <host label> outside Airship. Select a row to attach.” A single row click explicitly activates its host and pane reference while retaining the native List selection. ↑/↓ follows the visible per-host order (units, then expanded terminal rows); Return attaches and focuses the terminal.
 - Pane targets always open Terminal, including after a saved Chat mode or a feed refresh that replaces, reorders or temporarily omits `other[]`. Re-selecting the same pane restores Terminal. Chat / Terminal and the conversation shortcuts are unavailable for pane targets. Closing the detail only detaches.

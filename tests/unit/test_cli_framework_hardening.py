@@ -86,6 +86,9 @@ class TestCLIHardening(Isolated):
         with mock.patch.object(transport, "fanout", return_value=responses), mock.patch.object(transport, "call", return_value=Envelope("decisions get", "box-a", data={})) as call:
             self.assertTrue(self.dispatch("decisions", "get", id_).ok)
             self.assertEqual(call.call_args.args[1], "box-a")
+            self.assertTrue(self.dispatch("decisions", "resolve", id_, "--operator").ok)
+            self.assertEqual(call.call_args.args[1], "box-a")
+            self.assertIn("resolve", call.call_args.args[2])
 
     def test_fanout_catalog_commands_keep_partial_rows(self):
         for command, field in ((["models", "ls"], "hosts"), (["history", "ls"], "records"), (["decisions", "ls"], "decisions"), (["move", "ls"], "moves"), (["reap"], "reaped")):

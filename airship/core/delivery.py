@@ -119,7 +119,8 @@ def _release(unit, claimed):
 
 
 def revert(unit: str, claim: dict) -> None:
-    decisions._revert(claim.get("decisions", []))
+    decisions._revert(claim.get("decisions", []), input_attempted=claim.get("input_attempted", False),
+                      error=claim.get("error"))
     _release(unit, claim)
 
 
@@ -262,15 +263,21 @@ def deliver_answers(name: str, ds: list) -> list[str]:
         if not claimed["decisions"]:
             return []
         _emit(u, "\n".join(decisions.answer_message(d) for d in claimed["decisions"]), claimed)
+        decisions._confirm(claimed["decisions"])
         return [d.id for d in claimed["decisions"]]
     except errors.AirshipError as e:
         if claimed:
+            claimed["error"] = e.to_json()
             revert(name, claimed)
         util.log(f"answer delivery {name}: {e.code}")
         return []
-    except Exception:
+    except Exception as e:
         if claimed:
+            claimed["error"] = errors.internal("native answer delivery failed").to_json()
             revert(name, claimed)
+            if claimed.get("input_attempted"):
+                util.log(f"answer delivery {name}: {type(e).__name__}")
+                return []
         raise
     finally:
         if claimed:

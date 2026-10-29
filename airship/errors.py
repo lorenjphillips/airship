@@ -46,7 +46,7 @@ CODES: dict[str, tuple[str, ...]] = {
         "busy", "dialog_open", "draft_in_input", "not_running", "not_submitted", "starting",
         "refreshing", "unit_moving", "decision_moving", "idle_timeout", "blocked_wait",
         "move_cancelled", "dialog_changed", "dialog_closed", "dialog_unconfirmed", "dialog_unanswerable", "timeout", "not_answered", "sign_in_changed",
-        "queue_changed", "queue_delivering", "interrupt_timeout",
+        "queue_changed", "queue_delivering", "interrupt_timeout", "decision_delivery_unknown", "decision_not_unknown",
     ),
     "refused": (
         "operator_only", "lane_cannot_ask", "ask_cap", "ask_cap_host", "answer_forgery",

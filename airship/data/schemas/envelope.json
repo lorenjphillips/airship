@@ -151,6 +151,8 @@
             "queue_changed",
             "queue_delivering",
             "interrupt_timeout",
+            "decision_delivery_unknown",
+            "decision_not_unknown",
             "operator_only",
             "lane_cannot_ask",
             "ask_cap",

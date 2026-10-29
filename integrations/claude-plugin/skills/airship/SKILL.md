@@ -60,7 +60,7 @@ No tiers. Use `--effort`.
   File a decision for the operator.
 - `airship decisions get <id> [--wait S]`
   One decision (with --wait: poll until answered).
-- `airship decisions ls [--status open|answered|all] [--asker A]`
+- `airship decisions ls [--status open|answered|delivery_unknown|resolved|all] [--asker A]`
   The decisions inbox.
 - `airship move check <target> --to HOST|auto|all [--when idle|now] [--leave ID,…] [--fresh]`
   Read-only move preflight.

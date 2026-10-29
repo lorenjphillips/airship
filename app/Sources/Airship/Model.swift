@@ -453,11 +453,13 @@ struct Decision: Codable, Equatable, Identifiable {
     var options: [String]?
     var context: String?
     var answer: String?
+    var delivery_hint: String?
     var asker_live: Bool?
     var age_s: Double?
     var action: HostAction?
 
     var isMoving: Bool { status == "moving" }
+    var isDeliveryUnknown: Bool { status == "delivery_unknown" || (isMoving && moving_from_status == "delivery_unknown") }
     func isRecommended(_ option: String) -> Bool {
         guard let recommendation else { return false }
         let r = recommendation.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()

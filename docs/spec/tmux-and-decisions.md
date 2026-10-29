@@ -326,9 +326,10 @@ airship answer --accept-all [--ids ID,…] [--asker A] [--host H|all] [--operato
 | 4 | **Tick** | every fast tick (60 s) and every full tick, through the ready gate | any. For Codex this is the main path. |
 
 **Exactly once.** `delivery.claim(unit)` runs under `decisions/.lock`.
-1. It selects answered, undelivered decisions for the unit and marks them `delivered: true` with `delivered_via` and `delivered_at`, all **before** emitting.
-2. If the send fails its post-check (§3.6), it reverts them to `delivered: false`, and the next channel picks them up.
-3. Hooks mark the decisions, then write stdout.
+1. It selects answered, undelivered decisions under the unit input claim and decisions lock. Native sends persist `delivery_unknown` and `delivered:false` with attempt channel/time **before** emitting.
+2. Confirmed submission becomes `answered`, `delivered:true`. Any error after attempted input, or process death, leaves uncertainty fenced from every later channel. Only a failure before input may restore pending delivery. No Return or answer is retried after uncertainty.
+3. Hooks still mark delivered before writing stdout and cannot claim uncertain records.
+4. Unknown answers remain visible in default `decisions ls` and status, with a Check Terminal hint. Re-answer and waited get exit 5 `decision_delivery_unknown`. Operator-only `decisions resolve <id> --operator` closes the record as `resolved` without typing or asserting delivery. Accept-all excludes unknown records.
 
 **Transport rules** (`Runtime.send` and `Runtime.submitted`, runtimes.md §10, which owns them):
 - **All typed text**, single- or multi-line: `load-buffer` from stdin and `paste-buffer -p -d` (bracketed paste, so newlines don't submit), wait 0.4 s (Claude) or 0.6 s (Codex), then `Enter`.
@@ -386,13 +387,13 @@ Only core's own relay may produce answer messages.
 ### 3.8 Read commands and status
 
 ```
-airship decisions ls [--host H|all] [--status open|answered|all] [--asker NAME] [--json]   # agent_safe
+airship decisions ls [--host H|all] [--status open|answered|delivery_unknown|resolved|all] [--asker NAME] [--json]   # agent_safe
 airship decisions get <id> [--host H] [--wait S] [--json]                                  # agent_safe
 ```
 
-- `ls` defaults to `--status open`, which includes `moving` decisions.
-- `status` carries the open and moving decisions per host as `decisions[]`, with `asker_live` and `age_s`.
-- Files older than `decisions.keep_days` (90) are pruned by the full tick, but only once they are answered and delivered.
+- `ls` defaults to `--status open`, which includes `moving` and `delivery_unknown` decisions.
+- `status` carries the open, moving and uncertain decisions per host as `decisions[]`, with `asker_live` and `age_s`.
+- Files older than `decisions.keep_days` (90) are pruned by the full tick, but only once they are answered and delivered, or explicitly resolved. Unknown deliveries are retained until resolution.
 
 ---
 
@@ -574,7 +575,7 @@ airship/core/notify.py     events.jsonl, dedupe, channels, app_seen
 - `answer` from a managed pane exits 6 `operator_only`, including through `env -u TMUX -u AIRSHIP_UNIT` (the ancestry rule). An external caller without `--operator` exits 2.
 - **Byte-exact delivery** in the stub's received log over all four channels, including a multi-line answer through bracketed paste.
 - **Concurrency:** the Stop hook, the fast tick and `answer` race on one unit, and every answer is delivered exactly once.
-- A post-check failure (the stub `@nosubmit` directive) reverts the claim, and the tick delivers later.
+- A post-check failure or lost native acknowledgement leaves `delivery_unknown`; tick, hooks and re-answer never replay it. Explicit resolution sends no input.
 - An external `ask --as nightly` then `decisions get --wait` round-trips, and no pane receives the text.
 - Answering a `moving` decision exits 5.
 

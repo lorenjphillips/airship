@@ -51,7 +51,9 @@
           "enum": [
             "open",
             "answered",
-            "moving"
+            "moving",
+            "delivery_unknown",
+            "resolved"
           ]
         },
         "moving_from_status": {
@@ -144,7 +146,8 @@
           "type": [
             "integer",
             "null"
-          ]
+          ],
+          "description": "Confirmed delivery time, or native attempt time while delivery is unknown or resolved."
         },
         "delivered_via": {
           "enum": [
@@ -203,6 +206,26 @@
             "check"
           ],
           "description": "Typed operator action, created by host propose."
+        },
+        "delivery_hint": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Operator recovery instructions for uncertain native delivery."
+        },
+        "delivery_error": {
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "resolved_at": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "description": "Explicit closure time; resolution never asserts delivery or emits input."
         }
       },
       "required": [

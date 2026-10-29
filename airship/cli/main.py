@@ -371,7 +371,7 @@ def _target_host(ctx, spec, ns):
 
 
 def _decision_host(ctx, spec, ns):
-    if (spec.path not in (("answer",), ("decisions", "get")) or getattr(ns, "host", None)
+    if (spec.path not in (("answer",), ("decisions", "get"), ("decisions", "resolve")) or getattr(ns, "host", None)
             or ctx.forwarded or not ns.id or getattr(ns, "accept_all", False)):
         return
     from .. import inventory

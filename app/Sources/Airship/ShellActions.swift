@@ -88,7 +88,7 @@ import AppKit
         s.chat.history.items.last { $0.event.kind == "assistant" && $0.event.text?.isEmpty == false }?.event.text
     }
     private static var isUnitSelected: Bool { if case .unit? = ShellState.shared.selection { return true }; return false }
-    static func recommendations(_ s: AirshipStore) -> [(String, Decision)] { s.decisions.filter { $0.1.action == nil && !$0.1.isMoving && $0.1.recommendation?.isEmpty == false } }
+    static func recommendations(_ s: AirshipStore) -> [(String, Decision)] { s.decisions.filter { $0.1.action == nil && !$0.1.isMoving && !$0.1.isDeliveryUnknown && $0.1.recommendation?.isEmpty == false } }
 
     /// Keys answer the same visible card and alternative order as the buttons. A recommendation has ⌘⏎;
     /// digit 1 is the first remaining answer, never an invisible original-array entry.
@@ -99,7 +99,7 @@ import AppKit
     }
     private static func canAcceptCurrent(_ s: AirshipStore) -> Bool {
         switch currentAnswerItem(s) {
-        case .decision(_, let d)?: return d.recommendation?.isEmpty == false
+        case .decision(_, let d)?: return !d.isDeliveryUnknown && d.recommendation?.isEmpty == false
         case .dialog(_, _, let blocked, _, let canAnswer)?:
             return canAnswer && !blocked.terminalOnly && blocked.fingerprint != nil && blocked.options?.isEmpty == false
         default: return false
@@ -109,6 +109,7 @@ import AppKit
         guard let item = currentAnswerItem(s) else { return }
         switch item {
         case .decision(let host, let decision):
+            guard !decision.isDeliveryUnknown else { return }
             if let option {
                 let choices = (decision.options ?? []).filter { !decision.isRecommended($0) }
                 guard option > 0, option <= choices.count else { return }

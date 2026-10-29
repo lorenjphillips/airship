@@ -11,7 +11,7 @@ config push|config validate|repo ls|repo trust|repo untrust|skill install|server
 server ensure|server rehost|runtimes ls|runtimes sign-in|runtimes sign-in-status|models ls|models defaults|models use|models ctx|providers add|providers ls|providers rm|providers key|providers test|providers models|_provider-exec|tiers ls|
 role ls|framework ls|framework show|framework describe|framework use|framework new|
 framework eject|framework diff|framework validate|framework settings|usage|status|ls|show|peek|transcript|search|wait|
-history ls|decisions ls|decisions get|dialog|start|adopt|release|send|interrupt|queue ls|queue cancel|queue edit|queue reorder|upload|attach|stop|restart|
+history ls|decisions ls|decisions get|decisions resolve|dialog|start|adopt|release|send|interrupt|queue ls|queue cancel|queue edit|queue reorder|upload|attach|stop|restart|
 refresh|close|rename|auto|set|history resume|history forget|reap|lane|lane run|lane ls|lane stop|
 lane reap|ask|answer|move|move check|move ls|move show|move wait|move resume|move cancel|
 move rollback|evacuate|exec|hook|tick|_clear|_finish|_rehydrate|_host apply|_upload|_move check-source|

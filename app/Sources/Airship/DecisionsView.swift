@@ -92,7 +92,9 @@ struct DecisionCard: View {
                     Text("Installs Airship · Asks first").textStyle(.caption).foregroundStyle(P.text3)
                         .help("Your agent receives the deployment and health result.")
                 }
-                if let failure = (failure ?? decision.id.flatMap({ store.machineApprovalFailures[$0] }))?.error ?? decision.action?.error { ErrorBlock(message: failure.message ?? "Could not add machine", hint: failure.hint ?? "Fix the connection, then retry.", command: "airship " + Shell.join(["host", "approve", decision.id ?? "", "--operator"])) }
+                if decision.isDeliveryUnknown, let failure = failure?.error {
+                    ErrorBlock(message: failure.message ?? "Could not resolve delivery", hint: failure.hint ?? "Check Terminal, then try again.", command: "airship " + Shell.join(CLIArgs.full(["decisions", "resolve", decision.id ?? "", "--operator"], host: host)))
+                } else if let failure = (failure ?? decision.id.flatMap({ store.machineApprovalFailures[$0] }))?.error ?? decision.action?.error { ErrorBlock(message: failure.message ?? "Could not add machine", hint: failure.hint ?? "Fix the connection, then retry.", command: "airship " + Shell.join(["host", "approve", decision.id ?? "", "--operator"])) }
                 if let id = decision.id, store.machineApprovals.contains(id) { Text("Adding and checking…").textStyle(.caption).foregroundStyle(P.text2) }
                 if decision.action == nil, let context = decision.context, !context.isEmpty {
                     AButton("Context", kind: .quiet, size: .sm, glyph: contextOpen ? .chevronDown : .chevronRight) { contextOpen.toggle() }
@@ -101,6 +103,32 @@ struct DecisionCard: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
+                if decision.isDeliveryUnknown {
+                    Text("Answer delivery unknown").textStyle(.bodyMedium).foregroundStyle(P.warnFg)
+                    Text("Check Terminal before continuing. This answer will never be sent again automatically.")
+                        .textStyle(.small).foregroundStyle(P.text2).fixedSize(horizontal: false, vertical: true)
+                    if let answer = decision.answer {
+                        Text(answer).textStyle(.small).textSelection(.enabled).lineLimit(4)
+                    }
+                    HStack(spacing: 8) {
+                        AButton("Mark resolved", kind: .quiet, size: .sm, help: "Close this record after checking Terminal; sends no input") {
+                            guard let id = decision.id else { return }
+                            busy = true
+                            Task {
+                                let result = await store.action(["decisions", "resolve", id, "--operator"], host: host)
+                                failure = result.succeeded ? nil : result
+                                busy = false
+                            }
+                        }
+                        if let unit = decision.asker?.unit {
+                            AButton("Open Terminal", kind: .link, size: .sm, help: "Check whether the answer arrived") {
+                                ShellState.shared.activate(RowID.unit(host: host, name: unit).key, store, focusTerminal: true)
+                                if let t = store.terminal { store.terminalModes[t.id] = true }
+                                NotificationCenter.default.post(name: .airshipFocusTerminal, object: nil)
+                            }
+                        }
+                    }
+                } else {
                 if recommended || !alternatives.isEmpty || !replyOpen {
                     VStack(alignment: .leading, spacing: 6) {
                         if recommended {
@@ -125,22 +153,23 @@ struct DecisionCard: View {
                     }
                 }
                 }
+                }
                 if decision.action?.kind == "host.add" {
                     ADisclosure("Check details", inset: 0, isExpanded: $contextOpen) {
                         if let context = decision.context, !context.isEmpty { Text(context).textStyle(.small).foregroundStyle(P.text2).textSelection(.enabled) }
                         ForEach(Array((decision.action?.check?.checks ?? []).enumerated()), id: \.offset) { _, check in CheckRow(check: check) }
                     }
                 }
-                if queued {
+                if queued && !decision.isDeliveryUnknown {
                     Label("Queued · sent when the move finishes", systemImage: "clock").font(AType.small.font).foregroundStyle(P.warnFg)
                         .help("Kept across restarts")
                 }
             }
         }
         .disabled(busy || decision.id.map { store.machineApprovals.contains($0) } == true)
-        .background(DialogKeys(active: current, handle: { handleKey($0, alternatives: Array(alternatives.prefix(9)), recommended: recommended) }).frame(width: 0, height: 0))
+        .background(DialogKeys(active: current && !decision.isDeliveryUnknown, handle: { handleKey($0, alternatives: Array(alternatives.prefix(9)), recommended: recommended) }).frame(width: 0, height: 0))
         .onKeyPress(characters: .decimalDigits, phases: .down) { press in
-            guard current, press.modifiers.isEmpty, let n = Int(press.characters), (1...max(1, alternatives.count)).contains(n), n <= alternatives.count else { return .ignored }
+            guard !decision.isDeliveryUnknown, current, press.modifiers.isEmpty, let n = Int(press.characters), (1...max(1, alternatives.count)).contains(n), n <= alternatives.count else { return .ignored }
             answer(text: alternatives[n - 1]); return .handled
         }
         .accessibilityElement(children: .contain)
@@ -177,7 +206,7 @@ struct DecisionCard: View {
     }
 
     private func answer(text: String? = nil, accept: Bool = false) {
-        guard accept || text?.isEmpty == false, !busy else { return }
+        guard !decision.isDeliveryUnknown, accept || text?.isEmpty == false, !busy else { return }
         busy = true
         Task {
             if decision.action?.kind == "host.add", accept || text == decision.recommendation {

@@ -297,15 +297,112 @@ class TestDelivery(InboxCase):
         self.assertEqual([t for _, t in self.server.sent], list(map(str, range(20))))
         self.assertEqual(state.get("planner")["outbox"], [])
 
-    def test_unconfirmed_submit_reverts_and_leaves_input(self):
+    def test_unconfirmed_submit_is_visible_and_never_replayed(self):
         d = self.answered()
         with mock.patch.object(self.rt, "submitted", return_value=False):
             self.assertEqual(delivery.deliver_answers("planner", [d]), [])
         self.assertFalse(decisions.get(d.id).delivered)
         self.assertEqual(self.server.keys, [])
         self.assertNotIn("Escape", [key for _, keys in self.server.keys for key in keys])
+        self.assertEqual(decisions.get(d.id).status, "delivery_unknown")
+        self.assertEqual(delivery.deliver_answers("planner", [d]), [])
+        self.assertEqual(refresh._answers("planner", "hook_stop"), [])
+        self.assertEqual(refresh._answers("planner", "hook_session_start"), [])
+        self.assertEqual(len(self.server.sent), 1)
+        state.update("planner", outbox=[{"id": "next", "text": "Unrelated queued prompt", "status": "pending"}])
+        self.assertEqual(delivery.flush_outbox("planner"), 1)
+        self.assertEqual([text for _, text in self.server.sent].count(decisions.answer_message(d)), 1)
+
+    def test_accepted_answer_with_transport_failure_never_replays(self):
+        d = self.answered()
+        send = self.rt.send
+        def lost_ack(*args):
+            send(*args)
+            raise errors.internal("native input acknowledgement lost")
+        with mock.patch.object(self.rt, "send", side_effect=lost_ack):
+            self.assertEqual(delivery.deliver_answers("planner", [d]), [])
+        delivery.deliver_answers("planner", [d])
+        self.assertEqual(len(self.server.sent), 1)
+        self.assertEqual(decisions.get(d.id).status, "delivery_unknown")
+
+    def test_unknown_batch_survives_unexpected_exception_and_stale_claim(self):
+        ds = [self.answered(question=f"Choice {i}") for i in range(2)]
+        send = self.rt.send
+        def lost_ack(*args):
+            send(*args)
+            raise OSError("input acknowledgement lost")
+        with mock.patch.object(self.rt, "send", side_effect=lost_ack):
+            self.assertEqual(delivery.deliver_answers("planner", ds), [])
+        self.clock.advance(121)
+        self.assertTrue(all(decisions.get(d.id).status == "delivery_unknown" for d in ds))
+        self.assertEqual(delivery.deliver_answers("planner", ds), [])
+        self.assertEqual(len(self.server.sent), 1)
+        # Simulate a crashed attempt separately: a persisted native claim is
+        # already unknown even if the process never reached exception handling.
+        crashed = self.answered(question="After a crash?")
+        claimed = delivery.claim("planner")
+        claimed["decisions"] = decisions._claim("planner", "send")
+        self.clock.advance(121)
+        self.assertEqual(decisions.pending_answers("planner"), [])
+        self.assertEqual(refresh._answers("planner", "hook_stop"), [])
+        self.assertEqual(delivery.deliver_answers("planner", [*ds, crashed]), [])
+        self.assertEqual(len(self.server.sent), 1)
+
+    def test_pre_input_gate_failure_stays_pending(self):
+        d = self.answered()
+        self.server.screens[self.u.pane_id] = "> unfinished draft"
+        self.assertEqual(delivery.deliver_answers("planner", [d]), [])
+        self.assertEqual(decisions.get(d.id).status, "answered")
+        self.assertEqual(decisions.pending_answers("planner")[0].id, d.id)
+        self.assertEqual(self.server.sent, [])
+        self.server.screens[self.u.pane_id] = "> "
         self.assertEqual(delivery.deliver_answers("planner", [d]), [d.id])
-        self.assertTrue(decisions.get(d.id).delivered)
+
+    def test_operator_resolves_unknown_without_replaying_or_claiming_delivery(self):
+        d = self.answered()
+        with mock.patch.object(self.rt, "submitted", return_value=False):
+            delivery.deliver_answers("planner", [d])
+        args = argparse.Namespace(id=d.id, operator=True)
+        self.assertError("operator_only", decisions.cmd_decisions_resolve, self.asker(), args)
+        self.assertError("operator_flag_required", decisions.cmd_decisions_resolve, self.ctx,
+                         argparse.Namespace(id=d.id, operator=False))
+        self.assertError("decision_delivery_unknown", decisions.answer, self.ctx, d.id, accept=True, operator=True)
+        self.assertError("decision_delivery_unknown", decisions.wait, d.id, 0)
+        self.assertEqual(decisions.accept_all(self.ctx)["accepted"], [])
+        self.assertIn("Check Terminal", decisions._public(decisions.get(d.id))["delivery_hint"])
+        self.ctx.dry_run = True
+        self.assertEqual(decisions.cmd_decisions_resolve(self.ctx, args)["decision"]["status"], "resolved")
+        self.assertEqual(decisions.get(d.id).status, "delivery_unknown")
+        self.ctx.dry_run = False
+        resolved = decisions.cmd_decisions_resolve(self.ctx, args)["decision"]
+        self.assertEqual(resolved["status"], "resolved")
+        self.assertFalse(resolved["delivered"])
+        self.clock.advance(10)
+        self.assertEqual(decisions.cmd_decisions_resolve(self.ctx, args)["decision"]["resolved_at"], resolved["resolved_at"])
+        self.assertEqual(delivery.deliver_answers("planner", [d]), [])
+        self.assertEqual(len(self.server.sent), 1)
+        self.assertError("already_answered", decisions.answer, self.ctx, d.id, accept=True, operator=True)
+        opened = self.ask()
+        self.assertError("decision_not_unknown", decisions.cmd_decisions_resolve, self.ctx,
+                         argparse.Namespace(id=opened.id, operator=True))
+
+    def test_resolve_fences_a_crashed_sender_and_moves_preserve_uncertainty(self):
+        d = self.answered()
+        claimed = delivery.claim("planner")
+        claimed["decisions"] = decisions._claim("planner", "send")
+        args = argparse.Namespace(id=d.id, operator=True)
+        self.assertError("busy", decisions.cmd_decisions_resolve, self.ctx, args)
+        self.clock.advance(121)
+        ids = decisions.park("planner", "move-test")
+        self.assertIn(d.id, ids)
+        self.assertError("decision_delivery_unknown", decisions.answer, self.ctx, d.id, accept=True, operator=True)
+        self.assertError("decision_delivery_unknown", decisions.wait, d.id, 0)
+        self.assertIn("Check Terminal", decisions._public(decisions.get(d.id))["delivery_hint"])
+        decisions.unpark(ids)
+        self.assertEqual(decisions.get(d.id).status, "delivery_unknown")
+        decisions.cmd_decisions_resolve(self.ctx, args)
+        self.assertError("busy", delivery._emit, self.u, decisions.answer_message(d), claimed)
+        self.assertEqual(self.server.sent, [])
 
     def test_submit_failure_not_queued_again(self):
         with mock.patch.object(self.rt, "submitted", return_value=False):

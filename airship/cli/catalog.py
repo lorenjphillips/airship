@@ -534,7 +534,7 @@ C("history ls", "Closed sessions, newest first", [
 ], "airship.core.history:cmd_history_ls", scope="fanout", exits=(7, 8), output="history",
   defaults={"aggregate_fields": ("records",)})
 C("decisions ls", "The decisions inbox", [
-    F("--status", "which decisions", choices=("open", "answered", "all"), default="open"),
+    F("--status", "which decisions (open includes uncertain deliveries)", choices=("open", "answered", "delivery_unknown", "resolved", "all"), default="open"),
     F("--asker", "only this asker (unit or --as label)", metavar="A"),
 ], "airship.core.decisions:cmd_decisions_ls", scope="fanout", exits=(7, 8), output="decision",
   defaults={"aggregate_fields": ("decisions",)})
@@ -543,6 +543,11 @@ C("decisions get", "One decision (with --wait: poll until answered)", [
     F("--wait", "poll every 2 s up to S seconds", type="duration", metavar="S"),
 ], "airship.core.decisions:cmd_decisions_get", scope="remote", exits=(4, 5, 7, 9),
   output="decision")
+C("decisions resolve", "Close an uncertain answer after checking Terminal; sends no input", [
+    P("id", "decision id", dynamic="decisions"),
+    OPERATOR,
+], "airship.core.decisions:cmd_decisions_resolve", effects="write", agent_safe=False,
+  scope="remote", exits=(4, 5, 6, 7, 9), output="decision", operator_only=True, operator_flag=True)
 C("dialog", "Read a unit's blocking dialog, or (operator) choose an option", [
     TARGET,
     F("--choose", "choose highlighted option N once (operator only)", type="int", metavar="N", operator_only=True),

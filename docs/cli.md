@@ -1378,7 +1378,7 @@ JSON schema: `airship schema history`; data reference `#/$defs/data_history_ls`.
 The decisions inbox.
 
 ```text
-airship decisions ls [--status open|answered|all] [--asker A]
+airship decisions ls [--status open|answered|delivery_unknown|resolved|all] [--asker A]
 ```
 
 Effects: read. Agent safe: yes. Scope: fanout.
@@ -1391,7 +1391,7 @@ JSON schema: `airship schema decision`; data reference `#/$defs/data_decisions_l
 
 | Argument | Meaning |
 |---|---|
-| `--status` | which decisions |
+| `--status` | which decisions (open includes uncertain deliveries) |
 | `--asker` | only this asker (unit or --as label) |
 ### `decisions get`
 
@@ -1413,6 +1413,28 @@ JSON schema: `airship schema decision`; data reference `#/$defs/data_decisions_g
 |---|---|
 | `id` | decision id |
 | `--wait` | poll every 2 s up to S seconds |
+### `decisions resolve`
+
+Close an uncertain answer after checking Terminal; sends no input.
+
+```text
+airship decisions resolve <id> [--operator]
+```
+
+Effects: write. Agent safe: no. Scope: remote.
+
+Exits: 0, 1, 2, 4, 5, 6, 7, 9.
+
+`--host`: host id. `--dry-run`: accepted.
+
+Operator only: always.
+
+Related JSON schema: `airship schema decision`.
+
+| Argument | Meaning |
+|---|---|
+| `id` | decision id |
+| `--operator` | confirm an operator action from an external caller |
 ### `dialog`
 
 Read a unit's blocking dialog, or (operator) choose an option.

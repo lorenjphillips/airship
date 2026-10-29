@@ -88,7 +88,7 @@ def on_session_start(name: str, payload: dict) -> dict | None:
             from . import units
             parts.append("=== Live units ===\n" + "\n".join(f"{u.name} ({u.runtime or u.kind})" for u in units.list_units()))
         if "decisions" in enabled:
-            ds = [d for d in decisions.open_() if d.asker.get("unit") == name]
+            ds = [d for d in decisions.open_() if d.asker.get("unit") == name and d.status != "delivery_unknown"]
             if ds:
                 parts.append("=== Your open decisions ===\n" + "\n".join(f"{d.id}: {d.question} [rec: {d.recommendation}]" for d in ds))
         if "answers" in enabled:

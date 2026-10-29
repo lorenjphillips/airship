@@ -226,6 +226,12 @@ import AppKit
             Screen(name: "decisions", kind: .window, note: "Needs You with the second decision selected (⌥⌘J): its card answers ⌘⏎ and the digits", prepare: { s in
                 if let id = s.decisions.dropFirst().first?.1.id { ShellState.shared.selection = .decision(id: id) }
             }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "decision-unknown", kind: .window, note: "Unknown delivery stays visible until the operator checks Terminal", prepare: { s in
+                guard let host = s.hosts.first, var d = s.frames[host]?.decisions?.first else { return }
+                d.status = "delivery_unknown"; d.answer = "Proceed once"
+                s.frames[host]?.decisions = [d]
+                ShellState.shared.selection = .decision(id: d.id ?? "")
+            }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "main-numbers", kind: .window, note: "⌘ held: number caps on the first nine units", prepare: { $0.showNumbers = true }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "main-stale", kind: .window, note: "status feed down: Reconnecting… in the sidebar, rows keep their last state", prepare: { $0.feedUp = false }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "main-evacuate", kind: .window, note: "the evacuate offer above the inbox", prepare: { $0.evacuateOffer = "Battery at 15% or less" }) { s in AnyView(RootView().environment(s)) },

@@ -61,7 +61,7 @@ struct ChatPane: View {
         guard let row = ComposerMatch.command(chat.draft, in: commands.rows), chat.draft == "/" + row.name + " " else { return "" }
         return row.argument_hint
     }
-    private var proposals: [(String, Decision)] { store.decisions.filter { $0.1.action?.kind == "host.add" && $0.1.asker?.unit == term.target && $0.0 == term.host } }
+    private var proposals: [(String, Decision)] { store.decisions.filter { ($0.1.action?.kind == "host.add" || $0.1.isDeliveryUnknown) && $0.1.asker?.unit == term.target && $0.0 == term.host } }
     private var unit: Unit? { store.units.first { $0.0 == term.host && $0.1.displayName == term.target }?.1 }
     private var liveUnit: Bool { store.units.contains { $0.0 == term.host && $0.1.displayName == term.target } }
     private var activity: String? { store.units.first { $0.0 == term.host && $0.1.displayName == term.target }?.1.activity }

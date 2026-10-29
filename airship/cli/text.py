@@ -253,7 +253,8 @@ class StatusFrames:
 def _decisions(d):
     rows = d.get("decisions", [d["decision"]] if "decision" in d else [])
     return "\n".join(f"{r.get('id')}  {r.get('status')}  {r.get('question')}\n  recommend: {r.get('recommendation')}"
-                     + ("\n  answer: " + r["answer"] if r.get("answer") is not None else "") for r in rows) or "No decisions."
+                     + ("\n  answer: " + r["answer"] if r.get("answer") is not None else "")
+                     + ("\n  " + r["delivery_hint"] if r.get("delivery_hint") else "") for r in rows) or "No decisions."
 
 
 def _peek(d):
@@ -550,7 +551,7 @@ def _close_line(d):
 
 
 RENDERERS.update({"status": _status, "ls": _units, "lane ls": _units,
-                  "decisions ls": _decisions, "decisions get": _decisions,
+                  "decisions ls": _decisions, "decisions get": _decisions, "decisions resolve": _decisions,
                   "peek": _peek, "start": _launched, "lane": _launched, "lane run": _launched,
                   "doctor": _doctor, "framework validate": _checks, "move check": _move_check,
                   "init": _init, "uninstall": _uninstall, "tour": _tour,

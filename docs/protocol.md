@@ -125,7 +125,7 @@ fields `x-exit`, `x-codes`, `x-warnings`):
 |---|---|
 | `usage` | `bad_args` `confirmation_required` `operator_flag_required` `as_required` `invalid_effort` `invalid_ctx_limit` `invalid_name` `invalid_ref` `reserved_name` `field_too_long` `no_tty` `unknown_key` `invalid_value` `role_requires_reparent` `stub_disabled` `config_invalid` `config_version` `upload_source_missing` `invalid_provider` |
 | `not_found` | `unit_not_found` `host_not_found` `pane_not_found` `decision_not_found` `move_not_found` `history_not_found` `role_not_found` `tier_not_found` `runtime_not_installed` `provider_not_found` |
-| `not_ready` | `busy` `dialog_open` `draft_in_input` `not_running` `not_submitted` `starting` `refreshing` `unit_moving` `decision_moving` `idle_timeout` `blocked_wait` `move_cancelled` `dialog_changed`, `dialog_closed`, `dialog_unconfirmed`, `dialog_unanswerable` `timeout` `not_answered` `sign_in_changed` |
+| `not_ready` | `busy` `dialog_open` `draft_in_input` `not_running` `not_submitted` `starting` `refreshing` `unit_moving` `decision_moving` `idle_timeout` `blocked_wait` `move_cancelled` `dialog_changed`, `dialog_closed`, `dialog_unconfirmed`, `dialog_unanswerable` `timeout` `not_answered` `sign_in_changed` `decision_delivery_unknown` `decision_not_unknown` |
 | `refused` | `operator_only` `lane_cannot_ask` `ask_cap` `ask_cap_host` `answer_forgery` `outbox_full` `not_managed` `not_adoptable` `permissions_exceed_host` `needs_unattended` `requirement_missing` `role_refused` `role_not_accepted` `preflight_failed` `single_host` `past_freeze` `nested_attach` `protected_key` `not_controller` `version_skew` `runtime_logged_out` `exec_outside_runner` `already_exists` `already_answered` `no_refresh_cap` `host_has_units` `units_running` `upload_too_large` `sign_in_unsupported` `provider_unsupported` `provider_key_missing` `provider_secret_unavailable` `provider_in_use` `provider_request_failed` `provider_unavailable` |
 | `no_capacity` | `no_capacity` |
 | `unreachable` | `unreachable` |
@@ -218,9 +218,9 @@ runtime, session_id, activity, activity_reason, activity_since, last_line, block
 adoptable:{in_place, reparent, reason}}`.
 
 **decision** (schema `decision`):
-`{id:"d-<12 hex>", host, asker, created, status:"open|answered|moving", moving_from_status,
+`{id:"d-<12 hex>", host, asker, created, status:"open|answered|moving|delivery_unknown|resolved", moving_from_status,
 moving_to, question, recommendation, options[], context, answer, answered, answered_by,
-delivery:"pane|poll", delivered, delivered_at, delivered_via, asker_live, age_s}`.
+delivery:"pane|poll", delivered, delivered_at, delivered_via, asker_live, age_s, delivery_hint?, delivery_error?, resolved_at?}`.
 `asker` is `{kind:"unit", unit}`, `{kind:"external", label, caller_host, via_unit}` or
 `{kind:"core", label}`. `delivered_via` ∈ `send hook_stop hook_session_start tick poll`.
 
@@ -574,3 +574,7 @@ the indexed event. Historical reads are read-only and never attach or resume the
 session selector works with `--full` and `--before`, including closed units. Full content belongs to
 the indexed version; a new search refreshes it. Clients should display coverage warnings and indexing,
 empty, loading and error states and keep the original anchor when changing selection asynchronously.
+
+Decision native delivery persists `status:delivery_unknown`, `delivered:false` before input. Only confirmed submission becomes `answered`/delivered. Errors or process death leave uncertainty visible in default `decisions ls` and `status.decisions[]`; no send, hook, tick, inbox flush or re-answer can replay it. Gate failures before attempted input may safely return to pending. `delivery_hint` says to check Terminal; optional `delivery_error` retains the cause. Attempt time/channel remain in `delivered_at`/`delivered_via`. `answer` and `decisions get --wait` fail with exit 5 `decision_delivery_unknown` and include the decision. Read-only `decisions get` still returns it.
+
+`decisions resolve <id> --operator` closes uncertainty as `resolved` with `resolved_at`, retains `delivered:false`, and sends no input. It is idempotent, audited, operator-only (`operator_only` for agents, `operator_flag_required` without the flag); other states fail `decision_not_unknown`. The output is `{decision}`. Resolved records never replay or re-open. `decisions ls --status delivery_unknown|resolved|answered|all` provides explicit filters; default open includes uncertain and moving records. Accept-all excludes uncertainty.

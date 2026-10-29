@@ -135,7 +135,7 @@ struct Toast {
     func permissions(_ host: String) -> HostPermissions? { frames[host]?.permissions ?? inventory.first { $0.id == host }?.permissions }
     func isStale(_ host: String, now: Date? = nil) -> Bool { !feedUp || frames[host]?.reachable == false || (now ?? healthTime).timeIntervalSince(lastSeen[host] ?? .distantPast) >= Double(feedInterval * 2) }
     var units: [(String, Unit)] { hosts.flatMap { h in (frames[h]?.units ?? []).map { (h, $0) } } }
-    var decisions: [(String, Decision)] { hosts.flatMap { h in (frames[h]?.decisions ?? []).filter { $0.status == nil || $0.status == "open" || $0.isMoving }.map { (h, $0) } }.sorted { ($0.1.created ?? 0) < ($1.1.created ?? 0) } }
+    var decisions: [(String, Decision)] { hosts.flatMap { h in (frames[h]?.decisions ?? []).filter { $0.status == nil || $0.status == "open" || $0.isMoving || $0.isDeliveryUnknown }.map { (h, $0) } }.sorted { ($0.1.created ?? 0) < ($1.1.created ?? 0) } }
     var unattendedCount: Int { hosts.filter { permissions($0)?.mode == "unattended" }.count }
     /// Every host has reported and none runs a unit: the list shows one empty state instead of per-host "No units" (§6.7).
     var allHostsEmpty: Bool { !hosts.isEmpty && units.isEmpty && hosts.allSatisfy { frames[$0] != nil } }
@@ -261,7 +261,7 @@ struct Toast {
     func updateHealth(now: Date = Date()) {
         healthTime = now
         let blockedOthers = hosts.reduce(0) { $0 + (frames[$1]?.other ?? []).filter { $0.runtime != nil && $0.blocked != nil }.count }
-        let n = decisions.filter { $0.1.status == "open" }.count + units.filter { $0.1.blocked != nil }.count + blockedOthers
+        let n = decisions.filter { $0.1.status == "open" || $0.1.isDeliveryUnknown }.count + units.filter { $0.1.blocked != nil }.count + blockedOthers
         if !mock { NSApp.dockTile.badgeLabel = n > 0 ? String(n) : hosts.contains(where: { isStale($0) }) ? "!" : nil }
         for host in hosts { notifier.unreachable(host, duration: isStale(host) ? now.timeIntervalSince(lastSeen[host] ?? now) : 0) }
     }
@@ -363,7 +363,7 @@ struct Toast {
     }
 
     func answer(_ decision: Decision, host: String, text: String? = nil, accept: Bool = false) async {
-        guard let id = decision.id else { return }
+        guard let id = decision.id, !decision.isDeliveryUnknown else { return }
         if decision.action?.kind == "host.add", accept || text == decision.recommendation {
             let result = await approveMachine(decision)
             if !result.succeeded { show(result, args: ["host", "approve", id, "--operator"]) }
@@ -375,7 +375,7 @@ struct Toast {
         }
         let e = await action(item.argv, host: host)
         if e.code == "decision_moving" { queueAnswer(item) }
-        else if e.succeeded { answers.remove(id, matching: item) }
+        else if e.succeeded || e.code == "decision_delivery_unknown" || e.code == "already_answered" { answers.remove(id, matching: item) }
     }
     private func queueAnswer(_ item: QueuedAnswer) {
         let saved = answers.put(item)
@@ -383,10 +383,13 @@ struct Toast {
     }
     func retryAnswers() async {
         for item in answers.items where !retrying.contains(item.id) {
+            if decisions.contains(where: { $0.1.id == item.id && $0.1.isDeliveryUnknown }) {
+                answers.remove(item.id, matching: item); continue
+            }
             guard answers.items.contains(item), let (host, _) = decisions.first(where: { $0.1.id == item.id && !$0.1.isMoving }) else { continue }
             retrying.insert(item.id)
             let e = await action(item.argv, host: host)
-            if e.succeeded { answers.remove(item.id, matching: item) }
+            if e.succeeded || e.code == "decision_delivery_unknown" || e.code == "already_answered" { answers.remove(item.id, matching: item) }
             retrying.remove(item.id)
         }
     }

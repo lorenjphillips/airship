@@ -137,7 +137,7 @@ A controller that receives a remote envelope with a different `schema` major exi
 | 2 | `usage` | Bad flags or values, missing confirmation phrase, invalid effort or ctx limit, field too long, no TTY for `attach`. | fix the call |
 | 3 | `no_capacity` | No host can take the unit now. `details.hosts` gives a reason per host. Nothing was changed. | later, or another host |
 | 4 | `not_found` | Unit, host, pane, decision, move or history id does not exist. | no |
-| 5 | `not_ready` | Busy, dialog open, draft in input, not running, submit not confirmed, unit leased by a move, decision moving, wait timeout, move cancelled. An unconfirmed dialog may have received its one Enter; inspect before acting again. | **yes** |
+| 5 | `not_ready` | Busy, dialog open, draft in input, not running, submit not confirmed, unit leased by a move, decision moving, wait timeout, move cancelled. An unconfirmed dialog may have received its one Enter; inspect before acting again. | yes, except uncertain delivery: inspect Terminal |
 | 6 | `refused` | Policy said no: operator-only, lane asking, ask cap, answer forgery, unmanaged pane, permission exceeds host, role needs unattended, role not accepted by host, move preflight fail, version skew. | only after the remedy |
 | 7 | `unreachable` | A host could not be reached (before any change). | yes |
 | 8 | `partial` | Fan-out or multi-target command where some hosts or units failed. `data` holds what succeeded; `error.details` lists failures. Also config pushes that left hosts stale, and evacuate with mixed results. | the failed part |
@@ -158,7 +158,7 @@ Each code belongs to exactly one kind. Tests assert the mapping.
 |---|---|
 | `usage` | `bad_args`, `confirmation_required`, `operator_flag_required`, `as_required`, `invalid_effort`, `invalid_ctx_limit`, `invalid_name`, `invalid_ref`, `reserved_name`, `field_too_long`, `no_tty`, `unknown_key`, `invalid_value`, `role_requires_reparent`, `stub_disabled`, `config_invalid`, `config_version`, `upload_source_missing`, `invalid_provider`, `attachment_source_missing`, `attachment_type_unsupported`, `attachment_range_invalid`, `attachment_changed` |
 | `not_found` | `unit_not_found`, `host_not_found`, `pane_not_found`, `decision_not_found`, `move_not_found`, `history_not_found`, `role_not_found`, `tier_not_found`, `runtime_not_installed`, `provider_not_found`, `queue_message_not_found` |
-| `not_ready` | `busy`, `dialog_open`, `draft_in_input`, `not_running`, `not_submitted`, `starting`, `refreshing`, `unit_moving`, `decision_moving`, `idle_timeout`, `blocked_wait`, `move_cancelled`, `dialog_changed`, `dialog_closed`, `dialog_unconfirmed`, `dialog_unanswerable`, `timeout`, `not_answered`, `sign_in_changed`, `queue_changed`, `queue_delivering`, `interrupt_timeout` |
+| `not_ready` | `busy`, `dialog_open`, `draft_in_input`, `not_running`, `not_submitted`, `starting`, `refreshing`, `unit_moving`, `decision_moving`, `idle_timeout`, `blocked_wait`, `move_cancelled`, `dialog_changed`, `dialog_closed`, `dialog_unconfirmed`, `dialog_unanswerable`, `timeout`, `not_answered`, `sign_in_changed`, `queue_changed`, `queue_delivering`, `interrupt_timeout`, `decision_delivery_unknown`, `decision_not_unknown` |
 | `refused` | `operator_only`, `lane_cannot_ask`, `ask_cap`, `ask_cap_host`, `answer_forgery`, `outbox_full`, `not_managed`, `not_adoptable`, `permissions_exceed_host`, `needs_unattended`, `requirement_missing`, `role_refused`, `role_not_accepted`, `preflight_failed`, `single_host`, `past_freeze`, `nested_attach`, `protected_key`, `not_controller`, `version_skew`, `runtime_logged_out`, `exec_outside_runner`, `already_exists`, `already_answered`, `no_refresh_cap`, `host_has_units`, `units_running`, `upload_too_large`, `sign_in_unsupported`, `provider_unsupported`, `provider_key_missing`, `provider_secret_unavailable`, `provider_in_use`, `provider_request_failed`, `provider_unavailable`, `interrupt_unsupported`, `attachment_too_large`, `attachment_upload_failed`, `attachments_unsupported`, `attachment_images_unsupported` |
 | `no_capacity` | `no_capacity` |
 | `unreachable` | `unreachable` |
@@ -343,8 +343,9 @@ Read
   peek <target> [--lines N] [--escapes]                                                [R] remote
   wait <target> --until idle|ready|exited|needs_you|answered [--timeout S]             [R] remote  streaming
   history ls [--limit N] [--name NAME]                                                 [R] fanout
-  decisions ls [--status open|answered|all] [--asker A]                                [R] fanout
+  decisions ls [--status open|answered|delivery_unknown|resolved|all] [--asker A]                                [R] fanout
   decisions get <id> [--wait S]                                                        [R]  remote
+  decisions resolve <id> --operator                                                   [W]! remote
   dialog <target>                                                                      [R] remote
 
 Sessions
@@ -780,7 +781,7 @@ selects context in the current transcript. Existing tail/full/follow behavior st
 
 **`history ls`** — `data`: `{records:[history]}`, newest first, `--limit` default 60.
 
-**`decisions ls`** — `data`: `{decisions:[decision]}`. `--status` default `open`. Includes `moving` decisions when `open` is requested.
+**`decisions ls`** — `data`: `{decisions:[decision]}`. `--status` default `open`. Includes `moving` and `delivery_unknown` decisions when `open` is requested.
 
 **`decisions get <id>`** — `data`: `{decision}`. `--wait S` polls every 2 s until answered: exit 0 when answered, exit 5 `not_answered` on timeout with `data.decision` (still open). This is how `--as` askers receive answers; the first `get` that returns the answer sets `delivered_via: "poll"`. Without a host, the id is looked up locally, then across hosts.
 
@@ -908,10 +909,15 @@ Dry run checks without writes. Schema: `airship schema queue`.
 
 **`answer <id>`** — operator only.
 - Exactly one of `--text T`, `--accept` (the recommendation, verbatim) or `--choose N` (option N, verbatim). External callers must pass `--operator`. Without a host, the id is looked up locally, then across hosts; found on two hosts: 9 `ambiguous`.
+- Unknown native delivery: 5 `decision_delivery_unknown`; check Terminal and explicitly resolve, never retry input.
 - Already answered: 6 `already_answered` (follow up with `send`). `moving` decision: 5 `decision_moving` (retry after the move; the app queues it).
 - After the record is written, delivery is tried once at once (`tmux-and-decisions.md` §3.5). `data`: `{decision, delivery:"sent"|"queued"|"poll", reason}` (`queued`: a later channel delivers it; `reason` says why it wasn't sent now).
 
-**`answer --accept-all`** — accept the recommendation on every open decision on the target hosts, or only `--ids`, or only one `--asker`. `data`: `{answered:[id], skipped:[{id, reason}]}`; exit 8 if some failed.
+**`decisions resolve <id> --operator`** closes a `delivery_unknown` record as `resolved` after the operator checks Terminal. It sends no input, retains the answer and uncertainty, and never claims confirmed delivery. Repeating it succeeds without changes; other states exit 5 `decision_not_unknown`. Agents exit 6 `operator_only`; missing `--operator` exits 2. `data`: `{decision}`.
+
+`decisions ls` defaults to open attention items, including `moving` and `delivery_unknown`; `--status delivery_unknown|resolved|answered|all` filters explicitly. Status includes uncertain records until resolved. `decisions get --wait` returns 5 `decision_delivery_unknown` immediately for uncertainty, with the decision and recovery hint; resolved records return without changing delivery.
+
+**`answer --accept-all`** — accept the recommendation on every open decision (uncertain deliveries are excluded) on the target hosts, or only `--ids`, or only one `--asker`. `data`: `{answered:[id], skipped:[{id, reason}]}`; exit 8 if some failed.
 
 **`dialog <target> --choose N --fingerprint F`** — operator only. Re-captures before every key,
 checks the fingerprint, navigates from the live highlighted row through the runtime adapter, and
@@ -1114,7 +1120,8 @@ and picker screen text contains only matching dialog lines, never an arbitrary s
 ```
 
 - `asker` = `{kind:"unit", unit}`, `{kind:"external", label, caller_host, via_unit}` (`via_unit` is set when a plain agent asked with `--as`), or `{kind:"core", label}` (core's own decisions, e.g. move reconciliation).
-- `status` ∈ `open answered moving`. `delivery` (how the answer will reach the asker) ∈ `pane poll`. `delivered_via` (which channel did) ∈ `send hook_stop hook_session_start tick poll`.
+- `status` ∈ `open answered moving delivery_unknown resolved`. `delivery` (how the answer will reach the asker) ∈ `pane poll`. `delivered_via` (which channel did) ∈ `send hook_stop hook_session_start tick poll`.
+- `delivery_unknown` means native input may have arrived; `delivered:false` never authorizes replay. `delivery_hint` directs the operator to Terminal, `delivery_error` optionally retains the cause, and `delivered_at`/`delivered_via` describe the attempted native send. Confirmation changes the record to `answered` with `delivered:true`. `resolved_at` records explicit closure without delivery confirmation.
 - `answered_by` = `{kind:"operator", client:"app|cli", host, tty?, ssh_client?}`.
 
 **history**
