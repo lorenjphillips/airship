@@ -51,11 +51,30 @@ class Claude:
         argv = ["claude", "auth", "status", "--json"]
         argv[0] = shutil.which(argv[0]) or argv[0]
         result = _context._run(argv, timeout=8)
+        return self._auth_status(result)
+
+    @staticmethod
+    def _auth_status(result):
         try:
             logged_in = json.loads(result.out).get("loggedIn")
         except (ValueError, AttributeError):
             return None
         return logged_in if type(logged_in) is bool and (not logged_in or result.ok) else None
+
+    def _login_detail(self, logged_in, managed, detail):
+        from ...host import platform
+        if platform.os_name() != "macos" or not managed or logged_in is None:
+            return detail
+        # Compare native status only; never inspect either credential store. A shell
+        # result explains a mismatch but never overrides the managed verdict.
+        shell = self._auth_status(util.run(["claude", "auth", "status", "--json"], timeout=8))
+        label = {True: "logged in", False: "not logged in", None: "login state unknown"}[shell]
+        detail += f"; shell context: {label}"
+        if shell is not None and shell != logged_in:
+            detail += (". macOS credential stores differ: managed sessions in the GUI service context "
+                       "use the login keychain; sessions from an SSH shell use file credentials. "
+                       "Signing in to one store does not sign in to the other")
+        return detail
 
     def sign_in_plan(self) -> dict:
         result = util.run(["claude", "auth", "login", "--help"], timeout=5)

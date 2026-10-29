@@ -25,9 +25,6 @@ def _row(id, level, title, detail="", remedy=None):
                  remedy=None if level == "pass" else remedy)
 
 
-_LOGIN = {True: "logged in", False: "not logged in", None: "login state unknown"}
-
-
 def _slug(text):
     return "".join(ch if ch.isalnum() else "-" for ch in text.lower()).strip("-")
 
@@ -91,8 +88,27 @@ def _mesh(cfg):
             if peer.id == cfg.self_id and not peer.ssh:
                 continue
             result = transport.call(cfg, host.id, ["host", "check", peer.id])
-            okay = result.ok and (result.data or {}).get("hosts", {}).get(peer.id, {}).get("verdict") != "fail"
-            rows.append(_row(f"mesh.{host.id}.{peer.id}", "pass" if okay else "fail", f"{host.id} → {peer.id}", remedy="make the SSH alias resolve on every host"))
+            report = (result.data or {}).get("hosts", {}).get(peer.id)
+            error = (report or {}).get("error") or result.error or {}
+            unreachable = error.get("kind") == "unreachable"
+            answered = isinstance(report, dict) and not error
+            route = f"mesh.{host.id}.{peer.id}"
+            rows.append(_row(route, "fail" if unreachable else "pass",
+                             f"{host.id} → {peer.id}", "Peer is unreachable" if unreachable else "Peer is reachable",
+                             "make the SSH alias resolve on every host" if unreachable else None))
+            if answered:
+                # ASSUMED(Mesh reports retain peer warnings and waits as well as failures.)
+                for raw in report.get("checks", []):
+                    if raw.get("level") not in ("fail", "warn", "wait"):
+                        continue
+                    check = Check.from_json(raw)
+                    check.id = f"{route}.{check.id}"
+                    check.area = "mesh"
+                    check.title = f"{host.id} → {peer.id}: {check.title}"
+                    rows.append(check)
+            elif not unreachable:
+                rows.append(_row(f"{route}.check", "fail", f"{host.id} → {peer.id}: host check could not complete",
+                                 error.get("message", "Peer returned no check report"), error.get("hint")))
     return rows
 
 
@@ -148,11 +164,8 @@ def doctor(ctx, mesh: bool = False, canary: bool = False, repair: bool = False, 
                                  "Units run in screen-only mode; refresh is unavailable",
                                  "ask the administrator to allow per-session hooks"))
             if tool.installed:
-                # Login is context-dependent and must not reuse the ten-minute tool cache.
-                logged_in = runtimes.get(name).sign_in_status()
-                rows.append(_row(f"runtime.{name}.login", "fail" if logged_in is False else "pass" if logged_in else "info",
-                                 f"{name}: {_LOGIN.get(logged_in, 'login state unknown')}", _LOGIN.get(logged_in, "login state unknown") + " (session context)",
-                                 "airship runtimes sign-in " + name if logged_in is not True else None))
+                from ..runtimes.setup import _login_check
+                rows.append(_login_check(name, cfg.self_id if cfg else ctx.host_id))
         except (errors.AirshipError, OSError) as exc:
             rows.append(_row(f"runtime.{name}", "warn", f"Cannot probe {name}", str(exc)))
     schedule = scheduler.status()

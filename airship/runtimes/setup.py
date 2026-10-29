@@ -16,6 +16,26 @@ def _runtime(name):
     return get(name)
 
 
+def _login_check(name, host):
+    """Fresh authentication diagnostics, with runtime knowledge kept in this layer."""
+    from ..host import tmux
+    from ..model import Check
+    from . import get
+
+    runtime = get(name)
+    managed = tmux.Server().running()
+    logged_in = runtime.sign_in_status()
+    label = {True: "logged in", False: "not logged in", None: "login state unknown"}[logged_in]
+    context = "managed context" if managed else "shell context; no managed tmux server is running"
+    detail = f"{label} ({context})"
+    if name == "claude":
+        detail = runtime._login_detail(logged_in, managed, detail)
+    return Check(id=f"runtime.{name}.login", area="runtime",
+                 level="fail" if logged_in is False else "pass" if logged_in else "info",
+                 title=f"{name}: {label} ({'managed' if managed else 'shell'} context)", detail=detail,
+                 remedy=f"airship runtimes sign-in {name} --host {host}" if logged_in is not True else None)
+
+
 def _sign_in_snapshot(runtime, document):
     active = document.get("state") in _ACTIVE_SIGN_IN
     expired = active and util.now() > document.get("expires_at", 0) + 5

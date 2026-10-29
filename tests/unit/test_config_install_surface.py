@@ -260,7 +260,7 @@ class TestDoctor(HomeTest):
                     self.assertIsNone(check.remedy)
         by_id = {c.id: c for c in report.checks}
         self.assertEqual(by_id["tmux.version"].detail, "3.5")
-        self.assertEqual(by_id["runtime.test-runtime.login"].detail, "logged in (session context)")
+        self.assertEqual(by_id["runtime.test-runtime.login"].detail, "logged in (shell context; no managed tmux server is running)")
         self.assertEqual(by_id["scheduler"].detail, "backend: none")
         self.assertTrue(by_id["permissions"].title.startswith("Permission mode: "))
         self.assertIn("--python", by_id["python.wrapper"].remedy or "--python") if "python.wrapper" in by_id else None

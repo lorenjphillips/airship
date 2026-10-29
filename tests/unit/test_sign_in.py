@@ -138,6 +138,33 @@ class TestSignIn(unittest.TestCase):
         self.assertIn('_sign-in', managed.call_args.args[0])
         fallback.assert_not_called()
 
+    def test_sign_in_worker_runs_in_server_bootstrap_without_a_pane(self):
+        from airship.host import tmux
+        server = SimpleNamespace(running=lambda: True, _sock=["-L", "airship-test-sign-in"])
+        with mock.patch.object(tmux, "Server", return_value=server), \
+             mock.patch.object(tmux, "_invoke", return_value=util.Proc(0, "", "")) as invoke, \
+             mock.patch.object(util, "spawn_detached") as shell:
+            started = setup.cmd_sign_in(self.ctx, self.args())
+        self.assertEqual(started["state"], "starting")
+        socket, argv = invoke.call_args.args
+        self.assertEqual(socket, server._sock)
+        self.assertEqual(argv[:2], ["run-shell", "-b"])
+        self.assertIn("_sign-in stub", argv[2])
+        self.assertIn("AIRSHIP_HOME=", argv[2])
+        self.assertNotIn("new-session", argv)
+        shell.assert_not_called()
+
+    def test_failed_managed_worker_launch_does_not_fall_back_to_shell(self):
+        from airship.host import tmux
+        server = SimpleNamespace(running=lambda: True, _sock=["-L", "airship-test-sign-in"])
+        with mock.patch.object(tmux, "Server", return_value=server), \
+             mock.patch.object(tmux, "_invoke", return_value=util.Proc(1, "", "unavailable")), \
+             mock.patch.object(util, "spawn_detached") as shell:
+            with self.assertRaises(errors.AirshipError):
+                setup.cmd_sign_in(self.ctx, self.args())
+        shell.assert_not_called()
+        self.assertEqual(store.read_json(paths.sign_in_file("stub"))["state"], "failed")
+
     def test_native_plan_and_status_are_adapter_owned(self):
         for adapter, help_text, argv in ((Claude(), "Usage: claude auth login", ["claude", "auth", "login"]),
                                          (Codex(), "--device-auth", ["codex", "login", "--device-auth"])):

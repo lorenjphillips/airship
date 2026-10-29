@@ -423,6 +423,21 @@ With `--host all`, prefix check ids and titles with the host and return the wors
 exit 8. Hosts without a report cause exit 8 `partial`; retain answered checks and original
 errors in `error.details.hosts`. `error.details.unreachable` contains transport failures only.
 
+`--mesh` separates reachability from peer health. A peer that answers `host check` passes
+`mesh.<source>.<peer>` even when its verdict fails. Its failing checks (and warnings/waits)
+follow as `mesh.<source>.<peer>.<check-id>` with the original detail and remedy. SSH alias
+advice applies only to unreachable routes; other command failures retain their own remedy.
+
+`doctor` and registered-host `host check` report `runtime.<name>.login` freshly in the managed
+tmux context, or explicitly the calling shell context when no managed server exists. On macOS,
+Claude diagnostics compare native status in both contexts and explain differing credential
+stores: GUI-service managed sessions use the login keychain, while SSH-shell sessions use file
+credentials. A shell sign-in does not establish managed sign-in. A failed managed probe remains
+unknown. To sign in for managed units, run `airship runtimes sign-in claude --host H`; the app's
+Sign in action uses the same per-host managed-server flow. No credential contents are inspected,
+copied or printed. `host check --ssh ALIAS` is a pre-install shell-context prerequisite probe;
+use registered-host `host check H` after deployment to check the managed context.
+
 ### 6.1 Setup
 
 **`init`** — create `$AIRSHIP_HOME`, extract the built-in frameworks, install the scheduler entry (`tick` every 10 min and `tick --fast` every 60 s) and the tmux server service, write `config.json` if absent.

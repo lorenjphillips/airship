@@ -30,6 +30,7 @@ class TestMacPower(HomeTest):
             mock.patch.object(platform.pwd, "getpwuid", return_value=SimpleNamespace(pw_name="operator")),
             mock.patch.object(platform, "python_status", return_value=Check("python", "pass", "Python")),
             mock.patch("airship.host.tmux.version", return_value=(3, 5)),
+            mock.patch("airship.host.tmux.Server.running", return_value=False),
             mock.patch("airship.host.scheduler.status", return_value={"backend": "launchd", "installed": True}),
             mock.patch("airship.runtimes.names", return_value=[]),
             mock.patch.object(util, "_runner", side_effect=self._run),
@@ -63,8 +64,8 @@ class TestMacPower(HomeTest):
             report = doctor.doctor(self.ctx)
         row = next(check for check in report.checks if check.id == "runtime.example.login")
         self.assertEqual(row.level, "fail")
-        self.assertEqual(row.detail, "not logged in (session context)")
-        self.assertEqual(row.remedy, "airship runtimes sign-in example")
+        self.assertEqual(row.detail, "not logged in (shell context; no managed tmux server is running)")
+        self.assertEqual(row.remedy, "airship runtimes sign-in example --host desk")
         runtime.sign_in_status.assert_called_once_with()
 
     def test_desktop_ready_all_pass_without_remedies(self):

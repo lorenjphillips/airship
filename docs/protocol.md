@@ -249,6 +249,10 @@ Doctor ids are extensible strings. macOS adds `power.sleep`, `power.autorestart`
 `power.womp`, `power.filevault` and `scheduler.login`; unreadable shared probes use
 `power.battery` or `power.settings`. See the
 [doctor row contract](spec/cli.md#always-on-mac-doctor-rows) for levels and remedies.
+Mesh route rows (`mesh.<source>.<peer>`) report reachability independently of the peer's health;
+nonpassing peer checks retain their detail/remedy under `mesh.<source>.<peer>.<check-id>`.
+Runtime login details identify managed versus shell context; macOS split-store diagnostics
+contain classified status only. The check shape is unchanged.
 
 **chip**: `{text, tone:"ok|warn|bad|info|muted", url?, hint?}`.
 

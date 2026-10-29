@@ -944,6 +944,17 @@ probe returns unknown without falling back to shell credentials. The doctor logi
 the tool cache. No credential files or keychain items are inspected by Airship. Explicit sign-in
 can refresh a stale account even after a signed-in check; active attempts are reused.
 
+The `runtime.<name>.login` row in doctor and registered-host checks names the managed context
+or, without a server, the calling shell context. On macOS, Claude compares `claude auth status
+--json` in the managed server and calling shell, retaining only classified booleans. If they
+differ, details identify which context is signed out and explain the separate stores: the login
+keychain for GUI-service managed sessions and file credentials for SSH-shell sessions. Shell
+status never overrides managed status; an unknown managed result is not compared or replaced.
+The managed-context remedy is `airship runtimes sign-in claude --host H`. The app passes the
+selected host to this same command, and the worker runs via that host's managed server without
+creating a pane. Signing in without a running server uses the caller's context. Diagnostics
+never start a server, read/copy credential files or inspect/print keychain contents.
+
 Login, trust, bypass confirmation and picker detectors return only matching lines, ahead of
 unrelated question text. Generic menu fallbacks use readable instructions. Full screen diagnostics
 belong only to `dialog.screen_tail` (4000 characters maximum), outside fingerprints and status frames.
