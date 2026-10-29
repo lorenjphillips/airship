@@ -8,7 +8,8 @@
       "type": "integer"
     },
     "self": {
-      "type": "string"
+      "type": "string",
+      "description": "Saved controller host id. Initialization persists a machine-derived name; local is the unconfigured placeholder."
     },
     "operator": {
       "type": "string",

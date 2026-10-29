@@ -167,24 +167,17 @@ def install(argv_by_period: dict[int, list[str]]) -> list[str]:
     kind = backend()
     paths.ensure_layout()
     written = []
-    with store.locked(store.lock_path(paths.install_file())):
+    # A tick holds this lock through every state write. Acquire it BEFORE install.json:
+    # ticks may ensure/rehost the tmux server and need that manifest lock themselves.
+    # launchd bootout can signal the job and its process group; never unload mid-tick.
+    with store.locked(paths.state_dir() / "tick.lock"), store.locked(store.lock_path(paths.install_file())):
         previous = [r for r in _records() if r.get("purpose") == "scheduler"]
-        # Unloading a job is a process-lifecycle operation, including its descendants.
-        # Never do that as a side effect of upgrading a host with a live server.
-        # Even an unchanged reinstall used to bootout both LaunchAgents.
-        if tmux.managed().running():
-            expected = sorted((p, a) for p, a in argv_by_period.items())
-            actual = sorted((r["period"], r["argv"]) for r in previous
-                            if r["kind"] == kind and kind != "cron"
-                            and (kind != "systemd" or r["path"].endswith(".timer")))
-            unchanged = kind != "cron" and expected == actual and all(
-                Path(r["path"]).is_file() and util.sha256_file(r["path"]) == r.get("digest")
-                and (kind != "launchd" or r.get("digest") == util.sha256_bytes(
-                    _launch_plist(r["label"], r["argv"], period=r["period"])))
-                for r in previous)
-            store.update_json(paths.install_file(), lambda d: {**d, "scheduler_pending": not unchanged})
-            return [r["path"] for r in previous]
         migrate_labels()
+        live_server = tmux.managed().running()
+        if live_server and any(r["kind"] != kind for r in previous):
+            # Changing backend still needs a stopped server.
+            store.update_json(paths.install_file(), lambda d: {**d, "scheduler_pending": True})
+            return [r["path"] for r in previous]
         previous = [r for r in _records() if r.get("purpose") == "scheduler"]
         if kind == "cron":
             host_id = config.load().self_id
@@ -214,12 +207,21 @@ def install(argv_by_period: dict[int, list[str]]) -> list[str]:
                     stem += f"-{period}"
                 entry = {"kind": kind, "purpose": "scheduler", "period": period, "argv": argv, "stem": stem}
                 if kind == "launchd":
-                    label = f"{platform.BUNDLE_PREFIX}.{stem}"
-                    path = Path.home() / "Library/LaunchAgents" / f"{label}.plist"
+                    # Retain an existing legacy tick label while the server is live.
+                    # Reloading that tick is safe; renaming services remains deferred.
+                    legacy = next((r for r in previous if _legacy_label(r.get("label"))
+                                   and r["label"].rsplit(".", 1)[-1] == stem), None) if live_server else None
+                    label = legacy["label"] if legacy else f"{platform.BUNDLE_PREFIX}.{stem}"
+                    path = Path(legacy["path"]) if legacy else Path.home() / "Library/LaunchAgents" / f"{label}.plist"
                     old = next((r for r in previous if r.get("path") == str(path)), None)
+                    data = _launch_plist(label, argv, period=period)
+                    if old and path.is_file() and old.get("digest") == util.sha256_file(path) == util.sha256_bytes(data):
+                        written.append(str(path))
+                        continue
                     if old:
-                        _remove(old)
-                    _write(path, _launch_plist(label, argv, period=period), {**entry, "label": label})
+                        if not _remove(old):
+                            raise errors.refused("service definition was edited: " + str(path), "requirement_missing")
+                    _write(path, data, {**entry, "label": label})
                     written.append(str(path))
                     _run(["launchctl", "bootstrap", f"gui/{os.getuid()}", str(path)])
                 else:
@@ -242,6 +244,8 @@ def install(argv_by_period: dict[int, list[str]]) -> list[str]:
                 for path in written:
                     if path.endswith(".timer"):
                         _run(["systemctl", "--user", "enable", "--now", Path(path).name])
+                        # Restart only the timer. The oneshot service is never restarted.
+                        _run(["systemctl", "--user", "restart", Path(path).name])
             for old in previous:
                 if old.get("path") not in written:
                     _remove(old)

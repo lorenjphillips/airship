@@ -277,6 +277,7 @@ class TestDoctor(HomeTest):
         self.assertTrue(any(c.id == "python.stub" and c.level == "fail" for c in report.checks))
 
     def test_mesh_checks_both_directions_and_version_skew(self):
+        self.cfg.raw["hosts"]["desk"]["ssh"] = "desk-route"
         fake = FakeTransport({"box-a": lambda h, argv: Envelope("version", h, data={"version": "999.0.0"}) if argv == ["version"] else Envelope("host check", h, data={"hosts": {"desk": {"verdict": "ok"}}})})
         with fake.installed():
             report = self._doctor(mesh=True)

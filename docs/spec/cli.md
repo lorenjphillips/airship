@@ -23,7 +23,7 @@ This doc and `00-architecture.md` are the authorities for command names, flags, 
 
 | Thing | Syntax | Rule |
 |---|---|---|
-| Host id | `box-a` | `^[a-z0-9][a-z0-9-]{0,31}$`. `all` and `auto` are reserved. With no config, the single implicit host is `local`. |
+| Host id | `box-a` | `^[a-z0-9][a-z0-9-]{0,31}$`. `all` and `auto` are reserved; `local` is the unconfigured placeholder and cannot be added as a worker. Initialization persists a machine-derived controller name. |
 | Unit name | `planner`, `build-42` | `^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$`, unique per host across roles. Reserved: `all auto local check ls show wait resume cancel rollback run stop reap`. |
 | Unit target | `[host:]name` | `box-a:planner`. Without a host, the local host is tried first, then every host; more than one match exits 9. |
 | Pane target (`other` row) | `[host:]server:%pane` | `default:%7`, `box-a:default:%7`. Anything whose last segment starts with `%` is a pane. |
@@ -408,7 +408,9 @@ Each entry gives flags, what it does, and `data` on success. Shared object shape
 
 **`init`** — create `$AIRSHIP_HOME`, extract the built-in frameworks, install the scheduler entry (`tick` every 10 min and `tick --fast` every 60 s) and the tmux server service, write `config.json` if absent.
 - `--framework` default `default`. `--permissions` default `ask`; a looser mode needs `--confirm "<mode> <host-id>"` (§6.2 rules). `--unattended` = `--permissions unattended`.
-- `--no-scheduler` skips the scheduler and service (CI, containers). A bare rerun preserves that choice; `--scheduler` explicitly enables them again. The two flags exclude each other. `--host-mode` is used by `host deploy` on worker hosts: no controller config.
+- `--no-scheduler` skips the scheduler and service (CI, containers). A bare rerun preserves that choice; `--scheduler` explicitly enables them again. The two flags exclude each other. `--host-mode` is used by `host deploy` and the installer on existing worker hosts: requires pushed settings, preserves framework and permission mode, creates no controller config. Plain worker `init` remains controller-only.
+- `init`, `host add` and `host deploy` migrate a persisted controller id `local` to a saved machine-derived name; `host deploy all` sends the new controller identity and inventory to every worker. See `config.md` §2.
+- Controller renaming waits for any moves to finish (exit 13 `move_in_progress`); running units stay live.
 - `--dry-run` lists the planned service files (or crontab) in `files_outside_home` before anything is written. Test mode refuses native service registration and uses `--no-scheduler` for local and remote deploys (§1.5).
 - Never prompts. Prints `no default models set: claude and codex will use their own defaults (airship models use …)` when none are configured.
 - Until `init` has run on a host, `doctor` reports fail `init.missing` (the app's "Set up this Mac" state). With no `config.json`, every other command still works as the implicit single host `local`.
@@ -1040,11 +1042,11 @@ The commands below are advice for the operator.
 
 | Id | Title | Finding level and condition | Remedy |
 |---|---|---|---|
-| `power.sleep` | Never sleeps | warn when the system `sleep` value is not 0 (display sleep is separate) | `sudo pmset -a sleep 0` |
-| `power.autorestart` | Restarts after power loss | warn when `autorestart` is not 1 or is missing | `sudo pmset -a autorestart 1` |
-| `power.womp` | Wakes for network access | info when `womp` is not 1 or is missing | `sudo pmset -a womp 1` |
+| `power.sleep` | Never sleeps / Sleeps when idle | warn when the system `sleep` value is not 0 (display sleep is separate) | `sudo pmset -a sleep 0` |
+| `power.autorestart` | Restarts after power loss / Doesn't restart after power loss | warn when `autorestart` is not 1 | `sudo pmset -a autorestart 1` |
+| `power.womp` | Wakes for network access / Doesn't wake for network access | info when `womp` is not 1 | `sudo pmset -a womp 1` |
 | `power.filevault` | FileVault unlock needed after restart | warn when FileVault is on | unlock it after each restart (for example over Screen Sharing), or turn FileVault off with `sudo fdesetup disable` if you accept the risk |
-| `scheduler.login` | Logs in automatically after restart | warn when the scheduler backend is launchd and `autoLoginUser` is absent or names another user | turn on automatic login in System Settings → Users & Groups, or log in after each restart (FileVault prevents automatic login) |
+| `scheduler.login` | Logs in automatically after restart / Doesn't log in automatically after restart | warn when the scheduler backend is launchd and `autoLoginUser` is absent or names another user | turn on automatic login in System Settings → Users & Groups, or log in after each restart (FileVault prevents automatic login) |
 
 FileVault's detail explains that after a power loss the Mac waits at the FileVault
 unlock screen and airship can't restart work. The login detail explains that after
@@ -1060,7 +1062,8 @@ A failed or unparseable probe emits one info row without a remedy: `power.batter
 for battery detection, `power.settings` for an unreadable power-settings listing,
 `power.filevault` for FileVault, or `scheduler.login` for automatic login. Other
 probes still report their findings. A malformed individual power value (or a missing
-`sleep` value) uses its usual id with info and "Setting could not be read". Probe
+power value) uses its usual id with info and "Setting could not be read". Titles
+state the observed fact; unreadable settings never claim a passing condition. Probe
 failures never make doctor fail. If battery detection fails, other findings retain
 their desktop levels because portability could not be established.
 

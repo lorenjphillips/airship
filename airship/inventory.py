@@ -15,6 +15,14 @@ def self_id(cfg=None) -> str:
     return (cfg or config.load()).self_id
 
 
+def _routable_ids(cfg) -> list[str]:
+    """All command targets, excluding a remote controller with no inbound SSH route."""
+    controller = (store.read_json(paths.host_file(), {}).get("controller")
+                  if cfg.implicit else cfg.self_id)
+    return [h.id for h in hosts(cfg)
+            if h.id == cfg.self_id or h.id != controller or h.ssh]
+
+
 def hosts(cfg) -> list[HostConfig]:
     result = []
     for hid, raw in cfg.raw.get("hosts", {"local": {}}).items():

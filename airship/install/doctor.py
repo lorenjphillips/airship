@@ -43,15 +43,15 @@ def _power_rows(facts):
     if settings is None:
         rows.append(_row("power.settings", "info", "Power settings could not be read"))
     else:
-        for key, expected, title, level in (
-                ("sleep", 0, "Never sleeps", warning),
-                ("autorestart", 1, "Restarts after power loss", warning),
-                ("womp", 1, "Wakes for network access", "info")):
+        for key, expected, title, negative, level in (
+                ("sleep", 0, "Never sleeps", "Sleeps when idle", warning),
+                ("autorestart", 1, "Restarts after power loss", "Doesn't restart after power loss", warning),
+                ("womp", 1, "Wakes for network access", "Doesn't wake for network access", "info")):
             value = settings.get(key)
-            if value is None and (key in settings or key == "sleep"):
-                rows.append(_row(f"power.{key}", "info", title, "Setting could not be read"))
+            if value is None:
+                rows.append(_row(f"power.{key}", "info", f"{key} setting could not be read", "Setting could not be read"))
             else:
-                rows.append(_row(f"power.{key}", "pass" if value == expected else level, title,
+                rows.append(_row(f"power.{key}", "pass" if value == expected else level, title if value == expected else negative,
                                  f"{key}: {value if value is not None else 'not reported'}",
                                  f"sudo pmset -a {key} {expected}"))
     vault = facts["filevault"]
@@ -62,7 +62,8 @@ def _power_rows(facts):
     if "login" in facts:
         login = facts["login"]
         rows.append(_row("scheduler.login", "info" if login is None else "pass" if login else warning,
-                         "Logs in automatically after restart",
+                         "Automatic login setting could not be read" if login is None else
+                         "Logs in automatically after restart" if login else "Doesn't log in automatically after restart",
                          "Setting could not be read" if login is None else "" if login else
                          "After a restart, airship's services stay stopped until this user logs in",
                          "turn on automatic login in System Settings → Users & Groups, or log in after each restart (FileVault prevents automatic login)" if login is False else None))
@@ -71,7 +72,7 @@ def _power_rows(facts):
 
 def _mesh(cfg):
     rows = []
-    entries = inventory.hosts(cfg)
+    entries = [inventory.get(cfg, hid) for hid in inventory._routable_ids(cfg)]
     for host in entries:
         if host.id == cfg.self_id:
             continue
@@ -86,6 +87,8 @@ def _mesh(cfg):
         # Each worker checks its peers directly. No --mesh here, avoiding recursion.
         for peer in entries:
             if peer.id == host.id:
+                continue
+            if peer.id == cfg.self_id and not peer.ssh:
                 continue
             result = transport.call(cfg, host.id, ["host", "check", peer.id])
             okay = result.ok and (result.data or {}).get("hosts", {}).get(peer.id, {}).get("verdict") != "fail"
@@ -106,7 +109,7 @@ def doctor(ctx, mesh: bool = False, canary: bool = False, repair: bool = False, 
         cfg = None
     rows.append(_row("init" if store.read_json(paths.install_file(), {}).get("initialized") else "init.missing",
                      "pass" if store.read_json(paths.install_file(), {}).get("initialized") else "fail",
-                     "airship is initialized" if store.read_json(paths.install_file(), {}).get("initialized") else "Run airship init", remedy="airship init"))
+                     "airship is initialized" if store.read_json(paths.install_file(), {}).get("initialized") else "airship is not initialized", remedy="airship init"))
     rows.append(platform.python_status())
     python = inventory.get(cfg, cfg.self_id).python if cfg else None
     wrapper_remedy = "rerun the installer with --python /path/to/python3.12 (or airship host deploy <id> on a worker)"
@@ -125,12 +128,14 @@ def doctor(ctx, mesh: bool = False, canary: bool = False, repair: bool = False, 
                          "Wrapper interpreter works" if usable else "Wrapper Python is missing, too old or a developer-tools stub",
                          python, wrapper_remedy))
     version = tmux.version()
-    rows.append(_row("tmux.version", "pass" if version and version >= (3, 2) else "fail", "tmux ≥ 3.2",
+    rows.append(_row("tmux.version", "pass" if version and version >= (3, 2) else "fail",
+                     "tmux ≥ 3.2" if version and version >= (3, 2) else "tmux is too old" if version else "tmux is not installed",
                      ".".join(map(str, version)) if version else "not installed", "install tmux 3.2 or newer"))
     for name in runtimes.names():
         try:
             tool = runtimes.get(name).check()
-            rows.append(_row(f"runtime.{name}", "pass" if tool.installed else "warn", f"{name} {tool.version or 'not installed'}", tool.path or "", tool.remedy))
+            title = f"{name} {tool.version or 'is installed'}" if tool.installed else f"{name} is not installed"
+            rows.append(_row(f"runtime.{name}", "pass" if tool.installed else "warn", title, tool.path or "", tool.remedy))
             if tool.installed and cfg:
                 settings = config.resolved(cfg).get("models", {}).get(name, {})
                 selected = {v.get("model") for v in settings.values() if isinstance(v, dict) and v.get("model")}
@@ -146,7 +151,7 @@ def doctor(ctx, mesh: bool = False, canary: bool = False, repair: bool = False, 
                 # Login is context-dependent and must not reuse the ten-minute tool cache.
                 logged_in = runtimes.get(name).sign_in_status()
                 rows.append(_row(f"runtime.{name}.login", "fail" if logged_in is False else "pass" if logged_in else "info",
-                                 f"{name} login", _LOGIN.get(logged_in, "login state unknown") + " (session context)",
+                                 f"{name}: {_LOGIN.get(logged_in, 'login state unknown')}", _LOGIN.get(logged_in, "login state unknown") + " (session context)",
                                  "airship runtimes sign-in " + name if logged_in is not True else None))
         except (errors.AirshipError, OSError) as exc:
             rows.append(_row(f"runtime.{name}", "warn", f"Cannot probe {name}", str(exc)))
@@ -179,7 +184,7 @@ def doctor(ctx, mesh: bool = False, canary: bool = False, repair: bool = False, 
         if stale:
             if repair and not cfg.implicit:
                 stale = config._push(cfg, stale)["stale"]
-            rows.append(_row("config.stale", "warn" if stale else "pass", "Pending config pushes: " + ", ".join(stale), remedy="airship config push"))
+            rows.append(_row("config.stale", "warn" if stale else "pass", "Pending config pushes: " + ", ".join(stale) if stale else "Configuration is up to date", remedy="airship config push"))
         if mesh:
             rows.extend(_mesh(cfg))
         if repair:
@@ -210,7 +215,8 @@ def doctor(ctx, mesh: bool = False, canary: bool = False, repair: bool = False, 
         p = Path(name).expanduser()
         exists = p.exists() or p.is_symlink()
         unchanged = exists and (not record.get("digest") or _matches_digest(p, record["digest"]))
-        rows.append(_row("install.file", "pass" if unchanged else "warn", "Recorded outside file", str(p)))
+        rows.append(_row("install.file", "pass" if unchanged else "warn",
+                         "Recorded outside file is unchanged" if unchanged else "Recorded outside file is changed" if exists else "Recorded outside file is missing", str(p)))
     if os.environ.get("AIRSHIP_TEST") != "1" and any(k.startswith("AIRSHIP_TEST_") for k in os.environ):
         rows.append(_row("test.seams", "warn", "Test settings are present and ignored"))
     if strict:
@@ -245,7 +251,7 @@ def cmd_doctor(ctx: Ctx, a: argparse.Namespace) -> dict:
         for flag in ("mesh", "canary", "repair", "live", "strict"):
             if getattr(a, flag, False):
                 argv.append("--" + flag)
-        results = transport.fanout(ctx.cfg, [h.id for h in inventory.hosts(ctx.cfg)], argv)
+        results = transport.fanout(ctx.cfg, inventory._routable_ids(ctx.cfg), argv)
         checks, failed = [], []
         for host, result in results.items():
             if result.ok:

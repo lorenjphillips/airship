@@ -111,8 +111,17 @@ def load(path: str | None = None) -> Config:
 def _controller(cfg):
     if paths.host_file().exists() and not paths.config_file().exists():
         controller = store.read_json(paths.host_file(), {}).get("controller", "controller")
+        entry = cfg.raw.get("hosts", {}).get(controller, {})
+        name = entry.get("label") or controller
+        location = f"controller {name} ({controller})" if name != controller else f"controller {name}"
+        if controller == "local":
+            location = "controller machine holding config.json (legacy id: local)"
+        if entry.get("ssh"):
+            location += f" via SSH alias {entry['ssh']}"
+        else:
+            location += "; no inbound SSH route is configured"
         raise errors.refused("configuration changes require the controller", "not_controller",
-                             hint=f"run this command on {controller}")
+                             hint=f"run this command on the {location}")
 
 
 def save(cfg: Config, path: str | None = None) -> None:
@@ -444,7 +453,12 @@ def _validate_host_doc(doc, identity=True):
         raise errors.refused("host document requires a newer CLI", "version_skew", hint="airship host deploy " + doc["self"])
     if identity:
         old = store.read_json(paths.host_file(), {})
-        if old.get("self") and old["self"] != doc["self"]:
+        # Only the controller may replace its own obsolete implicit identity.
+        renaming_controller = (old.get("self") == old.get("controller") == "local"
+                               and doc.get("self") == doc.get("controller")
+                               and paths.config_file().exists()
+                               and load().self_id == doc["self"])
+        if old.get("self") and old["self"] != doc["self"] and not renaming_controller:
             raise errors.usage("host identity mismatch", "config_invalid")
     peers = copy.deepcopy(doc["inventory"])
     for peer in peers.values():

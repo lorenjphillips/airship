@@ -266,8 +266,8 @@ C("init", "Set up airship on this host (home, frameworks, scheduler, tmux servic
     F("--confirm", "typed confirmation phrase for a looser mode", metavar="PHRASE"),
     B("--no-scheduler", "skip the scheduler and tmux service (CI, containers); a later init keeps that choice"),
     B("--scheduler", "install the scheduler and tmux service even though an earlier init skipped them"),
-    B("--host-mode", "worker host: no controller config (used by host deploy)"),
-], "airship.install.init:cmd_init", effects="write", agent_safe=False, exits=(6, 14))
+    B("--host-mode", "worker maintenance: preserve pushed settings (used by host deploy and installer)"),
+], "airship.install.init:cmd_init", effects="write", agent_safe=False, exits=(6, 13, 14))
 C("uninstall", "Remove airship from this host (refused from inside a unit)", [
     B("--keep-data", "keep config, decisions, history, worktrees and audit"),
     B("--stop-units", "stop and archive live units first"),
@@ -301,7 +301,7 @@ C("host add", "Add a host to the inventory and deploy to it", [
       operator_only_values=("!ask",)),
     F("--confirm", "typed confirmation phrase for a looser mode", metavar="PHRASE"),
     B("--no-deploy", "only write the inventory entry"),
-], "airship.install.hosts:cmd_host_add", effects="write", agent_safe=False, operator_only=True, exits=(6, 7))
+], "airship.install.hosts:cmd_host_add", effects="write", agent_safe=False, operator_only=True, exits=(6, 7, 13))
 C("host ls", "List hosts (config only, no ssh)", [],
   "airship.install.hosts:cmd_host_ls", output="host")
 C("host show", "One host: config, permissions, affected units, audit tail", [HOST_ID],
@@ -313,7 +313,7 @@ C("host check", "Reachability, Python, tmux, runtimes, scheduler, version skew",
 ], "airship.install.hosts:cmd_host_check", exits=(4, 7), output="check")
 C("host deploy", "Install or update airship on a host", [
     P("id", "host id, or `all`", type="host", dynamic="hosts+all"),
-], "airship.install.hosts:cmd_host_deploy", effects="write", agent_safe=False, operator_only=True, exits=(4, 7, 8))
+], "airship.install.hosts:cmd_host_deploy", effects="write", agent_safe=False, operator_only=True, exits=(4, 7, 8, 13))
 C("host set", "Change host options or its permission mode", [
     HOST_ID,
     *host_options(),

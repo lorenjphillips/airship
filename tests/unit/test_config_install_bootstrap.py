@@ -106,6 +106,32 @@ class TestBootstrap(unittest.TestCase):
         self.assertEqual(original.read_bytes(), b"existing")
         self.assertFalse((self.root / "state/bin").exists())
 
+    def test_worker_upgrade_preserves_pushed_settings_and_controller_only_writes(self):
+        from airship import config, inventory
+        cfg = config.Config(raw={"self": "desk", "framework": "none", "hosts": {
+            "desk": {"label": "Control desk"}, "box": {"ssh": "box", "permissions": {"mode": "auto"}}}})
+        doc = inventory.host_doc(cfg, "box")
+        host = self.root / "state/host.json"
+        host.parent.mkdir(parents=True)
+        original = json.dumps(doc).encode()
+        host.write_bytes(original)
+        cp = self.run_installer("--no-scheduler")
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        self.assertFalse((host.parent / "config.json").exists())
+        self.assertEqual(host.read_bytes(), original)
+        self.assertTrue(json.loads((host.parent / "install.json").read_text())["initialized"])
+        for argv in (("config", "set", "framework", "default"),
+                     ("init", "--no-scheduler"),
+                     ("init", "--host-mode", "--no-scheduler", "--permissions", "ask")):
+            result = subprocess.run([str(host.parent / "bin/airship"), *argv, "--json"],
+                                    env=self.env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15)
+            self.assertEqual(result.returncode, 6, result.stdout + result.stderr)
+            error = json.loads(result.stdout)["error"]
+            self.assertEqual(error["code"], "not_controller")
+            self.assertIn("Control desk (desk)", error["hint"])
+            self.assertIn("no inbound SSH route", error["hint"])
+            self.assertEqual(host.read_bytes(), original)
+
     def test_existing_user_binary_is_preserved(self):
         binary = self.localbin / "airship"
         binary.write_text("user binary")

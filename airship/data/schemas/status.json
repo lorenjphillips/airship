@@ -1014,7 +1014,8 @@
               "type": "boolean"
             },
             "services_pending": {
-              "type": "boolean"
+              "type": "boolean",
+              "description": "Legacy label migration or scheduler backend changes await a stopped managed server. Ordinary tick schedule changes apply while units run."
             }
           }
         },

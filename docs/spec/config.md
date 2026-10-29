@@ -81,6 +81,24 @@ A controller (`studio`) plus two workers. Running `init` writes only the keys th
 
 **With no config.json at all**, airship behaves as if it had `{"self": "local", "hosts": {"local": {}}}`: one host named `local`, the `default` framework, permission mode `ask`, and no model flags.
 
+`init` or the first `host add` replaces this placeholder with a normalized short machine
+hostname (or a generated `host-…` id for generic names), saved in `config.json`. Inventory
+collisions receive a numeric suffix. The saved id survives later machine renames.
+`local` cannot be added as a worker id. An existing controller named `local` migrates on
+`init`, `host add` or `host deploy`: its inventory entry, host document, local unit and history
+host fields, decision identity and pane tags are updated without restarting units. The next
+`host deploy all` replaces the workers' controller and inventory copies. Their ids and
+permission policies stay the same. Old worker documents remain readable until that push;
+worker hints explain that legacy `local` means the machine holding `config.json`.
+In-flight moves must finish before controller renaming (exit 13 `move_in_progress`);
+the migration leaves their records intact.
+
+A controller without an SSH alias is intentionally absent from a worker's `--host all`
+targets, including status watches and doctor mesh checks. It remains in `host ls`, and
+controller-only command hints name its label/id and SSH alias or explain that no inbound
+route is configured. A controller with an alias and any unreachable worker still report
+ordinary connection failures.
+
 ---
 
 ## 3. Schema and defaults
@@ -493,9 +511,15 @@ airship set <unit> [--model M] [--effort E] [--ctx-limit N] [--apply next-restar
 
 Reverse-DNS service labels use `party.airship.*`; the Mac app bundle id is
 `party.airship.app` and its tmux helper label is `party.airship.app.tmux`.
-While the managed tmux server is running, reinstall keeps scheduler jobs registered
-and defers changed schedules and legacy-label migration. It never unloads a live
-tmux service to migrate its label. `status` reports `tmux.server.services_pending`;
+Changed tick schedules apply even while units run. Reinstall holds `state/tick.lock`
+before the install-manifest lock, waits for an in-flight tick to finish all state writes,
+and excludes new ticks during replacement. LaunchAgent replacement may signal its process
+group; the managed tmux server has a separate owner. Systemd reloads definitions and restarts
+only timers, never the tick service; cron replacement leaves existing invocations running.
+Unchanged LaunchAgents remain registered. While the managed tmux server is running,
+legacy-label migration and scheduler backend changes remain deferred. Reinstall never
+renames legacy tick jobs while the server is live; changed schedules reload their existing labels. It never
+unloads a live tmux service to migrate its label. `status` reports `tmux.server.services_pending`;
 run `airship init` again on that host after the server has stopped naturally to
 finish service updates. Neither tick applies these pending service changes.
 With no running server, the scheduler retires recorded and recognizable legacy
@@ -505,6 +529,11 @@ services are untouched. `init --no-scheduler` skips service registration, and a 
 rerun keeps that choice until `init --scheduler` explicitly changes it. Test mode
 refuses native service mutation regardless of HOME; deploy in test mode always
 passes `--no-scheduler`.
+
+The shell installer detects an existing worker (`host.json` without `config.json`) and
+uses `init --host-mode` to upgrade its local files and services. That mode requires pushed
+settings and preserves framework and permission policy. A plain `init` or an attempt to
+change these settings on a worker still requires the controller.
 
 Everything airship owns lives under `AIRSHIP_HOME`, with the exceptions below. Each one is recorded in `$AIRSHIP_HOME/install.json` when it is written. `init` and `host deploy` print the list, `doctor` verifies it, and `uninstall` reverses it.
 

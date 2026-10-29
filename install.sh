@@ -120,7 +120,10 @@ PY
 # Let Python expand a custom home containing ~ consistently with the package.
 root=$("$python" -c 'import os,pathlib; print(pathlib.Path(os.environ.get("AIRSHIP_HOME", "~/.airship")).expanduser().absolute())' </dev/null)
 if [ "$initialize" = 1 ]; then
-  if [ "$schedule" = 0 ]; then "$root/bin/airship" init --no-scheduler </dev/null
-  else "$root/bin/airship" init </dev/null
+  # A pushed worker upgrades its local installation without authoring controller config.
+  set --
+  if [ -f "$root/host.json" ] && [ ! -f "$root/config.json" ]; then set -- --host-mode; fi
+  if [ "$schedule" = 0 ]; then "$root/bin/airship" init "$@" --no-scheduler </dev/null
+  else "$root/bin/airship" init "$@" </dev/null
   fi
 fi

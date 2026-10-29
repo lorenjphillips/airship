@@ -173,6 +173,11 @@ idempotent and re-checks state under the lock right before acting.
   (`config.md` §1).
 - With no config at all, airship runs as an implicit single host `local`. A single host never
   needs ssh.
+- `init` and the first `host add` persist a machine-derived controller id. `local` is only
+  the unconfigured placeholder. Existing controllers named `local` migrate on `init`,
+  `host add` or `host deploy`; `host deploy all` pushes the new identity to every worker.
+- On a worker, `--host all` omits a controller without an SSH alias. It remains visible
+  in the inventory and controller-only command hints. Configured SSH routes still report failures.
 - `host add`, `host deploy`, `host set`, `config set|push` and `models use|ctx` push each host its
   `host.json`: its own section, its permission policy, the resolved settings, and a copy of the
   inventory so `--host auto`, `--host all` and moves work from worker hosts (`config.md` §5).

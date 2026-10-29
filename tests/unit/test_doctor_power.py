@@ -73,6 +73,7 @@ class TestMacPower(HomeTest):
                                     "power.filevault", "scheduler.login"})
         self.assertTrue(all(c.level == "pass" and c.remedy is None for c in rows.values()))
         self.assertEqual(rows["power.sleep"].detail, "sleep: 0")
+        self.assertEqual(rows["scheduler.login"].title, "Logs in automatically after restart")
         self.assertEqual(self.calls, list(self.outputs))
         self.assertEqual(doctor.doctor(self.ctx).verdict, "ok")
 
@@ -92,6 +93,10 @@ class TestMacPower(HomeTest):
         self.assertIn("FileVault unlock screen", rows["power.filevault"].detail)
         self.assertIn("airship can't restart work", rows["power.filevault"].detail)
         self.assertIn("until this user logs in", rows["scheduler.login"].detail)
+        self.assertEqual(rows["scheduler.login"].title, "Doesn't log in automatically after restart")
+        self.assertEqual(rows["power.sleep"].title, "Sleeps when idle")
+        self.assertEqual(rows["power.autorestart"].title, "Doesn't restart after power loss")
+        self.assertEqual(rows["power.womp"].title, "Doesn't wake for network access")
         self.assertEqual(doctor.doctor(self.ctx).verdict, "warn")
 
     def test_laptop_advice_is_info_with_identical_text(self):
@@ -146,11 +151,11 @@ class TestMacPower(HomeTest):
             row = self._rows()[key]
             self.assertEqual((row.level, row.detail, row.remedy), ("info", "Setting could not be read", None))
 
-    def test_missing_autorestart_warns_and_missing_sleep_is_unreadable(self):
+    def test_missing_settings_are_unreadable(self):
         self.outputs[("pmset", "-g")] = util.Proc(0, " womp 1\n", "")
         rows = self._rows()
-        self.assertEqual(rows["power.autorestart"].level, "warn")
-        self.assertEqual(rows["power.autorestart"].remedy, "sudo pmset -a autorestart 1")
+        self.assertEqual(rows["power.autorestart"].level, "info")
+        self.assertIsNone(rows["power.autorestart"].remedy)
         self.assertEqual((rows["power.sleep"].level, rows["power.sleep"].remedy), ("info", None))
 
     def test_autologin_for_someone_else_warns(self):

@@ -326,7 +326,7 @@ def _watch_loop(ctx, local, interval, updates, remote, controls=None):
 def _hosts(ctx, a):
     want = getattr(a, "host", None)
     if want == "all":
-        return [h.id for h in inventory.hosts(ctx.cfg)]
+        return inventory._routable_ids(ctx.cfg)
     return [inventory.get(ctx.cfg, want).id] if want and want != "auto" else [ctx.host_id]
 
 

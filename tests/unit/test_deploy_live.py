@@ -134,7 +134,8 @@ class LiveDeploy(unittest.TestCase):
             self.assertTrue(hosts.deploy(ctx, "box")["ok"])
             # Exercise the same init entrypoint used on workers too.
             self.cli("init", "--host-mode", "--no-scheduler")
-        self.assertEqual(calls, [], "deploy must never unload a live service")
+        self.assertTrue(all(a[0] == "launchctl" and a[1] == "bootstrap" and ".tick" in a[-1]
+                            for a in calls), "deploy may register ticks, but must never unload the live tmux service")
         self.assertTrue(legacy.exists())
         self.assertTrue(server.status()["services_pending"])
         status = self.cli("status")["data"]["hosts"][0]
@@ -190,4 +191,21 @@ class LiveDeploy(unittest.TestCase):
             "--python", sys.executable, "--no-scheduler"], stdin=subprocess.DEVNULL,
             capture_output=True, timeout=20)
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_survived()
+
+    def test_changed_tick_jobs_reload_while_unit_stays_live(self):
+        calls = []
+        def runner(argv, **kwargs):
+            if argv[0] in ("launchctl", "systemctl", "crontab"):
+                calls.append(argv)
+                return util.Proc(0, "", "")
+            return util._system_run(argv, **kwargs)
+        with mock.patch.object(util, "_runner", runner), mock.patch.object(scheduler, "backend", return_value="launchd"):
+            scheduler.install({60: [*paths.self_argv(), "tick", "--fast"], 600: [*paths.self_argv(), "tick"]})
+            calls.clear()
+            scheduler.install({30: [*paths.self_argv(), "tick", "--fast"], 1200: [*paths.self_argv(), "tick"]})
+        self.assertEqual(len([a for a in calls if a[1] == "bootout"]), 2)
+        self.assertTrue(all(".tick" in a[-1] for a in calls))
+        self.assertFalse(store.read_json(paths.install_file())["scheduler_pending"])
+        store.write_bytes(paths.zipapp(), self.upgraded, mode=0o755)
         self.assert_survived()

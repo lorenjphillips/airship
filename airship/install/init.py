@@ -39,8 +39,13 @@ def init(ctx, framework: str = "default", permissions: str = "ask", confirm: str
     if permissions not in PERMISSION_MODES:
         raise errors.usage("invalid permission mode", "invalid_value")
     cfg = ctx.cfg
+    if host_mode and not paths.host_file().exists():
+        raise errors.usage("worker initialization requires a pushed host.json", "config_invalid")
     hid = cfg.self_id
     previous = inventory.get(cfg, hid).mode
+    if host_mode and (permissions != previous or framework != config.resolved(cfg)["framework"]):
+        config._controller(cfg)
+        raise errors.usage("worker initialization must preserve pushed settings", "invalid_value")
     if PERMISSION_MODES.index(permissions) > PERMISSION_MODES.index(previous):
         if confirm != f"{permissions} {hid}":
             raise errors.confirmation_required("loosening permissions requires confirmation", f"{permissions} {hid}")
@@ -48,6 +53,10 @@ def init(ctx, framework: str = "default", permissions: str = "ask", confirm: str
             raise errors.refused("units cannot change permissions", "operator_only")
     if not host_mode:
         config._controller(cfg)
+        from .hosts import _ensure_controller_name
+        _ensure_controller_name(ctx)
+        cfg = ctx.cfg
+        hid = cfg.self_id
     if ctx.dry_run:
         outside, sched, service = _service_plan(scheduler)
         return {"home": str(paths.home()), "framework": framework, "permissions": {"mode": permissions, "label": PERMISSION_LABELS[permissions]},
@@ -80,8 +89,6 @@ def init(ctx, framework: str = "default", permissions: str = "ask", confirm: str
         config.save(cfg)
     if not host_mode:
         config._apply(inventory.host_doc(cfg, hid))
-    elif not paths.host_file().exists():
-        raise errors.usage("worker initialization requires a pushed host.json", "config_invalid")
     sched = {"backend": None, "installed": False}
     service = {"hosted_by": "cli", "service": None}
     def remember(data):

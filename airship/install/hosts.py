@@ -5,10 +5,13 @@ import copy
 import hashlib
 import json
 import os
+import re
 import shlex
+import socket
 import subprocess
 import sys
 import tempfile
+import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -22,6 +25,70 @@ if TYPE_CHECKING:
     from ..context import Ctx
 
 _OPTIONS = ("label", "slots", "heavy_slots", "min_free_pct", "min_disk_gb", "tags", "accepts", "evacuate_target", "extra_path")
+
+
+def _ensure_controller_name(ctx):
+    """Persist a real controller identity before initialization or inventory expansion."""
+    config._controller(ctx.cfg)
+    if ctx.cfg.self_id != "local":
+        return
+    def rename(cfg):
+        if cfg.self_id != "local":
+            return
+        base = re.sub(r"[^a-z0-9-]+", "-", socket.gethostname().split(".")[0].lower()).strip("-")[:32]
+        if not base or base in ("local", "localhost", "all", "auto"):
+            base = "host-" + uuid.uuid4().hex[:12]
+        hid, suffix = base, 2
+        while hid in cfg.raw.get("hosts", {}):
+            hid = base[:27] + f"-{suffix}"
+            suffix += 1
+        cfg.raw.setdefault("hosts", {})[hid] = cfg.raw["hosts"].pop("local", {})
+        cfg.raw["self"] = hid
+    if ctx.dry_run or not paths.config_file().exists():
+        cfg = copy.deepcopy(ctx.cfg)
+        rename(cfg)
+    else:
+        # Match tick -> config/state lock ordering. Running units are never restarted.
+        with store.locked(paths.state_dir() / "tick.lock"), store.locked(store.lock_path(paths.config_file())):
+            cfg = config.load()
+            from .uninstall import _moves
+            active = _moves()
+            if active:
+                raise errors.AirshipError("in_progress", "moves must finish before renaming the controller",
+                    code="move_in_progress", details={"moves": active},
+                    hint="airship move resume <id> or airship move rollback <id>")
+            rename(cfg)
+            config.save(cfg)
+            from ..core import state
+            for name in state.names():
+                state.mutate(name, lambda st: st.update(host=cfg.self_id) if st.get("host") == "local" else None)
+            for path in paths.history_dir().glob("*.json"):
+                store.update_json(path, lambda d: d.update(host=cfg.self_id) if d.get("host") == "local" else None)
+            with store.locked(paths.decisions_dir() / ".lock"):
+                for path in paths.decisions_dir().glob("*.json"):
+                    def update_decision(doc):
+                        if doc.get("host") == "local":
+                            doc["host"] = cfg.self_id
+                        if doc.get("asker", {}).get("host") == "local":
+                            doc["asker"]["host"] = cfg.self_id
+                        if doc.get("asker", {}).get("caller_host") == "local":
+                            doc["asker"]["caller_host"] = cfg.self_id
+                    store.update_json(path, update_decision)
+            from ..host import tmux
+            server = tmux.managed(cfg)
+            for pane in server.panes():
+                if pane.unit and pane.tags.get("host") == "local":
+                    server.set_tags(pane.pane_id, {"host": cfg.self_id})
+            def bookkeeping(doc):
+                if "local" in doc:
+                    doc[cfg.self_id] = doc.pop("local")
+            store.update_json(paths.state_dir() / "hosts.json", bookkeeping)
+            config._apply(inventory.host_doc(cfg, cfg.self_id))
+    ctx.set("cfg", cfg)
+    ctx.set("host_id", cfg.self_id)
+    ctx.set("host", inventory.get(cfg, cfg.self_id))
+    if ctx.has("caller") and ctx.caller.host == "local":
+        ctx.caller.host = cfg.self_id
 
 
 def _options(opts):
@@ -72,10 +139,11 @@ def add(ctx, host_id: str, ssh: str, opts: dict, *, deploy: bool = True) -> dict
     from ..core import policy
     policy.require_operator(ctx, True)
     config._controller(ctx.cfg)
-    if not HOST_ID_RE.fullmatch(host_id) or host_id in ("all", "auto"):
+    if not HOST_ID_RE.fullmatch(host_id) or host_id in ("all", "auto", "local"):
         raise errors.usage("invalid host id", "invalid_name")
     mode = opts.get("permissions") or "ask"
     _confirm(ctx, host_id, mode, opts.get("confirm"))
+    _ensure_controller_name(ctx)
     entry = {"ssh": ssh, **_options(opts), "permissions": {"mode": mode}}
     def change(cfg):
         if host_id in cfg.raw.get("hosts", {}):
@@ -143,7 +211,7 @@ def show(ctx, host_id: str) -> dict:
 
 
 def check(ctx, host_id: str | None = None, *, all_hosts: bool = False) -> dict:
-    ids = [h.id for h in inventory.hosts(ctx.cfg)] if all_hosts else [inventory.get(ctx.cfg, host_id or ctx.cfg.self_id).id]
+    ids = inventory._routable_ids(ctx.cfg) if all_hosts else [inventory.get(ctx.cfg, host_id or ctx.cfg.self_id).id]
     reports = {}
     for hid in ids:
         if hid == ctx.cfg.self_id:
@@ -340,6 +408,9 @@ def cmd_host_check(ctx: Ctx, a: argparse.Namespace) -> dict:
 
 
 def cmd_host_deploy(ctx: Ctx, a: argparse.Namespace) -> dict:
+    from ..core import policy
+    policy.require_operator(ctx, True)
+    _ensure_controller_name(ctx)
     ids = [h.id for h in inventory.hosts(ctx.cfg)] if a.id == "all" else [inventory.get(ctx.cfg, a.id).id]
     results = {}
     for hid in ids:

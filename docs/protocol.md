@@ -177,9 +177,12 @@ All fields are optional to readers; clients must tolerate missing and unknown fi
 Unix seconds (int, or fractional seconds for transcript events); sizes are bytes unless the key ends in `_mb`/`_gb`.
 
 `host.tmux.server.services_pending` is an optional boolean. True means a scheduler
-update or legacy service-label migration was deferred to preserve the running
+backend change or legacy service-label migration was deferred to preserve the running
 managed server. Retry `airship init` on that host after its server stops naturally.
 It is distinct from `rehost_pending`, which tracks the tmux service definition or owner.
+Ordinary tick schedule updates apply under the per-host tick lock while units run.
+Worker `--host all` reads and watches omit a controller with no configured SSH alias;
+that controller remains in the inventory. A configured alias that fails is still an error.
 
 **unit** (schema `unit`)
 

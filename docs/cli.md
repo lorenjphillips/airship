@@ -185,7 +185,7 @@ airship init [--framework default|none|PATH] [--permissions ask|auto|unattended]
 
 Effects: write. Agent safe: no. Scope: local.
 
-Exits: 0, 1, 2, 6, 14.
+Exits: 0, 1, 2, 6, 13, 14.
 
 `--host`: host id. `--dry-run`: accepted.
 
@@ -199,7 +199,7 @@ Operator only: --permissions!=ask, --unattended.
 | `--confirm` | typed confirmation phrase for a looser mode |
 | `--no-scheduler` | skip the scheduler and tmux service (CI, containers); a later init keeps that choice |
 | `--scheduler` | install the scheduler and tmux service even though an earlier init skipped them |
-| `--host-mode` | worker host: no controller config (used by host deploy) |
+| `--host-mode` | worker maintenance: preserve pushed settings (used by host deploy and installer) |
 ### `uninstall`
 
 Remove airship from this host (refused from inside a unit).
@@ -310,7 +310,7 @@ airship host add <id> --ssh ALIAS [--label L] [--slots N] [--heavy-slots N] [--m
 
 Effects: write. Agent safe: no. Scope: local.
 
-Exits: 0, 1, 2, 6, 7.
+Exits: 0, 1, 2, 6, 7, 13.
 
 `--host`: host id. `--dry-run`: accepted.
 
@@ -397,7 +397,7 @@ airship host deploy <id>
 
 Effects: write. Agent safe: no. Scope: local.
 
-Exits: 0, 1, 2, 4, 7, 8.
+Exits: 0, 1, 2, 4, 7, 8, 13.
 
 `--host`: host id. `--dry-run`: accepted.
 

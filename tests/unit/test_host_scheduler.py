@@ -2,6 +2,7 @@ import os
 import plistlib
 import shlex
 import sys
+import threading
 import tempfile
 import unittest
 from pathlib import Path
@@ -122,16 +123,15 @@ class SchedulerTests(unittest.TestCase):
         self.assertEqual(plistlib.loads(Path(new[0]).read_bytes())["StartInterval"], 120)
         self.assertFalse(Path(next(p for p in old if p not in new)).exists())
 
-    def test_live_server_defers_service_changes_until_explicit_retry(self):
+    def test_live_server_applies_tick_changes_immediately(self):
         old = self.install("launchd")
-        before = {p: Path(p).read_bytes() for p in old}
         self.calls.clear()
         with mock.patch("airship.host.tmux.Server.running", return_value=True):
-            self.assertEqual(self.install("launchd", {120: ["/bin/airship", "tick", "--fast"]}), old)
-        self.assertTrue(store.read_json(paths.install_file())["scheduler_pending"])
-        self.assertEqual({p: Path(p).read_bytes() for p in old}, before)
-        self.assertFalse(any(a[0] == "launchctl" for a, _ in self.calls))
-        self.install("launchd", {120: ["/bin/airship", "tick", "--fast"]})
+            new = self.install("launchd", {120: ["/bin/airship", "tick", "--fast"]})
+        self.assertEqual(len(new), 1)
+        self.assertEqual(plistlib.loads(Path(new[0]).read_bytes())["StartInterval"], 120)
+        self.assertFalse(Path(next(p for p in old if p not in new)).exists())
+        self.assertTrue(any("bootstrap" in a for a, _ in self.calls))
         self.assertFalse(store.read_json(paths.install_file())["scheduler_pending"])
 
     def test_unchanged_live_reinstall_does_not_unload_jobs_or_mark_pending(self):
@@ -142,17 +142,77 @@ class SchedulerTests(unittest.TestCase):
         self.assertFalse(store.read_json(paths.install_file())["scheduler_pending"])
         self.assertFalse(any(a[0] == "launchctl" for a, _ in self.calls))
 
-    def test_live_server_defers_systemd_and_cron_changes(self):
+    def test_live_server_applies_systemd_and_cron_tick_changes(self):
         for kind in ("systemd", "cron"):
             with self.subTest(kind=kind):
-                old = self.install(kind)
+                self.install(kind)
                 self.calls.clear()
                 cron = self.cron
                 with mock.patch("airship.host.tmux.Server.running", return_value=True):
-                    self.assertEqual(self.install(kind, {120: ["/bin/airship", "tick", "--fast"]}), old)
-                self.assertTrue(store.read_json(paths.install_file())["scheduler_pending"])
-                self.assertEqual(self.cron, cron)
-                self.assertFalse(any(a[0] in ("systemctl", "crontab") for a, _ in self.calls))
+                    self.install(kind, {120: ["/bin/airship", "tick", "--fast"]})
+                self.assertFalse(store.read_json(paths.install_file())["scheduler_pending"])
+                if kind == "cron":
+                    self.assertNotEqual(self.cron, cron)
+                    self.assertIn("*/2", self.cron)
+                else:
+                    self.assertTrue(any("restart" in a and a[-1].endswith(".timer") for a, _ in self.calls))
+                    self.assertFalse(any("restart" in a and a[-1].endswith(".service") for a, _ in self.calls))
+
+    def test_reload_waits_for_tick_and_excludes_new_ticks(self):
+        from airship.core import tick
+        held, release, finished = threading.Event(), threading.Event(), threading.Event()
+        def in_flight():
+            with store.locked(paths.state_dir() / "tick.lock"):
+                held.set()
+                release.wait(5)
+        worker = threading.Thread(target=in_flight)
+        worker.start()
+        self.assertTrue(held.wait(2))
+        failures = []
+        runner = self.run_command
+        def checking_run(argv, **kwargs):
+            if argv[:2] == ["launchctl", "bootstrap"]:
+                self.assertEqual(tick.tick(None), [{"step": "skip", "result": "locked"}])
+            return runner(argv, **kwargs)
+        def install():
+            try:
+                with mock.patch.object(util, "_runner", checking_run):
+                    self.install("launchd")
+            except BaseException as exc:
+                failures.append(exc)
+            finally:
+                finished.set()
+        installer = threading.Thread(target=install)
+        installer.start()
+        try:
+            self.assertFalse(finished.wait(.1))
+            self.assertFalse(any(a[0] == "launchctl" for a, _ in self.calls))
+        finally:
+            release.set()
+            worker.join(5)
+            installer.join(5)
+        self.assertFalse(installer.is_alive())
+        self.assertEqual(failures, [])
+
+    def test_live_server_still_defers_legacy_scheduler_migration(self):
+        self.test_labels_use_the_bundle_prefix_and_legacy_labels_are_retired()
+        records = scheduler._records()
+        old = records[0]
+        legacy = platform.LEGACY_BUNDLE_PREFIXES[0] + ".tick-fast"
+        path = Path(old["path"]).with_name(legacy + ".plist")
+        data = scheduler._launch_plist(legacy, old["argv"], period=old["period"])
+        scheduler._remove(old)
+        scheduler._write(path, data, {**old, "label": legacy})
+        self.calls.clear()
+        with mock.patch("airship.host.tmux.Server.running", return_value=True):
+            self.install("launchd", {120: ["/bin/airship", "tick", "--fast"]})
+        self.assertTrue(path.exists())
+        self.assertEqual(plistlib.loads(path.read_bytes())["StartInterval"], 120)
+        self.assertFalse(store.read_json(paths.install_file())["scheduler_pending"])
+        self.assertTrue(store.read_json(paths.install_file())["label_migration_pending"])
+        self.assertTrue(any("bootstrap" in a and a[-1] == str(path) for a, _ in self.calls))
+        self.assertFalse(any("bootstrap" in a and a[-1].endswith(platform.BUNDLE_PREFIX + ".tick-fast.plist")
+                             for a, _ in self.calls))
 
     def test_systemd_units_quote_argv_and_cleanup(self):
         argv = ["/opt/tools/airship", "tick", "space word", 'quote"', "%name", "$HOME", "line\nbreak"]

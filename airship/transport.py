@@ -228,6 +228,8 @@ def stream(cfg, host: str, argv: list[str], *, on_event: Callable[[dict], None],
 
 
 def fanout(cfg, hosts: list[str], argv: list[str], *, timeout: float | None = 60) -> dict[str, Envelope]:
+    excluded = {h.id for h in inventory.hosts(cfg)} - set(inventory._routable_ids(cfg))
+    hosts = [host for host in hosts if host not in excluded]
     if not hosts:
         return {}
     caller = _caller.get()
