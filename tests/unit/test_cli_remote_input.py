@@ -42,7 +42,7 @@ class TestRemotePromptFile(HomeTest):
         finally:
             os.chdir(previous)
 
-    def launch(self, ctx, spec, resume, prompt):
+    def launch(self, ctx, spec, resume, prompt, **_):
         goal = prompt if prompt is not None else spec.prompt
         if goal is None and spec.prompt_file:
             goal = units._read_prompt(spec.prompt_file)
