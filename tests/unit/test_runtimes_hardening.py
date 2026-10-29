@@ -79,6 +79,13 @@ class RuntimeHardening(_RuntimeTest):
         self.assertEqual(rt.ready_for_input(pv, {}, obs), "dialog open")
         self.assertEqual(pv.capture.call_count, 1)
 
+    def test_session_record_matches_pane_in_tmux_location(self):
+        rt, pv = Claude(), self.pane()
+        for location, sid in (("sample:@1.%1", SID), ("sample:@1.%12", None), ("%7,%1", SID)):
+            store.write_json(claude_session._root() / "sessions/900001.json",
+                             {"pid": 900001, "sessionId": SID, "tmux": location})
+            self.assertEqual(rt.session_id(pv, {}), sid, location)
+
     def test_dialog_remains_blocked_when_second_option_selected(self):
         blocked = dialogs.detect("Run a command\nAllow this command?\n  1. Yes\n❯ 2. No\nEsc to cancel")
         self.assertIsNotNone(blocked)

@@ -332,7 +332,7 @@ class Claude:
                 pane = tmux.get("pane") or tmux.get("pane_id") or tmux.get("paneId")
                 if pane and pane != pv.row.pane_id:
                     continue
-            elif isinstance(tmux, str) and "%" in tmux and pv.row.pane_id not in tmux.split(","):
+            elif isinstance(tmux, str) and "%" in tmux and pv.row.pane_id not in re.findall(r"%\d+", tmux):
                 continue
             return rec
         return {}
