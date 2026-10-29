@@ -863,6 +863,8 @@ never by inserting an additional optimistic copy of a delivered queue row.
 
 Mutations require `--revision N` from the last snapshot. Cancel/edit take a message id;
 edit also takes `--text T`. Reorder takes every pending id exactly once, in the desired order.
+Any error after a native input write is attempted leaves the message `delivery_unknown`;
+automatic delivery never retries it, even when the error is a tmux transport failure.
 Stale revisions exit 5 `queue_changed`; delivering/delivered or unconfirmed messages cannot
 be edited/cancelled (5 `queue_delivering`). Reorder also refuses while any message is in flight.
 Missing ids exit 4 `queue_message_not_found`. Empty edits and forged answers refuse as for send.

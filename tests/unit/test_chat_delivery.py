@@ -83,6 +83,19 @@ class ChatDeliveryTests(InboxCase):
         self.assertEqual(delivery.flush_outbox(self.u.name), 0)
         self.assertEqual(len(self.server.sent), 1)
 
+    def test_queue_does_not_retry_an_input_write_with_a_lost_acknowledgement(self):
+        self.enqueue('perform the action once')
+        self.server.screens[self.u.pane_id] = '> '
+        send = self.rt.send
+        def accepted_then_failed(server, pane, text):
+            send(server, pane, text)
+            raise errors.internal('tmux input acknowledgement was lost')
+        with mock.patch.object(self.rt, 'send', side_effect=accepted_then_failed):
+            self.assertEqual(delivery.flush_outbox(self.u.name), 0)
+        self.assertEqual(self.operation()['messages'][0]['status'], 'delivery_unknown')
+        self.assertEqual(delivery.flush_outbox(self.u.name), 0)
+        self.assertEqual(self.server.sent, [(self.u.pane_id, 'perform the action once')])
+
     def test_dry_run_respects_existing_queue_and_does_not_enqueue(self):
         self.enqueue('first')
         self.server.screens[self.u.pane_id] = '> '

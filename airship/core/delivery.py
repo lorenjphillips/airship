@@ -158,6 +158,7 @@ def _emit(u, text, claimed, *, internal=False, draft=False):
     if draft:
         server.send_text(u.pane_id, text, paste=True, enter=False)
         return
+    claimed["input_attempted"] = True
     rt.send(server, u.pane_id, text)
     def submitted():
         end = util.monotonic() + 5
@@ -226,7 +227,7 @@ def _send(ctx, name, text, queue=False, *, expected=None, draft=False, attachmen
             _emit(u, text, claimed)
         return {"unit": u.id, **extra, "result": "drafted" if draft else "sent"}
     except errors.AirshipError as e:
-        if not queue or e.kind != "not_ready" or e.code in ("not_submitted", "unit_moving"):
+        if not queue or e.kind != "not_ready" or e.code in ("not_submitted", "unit_moving") or (claimed or {}).get("input_attempted"):
             raise
         queued = {}
         def enqueue(st):
@@ -321,7 +322,7 @@ def flush_outbox(name: str) -> int:
                 def restore(st):
                     for item in st.get("outbox") or []:
                         if isinstance(item, dict) and item.get("id") == entry["id"]:
-                            item["status"] = "delivery_unknown" if e.code == "not_submitted" else "pending"
+                            item["status"] = "delivery_unknown" if (claimed or {}).get("input_attempted") or e.code == "not_submitted" else "pending"
                             item["error"] = e.to_json()
                             st["queue_revision"] = st.get("queue_revision", 0) + 1
                 state.mutate(name, restore)
