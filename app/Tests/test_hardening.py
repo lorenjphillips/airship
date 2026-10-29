@@ -12,13 +12,10 @@ import unittest
 APP = Path(__file__).resolve().parents[1]
 
 
-def activity_labels(directory):
-    """Use production status labels without pulling SwiftUI rendering into this harness."""
-    source = (APP / "Sources/Airship/Activity.swift").read_text()
-    labels = source[source.index("enum Activity:"):source.index("    /// The mark's colour")]
-    target = Path(directory) / "ActivityLabels.swift"
-    target.write_text(labels + "}\n")
-    return target
+try:
+    from .native_sources import activity_labels
+except ImportError:
+    from native_sources import activity_labels
 
 
 @unittest.skipUnless(shutil.which("swiftc"), "Swift toolchain unavailable")
@@ -27,7 +24,7 @@ class NativeProtocolTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="airship-swift-") as directory:
             binary = Path(directory) / "protocol-tests"
             sources = [APP / "Sources" / "Airship" / f"{name}.swift"
-                       for name in ("Model", "CLI", "Feed")]
+                       for name in ("Model", "ModelDisplay", "CLI", "Feed")]
             sources.append(activity_labels(directory))
             build = subprocess.run(
                 [shutil.which("swiftc"), "-swift-version", "5", *map(str, sources),

@@ -902,3 +902,14 @@ still expose matches. Every field/result boundary uses the shared contrast-aware
 themes. ⌘F is contextual Chat find/sidebar filter; it passes through in Terminal. ⌘G / ⇧⌘G are active
 only for the open conversation find and yield to composer editing and other fields. ⇧⌘F searches all
 conversations. Include these in the §8 shortcut audit and Conversation reference.
+
+
+## 19. Model presentation
+
+Composer model chips and model menus show the roster's readable label and the model
+provider's monochrome mark. Resolve roster entries by the exact provider/model pair;
+custom providers never inherit the runtime vendor's mark. Missing labels use a generic
+separator/version formatter; unknown providers use a neutral model glyph. Keep exact
+identifiers in selection/CLI requests and in model tooltips/custom-ID entry. Provider
+marks use the shared text token and 14 pt box; preserve their aspect ratio. The composer
+chip permits 160 pt before truncation so common model names remain readable.

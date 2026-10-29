@@ -3,7 +3,7 @@ import SwiftUI
 /// Compact interaction matrix, captured without moving the pointer or stealing keyboard focus.
 struct ControlStatesPreview: View {
     private let states: [(String, APreviewState)] = [("Rest", .normal), ("Hover", .hover), ("Pressed", .pressed), ("Disabled", .normal), ("Keyboard", .focus)]
-    private let rows = ["Zoom", "Primary", "Secondary", "Ghost", "Destructive", "Icon", "Field", "Multiline", "Select", "Tabs", "Switch", "Checkbox", "Radio", "Disclosure", "Count", "Session", "Chat mode", "Prompt", "Interrupt", "Queue edit", "Attachment", "Slash row", "Find match", "File drop", "Choice", "Deny", "Tool", "Recommend", "Setup agent", "Usage", "API key", "Provider"]
+    private let rows = ["Zoom", "Primary", "Secondary", "Ghost", "Destructive", "Icon", "Field", "Multiline", "Select", "Tabs", "Switch", "Checkbox", "Radio", "Disclosure", "Count", "Session", "Model", "Chat mode", "Prompt", "Interrupt", "Queue edit", "Attachment", "Slash row", "Find match", "File drop", "Choice", "Deny", "Tool", "Recommend", "Setup agent", "Usage", "API key", "Provider"]
     var body: some View {
         VStack(alignment: .leading, spacing: Space.x16) {
             Text("Controls").textStyle(.title).foregroundStyle(P.text)
@@ -56,6 +56,7 @@ struct ControlStatesPreview: View {
         case "Switch": ASwitch("On", isOn: .constant(true))
         case "Checkbox": ACheck("Keep", isOn: .constant(true))
         case "Disclosure": SidebarDisclosure(open: true, label: "Example") {}
+        case "Model": SessionChip(value: "Default model", help: "Model", modelDisplay: ModelDisplay(model: "", runtime: "claude", models: [])) {}
         case "Session": SessionChip(value: "Codex", help: "Runtime") {}
         case "Count": ACount(count: 3, tone: .warn)
         default: ARadioRow("Ask", selected: true) {}

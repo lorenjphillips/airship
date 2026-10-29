@@ -254,6 +254,7 @@ struct AMenuItem: Identifiable {
     let title: String
     var subtitle: String? = nil
     var sectionTitle: String? = nil
+    var modelDisplay: ModelDisplay? = nil
     var key: String? = nil
     var destructive = false
     var disabledReason: String? = nil
@@ -261,8 +262,8 @@ struct AMenuItem: Identifiable {
     /// A toggle that is currently on: the check column in `AMenu`, the system check mark in a context menu.
     var checked = false
     let action: () -> Void
-    init(_ title: String, id: String? = nil, subtitle: String? = nil, key: String? = nil, destructive: Bool = false, disabledReason: String? = nil, separatorBefore: Bool = false, checked: Bool = false, sectionTitle: String? = nil, action: @escaping () -> Void) {
-        self.id = id ?? title; self.title = title; self.sectionTitle = sectionTitle; self.subtitle = subtitle; self.key = key; self.destructive = destructive; self.disabledReason = disabledReason; self.separatorBefore = separatorBefore; self.checked = checked; self.action = action
+    init(_ title: String, id: String? = nil, subtitle: String? = nil, key: String? = nil, destructive: Bool = false, disabledReason: String? = nil, separatorBefore: Bool = false, checked: Bool = false, modelDisplay: ModelDisplay? = nil, sectionTitle: String? = nil, action: @escaping () -> Void) {
+        self.id = id ?? title; self.title = title; self.modelDisplay = modelDisplay; self.sectionTitle = sectionTitle; self.subtitle = subtitle; self.key = key; self.destructive = destructive; self.disabledReason = disabledReason; self.separatorBefore = separatorBefore; self.checked = checked; self.action = action
     }
 }
 
@@ -297,6 +298,7 @@ private struct AMenuRow: View {
         let disabled = item.disabledReason != nil
         Button(action: action) { HStack(spacing: Space.x8) {
             GlyphView(glyph: .check, size: .sm, color: P.text2).opacity(selected || item.checked ? 1 : 0)
+            if let display = item.modelDisplay { ProviderLogo(brand: display.brand) }
             VStack(alignment: .leading, spacing: 1) {
                 Text(item.title).textStyle(.small).lineLimit(1)
                 if let s = item.subtitle { Text(s).textStyle(.caption).foregroundStyle(P.text3).lineLimit(1) }
@@ -312,7 +314,7 @@ private struct AMenuRow: View {
         }
         .buttonStyle(.plain).disabled(disabled)
         .focused($focused).focusEffectDisabled().focusRing(focused || preview == .focus)
-        .help(item.disabledReason ?? KeyCap.help(item.title, item.key))
+        .help(item.disabledReason ?? item.modelDisplay?.help ?? KeyCap.help(item.title, item.key))
         .accessibilityAddTraits(.isButton)
     }
 }
@@ -323,6 +325,7 @@ private struct AMenuRow: View {
 /// `stacked: false` puts it to the left for inline rows. `muted` draws an inherited value in `text2`, and
 /// `badge` adds a neutral chip after it ("default").
 struct APopup: View {
+    var modelDisplay: ModelDisplay? = nil
     var label: String? = nil
     let value: String
     let items: [AMenuItem]
@@ -343,8 +346,8 @@ struct APopup: View {
     @Environment(\.aPreviewState) private var preview
     @FocusState private var focused: Bool
 
-    init(label: String? = nil, value: String, items: [AMenuItem], selected: String? = nil, size: AButtonSize = .md, info: String? = nil, help: String? = nil, stacked: Bool = true, muted: Bool = false, badge: String? = nil) {
-        self.label = label; self.value = value; self.items = items; self.selected = selected; self.size = size; self.info = info; self.help = help; self.stacked = stacked; self.muted = muted; self.badge = badge
+    init(label: String? = nil, value: String, items: [AMenuItem], selected: String? = nil, size: AButtonSize = .md, info: String? = nil, help: String? = nil, stacked: Bool = true, muted: Bool = false, badge: String? = nil, modelDisplay: ModelDisplay? = nil) {
+        self.modelDisplay = modelDisplay; self.label = label; self.value = value; self.items = items; self.selected = selected; self.size = size; self.info = info; self.help = help; self.stacked = stacked; self.muted = muted; self.badge = badge
     }
     /// A popup whose popover is custom content instead of a menu.
     init<Popover: View>(label: String? = nil, value: String, size: AButtonSize = .md, info: String? = nil, help: String? = nil, stacked: Bool = true, muted: Bool = false, badge: String? = nil, maxWidth: CGFloat = 240, @ViewBuilder popover: () -> Popover) {
@@ -390,6 +393,7 @@ struct APopup: View {
 
     private var trigger: some View {
         HStack(spacing: Space.x6) {
+            if let modelDisplay { ProviderLogo(brand: modelDisplay.brand) }
             Text(value).textStyle(size.type).lineLimit(1).truncationMode(.middle)
             if let badge { AChip(badge) }
             Spacer(minLength: 0)

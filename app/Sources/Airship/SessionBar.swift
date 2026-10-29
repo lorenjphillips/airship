@@ -25,13 +25,23 @@ struct SessionBar: View {
     @State private var apply = "idle"
 
     private var models: [ModelEntry] { session.roster.hosts?.first(where: { $0.id == session.state.host })?.runtimes?[session.state.runtime]?.models ?? [] }
-    private var modelLabel: String { session.state.model.model.isEmpty ? (!session.resolvedModel.model.isEmpty ? session.resolvedModel.model : session.defaults.row(session.state.runtime, session.state.kind)?.model) ?? "Default model" : session.state.model.model }
+    private var modelDisplay: ModelDisplay {
+        let selected = session.state.model
+        let resolved = session.resolvedModel
+        let defaults = session.defaults.row(session.state.runtime, session.state.kind)
+        let identifier = !selected.model.isEmpty ? selected.model : !resolved.model.isEmpty ? resolved.model : defaults?.model ?? ""
+        let provider = !selected.model.isEmpty ? selected.provider : !resolved.model.isEmpty ? resolved.provider : defaults?.provider ?? ""
+        return ModelDisplay(model: identifier, provider: provider, runtime: session.state.runtime, models: models)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.x6) {
             if composer || session.expanded || !session.submitted {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: Space.x4) {
+                        if !session.state.runtime.isEmpty && (session.state.kind != "lane" || session.target != nil) {
+                            chip(modelDisplay.name, "model", editable: !session.busy)
+                        }
                         chip(session.state.kind.capitalized, "kind", editable: session.editable)
                         if session.state.kind != "lane" || session.target != nil {
                             chip(session.state.runtime.isEmpty ? (session.state.kind == "lane" ? "Runner" : "Runtime") : RuntimeName.label(session.state.runtime), "runtime", editable: session.editable && session.state.kind != "lane")
@@ -39,7 +49,6 @@ struct SessionBar: View {
                         chip(store.label(session.state.host), "host", editable: session.editable)
                         if session.state.kind != "lane" || session.target != nil {
                             chip(FileEntry.abbreviated(session.state.cwd.isEmpty ? "~" : session.state.cwd), "folder", editable: session.editable && session.state.kind != "lane")
-                            if !session.state.runtime.isEmpty { chip(modelLabel, "model", editable: !session.busy) }
                         }
                         if session.submitted && !composer {
                             AIconButton(.chevronDown, size: .sm, help: "Collapse session details") { session.expanded = false }
@@ -103,10 +112,10 @@ struct SessionBar: View {
     }
 
     private func chip(_ value: String, _ key: String, editable: Bool) -> some View {
-        SessionChip(value: value, editable: editable, help: Shortcuts.help(key.capitalized + "; previous " + (Shortcuts.key(.sessionPrevious) ?? ""), .sessionNext)) {
+        SessionChip(value: value, editable: editable, help: Shortcuts.help(key.capitalized + "; previous " + (Shortcuts.key(.sessionPrevious) ?? ""), .sessionNext), modelDisplay: key == "model" ? modelDisplay : nil) {
             openChooser(key)
         }
-        .frame(maxWidth: key == "folder" ? Space.scaled(116) : key == "model" ? Space.scaled(112) : nil)
+        .frame(maxWidth: key == "folder" ? Space.scaled(116) : key == "model" ? Space.scaled(160) : nil)
         .popover(isPresented: Binding(get: { chooser == key }, set: { if !$0 { chooser = nil; refocus() } }), arrowEdge: .bottom) {
             chooserContent(key)
         }

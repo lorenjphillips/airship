@@ -73,22 +73,24 @@ struct ModelPopup: View {
         models.filter { $0.id != nil && (provider != nil || $0.provider == nil) && (showHidden || $0.hidden != true || $0.id == model) }
             .sorted { ($0.provider_name ?? "", $0.priority ?? 100, $0.id ?? "") < ($1.provider_name ?? "", $1.priority ?? 100, $1.id ?? "") }
     }
+    private var display: ModelDisplay { ModelDisplay(model: model, provider: provider?.wrappedValue ?? "", runtime: runtime, models: models) }
     private var value: String {
         if model.isEmpty { return defaultDetail.map { "\(defaultLabel) · \($0)" } ?? defaultLabel }
-        return models.first { $0.id == model && ($0.provider ?? "") == (provider?.wrappedValue ?? "") }?.label ?? model
+        return display.name
     }
     private var items: [AMenuItem] {
         var out = [AMenuItem(defaultLabel, id: "", subtitle: defaultDetail) { model = ""; provider?.wrappedValue = "" }]
         var previousGroup: String? = nil
         for m in sorted {
-            let group = m.provider_name ?? RuntimeName.label(runtime)
+            let presentation = ModelDisplay(model: m.id ?? "", provider: m.provider ?? "", runtime: runtime, models: models)
+            let group = presentation.providerName
             let groupChanged = previousGroup != group
-            out.append(AMenuItem(m.label ?? m.id ?? "Unknown", id: (m.provider ?? "") + ":" + (m.id ?? ""), sectionTitle: groupChanged ? group : nil) {
+            out.append(AMenuItem(presentation.name, id: (m.provider ?? "") + ":" + (m.id ?? ""), modelDisplay: presentation, sectionTitle: groupChanged ? group : nil) {
                 model = m.id ?? ""; provider?.wrappedValue = m.provider ?? ""
             })
             previousGroup = group
         }
-        if !model.isEmpty, !models.contains(where: { $0.id == model }) { out.append(AMenuItem(model, id: model) {}) }
+        if !model.isEmpty, !models.contains(where: { $0.id == model && ($0.provider ?? "") == (provider?.wrappedValue ?? "") }) { out.append(AMenuItem(display.name, id: (provider?.wrappedValue ?? "") + ":" + model, modelDisplay: display) {}) }
         if runtime == "codex" { out.append(AMenuItem(showHidden ? "Hide hidden models" : "Show hidden models", id: "hidden", separatorBefore: true) { showHidden.toggle() }) }
         out.append(AMenuItem("Add model id…", id: "custom", separatorBefore: true) { custom = true })
         return out
@@ -100,7 +102,7 @@ struct ModelPopup: View {
                 AButton("Done", kind: .quiet, size: .sm, key: "⏎") { custom = false }
             }
         } else {
-            APopup(value: value, items: items, selected: (provider?.wrappedValue ?? "") + ":" + model, size: size, help: "Model")
+            APopup(value: value, items: items, selected: (provider?.wrappedValue ?? "") + ":" + model, size: size, help: display.help, modelDisplay: model.isEmpty ? nil : display)
         }
     }
 }

@@ -69,10 +69,8 @@ for arch in "${target_archs[@]}"; do
 done
 for arch in "${target_archs[@]}"; do
   build_flags=(-c release --build-system native --product Airship --arch "$arch" --scratch-path "$PWD/.build/dist/$arch" --jobs "$build_jobs")
-  # Regeneration ensures an incremental build cannot reuse the old accessor.
-  if [[ -d "$PWD/.build/dist/$arch" ]]; then
-    find "$PWD/.build/dist/$arch" -name resource_bundle_accessor.swift -type f -delete
-  fi
+  # The compiler wrapper overlays accessors without changing SwiftPM inputs.
+  # Keep unchanged accessors and objects so a warm build stays incremental.
   swift build "${build_flags[@]}"
   slice_dir="$(swift build "${build_flags[@]}" --show-bin-path)"
   executables+=("$slice_dir/Airship")

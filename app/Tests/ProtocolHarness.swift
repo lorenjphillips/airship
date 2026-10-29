@@ -16,6 +16,18 @@ import Foundation
         precondition(healthy.memoryFreePercent == 42.5)
         precondition(!JSONValue.number(1e100).display.isEmpty)
 
+        let roster = [ModelEntry(provider: "remote", provider_name: "Research lab", id: "model_alpha-2-3", label: "Alpha Preview"),
+                      ModelEntry(id: "model_alpha-2-3", label: "Native Alpha")]
+        let custom = ModelDisplay(model: "model_alpha-2-3", provider: "remote", runtime: "claude", models: roster)
+        precondition(custom.name == "Alpha Preview" && custom.providerName == "Research lab" && custom.brand == nil)
+        precondition(custom.identifier == "model_alpha-2-3" && custom.help.contains("model_alpha-2-3"))
+        let native = ModelDisplay(model: "model_alpha-2-3", runtime: "claude", models: roster)
+        precondition(native.name == "Native Alpha" && native.brand == "anthropic")
+        let fallback = ModelDisplay(model: "gpt-family-2-3", runtime: "codex", models: [])
+        precondition(fallback.name == "GPT Family 2.3" && fallback.brand == "openai")
+        precondition(ModelDisplay(model: "", runtime: "custom", models: []).name == "Default model")
+        precondition(ModelDisplay(model: "alpha", provider: "other", runtime: "codex", models: []).brand == nil)
+
         let passthrough = CLIArgs.full(["lane", "run", "job", "--", "tool", "--host", "payload", "--json"], host: "box-a")
         precondition(passthrough == ["lane", "run", "job", "--host", "box-a", "--json", "--", "tool", "--host", "payload", "--json"])
         let answer = CLIArgs.full(["answer", "d-example", "--text", "--", "--operator"], host: "box-a")

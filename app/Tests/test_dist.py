@@ -16,10 +16,17 @@ from pathlib import Path
 import plistlib
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+
+try:
+    from .native_sources import activity_labels
+except ImportError:
+    from native_sources import activity_labels
 
 
 def _load_render():
@@ -170,6 +177,7 @@ class CLIInstallHarnessTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="airship-swift-") as directory:
             binary = Path(directory) / "cli-install-tests"
             sources = [APP / "Sources" / "Airship" / f"{name}.swift" for name in ("Model", "CLI", "Feed", "CLIInstall")]
+            sources.append(activity_labels(directory))
             build = subprocess.run(
                 [shutil.which("swiftc"), "-swift-version", "5", *map(str, sources),
                  str(APP / "Tests" / "CLIInstallHarness.swift"), "-o", str(binary)],

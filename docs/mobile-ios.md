@@ -37,9 +37,10 @@ connection-state checks, parses the SwiftUI sources, and validates project metad
 Keychain checks use an injected fake; they never open a real Keychain. No test starts an
 HTTP listener, runtime, native service, installed app or simulator.
 
-**Native iOS compilation, signing, asset-catalog compilation and device UI validation
-remain unverified.** Swift source parsing and project validation do not replace an iOS
-build. A machine with the required Xcode can perform an unsigned compilation with:
+**Unsigned simulator SDK compilation, including the asset catalog, has been verified.**
+Device compilation, signing and device UI validation remain unverified. Swift source
+parsing and project validation alone do not replace an iOS build. A machine with the
+required Xcode can perform an unsigned device compilation with:
 
 ```sh
 xcodebuild -project ios/AirshipMobile.xcodeproj -scheme AirshipMobile \

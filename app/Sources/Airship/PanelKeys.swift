@@ -62,18 +62,26 @@ struct PanelMenuItems: View {
     let items: [AMenuItem]
     var body: some View {
         ForEach(items) { item in
+            if let section = item.sectionTitle { Text(section) }
             if item.separatorBefore { Divider() }
             if item.checked {
-                Toggle(isOn: Binding(get: { true }, set: { _ in item.action() })) { Text(item.title) }
+                Toggle(isOn: Binding(get: { true }, set: { _ in item.action() })) { menuLabel(item) }
                     .chord(item.key)
                     .disabled(item.disabledReason != nil)
             } else {
-                Button(role: item.destructive ? .destructive : nil) { item.action() } label: { Text(item.title) }
+                Button(role: item.destructive ? .destructive : nil) { item.action() } label: { menuLabel(item) }
                     .chord(item.key)
                     .disabled(item.disabledReason != nil)
             }
         }
     }
+    @ViewBuilder private func menuLabel(_ item: AMenuItem) -> some View {
+        if let display = item.modelDisplay {
+            Label { Text(item.title) } icon: { ProviderLogo(brand: display.brand) }
+                .help(display.help)
+        } else { Text(item.title) }
+    }
+
 }
 
 /// The sidebar search (⌘F, §8.2) over unit, pane and history names, Needs-you items and move rows; an empty

@@ -54,3 +54,11 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+Provider identification marks
+----------------------------
+The OpenAI Blossom belongs to OpenAI. The Anthropic abbreviated mark belongs to
+Anthropic. These marks identify model providers and do not imply endorsement.
+Sources and usage guidelines: https://developers.openai.com/,
+https://openai.com/brand/, https://www.anthropic.com/,
+https://www.anthropic.com/legal.

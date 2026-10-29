@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Compile SwiftPM resource accessors for a sealed macOS application bundle.
 
-SwiftPM regenerates these files during planning, so adjust only compiler inputs,
-after generation. Dependencies remain pinned and their source stays untouched.
+Map generated inputs through a compiler VFS overlay. Never rewrite SwiftPM's
+inputs: changing them during compilation makes every subsequent build dirty.
+Dependencies remain pinned and their source stays untouched.
 """
+import json
 import os
 from pathlib import Path
 import shlex
@@ -18,13 +20,32 @@ def inputs(arguments):
             yield Path(argument)
 
 
-for source in inputs(sys.argv[1:]):
+def write_changed(path, content):
+    if not path.exists() or path.read_text() != content:
+        path.write_text(content)
+
+
+arguments = sys.argv[1:]
+for source in dict.fromkeys(inputs(arguments)):
     original = source.read_text()
     adjusted = original.replace(
         "Bundle.main.bundleURL.appendingPathComponent(",
         "(Bundle.main.resourceURL ?? Bundle.main.bundleURL).appendingPathComponent(",
     )
-    if adjusted != original:
-        source.write_text(adjusted)
+    if adjusted == original:
+        continue
+    directory = source.parent / ".airship-bundle-inputs"
+    directory.mkdir(exist_ok=True)
+    mapped = directory / source.name
+    write_changed(mapped, adjusted)
+    overlay = directory / "overlay.json"
+    write_changed(overlay, json.dumps({
+        "version": 0,
+        "use-external-names": False,
+        "roots": [{"type": "file", "name": str(source.resolve()),
+                   "external-contents": str(mapped.resolve())}],
+    }))
+    arguments += ["-vfsoverlay", str(overlay)]
 
-os.execv(os.environ["AIRSHIP_REAL_SWIFTC"], [os.environ["AIRSHIP_REAL_SWIFTC"], *sys.argv[1:]])
+compiler = os.environ["AIRSHIP_REAL_SWIFTC"]
+os.execv(compiler, [compiler, *arguments])

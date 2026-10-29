@@ -23,11 +23,16 @@ class ComposerCommandsTests(unittest.TestCase):
             print(result.stdout.strip())
 
     def trace(self, screen, keys):
-        result = subprocess.run(["swift", "build", "--show-bin-path"], cwd=APP, stdin=subprocess.DEVNULL,
-                                capture_output=True, text=True, timeout=120)
-        binary = Path(result.stdout.strip()) / "Airship"
-        if result.returncode or not binary.exists():
-            self.skipTest("no built Airship preview binary")
+        override = os.environ.get("AIRSHIP_PREVIEW_BINARY")
+        if override:
+            binary = Path(override)
+            self.assertTrue(binary.is_file(), "AIRSHIP_PREVIEW_BINARY must name the current built app")
+        else:
+            result = subprocess.run(["swift", "build", "--show-bin-path"], cwd=APP, stdin=subprocess.DEVNULL,
+                                    capture_output=True, text=True, timeout=120)
+            binary = Path(result.stdout.strip()) / "Airship"
+            if result.returncode or not binary.exists():
+                self.skipTest("no built Airship preview binary")
         with tempfile.TemporaryDirectory(prefix="airship-slash-keys-") as tmp:
             snapshot = Path(tmp) / "preview.png"
             env = {**os.environ, "HOME": tmp, "CFFIXED_USER_HOME": tmp, "AIRSHIP_HOME": tmp + "/.airship",

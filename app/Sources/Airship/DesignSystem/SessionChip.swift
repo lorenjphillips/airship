@@ -5,6 +5,7 @@ struct SessionChip: View {
     let value: String
     var editable = true
     let help: String
+    var modelDisplay: ModelDisplay? = nil
     let action: () -> Void
     @State private var hover = false
     @FocusState private var focused: Bool
@@ -13,12 +14,13 @@ struct SessionChip: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: Space.x4) {
+                if let modelDisplay { ProviderLogo(brand: modelDisplay.brand) }
                 Text(value).textStyle(.captionMedium).lineLimit(1).truncationMode(.middle)
                 if editable { GlyphView(glyph: .chevronDown, size: .sm, color: P.text3).frame(width: 10, height: 10) }
             }.foregroundStyle(P.text2)
         }
         .buttonStyle(SessionChipStyle(editable: editable, hover: hover))
-        .disabled(!editable).help(help + ": " + value)
+        .disabled(!editable).help(modelDisplay?.help ?? (help + ": " + value))
         .opacity(enabled ? 1 : 0.4)
         .animation(Motion.hover, value: hover)
         .focused($focused).focusEffectDisabled().focusRing(focused || preview == .focus)
