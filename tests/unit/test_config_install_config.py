@@ -34,6 +34,32 @@ class HomeTest(unittest.TestCase):
 
 
 class TestConfig(HomeTest):
+    def test_managed_caller_cannot_push_a_looser_host_document(self):
+        from airship.cli import main
+        config._apply(inventory.host_doc(self.cfg, 'desk'))
+        for field, value in (('permissions', {'mode': 'unattended'}), ('permission_mode', 'unattended')):
+            with self.subTest(field=field):
+                doc = inventory.host_doc(self.cfg, 'desk')
+                doc['host'][field] = value
+                doc['digest'] = config._digest(doc)
+                result = main.dispatch(['_host', 'apply'], {'cfg': config.load(), 'host_id': 'desk',
+                    'caller': Caller(kind='unit', unit='worker', host='desk'),
+                    'stdin': io.BytesIO(json.dumps(doc).encode())})
+                self.assertFalse(result.ok)
+                self.assertEqual(result.error['code'], 'operator_only')
+                self.assertEqual(store.read_json(paths.host_file())['host']['permissions']['mode'], 'ask')
+
+    def test_managed_caller_can_push_settings_without_changing_permissions(self):
+        from airship.cli import main
+        config._apply(inventory.host_doc(self.cfg, 'desk'))
+        self.cfg.raw['history'] = {'keep': 30}
+        doc = inventory.host_doc(self.cfg, 'desk')
+        result = main.dispatch(['_host', 'apply'], {'cfg': config.load(), 'host_id': 'desk',
+            'caller': Caller(kind='unit', unit='worker', host='desk'),
+            'stdin': io.BytesIO(json.dumps(doc).encode())})
+        self.assertTrue(result.ok, result.error)
+        self.assertEqual(store.read_json(paths.host_file())['settings']['history']['keep'], 30)
+
     def test_implicit_defaults_and_no_ssh(self):
         cfg = config.load()
         self.assertTrue(cfg.implicit)

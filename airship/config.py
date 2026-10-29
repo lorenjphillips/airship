@@ -470,12 +470,15 @@ def _validate_host_doc(doc, identity=True):
         raise errors.usage("; ".join(problems), "config_invalid")
 
 
-def _apply(doc):
+def _apply(doc, *, caller=None):
     # Scheduler updates take tick.lock; controller migration takes it before
     # host.json.lock too. Never wait for a tick while holding the host lock.
     with store.locked(paths.state_dir() / "tick.lock"), store.locked(store.lock_path(paths.host_file())):
         _validate_host_doc(doc)
         old = store.read_json(paths.host_file(), {})
+        if caller and caller.managed and ("permission_mode" in doc["host"] or
+                old.get("host", {}).get("permissions", {"mode": "ask"}) != doc["host"].get("permissions", {"mode": "ask"})):
+            raise errors.refused("units cannot change permissions", "operator_only")
         tick = doc["settings"].get("tick", DEFAULTS["tick"])
         if old and old.get("settings", {}).get("tick") != tick:
             from .host import scheduler
@@ -666,7 +669,7 @@ def cmd__host_apply(ctx: Ctx, a: argparse.Namespace) -> dict:
         doc = json.loads(source.read())
     except (ValueError, UnicodeError) as exc:
         raise errors.usage("invalid host document JSON", "config_invalid") from exc
-    return _apply(doc)
+    return _apply(doc, caller=ctx.caller)
 
 
 def validate_provider(provider: str, record: dict) -> None:

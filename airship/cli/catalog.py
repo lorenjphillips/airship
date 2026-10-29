@@ -839,7 +839,8 @@ C("_finish", "Record a oneshot unit's finish", [P("unit", "unit name")],
 C("_rehydrate", "Rebuild dependencies in a workspace", [P("dir", "workspace root", type="path")],
   "airship.moves.deps:cmd__rehydrate", effects="write", **I)
 C("_host apply", "Apply host.json pushed on stdin", [],
-  "airship.config:cmd__host_apply", effects="write", reads_stdin=True, **I)
+  "airship.config:cmd__host_apply", effects="write", reads_stdin=True,
+  agent_safe=False, exits=(6,), **I)
 C("_upload", "Extract an upload tar stream from stdin into uploads/", [],
   "airship.core.uploads:cmd__upload", effects="write", reads_stdin=True, exits=(6,), **I)
 _MOVE_OPS = ("check-source", "check-dest", "reserve", "export", "send", "recv", "prepare",

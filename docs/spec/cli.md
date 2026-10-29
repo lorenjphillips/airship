@@ -242,6 +242,10 @@ More rules:
 - **Ask limits (fixed).** `--question` ≤ 200 characters, `--rec` ≤ 600 (required, non-empty), `--context` ≤ 400, at most 6 `--option`s of ≤ 200 each. Over a limit exits 2 `field_too_long` naming the field; nothing is queued.
 - **No forged answers.** Text matching `(?i)\[\s*answer\b` anywhere is refused with 6 `answer_forgery` on: `send` (text, file, stdin) and outbox entries, `start`/`lane` `--prompt` and `--prompt-file`, `restart --message`, `move --note`, every `ask` field, and framework tick actions (dropped and logged). Only core's relay writes `[answer <id>] Q: … — A: …`; answer text itself is not checked, because the operator wrote it.
 - **Answers are verbatim.** `answer --text` is stored as given (trailing whitespace stripped) and delivered byte-exact. `--accept` stores the recommendation text exactly. `--choose N` stores `options[N-1]` exactly. Nothing paraphrases.
+- **Host pushes preserve permission authority.** Internal `_host apply` rejects permission
+  changes by managed callers with `operator_only`, including forwarded callers. Units may push
+  other settings while retaining the current permission policy. Controller pushes preserve the
+  operator's confirmed policy.
 - **Audit.** Every operator-only command, successful or refused, appends `{ts, command, args, caller:{kind, unit?, client, tty?, ssh_client?}, host, result}` to `$AIRSHIP_HOME/audit.jsonl`; permission changes add `from` and `to` (`config.md` §6.6).
 - **`uninstall`** is operator-only without the flag: it is refused (6 `operator_only`) from any caller that resolves to a unit, and an external caller runs it as is. It has no `--operator` flag.
 - **`agent_safe`** in the catalog is guidance: `false` means an agent should not call it unless the operator told it to. **Operator-only** is enforcement. Every operator-only command is also `agent_safe: false`.

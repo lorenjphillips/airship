@@ -2363,9 +2363,9 @@ Apply host.json pushed on stdin.
 airship _host apply
 ```
 
-Effects: write. Agent safe: yes. Scope: local.
+Effects: write. Agent safe: no. Scope: local.
 
-Exits: 0, 1, 2.
+Exits: 0, 1, 2, 6.
 
 `--host`: unsupported. `--dry-run`: accepted.
 ### `_upload`
