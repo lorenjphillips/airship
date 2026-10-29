@@ -79,6 +79,27 @@ def generate():
                                    "recovery": [{"label": "resume", "command": "airship move resume mv-frozen"}, {"label": "roll back", "command": "airship move rollback mv-frozen --dest-down=box-b --operator"}]})
 
 
+def usage_fixtures():
+    for state, percent, observed, reset in [("healthy", 28, -60, 3600), ("near-limit", 94, -60, 1800), ("exhausted", 100, -60, 900), ("unknown", None, None, None), ("reset-passed", 100, -3600, -60), ("stale", 75, -1800, 3600)]:
+        window = {"id": "session", "used_percent": None if state == "reset-passed" else percent, "reported_used_percent": percent,
+                  "window_minutes": 300, "resets_at": reset, "observed_at": observed,
+                  "freshness": "stale" if state == "stale" else "fresh", "state": "reset_passed" if state == "reset-passed" else "fresh"}
+        host = {"id": "studio", "accounts": [{"runtime": "codex", "account": "example-account", "plan": "Example plan" if percent is not None else None,
+                  "windows": [window] if percent is not None else [], "observed_at": observed, "source": "local_rollout"},
+                 {"runtime": "claude", "account": None, "plan": None, "windows": [], "source": "local_transcript"}],
+                "tokens": 123456 if percent is not None else None, "tokens_complete": percent is not None, "scope": "retained_sessions", "observed_at": -1,
+                "units": [{"unit": "planner", "runtime": "codex", "session_id": "example-session", "tokens": 123456 if percent is not None else None}]}
+        if percent is not None:
+            host["accounts"][0]["windows"].append({**window, "id": "weekly", "window_minutes": 10080, "used_percent": 42, "reported_used_percent": 42, "resets_at": 86400})
+        write("usage-" + state, {"hosts": [host]}, command="usage")
+        if state == "healthy":
+            write("usage", {"hosts": [host]}, command="usage")
+            path = ROOT / "status.jsonl"
+            frames = [json.loads(line) for line in path.read_text().splitlines()]
+            frames[0]["event"]["data"]["usage"] = host
+            path.write_text("".join(json.dumps(frame) + "\n" for frame in frames))
+
+
 def transcripts():
     def event(i, kind, text=None, tool=None):
         item = {"id": f"event-{i}", "ts": -1800 + i, "kind": kind, "truncated": False}
@@ -134,6 +155,7 @@ def transcripts():
 
 if __name__ == "__main__":
     generate()
+    usage_fixtures()
     transcripts()
     sys.path.insert(0, str(ROOT.parents[1]))
     from airship.install.host_setup import setup_prompt

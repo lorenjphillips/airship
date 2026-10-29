@@ -33,6 +33,9 @@ class Stub(_Claude):
     min_version = "1"
     blocking_screens: dict[str, list[re.Pattern]] = _Claude.blocking_screens
 
+    def usage(self, sessions: list[dict]) -> dict:
+        return store.read_json(paths.usage_fixture(), {"accounts": [{"account": None, "plan": None, "observed_at": None, "windows": [], "source": None}], "sessions": {}})
+
     def check(self, *, fresh: bool = False) -> ToolCheck:
         return ToolCheck(True, None, "1", self.min_version, True)
 

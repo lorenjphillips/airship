@@ -36,6 +36,12 @@ class Claude:
     min_version = "0"  # Behavioural support is gated by per-version probes.
     blocking_screens: dict[str, list[re.Pattern]] = _dialogs.PATTERNS
 
+    def usage(self, sessions: list[dict]) -> dict:
+        from .usage import _Reader
+        if not hasattr(self, "_usage_reader"):
+            self._usage_reader = _Reader()
+        return self._usage_reader.usage(sessions)
+
     def check(self, *, fresh: bool = False) -> ToolCheck:
         return _common._check(self, fresh)
 

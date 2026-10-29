@@ -394,3 +394,23 @@ requesting unit's conversation. `host approve ID --operator` is the controller's
 boundary: it adds/deploys with Asks first, checks health and answers with the report.
 It returns `{decision,delivery,reason,host_id,check}`. Failed attempts retain `action.error`
 and leave the decision open for explicit retry. Generic acceptance never executes actions.
+
+
+### Usage (`usage`, optional `status.hosts[].usage`)
+
+`usage [--host ID|all]` returns `{hosts:[{id,accounts,units,tokens,tokens_complete,scope,observed_at}]}`.
+Scope is `retained_sessions`. Account rows contain `runtime`, nullable `account`, `plan`,
+`observed_at`, `source` and `windows[]`. Window rows contain `id`, nullable `used_percent`,
+`reported_used_percent`, `window_minutes`, `resets_at`, `observed_at`, plus `freshness`
+(`fresh|stale|unknown`) and `state` (`fresh|stale|unknown|reset_passed`). All times are epoch
+seconds. Stale means older than 15 minutes or over a minute in the future. Reset-passed
+percentages become null, with the original in `reported_used_percent`. Never sum limit
+percentages across hosts: accounts can share quota. Unknown identity stays null.
+
+Unit rows contain `unit`, `runtime`, `session_id`, nullable `tokens`, `observed_at`. Tokens sum
+known distinct retained runtime/session pairs; incomplete totals are flagged. Moved-away
+history is excluded. Session totals include earlier resumed/moved work, so they are not billed
+usage attributed to the collecting host. Purged, child and unrecorded one-shot sessions are
+outside this scope. Neither token totals nor context usage estimates plan utilization.
+Unavailable local data stays null. `--host all` retains successful host rows on exit 8,
+with failed-host errors in `error.details.hosts`. See `airship schema usage` and CLI §10.

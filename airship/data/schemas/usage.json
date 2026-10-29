@@ -1,0 +1,225 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "airship/v1/usage",
+  "title": "Local usage snapshots and retained Airship session tokens",
+  "type": "object",
+  "properties": {
+    "hosts": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/host"
+      }
+    }
+  },
+  "required": [
+    "hosts"
+  ],
+  "$defs": {
+    "window": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "used_percent": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 100
+        },
+        "reported_used_percent": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 100
+        },
+        "window_minutes": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "resets_at": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "observed_at": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "freshness": {
+          "enum": [
+            "fresh",
+            "stale",
+            "unknown"
+          ]
+        },
+        "state": {
+          "enum": [
+            "fresh",
+            "stale",
+            "unknown",
+            "reset_passed"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "used_percent",
+        "resets_at",
+        "observed_at",
+        "freshness",
+        "state"
+      ]
+    },
+    "account": {
+      "type": "object",
+      "properties": {
+        "runtime": {
+          "type": "string"
+        },
+        "account": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "plan": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "observed_at": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "source": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "windows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/window"
+          }
+        }
+      },
+      "required": [
+        "runtime",
+        "account",
+        "plan",
+        "windows"
+      ]
+    },
+    "unit": {
+      "type": "object",
+      "properties": {
+        "unit": {
+          "type": "string"
+        },
+        "runtime": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "observed_at": {
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "unit",
+        "runtime",
+        "tokens"
+      ]
+    },
+    "host": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "accounts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/account"
+          }
+        },
+        "units": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/unit"
+          }
+        },
+        "tokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "tokens_complete": {
+          "type": "boolean"
+        },
+        "scope": {
+          "const": "retained_sessions"
+        },
+        "observed_at": {
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "accounts",
+        "units",
+        "tokens",
+        "tokens_complete",
+        "scope"
+      ]
+    },
+    "data_usage": {
+      "type": "object",
+      "properties": {
+        "hosts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/host"
+          }
+        }
+      },
+      "required": [
+        "hosts"
+      ]
+    }
+  }
+}

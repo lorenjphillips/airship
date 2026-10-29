@@ -33,6 +33,9 @@ class FakeRuntime:
         self.launched: list[LaunchSpec] = []
         self.missing_transcripts: set[str] = set()
 
+    def usage(self, sessions: list[dict]) -> dict:
+        return {"accounts": [], "sessions": {}}
+
     # discovery and tools
     def check(self, *, fresh: bool = False) -> ToolCheck:
         return ToolCheck(installed=True, path="/fake/bin/fake-agent", version="1.0.0",

@@ -741,3 +741,17 @@ follower waits for stdout EOF before reporting completion, so a final reset/resu
 
 A fresh idle session with no transcript file keeps its composer quiet if follow ends; a successful
 first send reconnects the follower. Sending waits until the initial transcript read is complete.
+
+
+## 20. Plan usage
+
+A persistent sidebar-footer Usage button shows the highest fresh percentage on a reachable
+host and an amber attention dot at 90 percent or higher, labeled partial when other limits are
+unknown. Unknown and stale/reset-passed data
+never imply spare capacity. Opening it shows a native sheet grouped by host and runtime
+account, with plan labels, native linear progress, relative reset countdowns, absolute reset
+and observation times, and a disclosure listing token spend per retained session. Host totals
+are explicitly partial when any session total is missing. The view reads optional `usage` from
+the existing status feed; it spawns no process and never reads runtime files. Unreachable host
+snapshots are stale. Preview fixtures: `usage-healthy`, `usage-near-limit`, `usage-exhausted`,
+`usage-unknown`, `usage-reset-passed`, `usage-stale`. Visual rendering remains a separate check.

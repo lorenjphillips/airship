@@ -192,3 +192,7 @@ def ensure_layout() -> Path:
     for d in LAYOUT_DIRS:
         (root / d).mkdir(parents=True, exist_ok=True)
     return root
+
+
+def usage_fixture() -> Path:
+    return state_dir() / "stub-usage.json"

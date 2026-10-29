@@ -963,6 +963,21 @@ JSON schema: `airship schema config`; data reference `#/$defs/data_framework_set
 
 ## Read
 
+### `usage`
+
+Local plan limits and retained session token spend.
+
+```text
+airship usage
+```
+
+Effects: read. Agent safe: yes. Scope: fanout.
+
+Exits: 0, 1, 2, 7, 8.
+
+`--host`: host id or all. `--dry-run`: unsupported.
+
+JSON schema: `airship schema usage`; data reference `#/$defs/data_usage`.
 ### `status`
 
 Full view of every host.

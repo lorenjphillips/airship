@@ -383,6 +383,9 @@ airship/
 | `runtimes/__init__.py` | `get(name) -> Runtime`, `names(include_stub=False)` (`["claude","codex"]`), `detect(args) -> str\|None`; `cmd_runtimes_ls` |
 | `runtimes/setup.py` | Runtime-specific setup steps and credential-free remote health probe |
 | `runtimes/base.py` | `RuntimeCaps(hooks, session_id_at_launch, refresh_mode, exec_mode, idle_resume, roster_source)`, `ToolCheck`, `ModelInfo`, `LaunchSpec`, `LaunchPlan`, `Observation`, `Blocked`, `SessionRef` (including preflight carry warnings), `ExecEvent`, `Unsupported`, `undo_import(item)` (reverse imported metadata); the `Runtime` Protocol exactly as listed in `runtimes.md` §2 (`check detect probe roster context_window efforts permission_argv launch resume parse_exec_line session_id transcript transcript_source transcript_parser hook_settings normalize_hook hook_response observe blocked idle_reason ready_for_input ctx_tokens refresh_text clear_text send submitted interrupt session_ref session_quiescent export_session import_session carry_strategy verify_resumed verify_session_files last_step parse_observed blocking_screens`) |
+| `runtimes/usage.py` | private runtime-neutral usage normalization and incremental JSONL input |
+| `runtimes/claude/usage.py` | local transcript token accounting |
+| `runtimes/codex/usage.py` | local rollout limits and session token totals |
 | `runtimes/transcript.py` | `Parser`, `Reader`, `bounded`: shared incremental JSONL and normalized event mechanics; runtime parsers live in each runtime subpackage |
 | `runtimes/screen.py` | pure parsers: `undimmed input_draft last_line busy_hint question_tail options` |
 | `runtimes/caps.py` | per-CLI-version capability probes, cached in `state/caps.json` |
@@ -416,6 +419,7 @@ a `RuntimeCaps` flag.
 |---|---|
 | `core/state.py` | `get(name)`, `update(name, **kw)`, `mutate(name, fn)`, `delete`, `rename`, `names()`; `lease(name, move_id, role, phase)`, `release_lease(name)`, `leased(name) -> dict\|None` |
 | `core/units.py` | `list_units(role=None, poll=None)`, `find(name)`, `start(ctx, spec, *, resume, prompt) -> Unit` (the single launch path, also used by restart, history resume, adopt reparent and move resume/rollback as `start(ctx, spec, resume=sid, prompt=…)`), `stop`, `restart`, `close`, `rename`, `set_auto`, `wait_until`, `peek`, `show`, `refuse_if_moving(u)`; `cmd_start cmd_stop cmd_restart cmd_close cmd_rename cmd_auto cmd_show cmd_peek cmd_wait cmd_attach cmd_lane_run cmd_set` |
+| `core/usage.py` | `host_usage(ctx)`, `cmd_usage`: local snapshots and retained session token totals |
 | `core/transcript.py` | `cmd_transcript`: session-scoped pagination, full events and read-only incremental following |
 | `core/oneshot.py` | `airship exec`: headless agent step for runners (`--key` resumable, host permission policy applied, records `exec.json`, denials); `cmd_exec` |
 | `core/adopt.py` | `adopt(ctx, pane_ref, *, name, role, mode, wait, force) -> Unit` (in-place or reparent), `release(ctx, name)`; `cmd_adopt cmd_release` |
@@ -543,7 +547,7 @@ envelope: `hook` (native runtime JSON), `attach` (execs tmux), `_stub-tui`, `_mo
 ### 8.4 Status
 `status` is the single read model for every client. Hosts carry `metrics`, `capacity`,
 `permissions`, `tmux`, `units[]`, `other[]`, `decisions[]`, `history[]`, `moves[]`, `events[]`,
-`framework{}` (shapes in `cli.md` §9.2). Every field is
+`framework{}`, `usage{}` (shapes in `cli.md` §9.2). Every field is
 optional for consumers; `docs/protocol.md` documents the shapes and `app/…/Model.swift` decodes
 them tolerantly.
 

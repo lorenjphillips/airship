@@ -321,6 +321,7 @@ Models and frameworks
   framework settings [KEY [VALUE]]                                                     [R]/[W]*
 
 Read
+  usage [--host ID|all]                                                               [R] fanout
   status [--brief] [--watch [--interval S]]                                            [R] fanout  streaming(--watch)
   ls [--role R] [--parent UNIT] [--other] [--dead]                                     [R] fanout
   show <target>                                                                        [R] remote
@@ -543,6 +544,8 @@ Full contract: `frameworks.md`.
 - **`framework settings [KEY [VALUE]]`** — get or set `framework_settings.KEY`. Same rules and output as `config get/set`.
 
 ### 6.5 Read
+
+**`usage`** — local plan snapshots and retained-session token spend. See §10. Accepts only global flags.
 
 **`status`** — the full view of every host. See §9.2. `--brief` returns only `capacity` and `metrics` per host (no screen captures; used by placement). `--watch` streams per-host `host`, `host_beat` and `host_error` events (§2.4) every `--interval` seconds (default 5, minimum 2) until killed. Writing `refresh` on stdin forces full frames from every host; EOF is ignored. Exit 8 when any host is unreachable; `data` still holds every host, unreachable ones with `reachable:false`.
 
@@ -1148,3 +1151,33 @@ Single destination:
 4. Every exit a command returns in tests is in its `exits` list; every `error.code` seen is in §3.2 under the kind matching its exit.
 5. With stdin closed and no TTY, no command blocks waiting for input.
 6. Operator-only commands are refused from a managed pane even with `AIRSHIP_UNIT` unset (ancestry check) and even with `--operator`.
+
+
+## 10. Usage
+
+`airship usage [--host ID|all] [--json]` is a read-only, agent-safe command. Default: local
+host. `--host all` uses standard parallel transport aggregation; failed hosts return exit 8
+with successful `data.hosts[]` retained and errors in `error.details.hosts`. No provider APIs,
+credential stores or auth probes are used. Text shows percentages, window lengths, relative
+and absolute UTC resets, freshness and retained-session token counts.
+
+`data.hosts[]` contains `id`, `accounts[]`, `units[]`, `tokens`, `tokens_complete`,
+`scope:"retained_sessions"` and latest source `observed_at`. The same object appears as optional
+`status.hosts[].usage`; brief status omits it. Schema: `airship schema usage`.
+
+Accounts have `runtime`, nullable `account`, `plan`, source `observed_at`, `source`, and
+`windows[]`. Windows have `id`, nullable `used_percent`, `reported_used_percent`,
+`window_minutes`, epoch-second `resets_at`, source `observed_at`, `freshness` and `state`.
+Freshness is `fresh`, `stale` (older than 15 minutes or more than a minute in the future), or
+`unknown`. State additionally permits `reset_passed`; then `used_percent` is null while the
+original percentage remains in `reported_used_percent`. A reset never implies zero usage.
+Window IDs include the runtime's quota bucket and window name. Percentages are snapshots of
+shared account quotas and must never be summed across hosts or windows.
+
+Units carry `unit`, `runtime`, `session_id`, nullable `tokens` and source `observed_at`.
+Host tokens sum known unique runtime/session pairs retained in local state and history,
+excluding moved-away history. `tokens_complete:false` marks missing totals. All missing totals
+produce null, including an empty host. Counts are cumulative session tokens, including cached
+input where reported, rather than money or current-window quota consumption. A resumed or
+moved session includes its earlier tokens; these are not host-attributed billing totals.
+Purged sessions, separate child sessions and unrecorded one-shot executions are not included.

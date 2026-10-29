@@ -31,7 +31,7 @@ SCHEMA_NAMES: tuple[str, ...] = (
     "envelope", "event", "error-codes", "status", "host", "unit", "other", "decision", "history",
     "blocked", "check", "models", "models-defaults", "tiers", "roles", "framework-describe",
     "move-report", "move-result", "move-show", "manifest", "config", "framework", "hook-events",
-    "commands", "whoami", "audit", "transcript", "host-setup",
+    "commands", "whoami", "audit", "transcript", "host-setup", "usage",
 )
 
 GROUPS: tuple[tuple[str, str], ...] = (
@@ -441,6 +441,9 @@ C("framework settings", "Get or set framework settings", [
 # Read
 
 group("read")
+C("usage", "Local plan limits and retained session token spend", [],
+  "airship.core.usage:cmd_usage", scope="fanout", exits=(7, 8), output="usage",
+  defaults={"aggregate_fields": ("hosts",)})
 C("status", "Full view of every host", [
     B("--brief", "only capacity and metrics (no screen captures)"),
     B("--watch", "stream status events until killed"),

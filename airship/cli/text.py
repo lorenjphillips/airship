@@ -556,3 +556,39 @@ QUIET.update({"models use": _models_changed, "models ctx": _models_changed,
 
 
 RENDERERS["host setup-prompt"] = lambda data: data.get("prompt", "")
+
+
+def _usage(data):
+    from datetime import datetime, timezone
+    from .. import util
+    lines = []
+    for host in data.get("hosts", []):
+        tokens = host.get("tokens")
+        spend = f"{tokens:,}" if tokens is not None else "unknown"
+        completeness = "" if host.get("tokens_complete") else " (partial)"
+        lines.append(f"{host.get('id')} · Airship tokens: {spend}{completeness} · retained sessions")
+        for account in host.get("accounts", []):
+            lines.append(f"  {account.get('runtime')} · {account.get('account') or 'account unknown'} · plan: {account.get('plan') or 'unknown'}")
+            windows = account.get("windows") or []
+            if not windows:
+                lines.append("    Plan limits unknown · no local limit snapshot")
+            for window in windows:
+                percent = window.get("used_percent")
+                amount = f"{percent:g}% used" if percent is not None else "unknown"
+                minutes = window.get("window_minutes")
+                duration = f"{minutes:g} min" if minutes is not None else "length unknown"
+                reset = window.get("resets_at")
+                reset_text = "reset unknown"
+                if reset is not None:
+                    remaining = reset - util.now()
+                    relative = f"in {max(1, int(remaining / 60))} min" if remaining > 0 else "passed; awaiting new snapshot"
+                    absolute = datetime.fromtimestamp(reset, timezone.utc).isoformat()
+                    reset_text = f"reset {relative} ({absolute})"
+                lines.append(f"    {window.get('id')} · {duration} · {amount} · {reset_text} · {window.get('state')}")
+        for unit in host.get("units", []):
+            tokens = unit.get("tokens")
+            lines.append(f"  {unit.get('unit')} · {unit.get('runtime')}: {tokens if tokens is not None else 'unknown'} tokens")
+    return "\n".join(lines)
+
+
+RENDERERS["usage"] = _usage

@@ -281,6 +281,27 @@ import AppKit
                 ThemeState.shared.choose("airship-dark"); openUnit(s, "planner")
                 Task { @MainActor in try? await Task.sleep(for: .seconds(1.5)); ThemeState.shared.choose("cyber-wave") }
             }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "usage-healthy", kind: .sheet(.wide), note: "Healthy plan usage") { s in AnyView(UsageSheet(hosts: s.frames.values.compactMap(\.usage))) },
+            Screen(name: "usage-near-limit", kind: .sheet(.wide), note: "Plan usage: near-limit", prepare: { s in
+                let envelope = await s.cli.run(["usage-near-limit"], host: nil, timeout: nil)
+                if let host = envelope.data(as: UsageData.self)?.hosts?.first { s.frames["studio"]?.usage = host }
+            }) { s in AnyView(UsageSheet(hosts: s.frames.values.compactMap(\.usage))) },
+            Screen(name: "usage-exhausted", kind: .sheet(.wide), note: "Plan usage: exhausted", prepare: { s in
+                let envelope = await s.cli.run(["usage-exhausted"], host: nil, timeout: nil)
+                if let host = envelope.data(as: UsageData.self)?.hosts?.first { s.frames["studio"]?.usage = host }
+            }) { s in AnyView(UsageSheet(hosts: s.frames.values.compactMap(\.usage))) },
+            Screen(name: "usage-unknown", kind: .sheet(.wide), note: "Plan usage: unknown", prepare: { s in
+                let envelope = await s.cli.run(["usage-unknown"], host: nil, timeout: nil)
+                if let host = envelope.data(as: UsageData.self)?.hosts?.first { s.frames["studio"]?.usage = host }
+            }) { s in AnyView(UsageSheet(hosts: s.frames.values.compactMap(\.usage))) },
+            Screen(name: "usage-reset-passed", kind: .sheet(.wide), note: "Plan usage: reset-passed", prepare: { s in
+                let envelope = await s.cli.run(["usage-reset-passed"], host: nil, timeout: nil)
+                if let host = envelope.data(as: UsageData.self)?.hosts?.first { s.frames["studio"]?.usage = host }
+            }) { s in AnyView(UsageSheet(hosts: s.frames.values.compactMap(\.usage))) },
+            Screen(name: "usage-stale", kind: .sheet(.wide), note: "Plan usage: stale", prepare: { s in
+                let envelope = await s.cli.run(["usage-stale"], host: nil, timeout: nil)
+                if let host = envelope.data(as: UsageData.self)?.hosts?.first { s.frames["studio"]?.usage = host }
+            }) { s in AnyView(UsageSheet(hosts: s.frames.values.compactMap(\.usage))) },
             Screen(name: "controls-states", kind: .page, note: "custom controls: rest, hover, pressed, disabled and keyboard focus") { _ in AnyView(ControlStatesPreview()) },
             Screen(name: "main-collapsed", kind: .window, note: "all hosts collapsed; nondefault permission modes remain visible", prepare: { s in ShellState.shared.collapsedHosts = Set(s.hosts) }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "sidebar-long-labels", kind: .window, note: "long host labels yield to the complete permission mode", prepare: { s in

@@ -119,6 +119,8 @@ class Runtime(Protocol):
     def context_window(self, model: str | None) -> int | None: ...
     def efforts(self, model: str | None) -> list[str]: ...
 
+    def usage(self, sessions: list[dict]) -> dict: ...
+
     # launch
     def permission_argv(self, mode: str, unit_mode: str) -> list[str]: ...
     def launch(self, spec: LaunchSpec) -> LaunchPlan: ...
@@ -165,7 +167,7 @@ class Runtime(Protocol):
 
 # Every protocol member, for contract tests and the stub adapters.
 PROTOCOL_METHODS: tuple[str, ...] = (
-    "check", "detect", "probe", "roster", "context_window", "efforts", "permission_argv",
+    "usage", "check", "detect", "probe", "roster", "context_window", "efforts", "permission_argv",
     "launch", "resume", "parse_exec_line", "session_id", "transcript", "hook_settings",
     "transcript_source", "transcript_parser", "normalize_hook", "hook_response", "observe", "blocked", "idle_reason", "ready_for_input",
     "ctx_tokens", "refresh_text", "clear_text", "send", "submitted", "interrupt", "session_ref",

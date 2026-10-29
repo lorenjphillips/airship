@@ -142,6 +142,8 @@ class Runtime(Protocol):
     def context_window(self, model: str | None) -> int | None
     def efforts(self, model: str | None) -> list[str]
 
+    def usage(self, sessions: list[dict]) -> dict  # accounts[], sessions{session_id: {tokens, observed_at}}
+
     # launch (§3)
     def permission_argv(self, mode: str, unit_mode: str) -> list[str]   # raises Unsupported
     def launch(self, spec: LaunchSpec) -> LaunchPlan                # fresh session (tui or exec)
@@ -808,3 +810,33 @@ Other docs must agree with these:
    Codex sends `/compact`.
 7. **Package layout:** `runtimes/{claude,codex,stub}/` subpackages (each with `adapter.py`, and
    `dialogs.py roster.py session.py` for claude and codex), plus `screen.py` and `caps.py`.
+
+
+## 16. Local usage
+
+`usage(sessions)` is the sole runtime usage adapter method. Input sessions carry `session_id`
+and `dir`. Return `accounts[]` and `sessions{session_id:{tokens,observed_at}}` as specified by
+CLI §10. No credentials, keychain, auth files or provider requests are read or executed.
+
+Codex reads only `sessions/**/rollout-*.jsonl` under its existing runtime root. A bounded
+512 KiB tail provides `event_msg/token_count` rate-limit snapshots and `total_token_usage`;
+`session_meta.creator_account_id` provides the recorded creator account where present.
+Plan comes from `rate_limits.plan_type`; primary and secondary windows preserve native
+lengths and resets, including quota bucket IDs. Latest timestamp wins independently per
+account and quota bucket. Account labels describe recorded session creators, not verified
+current sign-in. Files are rediscovered every 60 seconds during watch, and changed tails
+are cached by inode, size and modification time. Compressed or absent data stays unknown.
+
+Claude reads exact retained-session transcripts, incrementally, counting assistant-message
+input, output, cache-read and cache-creation tokens. Repeated streaming records of the same
+request/message count once at their maximum reported total. Local stats-cache activity and
+model totals cannot determine plan quota utilization or an account. No supported standalone
+usage command appears in either runtime's CLI help. Claude's live statusline/hook process
+payloads are not a durable cache Airship can read without changing user configuration; hook
+transcript paths already resolve to the same usage records. Plan, account, quota percentages
+and resets therefore remain null/empty when unavailable locally. Never derive plan limits
+from token totals or context-window percentages.
+
+The stub reads a synthetic runtime-neutral snapshot from the path returned by
+`paths.usage_fixture()`, or returns an unknown account without runtime files. Usage regressions
+cover healthy, near-limit, exhausted, reset-passed, stale and missing observations.

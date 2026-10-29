@@ -176,6 +176,8 @@ def host_status(ctx, brief: bool = False) -> dict:
     _schedule_collect(ctx, cache)
     cached = cache.get("result", {})
     cached["ts"] = cache.get("ts")
+    from .usage import host_usage
+    host["usage"] = host_usage(ctx)
     host.update(ts=util.now(), stale_s=0, os=platform.os_name(), units=unit_rows, other=other,
                 decisions=[decisions._public(d) for d in opened], history=[r.to_json() for r in history.records(limit=20)],
                 moves=api.host_moves(ctx), events=store.read_jsonl(paths.events_file(), limit=50),

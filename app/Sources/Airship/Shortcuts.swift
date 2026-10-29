@@ -120,7 +120,7 @@ enum ShortcutID: String, CaseIterable {
     // Conversation; plain keys remain local to the focused control.
     case focusComposer, chatSend, chatNewline, chatLatest, chatEarlier, toolToggle, copyLastReply, sessionNext, sessionPrevious
     case explorerOpen, explorerInsert, explorerCopy, explorerReveal, explorerHidden, explorerOrigin
-    case controlActivate, controlMenu, tourNext, tourBack, tourClose
+    case usage, controlActivate, controlMenu, tourNext, tourBack, tourClose
     // List (unit)
     case openTerminal, sendMessage, details, modelContext, refreshContext, autoNudges, restart, rename, move, copyName, stop, closeToHistory
     case selectDown, selectUp, selectFirst, selectLast, cardContext
@@ -190,6 +190,7 @@ enum Shortcuts {
         Shortcut(id: .explorerReveal, title: "Reveal in Finder", chord: Chord("R", [.shift, .command]), scope: .explorer, bindsInMenu: false),
         Shortcut(id: .explorerHidden, title: "Show Hidden Files", chord: Chord(".", [.shift, .command]), scope: .explorer, bindsInMenu: false),
         Shortcut(id: .explorerOrigin, title: "Reveal Unit Folder", chord: Chord("O", [.control, .command]), scope: .explorer, bindsInMenu: false),
+        Shortcut(id: .usage, title: "Usage", chord: nil, scope: .controls, bindsInMenu: false, noKeyReason: "Always available in the sidebar footer."),
         // Global (§8.2)
         Shortcut(id: .palette, title: "Search", chord: Chord("K"), scope: .global, menu: .go),
         Shortcut(id: .shortcuts, title: "Keyboard Shortcuts", chord: Chord("/"), scope: .global, menu: .help),

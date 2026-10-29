@@ -24,7 +24,7 @@ class FixtureTests(unittest.TestCase):
         commands = {
             "host-ls": "host ls", "version": "version", "doctor": "doctor",
             "framework-describe": "framework describe", "framework-ls": "framework ls",
-            "models-ls": "models ls", "models-defaults": "models defaults",
+            "usage": "usage", "models-ls": "models ls", "models-defaults": "models defaults",
             "host-show": "host show", "move-show": "move show",
             "move-check": "move check", "move-check-dest": "move check",
         }
@@ -38,6 +38,13 @@ class FixtureTests(unittest.TestCase):
                 envelope = json.loads((FIXTURES / f"{fixture}.json").read_text())
                 self.assertEqual(envelope["command"], name)
                 self.assertEqual(util.schema_errors(schema, envelope["data"]), [])
+
+
+    def test_all_usage_states_match_schema(self):
+        schema = catalog.load_schema("usage")
+        for fixture in FIXTURES.glob("usage-*.json"):
+            with self.subTest(fixture=fixture.name):
+                self.assertEqual(util.schema_errors(schema, json.loads(fixture.read_text())["data"]), [])
 
 
 if __name__ == "__main__":

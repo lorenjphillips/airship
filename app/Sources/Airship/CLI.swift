@@ -317,7 +317,7 @@ final class MockCLI: CLIRunner, @unchecked Sendable {
 
 /// Synthetic fixtures (app/Fixtures). Times are stored as negative "seconds ago" so renders look live.
 enum Fixtures {
-    static let timeKeys: Set<String> = ["ts", "since", "created", "started", "closed", "changed_at", "activity_since",
+    static let timeKeys: Set<String> = ["observed_at", "resets_at", "ts", "since", "created", "started", "closed", "changed_at", "activity_since",
                                         "updated", "moved_at", "self_heal_at", "roster_at", "cooldown_until", "answered", "delivered_at"]
 
     static func relativize(_ v: JSONValue, now: Double = Date().timeIntervalSince1970) -> JSONValue {
@@ -325,7 +325,8 @@ enum Fixtures {
         case .object(let o):
             var out: [String: JSONValue] = [:]
             for (k, x) in o {
-                if timeKeys.contains(k), case .number(let n) = x, n < 0 { out[k] = .number((now + n).rounded()) }
+                if k == "resets_at", case .number(let n) = x, abs(n) < 604800 { out[k] = .number((now + n).rounded()) }
+                else if timeKeys.contains(k), case .number(let n) = x, n < 0 { out[k] = .number((now + n).rounded()) }
                 else { out[k] = relativize(x, now: now) }
             }
             return .object(out)

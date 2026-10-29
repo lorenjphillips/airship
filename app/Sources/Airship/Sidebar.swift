@@ -51,7 +51,10 @@ struct SidebarView: View {
                 .padding(.horizontal, 16).padding(.bottom, 4)
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if !store.feedUp { reconnecting }
+            VStack(spacing: 0) {
+                UsageIndicator()
+                if !store.feedUp { reconnecting }
+            }
         }
     }
 

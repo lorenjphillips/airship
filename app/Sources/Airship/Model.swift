@@ -237,6 +237,7 @@ struct FrameworkStatus: Codable, Equatable {
 struct BriefError: Codable, Equatable { var code: String?; var message: String?; var hint: String? }
 
 struct HostStatus: Codable, Equatable {
+    var usage: HostUsage?
     var id: String?
     var label: String?
     var reachable: Bool?
@@ -707,3 +708,52 @@ struct PermissionPlan: Codable, Equatable {
     var undo: String?
     var policy_stale: Bool?
 }
+
+struct UsageWindow: Codable, Equatable {
+    var id: String?
+    var used_percent: Double?
+    var reported_used_percent: Double?
+    var window_minutes: Double?
+    var resets_at: Double?
+    var observed_at: Double?
+    var freshness: String?
+    var state: String?
+
+    func currentPercent(at date: Date) -> Double? {
+        guard state != "reset_passed", freshness == "fresh",
+              let observed_at, date.timeIntervalSince1970 - observed_at <= 900,
+              observed_at <= date.timeIntervalSince1970 + 60,
+              resets_at.map({ $0 > date.timeIntervalSince1970 }) ?? true,
+              let used_percent, used_percent.isFinite, (0...100).contains(used_percent) else { return nil }
+        return used_percent
+    }
+}
+
+struct UsageAccount: Codable, Equatable {
+    var runtime: String?
+    var account: String?
+    var plan: String?
+    var observed_at: Double?
+    var windows: [UsageWindow]?
+    var source: String?
+}
+
+struct UsageUnit: Codable, Equatable {
+    var unit: String?
+    var runtime: String?
+    var session_id: String?
+    var tokens: Int?
+    var observed_at: Double?
+}
+
+struct HostUsage: Codable, Equatable {
+    var id: String?
+    var accounts: [UsageAccount]?
+    var units: [UsageUnit]?
+    var tokens: Int?
+    var tokens_complete: Bool?
+    var scope: String?
+    var observed_at: Double?
+}
+
+struct UsageData: Codable { var hosts: [HostUsage]? }

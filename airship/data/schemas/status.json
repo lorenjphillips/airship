@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "airship/v1/status",
-  "title": "`status` data (cli.md §9.2)",
+  "title": "`status` data (cli.md \u00a79.2)",
   "type": "object",
   "properties": {
     "ts": {
@@ -962,6 +962,9 @@
               "type": "null"
             }
           ]
+        },
+        "usage": {
+          "$ref": "#/$defs/usage_host"
         }
       },
       "required": [
@@ -1357,6 +1360,198 @@
       },
       "required": [
         "hosts"
+      ]
+    },
+    "usage_window": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "used_percent": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 100
+        },
+        "reported_used_percent": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 100
+        },
+        "window_minutes": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "resets_at": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "observed_at": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "freshness": {
+          "enum": [
+            "fresh",
+            "stale",
+            "unknown"
+          ]
+        },
+        "state": {
+          "enum": [
+            "fresh",
+            "stale",
+            "unknown",
+            "reset_passed"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "used_percent",
+        "resets_at",
+        "observed_at",
+        "freshness",
+        "state"
+      ]
+    },
+    "usage_account": {
+      "type": "object",
+      "properties": {
+        "runtime": {
+          "type": "string"
+        },
+        "account": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "plan": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "observed_at": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "source": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "windows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/usage_window"
+          }
+        }
+      },
+      "required": [
+        "runtime",
+        "account",
+        "plan",
+        "windows"
+      ]
+    },
+    "usage_unit": {
+      "type": "object",
+      "properties": {
+        "unit": {
+          "type": "string"
+        },
+        "runtime": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "observed_at": {
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "unit",
+        "runtime",
+        "tokens"
+      ]
+    },
+    "usage_host": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "accounts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/usage_account"
+          }
+        },
+        "units": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/usage_unit"
+          }
+        },
+        "tokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "tokens_complete": {
+          "type": "boolean"
+        },
+        "scope": {
+          "const": "retained_sessions"
+        },
+        "observed_at": {
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "accounts",
+        "units",
+        "tokens",
+        "tokens_complete",
+        "scope"
       ]
     }
   }

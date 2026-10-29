@@ -764,3 +764,12 @@ Jump to latest is a quiet secondary pill. Motion never shifts streaming text or 
 Every custom boundary uses the shared contrast-aware stroke. All ten themes use their existing semantic
 tokens; no literal chat colors. Verify chat, expanded edits, dialogs, working, empty and Terminal at both
 window sizes and normal/increased contrast. `controls-states` includes mode tabs and the native prompt.
+
+
+## 14. Usage
+
+Keep Usage in the sidebar footer with the shared quiet button, monospaced percentage and a
+6 pt amber attention dot when a fresh window reaches 90 percent. Its sheet uses `ASheet`,
+leading-aligned host/account groups, native linear `ProgressView`s, theme accent/warning tokens,
+and quiet observation/reset timestamps. Unknown and stale snapshots show text instead of an
+active meter. Token spend lives in a disclosure per host. The compact window stays scrollable.
