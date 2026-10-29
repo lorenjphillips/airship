@@ -1,7 +1,11 @@
 # Releasing Airship
 
 The version source is `airship/__init__.py`. `packaging/version.py` checks the tag and
-derived metadata. Release builds use Python 3.12 and a macOS 15 runner with full Xcode.
+derived metadata. Release builds use Python 3.12 and full Xcode with macOS SDK 26+
+and Swift 6.2+. `app/build.sh` requires this toolchain for staging and installation
+so native macOS 26 chrome is included; the deployment minimum remains macOS 15.
+Select Xcode with `DEVELOPER_DIR` when needed. Plain `swift build` still supports
+older SDKs for compatibility checks. Staged bundles record the SDK in `DTSDKName`.
 The CLI has no third-party Python dependencies. The Mac app pins its Swift dependencies
 in `app/Package.swift` and `app/Package.resolved`.
 

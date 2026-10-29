@@ -18,6 +18,23 @@ while (( $# )); do
   esac
 done
 
+# Packaging must include the native macOS 26 chrome, even when deploying to macOS 15.
+# Plain `swift build` remains available with older SDKs for compatibility checks.
+sdk_version=$(xcrun --sdk macosx --show-sdk-version)
+[[ "$sdk_version" =~ '^([0-9]+)(\.[0-9]+)*$' ]] && (( match[1] >= 26 )) || {
+  print -u2 'app packaging requires macOS SDK 26+; select a current Xcode with DEVELOPER_DIR'
+  exit 1
+}
+# Use the validated SDK consistently, including when the caller exported SDKROOT.
+export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
+real_swiftc="${SWIFT_EXEC:-$(xcrun --find swiftc)}"
+compiler_version=$("$real_swiftc" --version)
+[[ "$compiler_version" =~ 'Swift version ([0-9]+)\.([0-9]+)' ]] &&
+  (( match[1] > 6 || (match[1] == 6 && match[2] >= 2) )) || {
+  print -u2 'app packaging requires Swift 6.2+; select a current Xcode with DEVELOPER_DIR'
+  exit 1
+}
+
 app_name="${AIRSHIP_APP_NAME:-Airship}"
 bundle_id="${AIRSHIP_BUNDLE_ID:-party.airship.app}"
 app_dest="${AIRSHIP_APP_DEST:-$HOME/Applications}"
@@ -49,7 +66,7 @@ python=$(find_python) || { print -u2 'need Python 3.12+ (set AIRSHIP_PYTHON=/pat
 
 # SwiftPM's command-line accessor searches the .app root, which cannot contain
 # unsealed resource bundles. Compile its generated accessors for Resources.
-export AIRSHIP_REAL_SWIFTC="${SWIFT_EXEC:-$(xcrun --find swiftc)}"
+export AIRSHIP_REAL_SWIFTC="$real_swiftc"
 export SWIFT_EXEC="$PWD/Tools/bundle-swiftc.py"
 
 if (( render_icon )); then mkdir -p .build && swiftc -O -o .build/render-icon Icon/Mark.swift Icon/render.swift && .build/render-icon; fi
@@ -127,6 +144,7 @@ fi
 # 4. Info.plist from the template.
 sed -e "s|@APP_NAME@|$app_name|g" -e "s|@BUNDLE_ID@|$bundle_id|g" -e "s|@VERSION@|$version|g" \
     -e "s|@BUILD@|$build_number|g" -e "s|@CLI_VERSION@|$cli_version|g" Info.plist.in > "$stage/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Add :DTSDKName string macosx$sdk_version" "$stage/Contents/Info.plist"
 plutil -lint -s "$stage/Contents/Info.plist"
 [[ "$mode" == install ]] || { print "staged $stage ($version build $build_number, CLI $cli_version, $archs)"; exit 0; }
 
