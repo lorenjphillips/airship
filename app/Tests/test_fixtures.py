@@ -28,6 +28,10 @@ class FixtureTests(unittest.TestCase):
             "host-show": "host show", "move-show": "move show",
             "move-check": "move check", "move-check-dest": "move check",
         }
+        commands["runtimes-sign-in-status"] = "runtimes sign-in-status"
+        for runtime in ("claude", "codex"):
+            for phase in ("signed_out", "waiting", "signed_in", "failed", "expired", "cancelled"):
+                commands["sign-in-" + runtime + "-" + phase] = "runtimes sign-in-status"
         for fixture, name in commands.items():
             with self.subTest(fixture=fixture):
                 spec = next(s for s in catalog.COMMANDS if s.name == name)

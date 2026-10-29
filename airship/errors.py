@@ -44,7 +44,7 @@ CODES: dict[str, tuple[str, ...]] = {
     "not_ready": (
         "busy", "dialog_open", "draft_in_input", "not_running", "not_submitted", "starting",
         "refreshing", "unit_moving", "decision_moving", "idle_timeout", "blocked_wait",
-        "move_cancelled", "dialog_changed", "timeout", "not_answered",
+        "move_cancelled", "dialog_changed", "timeout", "not_answered", "sign_in_changed",
     ),
     "refused": (
         "operator_only", "lane_cannot_ask", "ask_cap", "ask_cap_host", "answer_forgery",
@@ -53,7 +53,7 @@ CODES: dict[str, tuple[str, ...]] = {
         "preflight_failed", "single_host", "past_freeze", "nested_attach", "protected_key",
         "not_controller", "version_skew", "runtime_logged_out", "exec_outside_runner",
         "already_exists", "already_answered", "no_refresh_cap", "host_has_units",
-        "units_running", "upload_too_large",
+        "units_running", "upload_too_large", "sign_in_unsupported",
     ),
     "no_capacity": ("no_capacity",),
     "unreachable": ("unreachable",),

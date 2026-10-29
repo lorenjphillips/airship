@@ -31,7 +31,7 @@ SCHEMA_NAMES: tuple[str, ...] = (
     "envelope", "event", "error-codes", "status", "host", "unit", "other", "decision", "history",
     "blocked", "check", "models", "models-defaults", "tiers", "roles", "framework-describe",
     "move-report", "move-result", "move-show", "manifest", "config", "framework", "hook-events",
-    "commands", "whoami", "audit", "transcript", "host-setup", "usage",
+    "commands", "whoami", "audit", "transcript", "host-setup", "usage", "sign-in",
 )
 
 GROUPS: tuple[tuple[str, str], ...] = (
@@ -373,6 +373,19 @@ C("server rehost", "Change what hosts the managed tmux server", [
 group("models")
 C("runtimes ls", "Installed runtimes, versions, logins and capabilities", [],
   "airship.runtimes:cmd_runtimes_ls", scope="remote", exits=(7,), output="models")
+C("runtimes sign-in-status", "Check native sign-in and the current attempt on a host", [
+    P("runtime", "runtime", dynamic="runtimes"),
+], "airship.runtimes.setup:cmd_sign_in_status", scope="remote", exits=(7,), output="sign-in")
+C("runtimes sign-in", "Start native account sign-in on a host, or update its current attempt", [
+    P("runtime", "runtime", dynamic="runtimes"),
+    F("--attempt", "attempt returned by sign-in; required with --code or --cancel", metavar="ID"),
+    F("--code", "browser return code; sent only to the native login process", metavar="CODE", group="operation"),
+    B("--cancel", "cancel the specified attempt", group="operation"),
+], "airship.runtimes.setup:cmd_sign_in", effects="write", agent_safe=False, scope="remote",
+  exits=(4, 5, 6, 7), output="sign-in")
+C("_sign-in", "Drive one native sign-in attempt without recording native output", [
+    P("runtime", "runtime", dynamic="runtimes"), P("attempt", "attempt id"),
+], "airship.runtimes.setup:cmd__sign_in", effects="write", agent_safe=False, internal=True)
 C("models ls", "Model roster per runtime per host", [
     F("--runtime", "only this runtime", choices=RUNTIMES_PUBLIC),
     B("--all", "include hidden entries"),

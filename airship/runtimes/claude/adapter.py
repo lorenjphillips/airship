@@ -45,6 +45,51 @@ class Claude:
     def check(self, *, fresh: bool = False) -> ToolCheck:
         return _common._check(self, fresh)
 
+    def sign_in_status(self) -> bool | None:
+        result = util.run(["claude", "auth", "status", "--json"], timeout=8)
+        try:
+            logged_in = json.loads(result.out).get("loggedIn")
+        except (ValueError, AttributeError):
+            return None
+        return logged_in if type(logged_in) is bool and (not logged_in or result.ok) else None
+
+    def sign_in_plan(self) -> dict:
+        result = util.run(["claude", "auth", "login", "--help"], timeout=5)
+        if not result.ok:
+            raise errors.refused("This CLI needs terminal sign-in", "sign_in_unsupported",
+                                 hint="Run claude auth login in a terminal on this host")
+        return {"argv": ["claude", "auth", "login"], "env": {"BROWSER": "/usr/bin/false"},
+                "manual_code": True}
+
+    def sign_in_update(self, output: str) -> dict:
+        from urllib.parse import parse_qsl, urlsplit
+
+        text = screen._SGR.sub("", output)
+        update = {}
+        for match in re.finditer(r"https://[^\s<>\x00-\x1f]+(?=[\s<>\x00-\x1f])", text):
+            candidate = match.group().rstrip(".,)")
+            try:
+                url = urlsplit(candidate)
+                parameters = parse_qsl(url.query, keep_blank_values=True)
+                allowed = {"response_type", "client_id", "redirect_uri", "scope", "code_challenge",
+                           "code_challenge_method", "state", "orgUUID", "code", "login_method"}
+                if (url.netloc in {"claude.ai", "console.anthropic.com", "platform.claude.com"}
+                        and url.path == "/oauth/authorize" and not url.fragment
+                        and parameters and all(key in allowed and (key != "code" or value == "true")
+                                               for key, value in parameters)
+                        and any(key == "state" and value for key, value in parameters)):
+                    update["url"] = candidate
+            except ValueError:
+                continue
+        if "paste code here" in text.lower() or "paste the code" in text.lower():
+            update["input_required"] = True
+        return update
+
+    def sign_in_input(self, code: str) -> str:
+        if not re.fullmatch(r"[A-Za-z0-9_-]{8,512}#[A-Za-z0-9_-]{8,256}", code):
+            raise errors.usage("Paste the complete browser return code, including its state", "invalid_value")
+        return code + "\n"
+
     def detect(self, args: str) -> bool:
         return _common._detect(self.name, args)
 

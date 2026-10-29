@@ -232,7 +232,7 @@ The sidebar's first page (badge = open items) and the detail when nothing else i
 - An option button runs `airship dialog <unit> --choose N --fingerprint F --operator --host h --json`.
   - Options containing "don't ask again" are styled secondary, with the tooltip "Changes this project's settings for the agent".
   - `dialog_changed` refreshes the card in place.
-- `login` and `trust` kinds offer only "Open terminal".
+- `login` offers the shared per-host runtime sign-in flow and keeps Open Terminal as a fallback. `trust` continues in Terminal.
 
 ### 6.4 Shells
 - **"Shells · N"** is a collapsed disclosure under the host's units. Rows come from `host.other[]`; selecting one attaches.
@@ -725,7 +725,7 @@ recommended or first answer is primary, negative answers use destructive text, a
 is a separate secondary link. The approval/error region scrolls when space is short, keeping the
 composer pinned. There is no newline hint caption below it; Send’s tooltip explains Shift Return.
 The catalog’s Dialog choices scope defines 1–9, ↑/↓, Return and Escape to focus the composer.
-Text fields, sidebar, sheets and Terminal keep their own input. Trust and login cards open Terminal.
+Text fields, sidebar, sheets and Terminal keep their own input. Trust opens Terminal; login offers native sign-in with a Terminal fallback.
 
 Preview screens: `chat-browsing`, `chat-long`, `chat-diff`, `chat-dialog`, `chat-dialog-many` (nine choices),
 `chat-dialog-terminal` (trust), `chat-error`, `chat-working`, `chat-empty`, `chat-terminal`.
@@ -743,7 +743,7 @@ A fresh idle session with no transcript file keeps its composer quiet if follow 
 first send reconnects the follower. Sending waits until the initial transcript read is complete.
 
 
-## 20. Plan usage
+## 21. Plan usage
 
 A persistent sidebar-footer Usage button shows the highest fresh percentage on a reachable
 host and an amber attention dot at 90 percent or higher, labeled partial when other limits are
@@ -755,3 +755,27 @@ are explicitly partial when any session total is missing. The view reads optiona
 the existing status feed; it spawns no process and never reads runtime files. Unreachable host
 snapshots are stale. Preview fixtures: `usage-healthy`, `usage-near-limit`, `usage-exhausted`,
 `usage-unknown`, `usage-reset-passed`, `usage-stale`. Visual rendering remains a separate check.
+
+## 22. Runtime accounts
+
+Setup/onboarding, Machine health and Settings → Hosts show each runtime's sign-in state
+on the selected machine. Login-blocked cards in Needs You and Chat, and the terminal's
+login notice, use the same `RuntimeSignInView` and store model. Sign in calls
+`runtimes sign-in RUNTIME --host ID --json`; reads use `runtimes sign-in-status`.
+The app opens the classified official browser URL, shows a selectable device code with
+Copy code, and offers Open Browser and Copy URL. Claude also offers a browser return-code
+field and Continue; submission clears that field and never places its value in a copied
+recovery command. Cancel addresses the current attempt. Existing Open Terminal remains.
+After successful sign-in a managed login-blocked session offers Restart session to resume
+its conversation with the account; nothing restarts automatically.
+
+While an attempt is visible the view polls status every two seconds; hiding it ends polling.
+The CLI helper continues independently, so reopening can rejoin the attempt. Completion
+refreshes the ordinary feed. State is shared by host/runtime across surfaces. Unknown,
+missing, failed, expired and cancelled states are explicit; failures retain message, hint
+and a copyable command. No app process runs a runtime or reads native credentials.
+Mock starts/submissions/cancellation return before CLI mutations or browser opening.
+Synthetic `app/Fixtures/sign-in-*.json` and preview screens `sign-in-signed_out`,
+`sign-in-waiting`, `sign-in-signed_in`, `sign-in-failed`, `sign-in-expired`,
+`sign-in-cancelled` cover both runtimes. The sign-in control uses Tab/Space and the existing
+shared native window/control system; no global shortcut is assigned.

@@ -414,3 +414,33 @@ usage attributed to the collecting host. Purged, child and unrecorded one-shot s
 outside this scope. Neither token totals nor context usage estimates plan utilization.
 Unavailable local data stays null. `--host all` retains successful host rows on exit 8,
 with failed-host errors in `error.details.hosts`. See `airship schema usage` and CLI §10.
+
+## 10. Runtime sign-in
+
+`runtimes sign-in RUNTIME [--host ID]` starts one detached native login on that host.
+`runtimes sign-in-status RUNTIME [--host ID]` reads fresh native login state and the current
+attempt. Both use schema `sign-in` and the ordinary envelope (host is the executing host):
+
+```json
+{"runtime":"codex","installed":true,"logged_in":null,"state":"waiting",
+ "attempt":"<attempt-id>","expires_at":1794000000,
+ "url":"https://auth.openai.com/codex/device","device_code":"ABCD-EFGH",
+ "manual_code":false,"input_required":false}
+```
+
+States are `signed_out`, `unknown`, `not_installed`, `starting`, `waiting`, `cancelling`,
+`signed_in`, `failed`, `expired`, `cancelled`. All fields remain optional to consumers.
+`logged_in` is a boolean or null (unknown/active). `manual_code` means the browser may
+return a code to submit. Send it with `runtimes sign-in RUNTIME --attempt ID --code CODE`;
+`--attempt ID --cancel` cancels. Both require the current id. Return codes travel directly
+to native stdin through a private pipe and are never stored or logged. Repeated starts
+rejoin an active attempt. Hosts are addressed individually through the existing transport;
+no browser callback or credential is forwarded between hosts. Native success also requires
+a successful native status check. Attempts expire after 10 minutes; terminal state removes
+URLs/device codes. A cancelled flow does not log out a previously authorized account.
+
+New errors: `sign_in_changed` (not_ready, exit 5; stale attempt or input not ready),
+`sign_in_unsupported` (refused, exit 6; native CLI lacks this flow). Existing
+`runtime_not_installed` (exit 4), `invalid_value`/`bad_args` (exit 2) and `unreachable`
+(exit 7) apply. There are no new warning codes. No tokens, API keys, raw native output,
+credential paths or account identity fields are returned.

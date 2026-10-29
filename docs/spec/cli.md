@@ -158,8 +158,8 @@ Each code belongs to exactly one kind. Tests assert the mapping.
 |---|---|
 | `usage` | `bad_args`, `confirmation_required`, `operator_flag_required`, `as_required`, `invalid_effort`, `invalid_ctx_limit`, `invalid_name`, `invalid_ref`, `reserved_name`, `field_too_long`, `no_tty`, `unknown_key`, `invalid_value`, `role_requires_reparent`, `stub_disabled`, `config_invalid`, `config_version`, `upload_source_missing` |
 | `not_found` | `unit_not_found`, `host_not_found`, `pane_not_found`, `decision_not_found`, `move_not_found`, `history_not_found`, `role_not_found`, `tier_not_found`, `runtime_not_installed` |
-| `not_ready` | `busy`, `dialog_open`, `draft_in_input`, `not_running`, `not_submitted`, `starting`, `refreshing`, `unit_moving`, `decision_moving`, `idle_timeout`, `blocked_wait`, `move_cancelled`, `dialog_changed`, `timeout`, `not_answered` |
-| `refused` | `operator_only`, `lane_cannot_ask`, `ask_cap`, `ask_cap_host`, `answer_forgery`, `outbox_full`, `not_managed`, `not_adoptable`, `permissions_exceed_host`, `needs_unattended`, `requirement_missing`, `role_refused`, `role_not_accepted`, `preflight_failed`, `single_host`, `past_freeze`, `nested_attach`, `protected_key`, `not_controller`, `version_skew`, `runtime_logged_out`, `exec_outside_runner`, `already_exists`, `already_answered`, `no_refresh_cap`, `host_has_units`, `units_running`, `upload_too_large` |
+| `not_ready` | `busy`, `dialog_open`, `draft_in_input`, `not_running`, `not_submitted`, `starting`, `refreshing`, `unit_moving`, `decision_moving`, `idle_timeout`, `blocked_wait`, `move_cancelled`, `dialog_changed`, `timeout`, `not_answered`, `sign_in_changed` |
+| `refused` | `operator_only`, `lane_cannot_ask`, `ask_cap`, `ask_cap_host`, `answer_forgery`, `outbox_full`, `not_managed`, `not_adoptable`, `permissions_exceed_host`, `needs_unattended`, `requirement_missing`, `role_refused`, `role_not_accepted`, `preflight_failed`, `single_host`, `past_freeze`, `nested_attach`, `protected_key`, `not_controller`, `version_skew`, `runtime_logged_out`, `exec_outside_runner`, `already_exists`, `already_answered`, `no_refresh_cap`, `host_has_units`, `units_running`, `upload_too_large`, `sign_in_unsupported` |
 | `no_capacity` | `no_capacity` |
 | `unreachable` | `unreachable` |
 | `partial` | `partial`, `stale_hosts` |
@@ -304,6 +304,8 @@ Setup
 
 Models and frameworks
   runtimes ls                                                                          [R] remote
+  runtimes sign-in-status RUNTIME                                                       [R] remote
+  runtimes sign-in RUNTIME [--attempt ID (--code CODE | --cancel)]                       [W]* remote
   models ls [--runtime claude|codex] [--all] [--refresh]                               [R] fanout
   models defaults                                                                      [R] remote
   models use claude|codex MODEL|default [--role default|orchestrator|lane|agent] [--tier T] [--effort E] [--host ID]   [W]*
@@ -384,6 +386,7 @@ Internal (hidden from help; listed by `commands --all`)
   tick [--fast] [--dry-run]
   _clear <unit> · _finish <unit> · _rehydrate <dir> · _host apply (host.json on stdin) · _upload (tar on stdin)
   _move check-source|check-dest|reserve|export|send|recv|prepare|fence|commit|release|finalize|abort|rollback|cancel|show|units|gc  <id> …
+  _sign-in RUNTIME ATTEMPT
   _stub-tui [--emulate claude|codex]        no envelope (§8)
 ```
 
@@ -506,6 +509,30 @@ Text-mode `status` and `ls` print one banner line per unattended host before any
 Resolution order and validation live in `config.md` and `runtimes.md`. The CLI pieces:
 
 **`runtimes ls`** — `data`: `{runtimes:[{name, installed, version, min_version, logged_in, remedy, caps:{hooks, session_id_at_launch, refresh_mode, exec_mode}, permission_modes:[mode]}]}`. `stub` appears only with `AIRSHIP_TEST=1`.
+
+**`runtimes sign-in-status RUNTIME [--host ID]`** — fresh native sign-in state and any
+current attempt, with the `sign-in` schema. Read-only; never starts login. Only one
+host is accepted. `logged_in: null` means unknown or an active attempt, not signed out.
+
+**`runtimes sign-in RUNTIME [--host ID]`** — starts the runtime's official login in a
+bounded detached helper on that host and returns immediately. Repeating while active
+returns the same attempt; already signed in returns `signed_in`. No prompt, terminal,
+browser launch, or credential transfer is performed by Airship's CLI. Open the returned
+URL in a browser, enter `device_code` there if present, and poll sign-in-status.
+Claude's browser return code goes to `runtimes sign-in RUNTIME --attempt ID --code CODE`;
+`--attempt ID --cancel` cancels that attempt. The attempt id prevents stale submissions.
+The code is passed directly to the native process through a private pipe, without saving
+or logging it. `--dry-run` never starts, submits or cancels a login. `stub` is test-only.
+
+Data: `{runtime, installed, logged_in, state, attempt, expires_at, url, device_code,
+manual_code, input_required}`. States: `signed_out`, `unknown`, `not_installed`, `starting`,
+`waiting`, `cancelling`, `signed_in`, `failed`, `expired`, `cancelled`. Attempts last at most
+10 minutes. Terminal states clear URLs and codes. Process success must also pass native
+login status before reporting `signed_in`. Failure/expiry are readable state, with retry
+or native terminal login available. No logout, account switching or credential management
+is provided. Exit 4 `runtime_not_installed`, 5 `sign_in_changed` for stale/unready attempts,
+6 `sign_in_unsupported` for a CLI lacking the native flow, 7 for an unreachable host.
+Internal `_sign-in RUNTIME ATTEMPT` claims and drives exactly one recorded attempt.
 
 **`models ls`** — roster per runtime per host. See §9.6. `--all` includes hidden entries; `--refresh` bypasses the 10-min roster cache.
 

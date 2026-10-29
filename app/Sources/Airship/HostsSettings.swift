@@ -32,6 +32,12 @@ struct HostsSettings: View {
                         Hairline()
                     }
                 }
+                ForEach(hosts, id: \.id) { host in
+                    VStack(alignment: .leading, spacing: Space.x8) {
+                        Text(store.label(host.id ?? "local")).textStyle(.heading)
+                        HostRuntimeSignIns(host: host.id ?? "local")
+                    }
+                }
                 AButton("Add…", kind: .secondary, key: Shortcuts.key(.addHost), help: "Add a machine") { store.sheet = .addHost }
             }
         }

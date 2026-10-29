@@ -222,6 +222,14 @@ struct DialogCard: View {
                         .help(adoptFirst ? "Airship takes over the pane in place; nothing restarts" : "\(target) · \(store.label(host))")
                 }
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerHeight = $0 }
+                if blocked.kind == "login" {
+                    if let runtime = store.frames[host]?.units?.first(where: { $0.name == target })?.runtime
+                        ?? store.frames[host]?.other?.first(where: { $0.id == target })?.runtime {
+                        RuntimeSignInView(host: host, runtime: runtime, target: adoptFirst ? nil : target)
+                    } else {
+                        HostRuntimeSignIns(host: host)
+                    }
+                }
                 if !options.isEmpty {
                     if let maximumHeight {
                         ScrollViewReader { proxy in

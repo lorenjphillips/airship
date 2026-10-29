@@ -1,5 +1,148 @@
 """Runtime-specific setup guidance and a credential-free remote probe."""
-from .. import errors
+import contextlib
+import uuid
+
+from .. import errors, paths, store, util
+
+
+_ACTIVE_SIGN_IN = {"starting", "waiting", "cancelling"}
+
+
+def _runtime(name):
+    from . import get, stub_enabled
+
+    if name == "stub" and not stub_enabled():
+        raise errors.usage("The stub runtime is available only in test mode", "stub_disabled")
+    return get(name)
+
+
+def _sign_in_snapshot(runtime, document):
+    active = document.get("state") in _ACTIVE_SIGN_IN
+    expired = active and util.now() > document.get("expires_at", 0) + 5
+    installed = runtime.check().installed
+    logged_in = runtime.sign_in_status() if installed and not active else None
+    state = document.get("state", "signed_out")
+    if expired:
+        state = "expired"
+    elif not active:
+        if logged_in is True:
+            state = "signed_in"
+        elif state == "signed_in" or not document:
+            state = "signed_out" if logged_in is False else "unknown"
+    if not installed:
+        state = "not_installed"
+    visible = active and not expired
+    return {"runtime": runtime.name, "installed": installed, "logged_in": logged_in,
+            "state": state, "attempt": document.get("attempt"),
+            "expires_at": document.get("expires_at") if visible else None,
+            "url": document.get("url") if visible else None,
+            "device_code": document.get("device_code") if visible else None,
+            "manual_code": document.get("manual_code", False),
+            "input_required": document.get("input_required", False) if visible else False}
+
+
+def cmd_sign_in_status(ctx, a):
+    runtime = _runtime(a.runtime)
+    return _sign_in_snapshot(runtime, store.read_json(paths.sign_in_file(runtime.name), {}))
+
+
+def cmd_sign_in(ctx, a):
+    runtime = _runtime(a.runtime)
+    file = paths.sign_in_file(runtime.name)
+    code = getattr(a, "code", None)
+    cancel = getattr(a, "cancel", False)
+    attempt = getattr(a, "attempt", None)
+    if bool(code is not None or cancel) != bool(attempt):
+        raise errors.usage("--code and --cancel require --attempt; starting a sign-in takes neither", "bad_args")
+    if not ctx.dry_run:
+        paths.ensure_layout()
+    with contextlib.nullcontext() if ctx.dry_run else store.locked(store.lock_path(file)):
+        document = store.read_json(file, {})
+        snapshot = _sign_in_snapshot(runtime, document)
+        if code is not None or cancel:
+            if document.get("attempt") != attempt or snapshot["state"] not in _ACTIVE_SIGN_IN:
+                raise errors.not_ready("This sign-in attempt is no longer active", "sign_in_changed")
+            if ctx.dry_run:
+                return snapshot
+            if cancel:
+                store.update_json(file, lambda current: current.update(cancel_requested=True, state="cancelling"))
+            else:
+                value = runtime.sign_in_input(code)
+                try:
+                    util.write_pipe(paths.sign_in_pipe(runtime.name, attempt), value)
+                except OSError:
+                    raise errors.not_ready("Sign-in is not ready for a return code; check its status", "sign_in_changed") from None
+            return _sign_in_snapshot(runtime, store.read_json(file, {}))
+        if snapshot["state"] in _ACTIVE_SIGN_IN or snapshot["logged_in"] is True:
+            return snapshot
+        if not snapshot["installed"]:
+            raise errors.not_found("Install the runtime on this host first", "runtime_not_installed")
+        plan = runtime.sign_in_plan()
+        if ctx.dry_run:
+            return {**snapshot, "manual_code": plan.get("manual_code", False)}
+        document = {"attempt": uuid.uuid4().hex, "state": "starting", "expires_at": util.now() + 600,
+                    "manual_code": plan.get("manual_code", False), "cancel_requested": False}
+        store.write_json(file, document)
+        try:
+            util.spawn_detached([*paths.self_argv(), "_sign-in", runtime.name, document["attempt"], "--json"],
+                                paths.log_file("sign-in.log"))
+        except Exception:
+            store.write_json(file, {**document, "state": "failed"})
+            raise errors.not_ready("Could not start sign-in; retry on this host", "sign_in_changed") from None
+        return _sign_in_snapshot(runtime, document)
+
+
+def cmd__sign_in(ctx, a):
+    if ctx.dry_run:
+        return {}
+    runtime = _runtime(a.runtime)
+    file = paths.sign_in_file(runtime.name)
+    with store.locked(store.lock_path(file)):
+        document = store.read_json(file, {})
+        if (document.get("attempt") != a.attempt or document.get("worker_started")
+                or document.get("state") not in _ACTIVE_SIGN_IN):
+            return {}
+        store.update_json(file, lambda current: current.update(worker_started=True))
+    output_tail = ""
+
+    def continuing():
+        current = store.read_json(file, {})
+        return current.get("attempt") == a.attempt and not current.get("cancel_requested")
+
+    def output(chunk):
+        nonlocal output_tail
+        output_tail = (output_tail + chunk)[-32768:]
+        update = runtime.sign_in_update(output_tail)
+        if update:
+            def save(current):
+                if current.get("attempt") == a.attempt and not current.get("cancel_requested"):
+                    current.update(update, state="waiting")
+            store.update_json(file, save)
+
+    outcome = "failed"
+    try:
+        remaining = document["expires_at"] - util.now()
+        if remaining <= 0:
+            outcome = "expired"
+        elif not continuing():
+            outcome = "cancelled"
+        else:
+            plan = runtime.sign_in_plan()
+            outcome = util.run_terminal_flow(plan["argv"], env=plan.get("env", {}),
+                                            input_path=paths.sign_in_pipe(runtime.name, a.attempt),
+                                            output=output, continuing=continuing, timeout=remaining)
+            if outcome == "completed":
+                outcome = "signed_in" if runtime.sign_in_status() is True else "failed"
+                runtime.check(fresh=True)
+    except Exception:
+        outcome = "failed"
+    finally:
+        output_tail = ""
+        def finish(current):
+            if current.get("attempt") == a.attempt:
+                current.update(state=outcome, url=None, device_code=None, input_required=False)
+        store.update_json(file, finish)
+    return {"state": outcome}
 
 
 def runtime_steps(name):

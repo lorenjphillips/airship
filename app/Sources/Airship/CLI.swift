@@ -137,7 +137,7 @@ enum CLIArgs {
     /// `args` plus `--host <h>` (unless already given) and `--json`.
     static func full(_ args: [String], host: String?) -> [String] {
         // Option values may themselves look like globals or the argv separator.
-        let valued: Set<String> = ["--host", "--tail", "--before", "--full", "--text", "--prompt", "--cwd", "--model", "--effort", "--ctx-limit", "--runtime", "--role", "--tier", "--apply", "--fingerprint", "--as", "--wait", "--to", "--when", "--leave", "--ssh", "--label", "--permissions", "--confirm", "--dest-down", "--note"]
+        let valued: Set<String> = ["--host", "--tail", "--before", "--full", "--text", "--prompt", "--cwd", "--model", "--effort", "--ctx-limit", "--runtime", "--role", "--tier", "--apply", "--fingerprint", "--as", "--wait", "--to", "--when", "--leave", "--ssh", "--label", "--permissions", "--confirm", "--dest-down", "--note", "--attempt", "--code"]
         var options: [String] = [], tail: [String] = []
         var hasHost = false, hasJSON = false, i = 0
         while i < args.count {

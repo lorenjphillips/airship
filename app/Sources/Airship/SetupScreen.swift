@@ -25,7 +25,12 @@ struct SetupScreen: View {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(rows) { row in
                         if !regression || row.state != .pass {
-                            SetupRowView(row: row)
+                            if (row.kind == .claude || row.kind == .codex) && (row.state == .warn || row.state == .pass) {
+                                RuntimeSignInView(host: store.inventory.first(where: \.isLocal)?.id ?? "", runtime: row.kind.rawValue)
+                                    .padding(.vertical, Space.x4)
+                            } else {
+                                SetupRowView(row: row)
+                            }
                             if let f = model.failure, f.row == row.kind {
                                 ErrorBlock(message: f.message, hint: f.hint, command: f.command, retry: { Task { await model.run(store, step: step) } })
                                     .padding(.vertical, Space.x8)

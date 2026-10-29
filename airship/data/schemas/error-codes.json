@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "airship/v1/error-codes",
-  "title": "error kinds, exit codes and codes (cli.md §3)",
+  "title": "error kinds, exit codes and codes (cli.md \u00a73)",
   "type": "object",
   "properties": {
     "kind": {
@@ -66,6 +66,7 @@
         "dialog_changed",
         "timeout",
         "not_answered",
+        "sign_in_changed",
         "operator_only",
         "lane_cannot_ask",
         "ask_cap",
@@ -94,6 +95,7 @@
         "host_has_units",
         "units_running",
         "upload_too_large",
+        "sign_in_unsupported",
         "no_capacity",
         "unreachable",
         "partial",
@@ -178,7 +180,8 @@
       "move_cancelled",
       "dialog_changed",
       "timeout",
-      "not_answered"
+      "not_answered",
+      "sign_in_changed"
     ],
     "refused": [
       "operator_only",
@@ -208,7 +211,8 @@
       "no_refresh_cap",
       "host_has_units",
       "units_running",
-      "upload_too_large"
+      "upload_too_large",
+      "sign_in_unsupported"
     ],
     "no_capacity": [
       "no_capacity"

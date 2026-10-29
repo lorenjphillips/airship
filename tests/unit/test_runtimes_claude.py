@@ -267,10 +267,9 @@ class TestClaudeRoster(_RuntimeTest):
         self.assertEqual(caps.cached("claude", "1"), flags)
         self.assertIsNone(caps.cached("claude", "2"))
 
-    def test_tool_check_passive_login_cache_and_version(self):
+    def test_tool_check_native_login_cache_and_version(self):
         rt = Claude()
-        store.write_json(session._root() / "settings.json", {"apiKeyHelper": "helper"})
-        self.runner.return_value = util.Proc(0, "2.9.0 (runtime)", "")
+        self.runner.side_effect = lambda argv, **kwargs: util.Proc(0, "2.9.0 (runtime)" if "--version" in argv else '{"loggedIn":true}', "")
         with mock.patch("shutil.which", return_value="/tmp/fake-bin/claude"):
             checked = rt.check(fresh=True)
             self.assertTrue(checked.installed)

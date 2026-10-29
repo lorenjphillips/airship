@@ -12,6 +12,20 @@ def write(name, data, command=None):
 
 def generate():
     write("close", {"history": {"id": "h-abcdef123456", "name": "planner", "resumable": True}}, command="close")
+    for phase in ("signed_out", "waiting", "signed_in", "failed", "expired", "cancelled"):
+        for runtime in ("claude", "codex"):
+            active = phase == "waiting"
+            data = {"runtime": runtime, "installed": True, "logged_in": phase == "signed_in",
+                    "state": phase, "attempt": "synthetic-attempt" if active else None,
+                    "expires_at": 1794000000 if active else None,
+                    "url": ("https://auth.openai.com/codex/device" if runtime == "codex" else
+                            "https://claude.ai/oauth/authorize?code=true&state=synthetic-state") if active else None,
+                    "device_code": "ABCD-EFGH" if active and runtime == "codex" else None,
+                    "manual_code": runtime == "claude", "input_required": active and runtime == "claude"}
+            write("sign-in-" + runtime + "-" + phase, data, command="runtimes sign-in-status")
+    write("runtimes-sign-in-status", {"runtime": "codex", "installed": True, "logged_in": False,
+                                    "state": "signed_out", "attempt": None, "expires_at": None, "url": None, "device_code": None,
+                                    "manual_code": False, "input_required": False}, command="runtimes sign-in-status")
     hosts = [
         {"id": "studio", "label": "Studio", "local": True, "permissions": {"mode": "ask", "label": "Asks first"}},
         {"id": "box-a", "label": "Box A", "ssh": "box-a", "permissions": {"mode": "auto", "label": "Auto-review"}},

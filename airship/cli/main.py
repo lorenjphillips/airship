@@ -536,6 +536,9 @@ def _run(spec: catalog.CommandSpec, ns: argparse.Namespace, ctx: Ctx,
             ctx.stdin = sys.stdin.buffer
         if spec.path == ("send",):
             _send_input(ctx, ns)
+        if spec.path == ("runtimes", "sign-in") and ns.code is not None:
+            from .. import runtimes
+            runtimes.get(ns.runtime).sign_in_input(ns.code)
         _target_host(ctx, spec, ns)
         _decision_host(ctx, spec, ns)
         if getattr(ns, "host", None) == "all" and getattr(ns, "aggregate_fields", None):

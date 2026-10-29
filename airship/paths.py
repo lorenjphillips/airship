@@ -17,7 +17,7 @@ HOME_MODE = 0o700
 # Subdirectories created by ensure_layout().
 LAYOUT_DIRS: tuple[str, ...] = (
     "run", "bin", "lib", "lib/frameworks", "frameworks", "frameworks/.synced",
-    "state", "state/framework", "state/plugins", "units", "decisions", "history",
+    "state", "state/framework", "state/plugins", "state/sign-in", "units", "decisions", "history",
     "moves", "moves/retained", "repos", "worktrees", "workspaces", "uploads", "jobs", "logs",
 )
 
@@ -60,6 +60,14 @@ def run_dir() -> Path:
 
 def state_dir() -> Path:
     return home() / "state"
+
+
+def sign_in_file(runtime: str) -> Path:
+    return state_dir() / "sign-in" / f"{_check(runtime, UNIT_NAME_RE, 'runtime')}.json"
+
+
+def sign_in_pipe(runtime: str, attempt: str) -> Path:
+    return run_dir() / f"sign-in-{_check(runtime, UNIT_NAME_RE, 'runtime')}-{_check(attempt, UNIT_NAME_RE, 'attempt')}.pipe"
 
 
 def start_counter() -> Path:

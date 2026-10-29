@@ -136,7 +136,7 @@ enum ShortcutID: String, CaseIterable {
     // Sheets, palette, Settings (reference; handled where they live)
     case sheetCancel, sheetPrimary, sheetSegment, sheetCheckAgain, sheetFields, sheetCopyReport
     case paletteMove, paletteJump, paletteRun, paletteRunKeep, paletteClose
-    case settingsPane, iconPicker
+    case settingsPane, iconPicker, runtimeSignIn
     // System (shown, never bound)
     case fullScreen, minimize, hide, quit, toggleSidebar
 }
@@ -282,6 +282,7 @@ enum Shortcuts {
         Shortcut(id: .paletteClose, title: "Close", chord: Chord("⎋", []), scope: .palette, bindsInMenu: false),
         Shortcut(id: .settingsPane, title: "Pane", chord: Chord("1–\(SettingsView.panes.count)"), scope: .settings, bindsInMenu: false),
         Shortcut(id: .iconPicker, title: "Choose icon", chord: Chord("←", []), scope: .settings, alternates: ["→", "␣"], bindsInMenu: false),
+        Shortcut(id: .runtimeSignIn, title: "Sign in", chord: nil, scope: .controls, noKeyReason: "Infrequent account action; use Tab and Space in setup or Settings → Hosts."),
         // System
         Shortcut(id: .fullScreen, title: "Enter Full Screen", chord: Chord("F", [.control, .command]), scope: .global, bindsInMenu: false, system: true),
         Shortcut(id: .minimize, title: "Minimize", chord: Chord("M"), scope: .global, bindsInMenu: false, system: true),

@@ -505,7 +505,7 @@ Two steps, then your first agent.                small text2
 ✓  Python 3.12                /opt/homebrew/bin/python3.12
 ○  airship CLI                not installed              [Install]
 ○  tmux 3.2+                  not found          ⓘ      [Copy fix]
-○  Claude Code                installed · sign in         [Copy]
+○  Claude Code                installed · sign in      [Sign in]
 ✓  Codex                      installed · signed in
 
 [ Install and set up                        ⌘⏎ ]  lg primary
@@ -518,7 +518,7 @@ Rows 28 h: `CheckMark` at x = 0 (`✓` ok, `○` `text4` pending, arc while runn
 1. **Python 3.12+** — the installer's probe order, run by the app. Fail: "not found", `sm` `secondary` "Get Python" opening python.org/downloads, `Info` with `brew install python@3.12` and "Airship is a stdlib Python zipapp; the installer pins the interpreter it finds". The primary is disabled until this passes; its tooltip says why.
 2. **airship CLI** — present and `version --json` schema ok. "0.9.2 · needs 1.0" when the bundle is newer; the primary reads "Update and set up" (same installer over it).
 3. **tmux 3.2+** — from doctor; fail shows the check's remedy in the `Info` and "Copy fix"; the primary is disabled and says why inline beneath it ("Install tmux first") next to a `link` "Open Terminal", so the copied command has somewhere to go. The Python row's failure shows the same inline reason and link.
-4. **Claude Code** / 5. **Codex** — from `runtimes ls` (`installed`, `logged_in`, `remedy`): "installed · signed in" (`✓`); "installed · sign in" (`○`, `sm` "Copy" copies the runtime's login command from `remedy`; `Info` "Run it once in Terminal · Airship re-checks when you come back"); "not detected" (`○`, `Info` with the install command from `remedy`). Neither is required: with one installed the primary stays enabled; with none it reads "Set up anyway" and the empty state still offers the in-app tour.
+4. **Claude Code** / 5. **Codex** — from `runtimes ls` (`installed`, `logged_in`, `remedy`): "installed · signed in" (`✓`); "installed · sign in" (`○`, `sm` "Sign in" starts the native CLI flow; show its browser URL, Copy code, optional browser return-code field, Cancel and completion inline); "not detected" (`○`, `Info` with the install command from `remedy`). Neither is required: with one installed the primary stays enabled; with none it reads "Set up anyway" and the empty state still offers the in-app tour.
 
 The primary does everything still needed, in order: install CLI → `init` → `server rehost app` (on by default; the toggle lives in Settings → General) → re-check → dismiss. While running the button shows the arc and rows flip `○ → arc → ✓` live. Failure stops at the failing row with an `ErrorBlock` beneath it (installer's last stderr line, "Copy log", "Try again"; tailored hints for Python, permission denied on `~/.airship`, and quarantine on the pyz with the `xattr` command). "Check again" is always available; `init` is idempotent.
 

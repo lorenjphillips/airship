@@ -679,6 +679,65 @@ Exits: 0, 1, 2, 7.
 `--host`: host id. `--dry-run`: unsupported.
 
 JSON schema: `airship schema models`; data reference `#/$defs/data_runtimes_ls`.
+### `runtimes sign-in-status`
+
+Check native sign-in and the current attempt on a host.
+
+```text
+airship runtimes sign-in-status <runtime>
+```
+
+Effects: read. Agent safe: yes. Scope: remote.
+
+Exits: 0, 1, 2, 7.
+
+`--host`: host id. `--dry-run`: unsupported.
+
+JSON schema: `airship schema sign-in`; data reference `#/$defs/data_runtimes_sign-in-status`.
+
+| Argument | Meaning |
+|---|---|
+| `runtime` | runtime |
+### `runtimes sign-in`
+
+Start native account sign-in on a host, or update its current attempt.
+
+```text
+airship runtimes sign-in <runtime> [--attempt ID] [--code CODE | --cancel]
+```
+
+Effects: write. Agent safe: no. Scope: remote.
+
+Exits: 0, 1, 2, 4, 5, 6, 7.
+
+`--host`: host id. `--dry-run`: accepted.
+
+JSON schema: `airship schema sign-in`; data reference `#/$defs/data_runtimes_sign-in`.
+
+| Argument | Meaning |
+|---|---|
+| `runtime` | runtime |
+| `--attempt` | attempt returned by sign-in; required with --code or --cancel |
+| `--code` | browser return code; sent only to the native login process |
+| `--cancel` | cancel the specified attempt |
+### `_sign-in`
+
+Drive one native sign-in attempt without recording native output.
+
+```text
+airship _sign-in <runtime> <attempt>
+```
+
+Effects: write. Agent safe: no. Scope: local.
+
+Exits: 0, 1, 2.
+
+`--host`: host id. `--dry-run`: accepted.
+
+| Argument | Meaning |
+|---|---|
+| `runtime` | runtime |
+| `attempt` | attempt id |
 ### `models ls`
 
 Model roster per runtime per host.

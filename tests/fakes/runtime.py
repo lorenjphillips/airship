@@ -41,6 +41,18 @@ class FakeRuntime:
         return ToolCheck(installed=True, path="/fake/bin/fake-agent", version="1.0.0",
                          min_version=self.min_version, logged_in=True)
 
+    def sign_in_status(self) -> bool | None:
+        return True
+
+    def sign_in_plan(self) -> dict:
+        return {"argv": ["fake-agent", "login"], "env": {}, "manual_code": False}
+
+    def sign_in_update(self, output: str) -> dict:
+        return {}
+
+    def sign_in_input(self, code: str) -> str:
+        return code + "\n"
+
     def detect(self, args: str) -> bool:
         return "fake-agent" in args
 

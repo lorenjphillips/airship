@@ -185,6 +185,88 @@ def spawn_detached(argv: Sequence[str], log_path: str | os.PathLike, *,
     return int(cp.stdout.strip())
 
 
+def run_terminal_flow(argv, *, env, input_path, output, continuing, timeout=600):
+    import codecs
+    import pty
+    import selectors
+    import signal
+    import termios
+
+    master, slave = pty.openpty()
+    process = None
+    input_descriptor = None
+    selector = selectors.DefaultSelector()
+    decoder = codecs.getincrementaldecoder("utf-8")("replace")
+    try:
+        attributes = termios.tcgetattr(slave)
+        attributes[3] &= ~(termios.ECHO | termios.ECHONL)
+        termios.tcsetattr(slave, termios.TCSANOW, attributes)
+        os.mkfifo(input_path, 0o600)
+        input_descriptor = os.open(input_path, os.O_RDWR | os.O_NONBLOCK | os.O_NOFOLLOW)
+        process = subprocess.Popen(list(argv), stdin=slave, stdout=slave, stderr=slave,
+                                   env={**os.environ, **env}, cwd="/", start_new_session=True,
+                                   close_fds=True)
+        os.close(slave)
+        slave = None
+        os.set_blocking(master, False)
+        selector.register(master, selectors.EVENT_READ)
+        selector.register(input_descriptor, selectors.EVENT_READ)
+        deadline = monotonic() + timeout
+        while True:
+            if not continuing():
+                return "cancelled"
+            if monotonic() >= deadline:
+                return "expired"
+            for key, _ in selector.select(0.25):
+                if key.fd == input_descriptor:
+                    data = os.read(input_descriptor, 2048)
+                    if data:
+                        os.write(master, data)
+                else:
+                    try:
+                        data = os.read(master, 4096)
+                    except OSError:
+                        data = b""
+                    if data:
+                        output(decoder.decode(data))
+                    else:
+                        selector.unregister(master)
+            if process.poll() is not None and master not in selector.get_map():
+                return "completed" if process.returncode == 0 else "failed"
+    finally:
+        selector.close()
+        if process is not None:
+            try:
+                os.killpg(process.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            try:
+                process.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                pass
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.wait()
+        for descriptor in (master, slave, input_descriptor):
+            if descriptor is not None:
+                os.close(descriptor)
+        Path(input_path).unlink(missing_ok=True)
+
+
+def write_pipe(path, value):
+    descriptor = os.open(path, os.O_WRONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    try:
+        if not stat.S_ISFIFO(os.fstat(descriptor).st_mode):
+            raise OSError("not a pipe")
+        data = value.encode("ascii")
+        if len(data) > 1024 or os.write(descriptor, data) != len(data):
+            raise OSError("input could not be delivered")
+    finally:
+        os.close(descriptor)
+
+
 # ---------------------------------------------------------------------------------------------
 # Logging
 

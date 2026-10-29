@@ -20,6 +20,11 @@ struct TerminalPane: View {
     var body: some View {
         VStack(spacing: 0) {
             if let session = store.sessions[term.id] { SessionBar(session: session).zIndex(1) }
+            if let unit = store.frames[term.host]?.units?.first(where: { $0.name == term.target }),
+               unit.blocked?.kind == "login", let runtime = unit.runtime {
+                RuntimeSignInView(host: term.host, runtime: runtime, target: term.target)
+                    .padding(Space.x12)
+            }
             if store.termEnded {
                 HStack(spacing: 8) {
                     Image(systemName: "bolt.horizontal.circle").foregroundStyle(P.warnFg)

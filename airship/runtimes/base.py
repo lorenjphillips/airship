@@ -113,6 +113,10 @@ class Runtime(Protocol):
 
     # discovery and tools
     def check(self, *, fresh: bool = False) -> ToolCheck: ...
+    def sign_in_status(self) -> bool | None: ...
+    def sign_in_plan(self) -> dict: ...
+    def sign_in_update(self, output: str) -> dict: ...
+    def sign_in_input(self, code: str) -> str: ...
     def detect(self, args: str) -> bool: ...
     def probe(self) -> dict[str, bool]: ...
     def roster(self, *, refresh: bool = False) -> list[ModelInfo]: ...
@@ -167,7 +171,8 @@ class Runtime(Protocol):
 
 # Every protocol member, for contract tests and the stub adapters.
 PROTOCOL_METHODS: tuple[str, ...] = (
-    "usage", "check", "detect", "probe", "roster", "context_window", "efforts", "permission_argv",
+    "usage", "check", "sign_in_status", "sign_in_plan", "sign_in_update", "sign_in_input",
+    "detect", "probe", "roster", "context_window", "efforts", "permission_argv",
     "launch", "resume", "parse_exec_line", "session_id", "transcript", "hook_settings",
     "transcript_source", "transcript_parser", "normalize_hook", "hook_response", "observe", "blocked", "idle_reason", "ready_for_input",
     "ctx_tokens", "refresh_text", "clear_text", "send", "submitted", "interrupt", "session_ref",
@@ -272,15 +277,8 @@ def _check(rt, fresh=False):
             executable = None
         m = re.search(r"\d+(?:\.\d+)+", p.out)
         version = m[0] if m else None
-    if rt.name == "claude":
-        root = Path(os.environ.get("CLAUDE_CONFIG_DIR", Path.home() / ".claude"))
-        settings = _json(root / "settings.json", {}) or {}
-        logged = True if (root / ".credentials.json").exists() or os.getenv("ANTHROPIC_API_KEY") or settings.get("apiKeyHelper") else None
-        remedy = "run: claude /login"
-    else:
-        root = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex"))
-        logged = True if (root / "auth.json").exists() or os.getenv("OPENAI_API_KEY") else None
-        remedy = "run: codex login"
+    logged = rt.sign_in_status() if executable else None
+    remedy = "airship runtimes sign-in " + rt.name
     if not executable:
         remedy = "install " + rt.name
     elif version and _version(version) < _version(rt.min_version):

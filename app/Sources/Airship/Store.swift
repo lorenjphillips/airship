@@ -95,6 +95,7 @@ struct Toast {
     var cli: any CLIRunner
     var machineApprovals: Set<String> = []
     var machineApprovalFailures: [String: Envelope] = [:]
+    var runtimeSignIns: [String: RuntimeSignInModel] = [:]
     let mock: Bool
     let fixtures: URL?
     let sessionPreferences: UserDefaults

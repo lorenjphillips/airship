@@ -68,7 +68,7 @@ class RuntimeCaps:
 @dataclass(slots=True)
 class ToolCheck:
     installed: bool; path: str | None; version: str | None; min_version: str
-    logged_in: bool | None; remedy: str | None           # e.g. "run: claude /login"
+    logged_in: bool | None; remedy: str | None           # e.g. "airship runtimes sign-in claude"
 
 @dataclass(slots=True)
 class ModelInfo:
@@ -136,6 +136,10 @@ class Runtime(Protocol):
 
     # discovery and tools
     def check(self, *, fresh: bool = False) -> ToolCheck            # cached 10 min (state/tools.json)
+    def sign_in_status(self) -> bool | None                       # native CLI status, no credentials read
+    def sign_in_plan(self) -> dict                                # argv, env, manual_code; Unsupported CLI refuses
+    def sign_in_update(self, output: str) -> dict                  # classified URL, device_code, input_required only
+    def sign_in_input(self, code: str) -> str                      # validated native browser return code
     def detect(self, args: str) -> bool                             # a process cmdline is this CLI
     def probe(self) -> dict[str, bool]                              # capability flags, §14
     def roster(self, *, refresh: bool = False) -> list[ModelInfo]   # §11
@@ -715,13 +719,38 @@ release).
 
 ## 14. Tool checks and capability probes
 
-- **`check()`** runs `<cli> --version` (5 s) and compares the result to `min_version`. Login is checked
-  passively and cached for 10 min:
-  - claude: `<config>/.credentials.json` exists, or `ANTHROPIC_API_KEY`/`apiKeyHelper` is set, or the macOS
-    keychain item is present, or a `login` blocked screen appeared at the last launch;
-  - codex: `$CODEX_HOME/auth.json` exists, or `OPENAI_API_KEY` is set.
-  
-  `logged_in: null` means unknown, never false. The remedies are `claude /login` and `codex login`.
+- **`check()`** runs `<cli> --version` (5 s), compares to `min_version` and calls
+  `sign_in_status()`. The result is cached for 10 minutes. Claude uses `claude auth status
+  --json`; Codex uses `codex login status` (8 s each). Only an explicit native boolean or
+  status phrase is classified; unrecognized output/timeouts give `logged_in: null`.
+  Airship does not inspect credential files, environment keys or keychain items for login.
+  Remedies use `airship runtimes sign-in RUNTIME`. The explicit sign-in-status command
+  bypasses cached login state; successful completion refreshes tool checks.
+
+### Native account sign-in
+
+The adapter owns the native argv, help probe, output parsing and return-code validation.
+Claude runs `claude auth login` in a private PTY with echo disabled. Its printed manual
+OAuth URL opens on the operator's computer; the browser return code is sent to the same
+native process. This works over SSH without a loopback callback tunnel. `BROWSER` suppresses
+the native browser opener so Airship's app controls opening the returned URL. Codex probes
+`codex login --help` for `--device-auth`, then uses `codex login --device-auth` locally and
+remotely. A CLI without this support refuses with terminal guidance, without fallback to
+an account/key flow that Airship would need to manage.
+
+`setup.py` owns the shared attempt lifecycle and detached `_sign-in` helper. One attempt per
+runtime per host is recorded through `store` at `paths.sign_in_file(runtime)`. Each helper
+claims its attempt once, checks its generation before updates, and ends within 10 minutes.
+Cancellation terminates the native process group; expiry/failure/cancellation clears browser
+details. Successful exit is verified with native status. `util.run_terminal_flow` owns PTY,
+private input FIFO, bounded incremental output, deadlines and child cleanup; only classified
+fields reach state/envelopes. A return code is never written to disk, echoed, or logged.
+Native tokens, API keys, credential files and account identities never enter Airship state.
+URLs are limited to official authorization endpoints and reviewed query fields; arbitrary
+native text is discarded. The FIFO is removed on completion. The helper log contains only
+its Airship result. `stub` supplies a synthetic device flow and a boolean completion marker,
+with no credentials, runtime executable, service or tmux server.
+
 - **`probe()`** parses `--help` (and `exec --help`) once per CLI version into `state/caps.json`:
 
 | Flag | Meaning | Used by |

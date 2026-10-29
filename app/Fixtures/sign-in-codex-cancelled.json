@@ -1,0 +1,18 @@
+{
+  "schema": "airship/v1",
+  "ok": true,
+  "command": "runtimes sign-in-status",
+  "data": {
+    "runtime": "codex",
+    "installed": true,
+    "logged_in": false,
+    "state": "cancelled",
+    "attempt": null,
+    "expires_at": null,
+    "url": null,
+    "device_code": null,
+    "manual_code": false,
+    "input_required": false
+  },
+  "warnings": []
+}

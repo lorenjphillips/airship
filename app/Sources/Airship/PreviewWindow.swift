@@ -77,7 +77,17 @@ import AppKit
             s.openTerminal(h, u.displayName)
             ShellState.shared.selection = .unit(host: h, name: u.displayName)
         }
-        return [
+        let signInScreens: [Screen] = ["signed_out", "waiting", "signed_in", "failed", "expired", "cancelled"].map { phase in
+            Screen(name: "sign-in-" + phase, kind: .page, note: "Per-host native account sign-in", prepare: { store in
+                for runtime in ["claude", "codex"] {
+                    if let url = store.fixtures?.appendingPathComponent("sign-in-" + runtime + "-" + phase + ".json"),
+                       let data = try? Data(contentsOf: url), let envelope = try? JSONDecoder().decode(Envelope.self, from: data) {
+                        store.runtimeSignIn(host: "box-a", runtime: runtime).snapshot = envelope.data(as: RuntimeSignInState.self)
+                    }
+                }
+            }) { store in AnyView(RuntimeSignInPreview().environment(store)) }
+        }
+        return signInScreens + [
             Screen(name: "chat-long", kind: .window, note: "Long mixed conversation, compact tools and composer", prepare: { s in openUnit(s, "build-auth") }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "chat-diff", kind: .window, note: "Expanded edit with unified diff", prepare: { s in s.chatPreviewExpanded = true; s.chatPreviewAnchor = "event-116"; openUnit(s, "build-auth") }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "chat-browsing", kind: .window, note: "History held in place with pending messages and Jump to latest", prepare: { s in s.chatPreviewAnchor = "event-114"; openUnit(s, "build-auth") }) { s in

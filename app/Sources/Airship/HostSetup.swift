@@ -54,6 +54,7 @@ struct HostHealthSheet: View {
             Text("Connected. Keep this machine ready for your agents.").textStyle(.small).foregroundStyle(P.text2)
             if busy && checks.isEmpty { LoadingBlock() }
             ForEach(Array(checks.enumerated()), id: \.offset) { _, check in CheckRow(check: check) }
+            HostRuntimeSignIns(host: host)
             if let failure {
                 ErrorBlock(message: failure.error?.message ?? "Could not check this machine", hint: failure.error?.hint ?? "Check that it is awake and connected, then recheck.", command: "airship host check " + Shell.join([host]) + " --json")
             }

@@ -17,6 +17,7 @@ if TYPE_CHECKING:
 
 import glob
 import shlex
+import sys
 from pathlib import Path
 from ... import errors, paths, store
 from ...host import procs
@@ -38,6 +39,30 @@ class Stub(_Claude):
 
     def check(self, *, fresh: bool = False) -> ToolCheck:
         return ToolCheck(True, None, "1", self.min_version, True)
+
+    def sign_in_status(self) -> bool | None:
+        return store.read_json(paths.sign_in_file("stub-account"), {}).get("logged_in", False)
+
+    def sign_in_plan(self) -> dict:
+        program = (
+            "import sys,time; sys.path.insert(0,sys.argv[2]); from airship import store; "
+            "sys.stdout.write('https://example.invalid/sign-in\\nABCD-EFGH\\n'); sys.stdout.flush(); "
+            "time.sleep(1); store.write_json(sys.argv[1],{'logged_in':True})"
+        )
+        package = paths.running_zipapp() or Path(__file__).resolve().parents[3]
+        return {"argv": [sys.executable, "-c", program, str(paths.sign_in_file("stub-account")), str(package)],
+                "env": {}, "manual_code": False}
+
+    def sign_in_update(self, output: str) -> dict:
+        update = {}
+        if "https://example.invalid/sign-in\n" in output.replace("\r", ""):
+            update["url"] = "https://example.invalid/sign-in"
+        if "ABCD-EFGH" in output:
+            update["device_code"] = "ABCD-EFGH"
+        return update
+
+    def sign_in_input(self, code: str) -> str:
+        raise errors.refused("Enter the device code in your browser", "sign_in_unsupported")
 
     def detect(self, args: str) -> bool:
         try:

@@ -129,6 +129,7 @@ Spawned with `util.spawn_detached` (double fork, `start_new_session`, stdin `/de
 
 | Helper | Spawned by | Ends when |
 |---|---|---|
+| runtime sign-in `airship _sign-in <runtime> <attempt>` | `runtimes sign-in` | native login completes, is cancelled, or expires within 10 minutes; native output is classified, never logged |
 | clear watcher `airship _clear <unit>` | Stop hook, after the handoff file lands | `/clear` sent and resume delivered, or timeout/give-up |
 | move driver | `airship move` (always detached; foreground only follows `events.jsonl`) | move terminal |
 | move host jobs `airship _move export\|prepare\|commit <id>` | the driver, on source/destination | job state recorded |
@@ -215,7 +216,7 @@ a path under the home.
   install.json                every file airship wrote outside the home (reversed by uninstall)
   audit.jsonl                 operator actions (answer, dialog --choose, permission changes, …)
   events.jsonl                notification events with per-host `seq` (app, desktop, notify.command)
-  run/                        ssh ControlMaster sockets (cm-%C)
+  run/                        ssh ControlMaster sockets (cm-%C); private sign-in input FIFOs (removed on completion)
   bin/airship                 sh wrapper (absolute python ≥3.12 + lib/airship.pyz)
   lib/airship.pyz             the zipapp
   lib/frameworks/<name>/      built-in frameworks extracted from the zipapp (default, none); core-managed
@@ -230,6 +231,7 @@ a path under the home.
     start-counter.json        locked sequences for unnamed starts (dry runs never advance)
     roster.json               model rosters (10 min)
     tools.json                runtime/tool checks (10 min)
+    sign-in/<runtime>.json    classified native login attempt, deadline and state
     activity.json             activity caches (codex rollout per pane, question tails)
     notified.json             notification dedupe keys
     app_seen.json             last time an app client read this host's status

@@ -8,7 +8,7 @@ SPEC_PATHS = """
 guide|commands|help|schema|whoami|version|doctor|init|uninstall|tour|host setup-prompt|host propose|host approve|host add|host ls|host show|
 host check|host deploy|host set|host permissions|host rm|config get|config set|config unset|
 config push|config validate|repo ls|repo trust|repo untrust|skill install|server status|
-server ensure|server rehost|runtimes ls|models ls|models defaults|models use|models ctx|tiers ls|
+server ensure|server rehost|runtimes ls|runtimes sign-in|runtimes sign-in-status|models ls|models defaults|models use|models ctx|tiers ls|
 role ls|framework ls|framework show|framework describe|framework use|framework new|
 framework eject|framework diff|framework validate|framework settings|usage|status|ls|show|peek|transcript|wait|
 history ls|decisions ls|decisions get|dialog|start|adopt|release|send|upload|attach|stop|restart|
@@ -17,7 +17,7 @@ lane reap|ask|answer|move|move check|move ls|move show|move wait|move resume|mov
 move rollback|evacuate|exec|hook|tick|_clear|_finish|_rehydrate|_host apply|_upload|_move check-source|
 _move check-dest|_move reserve|_move export|_move send|_move recv|_move prepare|_move fence|
 _move commit|_move release|_move finalize|_move abort|_move rollback|_move cancel|_move show|
-_move units|_move gc|_stub-tui
+_move units|_move gc|_stub-tui|_sign-in
 """
 
 

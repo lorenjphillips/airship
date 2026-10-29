@@ -44,6 +44,33 @@ class Codex:
     def check(self, *, fresh: bool = False) -> ToolCheck:
         return _common._check(self, fresh)
 
+    def sign_in_status(self) -> bool | None:
+        result = util.run(["codex", "login", "status"], timeout=8)
+        output = (result.out + result.err).lower()
+        if "not logged in" in output:
+            return False
+        return True if result.ok and "logged in" in output else None
+
+    def sign_in_plan(self) -> dict:
+        result = util.run(["codex", "login", "--help"], timeout=5)
+        if not result.ok or "--device-auth" not in result.out:
+            raise errors.refused("This CLI does not support device sign-in", "sign_in_unsupported",
+                                 hint="Update Codex or run codex login in a terminal on this host")
+        return {"argv": ["codex", "login", "--device-auth"], "env": {}, "manual_code": False}
+
+    def sign_in_update(self, output: str) -> dict:
+        text = screen._SGR.sub("", output)
+        update = {}
+        if re.search(r"https://auth\.openai\.com/codex/device(?=\s|$)", text):
+            update["url"] = "https://auth.openai.com/codex/device"
+        code = re.search(r"(?m)^[ \t]*([A-Z0-9]{4}-[A-Z0-9]{4,5})[ \t]*\r?\n", text)
+        if code:
+            update["device_code"] = code.group(1)
+        return update
+
+    def sign_in_input(self, code: str) -> str:
+        raise errors.refused("Enter the device code in your browser", "sign_in_unsupported")
+
     def detect(self, args: str) -> bool:
         return _common._detect(self.name, args)
 

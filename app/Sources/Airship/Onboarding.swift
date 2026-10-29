@@ -120,11 +120,11 @@ struct SetupFailure { var row: SetupRow.Kind; var message: String; var hint: Str
 
     private func runtimeRow(_ s: AirshipStore, _ step: Int, _ name: String) -> SetupRow {
         let kind: SetupRow.Kind = name == "claude" ? .claude : .codex
-        let login = "Run it once in Terminal · Airship re-checks when you come back"
+        let login = "Sign in here, or use the runtime’s login in a terminal on this Mac"
         if mock {
             let failing = preview == name
             if failing { return SetupRow(kind: kind, state: .pending, status: "not detected", info: "Install \(kind.rawValue == "claude" ? "Claude Code" : "Codex") and sign in; Airship re-checks when you come back.", code: name == "claude" ? "npm install -g @anthropic-ai/claude-code" : "npm install -g @openai/codex") }
-            if name == "claude" && preview != "init" { return SetupRow(kind: kind, state: .warn, status: "installed · sign in", info: login, code: "claude login") }
+            if name == "claude" && preview != "init" { return SetupRow(kind: kind, state: .warn, status: "installed · sign in", info: login, code: "claude auth login") }
             return SetupRow(kind: kind, state: .pass, status: "installed · signed in")
         }
         if step <= 2 { return SetupRow(kind: kind, state: .pending, status: "after install") }
@@ -145,7 +145,7 @@ struct SetupFailure { var row: SetupRow.Kind; var message: String; var hint: Str
         }
     }
 
-    /// A command inside a remedy sentence ("run `claude login`"), else the sentence itself when it looks like one.
+    /// A command inside a remedy sentence ("run `claude auth login`"), else the sentence itself when it looks like one.
     private func commandIn(_ remedy: String) -> String? {
         if let open = remedy.firstIndex(of: "`"), let close = remedy[remedy.index(after: open)...].firstIndex(of: "`") { return String(remedy[remedy.index(after: open)..<close]) }
         return remedy.split(separator: " ").count <= 3 ? remedy : nil
