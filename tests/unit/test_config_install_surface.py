@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import zipfile
 from argparse import Namespace
 from unittest import mock
 
@@ -209,6 +210,30 @@ class TestHosts(HomeTest):
         self.assertEqual((worker / ".airship/lib/airship.pyz").read_bytes(), b"verified zipapp bytes")
         self.assertTrue((worker / ".airship/bin/airship").read_text().startswith("#!/bin/sh\nexec /"))
         self.assertEqual(result["framework_digest"], "framework-sum")
+
+    def test_source_deploy_builds_current_code_instead_of_reusing_installed_archive(self):
+        paths.ensure_layout()
+        with zipfile.ZipFile(paths.zipapp(), "w") as installed:
+            installed.writestr("airship/__init__.py", 'VERSION = "0.0.0"\n')
+        previous = paths.zipapp().read_bytes()
+        archive = hosts._archive()
+        with zipfile.ZipFile(io.BytesIO(archive)) as package:
+            self.assertEqual(package.read("airship/__init__.py"), (ROOT / "airship/__init__.py").read_bytes())
+            self.assertEqual(package.read("airship/install/hosts.py"), (ROOT / "airship/install/hosts.py").read_bytes())
+        self.assertEqual(paths.zipapp().read_bytes(), previous)
+
+    def test_local_redeploy_preserves_no_scheduler_choice(self):
+        store.write_json(paths.install_file(), {"initialized": True, "scheduler": False})
+        with mock.patch.object(hosts, "_archive", return_value=b"verified zipapp bytes"), \
+                mock.patch.object(config, "_test_services_disabled", return_value=False), \
+                mock.patch.object(util, "_runner", side_effect=AssertionError("native command reached")), \
+                mock.patch.object(config, "_push", return_value={"pushed": ["desk"], "stale": []}), \
+                mock.patch("airship.framework.loader.sync", return_value={}), \
+                mock.patch("airship.framework.loader.extract_builtins", return_value=[]), \
+                mock.patch("airship.host.scheduler.install", side_effect=AssertionError("redeploy enabled services")):
+            result = hosts.deploy(self.ctx, "desk")
+        self.assertTrue(result["ok"])
+        self.assertIs(store.read_json(paths.install_file())["scheduler"], False)
 
 
 class TestDoctor(HomeTest):
@@ -479,6 +504,54 @@ class TestDoctorFanout(HomeTest):
 
 
 class TestPartialUninstallInventory(HomeTest):
+    def test_retry_forgets_completed_worker_when_later_worker_refuses(self):
+        self.cfg.raw["hosts"]["box-b"] = {"ssh": "another"}
+        config.save(self.cfg)
+        fake = FakeTransport({
+            "box-a": Envelope("uninstall", "box-a", data={"hosts": {"box-a": {"removed": [], "kept": []}}}),
+            "box-b": Envelope("uninstall", "box-b", ok=False,
+                              error=errors.refused("live units", "units_running").to_json()),
+        })
+        with fake.installed(), self.assertRaises(errors.AirshipError) as caught:
+            uninstall.cmd_uninstall(self.ctx, Namespace(host="all", keep_data=False, stop_units=False))
+        self.assertEqual(caught.exception.code, "units_running")
+        self.assertEqual(set(config.load().raw["hosts"]), {"desk", "box-b"})
+        self.assertEqual(set(self.ctx.cfg.raw["hosts"]), {"desk", "box-b"})
+        fake.down.add("box-a")  # The removed CLI cannot answer a second uninstall.
+        fake.responses["box-b"] = Envelope("uninstall", "box-b", data={"hosts": {"box-b": {"removed": [], "kept": []}}})
+        with fake.installed(), mock.patch.object(uninstall, "uninstall", return_value={}):
+            retried = uninstall.cmd_uninstall(self.ctx, Namespace(host="all", keep_data=False, stop_units=False))
+        self.assertEqual(set(retried["hosts"]), {"desk", "box-b"})
+
+    def test_interruption_retains_only_workers_that_still_need_uninstall(self):
+        self.cfg.raw["hosts"]["box-b"] = {"ssh": "another"}
+        config.save(self.cfg)
+        succeeded = Envelope("uninstall", "box-a", data={"hosts": {"box-a": {"removed": [], "kept": []}}})
+        with mock.patch.object(transport, "call", side_effect=[succeeded, KeyboardInterrupt]), \
+                self.assertRaises(KeyboardInterrupt):
+            uninstall.cmd_uninstall(self.ctx, Namespace(host="all", keep_data=False, stop_units=False))
+        self.assertEqual(set(config.load().raw["hosts"]), {"desk", "box-b"})
+
+    def test_failed_dry_run_retains_original_inventory(self):
+        self.ctx.dry_run = True
+        self.cfg.raw["hosts"]["box-b"] = {"ssh": "another"}
+        config.save(self.cfg)
+        before = paths.config_file().read_bytes()
+        fake = FakeTransport({"box-b": Envelope("uninstall", "box-b", ok=False,
+                                               error=errors.refused("live units", "units_running").to_json())})
+        with fake.installed(), self.assertRaises(errors.AirshipError):
+            uninstall.cmd_uninstall(self.ctx, Namespace(host="all", keep_data=False, stop_units=False))
+        self.assertEqual(paths.config_file().read_bytes(), before)
+
+    def test_retry_forgets_completed_workers_when_controller_refuses(self):
+        config.save(self.cfg)
+        fake = FakeTransport({"box-a": Envelope("uninstall", "box-a", data={"hosts": {"box-a": {"removed": [], "kept": []}}})})
+        with fake.installed(), mock.patch.object(uninstall, "uninstall", side_effect=errors.refused("live units", "units_running")), \
+                self.assertRaises(errors.AirshipError) as caught:
+            uninstall.cmd_uninstall(self.ctx, Namespace(host="all", keep_data=False, stop_units=False))
+        self.assertEqual(caught.exception.code, "units_running")
+        self.assertEqual(set(config.load().raw["hosts"]), {"desk"})
+
     def test_retry_keeps_only_workers_that_still_need_uninstall(self):
         self.cfg.raw["hosts"]["box-b"] = {"ssh": "another"}
         config.save(self.cfg)

@@ -607,6 +607,7 @@ Steps on each host, in order:
 **Hosts.**
 - `--host all` uninstalls each worker over ssh first, then the controller.
 - A host that can't be reached is reported under `unreachable` (exit 8), and the controller keeps its inventory entry so the uninstall can be retried.
+- If a later worker or the controller fails, or Ctrl-C interrupts the command, completed workers are removed from the retained controller inventory so a retry does not call their removed CLI. Failed and unattempted workers stay in the inventory.
 - `host rm <id> --uninstall` is the single-host form.
 
 Result:

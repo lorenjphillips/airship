@@ -477,6 +477,8 @@ such as Not now declines without adding a machine. Dry-run performs no deploymen
 **`host check <id>|--all`** — reachability, Python, tmux ≥ 3.2, runtimes installed and logged in, scheduler, version skew. `data`: `{hosts:{<id>:{verdict, checks:[check]}}}`. With `--ssh ALIAS` (exclusive with id/`--all`), checks an unregistered target without installing Airship: strict host-key verification, BatchMode SSH, Python, tmux, runtime versions and sign-in, Homebrew or Linux user services/lingering. Authentication output is classified on the target and never returned. Exit 0 even with failed checks (read). A named host without a report retains its original command error (for example exit 6 `version_skew`); exit 7 denotes a transport failure only. With `--all`, missing reports become fail checks with the original error retained in the host's optional `error` field.
 
 **`host deploy <id>|all`** — find Python ≥ 3.12 on the host, copy the zipapp over ssh, write the wrapper with the absolute interpreter, push `host.json` and the active framework chain, run `init --host-mode`. `data`: `{hosts:{<id>:{ok, version, python, framework_digest}}}`. Exit 8 if some hosts failed.
+- Source invocations build the current checkout; installed invocations copy their running zipapp. Redeploy preserves the host’s earlier `init --no-scheduler` choice. Use `init --scheduler` on that host to enable services.
+
 
 Running units retain their processes and conversations, including adopted/reparented units. Pushed permission
 changes remain pending until the next restart; deploy never schedules an idle policy restart. Explicit

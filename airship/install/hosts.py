@@ -248,9 +248,10 @@ def _bootstrap(cfg, hid, command, payload=b""):
 
 
 def _archive():
-    archive = paths.running_zipapp() or paths.zipapp()
-    if archive.is_file():
+    archive = paths.running_zipapp()
+    if archive is not None:
         return archive.read_bytes()
+    # Source invocations must deploy the code they are running, not an older install.
     builder = Path(__file__).resolve().parents[2] / "packaging" / "build_zipapp.py"
     if not builder.is_file():
         raise errors.refused("no zipapp is available to deploy", "requirement_missing", hint="build airship.pyz first")
@@ -322,7 +323,7 @@ for path,content in ((root/'lib/airship.pyz',data),(root/'bin/airship',('#!/bin/
     if h.id == ctx.cfg.self_id:
         from .init import init
         init(ctx, framework=config.resolved(ctx.cfg)["framework"], permissions=inventory.get(ctx.cfg, h.id).mode,
-             scheduler=not config._test_services_disabled())
+             scheduler=not config._test_services_disabled() and store.read_json(paths.install_file(), {}).get("scheduler") is not False)
     else:
         argv = ["init", "--host-mode"]
         if config._test_services_disabled():

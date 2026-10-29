@@ -58,6 +58,7 @@ class TestBootstrap(unittest.TestCase):
         (self.localbin / "tmux").chmod(0o755)
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("AIRSHIP_") and k not in ("TMUX", "TMUX_PANE")}
         self.env.update(HOME=str(self.root), AIRSHIP_HOME=str(self.root / "state"), AIRSHIP_TEST="1",
+                        AIRSHIP_TEST_NO_SERVICES="1",
                         PATH=str(self.localbin) + os.pathsep + self.env["PATH"])
 
     def run_installer(self, *args):
@@ -90,6 +91,21 @@ class TestBootstrap(unittest.TestCase):
         self.assertTrue(json.loads((home / "install.json").read_text())["initialized"])
         self.assertEqual(json.loads((home / "host.json").read_text())["host"]["permissions"]["mode"], "ask")
         self.assertFalse((self.root / "Library").exists())
+
+    def test_empty_home_override_uses_default_without_overwriting_cwd_files(self):
+        binary = self.root / "bin/airship"
+        binary.parent.mkdir()
+        binary.write_text("user binary")
+        env = {**self.env, "AIRSHIP_HOME": ""}
+        cp = subprocess.run(["/bin/sh", str(ROOT / "install.sh"), "--from", str(self.release),
+                             "--python", sys.executable, "--no-scheduler"], cwd=self.root, env=env,
+                            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        self.assertEqual(binary.read_text(), "user binary")
+        home = self.root / ".airship"
+        self.assertTrue((home / "bin/airship").is_file())
+        self.assertEqual((home / "lib/airship.pyz").read_bytes(), (self.release / "airship.pyz").read_bytes())
+        self.assertTrue(json.loads((home / "install.json").read_text())["initialized"])
 
     def test_bad_checksum_leaves_existing_install_untouched(self):
         release = self.root / "bad-release"

@@ -17,7 +17,6 @@ python3.12 -m unittest discover -s tests < /dev/null
 make lint-boundary PYTHON=python3.12
 make scrub PYTHON=python3.12
 make e2e PYTHON=python3.12
-make e2e PYTHON=python3.12
 make zipapp PYTHON=python3.12
 make release-artifacts PYTHON=python3.12
 ```

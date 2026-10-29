@@ -289,26 +289,32 @@ def cmd_uninstall(ctx: Ctx, a: argparse.Namespace) -> dict:
     if getattr(a, "host", None) != "all":
         return {"hosts": {ctx.cfg.self_id: uninstall(ctx, a.keep_data, stop_units=a.stop_units)}, "unreachable": []}
     results, unreachable = {}, []
-    for host in inventory.hosts(ctx.cfg):
-        if host.id == ctx.cfg.self_id:
-            continue
-        argv = ["uninstall"] + (["--keep-data"] if a.keep_data else []) + (["--stop-units"] if a.stop_units else []) + (["--dry-run"] if ctx.dry_run else [])
-        result = transport.call(ctx.cfg, host.id, argv)
-        if result.ok:
-            results[host.id] = (result.data or {}).get("hosts", {}).get(host.id, result.data)
-        elif (result.error or {}).get("kind") == "unreachable":
-            unreachable.append(host.id)
-        else:
-            raise errors.AirshipError.from_json(result.error)
-    if unreachable:
-        if not ctx.dry_run and paths.config_file().exists():
+    complete = False
+    try:
+        for host in inventory.hosts(ctx.cfg):
+            if host.id == ctx.cfg.self_id:
+                continue
+            argv = ["uninstall"] + (["--keep-data"] if a.keep_data else []) + (["--stop-units"] if a.stop_units else []) + (["--dry-run"] if ctx.dry_run else [])
+            result = transport.call(ctx.cfg, host.id, argv)
+            if result.ok:
+                results[host.id] = (result.data or {}).get("hosts", {}).get(host.id, result.data)
+            elif (result.error or {}).get("kind") == "unreachable":
+                unreachable.append(host.id)
+            else:
+                raise errors.AirshipError.from_json(result.error)
+        if unreachable:
+            raise errors.AirshipError("partial", "workers remain unreachable; controller retained for retry", data={"hosts": results, "unreachable": unreachable})
+        results[ctx.cfg.self_id] = uninstall(ctx, a.keep_data, stop_units=a.stop_units)
+        complete = True
+    finally:
+        # Every failed or interrupted attempt must skip workers whose CLI is now gone.
+        if not complete and results and not ctx.dry_run and paths.config_file().exists():
             from .. import config
             with store.locked(store.lock_path(paths.config_file())):
                 fresh = config.load()
                 for host_id in results:
-                    fresh.raw.get("hosts", {}).pop(host_id, None)
+                    if host_id != fresh.self_id:
+                        fresh.raw.get("hosts", {}).pop(host_id, None)
                 config.save(fresh)
                 ctx.set("cfg", fresh)
-        raise errors.AirshipError("partial", "workers remain unreachable; controller retained for retry", data={"hosts": results, "unreachable": unreachable})
-    results[ctx.cfg.self_id] = uninstall(ctx, a.keep_data, stop_units=a.stop_units)
     return {"hosts": results, "unreachable": []}

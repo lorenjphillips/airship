@@ -80,7 +80,7 @@ entries = [line.split() for line in (source / 'SHA256SUMS').read_text().splitlin
 expected = [row[0].lower() for row in entries if len(row) == 2 and row[1].lstrip('*') in ('airship.pyz', './airship.pyz')]
 if len(expected) != 1 or hashlib.sha256(data).hexdigest() != expected[0]:
     raise SystemExit('airship checksum verification failed; nothing installed')
-root = pathlib.Path(os.environ.get('AIRSHIP_HOME', str(pathlib.Path.home() / '.airship'))).expanduser().absolute()
+root = pathlib.Path((os.environ.get('AIRSHIP_HOME') or str(pathlib.Path.home() / '.airship'))).expanduser().absolute()
 root.mkdir(parents=True, exist_ok=True, mode=0o700)
 os.chmod(root, 0o700)
 for part in ('bin', 'lib'): (root / part).mkdir(exist_ok=True)
@@ -118,7 +118,7 @@ else:
 print('Installed ' + str(wrapper) + ' (python: ' + sys.executable + '; change with --python)')
 PY
 # Let Python expand a custom home containing ~ consistently with the package.
-root=$("$python" -c 'import os,pathlib; print(pathlib.Path(os.environ.get("AIRSHIP_HOME", "~/.airship")).expanduser().absolute())' </dev/null)
+root=$("$python" -c 'import os,pathlib; print(pathlib.Path((os.environ.get("AIRSHIP_HOME") or "~/.airship")).expanduser().absolute())' </dev/null)
 if [ "$initialize" = 1 ]; then
   # A pushed worker upgrades its local installation without authoring controller config.
   set --
