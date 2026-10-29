@@ -58,6 +58,15 @@ class FixtureTests(unittest.TestCase):
                 self.assertEqual(util.schema_errors(schema, envelope["data"]), [])
 
 
+    def test_search_pages_match_schema_and_ranges(self):
+        schema = catalog.load_schema("search")
+        for name in ("search", "search-empty", "search-indexing"):
+            page = json.loads((FIXTURES / (name + ".json")).read_text())["data"]
+            self.assertEqual(util.schema_errors(schema, page), [])
+            for hit in page["results"]:
+                for start, end in hit["ranges"]:
+                    self.assertEqual(hit["snippet"][start:end].casefold(), "retry")
+
     def test_all_usage_states_match_schema(self):
         schema = catalog.load_schema("usage")
         for fixture in FIXTURES.glob("usage-*.json"):

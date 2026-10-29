@@ -80,6 +80,10 @@ struct ShellMenus: Commands {
             Divider()
             item(.copyCommand)
             item(.copyLastReply)
+            Divider()
+            item(.findNext)
+            item(.findPrevious)
+            item(.historySearch)
         }
     }
 
@@ -349,6 +353,7 @@ struct RootView: View {
             else if case .pane? = shell.selection { shell.panel.id = RowID.page(shell.page).key }
         }
         .onChange(of: store.settingsOpen) { _, open in ShellSettingsWindow.shared.set(open: open, store: store) }
+        .onChange(of: searchFocused) { _, value in shell.filterFocused = value }
         .onReceive(NotificationCenter.default.publisher(for: .airshipFocusFilter)) { _ in
             if shell.sidebarHidden { shell.columns = .all }
             searchFocused = true
@@ -460,6 +465,7 @@ struct ShellToolbar: ToolbarContent {
     case .details(let id): MoveDetailView(id: id)
     case .checks(let checks): ChecksSheet(checks: checks)
     case .shortcuts: ShortcutsSheet()
+    case .historySearch: HistorySearchSheet(search: store.historySearch)
     case .send(let h, let u): UnitTextSheet(host: h, unit: u, rename: false)
     case .rename(let h, let u): UnitTextSheet(host: h, unit: u, rename: true)
     case .adopt(let h, let p): AdoptSheet(host: h, pane: p)

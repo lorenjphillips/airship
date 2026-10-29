@@ -3,7 +3,7 @@ import SwiftUI
 /// Compact interaction matrix, captured without moving the pointer or stealing keyboard focus.
 struct ControlStatesPreview: View {
     private let states: [(String, APreviewState)] = [("Rest", .normal), ("Hover", .hover), ("Pressed", .pressed), ("Disabled", .normal), ("Keyboard", .focus)]
-    private let rows = ["Zoom", "Primary", "Secondary", "Ghost", "Destructive", "Icon", "Field", "Multiline", "Select", "Tabs", "Switch", "Checkbox", "Radio", "Disclosure", "Count", "Session", "Chat mode", "Prompt", "Interrupt", "Queue edit", "Attachment", "Slash row", "File drop", "Choice", "Deny", "Tool", "Recommend", "Setup agent", "Usage", "API key", "Provider"]
+    private let rows = ["Zoom", "Primary", "Secondary", "Ghost", "Destructive", "Icon", "Field", "Multiline", "Select", "Tabs", "Switch", "Checkbox", "Radio", "Disclosure", "Count", "Session", "Chat mode", "Prompt", "Interrupt", "Queue edit", "Attachment", "Slash row", "Find match", "File drop", "Choice", "Deny", "Tool", "Recommend", "Setup agent", "Usage", "API key", "Provider"]
     var body: some View {
         VStack(alignment: .leading, spacing: Space.x16) {
             Text("Controls").textStyle(.title).foregroundStyle(P.text)
@@ -47,6 +47,7 @@ struct ControlStatesPreview: View {
         case "Deny": AChoiceRow(label: "No", number: 2, destructive: true) {}
         case "Tool": Button {} label: { Text("Read file").textStyle(.mono).frame(maxWidth: .infinity).frame(height: Space.scaled(36)) }.buttonStyle(AChatToolStyle()).stroked(P.border, radius: Radius.r3)
         case "Prompt": ChatPrompt(text: .constant("A short goal"), onSend: {}).frame(height: Space.scaled(60)).background(P.surface).stroked(P.borderStrong).focusRing(false)
+        case "Find match": Text(FindText.highlighted("Find a retry decision", query: "retry")).textStyle(.body)
         case "Slash row": ASlashRow(command: .init(name: "check", description: "Run checks", source: "user", group: "skill"), selected: false) {}
         case "File drop": Text("Drop files").textStyle(.captionMedium).foregroundStyle(P.accentText)
             .frame(width: 104, height: 32).background(P.accentSoft, in: RoundedRectangle(cornerRadius: 7))

@@ -3,6 +3,9 @@ import Observation
 
 @MainActor @Observable final class ChatSession {
     let history = ChatHistory()
+    let find = ConversationFind()
+    var contextSession: String?
+    var contextAnchor: String?
     var loading = false
     var paging = false
     var selectedToolID: String?
@@ -94,8 +97,9 @@ import Observation
         guard store.terminal?.id == target.id else { return }
         selectDraft(target, store: store)
         close()
-        if currentTarget != target.id { history.reset(); currentTarget = target.id; dialog = nil; dialogOutput = nil; dialogFailure = nil }
+        if currentTarget != target.id { history.reset(); find.close(); contextSession = nil; contextAnchor = nil; currentTarget = target.id; dialog = nil; dialogOutput = nil; dialogFailure = nil }
         guard store.chatVisible else { return }
+        contextSession = nil; contextAnchor = nil
         let active = token
         loading = true; ended = false; failure = nil
         command = ["transcript", target.target, "--tail", "200"]
@@ -124,6 +128,18 @@ import Observation
             close(); store.terminalModes[target.id] = true; return
         }
         history.replace(page)
+        if store.mock, let state = store.findPreview {
+            find.show(); find.query = state == "zero" ? "unmatched phrase" : state == "one" ? "Conversation started" : "retry"
+            find.update(history.items, scroll: true)
+            if ["earlier", "loading", "error"].contains(state) {
+                find.earlier = true; find.history.query = "retry"
+                if state == "loading" { find.history.loading = true }
+                else {
+                    (store.cli as? MockCLI)?.useSearchFixture(state == "error" ? "search-error" : "search")
+                    Task { await find.history.run(store: store, target: target) }
+                }
+            }
+        }
     }
 
     private func consume(_ lines: [TranscriptLine], target: TermTarget, store: AirshipStore) {
@@ -151,7 +167,21 @@ import Observation
         if wouldOverflow { Task { await latest(target, store: store) } }
         else { history.apply(events) }
     }
+    func showHit(_ hit: HistoryHit, target: TermTarget, store: AirshipStore) async {
+        close(); history.reset(); currentTarget = target.id; loading = true; failure = nil; ended = false
+        contextSession = hit.session_id; contextAnchor = hit.event_id
+        let active = token
+        command = ["transcript", hit.unit, "--session", hit.session_id, "--around", hit.event_id, "--tail", "40"]
+        let result = await store.cli.run(command, host: hit.host)
+        guard active == token, store.terminal?.id == target.id else { return }
+        loading = false
+        if result.succeeded, let page = result.data(as: TranscriptPage.self) {
+            history.replace(page); history.browsing = true; find.update(history.items)
+            find.selected = find.matches.firstIndex { $0.event == hit.event_id } ?? 0; find.revision += 1
+        } else { failure = result }
+    }
     func latest(_ target: TermTarget, store: AirshipStore) async {
+        if contextSession != nil { store.historyHit = nil; await open(target, store: store); return }
         guard !loadingTail, store.chatVisible else { return }
         loadingTail = true; let active = token
         let args = ["transcript", target.target, "--tail", "200"]
@@ -165,7 +195,7 @@ import Observation
     func earlier(_ target: TermTarget, store: AirshipStore) async {
         guard !paging, let before = history.before, store.chatVisible else { return }
         paging = true; history.browsing = true; let active = token
-        let args = ["transcript", target.target, "--tail", "100", "--before", before]
+        let args = ["transcript", target.target, "--tail", "100", "--before", before] + (contextSession.map { ["--session", $0] } ?? [])
         let result = await store.cli.run(args, host: target.host)
         guard active == token else { return }
         paging = false
@@ -174,7 +204,7 @@ import Observation
         } else { failure = result; command = args }
     }
     func full(_ event: TranscriptEvent, target: TermTarget, store: AirshipStore) async {
-        let active = token, args = ["transcript", target.target, "--full", event.id]
+        let active = token, args = ["transcript", target.target, "--full", event.id] + (contextSession.map { ["--session", $0] } ?? [])
         let result = await store.cli.run(args, host: target.host)
         guard active == token else { return }
         if result.succeeded {
@@ -203,7 +233,7 @@ import Observation
         } else { dialogFailure = result }
     }
     func send(_ target: TermTarget, store: AirshipStore) {
-        guard draftTarget == target.id, !loading, !sending, store.sessions[target.id]?.busy != true, store.chatVisible, store.terminal?.id == target.id, (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !draftAttachments.isEmpty) else { return }
+        guard store.historyHit == nil, contextSession == nil, draftTarget == target.id, !loading, !sending, store.sessions[target.id]?.busy != true, store.chatVisible, store.terminal?.id == target.id, (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !draftAttachments.isEmpty) else { return }
         guard !draft.hasPrefix("/") || composerCommands.isReady(for: ComposerCommands.identity(target, store: store)) else { return }
         let original = draft, originalAttachments = draftAttachments, activeTarget = target.id
         let command = ComposerMatch.command(draft, in: composerCommands.rows)
@@ -240,7 +270,7 @@ import Observation
         }
     }
     func interrupt(_ target: TermTarget, store: AirshipStore) {
-        guard !interrupting, store.terminal?.id == target.id else { return }
+        guard contextSession == nil, !interrupting, store.terminal?.id == target.id else { return }
         interrupting = true; interruptFailure = nil
         Task {
             let result = await store.cli.run(["interrupt", target.target], host: target.host)
@@ -252,7 +282,7 @@ import Observation
         }
     }
     func observeQueue(_ snapshot: MessageQueue, target: TermTarget) {
-        guard currentTarget == target.id, draftTarget == target.id else { return }
+        guard contextSession == nil, currentTarget == target.id, draftTarget == target.id else { return }
         let oldest = history.items.compactMap { $0.event.ts }.min()
         let users = history.items.filter { $0.event.kind == "user" }.map { (text: $0.event.text ?? "", ts: $0.event.ts) }
         let acknowledged = snapshot.acknowledgedIDs(known: deliveredQueueIDs, userMessages: users, oldest: oldest)

@@ -47,6 +47,12 @@ import AppKit
         for id in Shortcuts.chatCommands {
             check(!Shortcuts.terminalAppActions.contains(id), "chat steals terminal: \(id)")
         }
+        check(Shortcuts.key(.filter) == "⌘F", "contextual find")
+        check(Shortcuts.key(.findNext) == "⌘G" && Shortcuts.find(.findNext).scope == .chat, "next match scope")
+        check(Shortcuts.key(.findPrevious) == "⇧⌘G", "previous match")
+        check(!Shortcuts.terminalAppActions.contains(.filter), "terminal owns Command F")
+        check(!Shortcuts.terminalAppActions.contains(.findNext), "terminal owns Command G")
+        check(Shortcuts.key(.historySearch) == "⇧⌘F", "cross-conversation search")
         check(Shortcuts.key(.dialogChoice) == "1–9" && Shortcuts.find(.dialogChoice).scope == .dialog, "approval scope")
         check(Shortcuts.key(.chooseOption) == "1–9" && Shortcuts.find(.chooseOption).scope == .needsYou, "inbox scope")
         check(Shortcuts.key(.chatSend) == "⌘⏎", "send")

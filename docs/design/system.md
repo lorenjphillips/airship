@@ -401,7 +401,7 @@ Each section gives structure, final copy and keys. Behaviour not mentioned is un
 
 ### 6.1 Sidebar
 
-Native `.sidebar` `List(selection:)` with custom chrome. The filter (`SidebarFilter`) is a plain SwiftUI field in the list's top safe-area inset: 28 h, 13 regular, `inset` fill, 0.5 pt `border` (1 pt `borderStrong` under Increase Contrast, 1 pt accent when focused), radius 7, a search glyph and a clear button, on the same gutter as the rows (24 pt on macOS 15, 16 pt on macOS 26). ⌘F focuses it; ⎋ clears it, then leaves it. On macOS 15 the sidebar background fills the whole column; the split view draws the only divider. Explicit positive safe-area padding leaves at least 8 pt below the titlebar and before the first row, including Increase Contrast. The field and selection pill share one width. Needs You, Moves and History are text-only 32 h rows with a 28 pt right-aligned SF Mono count column. Attention is amber; ordinary counts are tertiary. New is a 28 h text toolbar button.
+Native `.sidebar` `List(selection:)` with custom chrome. The filter (`SidebarFilter`) is a plain SwiftUI field in the list's top safe-area inset: 28 h, 13 regular, `inset` fill, 0.5 pt `border` (1 pt `borderStrong` under Increase Contrast, 1 pt accent when focused), radius 7, a search glyph and a clear button, on the same gutter as the rows (24 pt on macOS 15, 16 pt on macOS 26). ⌘F focuses it when the sidebar has focus; in Chat it opens conversation find; ⎋ clears it, then leaves it. On macOS 15 the sidebar background fills the whole column; the split view draws the only divider. Explicit positive safe-area padding leaves at least 8 pt below the titlebar and before the first row, including Increase Contrast. The field and selection pill share one width. Needs You, Moves and History are text-only 32 h rows with a 28 pt right-aligned SF Mono count column. Attention is amber; ordinary counts are tertiary. New is a 28 h text toolbar button.
 
 Host headings are 11 pt semibold; only the name appears for the default Asks first mode. Auto-review is quiet 11 pt text; Unattended is amber. Permission tooltips, Permissions sheet and palette retain all modes. Disclosure buttons trail; root units use a fixed 16 pt dot column and 8 pt gap, children one 16 pt indent. Other Terminals groups sessions outside Airship, with host-specific help, count and trailing disclosure. No other sidebar type sizes.
 
@@ -674,7 +674,9 @@ Resolutions:
 | ⌘0 | terminal reset vs app zoom | one app-wide Actual Size action; Ghostty zoom defaults unbound |
 | ⌘1–9 vs ⌘1–6 in Settings | different windows | no overlap; Settings owns them only while key |
 | ⌘Z | text undo | one Edit › Undo item: the field wins while focused; otherwise it undoes the visible toast action; a Stop/Close toast takes priority over editor undo while visible |
-| ⌘F, ⌘W, ⌘R | standard find / close / reload | semantics preserved |
+| ⌘F, ⌘W, ⌘R | standard find / close / reload | contextual Chat find/sidebar filter; Terminal owns find |
+| ⌘G / ⇧⌘G | native field Find Next / Previous | Conversation find only while its field or history owns focus; composer retains editing |
+| ⇧⌘F | search across conversations | global; distinct from Terminal’s ⌘F |
 
 ---
 
@@ -883,3 +885,23 @@ bubble falls back to a compact count/names with full paths in help. Queue rows r
 area with message/hint/copy command, and failed files remain in the draft. All ten themes and
 Increase Contrast use identical geometry. Controls-states includes an attachment specimen.
 Preview `chat-attach-empty/file/many/failed/unsupported/queued/uploading/sent/range` at both sizes.
+
+## 17. Conversation find and history search
+
+Conversation find sits immediately below the unified toolbar inside the existing detail column.
+All find and search geometry scales through `Space`; text uses `.appSystem` or `textStyle`,
+including highlighted markdown and inline code. The sizes below describe Actual Size.
+Use a native plain field inside the 28 pt inset shared-control surface, 8 pt internal field gutters,
+6 pt row gaps, 16 pt outer horizontal gutters and 8 pt vertical padding. Counts are caption-sized;
+previous, next and close are 24 pt quiet icon buttons. Search earlier history is one quiet 24 pt row.
+Earlier results scroll independently at a maximum 180 pt, keeping the composer reachable. Full history
+uses the native ASheet frame, a shared AField and compact grouped result rows: 8 pt horizontal, 6 pt
+vertical padding, 3 pt text gap, three-line snippets and quiet session/date metadata. Empty, loading,
+indexing and inline ErrorBlock states occupy that same surface; no additional modal alert.
+
+Match ranges use accent text and an underline; the current occurrence has a double underline.
+The token accent-soft background is supplementary, so native text renderers that omit inline background
+still expose matches. Every field/result boundary uses the shared contrast-aware stroke in all ten
+themes. ⌘F is contextual Chat find/sidebar filter; it passes through in Terminal. ⌘G / ⇧⌘G are active
+only for the open conversation find and yield to composer editing and other fields. ⇧⌘F searches all
+conversations. Include these in the §8 shortcut audit and Conversation reference.

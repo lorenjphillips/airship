@@ -1,0 +1,59 @@
+{
+  "schema": "airship/v1",
+  "ok": true,
+  "command": "search",
+  "data": {
+    "results": [
+      {
+        "host": "studio",
+        "unit": "build-auth",
+        "session_id": "synthetic-session",
+        "event_id": "event-115",
+        "ts": -1800,
+        "runtime": "claude",
+        "snippet": "Keep the retry boundary small. Cancellation stays with the caller.",
+        "ranges": [
+          [
+            9,
+            14
+          ]
+        ]
+      },
+      {
+        "host": "studio",
+        "unit": "build-auth",
+        "session_id": "synthetic-session",
+        "event_id": "event-114",
+        "ts": -1800,
+        "runtime": "claude",
+        "snippet": "The earlier retry decision: preserve the original error after three attempts.",
+        "ranges": [
+          [
+            12,
+            17
+          ]
+        ]
+      },
+      {
+        "host": "box-a",
+        "unit": "planner",
+        "session_id": "synthetic-session",
+        "event_id": "event-113",
+        "ts": -1800,
+        "runtime": "claude",
+        "snippet": "Run the retry regression check before changing the request flow.",
+        "ranges": [
+          [
+            8,
+            13
+          ]
+        ]
+      }
+    ],
+    "before": "synthetic-next",
+    "cursor": "synthetic-page",
+    "complete": true,
+    "warnings": []
+  },
+  "warnings": []
+}

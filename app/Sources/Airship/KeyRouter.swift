@@ -88,6 +88,17 @@ import AppKit
             }
         }
         guard st.mainWindowIsKey, s.sheet == nil, !s.settingsOpen, !PreviewWindow.ownsScopedKeys else { return e }
+        // AppKit can fall through a disabled Cmd-F item to the shifted search item.
+        // Give Terminal its find keys directly, before menu-equivalent fallback runs.
+        if let target = s.terminal, s.terminalModes[target.id] == true,
+           !st.sidebarFocused, !st.fieldFocused,
+           [.filter, .findNext, .findPrevious].contains(where: { Shortcuts.find($0).chord?.match(e) != nil }) {
+            if st.terminalFocused { (NSApp.keyWindow ?? PreviewWindow.window)?.firstResponder?.keyDown(with: e) }
+            return nil
+        }
+        for id: ShortcutID in [.findNext, .findPrevious, .findClose] {
+            if Shortcuts.find(id).chord?.match(e) != nil, ShellActions.enabled(id, s) { ShellActions.perform(id, s); return nil }
+        }
         if !st.fieldFocused && !st.terminalFocused && !st.sidebarFocused && !st.explorerFocused && DialogKeys.route(e) { return nil }
         // Route catalog globals once, including before a menu has been opened. Scoped controls
         // and the terminal retain everything outside this explicit set of app navigation.

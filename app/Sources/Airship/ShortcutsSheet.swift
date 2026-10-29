@@ -21,14 +21,14 @@ struct ShortcutsSheet: View {
         let zoom: [ShortcutID] = [.fontBigger, .fontSmaller, .fontReset]
         func rows(_ list: [Shortcut]) -> [Shortcut] {
             list.filter { !$0.reference && ($0.chord != nil || $0.id == .removeHost) }
-                .filter { q.isEmpty || $0.scope.title.lowercased().contains(q) || (q == "conversation" && ([.chatMode, .focusComposer].contains($0.id) || $0.scope == .slash)) || $0.title.lowercased().contains(q) || (q == "zoom" && zoom.contains($0.id)) || $0.keys.joined().lowercased().contains(q) }
+                .filter { q.isEmpty || $0.scope.title.lowercased().contains(q) || (q == "conversation" && ([.chatMode, .focusComposer, .filter, .historySearch].contains($0.id) || $0.scope == .slash)) || $0.title.lowercased().contains(q) || (q == "zoom" && zoom.contains($0.id)) || $0.keys.joined().lowercased().contains(q) }
         }
         // Small groups balance into two columns without a header ever losing its rows at the fold.
         let navigate: [ShortcutID] = [.filter, .focusList, .focusTerminal, .nextUnit, .previousUnit, .unitN, .hostN, .selectDown, .selectUp, .selectFirst, .selectLast, .cardContext]
         let terminal: [ShortcutID] = [.toggleTerminal, .reconnect]
         let sections: [(String, [Shortcut])] = [
             ("Zoom", zoom.map(Shortcuts.find)),
-            ("Conversation", [.focusComposer, .chatMode].map(Shortcuts.find) + Shortcuts.scope(.chat) + Shortcuts.scope(.slash)),
+            ("Conversation", [.filter, .findNext, .findPrevious, .historySearch, .findClose, .focusComposer, .chatMode].map(Shortcuts.find) + Shortcuts.scope(.chat) + Shortcuts.scope(.find) + Shortcuts.scope(.slash)),
             ("General", Shortcuts.all.filter { ($0.scope == .global || $0.menu == .edit) && !$0.system && [.go, .help, .app, .view, .edit, .none].contains($0.menu) && !navigate.contains($0.id) && !terminal.contains($0.id) }),
             ("Navigate", navigate.map(Shortcuts.find)),
             ("Create", Shortcuts.menu(.file)),

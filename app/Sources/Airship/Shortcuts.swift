@@ -98,12 +98,13 @@ struct Chord: Hashable, CustomStringConvertible {
 
 /// Where a shortcut is live (§8.1 rule 4 and §8.3).
 enum ShortcutScope: String, CaseIterable {
-    case global, chat, slash, list, rows, needsYou, dialog, terminal, sheet, palette, settings, controls, tour, explorer
+    case global, chat, find, slash, list, rows, needsYou, dialog, terminal, sheet, palette, settings, controls, tour, explorer
     var title: String {
         switch self {
         case .explorer: return "Explorer"; case .chat: return "Conversation"; case .controls: return "Controls"; case .tour: return "Tour"
         case .global: return "General"; case .list: return "List"; case .rows: return "Panes & history"; case .needsYou: return "Needs you"; case .terminal: return "Terminal"
         case .dialog: return "Dialog choices"
+        case .find: return "Conversation find"
         case .slash: return "Composer commands"
         case .sheet: return "Sheets"; case .palette: return "Palette"; case .settings: return "Settings"
         }
@@ -118,6 +119,7 @@ enum ShortcutMenu: String, CaseIterable {
 enum ShortcutID: String, CaseIterable {
     // Global
     case chatMode, palette, shortcuts, settings, new, newOrchestrator, newLane, newAgent, addHost, reconnect, close, closeWindow, toggleTerminal, toggleExplorer
+    case findNext, findPrevious, findClose, historySearch
     case filter, focusList, focusTerminal, unitN, hostN, nextUnit, previousUnit, nextDecision, previousDecision, acceptAll, copyCommand
     case fontBigger, fontSmaller, fontReset, escape, undoAction, tour, appearance, snoozeEvacuate
     // Conversation; plain keys remain local to the focused control.
@@ -202,6 +204,10 @@ enum Shortcuts {
         Shortcut(id: .explorerHidden, title: "Show Hidden Files", chord: Chord(".", [.shift, .command]), scope: .explorer, bindsInMenu: false),
         Shortcut(id: .explorerOrigin, title: "Reveal Unit Folder", chord: Chord("O", [.control, .command]), scope: .explorer, bindsInMenu: false),
         Shortcut(id: .usage, title: "Usage", chord: nil, scope: .controls, bindsInMenu: false, noKeyReason: "Always available in the sidebar footer."),
+        Shortcut(id: .findNext, title: "Find Next", chord: Chord("G"), scope: .chat, menu: .edit),
+        Shortcut(id: .findPrevious, title: "Find Previous", chord: Chord("G", [.shift, .command]), scope: .chat, menu: .edit),
+        Shortcut(id: .findClose, title: "Close Find", chord: Chord("⎋", []), scope: .find, bindsInMenu: false),
+        Shortcut(id: .historySearch, title: "Search Conversations…", chord: Chord("F", [.shift, .command]), scope: .global, menu: .edit),
         // Global (§8.2)
         Shortcut(id: .palette, title: "Search", chord: Chord("K"), scope: .global, menu: .go),
         Shortcut(id: .shortcuts, title: "Keyboard Shortcuts", chord: Chord("/"), scope: .global, menu: .help),
@@ -218,7 +224,7 @@ enum Shortcuts {
         Shortcut(id: .reconnect, title: "Reconnect", chord: Chord("R"), scope: .global, menu: .view),
         Shortcut(id: .toggleTerminal, title: "Show Terminal", chord: Chord("T", [.control, .command]), scope: .global, menu: .view),   // ⌥⌘T is Show/Hide Toolbar (§8.4)
         Shortcut(id: .toggleExplorer, title: "Show Explorer", chord: Chord("E", [.shift, .command]), scope: .global, menu: .view),   // ⌘E is Use Selection for Find (§8.4)
-        Shortcut(id: .filter, title: "Filter", chord: Chord("F"), scope: .global, menu: .go),
+        Shortcut(id: .filter, title: "Find…", chord: Chord("F"), scope: .global, menu: .go),
         Shortcut(id: .fontBigger, title: "Zoom In", chord: Chord("="), scope: .global, menu: .view, alternates: ["⌘+"]),
         Shortcut(id: .fontSmaller, title: "Zoom Out", chord: Chord("-"), scope: .global, menu: .view),
         Shortcut(id: .fontReset, title: "Actual Size", chord: Chord("0"), scope: .global, menu: .view),
@@ -307,7 +313,7 @@ enum Shortcuts {
     static let terminalAppActions: Set<ShortcutID> = [
         .palette, .shortcuts, .settings, .new, .newOrchestrator, .newLane, .newAgent, .addHost,
         .close, .closeWindow, .reconnect, .toggleTerminal, .chatMode, .toggleExplorer, .focusComposer,
-        .filter, .focusList, .focusTerminal, .unitN, .hostN, .nextUnit, .previousUnit,
+        .historySearch, .focusList, .focusTerminal, .unitN, .hostN, .nextUnit, .previousUnit,
         .tour, .appearance, .fontBigger, .fontSmaller, .fontReset,
     ]
     static var composerReturn: Chord { Chord(find(.chatSend).alternates[0], []) }

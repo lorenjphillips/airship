@@ -43,13 +43,16 @@ import AppKit
         let terminalDetail = s.terminal.map { s.terminalModes[$0.id] == true } == true && !st.sidebarFocused
         switch id {
         case .reconnect: return true
-        case .close, .closeWindow, .palette, .shortcuts, .settings, .new, .newOrchestrator, .newLane, .newAgent, .addHost, .toggleTerminal, .fontBigger, .fontSmaller, .fontReset, .focusList, .filter, .appearance: return true
+        case .close, .closeWindow, .palette, .shortcuts, .settings, .new, .newOrchestrator, .newLane, .newAgent, .addHost, .toggleTerminal, .fontBigger, .fontSmaller, .fontReset, .focusList, .historySearch, .appearance: return true
+        case .filter: return !st.terminalFocused && (!terminalDetail || st.filterFocused)
+        case .findNext, .findPrevious: return chatLive(s) && s.chat.find.open && !st.sidebarFocused && (!st.fieldFocused || s.chat.find.fieldFocused) && !s.chat.find.matches.isEmpty
+        case .findClose: return chatLive(s) && s.chat.find.open && s.chat.find.fieldFocused
         case .tour: return s.onboarding == nil
         case .snoozeEvacuate: return s.evacuateOffer != nil
         case .undoAction: return s.toast?.undo != nil && (s.toast?.undoTakesFocus == true || (!st.fieldFocused && !st.terminalFocused && !st.explorerFocused))
         case .chatMode, .focusComposer: return s.terminal.map { !$0.isPane } == true
-        case .interruptTurn: return chatLive(s) && !s.chat.interrupting && currentUnit(s)?.1.activity == "working" && currentUnit(s)?.1.interrupt_supported != false
-        case .chatSend: return chatLive(s) && !s.chat.loading && !s.chat.sending && s.sessions[s.terminal!.id]?.busy != true && !s.chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        case .interruptTurn: return chatLive(s) && s.historyHit == nil && s.chat.contextSession == nil && !s.chat.interrupting && currentUnit(s)?.1.activity == "working" && currentUnit(s)?.1.interrupt_supported != false
+        case .chatSend: return chatLive(s) && s.historyHit == nil && s.chat.contextSession == nil && !s.chat.loading && !s.chat.sending && s.sessions[s.terminal!.id]?.busy != true && !s.chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         case .chatLatest: return chatLive(s) && !s.chat.loading
         case .chatEarlier: return chatLive(s) && s.chat.history.before != nil && !s.chat.paging
         case .copyLastReply: return chatLive(s) && lastReply(s) != nil
@@ -157,10 +160,16 @@ import AppKit
             else { NSApp.keyWindow?.performClose(nil) }
         case .closeWindow: (st.mainWindow ?? NSApp.keyWindow)?.performClose(nil)
         case .copyCommand: if let c = s.toast?.command { copyText(c) }
+        case .historySearch: s.sheet = .historySearch
+        case .findNext: s.chat.find.step(1)
+        case .findPrevious: s.chat.find.step(-1)
+        case .findClose: s.chat.find.close(); NotificationCenter.default.post(name: .airshipFocusTerminal, object: nil)
         case .filter:
-            // ⌘F focuses the sidebar's search field; again while it has focus clears it.
-            if st.fieldFocused && !st.filterText.isEmpty { st.filterText = "" }
-            NotificationCenter.default.post(name: .airshipFocusFilter, object: nil)
+            if chatLive(s) && !st.sidebarFocused && !st.filterFocused { s.chat.find.show() }
+            else {
+                if st.filterFocused { st.filterText = "" }
+                NotificationCenter.default.post(name: .airshipFocusFilter, object: nil)
+            }
         case .undoAction: if let undo = s.toast?.undo { s.toast = nil; undo() }
         case .reconnect: if s.onboarding != nil { Task { await s.launch() } } else { if s.terminal != nil { s.reconnectTerminal() }; s.refresh() }
         case .toggleTerminal:

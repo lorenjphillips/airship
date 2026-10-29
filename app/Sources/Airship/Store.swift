@@ -34,7 +34,7 @@ struct QueuedAnswer: Codable, Equatable {
 }
 
 enum AppSheet: Identifiable {
-    case removeHost(String), permissions(String), permissionUndo(String, String), models(String, Unit), addHost, hostHealth(String), move(PendingMove), evacuate(String), details(String), checks([Check]), shortcuts, send(String, Unit), rename(String, Unit), adopt(String, OtherPane)
+    case removeHost(String), permissions(String), permissionUndo(String, String), models(String, Unit), addHost, hostHealth(String), move(PendingMove), evacuate(String), details(String), checks([Check]), shortcuts, historySearch, send(String, Unit), rename(String, Unit), adopt(String, OtherPane)
     var id: String { String(describing: self) }
 }
 
@@ -69,6 +69,9 @@ struct Toast {
     var terminal: TermTarget?
     var terminalModes: [String: Bool] = [:]
     var chatVisible = true
+    let historySearch = HistorySearch()
+    var historyHit: HistoryHit?
+    var findPreview: String?
     var chatPreviewExpanded = false
     var commandPreview: String?
     var chatPreviewAnchor: String?
@@ -294,6 +297,7 @@ struct Toast {
     }
     func openTerminal(_ host: String, _ target: String, title: String? = nil) {
         let id = host + "|" + target
+        if historyHit?.host != host || historyHit?.unit != target { historyHit = nil }
         if terminal?.id != id { chat.close() }
         let destination = TermTarget(host: host, target: target, title: title ?? target)
         if destination.isPane { terminalModes[id] = true }
@@ -306,7 +310,7 @@ struct Toast {
         pendingSession = nil
         terminal = destination; termEnded = false
     }
-    func closeTerminal() { chat.close(); pendingSession = nil; terminal = nil; termEnded = false }
+    func closeTerminal() { historyHit = nil; chat.find.close(); chat.close(); pendingSession = nil; terminal = nil; termEnded = false }
     func toggleExplorer() { explorerOpen.toggle(); if !mock { UserDefaults.standard.set(explorerOpen, forKey: "explorerOpen") } }
     /// The open unit's folder when it runs on this Mac; the Explorer marks it.
     var terminalFolder: String? {

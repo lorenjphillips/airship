@@ -126,3 +126,13 @@ images/paths only and never opens panels, reads selected files or saves pasted i
 chat-attach-empty/file/many/failed/unsupported/queued/uploading/sent/range in every theme, size and
 contrast. Pasted PNGs persist under the app's support directory because queued local references
 can still need them; never delete user source files on chip removal.
+
+ConversationSearch.swift owns local loaded-feed find and CLI-backed retained-history search. ⌘F is
+contextual Chat find/sidebar filter and stays with Terminal there; ⌘G/⇧⌘G advance only while find owns
+navigation, yielding to composer editing. ⇧⌘F opens cross-conversation search. Preserve stable host,
+unit, session and event anchors. Historical Chat is read-only, has no follower/composer/session creation,
+and uses indexed `transcript --session --around/--before/--full` reads. Surface index continuation and
+coverage warnings. Search generations discard stale completions. Keep the 400-event/300-result bounds.
+Render `chat-find-zero,chat-find-one,chat-find-many,chat-find-earlier,chat-find-loading,chat-find-error,chat-find-context,
+history-search-results,history-search-empty,history-search-loading,history-search-error,
+history-search-indexing` in every theme, both sizes and contrasts. Add match styling to controls-states.

@@ -1,0 +1,1 @@
+{"schema": "airship/v1", "ok": false, "command": "search", "error": {"kind": "unreachable", "code": "unreachable", "message": "Could not reach the history host", "hint": "Check the host connection, then retry."}}

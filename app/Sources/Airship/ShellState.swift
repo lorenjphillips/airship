@@ -66,6 +66,7 @@ enum RowID: Hashable {
     }
     /// What the detail shows while no terminal is open.
     var page: SidebarPage = .needsYou
+    var filterFocused = false
     var fieldFocused = false
     var explorerFocused = false
     var chatToolFocused = false
@@ -108,6 +109,7 @@ enum RowID: Hashable {
     func shownKey(_ s: AirshipStore) -> String {
         guard let t = s.terminal else { return RowID.page(page).key }
         let isUnit = s.frames[t.host]?.units?.contains { $0.displayName == t.target } ?? false
+        if !isUnit, s.historyHit?.host == t.host, s.historyHit?.unit == t.target { return RowID.page(.history).key }
         return (isUnit ? RowID.unit(host: t.host, name: t.target) : RowID.pane(host: t.host, ref: t.target)).key
     }
 

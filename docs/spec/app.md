@@ -108,7 +108,7 @@ Moves, evacuations and adopts that wait (`adopt --wait`) run detached. The app p
 - macOS 26 uses 28 pt custom toolbar controls without shared glass, a canvas-blended titlebar and an unpainted native full-height sidebar; native sheets/popovers own their outer frames and Increase Contrast outlines. Preserve content safe areas and macOS 15 chrome with compiler (6.2+) and OS availability guards.
 - A `NavigationSplitView` with a unified toolbar. The sidebar (220–380 pt, ideal 260) lists Needs You, Moves and History, then one collapsible section per host whose header carries only nondefault permission text; units are one line each, lanes nested under the orchestrator that started them (`unit.parent`). View › Show/Hide Sidebar is ⌃⌘S.
 - The selection drives the detail. A unit opens Chat by default; other panes and units without transcripts open Terminal (⌘W closes the detail and only detaches); a page shows the inbox or a table. The window title is the selection's name, there is no subtitle. Host and state appear in Details and tooltips.
-- The toolbar carries Chat / Terminal and a unit-actions menu (Explorer, Details, Restart, Move, Stop), New (⌘N; choose the kind in its small menu) and Search (⌘K). The sidebar's search field (⌘F) narrows everything by name.
+- The toolbar carries Chat / Terminal and a unit-actions menu (Explorer, Details, Restart, Move, Stop), New (⌘N; choose the kind in its small menu) and Search (⌘K). The sidebar's filter narrows everything by name; ⌘F focuses it from the sidebar and opens conversation find from Chat.
 - System text styles and semantic colours throughout (13 pt body, 11 pt metadata, monospaced digits). Orange means attention or unattended; detail pages are leading-aligned with 20 pt margins (system.md §5).
 
 ---
@@ -438,7 +438,9 @@ runs and keeps the palette open. Up/Down select, Command Up/Down jump, Esc or Co
 | Explorer | ⇧⌘E | View; toolbar tooltip; palette |
 | Previous / next unit | ⌥⌘↑ / ⌥⌘↓ | Go; palette |
 | Open unit 1–9 / select host 1–7 | ⌘1–9 / ⌥⌘1–7 | Go; unit number overlay; reference |
-| Filter / focus list / focus detail | ⌘F / ⌥⌘← / ⌥⌘→ | Go; palette |
+| Find / focus list / focus detail | ⌘F / ⌥⌘← / ⌥⌘→ | Go; contextual Chat find or sidebar filter; Terminal owns ⌘F |
+| Find next / previous / close | ⌘G / ⇧⌘G / Esc | Edit; Conversation reference; find scope, yields to composer |
+| Search conversations | ⇧⌘F | Edit; native all-host history search sheet |
 | Open terminal / details | Return or ⌘O / Space or ⌘I in list | Unit; row context menu; palette |
 | Model & context / refresh / auto nudges | ⌥⌘, / ⌥⌘R / ⌥⌘A | Unit; row context menu; palette |
 | Restart / rename / move | ⌃⌘R / ⇧⌘R / ⇧⌘M | Unit; context menu; palette |
@@ -927,3 +929,30 @@ processes. Preview fixtures create synthetic in-memory thumbnails and paths only
 `chat-attach-empty/file/many/failed/unsupported/queued/uploading/sent/range` through the standard
 all-theme, small/large, normal/high matrix. Attach is cataloged as a control with intentional
 Tab/Space discovery; Paste remains native. No global find/search routing changes.
+
+## 25. Find in conversation history
+
+⌘F opens a compact find bar in Chat, including from the composer; with the sidebar focused it retains
+sidebar filtering. Terminal owns ⌘F. ⌘G / ⇧⌘G move through literal case-insensitive occurrences in the
+loaded feed while find owns focus or history has focus; composer and other fields retain those keys.
+Escape closes a focused find bar. The query never invokes the CLI for loaded events. Match text is
+accented/underlined, the current occurrence has a double underline, and navigation scrolls its event
+into view. Counts show zero or current/total. Find does not change the 400-event retention limit.
+
+Search earlier history uses `search QUERY UNIT --host H --limit 30`; More results/Continue search
+passes `--before`. ⇧⌘F and Edit › Search Conversations open the native search sheet across inventory
+hosts, grouped by host/unit. Selecting a result reads `transcript --session SID --around EID` and opens
+Chat in read-only context, with its match highlighted. No follower, composer, session creation or
+terminal attachment runs for this historical view. Return to latest reconnects the live conversation;
+closed units remain browsable through their search anchors. Historical context pages retain the session
+selector. Requests capture their generation and selection; stale completions cannot replace a new query.
+Results retain at most 300 hits, and surface index continuation, coverage warnings, inline errors, hints,
+copyable commands and Retry. No modal alerts. All process calls use CLI.swift.
+
+§13 shortcut additions: Find Next ⌘G, Find Previous ⇧⌘G (Conversation scope), Close Find Escape
+(Conversation find scope), Search Conversations ⇧⌘F (General); ⌘F is contextual Find. Terminal keeps
+its find keys and composer editing yields only ⌘F deliberately. All titles/keys live in Shortcuts.swift;
+menus and the searchable reference read that catalog. Preview screens `chat-find-zero/one/many/earlier/
+loading/error/context` and `history-search-results/empty/loading/error/indexing` use synthetic fixtures only.
+Render all ten themes at both sizes and normal/increased contrast. The control-state gallery includes
+match styling. See design/system.md for the compact find geometry.

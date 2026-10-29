@@ -46,7 +46,10 @@ class MenuAuditTests(unittest.TestCase):
         self.assertEqual(keyed.get("Edit › Copy Command"), "⇧⌘C")
         self.assertEqual(keyed.get("View › Show Terminal", keyed.get("View › Hide Terminal")), "⌃⌘T")
         self.assertEqual(keyed.get("Needs You › Next"), "⌥⌘J")
-        self.assertEqual(keyed.get("Go › Filter"), "⌘F")
+        self.assertEqual(keyed.get("Go › Find…"), "⌘F")
+        self.assertEqual(keyed.get("Edit › Find Next"), "⌘G")
+        self.assertEqual(keyed.get("Edit › Find Previous"), "⇧⌘G")
+        self.assertEqual(keyed.get("Edit › Search Conversations…"), "⇧⌘F")
         self.assertEqual(keyed.get("Unit › Details"), "⌘I")
         self.assertEqual(keyed.get("Unit › Open Terminal"), "⌘O")
         self.assertEqual(keyed.get("Unit › Stop"), "⌃⌘.")
@@ -102,6 +105,9 @@ class MenuAuditTests(unittest.TestCase):
 
     def test_zoom_in_keeps_browsed_history_visible(self):
         self.assert_zoom_dispatch("chat-browsing", "cmd+shift+l,", keys="cmd+=,cmd+=,cmd+=,cmd+=", levels=(1, 2, 3, 4))
+
+    def test_zoom_with_conversation_find_focus(self):
+        self.assert_zoom_dispatch("chat-find-many")
 
     def test_zoom_with_terminal_focus(self):
         self.assert_zoom_dispatch("chat-terminal", "cmd+opt+right,")
@@ -163,7 +169,7 @@ class MenuAuditTests(unittest.TestCase):
                 flag = "--text" if command == "answer" else "--choose"
                 self.assertEqual(calls[0][calls[0].index(flag) + 1], value)
 
-    def _chat_keys(self, screen, keys):
+    def _chat_keys(self, screen, keys, zoom=0):
         exe = binary()
         if exe is None:
             self.skipTest("no built Airship binary")
@@ -171,7 +177,7 @@ class MenuAuditTests(unittest.TestCase):
             image = Path(home) / "chat.png"
             env = {**os.environ, "HOME": home, "CFFIXED_USER_HOME": home, "AIRSHIP_HOME": home + "/.airship",
                    "AIRSHIP_MOCK": "1", "AIRSHIP_PREVIEW": "1", "AIRSHIP_PREVIEW_SCREEN": screen,
-                   "AIRSHIP_SIZE": "small", "AIRSHIP_KEYS": keys, "AIRSHIP_PREVIEW_TRACE": "1",
+                   "AIRSHIP_SIZE": "small", "AIRSHIP_KEYS": keys, "AIRSHIP_PREVIEW_TRACE": "1", "AIRSHIP_PREVIEW_ZOOM": str(zoom),
                    "AIRSHIP_DEBUG_KEYS": "1", "AIRSHIP_SNAPSHOT_DELAY": "5", "AIRSHIP_SNAPSHOT": str(image)}
             run = subprocess.run([str(exe)], cwd=APP, env=env, stdin=subprocess.DEVNULL,
                                  capture_output=True, text=True, timeout=20)
@@ -190,6 +196,47 @@ class MenuAuditTests(unittest.TestCase):
         self.assertGreaterEqual(cells[0]["y"], 0)
         self.assertLess(cells[0]["y"] + cells[0]["height"], 540)
         self.assertFalse(any(c and c[0] in {"start", "stop", "send"} for c in trace["mockCalls"]))
+
+    def _assert_find_preview_visible_at_zoom_extremes(self, screen):
+        for zoom in (-2, 4):
+            with self.subTest(screen=screen, zoom=zoom):
+                trace = self._chat_keys(screen, "", zoom=zoom)
+                visible = re.findall(r"Airship keys: chat visible (\d+)", trace["debugLog"])
+                self.assertTrue(visible and int(visible[-1]) > 0, trace["debugLog"][-4000:])
+
+    def test_find_zero_preview_keeps_history_visible_at_zoom_extremes(self):
+        self._assert_find_preview_visible_at_zoom_extremes("chat-find-zero")
+
+    def test_find_many_preview_keeps_history_visible_at_zoom_extremes(self):
+        self._assert_find_preview_visible_at_zoom_extremes("chat-find-many")
+
+    def test_find_earlier_preview_keeps_history_visible_at_zoom_extremes(self):
+        self._assert_find_preview_visible_at_zoom_extremes("chat-find-earlier")
+
+    def test_sidebar_find_remains_sidebar_scoped(self):
+        trace = self._chat_keys("chat-long", "cmd+opt+left,cmd+f,t:build,cmd+f")
+        self.assertFalse(trace["findOpen"])
+        self.assertEqual(trace["filterText"], "")
+        self.assertFalse(any(c and c[0] == "search" for c in trace["mockCalls"]))
+
+    def test_find_loaded_feed_does_not_call_search(self):
+        trace = self._chat_keys("chat-long", "cmd+f,t:retry,cmd+g")
+        self.assertTrue(trace["findOpen"])
+        self.assertEqual(trace["findQuery"], "retry")
+        self.assertGreater(trace["findCount"], 1)
+        self.assertEqual(trace["findSelected"], 1)
+        self.assertFalse(any(c and c[0] == "search" for c in trace["mockCalls"]))
+
+    def test_find_keys_yield_to_terminal(self):
+        trace = self._chat_keys("chat-terminal", "cmd+f,cmd+g,cmd+shift+g")
+        self.assertTrue(trace["terminalMode"])
+        self.assertFalse(trace["findOpen"])
+        self.assertFalse(trace["historySearchOpen"])
+        self.assertFalse(any(c and c[0] == "search" for c in trace["mockCalls"]))
+
+    def test_find_next_yields_to_composer(self):
+        trace = self._chat_keys("chat-find-many", "cmd+shift+l,cmd+g")
+        self.assertEqual(trace["findSelected"], 0)
 
     def test_focus_composer_from_terminal(self):
         trace = self._chat_keys("chat-terminal", "cmd+shift+l,t:Draft")

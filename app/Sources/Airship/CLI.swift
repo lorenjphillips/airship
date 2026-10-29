@@ -142,7 +142,7 @@ enum CLIArgs {
     /// `args` plus `--host <h>` (unless already given) and `--json`.
     static func full(_ args: [String], host: String?) -> [String] {
         // Option values may themselves look like globals or the argv separator.
-        let valued: Set<String> = ["--host", "--tail", "--before", "--full", "--text", "--prompt", "--cwd", "--model", "--effort", "--ctx-limit", "--runtime", "--role", "--tier", "--apply", "--fingerprint", "--as", "--wait", "--to", "--when", "--leave", "--ssh", "--label", "--permissions", "--confirm", "--dest-down", "--note", "--attempt", "--code", "--provider", "--name", "--base-url", "--wire-api", "--header"]
+        let valued: Set<String> = ["--host", "--session", "--around", "--limit", "--tail", "--before", "--full", "--text", "--prompt", "--cwd", "--model", "--effort", "--ctx-limit", "--runtime", "--role", "--tier", "--apply", "--fingerprint", "--as", "--wait", "--to", "--when", "--leave", "--ssh", "--label", "--permissions", "--confirm", "--dest-down", "--note", "--attempt", "--code", "--provider", "--name", "--base-url", "--wire-api", "--header"]
         var options: [String] = [], tail: [String] = []
         var hasHost = false, hasJSON = false, i = 0
         while i < args.count {
@@ -277,6 +277,8 @@ final class MockCLI: CLIRunner, @unchecked Sendable {
     private var _calls: [[String]] = []
     private var dialogFixture = "dialog"
     func useDialogFixture(_ name: String) { lock.withLock { dialogFixture = name } }
+    private var searchFixture = "search"
+    func useSearchFixture(_ name: String) { lock.withLock { searchFixture = name } }
     private var transcriptFixture = "transcript"
     func useTranscriptFixture(_ name: String) { lock.withLock { transcriptFixture = name } }
     private var chatResponses: [String: Envelope] = [:]
@@ -310,6 +312,7 @@ final class MockCLI: CLIRunner, @unchecked Sendable {
         record(CLIArgs.full(args, host: host))
         if let response = lock.withLock({ chatResponses[args.first ?? ""] }) { return response }
         var names = Self.fixtureNames(args)
+        if args.first == "search" { names = [lock.withLock { searchFixture }] }
         if args.first == "transcript" {
             names = [lock.withLock { transcriptFixture }]
             if args.contains("--before") { names = ["transcript-earlier"] }

@@ -11,17 +11,21 @@ struct UnitWorkspace: View {
             if terminalMode { TerminalPane(term: term) }
             else { ChatPane(term: term, chat: store.chat) }
         }
-        .task(id: "\(term.id)|\(terminalMode)|\(store.chatVisible)|\(store.termGeneration)") {
+        .task(id: "\(term.id)|\(terminalMode)|\(store.chatVisible)|\(store.termGeneration)|\(store.historyHit?.id ?? "")") {
             guard !Task.isCancelled, store.terminal?.id == term.id else { return }
             store.chat.close()
             guard store.chatVisible else { return }
+            if let hit = store.historyHit, hit.host == term.host, hit.unit == term.target, !terminalMode {
+                await store.chat.showHit(hit, target: term, store: store)
+                return
+            }
             ensureSession()
             guard !Task.isCancelled, store.terminal?.id == term.id, !terminalMode, store.chatVisible else { return }
             await store.chat.open(term, store: store)
             await store.chat.readDialog(term, blocked: unit?.blocked, store: store)
         }
         .task(id: unit?.blocked?.fingerprint) {
-            guard !terminalMode else { return }
+            guard !terminalMode, store.historyHit == nil else { return }
             await store.chat.readDialog(term, blocked: unit?.blocked, store: store)
         }
         .onDisappear { if store.terminal?.id == term.id { store.chat.close() } }
@@ -59,11 +63,31 @@ struct ChatPane: View {
     }
     private var proposals: [(String, Decision)] { store.decisions.filter { $0.1.action?.kind == "host.add" && $0.1.asker?.unit == term.target && $0.0 == term.host } }
     private var unit: Unit? { store.units.first { $0.0 == term.host && $0.1.displayName == term.target }?.1 }
+    private var liveUnit: Bool { store.units.contains { $0.0 == term.host && $0.1.displayName == term.target } }
     private var activity: String? { store.units.first { $0.0 == term.host && $0.1.displayName == term.target }?.1.activity }
 
     var body: some View {
         GeometryReader { geometry in
             VStack(spacing: 0) {
+                if chat.find.open { ConversationFindBar(term: term, find: chat.find) }
+                if chat.contextSession != nil {
+                    HStack {
+                        Text("Earlier conversation · read only").textStyle(.caption).foregroundStyle(P.text3)
+                        Spacer()
+                        AButton(liveUnit ? "Return to latest" : "Close history", kind: .quiet, size: .sm) {
+                            if liveUnit { Task { await chat.latest(term, store: store) } } else { store.closeTerminal() }
+                        }
+                    }.padding(.horizontal, Space.x24).padding(.vertical, Space.x4)
+                    if let failure = chat.failure {
+                        ErrorBlock(message: failure.error?.message ?? "Could not load this history match", hint: failure.error?.hint ?? "Search again to refresh this anchor.", command: "airship " + Shell.join(CLIArgs.full(chat.command, host: term.host)), retry: {
+                            if let hit = store.historyHit { Task { await chat.showHit(hit, target: term, store: store) } }
+                        }).padding(.horizontal, Space.x24)
+                    }
+                    if let hit = store.historyHit, !chat.history.items.contains(where: { $0.id == hit.event_id && !FindText.ranges(FindText.content($0.event), chat.find.query).isEmpty }) {
+                        Text(FindText.snippet(hit, query: chat.find.query)).textStyle(.small).foregroundStyle(P.text2)
+                            .lineLimit(3).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, Space.x24).padding(.vertical, Space.x4)
+                    }
+                }
                 ScrollViewReader { proxy in
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 0) {
@@ -81,7 +105,7 @@ struct ChatPane: View {
                                 }.frame(maxWidth: .infinity, minHeight: 200, alignment: .center).padding(.top, 32)
                             }
                             ForEach(chat.history.items) { item in
-                                ChatEventRow(item: item, expandedByDefault: store.chatPreviewExpanded) {
+                                ChatEventRow(item: item, expandedByDefault: store.chatPreviewExpanded, findQuery: chat.find.open ? chat.find.query : "", currentMatch: chat.find.open && chat.find.current?.event == item.id ? chat.find.current?.range : nil) {
                                     Task { await chat.full(item.event, target: term, store: store) }
                                 }.equatable().padding(.bottom, Space.scaled(item.event.kind == "tool" ? 6 : item.event.kind == "thinking" ? 8 : 24)).id(item.id)
                             }
@@ -128,8 +152,13 @@ struct ChatPane: View {
                     }
                     .onChange(of: chat.history.revision) { _, _ in
                         chat.observeQueue(chat.queue(unit), target: term)
-                        if store.mock, let anchor = store.chatPreviewAnchor {
-                            position.scrollTo(id: anchor, anchor: .top)
+                        chat.find.update(chat.history.items)
+                        if let anchor = chat.contextAnchor {
+                            DispatchQueue.main.async { if chat.contextAnchor == anchor { proxy.scrollTo(anchor, anchor: .top); chat.contextAnchor = nil } }
+                        }
+                        else if store.mock, let anchor = store.chatPreviewAnchor {
+                            chat.history.browsing = true
+                            DispatchQueue.main.async { proxy.scrollTo(anchor, anchor: .top) }
                         } else if !chat.history.browsing {
                             Task { @MainActor in
                                 await Task.yield()
@@ -138,21 +167,27 @@ struct ChatPane: View {
                             }
                         }
                     }
+                    .onChange(of: chat.find.revision) { _, _ in
+                        if let match = chat.find.current {
+                            chat.history.browsing = true
+                            DispatchQueue.main.async { if chat.find.current == match { proxy.scrollTo(match.event, anchor: .top) } }
+                        }
+                    }
                     .onReceive(NotificationCenter.default.publisher(for: .airshipChatAction)) { note in
                         guard let id = note.object as? ShortcutID else { return }
                         if id == .chatEarlier { page(proxy) }
                         if id == .chatLatest { Task { await chat.latest(term, store: store); position.scrollTo(edge: .bottom) } }
                     }
                     .overlay(alignment: .bottom) {
-                        if chat.history.browsing {
+                        if chat.history.browsing && chat.contextSession == nil {
                             AButton("Jump to latest" + (chat.history.pending > 0 ? " · \(chat.history.pending)" : ""), kind: .secondary, size: .sm, help: Shortcuts.help("Jump to latest", .chatLatest)) {
                                 Task { await chat.latest(term, store: store); position.scrollTo(edge: .bottom) }
                             }.padding(.bottom, 8)
                         }
                     }
                 }
-                dock(noticeLimit: max(100, geometry.size.height - promptHeight - 110 - (working ? 36 : 0)), popupLimit: max(80, min(300, geometry.size.height - promptHeight - 120)))
-                    .layoutPriority(1)
+                if chat.contextSession == nil { dock(noticeLimit: max(100, geometry.size.height - promptHeight - 110 - (working ? 36 : 0)), popupLimit: max(80, min(300, geometry.size.height - promptHeight - 120)))
+                    .layoutPriority(1) }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -321,13 +356,16 @@ struct ChatEventRow: View, Equatable {
     let item: ChatItem
     var expandedByDefault = false
     var onFull: () -> Void = {}
+    var findQuery = ""
+    var currentMatch: NSRange?
     @State private var outputWidth: CGFloat = 300
     @State private var expanded: Bool
-    init(item: ChatItem, expandedByDefault: Bool = false, onFull: @escaping () -> Void = {}) {
+    init(item: ChatItem, expandedByDefault: Bool = false, findQuery: String = "", currentMatch: NSRange? = nil, onFull: @escaping () -> Void = {}) {
+        self.findQuery = findQuery; self.currentMatch = currentMatch
         self.item = item; self.expandedByDefault = expandedByDefault; self.onFull = onFull
         _expanded = State(initialValue: expandedByDefault && item.event.tool?.category == "edit")
     }
-    static func == (lhs: Self, rhs: Self) -> Bool { lhs.item == rhs.item && lhs.expandedByDefault == rhs.expandedByDefault }
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.item == rhs.item && lhs.expandedByDefault == rhs.expandedByDefault && lhs.findQuery == rhs.findQuery && lhs.currentMatch == rhs.currentMatch }
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             switch item.event.kind {
@@ -336,7 +374,7 @@ struct ChatEventRow: View, Equatable {
                     Spacer(minLength: 64)
                     VStack(alignment: .leading, spacing: 6) {
                         if let text = item.event.text, !text.isEmpty {
-                            Text(text).font(.appSystem(size: 14)).lineSpacing(Space.x4).textSelection(.enabled).foregroundStyle(P.text)
+                            Text(FindText.highlighted(text, query: findQuery, current: currentMatch)).font(.appSystem(size: 14)).lineSpacing(Space.x4).textSelection(.enabled).foregroundStyle(P.text)
                         }
                         if let attachments = item.event.attachments, !attachments.isEmpty { SentAttachments(items: attachments) }
                     }.padding(.horizontal, 16).padding(.vertical, 12)
@@ -345,27 +383,37 @@ struct ChatEventRow: View, Equatable {
             case "thinking":
                 VStack(alignment: .leading, spacing: 8) {
                     AButton(expanded ? "Hide thinking" : "Thinking", kind: .quiet, size: .sm, glyph: expanded ? .chevronDown : .chevronRight) { expanded.toggle() }
-                    if expanded { MarkdownBlocks(blocks: item.blocks).foregroundStyle(P.text2) }
+                    if expanded || currentMatch != nil { MarkdownBlocks(blocks: item.blocks, findQuery: findQuery, activeOccurrence: activeOccurrence).foregroundStyle(P.text2) }
                 }
             case "tool": tool
             case "notice":
                 HStack(spacing: 12) {
                     Rectangle().fill(P.border).frame(height: 1)
-                    Text(item.event.text ?? "Session updated").textStyle(.caption).foregroundStyle(P.text3).fixedSize(horizontal: false, vertical: true)
+                    Text(FindText.highlighted(item.event.text ?? "Session updated", query: findQuery, current: currentMatch)).textStyle(.caption).foregroundStyle(P.text3).fixedSize(horizontal: false, vertical: true)
                     Rectangle().fill(P.border).frame(height: 1)
                 }.padding(.vertical, 4)
             default:
-                MarkdownBlocks(blocks: item.blocks)
+                MarkdownBlocks(blocks: item.blocks, findQuery: findQuery, activeOccurrence: activeOccurrence)
             }
             if item.event.truncated == true { AButton("Load full message", kind: .quiet, size: .sm, action: onFull) }
         }
     }
+    private var activeOccurrence: Int? { currentMatch.flatMap { FindText.ranges(FindText.content(item.event), findQuery).firstIndex(of: $0) } }
+    private func fieldHighlight(_ value: String, offset: Int) -> AttributedString {
+        let local = currentMatch.flatMap { match -> NSRange? in
+            let start = match.location - offset
+            return start >= 0 && start + match.length <= (value as NSString).length ? NSRange(location: start, length: match.length) : nil
+        }
+        return FindText.highlighted(value, query: findQuery, current: local)
+    }
+    private var toolTitle: String { item.event.tool?.title ?? item.event.tool?.name ?? "Tool call" }
+    private var toolOutputOffset: Int { (toolTitle as NSString).length + 1 }
     private var tool: some View {
         VStack(alignment: .leading, spacing: 0) {
             Button { store.chat.selectedToolID = item.id; expanded.toggle() } label: {
                 HStack(spacing: 10) {
                     Image(systemName: toolGlyph).font(.appSystem(size: 12)).foregroundStyle(P.text3).frame(width: 16)
-                    Text(item.event.tool?.title ?? item.event.tool?.name ?? "Tool call").font(.appSystem(size: 12, design: .monospaced)).foregroundStyle(P.text2).lineLimit(1).truncationMode(.middle)
+                    Text(fieldHighlight(toolTitle, offset: 0)).font(.appSystem(size: 12, design: .monospaced)).foregroundStyle(P.text2).lineLimit(1).truncationMode(.middle)
                     Spacer(minLength: 4)
                     Text(toolStatus).textStyle(.caption).foregroundStyle(item.event.tool?.status == "error" ? P.badFg : P.text3)
                     GlyphView(glyph: expanded ? .chevronDown : .chevronRight, size: .sm).foregroundStyle(P.text3)
@@ -381,13 +429,13 @@ struct ChatEventRow: View, Equatable {
             .onReceive(NotificationCenter.default.publisher(for: .airshipChatAction)) { note in
                 if note.object as? ShortcutID == .toolToggle, store.chat.selectedToolID == item.id { expanded.toggle() }
             }
-            if expanded {
+            if expanded || currentMatch != nil {
                 VStack(alignment: .leading, spacing: 0) {
                     if !item.diff.isEmpty {
                         ScrollView(.horizontal) {
                             VStack(alignment: .leading, spacing: 0) {
                                 ForEach(Array(item.diff.enumerated()), id: \.offset) { _, line in
-                                    Text(line.isEmpty ? " " : line).font(.appSystem(size: 11, design: .monospaced)).textSelection(.enabled)
+                                    Text(FindText.highlighted(line.isEmpty ? " " : line, query: findQuery)).font(.appSystem(size: 11, design: .monospaced)).textSelection(.enabled)
                                         .foregroundStyle(addition(line) ? P.okFg : removal(line) ? P.badFg : P.text2)
                                         .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.vertical, 2)
                                         .background(addition(line) ? P.okSoft : removal(line) ? P.badSoft : P.inset)
@@ -396,7 +444,7 @@ struct ChatEventRow: View, Equatable {
                         }
                     }
                     if let output = item.event.tool?.result?.text, !output.isEmpty {
-                        ScrollView(.horizontal) { Text(output).font(.appSystem(size: 11, design: .monospaced)).foregroundStyle(P.text2).textSelection(.enabled).padding(12) }
+                        ScrollView(.horizontal) { Text(fieldHighlight(output, offset: toolOutputOffset)).font(.appSystem(size: 11, design: .monospaced)).foregroundStyle(P.text2).textSelection(.enabled).padding(12) }
                     }
                     HStack {
                         Text(item.event.tool?.name ?? "Tool").textStyle(.caption).foregroundStyle(P.text3)
@@ -423,6 +471,11 @@ struct ChatEventRow: View, Equatable {
 
 struct MarkdownBlocks: View {
     let blocks: [ChatBlock]
+    var findQuery = ""
+    var activeOccurrence: Int?
+    private func active(_ block: ChatBlock) -> Int? {
+        activeOccurrence.map { $0 - blocks.prefix { $0.id != block.id }.reduce(0) { $0 + FindText.ranges(String($1.rich.characters), findQuery).count } }
+    }
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             ForEach(blocks) { block in
@@ -434,11 +487,11 @@ struct MarkdownBlocks: View {
                             AButton("Copy code", kind: .quiet, size: .sm) { copyText(block.text) }
                         }.padding(.horizontal, 12).padding(.vertical, 4)
                         ScrollView(.horizontal) {
-                            Text(block.text).font(.appSystem(size: 12, design: .monospaced)).foregroundStyle(P.text).textSelection(.enabled).padding(12)
+                            Text(FindText.highlighted(AttributedString(block.text), query: findQuery, active: active(block))).font(.appSystem(size: 12, design: .monospaced)).foregroundStyle(P.text).textSelection(.enabled).padding(12)
                         }
                     }.background(P.inset, in: RoundedRectangle(cornerRadius: 8)).stroked(P.border, radius: 8)
                 } else {
-                    Text(AType.richText(block.rich)).font(.appSystem(size: block.kind == "h1" ? 21 : block.kind == "h2" ? 17 : block.kind == "h3" ? 15 : 14, weight: block.kind.hasPrefix("h") ? .semibold : .regular))
+                    Text(FindText.highlighted(AType.richText(block.rich), query: findQuery, active: active(block))).font(.appSystem(size: block.kind == "h1" ? 21 : block.kind == "h2" ? 17 : block.kind == "h3" ? 15 : 14, weight: block.kind.hasPrefix("h") ? .semibold : .regular))
                         .lineSpacing(Space.scaled(5)).foregroundStyle(P.text).tint(P.accentText).textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
                 }

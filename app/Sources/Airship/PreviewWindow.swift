@@ -170,7 +170,31 @@ import AppKit
                 }
             }) { s in AnyView(AttachmentPreviewRoot(sent: state == "sent").environment(s)) }
         }
-        return signInScreens + blockedScreens + commandScreens + chatWorkScreens + attachmentScreens + [
+        let findScreens: [Screen] = ["zero", "one", "many", "earlier", "loading", "error"].map { state in
+            Screen(name: "chat-find-" + state, kind: .window, note: "Synthetic conversation find: " + state, prepare: { s in
+                openUnit(s, "build-auth")
+                s.findPreview = state
+                // Matching previews follow the real find navigation; only zero matches need a reading anchor.
+                s.chatPreviewAnchor = state == "zero" ? "event-111" : nil
+            }) { s in AnyView(RootView().environment(s)) }
+        }
+        let searchScreens: [Screen] = ["results", "empty", "loading", "error", "indexing"].map { state in
+            Screen(name: "history-search-" + state, kind: .sheet(.wide), note: "Synthetic cross-conversation search: " + state, prepare: { s in
+                s.historySearch.query = "retry"
+                if state == "loading" { s.historySearch.loading = true }
+                else {
+                    (s.cli as? MockCLI)?.useSearchFixture(state == "results" ? "search" : "search-" + state)
+                    await s.historySearch.run(store: s)
+                }
+            }) { s in AnyView(HistorySearchSheet(search: s.historySearch).environment(s)) }
+        }
+        let staticScreens: [Screen] = [
+            Screen(name: "chat-find-context", kind: .window, note: "Read-only historical anchor with native message formatting", prepare: { s in
+                s.chat.find.query = "retry"
+                s.openHistoryHit(HistoryHit(host: "studio", unit: "build-auth", session_id: "synthetic-session", event_id: "event-115", ts: nil, snippet: "Updated the retry boundary."))
+                if let i = s.frames["studio"]?.units?.firstIndex(where: { $0.displayName == "build-auth" }) { s.frames["studio"]?.units?[i].activity = "working" }
+                s.chat.draft = "Keep the live conversation draft."
+            }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "sidebar-narrow", kind: .window, note: "Long remote unit names, selected Chat and Explorer at narrow width", prepare: { s in
                 let dir = explorerTree()
                 for host in s.hosts {
@@ -445,10 +469,14 @@ import AppKit
                     LoadingBlock(delay: 0, inset: false)
                 }.padding(Space.x24).frame(maxWidth: .infinity, alignment: .leading).background(P.canvas))
             },
-        ] + AppThemes.all.flatMap { theme in
+        ]
+        let themeScreens: [Screen] = AppThemes.all.flatMap { theme -> [Screen] in
             [Screen(name: "theme-\(theme.id)-main", kind: .window, note: "\(theme.name) · inbox", prepare: { _ in ThemeState.shared.choose(theme.id) }) { s in AnyView(RootView().environment(s)) },
              Screen(name: "theme-\(theme.id)-terminal", kind: .window, note: "\(theme.name) · Ghostty palette", settle: 3.5, prepare: { s in ThemeState.shared.choose(theme.id); openUnit(s, "planner") }) { s in AnyView(RootView().environment(s)) }]
         }
+        // Grouped sums keep this closure within the type checker's budget.
+        let featureScreens: [Screen] = commandScreens + chatWorkScreens + attachmentScreens + findScreens + searchScreens
+        return signInScreens + blockedScreens + featureScreens + staticScreens + themeScreens
     }()
 
     static func screen(named name: String) -> Screen? { screens.first { $0.name == name } }
@@ -633,6 +661,7 @@ import AppKit
                         "highContrast": env["AIRSHIP_PREVIEW_CONTRAST"] == "high", "accessibilityContrast": NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast, "tourStep": GuidedTour.shared.step ?? -1,
                         "paletteOpen": store.paletteOpen, "settingsTab": store.settingsTab, "terminal": store.terminal?.target ?? "", "views": views,
                         "chatAttachments": store.chat.draftAttachments.map { ["id": $0.id, "path": $0.path, "name": $0.name, "size": String($0.size), "kind": $0.kind, "lines": $0.lines] },
+                        "historySearchOpen": store.sheet?.id == "historySearch", "filterText": ShellState.shared.filterText, "findOpen": store.chat.find.open, "findQuery": store.chat.find.query, "findCount": store.chat.find.matches.count, "findSelected": store.chat.find.selected,
                         "chatDraft": store.chat.draft, "chatBrowsing": store.chat.history.browsing,
                         "slashSelected": store.chat.composerCommands.selected,
                         "slashDismissed": store.chat.composerCommands.dismissed ?? "",

@@ -189,10 +189,25 @@ def transcripts():
 
 
 
+def search_fixtures():
+    rows = [{"host":host,"unit":unit,"session_id":"synthetic-session","event_id":"event-115","ts":-1800,
+             "runtime":"claude","snippet":text,"ranges":[[text.lower().index("retry"),text.lower().index("retry")+5]]}
+            for host,unit,text in [("studio","build-auth","Keep the retry boundary small. Cancellation stays with the caller."),
+                                   ("studio","build-auth","The earlier retry decision: preserve the original error after three attempts."),
+                                   ("box-a","planner","Run the retry regression check before changing the request flow.")]]
+    # Distinct anchors for synthetic grouped results.
+    for index,row in enumerate(rows): row["event_id"] = "event-" + str(115-index)
+    write("search", {"results":rows,"before":"synthetic-next","cursor":"synthetic-page","complete":True,"warnings":[]}, command="search")
+    write("search-empty", {"results":[],"before":None,"cursor":"synthetic-page","complete":True,"warnings":[]}, command="search")
+    write("search-indexing", {"results":[],"before":"synthetic-continue","cursor":"synthetic-page","complete":False,"warnings":[]}, command="search")
+    (ROOT / "search-error.json").write_text(json.dumps({"schema":"airship/v1","ok":False,"command":"search","error":{"kind":"unreachable","code":"unreachable","message":"Could not reach the history host","hint":"Check the host connection, then retry."}})+"\n")
+
+
 if __name__ == "__main__":
     generate()
     usage_fixtures()
     transcripts()
+    search_fixtures()
     sys.path.insert(0, str(ROOT.parents[1]))
     from airship.install.host_setup import setup_prompt
     write("host-setup-prompt", setup_prompt(), command="host setup-prompt")

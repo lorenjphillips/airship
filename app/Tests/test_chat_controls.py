@@ -36,5 +36,12 @@ class ChatControlTests(unittest.TestCase):
         self.assertEqual(sends[0][sends[0].index('--text') + 1], 'Then review the remaining changes.')
         self.assertEqual(trace['chatDraft'], '')
 
+    def test_historical_context_keeps_live_turn_controls_inert(self):
+        trace = self.trace('chat-find-context', 'ctrl+shift+cmd+.,cmd+return')
+        self.assertEqual(trace['chatDraft'], 'Keep the live conversation draft.')
+        self.assertTrue(trace['findOpen'])
+        self.assertFalse(trace['terminalMode'])
+        self.assertFalse(any(call and call[0] in {'interrupt', 'send', 'queue'} for call in trace['mockCalls']))
+
 
 if __name__ == '__main__': unittest.main()

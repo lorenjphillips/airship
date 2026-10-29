@@ -1,0 +1,13 @@
+{
+  "schema": "airship/v1",
+  "ok": true,
+  "command": "search",
+  "data": {
+    "results": [],
+    "before": null,
+    "cursor": "synthetic-page",
+    "complete": true,
+    "warnings": []
+  },
+  "warnings": []
+}
