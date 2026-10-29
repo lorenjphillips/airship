@@ -52,6 +52,8 @@ class RuntimeCaps(JsonMixin):
     custom_providers: bool = False
     provider_wire_apis: tuple[str, ...] = ("responses",)
     interrupt: bool = False
+    file_references: bool = False
+    image_references: bool = False
 
 
 @dataclass(slots=True)
@@ -163,6 +165,7 @@ class Runtime(Protocol):
     def refresh_text(self, request: str) -> str: ...
     def clear_text(self) -> str: ...
     def send(self, server: "Server", pane: str, text: str) -> None: ...
+    def attachment_text(self, text: str, attachments: list[dict]) -> str: ...
     def submitted(self, server: "Server", pane: str, state: dict, t0: float) -> bool: ...
     def interrupt(self, server: "Server", pane: str) -> None: ...
 
@@ -184,7 +187,7 @@ PROTOCOL_METHODS: tuple[str, ...] = (
     "detect", "probe", "roster", "commands", "context_window", "observed_window", "efforts", "permission_argv",
     "launch", "resume", "parse_exec_line", "session_id", "transcript", "hook_settings",
     "transcript_source", "transcript_parser", "normalize_hook", "hook_response", "observe", "blocked", "dialog_key", "idle_reason", "ready_for_input",
-    "ctx_tokens", "refresh_text", "clear_text", "send", "submitted", "interrupt", "session_ref",
+    "ctx_tokens", "refresh_text", "clear_text", "send", "attachment_text", "submitted", "interrupt", "session_ref",
     "session_quiescent", "export_session", "import_session", "carry_strategy", "verify_resumed",
     "verify_session_files", "last_step", "parse_observed",
 )

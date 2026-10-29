@@ -391,7 +391,7 @@ The window's native **inspector** column (`.inspector`, min 200, ideal 260, max 
 
 Use the same `.sidebar` List, 32 pt row height, 13 pt labels, 11 pt secondary text and semibold root header as the leading source list. Neutral selection and contrast-aware outlines come from `ASidebarRow`. Child rows indent 16 pt; disclosure controls trail, matching host/unit disclosures. The root header offers Show Hidden Files and Reveal the Unit’s Folder. Files and folders retain functional symbols, middle truncation and native selection, including multiple selection. The local unit folder carries the unit name when space permits; narrow rows keep the filename and expose unit context in help. Root, files and context actions follow app.md §11.3.
 
-Explorer, conversation and composer accept file/folder batches. Explorer routes to the visible Chat or Terminal mode; its footer states the destination. An accent outline and short destination label mark a drop target; Terminal draws an accent outline. Chat appends quoted path mentions to the existing draft. Remote paths appear only after upload completes; inline caption progress and failures use theme tokens, with message, hint and a copyable command. Switching units never inserts into the new selection. Keep composer integration limited to the shared drop modifier, native text-view URL interception and inline transfer feedback.
+Explorer, conversation and composer accept file batches; Terminal also accepts folders. Explorer routes to the visible Chat or Terminal mode; its footer states the destination. An accent outline and short destination label mark a drop target; Terminal draws an accent outline. Chat stages typed attachment chips in the existing draft, with upload progress on Send. Terminal inserts remote paths only after upload completes. Inline progress and failures use theme tokens, with message, hint and a copyable command. Switching units never inserts into the new selection. Keep composer integration limited to the shared drop modifier, native text-view URL interception and inline transfer feedback.
 
 ---
 
@@ -865,3 +865,21 @@ chat-queue-1/3/many cover the feature at both sizes and contrasts.
 
 Delivered queue ids acknowledged in the native transcript are retained in the conversation’s local
 preferences, so paging, bounded history eviction and relaunch do not resurface delivered queue rows.
+
+## 17. Composer attachments
+
+`DesignSystem/AttachmentChips.swift` draws typed draft attachments in a 32 pt bounded strip
+above the native text editor (28 pt single-line chips, 4 pt gaps, 6 pt continuous corners,
+`inset` fill and contrast-aware `borderStrong`). Names truncate with full paths in help;
+11 pt metadata shows file size or an explicit Uploading/Retry/Unsupported state. Images use
+20 pt local thumbnails. Remove uses the shared 24 pt icon control; the paperclip uses the
+existing 28 pt icon button in the footer. Text-file names open a compact range popover using
+AField and shared buttons. Keep all attachment controls keyboard-focusable and label every
+remove action with its file name. No modal alerts or new colors.
+
+Sent-message chips use 24 pt height, functional file/image glyph, name and size. A narrow
+bubble falls back to a compact count/names with full paths in help. Queue rows retain their
+28 pt height and add one quiet attachment count. Errors use the bounded composer notice
+area with message/hint/copy command, and failed files remain in the draft. All ten themes and
+Increase Contrast use identical geometry. Controls-states includes an attachment specimen.
+Preview `chat-attach-empty/file/many/failed/unsupported/queued/uploading/sent/range` at both sizes.

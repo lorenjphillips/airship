@@ -5,6 +5,8 @@ Runtime-specific behaviour stays behind the adapter contract.
 
 from __future__ import annotations
 
+import json
+
 
 import re
 from typing import TYPE_CHECKING
@@ -30,7 +32,7 @@ class Stub(_Claude):
     """The `stub` runtime adapter (runtimes.md)."""
 
     name = "stub"
-    caps = RuntimeCaps(interrupt=True, hooks=True, session_id_at_launch=True, refresh_mode="handoff", exec_mode=True, idle_resume=True, roster_source="native", custom_providers=True, provider_wire_apis=("chat", "responses"))
+    caps = RuntimeCaps(file_references=True, image_references=True, interrupt=True, hooks=True, session_id_at_launch=True, refresh_mode="handoff", exec_mode=True, idle_resume=True, roster_source="native", custom_providers=True, provider_wire_apis=("chat", "responses"))
     min_version = "1"
     blocking_screens: dict[str, list[re.Pattern]] = _Claude.blocking_screens
 
@@ -161,6 +163,15 @@ class Stub(_Claude):
 
     def clear_text(self) -> str:
         return super().clear_text()
+
+    def attachment_text(self, text: str, attachments: list[dict]) -> str:
+        lines = ['Read the attached host files.']
+        for item in attachments:
+            reference = '@' + json.dumps(item['host_path'], ensure_ascii=False)
+            if item.get('line_start'):
+                reference += f" (lines {item['line_start']}–{item['line_end']}, inclusive)"
+            lines.append(reference)
+        return text + ('\n\n' if text else '') + '\n'.join(lines)
 
     def send(self, server: "Server", pane: str, text: str) -> None:
         return super().send(server, pane, text)

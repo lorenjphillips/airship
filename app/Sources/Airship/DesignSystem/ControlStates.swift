@@ -3,7 +3,7 @@ import SwiftUI
 /// Compact interaction matrix, captured without moving the pointer or stealing keyboard focus.
 struct ControlStatesPreview: View {
     private let states: [(String, APreviewState)] = [("Rest", .normal), ("Hover", .hover), ("Pressed", .pressed), ("Disabled", .normal), ("Keyboard", .focus)]
-    private let rows = ["Zoom", "Primary", "Secondary", "Ghost", "Destructive", "Icon", "Field", "Multiline", "Select", "Tabs", "Switch", "Checkbox", "Radio", "Disclosure", "Count", "Session", "Chat mode", "Prompt", "Interrupt", "Queue edit", "Slash row", "File drop", "Choice", "Deny", "Tool", "Recommend", "Setup agent", "Usage", "API key", "Provider"]
+    private let rows = ["Zoom", "Primary", "Secondary", "Ghost", "Destructive", "Icon", "Field", "Multiline", "Select", "Tabs", "Switch", "Checkbox", "Radio", "Disclosure", "Count", "Session", "Chat mode", "Prompt", "Interrupt", "Queue edit", "Attachment", "Slash row", "File drop", "Choice", "Deny", "Tool", "Recommend", "Setup agent", "Usage", "API key", "Provider"]
     var body: some View {
         VStack(alignment: .leading, spacing: Space.x16) {
             Text("Controls").textStyle(.title).foregroundStyle(P.text)
@@ -27,6 +27,7 @@ struct ControlStatesPreview: View {
         switch row {
         case "Zoom": AStepper(value: .constant(Double(ZoomState.shared.level)), range: -2...4, format: { _ in ZoomState.shared.percentage })
         case "Interrupt": AButton("Interrupt", kind: .secondary, size: .sm, help: Shortcuts.help("Interrupt turn", .interruptTurn)) {}
+        case "Attachment": SentAttachments(items: [ChatAttachment(name: "notes.md", size: 2418, kind: "file")])
         case "Queue edit": AIconButton("pencil", size: .sm, help: "Edit queued message") {}
         case "Usage": AButton("Usage · 94%", kind: .quiet, size: .sm) {}
         case "API key": ASecretField(text: .constant(""))

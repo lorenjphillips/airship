@@ -1,0 +1,115 @@
+import SwiftUI
+import AppKit
+
+struct ComposerAttachments: View {
+    @Bindable var chat: ChatSession
+    var support: AttachmentSupport?
+    var body: some View {
+        if !chat.draftAttachments.isEmpty {
+            ScrollView(.horizontal) {
+                HStack(spacing: 4) {
+                    ForEach(chat.draftAttachments) { item in
+                        DraftAttachmentChip(item: item, busy: chat.sending,
+                                            failed: chat.sendFailure != nil || chat.attachmentFailure != nil,
+                                            unsupported: support?.files == false || (item.kind == "image" && support?.images == false)) { start, end in
+                            guard let index = chat.draftAttachments.firstIndex(where: { $0.id == item.id }) else { return }
+                            chat.draftAttachments[index].lineStart = start; chat.draftAttachments[index].lineEnd = end
+                        } remove: {
+                            chat.draftAttachments.removeAll { $0.id == item.id }
+                            chat.attachmentFailure = nil
+                        }
+                    }
+                }.padding(2)
+            }.frame(height: 32).padding(.horizontal, 10).padding(.top, 6)
+        }
+    }
+}
+
+private struct DraftAttachmentChip: View {
+    let item: DraftAttachment
+    let busy: Bool
+    let failed: Bool
+    let unsupported: Bool
+    let setRange: (Int?, Int?) -> Void
+    let remove: () -> Void
+    @State private var rangeOpen = false
+    @State private var range = ""
+    private var validRange: [Int]? {
+        let tokens = range.split(separator: ":", omittingEmptySubsequences: false)
+        guard tokens.count == 2, let start = Int(tokens[0]), let end = Int(tokens[1]), start > 0, end >= start else { return nil }
+        return [start, end]
+    }
+    var body: some View {
+        HStack(spacing: 4) {
+            if let data = item.thumbnail, let image = NSImage(data: data) {
+                Image(nsImage: image).resizable().scaledToFill().frame(width: 20, height: 20).clipShape(RoundedRectangle(cornerRadius: 3)).accessibilityHidden(true)
+            }
+            if item.kind == "image" || item.path.lowercased().hasSuffix(".pdf") {
+                Text(item.name).textStyle(.captionMedium).foregroundStyle(P.text2).lineLimit(1).truncationMode(.middle).frame(maxWidth: 160).help(item.path)
+            } else {
+                Button { range = item.lines; rangeOpen = true } label: {
+                    Text(item.name + (item.lines.isEmpty ? "" : " · \(item.lines)"))
+                        .textStyle(.captionMedium).lineLimit(1).truncationMode(.middle).frame(maxWidth: 160)
+                }.buttonStyle(AChatToolStyle()).disabled(busy).help(item.path + " · Choose a line range")
+                    .accessibilityLabel("Choose lines in \(item.name)")
+            }
+            Text(item.descriptor.sizeLabel).textStyle(.caption).foregroundStyle(P.text3).fixedSize()
+            if unsupported || busy || failed {
+                if busy { ProgressView().controlSize(.mini).frame(width: 12, height: 12) }
+                Text(unsupported ? "Unsupported" : busy ? "Uploading…" : "Retry")
+                    .textStyle(.caption).foregroundStyle(unsupported || failed ? P.badFg : P.text3).fixedSize()
+            }
+            AIconButton(.close, size: .sm, help: "Remove \(item.name)") { remove() }.disabled(busy)
+        }.padding(.leading, 4).background(P.inset, in: RoundedRectangle(cornerRadius: 6)).stroked(P.borderStrong, radius: 6)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("\(item.kind) attachment, \(item.name), \(item.descriptor.sizeLabel)\(unsupported ? ", unsupported runtime" : "")")
+        .popover(isPresented: $rangeOpen) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Lines in \(item.name)").textStyle(.heading).lineLimit(1)
+                AField("Range", text: $range, placeholder: "10:30 (inclusive)")
+                HStack {
+                    AButton("Whole file", kind: .quiet, size: .sm) { setRange(nil, nil); rangeOpen = false }
+                    AButton("Use range", kind: .secondary, size: .sm) {
+                        if let pair = validRange { setRange(pair[0], pair[1]); rangeOpen = false }
+                    }.disabled(validRange == nil)
+                }
+            }.padding(12).frame(width: 260)
+        }
+    }
+}
+
+struct SentAttachments: View {
+    let items: [ChatAttachment]
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 4) { ForEach(Array(items.enumerated()), id: \.offset) { _, item in chip(item) } }
+            Text("\(items.count) attachments · " + items.compactMap(\.name).joined(separator: ", "))
+                .textStyle(.caption).foregroundStyle(P.text2).lineLimit(1)
+                .help(items.compactMap(\.host_path).joined(separator: "\n"))
+        }.accessibilityLabel(items.map { "\($0.name ?? "File"), \($0.sizeLabel)" }.joined(separator: "; "))
+    }
+    private func chip(_ item: ChatAttachment) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: item.kind == "image" ? "photo" : "doc").accessibilityHidden(true)
+            Text(item.name ?? "Attachment").lineLimit(1).truncationMode(.middle)
+            Text(item.sizeLabel).foregroundStyle(P.text3)
+        }.textStyle(.caption).foregroundStyle(P.text2).padding(.horizontal, 6).frame(height: 24)
+            .background(P.surface, in: RoundedRectangle(cornerRadius: 4)).stroked(P.borderStrong, radius: 4)
+            .help(item.host_path ?? item.name ?? "Attachment")
+            .contextMenu { Button("Copy host path") { copyText(item.host_path ?? "") } }
+    }
+}
+
+struct QueueAttachments: View {
+    let items: [ChatAttachment]
+    @State private var open = false
+    var body: some View {
+        AButton("\(items.count) attached", kind: .quiet, size: .sm, help: items.compactMap(\.name).joined(separator: ", ")) { open.toggle() }
+            .accessibilityLabel("Show \(items.count) queued attachments")
+            .popover(isPresented: $open) {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(Array(items.enumerated()), id: \.offset) { _, item in SentAttachments(items: [item]) }
+                }.padding(8).frame(maxWidth: 300)
+            }
+    }
+}

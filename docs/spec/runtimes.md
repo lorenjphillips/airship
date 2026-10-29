@@ -984,3 +984,13 @@ markers always close the gate.
 `RuntimeCaps.interrupt` defaults to false. Adapters that support turn interruption opt in;
 `interrupt(server, pane)` must return within 10 seconds and must preserve the session.
 The CLI holds the input claim and checks the same live pane/session until working clears.
+
+### File-backed message context
+
+`RuntimeCaps.file_references` and `image_references` default false. `attachment_text(text,
+attachments)` formats typed host descriptors as native reference text before the normal `send`
+path. Claude Code requests Read for files/images, Codex requests file reads and `view_image`
+for images; the stub emits synthetic host references. Range metadata requests inclusive text
+lines. Capabilities describe host-reference delivery, not direct image-input injection. Existing
+TUI sessions are never restarted for startup-only image flags, and Airship never changes the
+host clipboard. Runtime/model tool permissions can still refuse a file/image read.

@@ -121,7 +121,7 @@ enum ShortcutID: String, CaseIterable {
     case filter, focusList, focusTerminal, unitN, hostN, nextUnit, previousUnit, nextDecision, previousDecision, acceptAll, copyCommand
     case fontBigger, fontSmaller, fontReset, escape, undoAction, tour, appearance, snoozeEvacuate
     // Conversation; plain keys remain local to the focused control.
-    case focusComposer, interruptTurn, chatSend, chatNewline, chatLatest, chatEarlier, toolToggle, copyLastReply, sessionNext, sessionPrevious
+    case attachFiles, focusComposer, interruptTurn, chatSend, chatNewline, chatLatest, chatEarlier, toolToggle, copyLastReply, sessionNext, sessionPrevious
     case slashOpen, slashNext, slashPrevious, slashComplete, slashClose
     case explorerOpen, explorerInsert, explorerCopy, explorerReveal, explorerHidden, explorerOrigin
     case usage, controlActivate, controlMenu, tourNext, tourBack, tourClose
@@ -180,6 +180,7 @@ enum Shortcuts {
         Shortcut(id: .slashClose, title: "Close Commands", chord: Chord("⎋", []), scope: .slash, bindsInMenu: false),
         Shortcut(id: .chatMode, title: "Switch Chat / Terminal", chord: Chord("J", [.command, .shift]), scope: .global, menu: .view),
         Shortcut(id: .focusComposer, title: "Focus Composer", chord: Chord("L", [.shift, .command]), scope: .global, menu: .go),
+        Shortcut(id: .attachFiles, title: "Attach files", chord: nil, scope: .controls, bindsInMenu: false, noKeyReason: "Composer attach button; Tab then Space. Paste files or images with the standard Paste command."),
         Shortcut(id: .interruptTurn, title: "Interrupt turn", chord: Chord(".", [.control, .shift, .command]), scope: .chat, bindsInMenu: false),
         Shortcut(id: .chatSend, title: "Send", chord: Chord("⏎"), scope: .chat, alternates: ["⏎"], bindsInMenu: false),
         Shortcut(id: .chatNewline, title: "New Line", chord: Chord("⏎", .shift), scope: .chat, bindsInMenu: false),

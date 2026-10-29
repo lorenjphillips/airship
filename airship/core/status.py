@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING
 from .. import VERSION, errors, inventory, paths, store, transport, util, runtimes
 from ..host import platform, server, tmux
 from ..model import Activity, Observation, Unit, PERMISSION_LABELS, PERMISSION_MODES
-from . import state, units, history, decisions, others, placement, models
+from . import attachments, state, units, history, decisions, others, placement, models
 from .activity import Poll, unit_activity
 
 if TYPE_CHECKING:
@@ -51,6 +51,11 @@ def unit_json(u: Unit, act: Activity, obs: Observation) -> dict:
     from .queue import _snapshot
     out["queue"] = _snapshot(st)
     out["interrupt_supported"] = bool(u.runtime and runtimes.get(u.runtime).caps.interrupt)
+    rt = runtimes.get(u.runtime) if u.runtime else None
+    out['attachment_support'] = {'files': bool(rt and rt.caps.file_references),
+                                 'images': bool(rt and rt.caps.image_references),
+                                 'delivery': 'host_reference', 'max_file_bytes': attachments.MAX_FILE,
+                                 'max_total_bytes': attachments.MAX_TOTAL, 'max_count': attachments.MAX_COUNT}
     out.pop("permission", None)
     if u.in_place:
         out["caps"]["refresh"] = out["caps"]["restart"] = False

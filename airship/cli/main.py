@@ -542,6 +542,9 @@ def _run(spec: catalog.CommandSpec, ns: argparse.Namespace, ctx: Ctx,
             runtimes.get(ns.runtime).sign_in_input(ns.code)
         _target_host(ctx, spec, ns)
         _decision_host(ctx, spec, ns)
+        if spec.path == ("send",):
+            from ..core import attachments
+            attachments._prepare(ctx, ns)
         if getattr(ns, "host", None) == "all" and getattr(ns, "aggregate_fields", None):
             return _aggregate(ctx, spec, ns), None
         remote = _route(ctx, spec, ns, _forward_argv(spec, ns))

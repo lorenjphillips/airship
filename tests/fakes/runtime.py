@@ -189,6 +189,9 @@ class FakeRuntime:
     def clear_text(self) -> str:
         return "/clear"
 
+    def attachment_text(self, text: str, attachments: list[dict]) -> str:
+        return text + '\n\n' + '\n'.join('@' + json.dumps(a['host_path']) for a in attachments)
+
     def send(self, server, pane: str, text: str) -> None:
         server.send_text(pane, text)
 

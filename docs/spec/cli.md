@@ -156,10 +156,10 @@ Each code belongs to exactly one kind. Tests assert the mapping.
 
 | Kind | Codes |
 |---|---|
-| `usage` | `bad_args`, `confirmation_required`, `operator_flag_required`, `as_required`, `invalid_effort`, `invalid_ctx_limit`, `invalid_name`, `invalid_ref`, `reserved_name`, `field_too_long`, `no_tty`, `unknown_key`, `invalid_value`, `role_requires_reparent`, `stub_disabled`, `config_invalid`, `config_version`, `upload_source_missing`, `invalid_provider` |
+| `usage` | `bad_args`, `confirmation_required`, `operator_flag_required`, `as_required`, `invalid_effort`, `invalid_ctx_limit`, `invalid_name`, `invalid_ref`, `reserved_name`, `field_too_long`, `no_tty`, `unknown_key`, `invalid_value`, `role_requires_reparent`, `stub_disabled`, `config_invalid`, `config_version`, `upload_source_missing`, `invalid_provider`, `attachment_source_missing`, `attachment_type_unsupported`, `attachment_range_invalid`, `attachment_changed` |
 | `not_found` | `unit_not_found`, `host_not_found`, `pane_not_found`, `decision_not_found`, `move_not_found`, `history_not_found`, `role_not_found`, `tier_not_found`, `runtime_not_installed`, `provider_not_found`, `queue_message_not_found` |
 | `not_ready` | `busy`, `dialog_open`, `draft_in_input`, `not_running`, `not_submitted`, `starting`, `refreshing`, `unit_moving`, `decision_moving`, `idle_timeout`, `blocked_wait`, `move_cancelled`, `dialog_changed`, `dialog_closed`, `dialog_unconfirmed`, `dialog_unanswerable`, `timeout`, `not_answered`, `sign_in_changed`, `queue_changed`, `queue_delivering`, `interrupt_timeout` |
-| `refused` | `operator_only`, `lane_cannot_ask`, `ask_cap`, `ask_cap_host`, `answer_forgery`, `outbox_full`, `not_managed`, `not_adoptable`, `permissions_exceed_host`, `needs_unattended`, `requirement_missing`, `role_refused`, `role_not_accepted`, `preflight_failed`, `single_host`, `past_freeze`, `nested_attach`, `protected_key`, `not_controller`, `version_skew`, `runtime_logged_out`, `exec_outside_runner`, `already_exists`, `already_answered`, `no_refresh_cap`, `host_has_units`, `units_running`, `upload_too_large`, `sign_in_unsupported`, `provider_unsupported`, `provider_key_missing`, `provider_secret_unavailable`, `provider_in_use`, `provider_request_failed`, `provider_unavailable`, `interrupt_unsupported` |
+| `refused` | `operator_only`, `lane_cannot_ask`, `ask_cap`, `ask_cap_host`, `answer_forgery`, `outbox_full`, `not_managed`, `not_adoptable`, `permissions_exceed_host`, `needs_unattended`, `requirement_missing`, `role_refused`, `role_not_accepted`, `preflight_failed`, `single_host`, `past_freeze`, `nested_attach`, `protected_key`, `not_controller`, `version_skew`, `runtime_logged_out`, `exec_outside_runner`, `already_exists`, `already_answered`, `no_refresh_cap`, `host_has_units`, `units_running`, `upload_too_large`, `sign_in_unsupported`, `provider_unsupported`, `provider_key_missing`, `provider_secret_unavailable`, `provider_in_use`, `provider_request_failed`, `provider_unavailable`, `interrupt_unsupported`, `attachment_too_large`, `attachment_upload_failed`, `attachments_unsupported`, `attachment_images_unsupported` |
 | `no_capacity` | `no_capacity` |
 | `unreachable` | `unreachable` |
 | `partial` | `partial`, `stale_hosts` |
@@ -347,7 +347,7 @@ Sessions
   adopt <pane> [--as NAME] [--role agent|orchestrator] [--in-place|--reparent]
                [--wait S] [--force]                                                    [W] remote  streaming(--wait)
   release <target>                                                                     [W] remote
-  send <target> (--text T | --file F | --stdin) [--queue] [--draft]                              [W] remote
+  send <target> (--text T | --file F | --stdin) [--queue] [--draft] [--attach PATH]... [--attach-range PATH:START:END]... [--attachment JSON]... [W] remote
   upload <file>… [--host ID]                                                           [W] controller
   attach <target> [--nest]                                                             [I]* remote(ssh -t)  (--dry-run prints the argv)
   stop <target>                                                                        [W] remote
@@ -1360,3 +1360,50 @@ has no slash-command listing API. Skills use native scope, plugin and enabled me
 user prompt metadata is shown only for older TUI versions. Runtime-local configuration may enable
 session-only features that a fresh metadata probe cannot observe; Terminal always provides the
 unit's authoritative interactive menu.
+
+## 14. Message attachments
+
+`send UNIT --text T --attach PATH [--attach PATH ...] [--queue]` attaches local files.
+`--file` continues to mean message text; it never uploads an attachment. An attachment-only
+message uses `--text ''`. `--attach-range PATH:START:END` requests an inclusive positive text
+line range; it may repeat. The composer exposes this through a file chip. Image/PDF ranges
+are refused. The path may contain colons; the last two components are the range.
+
+The invoking CLI validates every input and discovers the target runtime before uploading,
+then uses the existing `upload` path and forwards typed descriptors, never controller paths,
+to the unit host. Local uploads retain the original absolute file path. `--attachment JSON`
+accepts an already staged descriptor on the unit host; host validation is still mandatory.
+A forwarded invocation refuses unstaged `--attach` paths. No directory, device or socket is
+accepted; top-level file symlinks follow the existing upload behavior. Limits apply equally
+to local and remote targets: 10 attachments, 20 MiB per file, 50 MiB per message. Text/source
+files, PDF, PNG, JPEG, GIF and WebP are accepted; unknown binary formats and mismatched image
+headers are refused. Files with no extension must be UTF-8 text. A remote upload uses existing
+seven-day upload retention; local originals must remain available until delivery.
+
+Adapters advertise `RuntimeCaps.file_references` and `image_references` (default false), also
+exposed as `unit.attachment_support:{files,images,delivery,max_file_bytes,max_total_bytes,max_count}`.
+The current adapters deliver `host_reference` context through the same claim/ready gate and
+native text send: Claude Code requests Read on the host path; Codex requests its local-image
+tool for images. Tool/model permissions remain authoritative. This does not imply direct image
+input or guaranteed eager image loading. Startup-only image flags are not injected into a live
+TUI. No runtime restart, clipboard operation, direct API turn or permission change is performed.
+
+`send.data.attachments[]` and queue messages carry `{name,host_path,size,kind,host,delivery,sha256,
+line_start?,line_end?}`. `kind` is `file|image`, sizes are bytes, delivery is `host_reference`.
+The host validates type, size and SHA-256 again immediately before input. Edits/reorders preserve
+attachment descriptors. A missing/changed queued file keeps its pending row with `error` metadata
+and never touches the pane; cancel it and reattach to send a replacement. Unconfirmed submission
+retains the existing unknown-delivery behavior. Dry run validates local inputs, capabilities and
+the ready gate without uploading or writing; remote dry-run descriptors retain source paths
+as a plan, not delivered paths.
+
+The host retains at most 200 session-scoped attachment receipts. Transcript reads/follow join
+only an exact native user message and replace its generated reference suffix with the original
+message plus optional `attachments[]`. No optimistic feed row is created. Native messages outside
+this bounded receipt window retain their ordinary text references. Schemas: `send`, `queue`,
+`transcript`, `unit` and `status`.
+
+Errors: usage `attachment_source_missing`, `attachment_type_unsupported`,
+`attachment_range_invalid`, `attachment_changed`; refused `attachment_too_large`,
+`attachment_upload_failed`, `attachments_unsupported`, `attachment_images_unsupported`.
+Every failure retains a hint; the app keeps draft text/files and a copyable attempted command.

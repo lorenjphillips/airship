@@ -380,8 +380,8 @@ macOS charges privacy checks in a pane to the process that started its tmux serv
 - **⇧⌘E** (View › Show Explorer, the trailing toolbar toggle, the palette) opens a local file source beside Chat or Terminal. The native inspector is resizable (200–420 pt, ideal 260); the system remembers its width and the app remembers visibility. On macOS 26 it wraps the navigation structure to span the full trailing edge, with its toggle in the inspector toolbar. On macOS 15 it retains the detail's under-toolbar inspector. Compiler and availability guards isolate Tahoe behavior.
 - Explorer uses the sidebar's 32 pt rows, 13 pt labels, 11 pt secondary text and semibold headers, neutral rounded selection, 16 pt child indent and trailing disclosures. Native panel material owns Tahoe's rounded corners and Increase Contrast outlines. The leading sidebar loses its extra 8 pt horizontal safe-area inset on Tahoe; filter, selection and headers retain a common native gutter and 8 pt top clearance. macOS 15 keeps the original inset.
 - The local tree starts at home (or `/` for a local unit outside home). Ancestors of the local unit's folder expand; its selected row carries the unit name when space permits (always available in help). Hidden ancestors remain visible; Show Hidden Files reveals other hidden items except `.git` and `.DS_Store`. Expanded folders refresh every 3 s while visible. Click a trailing disclosure or use left/right arrows to expand/collapse; double-click opens files or toggles folders. Multiple selection supports grouped drags within the app.
-- Every row exports a file URL, including folders. Finder files/folders can be dropped onto Explorer, the conversation, the composer or Terminal. Explorer routes to the selected unit's visible mode. Its Insert Path in Session menu uses the same route. Explorer is a local file source; dropping onto it adds files to the unit rather than moving files into the tree.
-- Chat drops append readable `@"/path with spaces"` mentions to the composer, preserving the existing draft. Terminal drops retain shell escaping and the existing paste path. Neither drop submits a message or Return. Remote files first go through `airship upload <files…> --host H --json`; only a complete returned path list is inserted. The batch keeps drag order. A selection/mode change during upload never pastes into another unit or a hidden terminal; completed paths remain copyable for the original target.
+- Every row exports a file URL, including folders. Finder files can be dropped onto Explorer, the conversation, the composer or Terminal; Terminal also accepts folders. Chat refuses directories explicitly. Explorer routes to the selected unit's visible mode. Its Insert Path in Session menu uses the same route. Explorer is a local file source; dropping onto it adds files to the unit rather than moving files into the tree.
+- Chat drops stage typed local attachment chips in the existing draft and upload only as part of `send --attach`. Terminal drops retain shell escaping and the existing paste path: remote files first go through `airship upload <files…> --host H --json`, and only a complete returned path list is inserted. Neither drop submits a message or Return. The batch keeps drag order. A selection/mode change keeps Chat attachments in the original draft; Terminal never pastes into another unit or a hidden terminal, and completed paths remain copyable for the original target.
 - Drop targets show an accent outline and destination label (Terminal uses an outline). Inline progress and failures remain beside the composer, terminal and Explorer footer; failures include a message, hint and copyable command. Mock previews synthesize progress and errors without uploads or sessions.
 
 ---
@@ -896,3 +896,34 @@ on failure. Stop remains the separate lifecycle action in unit controls and menu
 
 Delivered queue ids acknowledged in the native transcript are retained in the conversation’s local
 preferences, so paging, bounded history eviction and relaunch do not resurface delivered queue rows.
+
+### File and image attachments
+
+The native composer accepts Finder/Explorer drops, file-URL paste, PNG/TIFF clipboard images,
+and a keyboard-focusable paperclip button using a native file panel. Nothing submits on drop
+or paste. Chat drops create typed local draft chips; Terminal keeps its existing quoted-path
+upload route. The app only calls `send --attach` / `--attach-range`; staging and capability checks
+belong to the CLI. No app runtime-file reads, SSH or clipboard changes occur.
+
+Each compact single-line chip shows the name, byte size, image thumbnail where available and
+Remove. Text-file names open a line-range popover (START:END, inclusive) with Whole file and
+Use range. Tab/Space reaches attach, ranges and removal; VoiceOver announces type/name/size and
+unsupported state. A bounded horizontal strip preserves the text editor and footer in small
+windows. Increase Contrast uses shared token boundaries in all ten themes.
+
+`ConversationDrafts` persists attachment paths, thumbnails, line ranges and attachment failures
+per host/unit alongside text. Switching and relaunch restore them. Send captures the original
+attachments synchronously; completion clears only the original unchanged draft. CLI upload
+runs as part of Send with an indeterminate uploading state and a 660-second attachment timeout.
+Failures remain inline with message, hint and a copyable command. The files remain removable
+and retryable. Pasted PNGs live in the app-owned Application Support/ComposerAttachments directory
+so drafts survive relaunch; queued local references may still require them. Removal does not
+remove source files. Queue rows show an attachment count and names in help, preserving the
+CLI descriptors through edit/reorder. Native transcript user rows draw compact attachment chips
+from the optional descriptors; the app never opens host paths locally or inserts a duplicate row.
+
+Mock mode never reads selected files, saves pasted images, opens file panels or invokes upload/send
+processes. Preview fixtures create synthetic in-memory thumbnails and paths only. Render
+`chat-attach-empty/file/many/failed/unsupported/queued/uploading/sent/range` through the standard
+all-theme, small/large, normal/high matrix. Attach is cataloged as a control with intentional
+Tab/Space discovery; Paste remains native. No global find/search routing changes.

@@ -1362,6 +1362,35 @@
                       "string",
                       "null"
                     ]
+                  },
+                  "attachments": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/attachment"
+                    }
+                  },
+                  "error": {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string"
+                      },
+                      "code": {
+                        "type": "string"
+                      },
+                      "message": {
+                        "type": "string"
+                      },
+                      "hint": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "details": {
+                        "type": "object"
+                      }
+                    }
                   }
                 }
               }
@@ -1370,6 +1399,31 @@
         },
         "interrupt_supported": {
           "type": "boolean"
+        },
+        "attachment_support": {
+          "type": "object",
+          "properties": {
+            "files": {
+              "type": "boolean"
+            },
+            "images": {
+              "type": "boolean"
+            },
+            "delivery": {
+              "enum": [
+                "host_reference"
+              ]
+            },
+            "max_file_bytes": {
+              "type": "integer"
+            },
+            "max_total_bytes": {
+              "type": "integer"
+            },
+            "max_count": {
+              "type": "integer"
+            }
+          }
         }
       },
       "required": [
@@ -1621,6 +1675,55 @@
         "tokens",
         "tokens_complete",
         "scope"
+      ]
+    },
+    "attachment": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "host_path": {
+          "type": "string"
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "kind": {
+          "enum": [
+            "file",
+            "image"
+          ]
+        },
+        "host": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "delivery": {
+          "enum": [
+            "host_reference"
+          ]
+        },
+        "sha256": {
+          "type": "string"
+        },
+        "line_start": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "line_end": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "name",
+        "host_path",
+        "size",
+        "kind"
       ]
     }
   }

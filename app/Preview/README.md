@@ -72,7 +72,7 @@ It checks bounded preparation, incremental appends, option-like opaque cursors, 
 idle CPU and final-frame delivery before EOF. The matching XCTest suite also covers null-transcript
 fallback, hidden-window reads, same-id replacements and generated follow frames.
 
-Explorer previews: `terminal-explorer` now explicitly selects Terminal. `chat-explorer` shows matching source lists and quoted draft mentions; `explorer-drop` shows the conversation/composer target outline; `explorer-upload` and `explorer-failure` synthesize inline transfer states without transport. Render these at both sizes and contrasts and across all ten themes. Tahoe should show a native rounded, inset, full-height trailing inspector with its toggle at the upper trailing edge; macOS 15 retains the under-toolbar inspector. Leading sidebar content shifts 8 pt left only on Tahoe, with traffic-light clearance preserved.
+Explorer previews: `terminal-explorer` now explicitly selects Terminal. `chat-explorer` shows matching source lists and typed draft attachment chips; `explorer-drop` shows the conversation/composer target outline; `explorer-upload` and `explorer-failure` synthesize inline transfer states without transport. Render these at both sizes and contrasts and across all ten themes. Tahoe should show a native rounded, inset, full-height trailing inspector with its toggle at the upper trailing edge; macOS 15 retains the under-toolbar inspector. Leading sidebar content shifts 8 pt left only on Tahoe, with traffic-light clearance preserved.
 
 For the chrome lane, local checks are build/test only: never launch the preview binary or render script on the owner's Mac. Regression renders run on the designated rendering host under the shared Swift lock, with the repository mirrored including `.git` and excluding `.build*` and root `dist/`.
 
@@ -159,3 +159,11 @@ switch with distinct draft text; `chat-interrupt-working`, `chat-interrupt-lande
 --contrasts normal,high`; the light presets remain light when `--appearances dark` is used.
 Queue edit/remove/order actions use the same custom controls as production; long queues show a remaining-row scroll cue. `controls-states`
 includes Interrupt and queue edit. Draft fixtures use in-memory preferences only.
+
+Attachment previews (synthetic paths and in-memory thumbnails): `chat-attach-empty`,
+`chat-attach-file`, `chat-attach-many`, `chat-attach-failed`, `chat-attach-unsupported`,
+`chat-attach-queued`, `chat-attach-uploading`, `chat-attach-sent`, `chat-attach-range`.
+They cover the paperclip, compact removable chips, image thumbnail, inclusive range, upload
+recovery and queue/feed descriptors. No real files or hosts are touched. Render with
+`--themes all --appearances dark --sizes small,large --contrasts normal,high`; explicit themes
+choose their authored light/dark appearance. Controls-states includes the compact sent chip.

@@ -11,6 +11,9 @@ import Foundation
         var failure: Envelope?
         var command: [String] = []
         var deliveredIDs: [String]? = nil
+        var attachments: [DraftAttachment]? = nil
+        var attachmentFailure: Envelope? = nil
+        var attachmentCommand: [String]? = nil
     }
     private let defaults: UserDefaults
     init(defaults: UserDefaults = .standard) { self.defaults = defaults }

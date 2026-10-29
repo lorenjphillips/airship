@@ -451,11 +451,12 @@ a `RuntimeCaps` flag.
 | `core/commands.py` | `cmd_commands(ctx, a)`: host-local unit command catalog; delegates discovery to its adapter |
 | `core/models.py` | `resolve(ctx, role, runtime, flags) -> {model, effort, ctx_window, ctx_limit, sources}`, `validate_effort`, `parse_ctx_limit`, `roster(ctx, runtime, refresh)`; `cmd_models_ls cmd_models_defaults cmd_models_use cmd_models_ctx` |
 | `core/decisions.py` | `ask(ctx, question, rec, options, context, as_label)`, `open_()`, `get(id)`, `answer(ctx, id, text, accept, choose, operator)`, `accept_all`, `answer_message(d)` (`[answer <id>] Q: … — A: …`), `pending_answers(unit)`, `mark_delivered`, `park(unit, move_id)`, `unpark(ids)`, `install_parked(files)`, `wait(id, timeout)`; `cmd_ask cmd_answer cmd_decisions_ls cmd_decisions_get` |
-| `core/delivery.py` | `ready(u, pv) -> ""\|reason` (the only gate before typing, in order: running, not moving, not refreshing, no dialog, not busy, no undimmed draft; `runtimes.md` §7), `claim(unit)`/`revert`, `send(ctx, name, text, queue)`, `deliver_answers(name, ds)`, `flush_outbox(name)`; `cmd_send cmd_dialog cmd_interrupt` |
+| `core/delivery.py` | `ready(u, pv) -> ""\|reason` (the only gate before typing, in order: running, not moving, not refreshing, no dialog, not busy, no undimmed draft; `runtimes.md` §7), `claim(unit)`/`revert`, `send(ctx, name, text, queue, *, draft=False, attachments=None)`, `deliver_answers(name, ds)`, `flush_outbox(name)`; `cmd_send cmd_dialog cmd_interrupt` |
 | `core/queue.py` | `cmd_queue`: revision-checked list/edit/cancel/reorder of the outbox, sharing delivery’s unit lock; pending, delivering, delivered and unknown outcomes |
 | `core/hooks.py` | `handle(runtime, event, payload) -> dict\|None`; `cmd_hook` (no envelope, exit 0) |
 | `core/refresh.py` | `on_session_start(name, payload)`, `on_stop(name, payload)`, `request(ctx, name)`, `clear_watch(name)`, `busy(name)`; built-in handoff/resume text; `cmd_refresh cmd__clear` |
 | `core/tick.py` | `tick(ctx, fast=False, dry=False) -> list[dict]`; `cmd_tick` |
+| `core/attachments.py` | controller staging, bounded typed host references, runtime capability checks and native transcript receipt joins |
 | `core/uploads.py` | `upload(cfg, host, files, dry_run)` (local host: absolute inputs, nothing copied; remote: one tar stream to `_upload`), `pack(sources, names)`, `receive(stream)` (safe extract into a new `uploads/<stamp>-<hex>/`), `sweep(now)` (7-day retention); `cmd_upload cmd__upload` |
 | `core/notify.py` | `emit(kind, title, body, *, unit, host, fingerprint, quiet)` (dedupe → `events.jsonl` → desktop → `notify.command`) |
 

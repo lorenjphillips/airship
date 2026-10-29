@@ -32,8 +32,16 @@ struct ChatQueue: View {
                         ForEach(visible) { message in
                             HStack(spacing: 4) {
                                 Text(message.text.replacingOccurrences(of: "\n", with: " ")).textStyle(.small).foregroundStyle(P.text2).lineLimit(1).help(message.text)
+                                if let attachments = message.attachments, !attachments.isEmpty {
+                                    QueueAttachments(items: attachments)
+                                }
                                 Spacer(minLength: 4)
-                                Text(label(message.status)).textStyle(.caption).foregroundStyle(P.text3)
+                                if let failure = message.error, failure.code?.hasPrefix("attachment") == true {
+                                    AButton("Needs file", kind: .quiet, size: .sm, help: failure.message ?? "Attachment unavailable") {
+                                        chat.queueFailure = Envelope(ok: false, error: failure)
+                                        chat.queueCommand = ["queue", "ls", target.target]
+                                    }
+                                } else { Text(label(message.status)).textStyle(.caption).foregroundStyle(P.text3) }
                                 if message.status == "pending" {
                                     AIconButton("pencil", size: .sm, help: "Edit queued message") {
                                         chat.editingMessage = message; chat.queueEditText = message.text; chat.queueEditRevision = snapshot.revision

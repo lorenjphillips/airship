@@ -31,7 +31,7 @@ class Codex:
     """The `codex` runtime adapter (runtimes.md)."""
 
     name = "codex"
-    caps = RuntimeCaps(interrupt=True, hooks=False, session_id_at_launch=False, refresh_mode="compact", exec_mode=True, idle_resume=True, roster_source="native", custom_providers=True)
+    caps = RuntimeCaps(file_references=True, image_references=True, interrupt=True, hooks=False, session_id_at_launch=False, refresh_mode="compact", exec_mode=True, idle_resume=True, roster_source="native", custom_providers=True)
     min_version = "0"  # Behavioural support is gated by per-version probes.
     blocking_screens: dict[str, list[re.Pattern]] = _dialogs.PATTERNS
 
@@ -214,6 +214,15 @@ class Codex:
 
     def clear_text(self) -> str:
         return "/clear"
+
+    def attachment_text(self, text: str, attachments: list[dict]) -> str:
+        lines = ['Read the attached files; use view_image for image paths.']
+        for item in attachments:
+            reference = '@' + json.dumps(item['host_path'], ensure_ascii=False)
+            if item.get('line_start'):
+                reference += f" (lines {item['line_start']}–{item['line_end']}, inclusive)"
+            lines.append(reference)
+        return text + ('\n\n' if text else '') + '\n'.join(lines)
 
     def send(self, server: "Server", pane: str, text: str) -> None:
         _common._send(self, server, pane, text, 0.6)

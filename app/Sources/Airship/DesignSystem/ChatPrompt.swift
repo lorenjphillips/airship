@@ -9,6 +9,7 @@ struct ChatPrompt: NSViewRepresentable {
     var enabled = true
     var onSend: () -> Void
     var onFiles: (([URL]) -> Void)? = nil
+    var onImage: ((Data) -> Void)? = nil
     var onFileHover: ((Bool) -> Void)? = nil
     var onFocusChange: (Bool) -> Void = { _ in }
     var argumentHint = ""
@@ -26,11 +27,12 @@ struct ChatPrompt: NSViewRepresentable {
         editor.textContainer?.widthTracksTextView = true
         editor.delegate = context.coordinator
         editor.setAccessibilityLabel("Message")
-        editor.registerForDraggedTypes([.fileURL])
+        editor.registerForDraggedTypes([.fileURL, .png, .tiff])
         if onFiles != nil {
             editor.onFiles = { [weak coordinator = context.coordinator] in coordinator?.parent.onFiles?($0) }
             editor.onFileHover = { [weak coordinator = context.coordinator] in coordinator?.parent.onFileHover?($0) }
         }
+        if onImage != nil { editor.onImage = { [weak coordinator = context.coordinator] in coordinator?.parent.onImage?($0) } }
         editor.onSend = { [weak coordinator = context.coordinator] in coordinator?.parent.onSend() }
         editor.onCommandKey = { [weak coordinator = context.coordinator] in coordinator?.parent.onCommandKey?($0) ?? false }
         editor.onFocusChange = { [weak coordinator = context.coordinator] focused in
@@ -76,6 +78,20 @@ final class PromptTextView: NSTextView {
     var onCommandKey: ((NSEvent) -> Bool)?
     var argumentHint = ""
     var onFiles: (([URL]) -> Void)?
+    var onImage: ((Data) -> Void)?
+    func pasteAttachment(_ pasteboard: NSPasteboard) -> Bool {
+        guard isEditable else { return false }
+        let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+        if !urls.isEmpty, let onFiles { onFiles(urls); return true }
+        guard let onImage, pasteboard.availableType(from: [.png, .tiff]) != nil else { return false }
+        if let png = pasteboard.data(forType: .png) { onImage(png); return true }
+        if let tiff = pasteboard.data(forType: .tiff), let rep = NSBitmapImageRep(data: tiff),
+           let png = rep.representation(using: .png, properties: [:]) { onImage(png); return true }
+        return false
+    }
+    override func paste(_ sender: Any?) {
+        if !pasteAttachment(.general) { super.paste(sender) }
+    }
     var onFileHover: ((Bool) -> Void)?
     private func fileURLs(_ sender: NSDraggingInfo) -> [URL] {
         if let data = sender.draggingPasteboard.data(forType: NSPasteboard.PasteboardType(FileDropProviders.selectionType)),
@@ -85,17 +101,19 @@ final class PromptTextView: NSTextView {
         return sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
     }
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-        if onFiles != nil && !fileURLs(sender).isEmpty { onFileHover?(true); return .copy }
+        if isEditable && onFiles != nil && (!fileURLs(sender).isEmpty || sender.draggingPasteboard.availableType(from: [.png, .tiff]) != nil) { onFileHover?(true); return .copy }
         return super.draggingEntered(sender)
     }
     override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
-        if onFiles != nil && !fileURLs(sender).isEmpty { onFileHover?(true); return .copy }
+        if isEditable && onFiles != nil && (!fileURLs(sender).isEmpty || sender.draggingPasteboard.availableType(from: [.png, .tiff]) != nil) { onFileHover?(true); return .copy }
         return super.draggingUpdated(sender)
     }
     override func draggingExited(_ sender: NSDraggingInfo?) { onFileHover?(false); super.draggingExited(sender) }
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
         onFileHover?(false)
+        guard isEditable else { return false }
         let urls = fileURLs(sender)
+        if urls.isEmpty && pasteAttachment(sender.draggingPasteboard) { return true }
         if !urls.isEmpty, let onFiles { onFiles(urls); return true }
         return super.performDragOperation(sender)
     }

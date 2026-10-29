@@ -8,6 +8,7 @@ struct TranscriptEvent: Codable, Equatable, Identifiable, Sendable {
     var truncated: Bool?
     var model: String?
     var tool: TranscriptTool?
+    var attachments: [ChatAttachment]?
 }
 struct TranscriptTool: Codable, Equatable, Sendable {
     var call_id: String?

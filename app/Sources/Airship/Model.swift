@@ -380,6 +380,7 @@ struct Unit: Codable, Equatable, Identifiable {
     var move_notes: [String]?
     var on_move: String?
     var queue: MessageQueue?
+    var attachment_support: AttachmentSupport?
     var interrupt_supported: Bool?
 
     var displayName: String { name ?? id?.split(separator: ":").last.map(String.init) ?? "?" }
@@ -816,6 +817,8 @@ struct ProvidersList: Codable { var providers: [ProviderRecord]? }
 struct ProviderModels: Codable { var models: [ModelEntry]? }
 
 struct QueuedMessage: Codable, Equatable, Identifiable {
+    var error: CLIError?
+    var attachments: [ChatAttachment]?
     var id: String
     var text: String = ""
     var status: String = "pending"
@@ -837,6 +840,8 @@ extension QueuedMessage {
         created = try? c.decodeIfPresent(Double.self, forKey: .created)
         delivered_at = try? c.decodeIfPresent(Double.self, forKey: .delivered_at)
         session_id = try? c.decodeIfPresent(String.self, forKey: .session_id)
+        attachments = try? c.decodeIfPresent([ChatAttachment].self, forKey: .attachments)
+        error = try? c.decodeIfPresent(CLIError.self, forKey: .error)
     }
 }
 
@@ -853,4 +858,39 @@ extension MessageQueue {
         }.map(\.id)
         return known.intersection(Set(records.map(\.id))).union(matched)
     }
+}
+
+/// CLI descriptors contain paths on the unit host, never paths to open directly on this Mac.
+struct ChatAttachment: Codable, Equatable, Sendable, Identifiable {
+    var name: String?
+    var host_path: String?
+    var size: Int?
+    var kind: String?
+    var delivery: String?
+    var host: String?
+    var line_start: Int?
+    var line_end: Int?
+    var id: String { host_path ?? name ?? "attachment" }
+    var sizeLabel: String { ByteCountFormatter.string(fromByteCount: Int64(size ?? 0), countStyle: .file) }
+}
+struct DraftAttachment: Codable, Equatable, Identifiable {
+    var id = UUID().uuidString
+    var path: String
+    var name: String
+    var size: Int
+    var kind: String
+    var thumbnail: Data?
+    var lineStart: Int?
+    var lineEnd: Int?
+    var lines: String { lineStart.map { "\($0):\(lineEnd ?? $0)" } ?? "" }
+    var arguments: [String] {
+        lineStart == nil ? ["--attach", path] : ["--attach-range", "\(path):\(lines)"]
+    }
+    var descriptor: ChatAttachment { ChatAttachment(name: name, host_path: path, size: size, kind: kind, line_start: lineStart, line_end: lineEnd) }
+}
+
+struct AttachmentSupport: Codable, Equatable {
+    var files: Bool?
+    var images: Bool?
+    var delivery: String?
 }

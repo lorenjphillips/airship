@@ -32,7 +32,7 @@ class Claude:
     """The `claude` runtime adapter (runtimes.md)."""
 
     name = "claude"
-    caps = RuntimeCaps(interrupt=True, hooks=True, session_id_at_launch=True, refresh_mode="handoff", exec_mode=True, idle_resume=True, roster_source="merged")
+    caps = RuntimeCaps(file_references=True, image_references=True, interrupt=True, hooks=True, session_id_at_launch=True, refresh_mode="handoff", exec_mode=True, idle_resume=True, roster_source="merged")
     min_version = "0"  # Behavioural support is gated by per-version probes.
     blocking_screens: dict[str, list[re.Pattern]] = _dialogs.PATTERNS
 
@@ -229,6 +229,15 @@ class Claude:
 
     def clear_text(self) -> str:
         return "/clear"
+
+    def attachment_text(self, text: str, attachments: list[dict]) -> str:
+        lines = ['Read the attached files with Read (images are file-backed visual context).']
+        for item in attachments:
+            reference = '@' + json.dumps(item['host_path'], ensure_ascii=False)
+            if item.get('line_start'):
+                reference += f" (lines {item['line_start']}–{item['line_end']}, inclusive)"
+            lines.append(reference)
+        return text + ('\n\n' if text else '') + '\n'.join(lines)
 
     def send(self, server: "Server", pane: str, text: str) -> None:
         _common._send(self, server, pane, text, 0.4)

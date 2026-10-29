@@ -33,6 +33,8 @@ extension DropPaths {
 
 extension AirshipStore {
     func insertFiles(_ urls: [URL], target: TermTarget, destination: FileDestination) async {
+        if destination == .chat { chat.attachFiles(urls, target: target, store: self); return }
+        guard !mock else { return }
         let urls = urls.filter(\.isFileURL)
         guard !urls.isEmpty else { return }
         if fileTransfers[target.id]?.busy == true {
@@ -68,16 +70,11 @@ extension AirshipStore {
             fileTransfers[target.id] = FileTransfer(message: "Files ready for \(target.title)", hint: "Return to this unit to use the paths.", command: Shell.join(paths), copyLabel: "Copy paths")
             return
         }
-        switch destination {
-        case .chat:
-            chat.draft = DropPaths.mentioning(paths, in: chat.draft)
-        case .terminal:
-            guard terminalModes[target.id] == true else {
-                fileTransfers[target.id] = FileTransfer(message: "Files ready for Terminal", hint: "Terminal was hidden during the upload. Copy the paths to use them.", command: Shell.join(paths), copyLabel: "Copy paths")
-                return
-            }
-            NotificationCenter.default.post(name: .airshipPasteTerminal, object: DropPaths.typed(paths))
+        guard terminalModes[target.id] == true else {
+            fileTransfers[target.id] = FileTransfer(message: "Files ready for Terminal", hint: "Terminal was hidden during the upload. Copy the paths to use them.", command: Shell.join(paths), copyLabel: "Copy paths")
+            return
         }
+        NotificationCenter.default.post(name: .airshipPasteTerminal, object: DropPaths.typed(paths))
         fileTransfers[target.id] = FileTransfer(message: "\(paths.count) item\(paths.count == 1 ? "" : "s") added to \(destination == .chat ? "message" : "Terminal")")
         NotificationCenter.default.post(name: .airshipFocusTerminal, object: nil)
     }
@@ -86,7 +83,7 @@ extension AirshipStore {
 /// Shared Finder/Explorer URL decoding. Load in drag order, including folders, before routing the batch.
 enum FileDropProviders {
     static let selectionType = "party.airship.file-selection"
-    static let types = [selectionType, UTType.fileURL.identifier]
+    static let types = [selectionType, UTType.fileURL.identifier, UTType.image.identifier, UTType.png.identifier, UTType.tiff.identifier]
     static func urls(from providers: [NSItemProvider]) async -> [URL] {
         var urls: [URL] = []
         for provider in providers {
@@ -114,6 +111,18 @@ enum FileDropProviders {
         var seen = Set<URL>()
         return urls.filter { seen.insert($0).inserted }
     }
+    static func imageData(from providers: [NSItemProvider]) async -> [Data] {
+        var images: [Data] = []
+        for provider in providers where !provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+            guard let type = provider.registeredTypeIdentifiers.first(where: { UTType($0)?.conforms(to: .image) == true }) else { continue }
+            let data: Data? = await withCheckedContinuation { continuation in
+                provider.loadDataRepresentation(forTypeIdentifier: type) { data, _ in continuation.resume(returning: data) }
+            }
+            if let data, type == UTType.png.identifier { images.append(data) }
+            else if let data, let rep = NSBitmapImageRep(data: data), let png = rep.representation(using: .png, properties: [:]) { images.append(png) }
+        }
+        return images
+    }
     static func provider(path: String, selection: Set<String>) -> NSItemProvider {
         let provider = NSItemProvider(object: URL(fileURLWithPath: path) as NSURL)
         let paths = selection.contains(path) ? selection.sorted() : [path]
@@ -135,7 +144,9 @@ struct FileDropZone: ViewModifier {
         content.onDrop(of: FileDropProviders.types, isTargeted: $targeted) { providers in
             Task {
                 let urls = await FileDropProviders.urls(from: providers)
-                if urls.isEmpty {
+                let images = destination == .chat ? await FileDropProviders.imageData(from: providers) : []
+                for data in images { store.chat.attachImage(data, target: target, store: store) }
+                if urls.isEmpty && images.isEmpty {
                     store.fileTransfers[target.id] = FileTransfer(message: "Could not read dropped files", hint: "Try dragging the original files or folders from Finder again.", command: "airship upload --help", failed: true)
                 } else { await store.insertFiles(urls, target: target, destination: destination) }
             }

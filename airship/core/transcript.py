@@ -9,7 +9,7 @@ from .. import errors, runtimes
 from ..context import Ctx
 from ..host.filewatch import FileWatch
 from ..runtimes.transcript import Reader, bounded
-from . import state, units
+from . import attachments, state, units
 
 
 def _cursor(session_id, event_id):
@@ -57,7 +57,7 @@ def cmd_transcript(ctx: Ctx, a: argparse.Namespace) -> dict:
             raise errors.usage('unknown transcript event id', 'invalid_value')
     else:
         selected = events[start:end]
-    data['events'] = [bounded(e, full=bool(a.full)) for e in selected]
+    data['events'] = [bounded(attachments._enrich(e, st, sid), full=bool(a.full)) for e in selected]
     data['before'] = _cursor(sid, selected[0]['id']) if start and selected and not a.full else None
     data['cursor'] = _cursor(sid, events[-1]['id']) if events else None
     if not a.follow:
@@ -89,5 +89,5 @@ def cmd_transcript(ctx: Ctx, a: argparse.Namespace) -> dict:
                     watch.rearm()
                     emit({'session_id': sid}, 'transcript_reset')
                 for event in changed:
-                    emit(bounded(event))
+                    emit(bounded(attachments._enrich(event, current, sid)))
     return data

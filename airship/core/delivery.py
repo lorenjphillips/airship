@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 
 from .. import errors, paths, runtimes, store, util
 from ..model import PaneView, Unit
-from . import decisions, policy, state
+from . import attachments as attachment_service, decisions, policy, state
 
 if TYPE_CHECKING:
     import argparse
@@ -143,6 +143,16 @@ def _emit(u, text, claimed, *, internal=False, draft=False):
         if outbox and not internal and not claimed.get("decisions") and claimed.get("queue_id") != _queue_entry(outbox[0], 0)["id"]:
             raise errors.not_ready("queued messages take priority", "busy")
         rt = runtimes.get(u.runtime)
+        items = claimed.get('attachments') or []
+        if items:
+            items = attachment_service._validated(u.runtime, items)
+            native = attachment_service._text(u.runtime, text, items)
+            policy.forbid_forgery(native)
+            if not draft:
+                receipt = {'session_id': u.session_id, 'text': text, 'native_text': native,
+                           'attachments': items, 'created': util.now(), 'pane_pid': st.get('pane_pid'), 'started': st.get('started')}
+                state.update(u.name, attachment_receipts=((st.get('attachment_receipts') or []) + [receipt])[-200:])
+            text = native
         t0 = util.now_f()
     # The claim fences lifecycle changes while native hooks acquire the state lock.
     if draft:
@@ -173,16 +183,26 @@ def _send_internal(name, text, *, expected=None):
         _release(name, claimed)
 
 
-def send(ctx, name: str, text: str, queue: bool = False, *, draft: bool = False) -> dict:
-    return _send(ctx, name, text, queue, draft=draft)
+def send(ctx, name: str, text: str, queue: bool = False, *, draft: bool = False, attachments: list[dict] | None = None) -> dict:
+    return _send(ctx, name, text, queue, draft=draft, attachments=attachments)
 
 
-def _send(ctx, name, text, queue=False, *, expected=None, draft=False):
+def _send(ctx, name, text, queue=False, *, expected=None, draft=False, attachments=None):
+    attachments = attachments or []
     if draft and queue:
         raise errors.usage('--draft cannot be combined with --queue', 'bad_args')
-    if not (text or "").strip():
+    if not (text or "").strip() and not attachments:
         raise errors.usage("message is empty", "bad_args", hint="pass --text, --file or --stdin with content")
-    policy.forbid_forgery(text)
+    policy.forbid_forgery(text or '')
+    text = text or ''
+    if attachments:
+        u = _unit(name)
+        if ctx.dry_run:
+            attachment_service._batch(attachments)
+            attachment_service._support(u.runtime, attachments)
+        else:
+            attachments = attachment_service._validated(u.runtime, attachments)
+    extra = {'attachments': attachments} if attachments else {}
     if ctx.dry_run:
         from . import units
         u = units._lookup(ctx, name)
@@ -193,17 +213,18 @@ def _send(ctx, name, text, queue=False, *, expected=None, draft=False):
             raise errors.not_ready(why, _REASONS.get(why, "busy"))
         if why and len((state.get(name) or {}).get("outbox") or []) >= OUTBOX_MAX:
             raise errors.refused("outbox is full", "outbox_full")
-        return {"unit": u.id, "result": "queued" if why else "drafted" if draft else "sent", **({"reason": why} if why else {})}
+        return {"unit": u.id, **extra, "result": "queued" if why else "drafted" if draft else "sent", **({"reason": why} if why else {})}
     u = _unit(name)
     claimed = None
     try:
         claimed = claim(name)
         claimed["expected"] = expected or {}
+        claimed["attachments"] = attachments
         if draft:
             _emit(u, text, claimed, draft=True)
         else:
             _emit(u, text, claimed)
-        return {"unit": u.id, "result": "drafted" if draft else "sent"}
+        return {"unit": u.id, **extra, "result": "drafted" if draft else "sent"}
     except errors.AirshipError as e:
         if not queue or e.kind != "not_ready" or e.code in ("not_submitted", "unit_moving"):
             raise
@@ -218,12 +239,12 @@ def _send(ctx, name, text, queue=False, *, expected=None, draft=False):
             outbox = st.setdefault("outbox", [])
             if len(outbox) >= OUTBOX_MAX:
                 raise errors.refused("outbox is full", "outbox_full")
-            entry = {"id": secrets.token_hex(8), "text": text, "created": util.now(), "status": "pending"}
+            entry = {"id": secrets.token_hex(8), "text": text, "created": util.now(), "status": "pending", **extra}
             outbox.append(entry)
             st["queue_revision"] = st.get("queue_revision", 0) + 1
             queued.update(entry)
         state.mutate(name, enqueue)
-        return {"unit": u.id, "result": "queued", "reason": e.message, "message_id": queued["id"], "status": "pending",
+        return {"unit": u.id, **extra, "result": "queued", "reason": e.message, "message_id": queued["id"], "status": "pending",
                 "revision": (state.get(name) or {}).get("queue_revision", 0)}
     finally:
         if claimed:
@@ -274,6 +295,7 @@ def flush_outbox(name: str) -> int:
                 if not outbox:
                     return count
                 entry = _queue_entry(outbox[0], 0)
+                entry.pop("error", None)
                 # A crashed or unconfirmed submission must never be submitted twice.
                 if entry["status"] != "pending":
                     return count
@@ -282,6 +304,7 @@ def flush_outbox(name: str) -> int:
                     st["queue_revision"] = st.get("queue_revision", 0) + 1
                 state.mutate(name, take)
             claimed["queue_id"] = entry["id"]
+            claimed["attachments"] = entry.get("attachments") or []
             policy.forbid_forgery(entry["text"])
             _emit(u, entry["text"], claimed)
             def dequeue(st):
@@ -299,6 +322,7 @@ def flush_outbox(name: str) -> int:
                     for item in st.get("outbox") or []:
                         if isinstance(item, dict) and item.get("id") == entry["id"]:
                             item["status"] = "delivery_unknown" if e.code == "not_submitted" else "pending"
+                            item["error"] = e.to_json()
                             st["queue_revision"] = st.get("queue_revision", 0) + 1
                 state.mutate(name, restore)
             util.log(f"outbox {name}: {e.code}")
@@ -320,7 +344,13 @@ def cmd_send(ctx: Ctx, a: argparse.Namespace) -> dict:
             text = Path(a.file).read_text(encoding="utf-8")
     except (OSError, UnicodeError) as e:
         raise errors.usage(f"cannot read message: {e}", "invalid_value") from e
-    return send(ctx, a.target, text, a.queue, draft=True) if getattr(a, 'draft', False) else send(ctx, a.target, text, a.queue)
+    import json
+    try:
+        items = [json.loads(raw) for raw in (getattr(a, 'attachment', None) or [])]
+        attachment_service._batch(items)
+    except (ValueError, TypeError, KeyError):
+        raise errors.usage('Invalid attachment descriptor JSON', 'invalid_value') from None
+    return send(ctx, a.target, text, a.queue, draft=bool(getattr(a, 'draft', False)), attachments=items)
 
 
 def cmd_dialog(ctx: Ctx, a: argparse.Namespace) -> dict:

@@ -206,6 +206,10 @@ struct ChatPane: View {
         if let failure = chat.sendFailure {
             ErrorBlock(message: failure.error?.message ?? "Message was not sent", hint: failure.error?.hint ?? "Your draft is preserved. Try again when the unit is ready.", command: "airship " + Shell.join(CLIArgs.full(chat.failedSendCommand, host: term.host)))
         }
+        if let failure = chat.attachmentFailure {
+            ErrorBlock(message: failure.error?.message ?? "Attachment failed", hint: failure.error?.hint,
+                       command: "airship " + Shell.join(CLIArgs.full(chat.attachmentCommand, host: term.host)))
+        }
         if let failure = chat.failure {
             ErrorBlock(message: failure.error?.message ?? "Could not load conversation", hint: failure.error?.hint ?? "Check the host connection and try again.", command: "airship " + Shell.join(CLIArgs.full(chat.command, host: term.host)))
             AButton("Retry", kind: .quiet, size: .sm) { Task { await chat.open(term, store: store) } }
@@ -223,7 +227,7 @@ struct ChatPane: View {
     private func dock(noticeLimit: CGFloat, popupLimit: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             FileTransferFeedback(target: term)
-            if !proposals.isEmpty || chat.dialog != nil || chat.dialogFailure != nil || chat.sendFailure != nil || chat.interruptFailure != nil || chat.queueFailure != nil || chat.failure != nil || chat.ended || (slashRequested && !slashOpen && commands.failure != nil) {
+            if !proposals.isEmpty || chat.dialog != nil || chat.dialogFailure != nil || chat.sendFailure != nil || chat.interruptFailure != nil || chat.queueFailure != nil || chat.attachmentFailure != nil || chat.failure != nil || chat.ended || (slashRequested && !slashOpen && commands.failure != nil) {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) { notices(limit: noticeLimit) }
                         .padding(3)
@@ -243,20 +247,26 @@ struct ChatPane: View {
             }
             ChatQueue(target: term, unit: unit, chat: chat)
             VStack(spacing: 0) {
+                ComposerAttachments(chat: chat, support: unit?.attachment_support)
                 ChatPrompt(text: $chat.draft, autofocus: ShellState.shared.terminalAutofocus, enabled: !chat.sending && store.sessions[term.id]?.busy != true, onSend: { chat.send(term, store: store) }, onFiles: { urls in
                     Task { await store.insertFiles(urls, target: term, destination: .chat) }
+                }, onImage: { data in
+                    chat.attachImage(data, target: term, store: store)
                 }, onFileHover: { store.fileDropHover = $0 ? term.id : nil }, onFocusChange: { composerFocused = $0 }, argumentHint: commandHint, onCommandKey: commandKey)
                     .frame(height: promptHeight)
                     .padding(.horizontal, 14).padding(.top, 8)
                 HStack(alignment: .bottom, spacing: 4) {
+                    AIconButton("paperclip", size: .md, help: Shortcuts.find(.attachFiles).noKeyReason ?? "Attach files or images") {
+                        chat.chooseAttachments(target: term, store: store)
+                    }.disabled(chat.sending).padding(.leading, 10).padding(.bottom, 10)
                     if let session = store.sessions[term.id] { SessionBar(session: session, composer: true).frame(maxWidth: .infinity, alignment: .leading) }
                     if activity == "working" || chat.interrupting {
                         AButton("Interrupt", kind: .secondary, size: .sm, key: Shortcuts.key(.interruptTurn), loading: chat.interrupting, help: unit?.interrupt_supported == false ? "Turn interruption is unavailable for this unit; open Terminal" : "Interrupt this turn; keep the conversation") { chat.interrupt(term, store: store) }
                             .disabled(chat.interrupting || unit?.interrupt_supported == false)
                             .padding(.bottom, 10)
                     }
-                    AIconButton("arrow.up", size: .md, active: !chat.draft.isEmpty, help: Shortcuts.help(working ? "Queue message; Return (Shift Return for a newline)" : "Send; Return (Shift Return for a newline)", .chatSend)) { chat.send(term, store: store) }
-                        .disabled(chat.loading || chat.sending || chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.sessions[term.id]?.busy == true || (slashRequested && !commands.ready))
+                    AIconButton("arrow.up", size: .md, active: !chat.draft.isEmpty || !chat.draftAttachments.isEmpty, help: Shortcuts.help(working ? "Queue message; Return (Shift Return for a newline)" : "Send; Return (Shift Return for a newline)", .chatSend)) { chat.send(term, store: store) }
+                        .disabled(chat.loading || chat.sending || (chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && chat.draftAttachments.isEmpty) || store.sessions[term.id]?.busy == true || (slashRequested && !commands.ready))
                         .padding(.trailing, 10).padding(.bottom, 10)
                 }
             }
@@ -324,8 +334,12 @@ struct ChatEventRow: View, Equatable {
             case "user":
                 HStack {
                     Spacer(minLength: 64)
-                    Text(item.event.text ?? "").font(.appSystem(size: 14)).lineSpacing(Space.x4).textSelection(.enabled)
-                        .foregroundStyle(P.text).padding(.horizontal, 16).padding(.vertical, 12)
+                    VStack(alignment: .leading, spacing: 6) {
+                        if let text = item.event.text, !text.isEmpty {
+                            Text(text).font(.appSystem(size: 14)).lineSpacing(Space.x4).textSelection(.enabled).foregroundStyle(P.text)
+                        }
+                        if let attachments = item.event.attachments, !attachments.isEmpty { SentAttachments(items: attachments) }
+                    }.padding(.horizontal, 16).padding(.vertical, 12)
                         .background(P.inset, in: RoundedRectangle(cornerRadius: 14, style: .continuous)).stroked(P.border, radius: 14)
                 }
             case "thinking":

@@ -40,7 +40,7 @@ Render `chat-browsing,chat-long,chat-diff,chat-dialog,chat-dialog-many,chat-dial
 The standalone `Tests/TranscriptHarness.swift` verifies bounded preparation and process cleanup without
 XCTest; the matching XCTest cases run on the full developer toolchain.
 
-Explorer on Tahoe wraps the NavigationSplitView as a full-height native inspector; its open toggle lives in the inspector toolbar, closed toggle at the main toolbar's trailing edge. macOS 15 retains the detail inspector. Width persistence is native. Use the shared side-panel insets (8 pt top, horizontal 0 on Tahoe / 8 on macOS 15). Explorer matches sidebar rows, trailing disclosures and contrast-aware selection. FileDrops.swift owns batch provider loading, quoted Chat path mentions, remote upload routing and inline recovery. ChatPrompt intercepts file URLs before native text drops; ChatView only wires the shared drop zone, prompt callbacks and transfer feedback. Never send or submit a drop automatically. Capture the unit and mode before async work; changed selections retain copyable paths for the original unit. Keep synthetic chat-explorer, explorer-drop, explorer-upload and explorer-failure previews current.
+Explorer on Tahoe wraps the NavigationSplitView as a full-height native inspector; its open toggle lives in the inspector toolbar, closed toggle at the main toolbar's trailing edge. macOS 15 retains the detail inspector. Width persistence is native. Use the shared side-panel insets (8 pt top, horizontal 0 on Tahoe / 8 on macOS 15). Explorer matches sidebar rows, trailing disclosures and contrast-aware selection. FileDrops.swift owns batch provider loading and Terminal upload routing; ChatAttachments stages typed Chat draft files and owns inline attachment recovery. ChatPrompt intercepts file URLs before native text drops; ChatView only wires the shared drop zone, prompt callbacks and transfer feedback. Never send or submit a drop automatically. Capture the unit and mode before async work; changed selections retain Chat attachments in the original draft and completed Terminal paths remain copyable for the original unit. Keep synthetic chat-explorer, explorer-drop, explorer-upload and explorer-failure previews current.
 
 Shortcuts: `Shortcuts.swift` is the catalog for action titles, keys, scopes, digit ranges and intentional no-key reasons. Menus, palette caps, `Shortcuts.help` and the searchable shortcuts sheet read it. Conversation keys live in the Conversation section; approval digits are card-scoped and yield to fields. Terminal app navigation is limited by `terminalAppActions`; list and chat action keys otherwise pass through. Explorer keys stay local to its focused List. New frequent actions need a catalog entry and discovery through a menu, tooltip or palette. Run `python3.12 app/Tests/test_shortcuts.py` from the repository root for the standalone catalog contract on hosts without XCTest, plus `python3.12 app/Tests/test_menu.py` for mock menu/keyboard checks. Render `shortcuts`, `shortcuts-chat` and `palette-chat` in both sizes and contrasts.
 
@@ -114,3 +114,15 @@ chat-queue-1/3/many in all themes, sizes and contrasts. Stop remains a distinct 
 
 Delivered queue ids acknowledged in the native transcript are retained in the conversation’s local
 preferences, so paging, bounded history eviction and relaunch do not resurface delivered queue rows.
+
+ChatAttachments owns typed local draft files/images and CLI attachment args; shared visuals live
+in DesignSystem/AttachmentChips.swift. Chat drops stage chips; Terminal retains FileDrops upload
+routing. Paste intercepts file URLs and PNG/TIFF before ordinary text. Send alone uploads through
+CLI `send --attach` / `--attach-range`, captures the original target/files, and preserves failures
+and drafts. Chips retain name/size/thumbnail, line ranges, keyboard removal and VoiceOver labels.
+Never open a descriptor's host path locally. Queue counts read CLI metadata; sent chips come from
+native transcript descriptors, with no optimistic duplicate. Mock mode uses synthetic in-memory
+images/paths only and never opens panels, reads selected files or saves pasted images. Render
+chat-attach-empty/file/many/failed/unsupported/queued/uploading/sent/range in every theme, size and
+contrast. Pasted PNGs persist under the app's support directory because queued local references
+can still need them; never delete user source files on chip removal.

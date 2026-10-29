@@ -10,6 +10,9 @@ import Observation
     var command: [String] = []
     var ended = false
     var draft = "" { didSet { if !restoringDraft { composerCommands.selected = 0; composerCommands.dismissed = nil }; persistDraft() } }
+    var draftAttachments: [DraftAttachment] = [] { didSet { persistDraft() } }
+    var attachmentFailure: Envelope? { didSet { persistDraft() } }
+    var attachmentCommand: [String] = []
     private let drafts: ConversationDrafts
     private let durableDrafts: Bool
     init(draftPreferences: UserDefaults = .standard, durableDrafts: Bool = true) {
@@ -29,10 +32,27 @@ import Observation
     var editingMessage: QueuedMessage?
     var queueEditText = ""
     var queueEditRevision: Int?
+    func attachments(for target: TermTarget) -> [DraftAttachment] {
+        draftTarget == target.id ? draftAttachments : drafts.get(target.id).attachments ?? []
+    }
+    func keepAttachment(_ item: DraftAttachment, target: TermTarget) {
+        if draftTarget == target.id { draftAttachments.append(item) }
+        else {
+            var saved = drafts.get(target.id); saved.attachments = (saved.attachments ?? []) + [item]
+            drafts.put(saved, key: target.id)
+        }
+    }
+    func attachmentFailed(_ failure: Envelope, command: [String], target: TermTarget) {
+        if draftTarget == target.id { attachmentCommand = command; attachmentFailure = failure }
+        else {
+            var saved = drafts.get(target.id); saved.attachmentCommand = command; saved.attachmentFailure = failure
+            drafts.put(saved, key: target.id)
+        }
+    }
     func persistDraft() {
         guard !restoringDraft, let key = draftTarget else { return }
         drafts.put(.init(text: draft, session: draftSession, slashSelection: composerCommands.selected,
-                         slashDismissed: composerCommands.dismissed, failure: sendFailure, command: failedSendCommand, deliveredIDs: Array(deliveredQueueIDs)), key: key)
+                         slashDismissed: composerCommands.dismissed, failure: sendFailure, command: failedSendCommand, deliveredIDs: Array(deliveredQueueIDs), attachments: draftAttachments, attachmentFailure: attachmentFailure, attachmentCommand: attachmentCommand), key: key)
     }
     func selectDraft(_ target: TermTarget, store: AirshipStore) {
         drafts.configure(durable: !store.mock && durableDrafts)
@@ -45,6 +65,8 @@ import Observation
         let saved = drafts.get(target.id)
         draftSession = store.units.first { $0.0 == target.host && $0.1.displayName == target.target }?.1.session_id
         deliveredQueueIDs = Set(saved.deliveredIDs ?? [])
+        draftAttachments = saved.attachments ?? []; attachmentCommand = saved.attachmentCommand ?? []
+        attachmentFailure = saved.attachmentFailure
         draft = saved.text; sendFailure = saved.failure; failedSendCommand = saved.command
         failedSendTargetID = saved.failure == nil ? nil : target.id
         composerCommands.invalidate(ComposerCommands.identity(target, store: store))
@@ -181,9 +203,9 @@ import Observation
         } else { dialogFailure = result }
     }
     func send(_ target: TermTarget, store: AirshipStore) {
-        guard draftTarget == target.id, !loading, !sending, store.sessions[target.id]?.busy != true, store.chatVisible, store.terminal?.id == target.id, !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        guard draftTarget == target.id, !loading, !sending, store.sessions[target.id]?.busy != true, store.chatVisible, store.terminal?.id == target.id, (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !draftAttachments.isEmpty) else { return }
         guard !draft.hasPrefix("/") || composerCommands.isReady(for: ComposerCommands.identity(target, store: store)) else { return }
-        let original = draft, activeTarget = target.id
+        let original = draft, originalAttachments = draftAttachments, activeTarget = target.id
         let command = ComposerMatch.command(draft, in: composerCommands.rows)
         guard command?.behavior != "unsupported" else { return }
         let text = ComposerMatch.nativeText(draft, command: command)
@@ -191,18 +213,20 @@ import Observation
         store.sessions[target.id]?.markSubmitted(); sending = true
         if command?.behavior == "terminal" { store.terminalModes[target.id] = true }
         Task {
-            let args = ["send", target.target, "--text", text] + (command?.behavior == "terminal" ? ["--draft"] : ["--queue"])
-            let result = await store.cli.run(args, host: target.host)
+            let scoped = originalAttachments.map { URL(fileURLWithPath: $0.path) }.filter { $0.startAccessingSecurityScopedResource() }
+            defer { scoped.forEach { $0.stopAccessingSecurityScopedResource() } }
+            let args = ["send", target.target, "--text", text] + originalAttachments.flatMap(\.arguments) + (command?.behavior == "terminal" ? ["--draft"] : ["--queue"])
+            let result = await store.cli.run(args, host: target.host, timeout: originalAttachments.isEmpty ? 30 : 660)
             sending = false; store.refresh()
             var saved = drafts.get(activeTarget)
             if result.succeeded {
-                if saved.text == original { saved.text = ""; saved.slashDismissed = nil; saved.slashSelection = 0 }
-                saved.failure = nil; saved.command = []
+                if saved.text == original && (saved.attachments ?? []) == originalAttachments { saved.text = ""; saved.attachments = []; saved.slashDismissed = nil; saved.slashSelection = 0 }
+                saved.failure = nil; saved.command = []; saved.attachmentFailure = nil; saved.attachmentCommand = []
             } else { saved.failure = result; saved.command = args }
             drafts.put(saved, key: activeTarget)
             guard draftTarget == activeTarget else { return }
             if result.succeeded {
-                failedSendCommand = []; failedSendTargetID = nil; sendFailure = nil; if draft == original { draft = "" }
+                failedSendCommand = []; failedSendTargetID = nil; sendFailure = nil; attachmentFailure = nil; if draft == original && draftAttachments == originalAttachments { draftAttachments = []; draft = "" }
                 guard store.terminal?.id == target.id else { return }
                 if result.data?["result"]?.string == "queued" {
                     let listed = await store.cli.run(["queue", "ls", target.target], host: target.host)

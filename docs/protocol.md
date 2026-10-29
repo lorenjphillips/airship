@@ -531,3 +531,28 @@ Schemas: `send`, `interrupt`, `queue`; ordinary envelope/forwarding rules apply.
 
 Delivered queue ids acknowledged in the native transcript are retained in the conversation’s local
 preferences, so paging, bounded history eviction and relaunch do not resurface delivered queue rows.
+
+### Send attachments
+
+`send --attach PATH` (repeatable) uploads controller-local regular files to the unit host before
+forwarding. `--attach-range PATH:START:END` requests an inclusive text range. `--file` still reads
+message text. `--attachment JSON` accepts a staged host descriptor, revalidated on that host.
+Limits: 10 files, 20 MiB each, 50 MiB total; directories and unknown binary types refuse.
+
+Optional `send.data.attachments[]`, queue `messages[].attachments[]` and native user transcript
+`events[].attachments[]` share `{name,host_path,size,kind:"file|image",host,delivery:"host_reference",
+sha256,line_start?,line_end?}`. Receipts attach metadata only to an exact native user message;
+no extra transcript event is inserted. Reference delivery asks the runtime to read the file on
+its own host, with native permissions; it is distinct from direct multimodal image input.
+
+`unit.attachment_support` reports `{files,images,delivery,max_file_bytes,max_total_bytes,max_count}`.
+Runtime caps expose `file_references` / `image_references`, default false. Queued files are checked
+for existence, type, size and digest before delivery; a failure leaves a pending row with optional
+`error:{kind,code,message,hint,details}`. Edit/reorder preserve descriptors. Cancel and reattach to
+replace a missing/changed file. Remote uploads retain the existing seven-day lifecycle; local
+paths remain original files. Dry runs never upload and remote plans retain source paths.
+
+Error registry additions: usage `attachment_source_missing`, `attachment_type_unsupported`,
+`attachment_range_invalid`, `attachment_changed`; refused `attachment_too_large`,
+`attachment_upload_failed`, `attachments_unsupported`, `attachment_images_unsupported`.
+All fields remain optional to readers. See `docs/spec/cli.md` §14 for delivery and receipt limits.

@@ -1502,7 +1502,7 @@ Exits: 0, 1, 2, 4, 6, 7, 9.
 Type a message into a unit through the ready gate.
 
 ```text
-airship send <target> (--text T | --file F | --stdin) [--queue] [--draft]
+airship send <target> (--text T | --file F | --stdin) [--attach PATH]... [--attach-range REF]... [--attachment JSON]... [--queue] [--draft]
 ```
 
 Effects: write. Agent safe: yes. Scope: remote.
@@ -1519,6 +1519,9 @@ Related JSON schema: `airship schema send`.
 | `--text` | message text |
 | `--file` | message from a file (- = stdin) |
 | `--stdin` | message from stdin |
+| `--attach` | local file to upload and reference (20 MiB each, 50 MiB total, 10 files) |
+| `--attach-range` | local text file and inclusive line range PATH:START:END |
+| `--attachment` | already staged host descriptor as JSON; validated on the unit host |
 | `--queue` | if not ready, deliver at the next ready point |
 | `--draft` | type without Return through the ready gate; cannot be queued |
 ### `interrupt`

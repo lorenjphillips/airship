@@ -48,7 +48,7 @@ No tiers. Use `--effort`.
   Start a framework role as a lane.
 - `airship lane run <name> [--weight light|heavy] [--tag k=v]... [--cwd D | --worktree] [--base REF] -- ARGV…`
   Run a plain command as a oneshot lane.
-- `airship send <target> (--text T | --file F | --stdin) [--queue] [--draft]`
+- `airship send <target> (--text T | --file F | --stdin) [--attach PATH]... [--attach-range REF]... [--attachment JSON]... [--queue] [--draft]`
   Type a message into a unit through the ready gate.
 - `airship stop <target>`
   Kill a unit's process tree (the unit stays; restart resumes it).

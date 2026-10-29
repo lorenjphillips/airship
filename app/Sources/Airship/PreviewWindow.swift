@@ -135,7 +135,42 @@ import AppKit
                 }
             }) { s in AnyView(RootView().environment(s)) }
         }
-        return signInScreens + blockedScreens + commandScreens + chatWorkScreens + [
+        let attachmentScreens: [Screen] = ["empty", "file", "many", "failed", "unsupported", "queued", "uploading", "sent", "range"].map { state in
+            Screen(name: "chat-attach-" + state, kind: .window, note: "Synthetic attachment composer: " + state, settle: 3, prepare: { s in
+                openUnit(s, "planner")
+                (s.cli as? MockCLI)?.useTranscriptFixture("transcript-working")
+                let image = NSImage(size: NSSize(width: 40, height: 40))
+                image.lockFocus()
+                NSColor.systemBlue.setFill(); NSRect(x: 0, y: 0, width: 40, height: 40).fill()
+                NSColor.white.setFill(); NSBezierPath(roundedRect: NSRect(x: 8, y: 9, width: 24, height: 22), xRadius: 3, yRadius: 3).fill()
+                image.unlockFocus()
+                let file = DraftAttachment(path: "/example/notes.md", name: "notes.md", size: 2418, kind: "file")
+                let photo = DraftAttachment(path: "/example/layout.png", name: "layout.png", size: 148320, kind: "image", thumbnail: image.tiffRepresentation)
+                if state != "empty" {
+                    s.chat.draft = "Compare these files and explain the layout issue."
+                    s.chat.draftAttachments = [file]
+                }
+                if ["many", "unsupported", "uploading", "queued"].contains(state) {
+                    s.chat.draftAttachments = [file, DraftAttachment(path: "/example/retry-tests.py", name: "retry-tests.py", size: 6140, kind: "file"), photo]
+                }
+                if state == "range" { s.chat.draftAttachments[0].lineStart = 12; s.chat.draftAttachments[0].lineEnd = 28 }
+                if state == "uploading" { s.chat.sending = true }
+                if state == "failed", let target = s.terminal {
+                    s.chat.sendFailure = .local("attachment_upload_failed", "Attachment upload failed", hint: "Check the host connection and retry Send. Your message and files are kept.")
+                    s.chat.failedSendCommand = ["send", target.target, "--text", s.chat.draft, "--attach", file.path, "--queue"]
+                }
+                if state == "unsupported", let t = s.terminal, let i = s.frames[t.host]?.units?.firstIndex(where: { $0.displayName == t.target }) {
+                    s.frames[t.host]?.units?[i].attachment_support = AttachmentSupport(files: true, images: false, delivery: "host_reference")
+                    s.chat.attachmentFailure = .local("attachment_images_unsupported", "This runtime cannot read image attachments", hint: "Remove the image or select a runtime with image-reference support.")
+                    s.chat.attachmentCommand = ["help", "send"]
+                }
+                if state == "queued" {
+                    s.chat.queueOverride = MessageQueue(revision: 2, messages: [QueuedMessage(attachments: [file.descriptor, photo.descriptor], id: "attachment-queue", text: s.chat.draft, status: "pending", created: 10000)])
+                    s.chat.draftAttachments = []; s.chat.draft = ""
+                }
+            }) { s in AnyView(AttachmentPreviewRoot(sent: state == "sent").environment(s)) }
+        }
+        return signInScreens + blockedScreens + commandScreens + chatWorkScreens + attachmentScreens + [
             Screen(name: "sidebar-narrow", kind: .window, note: "Long remote unit names, selected Chat and Explorer at narrow width", prepare: { s in
                 let dir = explorerTree()
                 for host in s.hosts {
@@ -231,8 +266,9 @@ import AppKit
             Screen(name: "terminal-explorer", kind: .window, note: "the Explorer (⇧⌘E) inspector open on the unit's folder", settle: 3.5, prepare: { s in
                 explorer(s, terminal: true)
             }) { s in AnyView(RootView().environment(s)) },
-            Screen(name: "chat-explorer", kind: .window, note: "Matching source lists beside Chat with path mentions", prepare: { s in
-                explorer(s); s.chat.draft = DropPaths.mentioning(["/example/docs/design.md", "/example/src"], in: "Review")
+            Screen(name: "chat-explorer", kind: .window, note: "Matching source lists beside Chat with attachment chips", prepare: { s in
+                explorer(s); s.chat.draft = "Review this design."
+                s.chat.draftAttachments = [DraftAttachment(path: "/example/docs/design.md", name: "design.md", size: 2418, kind: "file")]
             }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "explorer-drop", kind: .window, note: "File drop highlight across the conversation and composer", prepare: { s in
                 explorer(s); s.fileDropHover = s.terminal?.id
@@ -596,6 +632,7 @@ import AppKit
                         "nativeAppearance": w.appearance?.name.rawValue ?? "system", "appAppearance": NSApp.appearance?.name.rawValue ?? "system",
                         "highContrast": env["AIRSHIP_PREVIEW_CONTRAST"] == "high", "accessibilityContrast": NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast, "tourStep": GuidedTour.shared.step ?? -1,
                         "paletteOpen": store.paletteOpen, "settingsTab": store.settingsTab, "terminal": store.terminal?.target ?? "", "views": views,
+                        "chatAttachments": store.chat.draftAttachments.map { ["id": $0.id, "path": $0.path, "name": $0.name, "size": String($0.size), "kind": $0.kind, "lines": $0.lines] },
                         "chatDraft": store.chat.draft, "chatBrowsing": store.chat.history.browsing,
                         "slashSelected": store.chat.composerCommands.selected,
                         "slashDismissed": store.chat.composerCommands.dismissed ?? "",
@@ -668,6 +705,19 @@ private struct ChatBrowsingPreview: View {
     var body: some View {
         RootView().onChange(of: store.chat.history.revision) { _, _ in
             store.chat.history.browsing = true; store.chat.history.pending = 3
+        }
+    }
+}
+
+/// Native transcript ownership remains intact; this synthetic row is preview-only.
+private struct AttachmentPreviewRoot: View {
+    @Environment(AirshipStore.self) private var store
+    let sent: Bool
+    var body: some View {
+        RootView().onChange(of: store.chat.history.revision) { _, _ in
+            guard sent, !store.chat.history.items.contains(where: { $0.id == "attachment-example" }) else { return }
+            store.chat.history.apply([TranscriptEvent(id: "attachment-example", ts: 10000, kind: "user", text: "Review the attached notes and layout.", attachments: [ChatAttachment(name: "notes.md", host_path: "/example/notes.md", size: 2418, kind: "file"), ChatAttachment(name: "layout.png", host_path: "/example/layout.png", size: 148320, kind: "image")])])
+            store.chat.draftAttachments = []; store.chat.draft = ""
         }
     }
 }
