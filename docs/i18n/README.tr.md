@@ -118,7 +118,7 @@ airship status --host all
 
 Her sunucu varsayılan olarak **Asks first (önce sor)** (`ask`) modundadır. Claude `acceptEdits` kullanır: sıradan düzenlemeler yapılabilir, izin kapsamı dışındaki komutlar onay ister. Codex, workspace-write korumalı alanını ve istek üzerine onayları kullanır. İletişim kutuları işi duraklatıp ilginizi bekleyen olarak görünür; etkileşimsiz iş hatları bir yanıt beklemek yerine reddedilen işlemleri sonuçlarında bildirir.
 
-**Unattended (gözetimsiz)**, çalışma ortamının onaylarını ve korumalı alanını kaldırır. Araçlar, kimlik bilgileri ve ağ hizmetleri dahil kullanıcınızın erişimine sahip olur. Bu seçim sunucu bazındadır; yalnızca insanların yanıt vermesini sağlayan koruma, güvenlik amaçlı bir korumalı alan değildir. Açmadan önce inceleyin:
+**Full Access (gözetimsiz)**, çalışma ortamının onaylarını ve korumalı alanını kaldırır. Araçlar, kimlik bilgileri ve ağ hizmetleri dahil kullanıcınızın erişimine sahip olur. Bu seçim sunucu bazındadır; yalnızca insanların yanıt vermesini sağlayan koruma, güvenlik amaçlı bir korumalı alan değildir. Açmadan önce inceleyin:
 
 ```sh
 airship host set box-a --permissions unattended --dry-run
@@ -128,7 +128,7 @@ airship host set box-a --unattended off --apply idle
 airship host permissions
 ```
 
-Değişiklikler yeniden başlatmada uygulanır: `--apply idle` aynı konuşmanın sonraki hazır noktasını bekler; `--apply now` mevcut turu keser. `--apply` olmadan izinlerin gevşetilmesi sonraki yeniden başlatmayı bekler. O zamana kadar birimin rozetini kontrol edin. Yerinde devralınmış oturumlar atlanır; erişilemeyen sunucular son politikalarını korur ve güncelliğini yitirmiş olarak görünür. Taşımalar hedefin politikasını kullanır. **Auto-review (otomatik inceleme)** (`auto`), destekleniyorsa çalışma ortamının onay incelemesini kullanır; yoksa `ask` moduna döner. Uygulamadaki sunucu Permissions paneli aynı kontrolleri ve etkilerini gösterir. Bkz. [izin modları](../../docs/spec/config.md#6-permission-modes-and-unattended).
+Değişiklikler yeniden başlatmada uygulanır: `--apply idle` aynı konuşmanın sonraki hazır noktasını bekler; `--apply now` mevcut turu keser. `--apply` olmadan izinlerin gevşetilmesi sonraki yeniden başlatmayı bekler. O zamana kadar birimin rozetini kontrol edin. Yerinde devralınmış oturumlar atlanır; erişilemeyen sunucular son politikalarını korur ve güncelliğini yitirmiş olarak görünür. Taşımalar hedefin politikasını kullanır. **Auto-review (otomatik inceleme)** (`auto`), destekleniyorsa çalışma ortamının onay incelemesini kullanır; yoksa `ask` moduna döner. Uygulamadaki sunucu Permissions paneli aynı kontrolleri ve etkilerini gösterir. Bkz. [izin modları](../../docs/spec/config.md#6-permission-modes-and-full-access).
 
 ## Framework'ler
 

@@ -118,7 +118,7 @@ airship status --host all
 
 每台主機預設採用 **Asks first（先詢問）**（`ask`）。Claude 使用 `acceptEdits`：一般編輯可直接執行，超出允許範圍的指令會詢問。Codex 使用 workspace-write 沙箱和依需求核准。對話框會暫停工作並標示為需要你處理；非互動式任務通道會在結果中報告被拒絕的操作，不會等待提示輸入。
 
-**Unattended（無人值守）** 取消執行環境核准和沙箱。工具擁有目前使用者的存取權限，包括憑證和網路服務。這是逐主機的選擇；限制人工問題只能由人回答的機制並非安全沙箱。啟用前先檢查：
+**Full Access（無人值守）** 取消執行環境核准和沙箱。工具擁有目前使用者的存取權限，包括憑證和網路服務。這是逐主機的選擇；限制人工問題只能由人回答的機制並非安全沙箱。啟用前先檢查：
 
 ```sh
 airship host set box-a --permissions unattended --dry-run
@@ -128,7 +128,7 @@ airship host set box-a --unattended off --apply idle
 airship host permissions
 ```
 
-變更在重新啟動後生效：`--apply idle` 等待同一對話的下一個就緒點；`--apply now` 會中斷目前回合。不指定 `--apply` 時，放寬權限要等到下次重新啟動。重新啟動前請檢視單元的權限標示。原地接管的工作階段會跳過；無法連接的主機保留上次策略並標為過期。移轉使用目標主機策略。**Auto-review（自動審核）**（`auto`）在支援時使用執行環境核准審核，否則回退到 `ask`。應用程式中的主機 Permissions 面板提供相同控制並展示影響。參見[權限模式](../../docs/spec/config.md#6-permission-modes-and-unattended)。
+變更在重新啟動後生效：`--apply idle` 等待同一對話的下一個就緒點；`--apply now` 會中斷目前回合。不指定 `--apply` 時，放寬權限要等到下次重新啟動。重新啟動前請檢視單元的權限標示。原地接管的工作階段會跳過；無法連接的主機保留上次策略並標為過期。移轉使用目標主機策略。**Auto-review（自動審核）**（`auto`）在支援時使用執行環境核准審核，否則回退到 `ask`。應用程式中的主機 Permissions 面板提供相同控制並展示影響。參見[權限模式](../../docs/spec/config.md#6-permission-modes-and-full-access)。
 
 ## 框架
 

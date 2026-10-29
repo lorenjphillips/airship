@@ -114,7 +114,7 @@ def _hosts(ctx: Ctx) -> str:
     lines = []
     for h in rows:
         mode = h.mode
-        label = {"ask": "asks first", "auto": "auto-review", "unattended": "UNATTENDED"}[mode]
+        label = {"ask": "asks first", "auto": "auto-review", "unattended": "FULL ACCESS"}[mode]
         lines.append(f"- `{h.id}` ({h.display}): permission mode {mode} ({label}), "
                      f"{h.slots} slots, accepts {', '.join(h.accepts)}")
     return "\n".join(lines) or "- (none)"

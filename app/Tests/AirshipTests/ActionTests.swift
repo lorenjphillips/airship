@@ -31,6 +31,8 @@ final class ActionTests: XCTestCase {
         for bad in ["random", "airship-move\t\tfoo", "airship-move\thost\t", "airship-move\thost\tname\textra"] { XCTAssertNil(MoveSource.decode(bad)) }
     }
     func testPermissionsTypedConfirmationDryRunAndPhrases() {
+        XCTAssertEqual(PermissionMode.unattended.label, "Full Access")
+        XCTAssertEqual(PermissionMark.label("unattended"), "Full Access")
         for mode in PermissionMode.allCases {
             var change = PermissionChange(host: "box-a", mode: mode, apply: "idle")
             XCTAssertEqual(change.canConfirm, mode == .ask)

@@ -2,7 +2,7 @@
 
 An orchestrator owns a scope and coordinates build, review, resolve and gate lanes. Every lane
 runs in a git worktree. Trusted runners fetch metadata, invoke a restricted agent turn through
-`airship exec`, then push and post through `gh`; no lane requires unattended permissions.
+`airship exec`, then push and post through `gh`; no lane requires Full Access permissions.
 
 Tiers set effort only. Configure models through airship. Tune settings with `airship framework
 settings`; replace one block with `airship framework new mine --extends default --block roles.build`.

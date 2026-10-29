@@ -442,7 +442,7 @@ def _launch_permissions(ctx, ns, result):
     if recommended and mode != "unattended":
         explanation += (f" Inspect a blocker with airship dialog {host}:{name}."
                         " Headless lanes remain restricted; denials appear in their results."
-                        f' To run unattended: airship host set {host} --permissions unattended --confirm "unattended {host}"')
+                        f' To use Full Access: airship host set {host} --permissions unattended --confirm "unattended {host}"')
     result["permissions"] = {**current, "mode": mode, "label": PERMISSION_LABELS[mode],
                              "explanation": explanation, "undo": f"airship host set {host} --permissions ask",
                              "recommended": bool(recommended)}

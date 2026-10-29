@@ -118,7 +118,7 @@ airship status --host all
 
 Todo host começa em **Asks first (perguntar antes)** (`ask`). Claude usa `acceptEdits`: edições comuns podem prosseguir, enquanto comandos fora das permissões autorizadas pedem aprovação. Codex usa sandbox workspace-write e aprovações sob demanda. Os diálogos pausam o trabalho e aparecem como pendentes da sua atenção; lanes não interativas registram ações negadas nos resultados em vez de esperar uma resposta.
 
-**Unattended (sem supervisão)** remove aprovações e o sandbox do runtime. As ferramentas têm o acesso do seu usuário, incluindo credenciais e serviços de rede. É uma escolha por host; a proteção que reserva respostas a humanos não é um sandbox de segurança. Confira antes de ativar:
+**Full Access (sem supervisão)** remove aprovações e o sandbox do runtime. As ferramentas têm o acesso do seu usuário, incluindo credenciais e serviços de rede. É uma escolha por host; a proteção que reserva respostas a humanos não é um sandbox de segurança. Confira antes de ativar:
 
 ```sh
 airship host set box-a --permissions unattended --dry-run
@@ -128,7 +128,7 @@ airship host set box-a --unattended off --apply idle
 airship host permissions
 ```
 
-As mudanças valem após reiniciar: `--apply idle` espera o próximo ponto disponível na mesma conversa; `--apply now` interrompe o turno atual. Sem `--apply`, ampliar permissões espera o próximo reinício. Confira o selo da unidade até ela reiniciar. Sessões adotadas no lugar são ignoradas; hosts inacessíveis mantêm a última política e aparecem como desatualizados. Movimentações usam a política do destino. **Auto-review (revisão automática)** (`auto`) usa a revisão de aprovações do runtime quando disponível e recorre a `ask` caso contrário. O painel Permissions do host no app mostra os mesmos controles e impactos. Veja os [modos de permissão](../../docs/spec/config.md#6-permission-modes-and-unattended).
+As mudanças valem após reiniciar: `--apply idle` espera o próximo ponto disponível na mesma conversa; `--apply now` interrompe o turno atual. Sem `--apply`, ampliar permissões espera o próximo reinício. Confira o selo da unidade até ela reiniciar. Sessões adotadas no lugar são ignoradas; hosts inacessíveis mantêm a última política e aparecem como desatualizados. Movimentações usam a política do destino. **Auto-review (revisão automática)** (`auto`) usa a revisão de aprovações do runtime quando disponível e recorre a `ask` caso contrário. O painel Permissions do host no app mostra os mesmos controles e impactos. Veja os [modos de permissão](../../docs/spec/config.md#6-permission-modes-and-full-access).
 
 ## Frameworks
 

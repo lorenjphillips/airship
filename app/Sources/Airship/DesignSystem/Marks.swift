@@ -38,7 +38,7 @@ struct CheckMark: View {
     }
 }
 
-/// `PermissionMark("unattended")`: a 7 pt mark always paired with its label (§3.9). Unattended is the only
+/// `PermissionMark("unattended")`: a 7 pt mark always paired with its label (§3.9). Full Access is the only
 /// one on a `warnSoft` pill. `stale` appends a 4 pt `warnDot` with the reason as its tooltip.
 struct PermissionMark: View {
     let mode: String
@@ -47,7 +47,7 @@ struct PermissionMark: View {
     init(_ mode: String?, showLabel: Bool = true, stale: String? = nil) { self.mode = mode ?? "ask"; self.showLabel = showLabel; self.stale = stale }
 
     static func label(_ mode: String?) -> String {
-        switch mode { case "auto": return "Auto-review"; case "unattended": return "Unattended"; default: return "Asks first" }
+        switch mode { case "auto": return "Auto-review"; case "unattended": return "Full Access"; default: return "Asks first" }
     }
     var body: some View {
         let unattended = mode == "unattended"

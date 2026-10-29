@@ -7,7 +7,7 @@ other spec docs go deeper on one area each and must agree with this one:
 | Doc | Covers |
 |---|---|
 | `cli.md` | command tree, flags, envelope, exit codes and the `error.code` registry, caller identity rules, `guide`, `commands --json`, output shapes |
-| `config.md` | `config.json`, `host.json`, permission modes (ask / auto / unattended), model/context resolution keys, env overrides, files outside the home, `uninstall` |
+| `config.md` | `config.json`, `host.json`, permission modes (ask / auto / Full Access), model/context resolution keys, env overrides, files outside the home, `uninstall` |
 | `runtimes.md` | the `Runtime` adapter contract; Claude Code, Codex and stub adapters; hooks, ready gate, delivery, refresh cycle |
 | `frameworks.md` | framework contract (API 1), merge rules, hooks, runners, default and `none` |
 | `moves.md` | `move`, `evacuate`, preflight report, records, transport, rollback |

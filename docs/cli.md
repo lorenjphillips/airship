@@ -197,7 +197,7 @@ Operator only: --permissions!=ask, --unattended.
 |---|---|
 | `--framework` | default \| none \| PATH |
 | `--permissions` | permission mode for this host |
-| `--unattended` | = --permissions unattended |
+| `--unattended` | Full Access (= --permissions unattended) |
 | `--confirm` | typed confirmation phrase for a looser mode |
 | `--no-scheduler` | skip the scheduler and tmux service (CI, containers); a later init keeps that choice |
 | `--scheduler` | install the scheduler and tmux service even though an earlier init skipped them |
@@ -437,7 +437,7 @@ Operator only: --permissions, --unattended.
 | `--evacuate-target` | whether evacuate may move units here |
 | `--extra-path` | dirs prepended to PATH on this host |
 | `--permissions` | new permission mode |
-| `--unattended` | alias: on = unattended, off = ask |
+| `--unattended` | alias: on = Full Access (--permissions unattended), off = Asks first (--permissions ask) |
 | `--confirm` | typed confirmation phrase when loosening |
 | `--apply` | when running units pick up a mode change |
 ### `host permissions`

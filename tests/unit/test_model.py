@@ -9,6 +9,7 @@ class TestConstants(unittest.TestCase):
     def test_vocab(self):
         self.assertEqual(m.ROLES, ("orchestrator", "lane", "agent"))
         self.assertEqual(m.PERMISSION_MODES, ("ask", "auto", "unattended"))
+        self.assertEqual(m.PERMISSION_LABELS, {"ask": "Asks first", "auto": "Auto-review", "unattended": "Full Access"})
         self.assertEqual(len(m.ACTIVITIES), 13)
         self.assertIn("check", m.RESERVED_UNIT_NAMES)
 

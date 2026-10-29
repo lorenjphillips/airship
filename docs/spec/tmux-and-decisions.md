@@ -61,7 +61,7 @@ They are `agent_safe: false` in `commands --json`. When the caller is a unit the
 {"ts": 1792000000, "command": "answer", "args": {"id": "d-7f3a2c91be04"}, "caller": {...}, "host": "box-a", "result": "ok"}
 ```
 
-`docs/security.md` states the limit plainly. This guard stops well-meaning agents; it is not a sandbox. An agent running unattended runs as you and can reach ssh directly. Ask mode is the real boundary.
+`docs/security.md` states the limit plainly. This guard stops well-meaning agents; it is not a sandbox. An agent running with Full Access runs as you and can reach ssh directly. Ask mode is the real boundary.
 
 ---
 

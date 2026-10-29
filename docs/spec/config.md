@@ -1,6 +1,6 @@
 # Config
 
-This spec covers `config.json`: its schema and defaults, how settings are resolved, the host inventory and the `host.json` push, permission modes (unattended is opt-in), model and context choice, and every file airship writes outside `AIRSHIP_HOME`, along with how `uninstall` reverses them.
+This spec covers `config.json`: its schema and defaults, how settings are resolved, the host inventory and the `host.json` push, permission modes (Full Access is opt-in), model and context choice, and every file airship writes outside `AIRSHIP_HOME`, along with how `uninstall` reverses them.
 
 Related specs: `00-architecture.md` (layout, controller and hosts), `cli.md` (the command catalog, envelope and exit codes), `runtimes.md` (exact argv per runtime), `frameworks.md` (`framework_overrides`, `framework_settings`, tiers), `moves.md` (`moves` keys used at run time), `tmux-and-decisions.md` (tmux server, `other` rows, decisions), `app.md` (Settings and Permissions sheets).
 
@@ -257,7 +257,9 @@ A local target is applied in process.
 
 ---
 
-## 6. Permission modes and unattended
+<a id="6-permission-modes-and-unattended"></a>
+
+## 6. Permission modes and Full Access
 
 ### 6.1 Modes
 
@@ -267,7 +269,7 @@ Permissions are set per host. **Agents ask before acting unless the operator has
 |---|---|---|
 | `ask` (**default**) | "Asks first" | Agents edit files in their working directory and stop to ask before anything else. The question shows in Needs you, with a notification. |
 | `auto` (opt-in, needs confirmation) | "Auto-review" | The runtime's own reviewer approves routine actions and still asks about risky ones. |
-| `unattended` (opt-in, needs confirmation) | "Unattended" (amber) | Agents run any command without asking and with no sandbox. Use it only on a machine you would let a stranger type on. |
+| `unattended` (opt-in, needs confirmation) | "Full Access" (amber) | Agents run any command without asking and with no sandbox. Use it only on a machine you would let a stranger type on. |
 
 - `runtimes.md` owns the exact argv. In short:
   - `ask` passes Claude `--permission-mode acceptEdits` and Codex `-s workspace-write -a on-request`;
@@ -278,7 +280,7 @@ Permissions are set per host. **Agents ask before acting unless the operator has
 - **Degraded `auto`.** If the installed CLI lacks the `auto` flag, units run in `ask`, and status shows `permissions.degraded`. airship never falls back to a looser mode.
 - **Unit overrides.** `start|lane --permissions <mode>` may only be **stricter** than the host's mode. A looser request exits 6 `permissions_exceed_host`. A unit's effective mode is the stricter of its own request and the host's mode, and it is recomputed at every start, restart, resume and move.
 - **Role narrowing.** A role's `permissions.allow` applies only on `ask` and `auto` hosts. On `unattended` hosts core ignores it, including `access: read`; an explicit stricter unit mode still applies. Read access on restricted hosts resolves to `ask` with read-only narrowing. `show` and status report the saved launch mode and `permissions.read_only`, rather than recomputing from current host policy. Running units must be restarted (`airship restart <unit>`) to use changed launch permissions. An explicit headless `exec --access read` remains a restriction on every host.
-- **Roles that need unattended.** A framework role marked `requires_unattended: "required"` is refused on a host that isn't `unattended`, with exit 6 `needs_unattended`. The hint carries the exact `host set` command. A role marked `"recommended"` starts anyway, and its launch output includes the explanation block from §6.4.
+- **Roles that need Full Access.** A framework role marked `requires_unattended: "required"` is refused on a host that isn't `unattended`, with exit 6 `needs_unattended`. The hint carries the exact `host set` command. A role marked `"recommended"` starts anyway, and its launch output includes the explanation block from §6.4.
 
 ### 6.2 Where the mode is enforced
 
@@ -301,7 +303,7 @@ airship host add <id> --ssh A [--permissions MODE --confirm "<mode> <id>"]
 - Without the right phrase, nothing changes. The command exits 2 `confirmation_required`, prints this block to stderr, and puts the same fields in `error.details`:
 
 ```
-box-a would switch from "Asks first" to "Unattended".
+box-a would switch from "Asks first" to "Full Access".
   What it does:  new Claude/Codex sessions on box-a run every command without asking and without a sandbox.
   Running now:   3 units keep their current mode until they restart (--apply idle restarts them at their next idle point).
   How to undo:   airship host set box-a --permissions ask
@@ -311,7 +313,7 @@ To confirm, run:
 
 ```json
 {"schema":"airship/v1","ok":false,"command":"host set","error":{"kind":"usage","code":"confirmation_required",
- "message":"switching box-a to unattended needs confirmation","hint":"add --confirm \"unattended box-a\"",
+ "message":"switching box-a to Full Access needs confirmation","hint":"add --confirm \"unattended box-a\"",
  "details":{"from":"ask","to":"unattended","phrase":"unattended box-a",
             "affected_units":["builder-1","planner","review-7"],
             "explanation":"new Claude/Codex sessions on box-a run every command without asking and without a sandbox",
@@ -356,14 +358,14 @@ If the host is unreachable: exit 8, `policy_stale: true`, and the host keeps its
 
 | Surface | What it shows |
 |---|---|
-| `status` (text) | A first line per non-`ask` host: `! box-a: UNATTENDED — agents run commands without asking (airship host set box-a --permissions ask)`. |
+| `status` (text) | A first line per non-`ask` host: `! box-a: FULL ACCESS — agents run commands without asking (airship host set box-a --permissions ask)`. |
 | `status --json` | Host `permissions{mode, label, changed_at, changed_by, previous, policy_stale, supported, degraded}`. Unit `permissions{mode, source: host\|unit\|observed, matches_host, exceeds_host, pending}`. |
 | `host permissions` | One table: host, mode, since, changed by, units running looser than the mode, stale. |
 | `host show <id>` | The mode, the explanation line, the undo command, and the last 5 audit entries. |
-| `start`, `lane`, `adopt`, `move` | Every launch line ends with `· asks first`, `· auto-review` or `· UNATTENDED`. JSON adds `data.permissions{mode, label, explanation, undo}`. |
+| `start`, `lane`, `adopt`, `move` | Every launch line ends with `· asks first`, `· auto-review` or `· FULL ACCESS`. JSON adds `data.permissions{mode, label, explanation, undo}`. |
 | `start --role orchestrator` on a host that isn't `unattended`, and `lane` of a role marked `recommended` | The block below (this is the one canonical copy; `frameworks.md` §13.9 refers to it). |
 | `whoami`, `doctor` | The mode of the current host. `doctor` lists every host's mode and any `degraded` or `policy_stale` state. |
-| App | A badge in every host header (text plus icon, never an icon alone): "Asks first", "Auto-review" or amber "Unattended". A footer shows "N hosts unattended" when N > 0. Unit rows show a chip only when the unit differs from its host. See `app.md`. |
+| App | A badge in every host header (text plus icon, never an icon alone): "Asks first", "Auto-review" or amber "Full Access". A footer shows "N hosts with Full Access" when N > 0. Unit rows show a chip only when the unit differs from its host. See `app.md`. |
 
 The block printed by `start --role orchestrator` on an `ask` host (on an `auto` host the first line reads `AUTO-REVIEW` and the body says the runtime's reviewer decides routine actions):
 
@@ -372,7 +374,7 @@ Permission mode on box-a: ASKS FIRST
   The orchestrator stops for you on any command outside its allowlist (the role's `permissions.allow`). You get a notification
   and it shows "needs you" until you answer (airship dialog planner, or airship attach planner).
   Lanes are unaffected: they run restricted and never stop to ask (denied commands are listed in their result).
-  To run unattended on box-a: airship host set box-a --permissions unattended --confirm "unattended box-a"
+  To use Full Access on box-a: airship host set box-a --permissions unattended --confirm "unattended box-a"
   To undo later:              airship host set box-a --permissions ask
 ```
 
@@ -380,15 +382,15 @@ Permission mode on box-a: ASKS FIRST
 
 1. Clicking a host badge opens the Permissions sheet. It has three radio cards, each with its one-line explanation, a "Details" disclosure listing the exact flags per runtime, and "What can go wrong".
 2. The sheet lists "Affects running units", with the apply choice preselected: next idle point when going stricter, next restart when going looser.
-3. For Unattended or Auto-review, the confirm button stays disabled until the user types the host id. The button reads "Turn on unattended for box-a", and the app sends the same `--confirm` phrase the CLI requires.
-4. After a change, a toast "box-a is now Unattended · Undo" stays up for 30 s. The sheet keeps "Changed 3 min ago from Asks first by you · Undo" for 24 h. Undoing back to a looser mode asks for the typed host id again.
+3. For Full Access or Auto-review, the confirm button stays disabled until the user types the host id. The button reads "Turn on Full Access for box-a", and the app sends the same `--confirm` phrase the CLI requires.
+4. After a change, a toast "box-a is now Full Access · Undo" stays up for 30 s. The sheet keeps "Changed 3 min ago from Asks first by you · Undo" for 24 h. Undoing back to a looser mode asks for the typed host id again.
 
 ### 6.6 Audit, notifications, hand edits
 
 - `audit.jsonl` lines: `{ts, command, args, caller: {kind: unit|external, unit?, client, tty?, ssh_client?}, host, from, to, result}` (the `cli.md` §4.2 shape; `from`/`to` only for permission changes). They are appended on the controller and, through `_host apply`, on the target host. `changed_by` in the permission record is a display string: `operator (cli)`, `operator (app)` or `file-edit`.
-- Every mode change notifies on the app and on the desktop notifier: "box-a permission mode changed to Unattended (by operator via cli)".
+- Every mode change notifies on the app and on the desktop notifier: "box-a permission mode changed to Full Access (by operator via cli)".
 - **Hand edits.** `config push` and `host deploy` compare each host's mode with the last pushed mode in `state/hosts.json`.
-  - A change without a matching audit record is pushed with `changed_by: "file-edit"`, recorded in the audit log, and announced: "box-a permission mode changed to unattended by a config file edit".
+  - A change without a matching audit record is pushed with `changed_by: "file-edit"`, recorded in the audit log, and announced: "box-a permission mode changed to Full Access by a config file edit".
   - A hand edit does nothing until it is pushed. Until then `status` shows `config_stale: true` for that host.
 - `docs/security.md` states the boundary plainly. The operator-only guard stops well-meaning agents; it is not a sandbox. An `unattended` agent runs as you, and `ask` is the real boundary.
 

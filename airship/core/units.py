@@ -322,7 +322,7 @@ def _launch(ctx, spec, resume, prompt, restarting=False, *, source_handoff=None)
                                  hint=requirement.get("remedy"))
     mode = permissions.effective_mode(ctx.host, spec.permission)
     if (spec.worktree or {}).get("requires_unattended") == "required" and mode != "unattended":
-        raise errors.refused("role requires unattended permission mode", "needs_unattended")
+        raise errors.refused("role requires Full Access permission mode", "needs_unattended")
     mode, allow = permissions.resolve_launch(ctx.host, spec.permission, spec.allow)
     degraded = None
     srv = tmux.managed(ctx.cfg)

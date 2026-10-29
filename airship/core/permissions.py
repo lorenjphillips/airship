@@ -187,7 +187,7 @@ def plan_apply(units: list, from_: str, to: str, apply: str | None) -> dict:
             if reason:
                 result["degraded"].append({"unit": name, "fallback": "ask", "reason": reason})
     if result["degraded"]:
-        result["warning"] = f"{after} is not supported by every unit runtime; the degraded units will run as ask"
+        result["warning"] = f"{PERMISSION_LABELS[after] if after == 'unattended' else after} is not supported by every unit runtime; the degraded units will run as ask"
     for key in ("cleared", "degraded"):
         if not result[key]:
             del result[key]

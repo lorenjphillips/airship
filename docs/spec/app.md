@@ -107,7 +107,7 @@ Moves, evacuations and adopts that wait (`adopt --wait`) run detached. The app p
 │   ● build-auth     2m │                                       │
 │ ● docs-agent       2m │                                       │
 │ Other Terminals  ›  1 │                                       │
-│ Box B  Unattended   ⌄ │                                       │
+│ Box B  Full Access  ⌄ │                                       │
 └───────────────────────┴───────────────────────────────────────┘
 ```
 
@@ -115,7 +115,7 @@ Moves, evacuations and adopts that wait (`adopt --wait`) run detached. The app p
 - A `NavigationSplitView` with a unified toolbar. The sidebar (220–380 pt, ideal 260) lists Needs You, Moves and History, then one collapsible section per host whose header carries only nondefault permission text; units are one line each, lanes nested under the orchestrator that started them (`unit.parent`). View › Show/Hide Sidebar is ⌃⌘S.
 - The selection drives the detail. A unit opens Chat by default; other panes open Terminal; units without transcripts keep Chat with a reason and Open Terminal action (⌘W closes the detail and only detaches); a page shows the inbox or a table. The window title is the selection's name, there is no subtitle. Host and state appear in Details and tooltips.
 - The toolbar carries Chat / Terminal and a unit-actions menu (Explorer, Details, Restart, Move, Stop), New (⌘N; choose the kind in its small menu) and Search (⌘K). The sidebar's filter narrows everything by name; ⌘F focuses it from the sidebar and opens conversation find from Chat.
-- System text styles and semantic colours throughout (13 pt body, 11 pt metadata, monospaced digits). Orange means attention or unattended; detail pages are leading-aligned with 20 pt margins (system.md §5).
+- System text styles and semantic colours throughout (13 pt body, 11 pt metadata, monospaced digits). Orange means attention or Full Access; detail pages are leading-aligned with 20 pt margins (system.md §5).
 
 ---
 
@@ -128,7 +128,7 @@ The app checks these in order and shows the first one that fails as a full-windo
 | 1 | CLI not found (§2.1) | "Install the airship CLI", showing the install command from the README in a copyable block, and the paths that were searched | Check again |
 | 2 | CLI too old or schema mismatch | "Update the CLI (found 0.9.2, needs ≥ 1.0)" | Copy update command |
 | 3 | `airship doctor --json` reports fail `tmux.missing` or `tmux.version` | "tmux not found" / "tmux 3.2 or newer needed", with the remedy from the check. This replaces the old spin loop. | Check again |
-| 4 | Not set up (`airship doctor --json` reports fail `init.missing`: no `$AIRSHIP_HOME` layout or no scheduler entry) | "Set up this Mac". The body explains that it creates `~/.airship`, installs the tick scheduler, and that agents will **ask before running commands**; unattended stays off. A toggle, on by default, reads "Host the tmux server from Airship.app (stops repeated macOS privacy prompts)". | **Set up** runs `airship init --json`, then `airship server rehost app --json` if the toggle is on. The app combines `init.data.files_outside_home` and `server rehost.data.files_outside_home` to list every file written outside `~/.airship`. |
+| 4 | Not set up (`airship doctor --json` reports fail `init.missing`: no `$AIRSHIP_HOME` layout or no scheduler entry) | "Set up this Mac". The body explains that it creates `~/.airship`, installs the tick scheduler, and that agents will **ask before running commands**; Full Access stays off. A toggle, on by default, reads "Host the tmux server from Airship.app (stops repeated macOS privacy prompts)". | **Set up** runs `airship init --json`, then `airship server rehost app --json` if the toggle is on. The app combines `init.data.files_outside_home` and `server rehost.data.files_outside_home` to list every file written outside `~/.airship`. |
 | 5 | Initialized, no units on any host | A normal host list in the sidebar; the detail shows "Nothing Running". | **New Agent** · **Take the Tour** (six in-app coach marks; no CLI calls or runtime) · **Add a Machine** (§5.3) |
 
 Login at startup is off by default. It is a toggle in Settings → General.
@@ -140,7 +140,7 @@ Login at startup is off by default. It is a toggle in Settings → General.
 ### 5.1 Host list
 - The section order comes from `host ls --json`, which follows config order. The app's own host is marked "this Mac" and comes first. The legacy alias-to-host mapping is gone; ids and labels come from inventory.
 - Each section shows:
-  1. **Header:** the host name, plus a quiet Auto-review label or amber Unattended label when nondefault; Asks first is omitted from the header; the id, "this Mac", memory free (`metrics.mem_free_pct`) and capacity (`2/4 · heavy 1/1`) are its tooltip.
+  1. **Header:** the host name, plus a quiet Auto-review label or amber Full Access label when nondefault; Asks first is omitted from the header; the id, "this Mac", memory free (`metrics.mem_free_pct`) and capacity (`2/4 · heavy 1/1`) are its tooltip.
   2. **Units,** each orchestrator followed by the units it started (`parent`, nested), then the remaining lanes and agents, each sorted by name.
   3. **Arriving** rows for moves heading to this host.
   4. **Other Terminals · N,** collapsed (§6.4).
@@ -183,7 +183,7 @@ A confirm sheet ("Stops showing box-a. Units on box-a keep running.") runs `airs
 - **Tooltip and Details popover (⌘I, the toolbar's ⓘ):** `reason` or `last_message`, then the specs and chips below; the row draws none of them.
 - **Chips,** in order:
   1. framework chips (`unit.framework.chips[]`, rendered generically from `text`, `tone`, optional `url` and `hint`; the app never learns what a PR is);
-  2. a permission chip, only when `permissions.matches_host == false`: "unattended · restarts at idle", "exceeds host" or "degraded";
+  2. a permission chip, only when `permissions.matches_host == false`: "Full Access · restarts at idle", "exceeds host" or "degraded";
   3. a `pending` chip ("model change at idle");
   4. a `model_warning` chip (amber);
   5. move chips (§9.4).
@@ -252,7 +252,7 @@ Uncertain decision answers (`delivery_unknown`) remain in Needs You and the aske
 
 ---
 
-## 7. Permission modes (unattended badge and sheet)
+## 7. Permission modes (Full Access badge and sheet)
 
 Modes and copy come from `config.md` §6:
 
@@ -260,11 +260,11 @@ Modes and copy come from `config.md` §6:
 |---|---|---|
 | `ask` (default) | lock symbol + "Asks first" | neutral |
 | `auto` | shield symbol + "Auto-review" | neutral |
-| `unattended` | exclamation-shield symbol + "Unattended" | amber text and fill |
+| `unattended` | exclamation-shield symbol + "Full Access" | amber text and fill |
 
 - **Visibility.** The badge is in every host header at all times. It is text plus icon, never an icon alone.
 - **Badge dot.** A small dot is added when `permissions.policy_stale` or `permissions.degraded` is set. The tooltip says which: "box-a hasn't received the change yet (unreachable)" or "codex <ver> has no auto-review; running Asks first".
-- **Footer.** It shows "N hosts unattended" in amber whenever N > 0. Clicking it opens Settings → Hosts.
+- **Footer.** It shows "N hosts with Full Access" in amber whenever N > 0. Clicking it opens Settings → Hosts.
 - **Session bar** shows the resolved model. Before submission its popover changes launch overrides; afterward it runs `set` and echoes the CLI's application message inline.
 - **Row → Model & context…** opens the same popover.
   - Under model and effort: "Restarts on the same conversation when it's next idle".
@@ -292,8 +292,8 @@ The protocol, preflight report and states are in `moves.md`. The app renders the
 - **Header:** "Move fix-login to box-b", subline "box-a → box-b · lands at ~/.airship/worktrees/app/fix-login".
 - **When:** "At next idle (nothing is lost)" or "Now (the current turn is interrupted and re-run)".
 - **Permissions,** always visible:
-  - "box-b: Asks first" or "box-b: Unattended (runs tools without asking)".
-  - When it differs from the source, an amber line is added: "This lane ran unattended on box-a. On box-b it will pause at permission prompts and show as needs-you."
+  - "box-b: Asks first" or "box-b: Full Access (runs tools without asking)".
+  - When it differs from the source, an amber line is added: "This lane ran with Full Access on box-a. On box-b it will pause at permission prompts and show as needs-you."
   - "Change box-b permissions…" opens §7. The sheet re-runs the check when that closes.
 - **Will carry:** the counts line, plus the names of carried ignored files.
 - **Won't carry:** rebuilt dirs, plus left-behind items with reasons. Each leavable fail gets a checkbox, for example "Leave the dirty submodule vendor/x behind", which adds `--leave <id>`.
@@ -584,7 +584,7 @@ The app draws `BrandMarkShape` and `BrandLockup`; the site and README use the SV
 The light/dark tokens in [the design system](../design/system.md#21-colour) are binding.
 They live in `app/Sources/Airship/DesignSystem/Tokens.swift`; every token has a dedicated
 value for each appearance. The terminal follows the same appearance and tokens. Status
-marks pair hue with shape; amber means attention or unattended. Contrast checks and the
+marks pair hue with shape; amber means attention or Full Access. Contrast checks and the
 required screen/size matrix are defined in the design system.
 
 ---
@@ -620,7 +620,7 @@ preferences. Other integer levels clamp to that range. Pass the environment vari
 | `session-fresh`, `session-popover`, `session-running`, `session-failure`, `session-lane` | window | expanded fresh session; runtime chooser; collapsed Codex session; inline failure with retries; compact lane choices |
 | `terminal`, `terminal-explorer`, `chat-explorer`, `explorer-drop`, `explorer-upload`, `explorer-failure`, `sidebar-hidden`, `terminal-ended` | window | a unit's terminal with its toolbar actions; Explorer in Terminal and Chat on a synthetic project under the throwaway HOME; file-drop highlight, upload progress and failure recovery; the sidebar hidden; the terminal after attach ended |
 | `palette`, `palette-query`, `palette-empty` | window | ⌘K with an empty query, a ranked query, no matches |
-| `shortcuts`, `permissions`, `permissions-unattended`, `models-unit` | sheet | ⌘/ reference; Permissions (Asks first host; Unattended host); Model & context for a unit (host defaults live in Settings → Defaults) |
+| `shortcuts`, `permissions`, `permissions-unattended`, `models-unit` | sheet | ⌘/ reference; Permissions (Asks first host; Full Access host); Model & context for a unit (host defaults live in Settings → Defaults) |
 | `add-host`, `add-host-codex`, `add-host-manual`, `add-host-copied`, `add-host-working`, `add-host-error`, `add-host-health` | sheet | Agent setup, both runtimes, manual, copied, busy, error and live health |
 | `host-approval`, `chat-host-approval` | page/window | Machine proposal checks and approval in the conversation |
 | `move-preflight`, `move-progress`, `move-failure`, `evacuate` | sheet | Move sheet with the preflight report; move details of a running move; details of a frozen move; Evacuate |

@@ -83,7 +83,7 @@ public struct Permissions: Codable, Equatable, Sendable {
         switch mode {
         case "ask": return "Asks first"
         case "auto": return "Auto-review"
-        case "unattended": return "Unattended"
+        case "unattended": return "Full Access"
         default: return label ?? "Permissions unknown"
         }
     }

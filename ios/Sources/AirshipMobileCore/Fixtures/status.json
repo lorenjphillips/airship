@@ -23,7 +23,7 @@
         "label": "Build box",
         "reachable": false,
         "stale_s": 60,
-        "permissions": {"mode": "unattended", "label": "Unattended"},
+        "permissions": {"mode": "unattended", "label": "Full Access"},
         "error": {"code": "unreachable", "message": "Host unavailable"},
         "units": [{"id": "build-box:build-docs", "name": "build-docs", "host": "build-box", "activity": "idle", "last_message": "Documentation checks passed"}]
       }

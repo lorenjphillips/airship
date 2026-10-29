@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from . import VERSION, errors, paths, store, util
-from .model import HOST_ID_RE, IMPLICIT_HOST, PERMISSION_MODES, ROLES
+from .model import HOST_ID_RE, IMPLICIT_HOST, PERMISSION_MODES, PERMISSION_LABELS, ROLES
 
 if TYPE_CHECKING:
     import argparse
@@ -496,7 +496,7 @@ def _apply(doc, *, caller=None):
             at = doc["host"].get("permissions", {}).get("changed_at", doc["pushed_at"])
             event = util._record_notification({"ts": at, "host": doc["self"],
                 "type": "permission_changed", "level": "normal", "title": "Host permissions changed",
-                "body": f"{previous} → {mode}", "unit": None, "key": f"perm:{doc['self']}:{at}",
+                "body": f"{PERMISSION_LABELS[previous]} → {PERMISSION_LABELS[mode]}", "unit": None, "key": f"perm:{doc['self']}:{at}",
                 "data": {"previous": previous, "mode": mode}})
         return {"applied": True, "digest": doc["digest"], "previous_digest": old.get("digest"),
                 "permission_change": {"from": previous, "to": mode,

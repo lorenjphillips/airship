@@ -29,7 +29,7 @@ ACTIVITIES: tuple[str, ...] = (
 )
 PERMISSION_MODES: tuple[str, ...] = ("ask", "auto", "unattended")
 PERMISSION_LABELS: dict[str, str] = {"ask": "Asks first", "auto": "Auto-review",
-                                     "unattended": "Unattended"}
+                                     "unattended": "Full Access"}
 APPLY_MODES: tuple[str, ...] = ("next-restart", "idle", "now")
 WEIGHTS: tuple[str, ...] = ("light", "heavy")
 BLOCKED_KINDS: tuple[str, ...] = ("permission", "question", "bypass_confirm", "trust", "login",

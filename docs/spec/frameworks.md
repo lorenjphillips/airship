@@ -704,7 +704,7 @@ itself is broken; everything else maps to the ordinary kinds.
 | explicit unsupported effort | 2 | `invalid_effort` |
 | `ref` fails `ref.pattern` | 2 | `invalid_ref` |
 | `framework new default` / `none` | 2 | `reserved_name` |
-| role `requires_unattended: required`, host not unattended | 6 | `needs_unattended` (hint = the permission block, `config.md` §6.4) |
+| role `requires_unattended: required`, host not Full Access | 6 | `needs_unattended` (hint = the permission block, `config.md` §6.4) |
 | `role.resolve` returned `refuse` | 6 | `role_refused` (`details.framework_code` = the hook's code) |
 | required command missing for the role (`requires.commands`) | 6 | `requirement_missing` (hint = its `remedy`) |
 
@@ -926,13 +926,13 @@ Kickoff: "Goal: {{goal}}. Read {{unit.handoff_path}} if it exists. Check `airshi
 
 ### 13.9 Permission modes (framework side)
 
-**Lanes never need unattended.** Runner lanes call `airship exec`, which is headless and cannot
+**Lanes never need Full Access.** Runner lanes call `airship exec`, which is headless and cannot
 block on a prompt. In `ask`/`auto`, the agent writes only inside its workspace and runs only
 allowed commands; the trusted runner does the network steps (fetch issue, push, open PR, comment).
-The whole pipeline works with unattended off; it loses only what the restrictions deny (for
+The whole pipeline works with Full Access off; it loses only what the restrictions deny (for
 example network tests), and that loss is always reported: `denied[]` in `result.json`, a chip
 `2 denied`, and in the PR's `## Notes`: "Not run here: `npm test` (network). Allow with
-`airship framework settings tests.allow '["npm test"]'` or turn on unattended for this host."
+`airship framework settings tests.allow '["npm test"]'` or turn on Full Access for this host."
 
 Core renders permission UX from role fields, identically for any framework:
 
@@ -940,7 +940,7 @@ Core renders permission UX from role fields, identically for any framework:
   `recommended`) prints the permission block from `config.md` §6.4 and returns it as
   `data.permissions{mode, label, explanation, undo}`. The allowlist it mentions is the role's
   `permissions.allow`.
-- Every `lane` launch line ends with `· asks first`, `· auto-review` or `· UNATTENDED`.
+- Every `lane` launch line ends with `· asks first`, `· auto-review` or `· FULL ACCESS`.
 - A `required` role on such a host exits 6 `needs_unattended` with the same block as the hint.
 - Command names and confirmation phrases are owned by `cli.md` §6.2 and `config.md` §6; this
   framework never spells its own.

@@ -461,7 +461,7 @@ Target: `app/Sources/Airship/`. The app is a thin client. `app.md` §19 is autho
 | `NewLaneView.swift` (`NewLaneForm`, `CompactMenu`, `NewOrchForm`, `NewAgentForm`) | rewrite → `NewUnitView.swift` | One create form driven by `framework describe --json`, `models ls --json` and `models defaults --json`. A summary chip "<model> · high · 700K" opens the model/effort/context popover. The host picker shows each host's permission badge. Keep ⏎ to start, esc to cancel, focus in the name, narrow wrapping. |
 | `Notifier.swift` (`Notifier`) | keep | Fed by `events[]` in each host frame (levels and keys from the host event; `app.md` §14). Must-notify cases: blocked dialog, frozen move. Falls back to `osascript`. |
 | `Palette.swift` (`P`) | rewrite | New palette; the old values belong to another product. |
-| `PanelView.swift` (`PanelView`, `HostSection`, `LocalSection`, `LocalSessionRow`, `HistoryBlock`, `HistoryRow`, `MemMeter`, `HoverRow`, `StopButton`, `Dot`, `OrchestratorRow`, `LaneRow`, `PRChip`, …) | keep layout, rewrite bindings | Host sections list units grouped by role. Every host header shows its permission badge (Asks first / Auto-review / amber Unattended), which opens `PermissionsSheet`. A collapsed "Other panes · N" group per host. Needs-you rows expand to dialog options. `PRChip` → generic `ChipView` from `framework` chips. Drop `LocalSection`. Keep `MemMeter`. |
+| `PanelView.swift` (`PanelView`, `HostSection`, `LocalSection`, `LocalSessionRow`, `HistoryBlock`, `HistoryRow`, `MemMeter`, `HoverRow`, `StopButton`, `Dot`, `OrchestratorRow`, `LaneRow`, `PRChip`, …) | keep layout, rewrite bindings | Host sections list units grouped by role. Every host header shows its permission badge (Asks first / Auto-review / amber Full Access), which opens `PermissionsSheet`. A collapsed "Other panes · N" group per host. Needs-you rows expand to dialog options. `PRChip` → generic `ChipView` from `framework` chips. Drop `LocalSection`. Keep `MemMeter`. |
 | `PreviewWindow.swift` (`PreviewWindow`) | keep | `<P>_MOCK/PREVIEW/APPEARANCE/SNAPSHOT` → `AIRSHIP_*`. Fixtures are synthetic. |
 | `Shell.swift` (`ShellResult`, `Shell`) | rewrite → `CLI.swift` + `Feed.swift` | `CLI.run(_ args:, host:, timeout:) async -> Envelope`, `CLI.spawnDetached(args, log:)`, and `Feed` for the one `status --watch` process. Remove the app's ssh ControlMaster code; the CLI owns ssh. |
 | `Shortcuts.swift` (`SessionRef`, `NewForm`, `KeyRouter`, `Shortcuts`, `KeyCap(s)`, `SessionSlot`, `NewTypeBar`, `RenameField`, `ShortcutsSheet`, `OverlayHost`, `<P>Commands`) | keep | Rename types. Session order comes from units. Rename always runs `airship rename`; drop the label-only fallback. |
@@ -478,7 +478,7 @@ New files:
 
 | File | Purpose |
 |---|---|
-| `PermissionsSheet.swift` | three mode cards, an affected-units list with an apply choice, typed host-id confirmation for Unattended, a 30 s Undo toast and a 24 h Undo |
+| `PermissionsSheet.swift` | three mode cards, an affected-units list with an apply choice, typed host-id confirmation for Full Access, a 30 s Undo toast and a 24 h Undo |
 | `ModelPickers.swift` | Settings → Models (Claude and Codex columns × orchestrator, lane and agent; "All hosts" or "This host only"), plus the per-unit "Model & context…" popover |
 | `OtherPanes.swift` | `other` rows: Attach, Adopt, Adopt as orchestrator…, Move to… |
 | `NewUnitView.swift` | replaces `NewLaneView.swift` |

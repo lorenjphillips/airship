@@ -118,7 +118,7 @@ airship status --host all
 
 每台主机默认采用 **Asks first（先询问）**（`ask`）。Claude 使用 `acceptEdits`：普通编辑可直接执行，超出许可范围的命令会询问。Codex 使用 workspace-write 沙箱和按需审批。对话框会暂停工作并标记为需要你处理；非交互式任务通道会在结果中报告被拒绝的操作，不会等待提示输入。
 
-**Unattended（无人值守）** 取消运行时审批和沙箱。工具拥有当前用户的访问权限，包括凭据和网络服务。这是逐主机的选择；限制人工问题只能由人回答的机制并非安全沙箱。启用前先检查：
+**Full Access（无人值守）** 取消运行时审批和沙箱。工具拥有当前用户的访问权限，包括凭据和网络服务。这是逐主机的选择；限制人工问题只能由人回答的机制并非安全沙箱。启用前先检查：
 
 ```sh
 airship host set box-a --permissions unattended --dry-run
@@ -128,7 +128,7 @@ airship host set box-a --unattended off --apply idle
 airship host permissions
 ```
 
-更改在重启后生效：`--apply idle` 等待同一对话的下一个就绪点；`--apply now` 会中断当前轮次。不指定 `--apply` 时，放宽权限要等到下次重启。重启前请查看单元的权限标记。原地接管的会话会跳过；无法连接的主机保留上次策略并标为过期。迁移使用目标主机策略。**Auto-review（自动审核）**（`auto`）在支持时使用运行时审批审核，否则回退到 `ask`。应用中的主机 Permissions 面板提供相同控制并展示影响。参见[权限模式](../../docs/spec/config.md#6-permission-modes-and-unattended)。
+更改在重启后生效：`--apply idle` 等待同一对话的下一个就绪点；`--apply now` 会中断当前轮次。不指定 `--apply` 时，放宽权限要等到下次重启。重启前请查看单元的权限标记。原地接管的会话会跳过；无法连接的主机保留上次策略并标为过期。迁移使用目标主机策略。**Auto-review（自动审核）**（`auto`）在支持时使用运行时审批审核，否则回退到 `ask`。应用中的主机 Permissions 面板提供相同控制并展示影响。参见[权限模式](../../docs/spec/config.md#6-permission-modes-and-full-access)。
 
 ## 框架
 

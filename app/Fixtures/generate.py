@@ -37,7 +37,7 @@ def generate():
     hosts = [
         {"id": "studio", "label": "Studio", "local": True, "permissions": {"mode": "ask", "label": "Asks first"}},
         {"id": "box-a", "label": "Box A", "ssh": "box-a", "permissions": {"mode": "auto", "label": "Auto-review"}},
-        {"id": "box-b", "label": "Box B", "ssh": "box-b", "permissions": {"mode": "unattended", "label": "Unattended"}},
+        {"id": "box-b", "label": "Box B", "ssh": "box-b", "permissions": {"mode": "unattended", "label": "Full Access"}},
     ]
     frames = []
     activities = ["working", "idle", "needs_you", "asked", "starting", "refreshing", "moving", "done", "failed", "stopped", "unknown", "running", "shell"]

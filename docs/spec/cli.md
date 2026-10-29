@@ -138,7 +138,7 @@ A controller that receives a remote envelope with a different `schema` major exi
 | 3 | `no_capacity` | No host can take the unit now. `details.hosts` gives a reason per host. Nothing was changed. | later, or another host |
 | 4 | `not_found` | Unit, host, pane, decision, move or history id does not exist. | no |
 | 5 | `not_ready` | Busy, dialog open, draft in input, not running, submit not confirmed, unit leased by a move, decision moving, wait timeout, move cancelled. An unconfirmed dialog may have received its one Enter; inspect before acting again. | yes, except uncertain delivery: inspect Terminal |
-| 6 | `refused` | Policy said no: operator-only, lane asking, ask cap, answer forgery, unmanaged pane, permission exceeds host, role needs unattended, role not accepted by host, move preflight fail, version skew. | only after the remedy |
+| 6 | `refused` | Policy said no: operator-only, lane asking, ask cap, answer forgery, unmanaged pane, permission exceeds host, role needs Full Access, role not accepted by host, move preflight fail, version skew. | only after the remedy |
 | 7 | `unreachable` | A host could not be reached (before any change). | yes |
 | 8 | `partial` | Fan-out or multi-target command where some hosts or units failed. `data` holds what succeeded; `error.details` lists failures. Also config pushes that left hosts stale, and evacuate with mixed results. | the failed part |
 | 9 | `ambiguous` | A target matched more than one unit or host. `details.matches` lists them. | qualify the target |
@@ -255,7 +255,7 @@ More rules:
 - **Audit.** Every operator-only command, successful or refused, appends `{ts, command, args, caller:{kind, unit?, client, tty?, ssh_client?}, host, result}` to `$AIRSHIP_HOME/audit.jsonl`; permission changes add `from` and `to` (`config.md` §6.6).
 - **`uninstall`** is operator-only without the flag: it is refused (6 `operator_only`) from any caller that resolves to a unit, and an external caller runs it as is. It has no `--operator` flag.
 - **`agent_safe`** in the catalog is guidance: `false` means an agent should not call it unless the operator told it to. **Operator-only** is enforcement. Every operator-only command is also `agent_safe: false`.
-- This guard stops well-meaning agents. It is not a sandbox: an unattended agent runs as the user. Ask mode is the real boundary (`config.md` §6, `docs/security.md`).
+- This guard stops well-meaning agents. It is not a sandbox: a Full Access agent runs as the user. Ask mode is the real boundary (`config.md` §6, `docs/security.md`).
 
 ### 4.3 Unmanaged panes
 
@@ -562,7 +562,7 @@ plan without creating a credential or opening a socket.
 
 ### 6.2 Permission modes
 
-Modes: `ask` (default; "Asks first"), `auto` ("Auto-review"), `unattended` ("Unattended"). What each means, how it is shown and audited: `config.md` §6. Exact flags per runtime: `runtimes.md` §3.1.
+Modes: `ask` (default; "Asks first"), `auto` ("Auto-review"), `unattended` ("Full Access"). What each means, how it is shown and audited: `config.md` §6. Exact flags per runtime: `runtimes.md` §3.1.
 
 **`host set <id> --permissions MODE`** (alias `--unattended on|off` = `unattended|ask`):
 - Loosening (`ask → auto`, `* → unattended`) needs `--confirm "<mode> <host-id>"`, e.g. `--confirm "unattended box-a"`. The phrase names the host so a phrase copied for one host can't flip another. Tightening never needs it.
@@ -570,7 +570,7 @@ Modes: `ask` (default; "Asks first"), `auto` ("Auto-review"), `unattended` ("Una
 
 ```json
 {"schema":"airship/v1","ok":false,"command":"host set","host":"studio",
- "error":{"kind":"usage","code":"confirmation_required","message":"switching box-a to unattended needs confirmation",
+ "error":{"kind":"usage","code":"confirmation_required","message":"switching box-a to Full Access needs confirmation",
   "hint":"add --confirm \"unattended box-a\"",
   "details":{"from":"ask","to":"unattended","phrase":"unattended box-a","affected_units":["box-a:builder-1","box-a:planner"],
              "explanation":"New Claude/Codex sessions on box-a run every command without asking and without a sandbox.",
@@ -586,7 +586,7 @@ Modes: `ask` (default; "Asks first"), `auto` ("Auto-review"), `unattended` ("Una
 
 `host show <id>` adds `permissions.flags`: `{<runtime>:{<mode>:[argv…]}}`, the exact flags each mode passes on that host (from the adapters), for the app's "Details" disclosure.
 
-Text-mode `status` and `ls` print one banner line per unattended host before anything else.
+Text-mode `status` and `ls` print one banner line per Full Access host before anything else.
 
 ### 6.3 Models and context
 
@@ -958,7 +958,7 @@ Dry-run slot preflight rows expose the same capacity under `detail`, with the ho
 - Role hook failure: 14 `framework_hook_failed`. A deliberate `refuse` from the role hook: 6 `role_refused`.
 - A command the role needs (`requires.commands`) missing on the target host: 6 `requirement_missing` with its remedy.
 - `requires_unattended: "required"` on a host not in `unattended`: 6 `needs_unattended`.
-- `data`: as `start`, plus `{role, ref}`. The text launch line ends with `· asks first`, `· auto-review` or `· UNATTENDED`.
+- `data`: as `start`, plus `{role, ref}`. The text launch line ends with `· asks first`, `· auto-review` or `· FULL ACCESS`.
 
 **`lane run <name> -- ARGV…`** — run a plain command as a oneshot lane (runtime `null`; activity from the screen). Placement options: `--host`, `--weight`, `--tag`. Never an orchestrator.
 
@@ -1200,8 +1200,8 @@ and picker screen text contains only matching dialog lines, never an arbitrary s
 
 ```json
 {"id":"dest.permissions","area":"dest","level":"warn","title":"box-b asks before tools",
- "detail":"This lane ran unattended on box-a. On box-b it will stop at permission prompts (shown as needs-you).",
- "remedy":"Turn on unattended for box-b, or move to an unattended host.",
+ "detail":"This lane ran with Full Access on box-a. On box-b it will stop at permission prompts (shown as needs-you).",
+ "remedy":"Turn on Full Access for box-b, or move to a Full Access host.",
  "command":["airship","host","set","box-b","--permissions","unattended","--confirm","unattended box-b"],
  "operator_only":true,"leavable":false}
 ```

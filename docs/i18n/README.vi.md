@@ -118,7 +118,7 @@ airship status --host all
 
 Mỗi host mặc định dùng **Asks first (hỏi trước)** (`ask`). Claude dùng `acceptEdits`: chỉnh sửa thông thường có thể thực hiện ngay, còn lệnh ngoài phạm vi được phép sẽ hỏi. Codex dùng sandbox workspace-write và phê duyệt theo yêu cầu. Hộp thoại tạm dừng công việc và đánh dấu cần bạn xử lý; lane không tương tác báo các hành động bị từ chối trong kết quả thay vì chờ nhập liệu.
 
-**Unattended (không giám sát)** bỏ phê duyệt và sandbox của runtime. Công cụ có quyền truy cập của người dùng bạn, gồm thông tin xác thực và dịch vụ mạng. Đây là lựa chọn theo từng host; cơ chế chỉ cho con người trả lời không phải sandbox bảo mật. Kiểm tra trước khi bật:
+**Full Access (không giám sát)** bỏ phê duyệt và sandbox của runtime. Công cụ có quyền truy cập của người dùng bạn, gồm thông tin xác thực và dịch vụ mạng. Đây là lựa chọn theo từng host; cơ chế chỉ cho con người trả lời không phải sandbox bảo mật. Kiểm tra trước khi bật:
 
 ```sh
 airship host set box-a --permissions unattended --dry-run
@@ -128,7 +128,7 @@ airship host set box-a --unattended off --apply idle
 airship host permissions
 ```
 
-Thay đổi có hiệu lực khi khởi động lại: `--apply idle` chờ lần sẵn sàng kế tiếp trong cùng hội thoại; `--apply now` ngắt lượt hiện tại. Không có `--apply`, việc nới quyền chờ lần khởi động lại tiếp theo. Hãy kiểm tra huy hiệu unit cho đến lúc đó. Phiên được tiếp quản tại chỗ bị bỏ qua; host không liên lạc được giữ chính sách cuối cùng và được đánh dấu cũ. Khi chuyển, dùng chính sách của đích. **Auto-review (tự xét duyệt)** (`auto`) dùng cơ chế xét duyệt phê duyệt của runtime nếu hỗ trợ, nếu không trở về `ask`. Bảng Permissions của host trong ứng dụng hiển thị cùng thiết lập và tác động. Xem [các chế độ quyền hạn](../../docs/spec/config.md#6-permission-modes-and-unattended).
+Thay đổi có hiệu lực khi khởi động lại: `--apply idle` chờ lần sẵn sàng kế tiếp trong cùng hội thoại; `--apply now` ngắt lượt hiện tại. Không có `--apply`, việc nới quyền chờ lần khởi động lại tiếp theo. Hãy kiểm tra huy hiệu unit cho đến lúc đó. Phiên được tiếp quản tại chỗ bị bỏ qua; host không liên lạc được giữ chính sách cuối cùng và được đánh dấu cũ. Khi chuyển, dùng chính sách của đích. **Auto-review (tự xét duyệt)** (`auto`) dùng cơ chế xét duyệt phê duyệt của runtime nếu hỗ trợ, nếu không trở về `ask`. Bảng Permissions của host trong ứng dụng hiển thị cùng thiết lập và tác động. Xem [các chế độ quyền hạn](../../docs/spec/config.md#6-permission-modes-and-full-access).
 
 ## Framework
 

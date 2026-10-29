@@ -133,7 +133,7 @@ struct PermissionsSheet: View {
     /// The chosen mode is the host's mode already: nothing to save, so the primary stays off (⌘⏎ is never a no-op).
     private var unchanged: Bool { current != nil && change.mode.rawValue == current }
     private var canSave: Bool { current != nil && change.canConfirm && change.samePolicy(as: reviewed) && !unchanged }
-    private var primaryLabel: String { change.mode == .unattended ? "Turn on Unattended" : "Use \(change.mode.label)" }
+    private var primaryLabel: String { change.mode == .unattended ? "Turn on Full Access" : "Use \(change.mode.label)" }
     private var disabledReason: String? {
         if error != nil { return "The preview failed · check again" }
         if current == nil { return "Reading the host's policy" }

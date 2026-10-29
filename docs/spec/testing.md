@@ -331,7 +331,7 @@ Each scenario is one file in `tests/e2e/`. Hosts are `box-a` (the controller), `
    - the unit is `needs_you` with `blocked.kind:"permission"` and `options[]`;
    - `notify.jsonl` gets **exactly one** event for that fingerprint across the hook, `tick --fast` and `status`.
 10. `dialog <unit> --choose 1 --fingerprint <stale> --operator` exits 5 `dialog_changed`. With the live fingerprint, the dialog clears within 3 s.
-11. Text-mode `status` shows a banner line for each unattended host.
+11. Text-mode `status` shows a banner line for each Full Access host.
 
 ### S7 Models and context (emulated claude and codex; the user chooses default models and context windows)
 1. `models ls --json` comes from `codex debug models` plus the claude sources, with `window_source` set.
@@ -369,7 +369,7 @@ CopyLedger is on for every step.
    - The file lands at the same relative path, with its index line.
    - The destination argv is `resume <id>`.
 5. **Permission policy follows the destination.**
-   - Source unattended, destination ask: the preflight has warn `dest.permissions`, and the destination argv has no bypass flag.
+   - Source Full Access, destination ask: the preflight has warn `dest.permissions`, and the destination argv has no bypass flag.
    - The reverse: info, and the bypass flag is added.
 6. Move to box-c, which has never seen the repo: a mirror clone. Make the remote unreachable from box-c (no `insteadOf`): a full bundle, plus warn `dest.repo`. Move back to box-a with nothing pushed: exit 0.
 7. A uv fixture rehydrates with `uv sync --frozen`. With `STUB_FAIL=pnpm`, the move still exits 0. The failure appears as a warn, as a `deps` chip, and as a line in the resume prompt.
@@ -538,7 +538,7 @@ These need real Claude Code and Codex logins, real machines, or a GUI. Run them 
 | L3 | Claude hooks | The per-session `--settings` hooks fire (the state file updates), and `--session-id` is honoured. One full refresh cycle completes at `--ctx-limit 50k`. All of this with an existing **global** user hook present that logs to a file: both hooks run and neither breaks the other. |
 | L4 | Claude with `allowManagedHooksOnly` | `doctor` reports that refresh is unavailable, with a remedy. Nothing hangs. |
 | L5 | Codex compaction | The unit compacts at the sized limit and the brief survives (it is still answerable from `developer_instructions`). |
-| L6 | Unattended | `skipDangerousModePermissionPrompt` passed through `--settings` suppresses the bypass dialog. The Codex bypass flag runs without prompts. Switching back to ask with `--apply idle` restarts on the same conversation. |
+| L6 | Full Access | `skipDangerousModePermissionPrompt` passed through `--settings` suppresses the bypass dialog. The Codex bypass flag runs without prompts. Switching back to ask with `--apply idle` restarts on the same conversation. |
 | L7 | Auto mode | Claude `--permission-mode auto` and the Codex auto-approve flag behave headless, or are reported as degraded. |
 | L8 | Default framework, ask mode | `lane build` on a scratch GitHub repo the tester owns produces a PR with the sandbox-denial notes. The lane never blocks on a prompt. |
 
@@ -592,9 +592,9 @@ The repo flips from private to public only when every box below is checked on **
 - [ ] L1–L8, M1–M4, I1–I6 and U1 all pass, recorded in the release PR. The tested-with table is filled from them.
 
 **Product defaults**
-- [ ] A fresh `init` gives permission mode `ask` on every host. Unattended is visible in `status`, `doctor` and the app, and needs the typed confirmation.
+- [ ] A fresh `init` gives permission mode `ask` on every host. Full Access is visible in `status`, `doctor` and the app, and needs the typed confirmation.
 - [ ] An empty config passes no model, effort or window flags.
-- [ ] `docs/protocol.md` and the generated `docs/cli.md` match the code (the `docs` job is green). README, `docs/security.md` (what unattended does and how to undo it), LICENSE (MIT) and THIRD_PARTY_NOTICES (including the libghostty audit) are present.
+- [ ] `docs/protocol.md` and the generated `docs/cli.md` match the code (the `docs` job is green). README, `docs/security.md` (what Full Access does and how to undo it), LICENSE (MIT) and THIRD_PARTY_NOTICES (including the libghostty audit) are present.
 
 **Distribution**
 - [ ] The `agentairship` name is reserved on PyPI and the Homebrew tap repo exists. I3 and I4 pass against the real tap and marketplace.

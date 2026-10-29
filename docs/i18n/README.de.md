@@ -118,7 +118,7 @@ airship status --host all
 
 Jeder Host startet mit **Asks first (zuerst fragen)** (`ask`). Claude verwendet `acceptEdits`: Normale Änderungen können direkt erfolgen, Befehle außerhalb der erlaubten Berechtigungen fragen nach. Codex verwendet eine workspace-write-Sandbox und Freigaben auf Anfrage. Dialoge pausieren die Arbeit und werden als handlungsbedürftig angezeigt; nichtinteraktive Lanes melden abgelehnte Aktionen im Ergebnis, statt auf Eingaben zu warten.
 
-**Unattended (unbeaufsichtigt)** entfernt Laufzeitfreigaben und die Laufzeit-Sandbox. Werkzeuge erhalten die Zugriffsrechte deines Benutzers, einschließlich Zugangsdaten und Netzwerkdiensten. Das wird pro Host entschieden; die Beschränkung menschlicher Antworten ist keine Sicherheits-Sandbox. Prüfe die Änderung vor der Aktivierung:
+**Full Access (unbeaufsichtigt)** entfernt Laufzeitfreigaben und die Laufzeit-Sandbox. Werkzeuge erhalten die Zugriffsrechte deines Benutzers, einschließlich Zugangsdaten und Netzwerkdiensten. Das wird pro Host entschieden; die Beschränkung menschlicher Antworten ist keine Sicherheits-Sandbox. Prüfe die Änderung vor der Aktivierung:
 
 ```sh
 airship host set box-a --permissions unattended --dry-run
@@ -128,7 +128,7 @@ airship host set box-a --unattended off --apply idle
 airship host permissions
 ```
 
-Änderungen greifen beim Neustart: `--apply idle` wartet auf den nächsten Bereitschaftspunkt im selben Gespräch; `--apply now` unterbricht den aktuellen Durchlauf. Ohne `--apply` wartet eine Lockerung auf den nächsten Neustart. Prüfe bis dahin das Berechtigungsabzeichen der Unit. An Ort und Stelle übernommene Sitzungen werden übersprungen; unerreichbare Hosts behalten die letzte Richtlinie und erscheinen als veraltet. Beim Verschieben gilt die Richtlinie des Ziels. **Auto-review (automatische Prüfung)** (`auto`) nutzt die Freigabeprüfung der Laufzeitumgebung, falls unterstützt, andernfalls `ask`. Das Permissions-Fenster des Hosts in der App zeigt dieselben Einstellungen und Auswirkungen. Siehe [Berechtigungsmodi](../../docs/spec/config.md#6-permission-modes-and-unattended).
+Änderungen greifen beim Neustart: `--apply idle` wartet auf den nächsten Bereitschaftspunkt im selben Gespräch; `--apply now` unterbricht den aktuellen Durchlauf. Ohne `--apply` wartet eine Lockerung auf den nächsten Neustart. Prüfe bis dahin das Berechtigungsabzeichen der Unit. An Ort und Stelle übernommene Sitzungen werden übersprungen; unerreichbare Hosts behalten die letzte Richtlinie und erscheinen als veraltet. Beim Verschieben gilt die Richtlinie des Ziels. **Auto-review (automatische Prüfung)** (`auto`) nutzt die Freigabeprüfung der Laufzeitumgebung, falls unterstützt, andernfalls `ask`. Das Permissions-Fenster des Hosts in der App zeigt dieselben Einstellungen und Auswirkungen. Siehe [Berechtigungsmodi](../../docs/spec/config.md#6-permission-modes-and-full-access).
 
 ## Frameworks
 

@@ -165,7 +165,7 @@ def render(command: str, data: Any, *, verbose: bool = False, quiet: bool = Fals
 
 def _permission(value):
     mode = value.get("mode", "ask") if isinstance(value, dict) else value or "ask"
-    label = {"ask": "asks first", "auto": "auto-review", "unattended": "UNATTENDED"}.get(mode, mode)
+    label = {"ask": "asks first", "auto": "auto-review", "unattended": "FULL ACCESS"}.get(mode, mode)
     return label + (" (read-only)" if isinstance(value, dict) and value.get("read_only") else "")
 
 
@@ -348,7 +348,8 @@ def _init(d):
     sched = d.get("scheduler") or {}
     perms = d.get("permissions") or {}
     scheduler = sched.get("backend") if sched.get("installed") else "not installed"
-    lines = [f"Initialized {d.get('home')} · framework {d.get('framework')} · {str(perms.get('label', perms.get('mode', 'ask'))).lower()}"
+    label = "Full Access" if perms.get("mode") == "unattended" else str(perms.get("label", perms.get("mode", "ask"))).lower()
+    lines = [f"Initialized {d.get('home')} · framework {d.get('framework')} · {label}"
              f" · scheduler {scheduler}"]
     service = (d.get("server") or {}).get("service")
     if service:
@@ -445,7 +446,7 @@ def _runtimes_ls(d):
         installed = "installed" if rt.get("installed") else "not installed"
         line = f"{rt.get('name')} {rt.get('version') or ''} · {installed} · logged in: {_logged_in(rt.get('logged_in'))}"
         if rt.get("permission_modes"):
-            line += " · permissions: " + ", ".join(rt["permission_modes"])
+            line += " · permissions: " + ", ".join("Full Access" if mode == "unattended" else mode for mode in rt["permission_modes"])
         lines.append(line)
         if rt.get("remedy"):
             lines.append("  remedy: " + rt["remedy"])
@@ -473,7 +474,7 @@ def _roles(rows):
         flags = " ".join(f"--{f.get('name')}" for f in r.get("flags") or [])
         lines.append(f"- {r.get('name')}{takes} ({r.get('kind')}, {r.get('runtime') or 'runtime default'}): {r.get('summary', '')}")
         extra = [f"tier {r['default_tier']}" if r.get("default_tier") else "", f"weight {r['weight']}" if r.get("weight") else "",
-                 f"flags {flags}" if flags else "", "needs unattended" if r.get("requires_unattended") == "yes" else ""]
+                 f"flags {flags}" if flags else "", "needs Full Access" if r.get("requires_unattended") == "yes" else ""]
         extra = [e for e in extra if e]
         if extra:
             lines.append("    " + "; ".join(extra))
@@ -517,7 +518,8 @@ def _history_ls(d):
 def _host_set(d):
     if "host" in d and "from" not in d:
         return _generic(d)
-    lines = [f"{d.get('host')}: {d.get('from')} → {d.get('to')} (apply: {d.get('apply')})"]
+    before, after = ("Full Access" if d.get(key) == "unattended" else d.get(key) for key in ("from", "to"))
+    lines = [f"{d.get('host')}: {before} → {after} (apply: {d.get('apply')})"]
     for key in ("will_restart", "cleared", "unchanged", "skipped"):
         if d.get(key):
             lines.append(f"  {key.replace('_', ' ')}: " + ", ".join(d[key]))

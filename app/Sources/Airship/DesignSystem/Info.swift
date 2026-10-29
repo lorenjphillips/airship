@@ -96,6 +96,6 @@ struct ALabel: View {
 enum InfoPurpose {
     static func isRisk(_ text: String) -> Bool {
         let value = text.lowercased()
-        return ["interrupt", "restart", "stops ", "remove", "delete", "unattended", "sandbox", "cannot undo", "discard", "privacy", "signature", "permission", "overrid", "approve", "refused"].contains { value.contains($0) }
+        return ["interrupt", "restart", "stops ", "remove", "delete", "full access", "unattended", "sandbox", "cannot undo", "discard", "privacy", "signature", "permission", "overrid", "approve", "refused"].contains { value.contains($0) }
     }
 }

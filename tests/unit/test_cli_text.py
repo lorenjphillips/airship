@@ -55,11 +55,22 @@ class TestParsing(unittest.TestCase):
 
 
 class TestRenderers(unittest.TestCase):
+    def test_full_access_display_keeps_wire_values_and_undo_commands(self):
+        plan = {"host": "box-a", "from": "ask", "to": "unattended", "apply": "idle",
+                "undo": ["airship", "host", "set", "box-a", "--permissions", "unattended"]}
+        rendered = text.render("host set", plan)
+        self.assertIn("ask → Full Access", rendered)
+        self.assertIn("--permissions unattended", rendered)
+        self.assertEqual(plan["to"], "unattended")
+        self.assertIn("Full Access", text.render("init", {"permissions": {"mode": "unattended"}}))
+        self.assertIn("permissions: ask, Full Access", text.render("runtimes ls", {
+            "runtimes": [{"name": "example", "permission_modes": ["ask", "unattended"]}]}))
+
     def test_status_shows_applied_unit_permissions_and_read_only(self):
         unit = {"name": "worker", "permissions": {"mode": "ask", "read_only": True}}
         host = {"id": "host-a", "permissions": {"mode": "unattended"}, "units": [unit]}
         rendered = text.render("status", {"hosts": [host]})
-        self.assertIn("UNATTENDED", rendered)
+        self.assertIn("FULL ACCESS", rendered)
         self.assertIn("asks first (read-only)", rendered)
         unit["permissions"] = {"mode": "unattended", "read_only": False}
         self.assertNotIn("read-only", text.render("status", {"hosts": [host]}))

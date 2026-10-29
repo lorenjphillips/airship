@@ -203,7 +203,7 @@ extension ButtonStyle where Self == AButtonStyle {
 
 /// `APill(help: "Permissions · Asks first  ⌥⌘P") { PermissionMark(…) }` (§3.9): a clickable pill around a mark
 /// or a short label, 20 h, `r2`; hover `hover`, pressed `active`, focus ring, mandatory tooltip with the key.
-/// Used by the host header's permission pill, Settings' permission cells and the footer's unattended count.
+/// Used by the host header's permission pill, Settings' permission cells and the footer's Full Access count.
 struct APill<Content: View>: View {
     var help: String
     var key: String? = nil

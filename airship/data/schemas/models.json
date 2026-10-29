@@ -277,7 +277,8 @@
                     "ask",
                     "auto",
                     "unattended"
-                  ]
+                  ],
+                  "description": "Permission mode id: ask (Asks first), auto (Auto-review), unattended (Full Access)."
                 }
               }
             },

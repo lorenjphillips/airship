@@ -28,7 +28,7 @@
         "ssh": "box-b",
         "permissions": {
           "mode": "unattended",
-          "label": "Unattended"
+          "label": "Full Access"
         }
       }
     ]

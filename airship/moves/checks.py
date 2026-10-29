@@ -5,7 +5,7 @@ from dataclasses import replace
 import shlex
 
 from .. import util
-from ..model import Check, verdict
+from ..model import Check, PERMISSION_LABELS, verdict
 
 _GROUPS = {
     "unit": "exists alive not_moving on_move runtime_movable adopted self",
@@ -180,7 +180,7 @@ def run_dest(facts: dict, opts: dict) -> list[Check]:
     if dest != "unattended" and required in ("required", "recommended"):
         level = "fail" if required == "required" else "warn"
     command = ["airship", "host", "set", facts.get("host", "<host>"), "--permissions", "unattended", "--confirm", "unattended " + facts.get("host", "<host>")]
-    add("dest.permissions", level, f"{source} → {dest}; destination policy applies", command=command if level in ("warn", "fail") else None,
+    add("dest.permissions", level, f"{PERMISSION_LABELS[source]} → {PERMISSION_LABELS[dest]}; destination policy applies", command=command if level in ("warn", "fail") else None,
         operator_only=level in ("warn", "fail"))
     tools = d.get("tools", {})
     missing = [name for name, path in tools.items() if not path]

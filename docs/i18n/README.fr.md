@@ -118,7 +118,7 @@ airship status --host all
 
 Chaque hôte démarre en **Asks first (demander d’abord)** (`ask`). Claude utilise `acceptEdits` : les modifications courantes peuvent avancer, tandis que les commandes hors permissions autorisées demandent une approbation. Codex utilise un bac à sable workspace-write avec approbations à la demande. Les dialogues suspendent le travail et signalent qu’ils vous attendent ; les lanes non interactives consignent les actions refusées dans leurs résultats au lieu d’attendre une saisie.
 
-**Unattended (sans surveillance)** supprime les approbations et le bac à sable du runtime. Les outils disposent des accès de votre utilisateur, y compris aux identifiants et services réseau. Ce choix est propre à chaque hôte ; la protection réservant les réponses aux humains n’est pas un bac à sable de sécurité. Examinez le changement avant activation :
+**Full Access (sans surveillance)** supprime les approbations et le bac à sable du runtime. Les outils disposent des accès de votre utilisateur, y compris aux identifiants et services réseau. Ce choix est propre à chaque hôte ; la protection réservant les réponses aux humains n’est pas un bac à sable de sécurité. Examinez le changement avant activation :
 
 ```sh
 airship host set box-a --permissions unattended --dry-run
@@ -128,7 +128,7 @@ airship host set box-a --unattended off --apply idle
 airship host permissions
 ```
 
-Les changements prennent effet au redémarrage : `--apply idle` attend le prochain état prêt dans la même conversation ; `--apply now` interrompt le tour actuel. Sans `--apply`, un assouplissement attend le prochain redémarrage. Vérifiez le badge de l’unité jusque-là. Les sessions adoptées sur place sont ignorées ; les hôtes injoignables conservent leur dernière politique et sont indiqués comme obsolètes. Les déplacements utilisent la politique de destination. **Auto-review (examen automatique)** (`auto`) utilise l’examen des approbations du runtime s’il est pris en charge, sinon revient à `ask`. Le panneau Permissions de l’hôte dans l’app présente les mêmes réglages et leur impact. Voir les [modes de permissions](../../docs/spec/config.md#6-permission-modes-and-unattended).
+Les changements prennent effet au redémarrage : `--apply idle` attend le prochain état prêt dans la même conversation ; `--apply now` interrompt le tour actuel. Sans `--apply`, un assouplissement attend le prochain redémarrage. Vérifiez le badge de l’unité jusque-là. Les sessions adoptées sur place sont ignorées ; les hôtes injoignables conservent leur dernière politique et sont indiqués comme obsolètes. Les déplacements utilisent la politique de destination. **Auto-review (examen automatique)** (`auto`) utilise l’examen des approbations du runtime s’il est pris en charge, sinon revient à `ask`. Le panneau Permissions de l’hôte dans l’app présente les mêmes réglages et leur impact. Voir les [modes de permissions](../../docs/spec/config.md#6-permission-modes-and-full-access).
 
 ## Frameworks
 

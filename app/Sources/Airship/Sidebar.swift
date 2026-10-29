@@ -315,7 +315,7 @@ struct SidebarHostSection: View {
     }
 }
 
-/// The host header: its label plus a nondefault permission mode (amber for unattended).
+/// The host header: its label plus a nondefault permission mode (amber for Full Access).
 /// Default policy remains in help and the Permissions sheet. Right-click for the host menu; drop a unit on it to move the unit here.
 struct SidebarHostHeader: View {
     @Environment(AirshipStore.self) private var store
@@ -365,7 +365,7 @@ struct SidebarHostHeader: View {
     }
 }
 
-/// Nondefault host policy as quiet text; Unattended is amber. Default policy is omitted, with a small
+/// Nondefault host policy as quiet text; Full Access is amber. Default policy is omitted, with a small
 /// warning dot only when a pending or degraded policy needs attention.
 struct HostModeIndicator: View {
     let mode: String?

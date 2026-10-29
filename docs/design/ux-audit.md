@@ -14,7 +14,7 @@ Baseline captures: `.renders/beta-round-1/`. All 81 baseline screens were captur
 | Main sidebar | Unit text shifts when parent has children | Root text x65; nested x78; leading disclosure x14 | Fixed 16 pt child indent; trailing chevrons; fixed status column |
 | Main sidebar | Status shape changes by state | 7 pt dots, 14–16 pt arcs/rings/dashes | One 6 pt dot, 16 pt slot; subtle working pulse |
 | Main sidebar | Counts compete with selection | 18 h filled capsules, min 20 w; ages have no fixed width | 28 pt right-aligned column, 11 pt SF Mono; amber attention |
-| Main sidebar | Host labels mix glyphs and modes | 11 medium host + 11 regular mode, even Asks first | 11 semibold host; only Auto-review/Unattended as 11 pt text |
+| Main sidebar | Host labels mix glyphs and modes | 11 medium host + 11 regular mode, even Asks first | 11 semibold host; only Auto-review/Full Access as 11 pt text |
 | Main sidebar | Shell group is jargon and a decorative icon | Other Panes + dashed 16 pt rectangle | Shells, count and trailing disclosure only |
 | Main sidebar | Too many type styles | 13 regular rows; 11 medium host/count; subheadline key | 13 regular rows, 11 semibold headers, 11 regular secondary |
 | Main toolbar | Redundant second line | Title y20, “3 items” y34; terminal host/state subtitle | Single 13 pt semibold title, vertically centered |
@@ -101,7 +101,7 @@ Baseline: `swift build -j 4` passed. All 55 preview screens rendered in light/da
 | Toasts / banners | Error command is compressed to one line at small width; actions have different heights from shell controls. | Wrap copyable commands, share button states/radii, retain message + hint + copy action and pinned placement. |
 | Setup / empty / terminal | Setup and empty actions still have native bezels; terminal background only follows light/dark. | Shared button styles on all paths; terminal gets the chosen theme's full palette without reconnecting. |
 | Control states | Icon buttons lack pressed/disabled styling; custom menus use pointer-only rows; radio/checkbox rows need explicit accessible actions. | One control system, native Menu keyboard navigation behind custom selector triggers, accessible buttons/toggles and deterministic hover/press/focus previews. |
-| Themes | Fixed app palette and a derived terminal ANSI set cannot express a curated theme. | Ten original MIT palettes defining complete chrome and terminal tokens; amber stays attention/unattended in chrome. Cyber Wave alone adds a subtle cool gradient. |
+| Themes | Fixed app palette and a derived terminal ANSI set cannot express a curated theme. | Ten original MIT palettes defining complete chrome and terminal tokens; amber stays attention/Full Access in chrome. Cyber Wave alone adds a subtle cool gradient. |
 
 Decisions: retain `NavigationSplitView`, `.sidebar` `List(selection:)`, `.searchable`, unified toolbar, tables, inspector and native window behavior. Custom controls live in `DesignSystem/`. Keep existing actions, shortcuts, exact answers, confirmation flows and thin-client boundaries. Never recreate a live terminal to apply a theme. Validate four or more render/critique/fix rounds, both appearances, window sizes, every theme and forced interaction states. Do not change Store, Model, CLI or Feed logic.
 

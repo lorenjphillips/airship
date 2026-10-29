@@ -124,7 +124,7 @@ airship status --host all
 
 Every host defaults to **Asks first** (`ask`). Claude uses `acceptEdits`; ordinary edits may proceed while commands outside allowed permissions ask. Codex uses a workspace-write sandbox and on-request approvals. Dialogs pause work and appear as needing you; noninteractive lanes report denied actions instead of waiting at a prompt.
 
-**Unattended** removes runtime approvals and the runtime sandbox. Tools have your user's access, including credentials and network services. This is a per-host choice; the human-answer guard is not a security sandbox. Inspect before enabling:
+**Full Access** removes runtime approvals and the runtime sandbox. Tools have your user's access, including credentials and network services. This is a per-host choice; the human-answer guard is not a security sandbox. Inspect before enabling:
 
 ```sh
 airship host set box-a --permissions unattended --dry-run
@@ -134,7 +134,7 @@ airship host set box-a --unattended off --apply idle
 airship host permissions
 ```
 
-Changes take effect on restart: `--apply idle` waits for the next ready point on the same conversation; `--apply now` interrupts the turn. Without `--apply`, loosening waits for the next restart. Check the unit's badge until it restarts. In-place adopted sessions are skipped; unreachable hosts retain their last policy and show as stale. Moves use the destination's policy. **Auto-review** (`auto`) uses runtime approval review where supported, falling back to `ask`. The app's host Permissions sheet shows the same controls and impact. See [permission modes](docs/spec/config.md#6-permission-modes-and-unattended).
+Changes take effect on restart: `--apply idle` waits for the next ready point on the same conversation; `--apply now` interrupts the turn. Without `--apply`, loosening waits for the next restart. Check the unit's badge until it restarts. In-place adopted sessions are skipped; unreachable hosts retain their last policy and show as stale. Moves use the destination's policy. **Auto-review** (`auto`) uses runtime approval review where supported, falling back to `ask`. The app's host Permissions sheet shows the same controls and impact. See [permission modes](docs/spec/config.md#6-permission-modes-and-full-access).
 
 ## Frameworks
 

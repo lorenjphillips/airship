@@ -19,6 +19,7 @@ class FixtureTests(unittest.TestCase):
         schema = catalog.load_schema("status")
         self.assertEqual(util.schema_errors(schema, {"hosts": frames}), [])
         self.assertEqual({h["permissions"]["mode"] for h in frames}, {"ask", "auto", "unattended"})
+        self.assertEqual(next(h["permissions"]["label"] for h in frames if h["permissions"]["mode"] == "unattended"), "Full Access")
 
     def test_remote_terminal_rows_cover_shell_working_and_waiting(self):
         frames = [json.loads(line)["event"]["data"]

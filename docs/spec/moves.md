@@ -527,11 +527,11 @@ The unit resumes under **D's** permission mode (`ask`, `auto` or `unattended`; d
 | Source → destination | Level | Text |
 |---|---|---|
 | Same mode | PASS | — |
-| D stricter, TUI unit | WARN `dest.permissions` | "box-a runs Unattended; box-b Asks first. This agent will stop at permission prompts and show in Needs you." |
+| D stricter, TUI unit | WARN `dest.permissions` | "box-a uses Full Access; box-b Asks first. This agent will stop at permission prompts and show in Needs you." |
 | D stricter, headless lane | WARN `dest.permissions` | "Commands outside box-b's sandbox will be denied and listed in the lane's result." |
-| D looser | INFO `dest.permissions` | "box-b runs Unattended: the agent will run tools without asking." |
-| Role `requires_unattended: "required"`, D not unattended | FAIL `dest.permissions` | Remedy: change box-b's mode, or choose another host. |
-| Role `requires_unattended: "recommended"`, D not unattended | WARN `dest.permissions` | — |
+| D looser | INFO `dest.permissions` | "box-b uses Full Access: the agent will run tools without asking." |
+| Role `requires_unattended: "required"`, D not Full Access | FAIL `dest.permissions` | Remedy: change box-b's mode, or choose another host. |
+| Role `requires_unattended: "recommended"`, D not Full Access | WARN `dest.permissions` | — |
 
 - The check's `command` is `["airship","host","set","box-b","--permissions","unattended","--confirm","unattended box-b"]` with `"operator_only": true`. An agent sees the command but cannot run it.
 - At verify, a `permission` dialog passes with a WARN. A `login` or `trust` dialog fails verify.
@@ -806,8 +806,8 @@ All fields are optional. `docs/protocol.md` and the app's model must tolerate th
 
 ```json
 {"id":"dest.permissions","area":"dest","level":"warn","title":"box-b asks before tools",
- "detail":"This agent ran Unattended on box-a. On box-b it will stop at permission prompts (shown in Needs you).",
- "remedy":"Switch box-b to Unattended, or move to an unattended host.",
+ "detail":"This agent ran with Full Access on box-a. On box-b it will stop at permission prompts (shown in Needs you).",
+ "remedy":"Switch box-b to Full Access, or move to a Full Access host.",
  "command":["airship","host","set","box-b","--permissions","unattended","--confirm","unattended box-b"],
  "operator_only":true,"leavable":false}
 ```
@@ -928,9 +928,9 @@ The app is a thin client over the CLI. [app.md](app.md) owns layout and styling;
 - **Header:** "Move fix-login to box-b". Subline: "box-a → box-b · lands at ~/.airship/worktrees/app/fix-login".
 - **When:** "At next idle — nothing is lost", or "Now — the current turn is interrupted and re-run".
 - **Permissions** (always visible):
-  - A line names D's mode in the same words as the host badge: "box-b: Asks first", "box-b: Auto-review", or "box-b: Unattended — runs tools without asking" (amber).
-  - When it differs from the source, an amber line adds the `dest.permissions` detail, e.g. "This agent ran Unattended on box-a. On box-b it will pause at permission prompts and show in Needs you."
-  - A "Change box-b permissions…" button opens the host Permissions sheet ([app.md](app.md) §7). That sheet explains each mode and how to undo it, and needs the host id typed before switching to Unattended. When it closes, the drop sheet re-runs the check.
+  - A line names D's mode in the same words as the host badge: "box-b: Asks first", "box-b: Auto-review", or "box-b: Full Access — runs tools without asking" (amber).
+  - When it differs from the source, an amber line adds the `dest.permissions` detail, e.g. "This agent ran with Full Access on box-a. On box-b it will pause at permission prompts and show in Needs you."
+  - A "Change box-b permissions…" button opens the host Permissions sheet ([app.md](app.md) §7). That sheet explains each mode and how to undo it, and needs the host id typed before switching to Full Access. When it closes, the drop sheet re-runs the check.
 - **Will carry:** the counts line plus the names of ignored files.
 - **Won't carry:** rebuilt dirs, and files left behind with the reason for each. Each leavable fail gets a checkbox ("Leave the dirty submodule vendor/x behind") that adds `--leave`.
 - **Plan:** session resume, handoff or fresh; where the repo comes from and the history size; deps to install; services that will stop; the model that will be used.
@@ -1054,7 +1054,7 @@ These are part of the gate before the repo goes public (see [testing.md](testing
 | **Branches** | Absent; fast-forward; diverged → `airship/<unit>/<b>`; checked out elsewhere → rename; default or detached → `airship/<unit>`; never reset; release deletes only owned, unchanged branches. |
 | **Deps** | A fixture tree per detector; the mirror rule (a lockfile without its dep dir → no job); corepack fallback; yarn berry vs classic; uv workspace; failure → note, never fatal; direnv mirrored trust; repo and framework replace; untrusted repo executable skipped. |
 | **Freeze** | Hard waits hold under `now` (dialog, refresh, git, irreversible, busy probe); declared blockers of each kind, wait vs fail; shared stack; strays killed in an owned worktree vs left alone in a checkout; owned containers keep the worktree; ports captured and bind-tested; quiescence failure before freeze (fail) and after (rollback). |
-| **Adapters** | Claude slug fixtures (`/tmp` symlink, long path). Codex id selection ignores sub-agent rollouts and refuses when ambiguous. `.jsonl` and `.jsonl.zst` carried to the same relative path, plus the index line and child rollouts. The TUI argv has `tui.resume_cwd` and no prompt. **D's mode wins**: unattended S → ask D emits no bypass flag; ask S → unattended D adds it. `requires_unattended` fail. Explicit model missing from the roster → warn and launch unchanged; tier re-resolve warn; default info. Blocking screens per CLI version. |
+| **Adapters** | Claude slug fixtures (`/tmp` symlink, long path). Codex id selection ignores sub-agent rollouts and refuses when ambiguous. `.jsonl` and `.jsonl.zst` carried to the same relative path, plus the index line and child rollouts. The TUI argv has `tui.resume_cwd` and no prompt. **D's mode wins**: Full Access S → ask D emits no bypass flag; ask S → Full Access D adds it. `requires_unattended` fail. Explicit model missing from the roster → warn and launch unchanged; tier re-resolve warn; default info. Blocking screens per CLI version. |
 | **Runner units** | A runner lane moved mid-agent-step: the unit dir travels, it is held at `airship exec` until `go`, completed steps are skipped, the exec key resumes the same session, and the PR step runs once. A unit that finishes during quiesce → exit 0 `finished`. |
 | **Prompt** | Paths only when different; services; deps notes; branch rename; interrupted turn; model change; orchestrator line; `resume_note`. |
 | **Crash matrix** (generated) | A simulated set of hosts: a fake transport plus a ledger of live processes per host. For each of the 13 steps × each fault {refuse, fail, short unknown, unknown beyond the window, driver crash before/after a record write, S reboot, D reboot, concurrent forced rollback, second driver / take-over, controller sleep}: run, then `resume` until terminal. Assert G1 (never more than one live copy, at any instant), G2 (S's digest unchanged unless released), G6, a terminal code in the expected set, that a second `resume` is a no-op with the same code, and that losing `drive.json` doesn't change the outcome. |

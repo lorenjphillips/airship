@@ -133,7 +133,7 @@ struct DesignSystemGallery: View {
             VStack(spacing: 0) {
                 ARadioRow("Asks first", detail: "Agents ask before running tools", selected: radio == "ask") { radio = "ask" }
                 ARadioRow("Auto-review", detail: "The runtime approves routine actions, asks about risky ones", info: "What can go wrong: a routine action may be approved that you would have declined.", code: "--permission-mode auto", selected: radio == "auto") { radio = "auto" }
-                ARadioRow("Unattended", detail: "Any command, no sandbox, no questions", selected: radio == "unattended", tint: P.warnFg) { radio = "unattended" }
+                ARadioRow("Full Access", detail: "Any command, no sandbox, no questions", selected: radio == "unattended", tint: P.warnFg) { radio = "unattended" }
             }.frame(width: 456)
         }
     }

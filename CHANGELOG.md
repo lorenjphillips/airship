@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Honor the host permission mode when resolving role access: a role's `allow` narrowing now applies
-  only to `ask` and `auto` launches, so orchestrators on unattended hosts are no longer read-only.
+  only to `ask` and `auto` launches, so orchestrators on Full Access hosts are no longer read-only.
   Status and `show` report the applied mode and `permissions.read_only`. Running units keep their
   old launch flags until restarted (`airship restart <unit>`).
 - Stamp framework tick nudges once: core owns the `[airship-tick HH:MM id]` prefix and strips stamps

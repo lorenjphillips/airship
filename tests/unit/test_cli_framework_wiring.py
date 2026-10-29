@@ -166,7 +166,7 @@ class TestCLIFrameworkWiring(unittest.TestCase):
 
     def test_text_status_peek_decisions_and_permission_modes(self):
         self.assertEqual(text.render('peek',{'screen':'exact\ntext'}),'exact\ntext')
-        self.assertIn('UNATTENDED',text.render('lane',{'unit':{'name':'build-task','host':'local','permission':'unattended'}}))
+        self.assertIn('FULL ACCESS',text.render('lane',{'unit':{'name':'build-task','host':'local','permission':'unattended'}}))
         status={'hosts':[{'id':'local','label':'Local','permissions':{'mode':'ask'},'units':[{'host':'local','name':'worker','role':'lane','activity':'idle'}]}]}
         self.assertIn('asks first',text.render('status',status))
         self.assertIn('worker',text.render('status',status))

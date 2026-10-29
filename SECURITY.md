@@ -10,7 +10,7 @@ Security fixes target the latest release. There is no guaranteed response time o
 long-term support window yet. Please coordinate disclosure until a fix is available.
 
 Airship runs as your user. It is not a sandbox. Host permission policy controls the
-flags passed to a runtime; **unattended** removes runtime approval prompts and sandbox
+flags passed to a runtime; **Full Access** removes runtime approval prompts and sandbox
 restrictions. Agents may then access your files, credentials and network services.
 Switch back to `ask` and restart affected units to restore runtime restrictions.
 In-place adopted sessions retain their existing permission flags.
@@ -28,7 +28,7 @@ The installer downloads over HTTPS and verifies SHA256SUMS. Checksums detect cor
 they do not protect against a compromised release account serving both files. Release
 DMGs are Developer ID signed and notarized; verify that the release is published from
 the expected repository. See [release procedures](docs/releasing.md) and the
-[permission model](docs/spec/config.md#6-permission-modes-and-unattended).
+[permission model](docs/spec/config.md#6-permission-modes-and-full-access).
 
 Agent-assisted machine setup preserves the operator boundary. `host setup-prompt` and
 `host check --ssh` are read-only. `host propose` checks a connection and creates a typed
