@@ -120,6 +120,12 @@ def settings_for(spec: LaunchSpec, hook_cmd: list[str]) -> dict:
               "Notification": 10, "PreCompact": 10, "SessionEnd": 10}
     settings = {"hooks": {event: [{"hooks": [{"type": "command", "command": shlex.join([*hook_cmd, event]), "timeout": timeout}]}]
                            for event, timeout in events.items()}}
+    from .statusline import _settings
+    original = _settings(spec.cwd)
+    command = [*hook_cmd, "StatusLine"]
+    if original.get("command"):
+        command.append("--statusline-command=" + original["command"])
+    settings["statusLine"] = {**original, "type": "command", "command": shlex.join(command)}
     if spec.permission == "unattended":
         settings["skipDangerousModePermissionPrompt"] = True
     return settings

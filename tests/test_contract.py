@@ -40,7 +40,7 @@ LAYOUT: frozenset[str] = frozenset({
     "airship.store", "airship.model", "airship.context", "airship.config", "airship.inventory",
     "airship.transport", "airship.host", "airship.host.tmux", "airship.host.server",
     "airship.host.procs", "airship.host.platform", "airship.host.scheduler", "airship.runtimes",
-    "airship.runtimes.usage", "airship.runtimes.claude.usage", "airship.runtimes.codex.usage", "airship.core.usage",
+    "airship.runtimes.usage", "airship.runtimes.claude.usage", "airship.runtimes.claude.statusline", "airship.runtimes.codex.usage", "airship.core.usage",
     "airship.runtimes.setup", "airship.runtimes.base", "airship.runtimes.screen", "airship.runtimes.caps",
     "airship.runtimes.claude", "airship.runtimes.claude.adapter",
     "airship.runtimes.claude.dialogs", "airship.runtimes.claude.roster",

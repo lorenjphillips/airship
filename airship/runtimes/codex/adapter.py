@@ -135,6 +135,9 @@ class Codex:
         from .transcript import CodexParser
         return CodexParser(session_id)
 
+    def statusline(self, payload: bytes, *, unit: str | None, launch_id: str | None, command: str | None) -> util.Proc:
+        return util.Proc(0, "", "")
+
     def hook_settings(self, spec: LaunchSpec, hook_cmd: list[str]) -> dict | None:
         return None
 

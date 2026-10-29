@@ -159,6 +159,10 @@ class Claude:
         from .transcript import ClaudeParser
         return ClaudeParser(session_id)
 
+    def statusline(self, payload: bytes, *, unit: str | None, launch_id: str | None, command: str | None) -> util.Proc:
+        from .statusline import _run
+        return _run(self.name, payload, unit=unit, launch_id=launch_id, command=command)
+
     def hook_settings(self, spec: LaunchSpec, hook_cmd: list[str]) -> dict | None:
         return _session.settings_for(spec, hook_cmd)
 

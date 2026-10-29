@@ -1,0 +1,15 @@
+{
+  "observed_ago": 30,
+  "payload": {
+    "rate_limits": {
+      "five_hour": {
+        "used_percentage": 100,
+        "resets_at": 2000000900
+      },
+      "seven_day": {
+        "used_percentage": 42,
+        "resets_at": 2000086400
+      }
+    }
+  }
+}

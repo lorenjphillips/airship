@@ -757,6 +757,11 @@ the existing status feed; it spawns no process and never reads runtime files. Un
 snapshots are stale. Preview fixtures: `usage-healthy`, `usage-near-limit`, `usage-exhausted`,
 `usage-unknown`, `usage-reset-passed`, `usage-stale`. Visual rendering remains a separate check.
 
+Managed Claude sessions now feed the same Usage sheet with five-hour and weekly quota data
+collected by their per-unit statusline wrapper. The six usage fixtures include Claude plan
+windows as well as Codex windows; account and plan stay unknown where the native payload
+omits them. No app process or runtime-file access is added.
+
 ## 22. Runtime accounts
 
 Setup/onboarding, Machine health and Settings → Hosts show each runtime's sign-in state

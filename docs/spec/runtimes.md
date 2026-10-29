@@ -162,6 +162,7 @@ class Runtime(Protocol):
     def transcript_parser(self, session_id: str)  # incremental Parser: feed(record, byte_offset) -> events
 
     # hooks (§5)
+    def statusline(self, payload: bytes, *, unit: str | None, launch_id: str | None, command: str | None) -> util.Proc
     def hook_settings(self, spec: LaunchSpec, hook_cmd: list[str]) -> dict | None
     def normalize_hook(self, event: str, payload: dict) -> tuple[str, dict]
     def hook_response(self, event: str, result: dict | None) -> dict | None
@@ -858,14 +859,48 @@ are cached by inode, size and modification time. Compressed or absent data stays
 
 Claude reads exact retained-session transcripts, incrementally, counting assistant-message
 input, output, cache-read and cache-creation tokens. Repeated streaming records of the same
-request/message count once at their maximum reported total. Local stats-cache activity and
-model totals cannot determine plan quota utilization or an account. No supported standalone
-usage command appears in either runtime's CLI help. Claude's live statusline/hook process
-payloads are not a durable cache Airship can read without changing user configuration; hook
-transcript paths already resolve to the same usage records. Plan, account, quota percentages
-and resets therefore remain null/empty when unavailable locally. Never derive plan limits
-from token totals or context-window percentages.
+request/message count once at their maximum reported total. Token counts never estimate plan
+quota utilization.
+
+Every newly launched managed Claude session's per-unit `settings.json` also sets `statusLine`
+to `airship hook claude StatusLine [--statusline-command COMMAND]`. The existing seven lifecycle
+hooks remain separate. The collector reads the native stdin JSON in memory, then records only
+allowlisted plan data into `state/<unit>.json.usage_snapshot`: `plan`, receipt `observed_at`, and
+`windows[]` containing `id`, `used_percent`, `window_minutes`, `resets_at`, `observed_at`. It never
+persists the original payload, token counters, credentials, account identifiers or transcript
+paths. Writes use `store.py` under the unit lock and require the current runtime, session ID
+and launch ID; missing, adopted, replaced or moving units are inert. Missing data does not
+zero or refresh an older snapshot.
+
+The [official statusline documentation](https://code.claude.com/docs/en/statusline#rate-limit-usage)
+and installed runtime's statusline builder expose `rate_limits.five_hour.used_percentage` /
+`resets_at` and `rate_limits.seven_day.used_percentage` / `resets_at`. These correspond to
+300-minute and 10080-minute windows; either may be absent or null independently. The official
+hook reference and installed common/Stop hook schemas do not expose equivalent rate-limit
+fields. Lifecycle hooks are not treated as quota snapshots. `context_window.used_percentage`
+is unrelated and ignored. `subscription_type` or `plan_type` is retained only if explicitly
+present in the statusline payload; the documented payload currently supplies neither plan
+nor account identity. Those values stay null. No auth files, tokens or provider APIs are used.
+
+The usage adapter reads these unit snapshots, selecting the latest observation independently
+per account and window without adding percentages. Unknown identities share a null identity
+bucket and are never inferred from a plan or host. The source is `local_statusline`; freshness,
+staleness and reset-passed handling follow CLI §10. Older units need their normal restart to
+receive the wrapper; no existing runtime or global settings are modified by the usage read.
+
+Before wrapping, settings resolution reads only `statusLine` configuration from user settings,
+ancestor project/local settings, then managed settings. The original shell command is quoted
+as one argument; statusline display options are retained. After collecting, Airship invokes
+that command in the inherited working directory/environment, with byte-identical stdin, and
+returns its stdout, stderr and exit status without an envelope or added newline. ANSI output
+and trailing newlines are preserved. Collector failures and malformed payloads never prevent
+chaining. An absent original command prints nothing. The runtime owns command cancellation;
+Airship adds no timeout to the user's command. User configuration is read-only, and Airship
+never reads credential stores or makes provider requests itself. Managed policy can prevent
+the per-unit statusline override from running; in that case limits remain unknown.
 
 The stub reads a synthetic runtime-neutral snapshot from the path returned by
 `paths.usage_fixture()`, or returns an unknown account without runtime files. Usage regressions
-cover healthy, near-limit, exhausted, reset-passed, stale and missing observations.
+cover healthy, near-limit, exhausted, reset-passed, stale and missing observations. The stub
+`@usage JSON` directive feeds a synthetic native statusline payload to the configured wrapper
+so collection and usage aggregation can be tested without a runtime account.

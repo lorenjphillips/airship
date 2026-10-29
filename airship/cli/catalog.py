@@ -770,9 +770,10 @@ C("exec", "Run one headless agent turn (framework runners only)", [
 
 group("internal")
 I = dict(internal=True, host_flag="none")
-C("hook", "Runtime hook entry (native JSON in and out; always exits 0)", [
+C("hook", "Runtime hook or statusline entry (native stdin and stdout)", [
     P("runtime", "runtime", choices=("claude", "stub")),
     P("event", "native event name"),
+    F("--statusline-command", "original statusline shell command (StatusLine only)", metavar="COMMAND"),
 ], "airship.core.hooks:cmd_hook", effects="write", envelope=False, reads_stdin=True, **I)
 C("tick", "One health tick", [B("--fast", "the 60-second fast tick")],
   "airship.core.tick:cmd_tick", effects="write", **I)

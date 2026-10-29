@@ -139,6 +139,7 @@ class Runtime(Protocol):
     def transcript_parser(self, session_id: str): ...
 
     # hooks
+    def statusline(self, payload: bytes, *, unit: str | None, launch_id: str | None, command: str | None) -> util.Proc: ...
     def hook_settings(self, spec: LaunchSpec, hook_cmd: list[str]) -> dict | None: ...
     def normalize_hook(self, event: str, payload: dict) -> tuple[str, dict]: ...
     def hook_response(self, event: str, result: dict | None) -> dict | None: ...
@@ -171,7 +172,7 @@ class Runtime(Protocol):
 
 # Every protocol member, for contract tests and the stub adapters.
 PROTOCOL_METHODS: tuple[str, ...] = (
-    "usage", "check", "sign_in_status", "sign_in_plan", "sign_in_update", "sign_in_input",
+    "statusline", "usage", "check", "sign_in_status", "sign_in_plan", "sign_in_update", "sign_in_input",
     "detect", "probe", "roster", "context_window", "efforts", "permission_argv",
     "launch", "resume", "parse_exec_line", "session_id", "transcript", "hook_settings",
     "transcript_source", "transcript_parser", "normalize_hook", "hook_response", "observe", "blocked", "idle_reason", "ready_for_input",

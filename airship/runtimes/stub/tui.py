@@ -205,6 +205,15 @@ class _TUI:
                     pass
             elif command == "@reply":
                 self.state["last_message"] = arg
+            elif command == "@usage":
+                try:
+                    payload = {**json.loads(arg), "session_id": self.sid}
+                    statusline = self.settings.get("statusLine") or {}
+                    if statusline.get("type") == "command":
+                        subprocess.run(statusline["command"], shell=True, input=json.dumps(payload), text=True,
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+                except (OSError, ValueError, TypeError, subprocess.TimeoutExpired):
+                    pass
             elif command == "@tokens":
                 try:
                     self.state["tokens"] = int(arg)

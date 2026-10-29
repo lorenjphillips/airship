@@ -40,8 +40,30 @@
             "runtime": "claude",
             "account": null,
             "plan": null,
-            "windows": [],
-            "source": "local_transcript"
+            "windows": [
+              {
+                "id": "five_hour",
+                "used_percent": 75,
+                "reported_used_percent": 75,
+                "window_minutes": 300,
+                "resets_at": 3600,
+                "observed_at": -1800,
+                "freshness": "stale",
+                "state": "fresh"
+              },
+              {
+                "id": "seven_day",
+                "used_percent": 42,
+                "reported_used_percent": 42,
+                "window_minutes": 10080,
+                "resets_at": 86400,
+                "observed_at": -1800,
+                "freshness": "stale",
+                "state": "fresh"
+              }
+            ],
+            "observed_at": -1800,
+            "source": "local_statusline"
           }
         ],
         "tokens": 123456,

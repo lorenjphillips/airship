@@ -20,6 +20,7 @@
             "account": null,
             "plan": null,
             "windows": [],
+            "observed_at": null,
             "source": "local_transcript"
           }
         ],

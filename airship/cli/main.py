@@ -642,6 +642,11 @@ def _run_raw(spec: catalog.CommandSpec, ns: argparse.Namespace, json_mode: bool)
             if isinstance(result, dict) and result.get("stdout"):
                 sys.stdout.write(result["stdout"])
                 sys.stdout.flush()
+            if getattr(ns, "event", None) == "StatusLine" and isinstance(result, dict):
+                if result.get("stderr"):
+                    sys.stderr.write(result["stderr"])
+                    sys.stderr.flush()
+                return result.get("exit_code", 0)
         except BaseException as e:  # noqa: BLE001 - a hook must never fail its runtime
             if isinstance(e, (KeyboardInterrupt, SystemExit)):
                 return 0

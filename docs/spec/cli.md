@@ -382,7 +382,7 @@ Runner (inside lane panes)
   exec [exec options]                                                                  [W]*
 
 Internal (hidden from help; listed by `commands --all`)
-  hook <runtime> <event>                    no envelope (§8)
+  hook <runtime> <event> [--statusline-command COMMAND]     no envelope (§8)
   tick [--fast] [--dry-run]
   _clear <unit> · _finish <unit> · _rehydrate <dir> · _host apply (host.json on stdin) · _upload (tar on stdin)
   _move check-source|check-dest|reserve|export|send|recv|prepare|fence|commit|release|finalize|abort|rollback|cancel|show|units|gc  <id> …
@@ -912,7 +912,7 @@ Names: `envelope`, `event`, `error-codes`, `status`, `host`, `unit`, `other`, `d
 
 | Command | Output | Exit |
 |---|---|---|
-| `hook <runtime> <event>` | Reads the runtime's native hook JSON on stdin; writes the runtime's native response JSON (block decision, `additionalContext`) or nothing. Inert (no output) unless the session belongs to a unit with hooks. `runtime` ∈ `claude`, `stub`. Claude events: `SessionStart`, `UserPromptSubmit`, `Stop`, `StopFailure`, `Notification`, `PreCompact`, `SessionEnd`. | always 0; errors go to `logs/airship.log` |
+| `hook <runtime> <event>` | Reads the runtime's native hook JSON on stdin; writes the runtime's native response JSON (block decision, `additionalContext`) or nothing. Inert (no output) unless the session belongs to a unit with hooks. `runtime` ∈ `claude`, `stub`. Claude events: `SessionStart`, `UserPromptSubmit`, `Stop`, `StopFailure`, `Notification`, `PreCompact`, `SessionEnd`. The internal `StatusLine` event collects local limits and chains `--statusline-command` with the original stdin; it forwards stdout/stderr and the chained exit status. | lifecycle hooks always 0; `StatusLine` preserves the user command exit status |
 | `attach` | Execs tmux or ssh. Errors before the exec use the normal envelope/stderr rules. | tmux's |
 | `_move send <id>` / `_move recv <id>` | `send` writes the raw tar stream to stdout (errors on stderr). `recv` reads the stream on stdin and prints a normal envelope when it ends. | 0 or non-zero / per envelope |
 | `_stub-tui` | The scripted fake TUI (the `stub` runtime; with `--emulate claude\|codex`, the fake CLIs of the test harness). | its own |
@@ -1185,7 +1185,8 @@ Single destination:
 `airship usage [--host ID|all] [--json]` is a read-only, agent-safe command. Default: local
 host. `--host all` uses standard parallel transport aggregation; failed hosts return exit 8
 with successful `data.hosts[]` retained and errors in `error.details.hosts`. No provider APIs,
-credential stores or auth probes are used. Text shows percentages, window lengths, relative
+credential stores or auth probes are used. Claude snapshots arrive through the per-unit
+statusline wrapper (runtimes §16), then usage reads only the sanitized local state. Text shows percentages, window lengths, relative
 and absolute UTC resets, freshness and retained-session token counts.
 
 `data.hosts[]` contains `id`, `accounts[]`, `units[]`, `tokens`, `tokens_complete`,

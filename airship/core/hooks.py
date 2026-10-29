@@ -115,7 +115,14 @@ def handle(runtime: str, event: str, payload: dict) -> dict | None:
 
 def cmd_hook(ctx: Ctx, a: argparse.Namespace) -> dict:
     try:
-        payload = json.loads(ctx.stdin.read() or "{}")
+        raw = ctx.stdin.read()
+        if a.event == "StatusLine":
+            payload = raw.encode("utf-8") if isinstance(raw, str) else raw
+            result = runtimes.get(a.runtime).statusline(payload, unit=policy._environment("AIRSHIP_UNIT"),
+                launch_id=policy._environment("AIRSHIP_LAUNCH_ID"), command=getattr(a, "statusline_command", None))
+            ctx.raw_output = result.out
+            return {"stdout": result.out, "stderr": result.err, "exit_code": result.rc}
+        payload = json.loads(raw or "{}")
         result = handle(a.runtime, a.event, payload)
         ctx.raw_output = json.dumps(result, ensure_ascii=False) + "\n" if result is not None else ""
     except Exception as e:

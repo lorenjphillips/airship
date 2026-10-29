@@ -1969,10 +1969,10 @@ Exits: 0, 1, 2, 4, 5, 6, 7.
 
 ### `hook`
 
-Runtime hook entry (native JSON in and out; always exits 0).
+Runtime hook or statusline entry (native stdin and stdout).
 
 ```text
-airship hook <runtime> <event>
+airship hook <runtime> <event> [--statusline-command COMMAND]
 ```
 
 Effects: write. Agent safe: yes. Scope: local.
@@ -1985,6 +1985,7 @@ Exits: 0, 1, 2.
 |---|---|
 | `runtime` | runtime |
 | `event` | native event name |
+| `--statusline-command` | original statusline shell command (StatusLine only) |
 ### `tick`
 
 One health tick.

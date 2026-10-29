@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 
+from airship import util
 from airship.model import Blocked, LaunchPlan, LaunchSpec, Observation, PaneView, Unit
 from airship.runtimes.base import ExecEvent, ModelInfo, RuntimeCaps, SessionRef, ToolCheck
 
@@ -117,6 +118,9 @@ class FakeRuntime:
     def transcript_parser(self, session_id: str):
         from airship.runtimes.claude.transcript import ClaudeParser
         return ClaudeParser(session_id)
+
+    def statusline(self, payload: bytes, *, unit: str | None, launch_id: str | None, command: str | None) -> util.Proc:
+        return util.Proc(0, "", "")
 
     def hook_settings(self, spec: LaunchSpec, hook_cmd: list[str]) -> dict | None:
         return {"hooks": {"Stop": [{"command": hook_cmd}]}}

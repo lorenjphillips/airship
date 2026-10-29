@@ -1,7 +1,8 @@
-"""Per-message token accounting from local transcripts; plan limits remain unknown."""
+"""Local statusline plan snapshots and per-message transcript token accounting."""
 from __future__ import annotations
 
-from ..usage import _JSONL, _account, _epoch, _number
+from ... import util
+from ..usage import _JSONL, _account, _epoch, _number, _text, _window
 from .session import transcript
 
 
@@ -29,6 +30,33 @@ def _initial():
     return {"messages": {}, "observed_at": None}
 
 
+def _accounts(sessions):
+    accounts = {}
+    for session in sessions:
+        snapshot = session.get("usage_snapshot")
+        if not isinstance(snapshot, dict):
+            continue
+        observed_at = _epoch(snapshot.get("observed_at"))
+        if observed_at is None:
+            continue
+        identity = _text(snapshot.get("account"))
+        account = accounts.setdefault(identity, {"plan": None, "observed_at": None, "windows": {}})
+        if account["observed_at"] is None or observed_at >= account["observed_at"]:
+            account.update(plan=_text(snapshot.get("plan")), observed_at=observed_at)
+        windows = snapshot.get("windows")
+        for native in windows if isinstance(windows, list) else []:
+            if not isinstance(native, dict) or not _text(native.get("id")):
+                continue
+            timestamp = _epoch(native.get("observed_at"))
+            if timestamp is None:
+                continue
+            previous = account["windows"].get(native["id"])
+            if previous is None or timestamp >= previous["observed_at"]:
+                account["windows"][native["id"]] = _window(native["id"], native, timestamp, util.now())
+    return [_account(identity, account["plan"], account["observed_at"], list(account["windows"].values()), "local_statusline")
+            for identity, account in accounts.items()] or [_account(source="local_transcript")]
+
+
 class _Reader:
     def __init__(self):
         self.reader = _JSONL()
@@ -43,4 +71,4 @@ class _Reader:
             result = self.reader.read(path, _consume, _initial) if path else _initial()
             totals[session_id] = {"tokens": sum(result["messages"].values()) if result["messages"] else None,
                                   "observed_at": result["observed_at"]}
-        return {"accounts": [_account(source="local_transcript")], "sessions": totals}
+        return {"accounts": _accounts(sessions), "sessions": totals}

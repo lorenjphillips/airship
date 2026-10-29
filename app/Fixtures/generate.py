@@ -106,7 +106,10 @@ def usage_fixtures():
                   "freshness": "stale" if state == "stale" else "fresh", "state": "reset_passed" if state == "reset-passed" else "fresh"}
         host = {"id": "studio", "accounts": [{"runtime": "codex", "account": "example-account", "plan": "Example plan" if percent is not None else None,
                   "windows": [window] if percent is not None else [], "observed_at": observed, "source": "local_rollout"},
-                 {"runtime": "claude", "account": None, "plan": None, "windows": [], "source": "local_transcript"}],
+                 {"runtime": "claude", "account": None, "plan": None,
+                  "windows": [{**window, "id": "five_hour"}, {**window, "id": "seven_day", "window_minutes": 10080,
+                               "used_percent": 42, "reported_used_percent": 42, "resets_at": 86400}] if percent is not None else [],
+                  "observed_at": observed, "source": "local_statusline" if percent is not None else "local_transcript"}],
                 "tokens": 123456 if percent is not None else None, "tokens_complete": percent is not None, "scope": "retained_sessions", "observed_at": -1,
                 "units": [{"unit": "planner", "runtime": "codex", "session_id": "example-session", "tokens": 123456 if percent is not None else None}]}
         if percent is not None:

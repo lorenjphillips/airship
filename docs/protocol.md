@@ -73,7 +73,7 @@ Schema: `airship schema envelope`.
 
 | Command | Output |
 |---|---|
-| `hook <runtime> <event>` | The runtime's native hook JSON, or nothing. Always exits 0. |
+| `hook <runtime> <event>` | The runtime's native hook JSON, or nothing. Lifecycle hooks always exit 0. Internal `StatusLine` forwards the configured user command's stdout, stderr and exit status after collecting a sanitized local usage snapshot. |
 | `attach` | Execs tmux (or `ssh -t`). Errors before the exec use the envelope. `attach --dry-run` returns `{argv, env}` in an envelope. |
 | `_move send` | A raw tar stream; errors on stderr. |
 | `_stub-tui` | The test runtime's screen. |
@@ -414,6 +414,13 @@ usage attributed to the collecting host. Purged, child and unrecorded one-shot s
 outside this scope. Neither token totals nor context usage estimates plan utilization.
 Unavailable local data stays null. `--host all` retains successful host rows on exit 8,
 with failed-host errors in `error.details.hosts`. See `airship schema usage` and CLI §10.
+
+Claude plan windows may originate from `local_statusline`: managed sessions install a per-unit
+statusline wrapper, which stores only numeric quota observations and an explicit plan label
+when present. User statusline stdin/output and display options are preserved. Raw payloads,
+token counters and credentials are never persisted by the collector. Unknown account identity
+stays null; snapshots use latest observation per account/window, never summed percentages.
+New/restarted units receive the wrapper; older sessions remain unchanged until restarted.
 
 ## 10. Runtime sign-in
 
