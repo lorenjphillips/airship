@@ -393,8 +393,7 @@ Internal (hidden from help; listed by `commands --all`)
   _clear <unit> · _finish <unit> · _rehydrate <dir> · _host apply (host.json on stdin) · _upload (tar on stdin)
   _move check-source|check-dest|reserve|export|send|recv|prepare|fence|commit|release|finalize|abort|rollback|cancel|show|units|gc  <id> …
   _sign-in RUNTIME ATTEMPT
-
-  _provider-exec <id> -- ARGV…            no envelope (§8)
+  _provider-exec <id> [--key STEP] -- ARGV…            no envelope (§8)
   _stub-tui [--emulate claude|codex]        no envelope (§8)
 ```
 
@@ -1194,7 +1193,7 @@ Single destination:
 host. `--host all` uses standard parallel transport aggregation; failed hosts return exit 8
 with successful `data.hosts[]` retained and errors in `error.details.hosts`. No provider APIs,
 credential stores or auth probes are used. Claude snapshots arrive through the per-unit
-statusline wrapper (runtimes §16), then usage reads only the sanitized local state. Text shows percentages, window lengths, relative
+statusline wrapper (runtimes §17), then usage reads only the sanitized local state. Text shows percentages, window lengths, relative
 and absolute UTC resets, freshness and retained-session token counts.
 
 `data.hosts[]` contains `id`, `accounts[]`, `units[]`, `tokens`, `tokens_complete`,
@@ -1240,3 +1239,5 @@ runtime/wire API. `provider_unavailable` covers an incompatible destination endp
 or failed launcher execution. `provider_secret_unavailable` means unlock/fix the
 host's credential store. `provider_request_failed` gives a generic request failure;
 response bodies and credential-store diagnostics are never returned.
+
+The internal provider executor validates the unit identity and launch id, exact saved runtime argv and provider before reading a key. Runner steps additionally name an unfinished saved exec key. Arbitrary commands, another provider, stale launches and completed steps are refused. Provider key dry runs never consume or forward stdin.

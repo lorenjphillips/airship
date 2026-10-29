@@ -809,6 +809,7 @@
   "airship.secrets:available": "(provider: 'str') -> 'bool'",
   "airship.secrets:get": "(provider: 'str') -> 'str'",
   "airship.secrets:redact": "(value)",
+  "airship.secrets:redact_line": "(line: 'str') -> 'str'",
   "airship.secrets:remember": "(value: 'str') -> 'None'",
   "airship.secrets:remove": "(provider: 'str') -> 'None'",
   "airship.secrets:set_": "(provider: 'str', value: 'str') -> 'None'",

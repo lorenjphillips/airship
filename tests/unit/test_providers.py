@@ -10,7 +10,7 @@ from unittest.mock import patch, MagicMock
 from airship import config, errors, paths, secrets, store, util
 from airship.cli import catalog, envelope, main
 from airship.core import models, providers, units, state
-from airship.model import LaunchSpec, UnitSpec, Caps, LaunchPlan
+from airship.model import LaunchSpec, UnitSpec, Caps, LaunchPlan, Caller
 from airship.runtimes.codex.adapter import Codex
 from tests.unit.test_units import UnitFixture
 
@@ -101,8 +101,12 @@ class TestProviders(UnitFixture):
         self.assertCode('provider_unsupported', adapter.launch, replace(spec, provider={**self.record, 'wire_api': 'chat'}))
 
     def test_helper_resolves_environment_only_at_exec(self):
-        args = main.parse(['_provider-exec', 'endpoint', '--', 'fake-agent', '--model', 'sample-model'])[1]
-        with patch('airship.core.providers.os.execvpe', side_effect=OSError()) as execute:
+        unit = self.launch(provider='endpoint', model='sample-model')
+        saved = state.get(unit.name)
+        args = main.parse(['_provider-exec', 'endpoint', '--', *saved['provider_launch']['argv']])[1]
+        self.ctx.set('caller', Caller(kind='unit', unit=unit.name))
+        with patch.dict(os.environ, {'AIRSHIP_UNIT': unit.name, 'AIRSHIP_LAUNCH_ID': saved['launch_id']}), \
+             patch('airship.core.providers.os.execvpe', side_effect=OSError()) as execute:
             self.assertCode('provider_unavailable', providers.cmd__provider_exec, self.ctx, args)
         argv = execute.call_args.args
         self.assertNotIn('synthetic-provider-credential', json.dumps(argv[:2]))
@@ -198,3 +202,145 @@ class TestProviders(UnitFixture):
     def test_redirect_does_not_forward_credentials(self):
         redirect = providers._NoRedirect()
         self.assertIsNone(redirect.redirect_request(None, None, 302, '', {}, 'https://different.example'))
+
+    def test_helper_refuses_arbitrary_commands_other_provider_and_stale_launches(self):
+        unit = self.launch(provider='endpoint', model='sample-model')
+        saved = state.get(unit.name)
+        self.ctx.set('caller', Caller(kind='unit', unit=unit.name))
+        with patch.dict(os.environ, {'AIRSHIP_UNIT': unit.name, 'AIRSHIP_LAUNCH_ID': saved['launch_id']}), \
+             patch.object(secrets, 'get') as credential, patch('airship.core.providers.os.execvpe') as execute:
+            for argv in (['_provider-exec', 'endpoint', '--', '/usr/bin/env'],
+                         ['_provider-exec', 'other', '--', *saved['provider_launch']['argv']],
+                         ['_provider-exec', 'endpoint', '--', *saved['provider_launch']['argv'], 'extra']):
+                self.assertCode('provider_unavailable', providers.cmd__provider_exec, self.ctx, main.parse(argv)[1])
+            self.ctx.set('caller', Caller(kind='unit', unit='other-unit'))
+            args = main.parse(['_provider-exec', 'endpoint', '--', *saved['provider_launch']['argv']])[1]
+            self.assertCode('provider_unavailable', providers.cmd__provider_exec, self.ctx, args)
+            self.ctx.set('caller', Caller(kind='unit', unit=unit.name))
+            state.update(unit.name, launch_id='replacement')
+            self.assertCode('provider_unavailable', providers.cmd__provider_exec, self.ctx, args)
+            credential.assert_not_called()
+            execute.assert_not_called()
+
+    def test_runner_helper_binds_step_plan_to_unit_provider_and_lifetime(self):
+        unit = self.launch(kind='runner', run='/tmp/fake-runner.py', role='lane', provider='endpoint', model='sample-model')
+        saved = state.get(unit.name)
+        self.ctx.set('caller', Caller(kind='unit', unit=unit.name))
+        argv = ['fake-agent', '--model', 'sample-model']
+        record = {'runtime': 'fake', 'finished': None, 'provider_launch': {
+            'runtime': 'fake', 'provider': 'endpoint', 'argv': argv, 'launch_id': saved['launch_id']}}
+        file = paths.unit_dir(unit.name) / 'exec.json'
+        store.write_json(file, {'step': record})
+        args = main.parse(['_provider-exec', 'endpoint', '--key', 'step', '--', *argv])[1]
+        with patch.dict(os.environ, {'AIRSHIP_UNIT': unit.name, 'AIRSHIP_LAUNCH_ID': saved['launch_id']}), \
+             patch('airship.core.providers.os.execvpe', side_effect=OSError()) as execute:
+            self.assertCode('provider_unavailable', providers.cmd__provider_exec, self.ctx, args)
+            self.assertEqual(execute.call_args.args[1], argv)
+            execute.reset_mock()
+            record['finished'] = 1
+            store.write_json(file, {'step': record})
+            self.assertCode('provider_unavailable', providers.cmd__provider_exec, self.ctx, args)
+            execute.assert_not_called()
+
+    def test_dry_run_key_never_reads_or_forwards_stdin(self):
+        self.ctx.dry_run = True
+        self.ctx.stdin = MagicMock()
+        for argv in (['providers', 'key', 'endpoint', '--stdin', '--dry-run'],
+                     ['providers', 'key', 'endpoint', '--stdin', '--dry-run', '--host', 'remote']):
+            spec, args = main.parse(argv)
+            with patch('airship.inventory.is_local', return_value=False), \
+                 patch('airship.transport.call', return_value=envelope.ok('providers key', 'remote', {})) as call, \
+                 patch.object(secrets, 'set_') as save:
+                if args.host:
+                    main._route(self.ctx, spec, args, argv)
+                    self.assertIsNone(call.call_args.kwargs['input'])
+                else:
+                    providers.cmd_providers_key(self.ctx, args)
+                    call.assert_not_called()
+                save.assert_not_called()
+        self.ctx.stdin.read.assert_not_called()
+
+    def test_linux_secret_uses_directory_descriptor_and_rejects_symlink_race(self):
+        original = os.open
+        calls = []
+        target = paths.provider_secret('endpoint')
+        replacement = Path(self.tmp) / 'replacement'
+        replacement.write_text('untrusted')
+        def swapped(path, flags, *args, **kwargs):
+            calls.append((path, flags, kwargs))
+            if kwargs.get('dir_fd') is not None:
+                target.unlink()
+                target.symlink_to(replacement)
+            return original(path, flags, *args, **kwargs)
+        with patch('airship.secrets.os.open', side_effect=swapped):
+            self.assertCode('provider_secret_unavailable', secrets.get, 'endpoint')
+        self.assertTrue(calls[0][1] & os.O_DIRECTORY)
+        self.assertTrue(calls[0][1] & os.O_NOFOLLOW)
+        self.assertTrue(calls[1][1] & os.O_NOFOLLOW)
+        self.assertTrue(calls[1][1] & os.O_NONBLOCK)
+        self.assertEqual(calls[1][0], 'endpoint.key')
+        self.assertIsNotNone(calls[1][2]['dir_fd'])
+
+    def test_linux_secret_rejects_fifo_owner_and_nonexact_permissions(self):
+        import stat
+        from types import SimpleNamespace
+        file = paths.provider_secret('endpoint')
+        file.unlink()
+        os.mkfifo(file, 0o600)
+        self.assertCode('provider_secret_unavailable', secrets.get, 'endpoint')
+        file.unlink()
+        secrets.set_('endpoint', 'synthetic-provider-credential')
+        real_fstat = os.fstat
+        def wrong_owner(descriptor):
+            info = real_fstat(descriptor)
+            return SimpleNamespace(st_uid=os.getuid() + 1, st_mode=info.st_mode) if stat.S_ISREG(info.st_mode) else info
+        with patch('airship.secrets.os.fstat', side_effect=wrong_owner):
+            self.assertCode('provider_secret_unavailable', secrets.get, 'endpoint')
+        file.chmod(0o400)
+        self.assertCode('provider_secret_unavailable', secrets.get, 'endpoint')
+
+    def test_encoded_credentials_are_redacted_from_json_and_diagnostics(self):
+        import base64
+        from urllib.parse import quote
+        value = 'synthetic-"quoted"\\credential/é'
+        secrets.remember(value)
+        variants = (value, json.dumps(value)[1:-1], quote(value, safe=''),
+                    base64.b64encode(value.encode()).decode(), value.encode().hex())
+        for encoded in variants:
+            for line in (json.dumps({'kind': 'message', 'text': encoded}) + '\n', 'diagnostic: ' + encoded + '\n'):
+                redacted = secrets.redact_line(line)
+                self.assertNotIn(value, redacted)
+                self.assertNotIn(encoded, redacted)
+                self.assertIn('[redacted]', redacted)
+
+    def test_oneshot_logs_redact_encoded_keys_before_persisting(self):
+        from airship.core import oneshot
+        value = 'synthetic-"quoted"\\credential/é'
+        secrets.set_('endpoint', value)
+        unit = self.launch(kind='runner', run='/tmp/fake-runner.py', role='lane', provider='endpoint', model='sample-model')
+        self.ctx.set('caller', Caller(kind='unit', unit=unit.name))
+        process = MagicMock()
+        process.stdout = io.StringIO(json.dumps({'kind': 'message', 'text': json.dumps({'key': value})}) + '\n')
+        process.stderr = io.StringIO('diagnostic ' + json.dumps(value)[1:-1] + '\n')
+        process.wait.return_value = 0
+        with patch('airship.core.oneshot.subprocess.Popen', return_value=process) as launch:
+            result = oneshot.run(self.ctx, {'key': 'step', 'prompt': 'work'})
+        self.assertEqual(result['exit'], 0)
+        file = paths.unit_dir(unit.name) / 'exec.jsonl'
+        for text in (file.read_text(), (paths.unit_dir(unit.name) / 'logs' / 'step.log').read_text()):
+            self.assertNotIn(value, text)
+            self.assertNotIn(json.dumps(value)[1:-1], text)
+            self.assertIn('[redacted]', text)
+        saved = store.read_json(paths.unit_dir(unit.name) / 'exec.json')['step']['provider_launch']
+        argv = launch.call_args.args[0]
+        self.assertEqual(argv[argv.index('--') + 1:], saved['argv'])
+        self.assertEqual(launch.call_args.kwargs['env']['AIRSHIP_LAUNCH_ID'], saved['launch_id'])
+
+
+    def test_remote_start_clears_transport_identity_for_local_provider_launcher(self):
+        self.ctx.forwarded = True
+        unit = self.launch(provider='endpoint', model='sample-model')
+        launch = self.rt.launched[-1]
+        self.assertEqual(launch.env['AIRSHIP_FORWARDED'], '0')
+        self.assertEqual(launch.env['AIRSHIP_CALLER'], '')
+        self.assertIn("export AIRSHIP_FORWARDED=0", (paths.unit_dir(unit.name) / 'launch.sh').read_text())

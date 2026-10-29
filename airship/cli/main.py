@@ -486,7 +486,7 @@ def _route(ctx: Ctx, spec: catalog.CommandSpec, ns: argparse.Namespace,
                                    on_event=lambda line: ctx.emit(line.get("event", line)))
     else:
         env = transport.call(ctx.cfg, host, _strip_host(raw_argv),
-                             input=ctx.stdin.read(16386) if spec.path == ("providers", "key") and getattr(ns, "stdin", False) else None)
+                             input=ctx.stdin.read(16386) if not ctx.dry_run and spec.path == ("providers", "key") and getattr(ns, "stdin", False) else None)
     if env.schema.split("/")[0:2] != SCHEMA.split("/")[0:2]:
         raise errors.refused(f"{host} speaks {env.schema}, this host {SCHEMA}", "version_skew",
                              hint=f"airship host deploy {host}")

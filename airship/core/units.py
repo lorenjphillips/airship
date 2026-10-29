@@ -300,6 +300,7 @@ def _launch(ctx, spec, resume, prompt, restarting=False):
         from ..framework.exec import _airship_bin
         env = {"PATH": os.environ.get("PATH", platform.base_path()), "AIRSHIP_UNIT": spec.name, "AIRSHIP_HOME": str(paths.home()), "AIRSHIP_HOST": ctx.host_id,
                "AIRSHIP_BIN": _airship_bin(), "AIRSHIP_UNIT_DIR": str(ud),
+               "AIRSHIP_FORWARDED": "0", "AIRSHIP_CALLER": "",
                "AIRSHIP_SPEC": str(ud / "spec.json"), "AIRSHIP_FRAMEWORK": spec.framework or ctx.fw.identity,
                "AIRSHIP_FRAMEWORK_DIR": (spec.worktree or {}).get("framework_dir") or ctx.fw.path or "",
                "AIRSHIP_PARENT": spec.parent or "", "AIRSHIP_MODE": mode,
@@ -375,6 +376,8 @@ def _launch(ctx, spec, resume, prompt, restarting=False):
               "ctx_tokens": None, "ctx_window": resolved.get("ctx_window"), "in_place": False,
               "host_permission": ctx.host.mode, "model_warning": resolved.get("model_warning"),
               "launch_id": env["AIRSHIP_LAUNCH_ID"],
+              "provider_launch": {"argv": list(plan.argv), "provider": spec.provider, "runtime": spec.runtime,
+                                  "launch_id": env["AIRSHIP_LAUNCH_ID"]} if plan.secret_env else None,
               "permissions_degraded": degraded,
               "model_source": resolved.get("sources", {}).get("model"),
               "ctx_limit_source": resolved.get("sources", {}).get("ctx_limit"),

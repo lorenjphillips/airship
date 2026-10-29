@@ -89,12 +89,14 @@ class FakeRuntime:
         argv = self._argv(spec) + (["--session-id", spec.session_id] if spec.session_id else [])
         if spec.prompt:
             argv.append(spec.prompt)
-        return LaunchPlan(argv=argv, env=dict(spec.env), session_id=spec.session_id)
+        return LaunchPlan(argv=argv, env=dict(spec.env), session_id=spec.session_id,
+                          secret_env={"AIRSHIP_PROVIDER_KEY": spec.provider["id"]} if spec.provider else {})
 
     def resume(self, spec: LaunchSpec) -> LaunchPlan:
         self.launched.append(spec)
         return LaunchPlan(argv=self._argv(spec) + ["--resume", spec.resume_id or ""],
-                          env=dict(spec.env), session_id=spec.resume_id)
+                          env=dict(spec.env), session_id=spec.resume_id,
+                          secret_env={"AIRSHIP_PROVIDER_KEY": spec.provider["id"]} if spec.provider else {})
 
     def parse_exec_line(self, line: str) -> ExecEvent | None:
         try:

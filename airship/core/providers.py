@@ -196,12 +196,34 @@ def cmd_providers_models(ctx, a):
 
 
 def cmd__provider_exec(ctx, a):
+    from . import policy, state
     secrets.validate_id(a.id)
-    if not a.argv:
-        raise errors.usage("provider launcher needs an executable")
-    env = dict(os.environ)
-    env["AIRSHIP_PROVIDER_KEY"] = secrets.get(a.id)
+    name = policy._environment("AIRSHIP_UNIT")
+    launch_id = policy._environment("AIRSHIP_LAUNCH_ID")
+    def refuse():
+        raise errors.refused("provider execution does not match this unit's saved runtime launch", "provider_unavailable",
+                             hint="restart the unit through airship to regenerate its launch plan")
+    if not name or not launch_id or ctx.forwarded or ctx.caller.managed and ctx.caller.unit != name:
+        refuse()
+    with store.locked(store.lock_path(paths.unit_state(name))):
+        unit = state.get(name) or {}
+        if unit.get("provider") != a.id or unit.get("launch_id") != launch_id or unit.get("state") in ("stopped", "frozen", "done", "failed"):
+            refuse()
+        if getattr(a, "key", None):
+            step = store.read_json(paths.unit_dir(name) / "exec.json", {}).get(a.key, {})
+            if step.get("finished") is not None or unit.get("kind") != "runner":
+                refuse()
+            plan = step.get("provider_launch") or {}
+            runtime = step.get("runtime")
+        else:
+            plan = unit.get("provider_launch") or {}
+            runtime = unit.get("runtime")
+        if not (a.argv and runtime and plan.get("runtime") == runtime and plan.get("provider") == a.id
+                and plan.get("launch_id") == launch_id and plan.get("argv") == a.argv):
+            refuse()
+        env = dict(os.environ)
+        env["AIRSHIP_PROVIDER_KEY"] = secrets.get(a.id)
     try:
-        os.execvpe(a.argv[0], a.argv, env)
+        os.execvpe(plan["argv"][0], plan["argv"], env)
     except OSError:
         raise errors.refused("could not execute provider runtime", "provider_unavailable") from None

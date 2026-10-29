@@ -428,7 +428,7 @@ C("providers test", "Test the connection with one GET models request", [P("id")]
   "airship.core.providers:cmd_providers_test", scope="remote", agent_safe=False, exits=(4, 6, 7), output="providers")
 C("providers models", "List manual and fetched provider models", [P("id"), B("--refresh", "fetch GET models now")],
   "airship.core.providers:cmd_providers_models", effects="write", scope="remote", exits=(4, 6, 7), output="providers")
-C("_provider-exec", "Resolve a provider key and execute the runtime", [P("id"), P("argv", type="argv", nargs="*")],
+C("_provider-exec", "Execute the unit saved provider launch", [P("id"), F("--key", "saved runner step"), P("argv", type="argv", nargs="*")],
   "airship.core.providers:cmd__provider_exec", effects="interactive", scope="local", internal=True,
   envelope=False, host_flag="none", dry_run=False, exits=(6,))
 C("tiers ls", "The framework's tiers with resolved models", [],

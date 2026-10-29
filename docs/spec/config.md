@@ -675,3 +675,7 @@ host-local key, rejects different endpoint settings, and never transfers secrets
 A provider used by a managed unit cannot be removed. Global removal checks every
 inventory host; only the selected host's key is deleted. Keys retained on other
 hosts can be removed explicitly with `providers key ID --remove --host H`.
+
+Linux credential reads open the private secrets directory, then the key relative to that descriptor with `O_NOFOLLOW | O_NONBLOCK`. `fstat` requires a regular file owned by this user with exactly 0600, before a bounded read. Shared redaction covers decoded JSON values and common JSON-escaped, URL-encoded, HTML-escaped, base64 and hexadecimal forms before exec output or diagnostics reach disk. The execution helper accepts only the exact unit/provider/runtime launch saved by Airship, with a matching launch generation; runner steps must be unfinished.
+
+Unit launchers clear inherited transport forwarding identity before invoking the local provider executor, including starts requested through a remote host. The saved launch generation remains authoritative.

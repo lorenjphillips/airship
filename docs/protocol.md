@@ -472,3 +472,5 @@ transport. `move check` includes `session.provider`, with a fail and exact remed
 when the destination lacks metadata/key or points at a different endpoint. It is
 not leavable. Current Codex refuses Chat-only provider launches with
 `provider_unsupported`; a Responses-compatible gateway is required.
+
+`_provider-exec` is bound to the current unit and saved launch generation, provider and exact runtime argv. `--key STEP` selects an unfinished runner step. Mismatches return `provider_unavailable` before credential lookup. `providers key --stdin --dry-run` neither reads stdin nor sends a key to a remote host.

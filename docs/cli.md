@@ -945,10 +945,10 @@ Related JSON schema: `airship schema providers`.
 | `--refresh` | fetch GET models now |
 ### `_provider-exec`
 
-Resolve a provider key and execute the runtime.
+Execute the unit saved provider launch.
 
 ```text
-airship _provider-exec <id> -- ARGV…
+airship _provider-exec <id> [--key KEY] -- ARGV…
 ```
 
 Effects: interactive. Agent safe: yes. Scope: local.
@@ -960,6 +960,7 @@ Exits: 0, 1, 2, 6.
 | Argument | Meaning |
 |---|---|
 | `id` |  |
+| `--key` | saved runner step |
 | `argv` |  |
 ### `tiers ls`
 

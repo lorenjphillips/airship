@@ -70,13 +70,17 @@ def run(ctx, opts: dict) -> dict:
                  **{k: v for k in ("model", "effort", "provider") if (v := opts.get(k)) is not None}}
         resolved = models.resolve(ctx, u.role, runtime, flags)
         provider = None
+        if resolved.get("provider") != u.provider:
+            raise errors.refused("runner steps must use the unit provider", "provider_unavailable",
+                                 hint="restart the unit with the requested provider")
         if resolved.get("provider"):
             from . import providers
             provider = providers.require(ctx, runtime, resolved["provider"], resolved["model"])
         mode = permissions.effective_mode(ctx.host, spec.get("permission"))
         brief = (ud / "brief.md").read_text() if (ud / "brief.md").exists() else ""
         env = {"AIRSHIP_HOME": str(paths.home()), "AIRSHIP_UNIT": name, "AIRSHIP_HOST": ctx.host_id,
-               "AIRSHIP_ACCESS": access, "AIRSHIP_SPEC": str(ud / "spec.json")}
+               "AIRSHIP_ACCESS": access, "AIRSHIP_SPEC": str(ud / "spec.json"),
+               "AIRSHIP_FORWARDED": "0", "AIRSHIP_CALLER": ""}
         ls = LaunchSpec(unit=name, role=u.role, cwd=u.dir, unit_dir=str(ud), mode="exec",
                         model=resolved.get("model"), provider=provider, effort=resolved.get("effort"), ctx_limit=resolved.get("ctx_limit"),
                         permission=mode, allow=list(allow.get("bash", [])), extra_dirs=list(allow.get("write_dirs", [])),
@@ -106,7 +110,12 @@ def run(ctx, opts: dict) -> dict:
                     units.refuse_if_moving(u)
                     if (current.get("started"), current.get("pane_pid")) != (u.started, u.pane_pid):
                         raise errors.not_ready("runner changed before exec", "busy")
-                    argv = paths.self_argv() + ["_provider-exec", provider["id"], "--", *plan.argv] if provider else plan.argv
+                    if provider:
+                        env["AIRSHIP_LAUNCH_ID"] = current["launch_id"]
+                        record["provider_launch"] = {"argv": list(plan.argv), "provider": provider["id"],
+                                                     "runtime": runtime, "launch_id": current["launch_id"]}
+                        save()
+                    argv = paths.self_argv() + ["_provider-exec", provider["id"], "--key", key, "--", *plan.argv] if provider else plan.argv
                     proc = subprocess.Popen(argv, cwd=u.dir, env={**os.environ, **env, **plan.env},
                                             stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE if provider else err, text=True,
                                             start_new_session=True)
@@ -116,13 +125,13 @@ def run(ctx, opts: dict) -> dict:
             if provider:
                 def drain_errors():
                     for line in proc.stderr:
-                        err.write(secrets.redact(line))
+                        err.write(secrets.redact_line(line))
                         err.flush()
                 error_thread = threading.Thread(target=drain_errors, daemon=True)
                 error_thread.start()
             try:
                 for line in proc.stdout:
-                    line = secrets.redact(line)
+                    line = secrets.redact_line(line)
                     log.write(line)
                     log.flush()
                     event = adapter.parse_exec_line(line)
