@@ -301,10 +301,15 @@ class TestAccessBoundaries(_RuntimeTest):
                                 elif mode == "auto":
                                     self.assertIn("--approve-for-me", plan.argv)
 
-    def test_unattended_ignores_role_allow_but_keeps_unit_mode_override(self):
-        mode, allow = permissions.resolve_launch("unattended", "ask", {"access": "read", "bash": ["git"], "write_dirs": ["/tmp/work"]})
+    def test_unattended_ignores_role_narrowing_but_keeps_write_dirs(self):
+        role = {"access": "read", "bash": ["git"], "write_dirs": ["/tmp/work"]}
+        mode, allow = permissions.resolve_launch("unattended", None, role)
+        self.assertEqual(mode, "unattended")
+        self.assertEqual(allow, {"write_dirs": ["/tmp/work"]})
+        # A unit that asks for ask mode on an unattended host gets the role narrowing.
+        mode, allow = permissions.resolve_launch("unattended", "ask", role)
         self.assertEqual(mode, "ask")
-        self.assertEqual(allow, {})
+        self.assertEqual(allow, role)
 
     def test_claude_read_access_removes_write_tools_and_bypass(self):
         plan = Claude().launch(LaunchSpec(unit="sample", role="lane", unit_dir=str(self.root / "unit"), cwd=str(self.root),

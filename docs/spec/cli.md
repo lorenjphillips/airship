@@ -1334,7 +1334,7 @@ Under `none`: `{identity:"none@1.0.0+…", roles:[], tiers:[], settings:[], tick
 Unit `permissions.mode` is the applied launch mode; `read_only` records whether file-write narrowing
 was applied. These values persist until the next launch, even when the host policy or role changes.
 On `ask` and `auto` hosts, role read access resolves to `mode: "ask", read_only: true`.
-On `unattended` hosts, role `allow` is ignored and `read_only` is false.
+On `unattended` launches, role `allow` narrowing is ignored (only `write_dirs` still adds directories) and `read_only` is false.
 
 ### 9.8 Host permissions (in `status`, `host show`)
 

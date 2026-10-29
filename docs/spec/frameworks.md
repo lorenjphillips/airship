@@ -192,7 +192,7 @@ Unknown keys warn (forward compatibility); `validate --strict` makes them errors
 | `on_move` | `resume`, `restart` or `refuse`. Default: `restart` for roles with `run` (the runner is re-entrant, §7.1), else `resume`. Semantics in `moves.md`. |
 | `vars` | Free-form template variables; the repo overlay may set these. |
 | `permissions.requires_unattended` | `no`, `recommended`, `required`. `required` on a host not in `unattended` mode refuses launch and moves (exit 6, `needs_unattended`). `recommended` launches and prints the permission block (§13.9). |
-| `permissions.allow` | What the role may do on `ask` and `auto` hosts only (ignored entirely on `unattended` hosts): `access` (`read`/`write`), `bash` (command prefixes), `write_dirs` (templates, e.g. `{{unit.unit_dir}}`). Core resolves it before adapters translate the decision (`runtimes.md`). Read access resolves to `ask` with read-only narrowing. |
+| `permissions.allow` | What the role may do when the unit launches in `ask` or `auto` mode (in `unattended` launches only `write_dirs` still applies, as extra writable directories): `access` (`read`/`write`), `bash` (command prefixes), `write_dirs` (templates, e.g. `{{unit.unit_dir}}`). Core resolves it before adapters translate the decision (`runtimes.md`). Read access resolves to `ask` with read-only narrowing. |
 
 Role names may not collide with core `lane` verbs (`run`, `ls`, `stop`, `reap`). `start NAME
 --role R` accepts core presets (`agent`, `orchestrator`) and framework roles of kind

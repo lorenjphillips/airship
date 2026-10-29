@@ -246,7 +246,8 @@ how it is chosen, confirmed and displayed):
 | `auto` | `--permission-mode auto` | `--permission-mode auto --permission-prompts none` | `--approve-for-me` | `--approve-for-me` (exec only; `exec resume` falls back to the `ask` row) |
 | `unattended` | `--dangerously-skip-permissions` + `skipDangerousModePermissionPrompt: true` in the per-session settings | `--dangerously-skip-permissions` | `--dangerously-bypass-approvals-and-sandbox` | `--dangerously-bypass-approvals-and-sandbox` |
 
-- Core resolves role `allow` only on `ask` and `auto` hosts; `unattended` hosts ignore it.
+- Core resolves role `allow` only for `ask` and `auto` launches; `unattended` launches ignore it except
+  `write_dirs`, which still become extra writable directories.
   Read-only narrowing resolves the launch mode to `ask` and sets `AIRSHIP_ACCESS=read`.
   Adapters translate this resolved decision: Claude adds `--disallowedTools Edit Write NotebookEdit`
   and omits write tools from exec allowlists; Codex uses `sandbox_mode="read-only"` with

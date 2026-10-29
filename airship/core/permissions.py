@@ -40,7 +40,10 @@ def resolve_launch(host, unit_request: str | None, allow: dict, access: str | No
     Read-only launches use ask semantics in both runtimes.
     """
     mode = effective_mode(host, unit_request)
-    resolved = dict(allow) if _mode(host) != "unattended" else {}
+    # Narrowing applies to ask/auto launches only; an unattended launch keeps just the
+    # extra writable dirs (they only widen).
+    resolved = dict(allow) if mode != "unattended" else (
+        {"write_dirs": list(allow["write_dirs"])} if allow.get("write_dirs") else {})
     if access is not None:
         if access not in ("read", "write"):
             raise errors.usage("invalid access", "invalid_value")
