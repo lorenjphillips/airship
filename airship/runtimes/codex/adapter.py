@@ -398,9 +398,13 @@ class Codex:
         active = turn.get("active")
         if b:
             activity, reason = "needs_you", b.text
-        elif active is None and not last and screen.composer_visible(frame) and not screen.busy_hint(frame):
+        elif active is True or screen.busy_hint(frame):
+            # The live TUI can advance before the rollout's next task_started is
+            # flushed. Its interrupt indicator overrides an older completed turn.
+            activity, reason = "working", ""
+        elif active is None and not last and screen.composer_visible(frame):
             activity, reason = "idle", "Ready for first message"
-        elif active is True or (active is None and (screen.busy_hint(frame) or self._recent(pv, state))):
+        elif active is None and self._recent(pv, state):
             activity, reason = "working", ""
         elif not path and state.get("started") and util.now() - state["started"] < 60 and not re.search(r"^[\s│]*[›❯>]", frame, re.M):
             activity, reason = "starting", "waiting for input box"

@@ -337,6 +337,14 @@ exec resume: codex exec resume --json -o … [-m …] -c … <permission argv (-
 - `parse_exec_line` takes `session_id` from the first `thread.started`/session event, `denied` from
   sandbox-denied exec events, and `tokens` from `token_count`.
 
+**Busy observations.** Codex rollout turn state comes only from `event_msg` lifecycle records:
+`task_started` opens a turn; the latest `task_complete` or `turn_aborted` closes it. Other record
+payloads cannot change that state. A live `• Working (<elapsed> • esc to interrupt)` indicator,
+including when a tip line and the composer appear below it, means working even if the rollout
+still ends in a completed turn or has not been discovered. The idle-looking composer never
+outweighs either an active rollout turn or this live busy signal. Status, input readiness and tick
+nudge eligibility use the same observation; an approval dialog continues to take precedence.
+
 **TOML string.** The brief is encoded with `json.dumps(text, ensure_ascii=False)`, which is a valid
 TOML basic string. It is placed in argv as `developer_instructions=<that>`. It survives compaction, which
 is why Codex units keep their brief without a refresh cycle.

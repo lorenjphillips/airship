@@ -199,6 +199,43 @@ class TestCodex(_RuntimeTest):
         self.assertEqual(obs.activity, "needs_you")
         self.assertEqual(self.rt.ready_for_input(pv, {}, obs), "dialog open")
 
+    def test_current_tui_working_indicator_overrides_composer_and_completed_turn(self):
+        fixtures = Path(__file__).resolve().parents[1] / "fixtures/screens/codex/synthetic-v1"
+        completed = self.rollout(extra=[
+            {"type": "event_msg", "timestamp": 1, "payload": {"type": "task_started"}},
+            {"type": "event_msg", "timestamp": 2, "payload": {"type": "task_complete"}}])
+        for name in ("busy--working", "busy--working-tip", "idle--working-completed"):
+            for known in (False, True):
+                with self.subTest(fixture=name, known=known):
+                    self.processes.files[900001] = [completed] if known else []
+                    pv = self.pane("codex", (fixtures / (name + ".txt")).read_text())
+                    st = {"session_id": SID if known else None}
+                    obs = self.rt.observe(pv, st, {})
+                    busy = name.startswith("busy")
+                    self.assertEqual(obs.activity, "working" if busy else "idle")
+                    self.assertEqual(obs.turn_active, False if known else None)
+                    self.assertEqual(self.rt.ready_for_input(pv, st, obs), "busy" if busy else "")
+                    self.assertEqual(self.rt.idle_reason(obs, pv), "busy" if busy else "")
+                    self.assertEqual(obs.draft, "")
+
+    def test_rollout_latest_turn_state_wins_over_idle_screen(self):
+        path = self.rollout()
+        pv = self.pane("codex", "› ")
+        self.processes.files[900001] = [path]
+        st = {"session_id": SID}
+        for i, (kind, active) in enumerate((("task_started", True), ("task_complete", False),
+                                          ("task_started", True), ("turn_aborted", False))):
+            with self.subTest(kind=kind, sequence=i):
+                store.append_jsonl(path, {"type": "event_msg", "timestamp": i + 1, "payload": {"type": kind}})
+                # Only event_msg records describe task lifecycle, even when a
+                # response item's payload happens to use a lifecycle type name.
+                store.append_jsonl(path, {"type": "response_item", "payload": {
+                    "type": "task_complete" if active else "task_started"}})
+                obs = self.rt.observe(pv, st, {})
+                self.assertEqual(obs.turn_active, active)
+                self.assertEqual(obs.activity, "working" if active else "idle")
+                self.assertEqual(self.rt.ready_for_input(pv, st, obs), "busy" if active else "")
+
     def test_recent_output_closes_gate_even_after_completed_turn(self):
         pv = self.pane("codex", frame="• Previous turn completed", tags={"window_activity": str(self.clock.time())})
         obs = self.rt.observe(pv, {}, {})

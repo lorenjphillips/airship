@@ -94,7 +94,7 @@ def turn(path: str | None) -> dict:
     result = {"active": None, "started": None, "completed": None}
     for d in reversed(_tail(path)):
         p = d.get("payload") or {}
-        if p.get("type") in ("task_started", "task_complete", "turn_aborted"):
+        if d.get("type") == "event_msg" and p.get("type") in ("task_started", "task_complete", "turn_aborted"):
             active = p["type"] == "task_started"
             if result["active"] is None:
                 result.update(active=active, completed=None if active else _epoch(d.get("timestamp")),

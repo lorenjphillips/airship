@@ -8,7 +8,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from airship import store
-from airship.core import activity, state, status, tick, units
+from airship.core import activity, delivery, state, status, tick, units
+from airship.framework.model import TickCheck
 from airship.model import Observation, UnitSpec
 from airship.runtimes.base import ToolCheck
 from airship.runtimes.codex.adapter import Codex
@@ -94,6 +95,32 @@ class TestSessionDiscovery(UnitFixture):
         self.ctx.dry_run = False
         status.host_status(self.ctx)
         self.assertEqual([state.get(u.name)['session_id'] for u in launched], ids)
+
+    def test_working_tui_reaches_status_and_blocks_delivery_and_tick_nudges(self):
+        u = units.start(self.ctx, UnitSpec(name='worker', runtime='codex', role='lane', cwd=self.cwd))
+        self.processes.add(u.pane_pid, 1, ['codex'])
+        self.ctx.fw.ticks.checks = [TickCheck('idle', 'unused.py', applies_to='*')]
+        sid = '11111111-1111-4111-8111-111111111111'
+        path = Path(os.environ['CODEX_HOME']) / 'sessions' / ('rollout-time-' + sid + '.jsonl')
+        for record in ({'type': 'session_meta', 'payload': {'id': sid, 'cwd': self.cwd}},
+                       {'type': 'event_msg', 'payload': {'type': 'task_complete'}}):
+            store.append_jsonl(path, record)
+        fixtures = Path(__file__).resolve().parents[1] / 'fixtures/screens/codex/synthetic-v1'
+        for known in (False, True):
+            for name in ('busy--working', 'busy--working-tip', 'idle--working-completed'):
+                with self.subTest(known=known, fixture=name):
+                    state.update(u.name, session_id=sid if known else None)
+                    self.processes.files[u.pane_pid] = [str(path)] if known else []
+                    self.server.screens[u.pane_id] = (fixtures / (name + '.txt')).read_text()
+                    busy = name.startswith('busy')
+                    pv = activity.Poll.take().view(self.server.rows[u.pane_id])
+                    self.assertEqual(delivery.ready(units.find(u.name), pv), 'busy' if busy else '')
+                    data = status.host_status(self.ctx)
+                    self.assertEqual(data['units'][0]['activity'], 'working' if busy else 'idle')
+                    self.clock.advance(601)
+                    with patch('airship.framework.exec.call', return_value={'actions': []}) as hook:
+                        tick.tick(self.ctx)
+                    self.assertEqual(hook.call_count, 0 if busy else 1)
 
     def test_stale_observation_cannot_overwrite_restarted_launch(self):
         state.update('sample', session_id=None, pane_pid=100, launch_id='first')
