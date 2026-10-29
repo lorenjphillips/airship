@@ -78,7 +78,9 @@ def compile_role(ctx, role: str, ref: str | None, flags: dict) -> UnitSpec:
     if definition is None:
         raise errors.not_found(f"role not found: {role}", "role_not_found",
                                hint="airship role ls; or use airship lane run")
-    if definition.ref.type != "none" and not ref:
+    # ASSUMED(Role-only previews use an empty ref and skip executable resolvers.)
+    preview = flags.get("_preview", False)
+    if not preview and definition.ref.type != "none" and not ref:
         raise errors.usage(f"{role} needs {definition.ref.help or 'a reference'}", "bad_args")
     if definition.ref.type == "none" and ref:
         raise errors.usage(f"{role} does not take a reference", "bad_args")
@@ -111,7 +113,7 @@ def compile_role(ctx, role: str, ref: str | None, flags: dict) -> UnitSpec:
                            caps=ROLE_PRESETS[definition.kind].to_json())
     context["host"] = {"id": ctx.host_id, "label": ctx.host.display}
     resolved = {}
-    if definition.resolve:
+    if definition.resolve and not preview:
         resolved = hook_exec.call(fw, definition.resolve, "role.resolve", {
             "role": role, "ref": ref, "flags": role_flags,
             "caller": {"unit": caller.unit, "kind": caller.kind, "role": caller.role,
@@ -122,6 +124,15 @@ def compile_role(ctx, role: str, ref: str | None, flags: dict) -> UnitSpec:
             raise errors.refused(refusal.get("message", "role refused"), "role_refused",
                                  hint=refusal.get("hint"), details={"framework_code": refusal.get("code")})
     context["vars"] = {**definition.vars, **resolved.get("vars", {})}
+    if preview:
+        # ASSUMED(Unresolved role vars render empty in previews, including conditional tests.)
+        templates = [json.dumps(definition.cwd), json.dumps(definition.permissions)]
+        templates += [Path(p).read_text() for p in
+                      [definition.prompt, definition.kickoff, *(s.file for s in fw.brief)] if p]
+        for template in templates:
+            for key in re.findall(r"\bvars\.([A-Za-z0-9_.-]+)", template):
+                if render._lookup_in(context["vars"], key.split(".")) is render._MISSING:
+                    context["vars"][key] = ""
     name = flags.get("name") or resolved.get("name")
     if not name:
         counter = paths.state_dir() / "framework" / fw.name / f"counter-{role}.json"

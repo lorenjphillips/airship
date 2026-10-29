@@ -216,6 +216,10 @@ exists, else to the core preset with the core brief only.
   `airship exec` assembles this; interactive lanes get it as their first prompt.
 - `when` is a template truthiness test over the context (§8).
 
+Preview rendered briefs with `framework show [NAME] --render ROLE [--host H]`. This read-only
+mode reuses launch rendering, skips executable resolvers and uses reported sample inputs.
+See [the authoring guide](../framework-example.md) for those inputs and the JSON result.
+
 ### 4.4 `tiers`
 
 ```json
@@ -610,7 +614,7 @@ CI deletes `lib/frameworks/default` and runs the full suite to prove this.
 
 ```
 framework ls                                   name, version, source (builtin|user|path), active, digest per host
-framework show [NAME] [--resolved] [--block B] README, blocks, provenance per entry
+framework show [NAME] [--resolved] [--block B] [--render ROLE] README, blocks, provenance per entry
 framework describe [--json]                    feed for the app and `guide` (shape below)
 framework use NAME|PATH [--host H|all]         switch; lists running units that keep their launch framework
 framework new NAME [--extends P] [--block B]...   scaffold; --block = partial eject of that block

@@ -449,8 +449,9 @@ C("framework ls", "Available frameworks", [],
 C("framework show", "A framework's README, blocks and provenance", [
     P("name", "framework name or path", nargs="?"),
     B("--resolved", "the merged framework.json with $from provenance"),
+    F("--render", "preview the launch brief for this role without running hooks", metavar="ROLE"),
     F("--block", "only this block (roles.<name>, brief.<id>, tiers, …)", metavar="B"),
-], "airship.framework.loader:cmd_framework_show", exits=(4, 14), output="framework")
+], "airship.core.units:cmd_framework_show", scope="remote", exits=(4, 7, 14), output="framework")
 C("framework describe", "Roles, tiers, settings and ticks (the app and guide feed)", [],
   "airship.framework.loader:cmd_framework_describe", output="framework-describe")
 C("framework use", "Switch the active framework", [

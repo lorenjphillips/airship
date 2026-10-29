@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import base64
 import copy
+from contextlib import contextmanager
+from contextvars import ContextVar
 import io
 import tarfile
 import difflib
@@ -24,6 +26,20 @@ from .model import Framework
 if TYPE_CHECKING:
     import argparse
     from ..context import Ctx
+
+_PREVIEW_BUILTINS = ContextVar("preview_builtins", default=None)
+
+
+@contextmanager
+def _read_only_builtins():
+    """Use packaged templates without installing/upgrading state (also in a zipapp)."""
+    with resources.as_file(resources.files("airship.data").joinpath("frameworks")) as root:
+        token = _PREVIEW_BUILTINS.set(root)
+        try:
+            yield
+        finally:
+            _PREVIEW_BUILTINS.reset(token)
+
 
 _PATH_KEYS = {"run", "resolve", "prompt", "kickoff", "file", "exec", "dir", "request", "resume", "resume_note"}
 _TOP = {"api", "name", "version", "summary", "requires_core", "extends", "requires", "settings", "ejected_from", *m.BLOCKS}
@@ -82,7 +98,12 @@ def _locate(name):
     builtins = paths.builtin_frameworks_dir()
     marker = builtins / ".core-version"
     if not builtins.exists() or marker.is_file() and marker.read_text().strip() != VERSION:
-        extract_builtins()
+        if _PREVIEW_BUILTINS.get() is not None:
+            builtins = _PREVIEW_BUILTINS.get()
+        else:
+            extract_builtins()
+    if _PREVIEW_BUILTINS.get() is not None and value in m.RESERVED_NAMES and not (builtins / value).is_dir():
+        builtins = _PREVIEW_BUILTINS.get()
     p = builtins / value
     if p.is_dir():
         return p, "builtin"
@@ -233,7 +254,11 @@ def _chain(name, seen=()):
     if real in seen or len(seen) >= 4:
         raise _error("framework inheritance cycle or depth exceeds 4")
     doc = _document(p)
-    if doc["name"] in m.RESERVED_NAMES and not p.is_relative_to(paths.builtin_frameworks_dir()) and not p.is_relative_to(paths.synced_frameworks_dir()):
+    preview_root = _PREVIEW_BUILTINS.get()
+    if (doc["name"] in m.RESERVED_NAMES
+            and not p.is_relative_to(paths.builtin_frameworks_dir())
+            and not p.is_relative_to(paths.synced_frameworks_dir())
+            and not (preview_root is not None and p.is_relative_to(preview_root))):
         raise _error(f"reserved framework name: {doc['name']}")
     parent = doc.get("extends")
     package = p.parent / "_chain.json"

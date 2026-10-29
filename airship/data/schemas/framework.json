@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "airship/v1/framework",
-  "title": "framework.json, API 1 (frameworks.md §4), and framework read outputs",
+  "title": "framework.json, API 1 (frameworks.md \u00a74), and framework read outputs",
   "type": "object",
   "properties": {
     "api": {
@@ -173,8 +173,69 @@
         "resolved": {
           "type": "object"
         },
-        "block": {}
-      }
+        "block": {},
+        "role": {
+          "type": "string"
+        },
+        "host": {
+          "type": "string"
+        },
+        "brief": {
+          "type": "string"
+        },
+        "inputs": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "cwd": {
+              "type": "string"
+            },
+            "runtime": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "ref": {
+              "type": "null"
+            },
+            "resolver": {
+              "const": "skipped"
+            },
+            "vars": {
+              "type": "object"
+            }
+          },
+          "required": [
+            "name",
+            "cwd",
+            "runtime",
+            "ref",
+            "resolver",
+            "vars"
+          ]
+        }
+      },
+      "anyOf": [
+        {
+          "required": [
+            "identity",
+            "readme",
+            "resolved"
+          ]
+        },
+        {
+          "required": [
+            "identity",
+            "role",
+            "host",
+            "brief",
+            "inputs"
+          ]
+        }
+      ]
     },
     "data_framework_diff": {
       "type": "object",

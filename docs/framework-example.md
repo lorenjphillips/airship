@@ -22,3 +22,25 @@ airship framework use mine
 Edit the copied files under `$AIRSHIP_HOME/frameworks/mine/`. Inherited runners continue to resolve
 inside the framework that declared them. `framework eject` copies the resolved policy into a
 standalone directory; `framework use none` keeps core sessions, decisions, refresh and moves.
+
+Preview a role's rendered launch brief before starting a unit:
+
+```sh
+airship framework show --render build
+airship framework show mine --render orchestrator --host build-box --json
+```
+
+`show` already inspects a framework, so `--render ROLE` keeps authoring inspection together.
+It prints the brief as text; JSON returns `identity`, `role`, `host`, `brief` and `inputs`.
+The command uses the same role compilation and mechanics renderer as launches. `--host` uses
+normal forwarding, so the selected host's framework, inventory and permissions apply.
+It neither launches a unit nor writes state, installs built-ins or runs framework hooks.
+Packaged templates can be unpacked temporarily when running from a zipapp.
+
+A role alone has no task or prepared checkout: the preview uses unit name `preview`, the
+selected host's current directory, an empty reference and goal, default role settings/runtime,
+and no parent. Executable role resolvers are skipped; unresolved `vars.*` values render empty and the
+resulting variables are reported in `inputs.vars`. These sample inputs appear in `inputs`;
+a real task, resolver output, checkout or explicit launch overrides can change the brief.
+Hook-less runtimes include the skill text appended at launch. `--render` cannot be combined
+with `--resolved` or `--block`; unknown roles return `role_not_found` (exit 4).

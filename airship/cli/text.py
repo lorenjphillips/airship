@@ -122,6 +122,7 @@ def _guide(d: dict) -> str:
 
 
 RENDERERS: dict[str, Renderer] = {
+    "framework show": lambda d: d["brief"] if "brief" in d else _generic(d),
     "version": _version,
     "commands": _commands,
     "unit-commands": _commands,

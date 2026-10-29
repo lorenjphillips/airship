@@ -155,12 +155,54 @@ def _brief(ctx, spec, cwd, caps):
     return text + ("\n" + spec.brief if spec.brief else "")
 
 
+def cmd_framework_show(ctx: Ctx, a: argparse.Namespace) -> dict:
+    from ..framework import loader, roles
+    from ..context import Ctx
+    from ..config import get as config_get
+    if not a.render:
+        return loader.cmd_framework_show(ctx, a)
+    if a.block or a.resolved:
+        raise errors.usage("--render cannot be combined with --block or --resolved", "bad_args")
+    # Sample launch inputs are deliberately independent of the caller and role resolver.
+    # They are reported alongside the brief so authors can reproduce the same launch inputs.
+    with loader._read_only_builtins():
+        fw = loader._resolve(a.name or loader._raw(ctx.cfg).get("framework", "default"),
+                             ctx.cfg, getattr(ctx, "_repo", None))[0]
+        preview = Ctx(cfg=ctx.cfg, host_id=ctx.host_id, dry_run=True)
+        preview.set("fw", fw)
+        preview.set("host", ctx.host)
+        from ..model import Caller
+        preview.set("caller", Caller())
+        # A role-only preview has no task/ref or prepared checkout. Use the current directory
+        # and a fixed unit name; never run resolve hooks, allocate counters or write prompts.
+        spec = roles.compile_role(preview, a.render, None,
+                                  {"_preview": True, "name": "preview", "host": ctx.host_id})
+        if not spec.runtime and not (spec.kind == "runner" and spec.worktree.get("runtime_none")):
+            spec.runtime = config_get(ctx.cfg, "defaults." + spec.role + "_runtime")
+        cwd = str(Path.cwd())
+        brief = _brief(preview, spec, cwd, spec.caps)
+        # Hook-less launches append skill text; reading it needs no plugin installation.
+        if spec.runtime and not runtimes.get(spec.runtime).caps.hooks:
+            skill_text = _skill_text(ctx=preview, spec=spec)
+            if skill_text:
+                brief += "\n" + skill_text
+        return {"identity": fw.identity, "role": a.render, "host": ctx.host_id,
+                "brief": brief, "inputs": {"name": spec.name, "cwd": cwd,
+                "runtime": spec.runtime, "ref": None, "vars": spec.worktree.get("vars", {}), "resolver": "skipped"}}
+
+
+def _skill_text(ctx, spec):
+    return "\n".join((Path(s.dir) / "SKILL.md").read_text()
+                     for s in ctx.fw.skills.values()
+                     if not s.for_ or spec.role in s.for_ or spec.framework_role in s.for_)
+
+
 def _skills(ctx, spec, adapter):
     selected = [s for s in ctx.fw.skills.values() if not s.for_ or spec.role in s.for_ or spec.framework_role in s.for_]
     if not selected:
         return None, ""
     if not adapter.caps.hooks:
-        return None, "\n".join((Path(s.dir) / "SKILL.md").read_text() for s in selected)
+        return None, _skill_text(ctx, spec)
     digest = hashlib.sha256((ctx.fw.identity + ":" + ",".join(s.name for s in selected)).encode()).hexdigest()
     dest = paths.state_dir() / "plugins" / digest
     with store.locked(store.lock_path(dest)):

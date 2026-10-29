@@ -325,7 +325,7 @@ Models and frameworks
   tiers ls                                                                             [R]
   role ls                                                                              [R]
   framework ls                                                                         [R]
-  framework show [NAME] [--resolved] [--block B]                                       [R]
+  framework show [NAME] [--resolved] [--block B] [--render ROLE]                                       [R]
   framework describe                                                                   [R]
   framework use NAME|PATH [--host ID|all]                                              [W]*
   framework new NAME [--extends NAME] [--block B]...                                   [W]*
@@ -638,6 +638,7 @@ Full contract: `frameworks.md`.
 
 - **`role ls`** — `data`: `{roles:[{name, kind, summary, ref:{type, pattern, help}, flags:[…], default_tier, weight, runtime, requires_unattended}]}`.
 - **`framework ls`** — `data`: `{active, frameworks:[{name, version, source:"builtin|user|path", path, digest, active, hosts:{<id>:digest}}]}`.
+- **`framework show [NAME] --render ROLE [--host H]`** — read-only launch brief preview; forwards to the selected host. `data`: `{identity, role, host, brief, inputs:{name,cwd,runtime,ref,vars,resolver}}`. Uses sample name `preview`, current directory, empty task/ref, default runtime and no parent; skips resolver hooks and writes no state. Incompatible with `--resolved` or `--block`.
 - **`framework show [NAME]`** — `data`: `{identity, readme, resolved:<framework.json with "$from" provenance>}` (`--resolved`), or one block with `--block`.
 - **`framework describe`** — the app's and guide's feed. See §9.7.
 - **`framework use NAME|PATH`** — writes config and syncs the chain to `--host` (default all reachable). `data`: `{framework, identity, keep_launch_framework:[target], synced:[host], stale:[host]}`.

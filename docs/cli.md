@@ -1057,12 +1057,12 @@ JSON schema: `airship schema framework`; data reference `#/$defs/data_framework_
 A framework's README, blocks and provenance.
 
 ```text
-airship framework show [<name>] [--resolved] [--block B]
+airship framework show [<name>] [--resolved] [--render ROLE] [--block B]
 ```
 
-Effects: read. Agent safe: yes. Scope: local.
+Effects: read. Agent safe: yes. Scope: remote.
 
-Exits: 0, 1, 2, 4, 14.
+Exits: 0, 1, 2, 4, 7, 14.
 
 `--host`: host id. `--dry-run`: unsupported.
 
@@ -1072,6 +1072,7 @@ JSON schema: `airship schema framework`; data reference `#/$defs/data_framework_
 |---|---|
 | `name` | framework name or path |
 | `--resolved` | the merged framework.json with $from provenance |
+| `--render` | preview the launch brief for this role without running hooks |
 | `--block` | only this block (roles.<name>, brief.<id>, tiers, …) |
 ### `framework describe`
 

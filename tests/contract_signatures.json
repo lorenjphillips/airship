@@ -199,6 +199,7 @@
   "airship.core.units:cmd_attach": "(ctx: 'Ctx', a: 'argparse.Namespace') -> 'dict'",
   "airship.core.units:cmd_auto": "(ctx: 'Ctx', a: 'argparse.Namespace') -> 'dict'",
   "airship.core.units:cmd_close": "(ctx: 'Ctx', a: 'argparse.Namespace') -> 'dict'",
+  "airship.core.units:cmd_framework_show": "(ctx: 'Ctx', a: 'argparse.Namespace') -> 'dict'",
   "airship.core.units:cmd_lane_run": "(ctx: 'Ctx', a: 'argparse.Namespace') -> 'dict'",
   "airship.core.units:cmd_peek": "(ctx: 'Ctx', a: 'argparse.Namespace') -> 'dict'",
   "airship.core.units:cmd_rename": "(ctx: 'Ctx', a: 'argparse.Namespace') -> 'dict'",

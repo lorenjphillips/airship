@@ -184,6 +184,9 @@ def _load_caller(ctx: Ctx) -> Any:
 
 def _load_fw(ctx: Ctx) -> Any:
     from ..framework import loader
+    if ctx.command == "framework show":
+        with loader._read_only_builtins():
+            return loader.load(ctx.cfg, repo=getattr(ctx, "_repo", None))
     return loader.load(ctx.cfg, repo=getattr(ctx, "_repo", None))
 
 
