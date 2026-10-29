@@ -10,6 +10,34 @@ import XCTest
         XCTAssertEqual(unknown.label, "Sign-in needs checking")
     }
 
+    func testUnitLoginBlockWinsUntilANewAttemptCompletes() async {
+        let runner = SignInRunner()
+        let model = RuntimeSignInModel(host: "box-a", runtime: "claude")
+        runner.result = .success(.object(["state": .string("signed_in"), "logged_in": .bool(true)]))
+        await model.read(runner)
+        XCTAssertEqual(model.statusLabel(blocked: true, since: 100), "Sign-in required")
+        XCTAssertFalse(model.recoveredLogin(since: 100))
+        runner.result = .success(.object(["state": .string("waiting"), "attempt": .string("new-attempt")]))
+        await model.start(runner, mock: false)
+        runner.result = .success(.object(["state": .string("signed_in"), "attempt": .string("new-attempt")]))
+        await model.read(runner)
+        XCTAssertTrue(model.recoveredLogin(since: 100))
+        XCTAssertEqual(model.statusLabel(blocked: true, since: 100), "Ready to restart")
+        let completion = model.completedAt
+        await model.read(runner)
+        XCTAssertEqual(model.completedAt, completion, "Recheck must not turn an old attempt into a new completion")
+        XCTAssertFalse(model.recoveredLogin(since: Date().timeIntervalSince1970 + 10))
+    }
+
+    func testRecoveryTitlesNeverUseTerminalText() {
+        for kind in ["login", "trust", "bypass_confirm", "picker", "future"] {
+            let blocked = Blocked(kind: kind, text: "unrelated screen tail")
+            XCTAssertFalse(blocked.recoveryTitle(runtime: "Claude Code", host: "Box A").contains("unrelated"))
+            XCTAssertNotNil(blocked.recoveryHint)
+        }
+        XCTAssertEqual(Blocked(kind: "login").recoveryTitle(runtime: "Claude Code", host: "Box A"), "Claude Code isn't signed in on Box A")
+    }
+
     func testBrowserOpensOnlyReviewedActiveEndpoints() {
         for url in ["https://auth.openai.com/codex/device", "https://claude.ai/oauth/authorize?state=synthetic"] {
             XCTAssertNotNil(RuntimeSignInState(state: "waiting", url: url).browserURL)

@@ -136,7 +136,7 @@ struct ChatPane: View {
             DecisionCard(host: host, decision: decision, current: proposals.first?.1.id == decision.id && chat.dialog == nil)
         }
         if let dialog = chat.dialog {
-            DialogCard(host: term.host, target: term.target, blocked: dialog, conversation: true, maximumHeight: noticeLimit - 6)
+            DialogCard(host: term.host, target: term.target, blocked: dialog, terminalOutput: chat.dialogOutput, conversation: true, maximumHeight: noticeLimit - 6)
                 .id(dialog.fingerprint)
         }
         if let failure = chat.dialogFailure {

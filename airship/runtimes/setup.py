@@ -73,7 +73,7 @@ def cmd_sign_in(ctx, a):
                 except OSError:
                     raise errors.not_ready("Sign-in is not ready for a return code; check its status", "sign_in_changed") from None
             return _sign_in_snapshot(runtime, store.read_json(file, {}))
-        if snapshot["state"] in _ACTIVE_SIGN_IN or snapshot["logged_in"] is True:
+        if snapshot["state"] in _ACTIVE_SIGN_IN:
             return snapshot
         if not snapshot["installed"]:
             raise errors.not_found("Install the runtime on this host first", "runtime_not_installed")
@@ -84,8 +84,10 @@ def cmd_sign_in(ctx, a):
                     "manual_code": plan.get("manual_code", False), "cancel_requested": False}
         store.write_json(file, document)
         try:
-            util.spawn_detached([*paths.self_argv(), "_sign-in", runtime.name, document["attempt"], "--json"],
-                                paths.log_file("sign-in.log"))
+            from ..host import _context
+            argv = [*paths.self_argv(), "_sign-in", runtime.name, document["attempt"], "--json"]
+            if not _context._spawn(argv):
+                util.spawn_detached(argv, paths.log_file("sign-in.log"))
         except Exception:
             store.write_json(file, {**document, "state": "failed"})
             raise errors.not_ready("Could not start sign-in; retry on this host", "sign_in_changed") from None

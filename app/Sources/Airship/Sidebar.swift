@@ -13,9 +13,17 @@ struct SidebarView: View {
     var filterFocus: FocusState<Bool>.Binding
 
     var body: some View {
+        // A source list must take the split column's proposal, rather than letting
+        // a search field or a long row impose its intrinsic minimum on the column.
+        GeometryReader { geometry in
+            sourceList.frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
+        }
+    }
+
+    private var sourceList: some View {
         let order = SidebarTree.order(store)
         let hosts = store.hosts.filter { !store.filterActive || store.hostMatchesFilter($0) }
-        ScrollViewReader { proxy in
+        return ScrollViewReader { proxy in
             List(selection: Binding<String?>(get: { shell.shownKey(store) }, set: { shell.activate($0, store) })) {
                 Group {
                     pageRow(.needsYou, count: NeedsYou.items(store).count).padding(.top, 8).tourAnchor(.sidebar)
@@ -60,7 +68,7 @@ struct SidebarView: View {
 
     private func pageRow(_ page: SidebarPage, count: Int) -> some View {
         HStack(spacing: 8) {
-            Text(page.title).font(.system(size: 13, weight: .regular))
+            Text(page.title).font(.system(size: 13, weight: .regular)).lineLimit(1).truncationMode(.tail)
             Spacer(minLength: 4)
             ACount(count: count, tone: page != .history && count > 0 ? .warn : .neutral)
         }
@@ -282,7 +290,7 @@ struct SidebarHostSection: View {
                 if !shell.openPanes.insert(host).inserted { shell.openPanes.remove(host) }
             } label: {
             HStack(spacing: 8) {
-                Text("Other Terminals").foregroundStyle(P.text2)
+                Text("Other Terminals").foregroundStyle(P.text2).lineLimit(1).truncationMode(.tail)
                 Spacer(minLength: 4)
                 Image(systemName: "chevron.right").font(.system(size: 9, weight: .medium))
                     .rotationEffect(.degrees(shell.openPanes.contains(host) ? 90 : 0)).foregroundStyle(P.text3)
@@ -409,6 +417,7 @@ struct UnitSidebarRow: View {
             StatusGlyph(info: ActivityInfo(unit.activity, reason: unit.reason, since: unit.since, runtime: unit.runtime, staleNote: stale ? "Host not reporting" : nil))
             HStack(spacing: 6) {
                 Text(unit.displayName).font(.system(size: 13, weight: .regular)).lineLimit(1).truncationMode(.tail)
+                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                     .foregroundStyle(stale ? AnyShapeStyle(P.text2) : AnyShapeStyle(P.text))
                 Spacer(minLength: 24)
                 if let index, index < 9 {
@@ -628,7 +637,8 @@ struct PaneSidebarRow: View {
     var body: some View {
         Label {
             HStack(spacing: 6) {
-                Text(pane.title).lineLimit(1)
+                Text(pane.title).lineLimit(1).truncationMode(.tail)
+                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                 Spacer(minLength: 4)
                 Text(pane.statusLabel).font(.system(size: 11)).foregroundStyle(pane.blocked != nil || pane.activity == "needs_you" || pane.activity == "asked" ? P.warnFg : P.text2).lineLimit(1)
             }
@@ -718,10 +728,17 @@ struct SidebarFilter: View {
     var body: some View {
         HStack(spacing: 6) {
             GlyphView(glyph: .search, size: .sm, color: P.text3)
-            TextField("", text: $text, prompt: Text("Filter").foregroundStyle(P.text3))
+            TextField("", text: $text)
                 .textFieldStyle(.plain)
                 .font(.system(size: 13))
                 .foregroundStyle(P.text)
+                .overlay(alignment: .leading) {
+                    if text.isEmpty {
+                        Text("Filter").font(.system(size: 13)).foregroundStyle(P.text3)
+                            .allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                }
+                .accessibilityLabel("Filter")
                 .focused(focused)
                 .onExitCommand { if text.isEmpty { focused.wrappedValue = false } else { text = "" } }
             if !text.isEmpty {

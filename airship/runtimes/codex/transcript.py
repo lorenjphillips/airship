@@ -94,7 +94,10 @@ class CodexParser(Parser):
             # Message/reasoning event_msg records mirror response_item records. Only the latter
             # are canonical, so each message appears once even when the mirrors arrive first.
             if typ in ('context_compacted', 'turn_aborted', 'error', 'warning'):
-                return [self.event(record, key, 'notice', p.get('message') or p.get('reason') or typ)]
+                labels = {'context_compacted': 'Conversation compacted.', 'turn_aborted': 'Turn interrupted.',
+                          'error': 'Request failed.', 'warning': 'Runtime warning.'}
+                value = text(p.get('message')).strip() or text(p.get('reason')).strip()
+                return [self.event(record, key, 'notice', value if value and value != typ else labels[typ])]
             return []
         if outer != 'response_item':
             return []

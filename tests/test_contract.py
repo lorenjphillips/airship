@@ -38,7 +38,7 @@ SIGNATURES_FILE = ROOT / "tests" / "contract_signatures.json"
 LAYOUT: frozenset[str] = frozenset({
     "airship", "airship.__main__", "airship.errors", "airship.paths", "airship.util",
     "airship.store", "airship.model", "airship.context", "airship.config", "airship.inventory",
-    "airship.transport", "airship.host", "airship.host.tmux", "airship.host.server",
+    "airship.transport", "airship.host", "airship.host.tmux", "airship.host.server", "airship.host._context",
     "airship.host.procs", "airship.host.platform", "airship.host.scheduler", "airship.runtimes",
     "airship.runtimes.usage", "airship.runtimes.claude.usage", "airship.runtimes.claude.statusline", "airship.runtimes.codex.usage", "airship.core.usage",
     "airship.runtimes.setup", "airship.runtimes.base", "airship.runtimes.screen", "airship.runtimes.caps",

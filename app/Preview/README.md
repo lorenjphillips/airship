@@ -101,3 +101,22 @@ are generated from the CLI renderer; mock controls never start an agent or mutat
 Immediate unit actions: `chat-working` shows Stop with ⌃⌘.; `chat-terminal` shows the toolbar Stop; `unit-menu` opens the actual custom unit menu with Stop and Close caps; `stop-toast` exercises the mock Stop path and shows Restart ⌘Z. Render these in both sizes and contrasts. Stop/Close/undo in previews use only the injected mock runner.
 
 `close-toast` exercises mock Close and shows Bring back ⌘Z; `palette-stop` shows Stop caps in search results. `unit-menu` stages the same `ChatUnitMenu.items` content inside the captured window because a separate native popover is outside the window snapshot.
+
+
+Runtime recovery cards use a human title and one action hint for login, folder trust, bypass
+confirmation and conversation pickers. Login titles name the runtime and host; Sign in uses
+that host's shared RuntimeSignIn flow. The unit's login block takes precedence over a conflicting
+account check: show Sign-in required, never Signed in. Only a completed sign-in attempt observed
+after this block offers Restart session, which resumes the same conversation. Keep Open Terminal
+available. Raw terminal output belongs in a collapsed “Show terminal output” disclosure with
+selectable monospaced text; never use a screen tail as the card title or body.
+
+Synthetic `sidebar-narrow` covers long unit names, a remote selection in Chat and an open Explorer.
+`chat-block-login`, `chat-block-login-recovered`, `chat-block-trust`, `chat-block-bypass_confirm`
+and `chat-block-picker` cover recovery. Render them in both sizes and contrasts, across all themes.
+
+The sidebar accepts its native split column's proposed width through a geometry boundary; names
+compress and truncate at the tail. The detail has no fixed 440 pt minimum competing with the
+Explorer's own native minimum. Keep the 220–380 pt native sidebar range, positive gutters and
+List selection/keyboard behavior. The filter and rows must share a stable leading edge at narrow
+window widths; do not correct overflow with negative insets or forced horizontal scroll offsets.

@@ -73,7 +73,7 @@ class TranscriptTests(unittest.TestCase):
         self.assertFalse(any('Subagent' in e['text'] for e in events))
         self.assertTrue(any(e.get('model')=='fixture-model' for e in events))
         self.assertEqual(events[0]['ts'], 1767225601.25)
-        self.assertTrue(any(e['text']=='compact_boundary' for e in events))
+        self.assertTrue(any(e['text']=='Conversation compacted.' for e in events))
 
     def test_codex_mapping_and_mirror_deduplication(self):
         self.session('codex')
@@ -90,6 +90,16 @@ class TranscriptTests(unittest.TestCase):
         for call in ('fail-1','patch-fail'):
             self.assertEqual(next(t for t in tools if t['call_id']==call)['status'], 'error')
         self.assertTrue(any(e['text']=='Earlier work summarized.' for e in events))
+
+    def test_lifecycle_notices_never_expose_internal_slugs(self):
+        from airship.runtimes.claude.transcript import ClaudeParser
+        from airship.runtimes.codex.transcript import CodexParser
+        fixture = FIXTURES / 'notices.jsonl'
+        for line in fixture.read_text().splitlines():
+            case = json.loads(line)
+            parser = ClaudeParser(SID) if case['runtime'] == 'claude' else CodexParser(SID)
+            events = parser.feed(case['record'], 0)
+            self.assertEqual([e['text'] for e in events], case['expected'])
 
     def test_stable_ids_pagination_and_full(self):
         all_events = self.command()['events']

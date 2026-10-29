@@ -1,7 +1,7 @@
 """Claude Code session JSONL → transcript events (no sidechain conversations)."""
 from __future__ import annotations
 
-from ..transcript import Parser, edit_diff
+from ..transcript import Parser, edit_diff, text
 
 
 def _tool(name, args):
@@ -30,7 +30,16 @@ class ClaudeParser(Parser):
             subtype = record.get('subtype')
             if kind == 'system' and subtype not in ('compact_boundary', 'local_command', 'stop_hook_summary', 'session_start', 'api_error'):
                 return []
-            value = record.get('summary') or record.get('content') or record.get('message') or subtype or kind
+            value = next((text(record.get(field)).strip() for field in ('summary', 'content', 'message', 'stopReason', 'reason')
+                          if text(record.get(field)).strip()), '')
+            if value == subtype:
+                value = ''
+            if subtype == 'stop_hook_summary' and not value:
+                # Hook counters and successful completion metadata are not conversation text.
+                return []
+            labels = {'compact_boundary': 'Conversation compacted.', 'local_command': 'Local command completed.',
+                      'session_start': 'Session started.', 'api_error': 'Request failed.'}
+            value = value or labels.get(subtype, 'Conversation summarized.' if kind == 'summary' else 'Request failed.')
             return [self.event(record, key, 'notice', value)]
         if kind not in ('user', 'assistant'):
             return []

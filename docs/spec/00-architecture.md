@@ -141,6 +141,10 @@ Spawned with `util.spawn_detached` (double fork, `start_new_session`, stdin `/de
   user unit, or the app's `--tmux-server` helper on macOS) → kickstart it; otherwise double-fork
   `tmux -L airship -D` and record `hosted_by: "cli"`.
 - The service only runs `tmux -L airship -D`. It starts no sessions.
+- Native runtime authentication status and sign-in workers use `run-shell` on the existing managed
+  server so their service bootstrap and environment match units. Probes never ensure a server or
+  create a pane. No server means the caller's context; a failed managed-context probe is unknown,
+  without shell fallback. Native status output is captured in memory and discarded after classification.
 - airship never starts or configures a foreign tmux server.
 
 ### 3.6 Concurrency
@@ -374,6 +378,7 @@ airship/
 | `inventory.py` | `self_id()`, `hosts(cfg)`, `get(cfg, ref)` (id, label or ssh alias), `parse_target(s, cfg, default_host)`, `is_local(cfg, host_id)`, `host_doc(cfg, host_id)` |
 | `transport.py` | `call(cfg, host, argv, *, timeout, input) -> Envelope` (local = in-process `cli.main.dispatch`), `stream(…, on_event, input, cancel)` (a queue keeps remote stdin open for control lines; a cancellation event reaps the stream), `fanout(cfg, hosts, argv) -> dict[str, Envelope]`, `pipe(cfg, src, src_argv, dst, dst_argv)`, `ssh_argv(cfg, host, argv, *, tty)`, `ping(cfg, host)`, `classify(result) -> ok\|refused\|failed\|unknown` |
 | `host/tmux.py` | `Server` (the airship socket; full API: `running ensure panes pane has_session new_session respawn kill_session kill_pane rename_session set_tags set_window_opts capture send_text send_key display start_command environment attach_argv`); `ForeignServer` (read-only: `list-panes`, `capture-pane`, `display-message -p`, `show-options -pqv`); `AdoptedPane` (write handle for one adopted pane); `managed()`, `watched() -> list[ForeignServer]`, `resolve_socket(name_or_path)`, `version()`; every call passes `-L` or `-S` |
+| `host/_context.py` | Internal bounded probe and detached job helpers in the existing managed server context; in-memory stdout capture, no panes or server creation |
 | `host/server.py` | `ensure()`, `rehost(owner)`, `status() -> dict` (socket, pid, `hosted_by`, `rehost_pending`); launchd / systemd / cli hosting; server options set once after start |
 | `host/procs.py` | `proc_table()`, `proc_tree(root, procs)`, `ancestors(pid, procs)`, `proc_cwds(pids)`, `open_files(pids, match)`, `listening_ports(pids)`, `kill_pids(pids, grace)`, `pid_alive(pid)`, `arg_value(args, *flags)` (macOS `lsof`, Linux `/proc`) |
 | `host/filewatch.py` | `FileWatch`: kqueue/inotify growth notifications, stdin EOF and bounded fallback waits |

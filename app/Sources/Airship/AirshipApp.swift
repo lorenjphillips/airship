@@ -316,7 +316,9 @@ struct RootView: View {
                         .navigationSplitViewColumnWidth(min: 220, ideal: 260, max: 380)
                 } detail: {
                     DetailView()
-                        .frame(minWidth: 440)
+                        // The native inspector consumes detail width too. A fixed 440 pt
+                        // minimum over-constrains narrow three-column windows.
+                        .frame(minWidth: 0, maxWidth: .infinity)
                         .navigationTitle(title)
                         .toolbar { ShellToolbar() }
                         .overlay(alignment: .bottom) { toast }

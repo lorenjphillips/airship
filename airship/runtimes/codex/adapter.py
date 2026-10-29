@@ -45,7 +45,11 @@ class Codex:
         return _common._check(self, fresh)
 
     def sign_in_status(self) -> bool | None:
-        result = util.run(["codex", "login", "status"], timeout=8)
+        from ...host import _context
+        import shutil
+        argv = ["codex", "login", "status"]
+        argv[0] = shutil.which(argv[0]) or argv[0]
+        result = _context._run(argv, timeout=8)
         output = (result.out + result.err).lower()
         if "not logged in" in output:
             return False

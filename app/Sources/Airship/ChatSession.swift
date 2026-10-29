@@ -13,6 +13,7 @@ import Observation
     var sending = false
     var sendFailure: Envelope?
     var failedSendCommand: [String] = []
+    var dialogOutput: String?
     var dialog: Blocked?
     var dialogFailure: Envelope?
     private var stream: Transcript?
@@ -26,7 +27,7 @@ import Observation
     func open(_ target: TermTarget, store: AirshipStore) async {
         guard store.terminal?.id == target.id else { return }
         close()
-        if currentTarget != target.id { history.reset(); currentTarget = target.id; sendFailure = nil; dialog = nil; dialogFailure = nil }
+        if currentTarget != target.id { history.reset(); currentTarget = target.id; sendFailure = nil; dialog = nil; dialogOutput = nil; dialogFailure = nil }
         guard store.chatVisible else { return }
         let active = token
         loading = true; ended = false; failure = nil
@@ -118,13 +119,13 @@ import Observation
     }
     func readDialog(_ target: TermTarget, blocked: Blocked?, store: AirshipStore) async {
         dialogToken = UUID(); let reading = dialogToken
-        dialog = nil; dialogFailure = nil
+        dialog = nil; dialogOutput = nil; dialogFailure = nil
         guard blocked != nil, store.chatVisible else { return }
         let active = token
         let result = await store.cli.run(["dialog", target.target], host: target.host)
         guard active == token else { return }
         guard reading == dialogToken else { return }
-        if result.succeeded { dialog = result.data?["blocked"]?.decode(Blocked.self) }
+        if result.succeeded { dialog = result.data?["blocked"]?.decode(Blocked.self); dialogOutput = result.data?["screen_tail"]?.string }
         else { dialogFailure = result }
     }
     func send(_ target: TermTarget, store: AirshipStore) {

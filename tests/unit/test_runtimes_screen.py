@@ -67,3 +67,18 @@ class TestScreen(unittest.TestCase):
 
     def test_fingerprint_changes(self):
         self.assertNotEqual(claude.fingerprint("permission", "Allow?", ["yes"]), claude.fingerprint("permission", "Allow?", ["no"]))
+
+    def test_special_dialog_text_ignores_surrounding_conversation_and_prompts(self):
+        cases = ((claude, "login", "Not logged in · Run /login"),
+                 (claude, "trust", "Do you trust the files in this folder?"),
+                 (claude, "bypass_confirm", "Enable bypass permissions"),
+                 (claude, "picker", "Select a conversation"),
+                 (codex, "login", "Sign in with ChatGPT"),
+                 (codex, "trust", "Trust this folder?"),
+                 (codex, "picker", "Select a session to resume"))
+        for detector, kind, line in cases:
+            with self.subTest(kind=kind, detector=detector.__name__):
+                raw = "Unrelated task finished. Should we continue?\n✻ Finished in 2m 52s\n" + line + "\nexample-session\n❯..."
+                blocked = detector.detect(raw)
+                self.assertEqual((blocked.kind, blocked.text), (kind, line))
+                self.assertEqual(blocked.fingerprint, detector.fingerprint(kind, line, blocked.options))

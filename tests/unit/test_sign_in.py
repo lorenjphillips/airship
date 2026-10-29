@@ -11,6 +11,7 @@ import unittest
 from unittest import mock
 
 from airship import config, errors, paths, store, util
+from airship.host import _context
 from airship.cli import catalog, main
 from airship.runtimes import setup
 from airship.runtimes.claude.adapter import Claude
@@ -50,6 +51,13 @@ class TestSignIn(unittest.TestCase):
         setup.cmd_sign_in(self.ctx, self.args(attempt=first["attempt"], cancel=True))
         setup.cmd__sign_in(self.ctx, self.args(attempt=first["attempt"]))
         self.assertEqual(paths.sign_in_file("stub").read_bytes(), saved)
+
+    def test_explicit_sign_in_can_refresh_a_conflicting_signed_in_check(self):
+        store.write_json(paths.sign_in_file("stub-account"), {"logged_in": True})
+        with mock.patch.object(_context, "_spawn", return_value=True):
+            result = setup.cmd_sign_in(self.ctx, self.args())
+        self.assertEqual(result['state'], 'starting')
+        self.assertTrue(result['attempt'])
 
     def test_worker_finishes_stub_flow_and_clears_browser_details(self):
         first = self.start()
@@ -116,6 +124,20 @@ class TestSignIn(unittest.TestCase):
             setup.cmd__sign_in(self.ctx, self.args(attempt=first["attempt"]))
         self.assertEqual(store.read_json(paths.sign_in_file("stub"))["state"], "starting")
 
+    def test_managed_context_failure_never_uses_shell_auth(self):
+        from airship.host import tmux
+        server = SimpleNamespace(running=lambda: True, _sock=["-L", "airship-test-context"])
+        with mock.patch.object(tmux, "Server", return_value=server), mock.patch.object(tmux, "_invoke", return_value=util.Proc(1, "", "failed")), mock.patch.object(util, "run") as shell:
+            self.assertIsNone(Claude().sign_in_status())
+            shell.assert_not_called()
+
+    def test_worker_uses_managed_context_when_available(self):
+        with mock.patch.object(_context, "_spawn", return_value=True) as managed, mock.patch.object(util, "spawn_detached") as fallback:
+            result = setup.cmd_sign_in(self.ctx, self.args())
+        self.assertEqual(result['state'], 'starting')
+        self.assertIn('_sign-in', managed.call_args.args[0])
+        fallback.assert_not_called()
+
     def test_native_plan_and_status_are_adapter_owned(self):
         for adapter, help_text, argv in ((Claude(), "Usage: claude auth login", ["claude", "auth", "login"]),
                                          (Codex(), "--device-auth", ["codex", "login", "--device-auth"])):
@@ -128,12 +150,12 @@ class TestSignIn(unittest.TestCase):
         for result, expected in ((util.Proc(0, '{"loggedIn":true,"accessToken":"discard-me"}', ""), True),
                                  (util.Proc(1, '{"loggedIn":false}', ""), False),
                                  (util.Proc(124, "", "discard-me"), None)):
-            with mock.patch.object(util, "run", return_value=result):
+            with mock.patch.object(_context, "_run", return_value=result):
                 self.assertIs(Claude().sign_in_status(), expected)
         for result, expected in ((util.Proc(0, "", "Logged in using ChatGPT"), True),
                                  (util.Proc(1, "", "Not logged in"), False),
                                  (util.Proc(124, "", "discard-me"), None)):
-            with mock.patch.object(util, "run", return_value=result):
+            with mock.patch.object(_context, "_run", return_value=result):
                 self.assertIs(Codex().sign_in_status(), expected)
 
     def test_only_complete_official_urls_and_codes_are_published(self):

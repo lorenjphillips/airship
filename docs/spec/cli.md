@@ -704,7 +704,9 @@ interrupt remains a gap. Schema: `airship schema transcript`.
 
 **`decisions get <id>`** — `data`: `{decision}`. `--wait S` polls every 2 s until answered: exit 0 when answered, exit 5 `not_answered` on timeout with `data.decision` (still open). This is how `--as` askers receive answers; the first `get` that returns the answer sets `delivered_via: "poll"`. Without a host, the id is looked up locally, then across hosts.
 
-**`dialog <target>`** (read form) — `data`: `{unit, blocked:<blocked object §9.1> | null}`.
+**`dialog <target>`** (read form) — `data`: `{unit?, blocked:<blocked object §9.1> | null, screen_tail:string | null}`.
+The diagnostic tail is at most 4000 characters and is separate from the human dialog text; clients
+keep it behind a collapsed terminal-output disclosure.
 
 ### 6.6 Sessions
 
@@ -966,7 +968,8 @@ All fields optional to readers (§2.3). Timestamps are Unix seconds (int). Sizes
  "fingerprint":"9f2c…","since":1792000123,"source":"hook|session|screen"}
 ```
 
-`kind` ∈ `permission question bypass_confirm trust login`.
+`kind` ∈ `permission question bypass_confirm trust login picker`. Login, trust, bypass confirmation
+and picker screen text contains only matching dialog lines, never an arbitrary screen suffix.
 
 **other** (a pane airship doesn't manage)
 
@@ -1241,3 +1244,15 @@ host's credential store. `provider_request_failed` gives a generic request failu
 response bodies and credential-store diagnostics are never returned.
 
 The internal provider executor validates the unit identity and launch id, exact saved runtime argv and provider before reading a key. Runner steps additionally name an unfinished saved exec key. Arbitrary commands, another provider, stale launches and completed steps are refused. Provider key dry runs never consume or forward stdin.
+
+Runtime login checks execute through the running managed tmux server's `run-shell`, preserving
+its service bootstrap and environment (including native credential-store access). With no managed
+server they use the calling context; probes never start a server. Failure in a running server's
+context yields unknown, without shell fallback. Doctor's `runtime.<name>.login` check always probes
+fresh in the same context. Explicit sign-in starts a new authentication even if an earlier check
+reported signed in; an already active attempt remains idempotent. The sign-in worker uses the
+managed context too, without creating a pane or logging native authentication output.
+
+Transcript notices use human lifecycle labels. Empty Claude stop-hook summaries are omitted;
+human hook reasons remain. Compaction, local commands, session starts, API errors and Codex
+interruption/error/warning events never fall back to internal subtype names.

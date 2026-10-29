@@ -213,7 +213,7 @@ class TestHosts(HomeTest):
 
 class TestDoctor(HomeTest):
     def _doctor(self, **opts):
-        with mock.patch("airship.host.platform.python_status", return_value=Check("python", "pass", "Python")), mock.patch("airship.host.tmux.version", return_value=(3, 5)), mock.patch("airship.host.scheduler.status", return_value={"backend": "none", "installed": False}), mock.patch("airship.runtimes.names", return_value=["test-runtime"]), mock.patch("airship.runtimes.get", return_value=mock.Mock(check=lambda: ToolCheck(True, "/runtime", "1", logged_in=True))):
+        with mock.patch("airship.host.platform.python_status", return_value=Check("python", "pass", "Python")), mock.patch("airship.host.tmux.version", return_value=(3, 5)), mock.patch("airship.host.scheduler.status", return_value={"backend": "none", "installed": False}), mock.patch("airship.runtimes.names", return_value=["test-runtime"]), mock.patch("airship.runtimes.get", return_value=mock.Mock(check=lambda: ToolCheck(True, "/runtime", "1", logged_in=True), sign_in_status=lambda: True)):
             return doctor.doctor(self.ctx, **opts)
 
     def test_init_missing_then_initialized(self):
@@ -235,7 +235,7 @@ class TestDoctor(HomeTest):
                     self.assertIsNone(check.remedy)
         by_id = {c.id: c for c in report.checks}
         self.assertEqual(by_id["tmux.version"].detail, "3.5")
-        self.assertEqual(by_id["runtime.test-runtime.login"].detail, "logged in")
+        self.assertEqual(by_id["runtime.test-runtime.login"].detail, "logged in (session context)")
         self.assertEqual(by_id["scheduler"].detail, "backend: none")
         self.assertTrue(by_id["permissions"].title.startswith("Permission mode: "))
         self.assertIn("--python", by_id["python.wrapper"].remedy or "--python") if "python.wrapper" in by_id else None

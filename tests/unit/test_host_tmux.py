@@ -204,6 +204,22 @@ class RealTmux(unittest.TestCase):
         statuses = [self.s.display(p.pane_id, "#{pane_dead}|#{pane_dead_status}|#{pane_dead_signal}|#{pane_dead_time}") for p in panes]
         self.fail(f"timed out waiting for disposable pane: {panes!r}; screens={screens!r}; statuses={statuses!r}")
 
+    def test_context_probe_and_worker_inherit_server_not_client_environment(self):
+        from airship.host import _context
+        with mock.patch.dict(os.environ, {"CONTEXT_PROBE": "service"}):
+            self.s.ensure()
+        result_file = self.root / "worker-result"
+        with mock.patch.object(tmux, "Server", return_value=self.s), mock.patch.dict(os.environ, {"CONTEXT_PROBE": "shell"}):
+            result = _context._run([sys.executable, "-c", "import os,sys;print(os.environ['CONTEXT_PROBE']);sys.stderr.write('classified');sys.exit(3)"])
+            self.assertEqual((result.rc, result.out.strip(), result.err), (3, "service", "classified"))
+            self.assertTrue(_context._spawn([sys.executable, "-c", "import os,sys;open(sys.argv[1],'w').write(os.environ['CONTEXT_PROBE'])", str(result_file)]))
+            self.wait(result_file.exists)
+            self.assertEqual(result_file.read_text(), "service")
+            expired = _context._run([sys.executable, "-c", "import time;time.sleep(5)"], timeout=0.1)
+            self.assertEqual(expired.rc, 124)
+        self.assertEqual(list(paths.run_dir().glob("probe-*")), [])
+        self.assertEqual(self.s.panes(), [])
+
     def test_empty_server_is_running_and_ensure_is_idempotent(self):
         self.assertFalse(self.s.running())
         st = self.s.ensure()

@@ -700,7 +700,7 @@ JSON schema: `airship schema sign-in`; data reference `#/$defs/data_runtimes_sig
 | `runtime` | runtime |
 ### `runtimes sign-in`
 
-Start native account sign-in on a host, or update its current attempt.
+Start or repeat native account sign-in on a host, or update its active attempt.
 
 ```text
 airship runtimes sign-in <runtime> [--attempt ID] [--code CODE | --cancel]

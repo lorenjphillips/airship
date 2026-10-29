@@ -56,6 +56,17 @@ class TestMacPower(HomeTest):
         self.outputs[("defaults", "export", "/Library/Preferences/com.apple.loginwindow", "-")] = \
             util.Proc(0, plistlib.dumps(prefs).decode(), "")
 
+    def test_runtime_login_uses_fresh_session_status_instead_of_cached_success(self):
+        runtime = SimpleNamespace(check=lambda: SimpleNamespace(installed=True, version="1.0", path="/example/runtime", logged_in=True, remedy=None),
+                                  caps=SimpleNamespace(hooks=False), sign_in_status=mock.Mock(return_value=False))
+        with mock.patch("airship.runtimes.names", return_value=["example"]), mock.patch("airship.runtimes.get", return_value=runtime):
+            report = doctor.doctor(self.ctx)
+        row = next(check for check in report.checks if check.id == "runtime.example.login")
+        self.assertEqual(row.level, "fail")
+        self.assertEqual(row.detail, "not logged in (session context)")
+        self.assertEqual(row.remedy, "airship runtimes sign-in example")
+        runtime.sign_in_status.assert_called_once_with()
+
     def test_desktop_ready_all_pass_without_remedies(self):
         rows = self._rows()
         self.assertEqual(set(rows), {"power.sleep", "power.autorestart", "power.womp",

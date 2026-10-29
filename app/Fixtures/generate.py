@@ -179,6 +179,11 @@ def transcripts():
     (ROOT / "transcript.jsonl").write_text("".join(json.dumps(frame) + "\n" for frame in frames))
     write("dialog", {"unit": "review-api", "blocked": {"kind": "permission", "text": "Allow the agent to update the retry boundary?", "options": ["Yes, allow once (recommended)", "Yes, and don’t ask again for airship guide and airship status commands in this project", "Yes, and switch to auto mode · auto mode handles these prompts for you", "No, deny this request"], "fingerprint": "synthetic-dialog", "since": -85}})
     write("dialog-many", {"unit": "review-api", "blocked": {"kind": "question", "text": "Which validation should run next?", "options": ["Run the focused checks (recommended)", "Review the request boundary and its cancellation behavior before changing the implementation", "Inspect the retry budget", "Check error reporting", "Review connection recovery", "Verify timeout behavior", "Review the diff", "Check the public contract", "No, leave this for later"], "fingerprint": "synthetic-many", "since": -85}}, command="dialog")
+    for kind, text in (("login", "Not logged in · Run /login"), ("trust", "Do you trust the files in this folder?"),
+                       ("bypass_confirm", "Enable bypass permissions?"), ("picker", "Select a conversation")):
+        write("dialog-" + kind, {"unit": "test-queue", "blocked": {"kind": kind, "text": text,
+              "options": [], "fingerprint": "synthetic-" + kind, "since": -85},
+              "screen_tail": "The previous task finished.\n✻ Finished in 2m 52s\n" + text + "\ntest-queue\n❯..."}, command="dialog")
     write("dialog-terminal", {"unit": "review-api", "blocked": {"kind": "trust", "text": "Confirm that you trust this project in the terminal", "options": ["Trust"], "fingerprint": "synthetic-trust", "since": -85}}, command="dialog")
     (ROOT / "transcript-error.json").write_text(json.dumps({"schema": "airship/v1", "ok": False, "error": {"code": "unreachable", "message": "Could not reach the host", "hint": "Check the host connection, then retry. Your draft is preserved."}}) + "\n")
 

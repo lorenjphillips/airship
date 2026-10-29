@@ -1,0 +1,17 @@
+{
+  "schema": "airship/v1",
+  "ok": true,
+  "command": "dialog",
+  "data": {
+    "unit": "test-queue",
+    "blocked": {
+      "kind": "trust",
+      "text": "Do you trust the files in this folder?",
+      "options": [],
+      "fingerprint": "synthetic-trust",
+      "since": -85
+    },
+    "screen_tail": "The previous task finished.\n\u273b Finished in 2m 52s\nDo you trust the files in this folder?\ntest-queue\n\u276f..."
+  },
+  "warnings": []
+}

@@ -25,7 +25,10 @@ def detect(screen: str) -> Blocked | None:
                  if any(p.search(tail) for p in PATTERNS[k])), None)
     if not kind:
         return None
-    text = next((l.strip(" │") for l in reversed(tail.splitlines()) if l.strip(" │").endswith("?")), _screen.last_line(tail))
+    if kind in ("login", "trust", "picker"):
+        matching = [line.strip(" │") for line in tail.splitlines() if any(p.search(line) for p in PATTERNS[kind])]
+        return _blocked(kind, "\n".join(matching)[:200], _screen.options(tail))
+    text = next((l.strip(" │") for l in reversed(tail.splitlines()) if l.strip(" │").endswith("?")), "Choose an option" if kind == "question" else "Permission required")
     return _blocked(kind, text, _screen.options(tail))
 
 

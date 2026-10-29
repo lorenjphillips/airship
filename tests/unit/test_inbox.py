@@ -348,6 +348,18 @@ class TestDelivery(InboxCase):
         self.assertEqual(state.get("planner")["custom"], "keep")
         self.assertFalse(state.get("planner").get("delivery_claim"))
 
+    def test_dialog_read_keeps_bounded_terminal_output_separate_from_dialog(self):
+        screen = "x" * 5000 + "\nDo you want to proceed?\n1. Yes\n2. No"
+        self.server.screens[self.u.pane_id] = screen
+        expected = self.rt.blocked(delivery._view(self.u)[1], {})
+        result = delivery.cmd_dialog(self.ctx, argparse.Namespace(target="planner", choose=None))
+        self.assertEqual(result["screen_tail"], screen[-4000:])
+        self.assertEqual(result["blocked"], expected.to_json())
+        self.server.screens[self.u.pane_id] = "> "
+        cleared = delivery.cmd_dialog(self.ctx, argparse.Namespace(target="planner", choose=None))
+        self.assertIsNone(cleared['blocked'])
+        self.assertIsNone(cleared['screen_tail'])
+
     def test_dialog_stale_and_success_no_enter(self):
         self.server.screens[self.u.pane_id] = "Do you want to proceed?\n1. Yes\n2. No"
         blocked = self.rt.blocked(delivery._view(self.u)[1], {})

@@ -23,7 +23,7 @@ struct TerminalPane: View {
             if let session = store.sessions[term.id] { SessionBar(session: session).zIndex(1) }
             if let unit = store.frames[term.host]?.units?.first(where: { $0.name == term.target }),
                unit.blocked?.kind == "login", let runtime = unit.runtime {
-                RuntimeSignInView(host: term.host, runtime: runtime, target: term.target)
+                RuntimeSignInView(host: term.host, runtime: runtime, target: term.target, loginBlocked: true, blockedSince: unit.blocked?.since, blockedFingerprint: unit.blocked?.fingerprint)
                     .padding(Space.x12)
             }
             if store.termEnded {

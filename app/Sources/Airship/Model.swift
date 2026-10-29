@@ -292,11 +292,32 @@ struct Blocked: Codable, Equatable {
         case "trust": return "Trust folder"
         case "login": return "Login"
         case "bypass_confirm": return "Bypass confirmation"
+        case "picker": return "Choose conversation"
         default: return "Dialog"
         }
     }
-    /// Login and trust dialogs need the terminal; the app offers no option buttons for them.
-    var terminalOnly: Bool { kind == "login" || kind == "trust" }
+    func recoveryTitle(runtime: String, host: String) -> String {
+        switch kind {
+        case "login": return "\(runtime) isn't signed in on \(host)"
+        case "trust": return "\(runtime) needs folder approval on \(host)"
+        case "bypass_confirm": return "\(runtime) needs permission confirmation"
+        case "picker": return "Choose a conversation in \(runtime)"
+        case "permission", "question": return text ?? "Choose an option to continue"
+        default: return "\(runtime) needs attention on \(host)"
+        }
+    }
+    var recoveryHint: String? {
+        switch kind {
+        case "login": return "Sign in on this machine, then restart the session to resume the same conversation."
+        case "trust": return "Open Terminal and review the folder before continuing."
+        case "bypass_confirm": return "Review the permission choices below, or continue in Terminal."
+        case "picker": return "Open Terminal to select the conversation to resume."
+        case "permission", "question": return nil
+        default: return "Open Terminal to review the problem and continue."
+        }
+    }
+    /// Login uses account recovery; trust and pickers continue in Terminal, without numbered answers.
+    var terminalOnly: Bool { kind == "login" || kind == "trust" || kind == "picker" }
 }
 
 struct MoveInfo: Codable, Equatable {

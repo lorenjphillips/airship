@@ -195,6 +195,11 @@ struct DialogCard: View {
     let host: String
     let target: String
     let blocked: Blocked
+    var terminalOutput: String? = nil
+    @State private var firstBlockedSince: Double?
+    @State private var showOutput = false
+    @State private var fetchedOutput: String?
+    @State private var outputFailure: Envelope?
     var adoptFirst = false
     var canAnswer = true
     var current = false
@@ -206,6 +211,19 @@ struct DialogCard: View {
     @State private var selected = 0
     @FocusState private var focusedOption: Int?
 
+    private var runtime: String? {
+        store.frames[host]?.units?.first(where: { $0.name == target })?.runtime
+        ?? store.frames[host]?.other?.first(where: { $0.id == target || $0.paneRef == target })?.runtime
+    }
+    private var runtimeLabel: String { runtime == "claude" ? "Claude Code" : runtime?.capitalized ?? "Runtime" }
+    private var recovered: Bool {
+        guard blocked.kind == "login", let runtime else { return false }
+        return store.runtimeSignIn(host: host, runtime: runtime).recoveredLogin(since: firstBlockedSince ?? blocked.since)
+    }
+    private var title: String {
+        recovered ? "Sign-in completed on \(store.label(host))" : blocked.recoveryTitle(runtime: runtimeLabel, host: store.label(host))
+    }
+
     private var answerable: Bool { !blocked.terminalOnly && canAnswer && blocked.fingerprint != nil }
     private var options: [String] { answerable ? Array((blocked.options ?? []).prefix(9)) : [] }
     private var primary: Int { options.firstIndex { $0.localizedCaseInsensitiveContains("(recommended)") } ?? 0 }
@@ -214,20 +232,24 @@ struct DialogCard: View {
         InboxCard(current: current) {
             VStack(alignment: .leading, spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(blocked.text ?? "Open the terminal to continue").textStyle(.heading)
-                        .lineLimit(6).help(blocked.text ?? "Open the terminal to continue")
+                    Text(title).textStyle(.heading)
+                        .lineLimit(6).help(title)
                         .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                     Text("\(target) · \(store.label(host))" + (blocked.since.map { " · \(Fmt.elapsed(since: $0)) ago" } ?? "") + (adoptFirst ? " · adopts the pane first" : ""))
                         .textStyle(.caption).foregroundStyle(P.text3).lineLimit(1)
                         .help(adoptFirst ? "Airship takes over the pane in place; nothing restarts" : "\(target) · \(store.label(host))")
                 }
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerHeight = $0 }
+                if let hint = blocked.recoveryHint {
+                    Text(recovered ? "Restart the session to resume the same conversation with the signed-in account." : hint).textStyle(.body).foregroundStyle(P.text2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 if blocked.kind == "login" {
-                    if let runtime = store.frames[host]?.units?.first(where: { $0.name == target })?.runtime
-                        ?? store.frames[host]?.other?.first(where: { $0.id == target })?.runtime {
-                        RuntimeSignInView(host: host, runtime: runtime, target: adoptFirst ? nil : target)
+                    if let runtime {
+                        RuntimeSignInView(host: host, runtime: runtime, target: adoptFirst ? nil : target,
+                                          loginBlocked: true, blockedSince: firstBlockedSince ?? blocked.since, blockedFingerprint: blocked.fingerprint)
                     } else {
-                        HostRuntimeSignIns(host: host)
+                        HostRuntimeSignIns(host: host, loginBlocked: true)
                     }
                 }
                 if !options.isEmpty {
@@ -241,7 +263,25 @@ struct DialogCard: View {
                         }
                     } else { choices }
                 }
-                AButton("Open Terminal", kind: .link, size: .sm, help: "Continue in the terminal") {
+                ADisclosure("Show terminal output", inset: 0, isExpanded: $showOutput) {
+                    if let failure = outputFailure {
+                        ErrorBlock(message: failure.error?.message ?? "Could not read terminal output",
+                                   hint: failure.error?.hint ?? "Open Terminal to inspect this session.",
+                                   command: "airship " + Shell.join(CLIArgs.full(["dialog", target], host: host)))
+                    }
+                    ScrollView {
+                        Text(terminalOutput ?? fetchedOutput ?? blocked.text ?? "No terminal output available.")
+                            .textStyle(.monoCaption).foregroundStyle(P.text2)
+                            .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+                    }.frame(maxHeight: 160)
+                }
+                .task(id: showOutput) {
+                    guard showOutput, terminalOutput == nil, fetchedOutput == nil else { return }
+                    let result = await store.cli.run(["dialog", target], host: host)
+                    if result.succeeded { fetchedOutput = result.data?["screen_tail"]?.string; outputFailure = nil }
+                    else { outputFailure = result }
+                }
+                AButton("Open Terminal", kind: blocked.kind != "login" && options.isEmpty ? .primary : .link, size: .sm, help: "Continue in the terminal") {
                     let row: RowID = adoptFirst ? .pane(host: host, ref: target) : .unit(host: host, name: target)
                     ShellState.shared.activate(row.key, store, focusTerminal: true)
                     if let t = store.terminal { store.terminalModes[t.id] = true }
@@ -251,8 +291,15 @@ struct DialogCard: View {
         }
         .disabled(busy)
         .background(DialogKeys(active: current || conversation, handle: handleKey).frame(width: 0, height: 0))
-        .onChange(of: blocked.fingerprint) { _, _ in selected = primary; focusedOption = nil }
-        .onAppear { selected = primary }
+        .onChange(of: "\(host)|\(target)|\(blocked.fingerprint ?? "")") { _, _ in
+            selected = primary; focusedOption = nil
+            firstBlockedSince = blocked.since ?? Date().timeIntervalSince1970
+            showOutput = false; fetchedOutput = nil; outputFailure = nil
+        }
+        .onAppear {
+            selected = primary
+            if firstBlockedSince == nil { firstBlockedSince = blocked.since ?? Date().timeIntervalSince1970 }
+        }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(blocked.kindLabel) on \(target)")
     }

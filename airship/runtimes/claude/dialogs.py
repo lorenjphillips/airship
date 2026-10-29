@@ -28,7 +28,10 @@ def detect(screen: str) -> Blocked | None:
     if not kind and not is_menu:
         return None
     opts = _screen.options(tail)
-    text = tail[-200:]
+    if kind:
+        matching = [line for line in lines if any(p.search(line) for p in PATTERNS[kind])]
+        return _blocked(kind, "\n".join(matching)[:200], opts)
+    text = "Permission required"
     for i in range(len(lines) - 1, -1, -1):
         if lines[i].endswith("?"):
             reason = lines[i - 1] if i > 0 and not lines[i - 1].endswith("?") else ""
@@ -36,6 +39,8 @@ def detect(screen: str) -> Blocked | None:
             break
     if not kind:
         kind = "question" if re.search(r"Type your answer|What would you|Which |How should|Enter to select", tail, re.I) else "permission"
+    if kind == "question" and text == "Permission required":
+        text = "Choose an option"
     return _blocked(kind, text[:200], opts)
 
 

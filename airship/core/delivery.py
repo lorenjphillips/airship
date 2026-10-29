@@ -298,9 +298,11 @@ def cmd_dialog(ctx: Ctx, a: argparse.Namespace) -> dict:
             row = next((r for r in poll.rows() if f"{r.server}:{r.pane_id}" == a.target), None)
             if row is None:
                 raise errors.not_found("no pane", "pane_not_found")
-            _, obs = activity.pane_activity(poll.view(row))
+            pv = poll.view(row)
+            _, obs = activity.pane_activity(pv)
             blocked = obs.blocked
-        return {"blocked": blocked.to_json() if blocked else None}
+        return {"blocked": blocked.to_json() if blocked else None,
+                "screen_tail": pv.screen()[-4000:] if blocked else None}
     policy.require_operator(ctx, a.operator)
     claimed = None
     try:

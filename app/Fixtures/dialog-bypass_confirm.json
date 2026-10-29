@@ -1,0 +1,17 @@
+{
+  "schema": "airship/v1",
+  "ok": true,
+  "command": "dialog",
+  "data": {
+    "unit": "test-queue",
+    "blocked": {
+      "kind": "bypass_confirm",
+      "text": "Enable bypass permissions?",
+      "options": [],
+      "fingerprint": "synthetic-bypass_confirm",
+      "since": -85
+    },
+    "screen_tail": "The previous task finished.\n\u273b Finished in 2m 52s\nEnable bypass permissions?\ntest-queue\n\u276f..."
+  },
+  "warnings": []
+}

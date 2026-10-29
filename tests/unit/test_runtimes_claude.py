@@ -270,7 +270,7 @@ class TestClaudeRoster(_RuntimeTest):
     def test_tool_check_native_login_cache_and_version(self):
         rt = Claude()
         self.runner.side_effect = lambda argv, **kwargs: util.Proc(0, "2.9.0 (runtime)" if "--version" in argv else '{"loggedIn":true}', "")
-        with mock.patch("shutil.which", return_value="/tmp/fake-bin/claude"):
+        with mock.patch("shutil.which", return_value="/tmp/fake-bin/claude"), mock.patch("airship.host.tmux.Server.running", return_value=False):
             checked = rt.check(fresh=True)
             self.assertTrue(checked.installed)
             self.assertTrue(checked.logged_in)

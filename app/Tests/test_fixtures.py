@@ -40,6 +40,8 @@ class FixtureTests(unittest.TestCase):
             "host-show": "host show", "move-show": "move show",
             "move-check": "move check", "move-check-dest": "move check",
         }
+        for kind in ("login", "trust", "bypass_confirm", "picker"):
+            commands["dialog-" + kind] = "dialog"
         commands["runtimes-sign-in-status"] = "runtimes sign-in-status"
         for runtime in ("claude", "codex"):
             for phase in ("signed_out", "waiting", "signed_in", "failed", "expired", "cancelled"):

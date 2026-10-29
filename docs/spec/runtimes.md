@@ -921,3 +921,20 @@ key never appears in config overrides, plan files, argv or native global config.
 Fresh, resume, exec and exec-resume plans share these overrides. Current Codex
 accepts Responses only; a Chat-only endpoint needs a Responses-compatible gateway.
 See the [official config reference](https://learn.chatgpt.com/docs/config-file/config-reference).
+
+### Session-context authentication and dialog diagnostics
+
+Native status probes and the detached sign-in worker run through the existing managed server's
+`run-shell` so they share the units' service bootstrap and environment. A probe never ensures a
+server or creates a pane. Without a server the caller's context is used; a failed managed-context
+probe returns unknown without falling back to shell credentials. The doctor login row bypasses
+the tool cache. No credential files or keychain items are inspected by Airship. Explicit sign-in
+can refresh a stale account even after a signed-in check; active attempts are reused.
+
+Login, trust, bypass confirmation and picker detectors return only matching lines, ahead of
+unrelated question text. Generic menu fallbacks use readable instructions. Full screen diagnostics
+belong only to `dialog.screen_tail` (4000 characters maximum), outside fingerprints and status frames.
+
+Claude lifecycle notices map compaction, local commands, session starts and API errors to readable
+labels. Stop-hook metadata without human content is omitted; a human stop reason is preserved.
+Codex compaction, interruption, error and warning fallbacks are readable labels as well.

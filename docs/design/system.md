@@ -781,3 +781,22 @@ the pane closes. Provider rows expose Test, Fetch models, Remove and each model'
 Use model action. Model menus show provider headers and preserve the provider/model
 pair. Empty, configured, failed and models-loaded fixtures are synthetic. Provider
 controls appear in `controls-states`; no additional window chrome is introduced.
+
+
+Runtime recovery cards use a human title and one action hint for login, folder trust, bypass
+confirmation and conversation pickers. Login titles name the runtime and host; Sign in uses
+that host's shared RuntimeSignIn flow. The unit's login block takes precedence over a conflicting
+account check: show Sign-in required, never Signed in. Only a completed sign-in attempt observed
+after this block offers Restart session, which resumes the same conversation. Keep Open Terminal
+available. Raw terminal output belongs in a collapsed “Show terminal output” disclosure with
+selectable monospaced text; never use a screen tail as the card title or body.
+
+Synthetic `sidebar-narrow` covers long unit names, a remote selection in Chat and an open Explorer.
+`chat-block-login`, `chat-block-login-recovered`, `chat-block-trust`, `chat-block-bypass_confirm`
+and `chat-block-picker` cover recovery. Render them in both sizes and contrasts, across all themes.
+
+The sidebar accepts its native split column's proposed width through a geometry boundary; names
+compress and truncate at the tail. The detail has no fixed 440 pt minimum competing with the
+Explorer's own native minimum. Keep the 220–380 pt native sidebar range, positive gutters and
+List selection/keyboard behavior. The filter and rows must share a stable leading edge at narrow
+window widths; do not correct overflow with negative insets or forced horizontal scroll offsets.

@@ -376,7 +376,7 @@ C("runtimes ls", "Installed runtimes, versions, logins and capabilities", [],
 C("runtimes sign-in-status", "Check native sign-in and the current attempt on a host", [
     P("runtime", "runtime", dynamic="runtimes"),
 ], "airship.runtimes.setup:cmd_sign_in_status", scope="remote", exits=(7,), output="sign-in")
-C("runtimes sign-in", "Start native account sign-in on a host, or update its current attempt", [
+C("runtimes sign-in", "Start or repeat native account sign-in on a host, or update its active attempt", [
     P("runtime", "runtime", dynamic="runtimes"),
     F("--attempt", "attempt returned by sign-in; required with --code or --cancel", metavar="ID"),
     F("--code", "browser return code; sent only to the native login process", metavar="CODE", group="operation"),

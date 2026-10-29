@@ -87,7 +87,35 @@ import AppKit
                 }
             }) { store in AnyView(RuntimeSignInPreview().environment(store)) }
         }
-        return signInScreens + [
+        let blockedScreens: [Screen] = ["login", "login-recovered", "trust", "bypass_confirm", "picker"].map { kind in
+            Screen(name: "chat-block-" + kind, kind: .window, note: "Remote runtime recovery with terminal details collapsed", prepare: { s in
+                let fixture = kind == "login-recovered" ? "login" : kind
+                (s.cli as? MockCLI)?.useDialogFixture("dialog-" + fixture)
+                if let index = s.frames["box-a"]?.units?.firstIndex(where: { $0.name == "test-queue" }) {
+                    s.frames["box-a"]?.units?[index].blocked = Blocked(kind: fixture, text: "Not logged in · Run /login", fingerprint: "synthetic-" + fixture)
+                    s.frames["box-a"]?.units?[index].activity = "needs_you"
+                }
+                let model = s.runtimeSignIn(host: "box-a", runtime: "claude")
+                model.snapshot = RuntimeSignInState(runtime: "claude", installed: true, logged_in: true, state: "signed_in")
+                if kind == "login-recovered" { model.completedAt = Date().timeIntervalSince1970 }
+                openUnit(s, "test-queue")
+            }) { s in AnyView(RootView().environment(s)) }
+        }
+        return signInScreens + blockedScreens + [
+            Screen(name: "sidebar-narrow", kind: .window, note: "Long remote unit names, selected Chat and Explorer at narrow width", prepare: { s in
+                let dir = explorerTree()
+                for host in s.hosts {
+                    let names = Dictionary(uniqueKeysWithValues: (s.frames[host]?.units ?? []).map { ($0.displayName, $0.displayName + "-long-session-name-validation") })
+                    let renamed = s.frames[host]?.units?.map { item in
+                        var item = item; item.name = names[item.displayName]; item.parent = item.parent.flatMap { names[$0] }; item.dir = dir; return item
+                    }
+                    s.frames[host]?.units = renamed
+                }
+                if let u = s.frames["box-a"]?.units?.first {
+                    ShellState.shared.activate(RowID.unit(host: "box-a", name: u.displayName).key, s, focusTerminal: false)
+                }
+                s.explorerOpen = true
+            }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "chat-long", kind: .window, note: "Long mixed conversation, compact tools and composer", prepare: { s in openUnit(s, "build-auth") }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "chat-diff", kind: .window, note: "Expanded edit with unified diff", prepare: { s in s.chatPreviewExpanded = true; s.chatPreviewAnchor = "event-116"; openUnit(s, "build-auth") }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "chat-browsing", kind: .window, note: "History held in place with pending messages and Jump to latest", prepare: { s in s.chatPreviewAnchor = "event-114"; openUnit(s, "build-auth") }) { s in
@@ -508,10 +536,16 @@ import AppKit
                 }
                 if env["AIRSHIP_PREVIEW_TRACE"] == "1" {
                     var views: [[String: Any]] = []
-                    func walk(_ view: NSView) {
+                    @MainActor func walk(_ view: NSView) {
                         if view is NSSearchField || view is NSTableView {
                             let r = view.convert(view.bounds, to: host)
-                            views.append(["type": String(describing: type(of: view)), "x": r.minX, "y": r.minY, "width": r.width, "height": r.height])
+                            views.append(["type": String(describing: type(of: view)), "x": r.minX, "y": r.minY, "width": r.width, "height": r.height, "scrollX": (view as? NSTableView)?.enclosingScrollView?.contentView.bounds.minX ?? 0])
+                            if screen.name == "sidebar-narrow", let table = view as? NSTableView,
+                               let scroll = table.enclosingScrollView {
+                                LayoutAssert.check("Source list width", content: table.bounds.width, available: scroll.contentSize.width)
+                                LayoutAssert.check("Source list horizontal offset", content: abs(scroll.contentView.bounds.minX), available: 0)
+                                LayoutAssert.check("Source list leading edge", content: max(0, -r.minX), available: 0)
+                            }
                             if let table = view as? NSTableView, table.numberOfRows > 0 {
                                 for index in 0..<min(3, table.numberOfRows) {
                                     if let cell = table.view(atColumn: 0, row: index, makeIfNecessary: false) {

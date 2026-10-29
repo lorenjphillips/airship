@@ -143,8 +143,11 @@ def doctor(ctx, mesh: bool = False, canary: bool = False, repair: bool = False, 
                                  "Units run in screen-only mode; refresh is unavailable",
                                  "ask the administrator to allow per-session hooks"))
             if tool.installed:
-                rows.append(_row(f"runtime.{name}.login", "fail" if tool.logged_in is False else "pass" if tool.logged_in else "info",
-                                 f"{name} login", _LOGIN.get(tool.logged_in, "login state unknown"), tool.remedy))
+                # Login is context-dependent and must not reuse the ten-minute tool cache.
+                logged_in = runtimes.get(name).sign_in_status()
+                rows.append(_row(f"runtime.{name}.login", "fail" if logged_in is False else "pass" if logged_in else "info",
+                                 f"{name} login", _LOGIN.get(logged_in, "login state unknown") + " (session context)",
+                                 "airship runtimes sign-in " + name if logged_in is not True else None))
         except (errors.AirshipError, OSError) as exc:
             rows.append(_row(f"runtime.{name}", "warn", f"Cannot probe {name}", str(exc)))
     schedule = scheduler.status()

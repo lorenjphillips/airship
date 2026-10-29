@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "airship/v1/blocked",
-  "title": "a blocking dialog (cli.md §9.1)",
+  "title": "a blocking dialog (cli.md \u00a79.1)",
   "$ref": "#/$defs/blocked",
   "$defs": {
     "blocked": {
@@ -77,6 +77,14 @@
         },
         "cleared": {
           "type": "boolean"
+        },
+        "screen_tail": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 4000,
+          "description": "Terminal diagnostic output, separate from the human dialog text; show only on request."
         }
       }
     }
