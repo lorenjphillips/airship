@@ -315,7 +315,10 @@ class Cluster:
     def close(self):
         # Preserve native receipts before teardown so delivery failures stay inspectable.
         receipts = {h.name: {unit.name: {"received": h.received(unit.name),
-                    "state": h.read("units/" + unit.name + "/stub-state.json")}
+                    "state": h.read("units/" + unit.name + "/stub-state.json"),
+                    "unit_state": h.read("state/" + unit.name + ".json"),
+                    "decisions": [json.loads(p.read_text()) for p in (h.airship / "decisions").glob("*.json")],
+                    "log": (h.airship / "logs/airship.log").read_text() if (h.airship / "logs/airship.log").exists() else ""}
                     for unit in (h.airship / "units").glob("*") if unit.is_dir()}
                     for h in self.hosts.values()}
         with (OUT / (self.framework + ".receipts.jsonl")).open("a") as stream:

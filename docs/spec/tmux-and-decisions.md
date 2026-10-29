@@ -366,7 +366,13 @@ airship answer --accept-all [--ids ID,…] [--asker A] [--host H|all] [--operato
 - if the gate fails and `--queue` is set, it appends to `state.outbox[]` (at most 20 entries, else exit 6 `outbox_full`) and returns `result: "queued"` with the gate's `reason`;
 - if the gate fails without `--queue`, it exits 5 with the reason's code.
 
-The tick flushes the outbox in order through the gate, after answers. `send` never types into a pane that has a draft, and never presses Esc.
+The tick flushes the outbox in order through the gate, after answers. A new `send`
+yields before taking the input claim when answers or an outbox head are pending;
+with `--queue` it appends without holding that claim. This keeps sustained producers
+from starving the answer channels. Answers can pass an uncertain outbox head without
+retrying that head. The gate rechecks pending answers immediately before ordinary
+input, including when an answer arrived after the input claim was taken.
+`send` never types into a pane that has a draft, and never presses Esc.
 
 ### 3.7 Anti-spoofing
 

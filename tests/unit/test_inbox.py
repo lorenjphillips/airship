@@ -297,6 +297,53 @@ class TestDelivery(InboxCase):
         self.assertEqual([t for _, t in self.server.sent], list(map(str, range(20))))
         self.assertEqual(state.get("planner")["outbox"], [])
 
+    def test_queued_producer_yields_its_claim_to_an_answer_at_enqueue(self):
+        d = self.answered()
+        state.update("planner", outbox=[{"id": "head", "text": "earlier", "status": "pending"}])
+        mutate = state.mutate
+        delivered = []
+        def during_enqueue(name, fn):
+            if fn.__name__ == "enqueue":
+                # The tick reaches the claim while the producer persists its queue row.
+                delivered.extend(delivery.deliver_answers(name, [d]))
+            return mutate(name, fn)
+        with mock.patch.object(state, "mutate", side_effect=during_enqueue):
+            result = delivery.send(self.ctx, "planner", "later", queue=True)
+        self.assertEqual(result["result"], "queued")
+        self.assertEqual(delivered, [d.id])
+        self.assertEqual(self.server.sent, [(self.u.pane_id, decisions.answer_message(d))])
+        self.assertEqual([m["text"] for m in state.get("planner")["outbox"]], ["earlier", "later"])
+        self.assertEqual(delivery.deliver_answers("planner", [d]), [])
+
+    def test_pending_answer_prevents_a_new_send_overtaking_it(self):
+        d = self.answered()
+        self.assertError("busy", delivery.send, self.ctx, "planner", "later")
+        self.assertEqual(self.server.sent, [])
+        self.assertEqual(delivery.deliver_answers("planner", [d]), [d.id])
+
+    def test_answer_arriving_after_send_claim_still_has_priority(self):
+        emit = delivery._emit
+        answers = []
+        def before_input(u, text, claimed):
+            answers.append(self.answered())
+            emit(u, text, claimed)
+        with mock.patch.object(delivery, "_emit", side_effect=before_input):
+            self.assertEqual(delivery.send(self.ctx, "planner", "later", queue=True)["result"], "queued")
+        self.assertEqual(self.server.sent, [])
+        self.assertFalse(state.get("planner").get("delivery_claim"))
+        self.assertEqual(delivery.deliver_answers("planner", answers), [answers[0].id])
+        self.assertEqual(state.get("planner")["outbox"][0]["text"], "later")
+
+    def test_unknown_queue_head_does_not_block_or_replay_an_answer(self):
+        state.update("planner", outbox=[{"id": "head", "text": "uncertain", "status": "delivery_unknown"}])
+        d = self.answered()
+        self.assertEqual(delivery.send(self.ctx, "planner", "later", queue=True)["result"], "queued")
+        self.assertEqual(delivery.deliver_answers("planner", [d]), [d.id])
+        self.assertEqual(delivery.flush_outbox("planner"), 0)
+        self.assertEqual(delivery.deliver_answers("planner", [d]), [])
+        self.assertEqual(self.server.sent, [(self.u.pane_id, decisions.answer_message(d))])
+        self.assertEqual(state.get("planner")["outbox"][0]["status"], "delivery_unknown")
+
     def test_unconfirmed_submit_is_visible_and_never_replayed(self):
         d = self.answered()
         with mock.patch.object(self.rt, "submitted", return_value=False):

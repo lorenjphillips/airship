@@ -141,6 +141,8 @@ def _emit(u, text, claimed, *, internal=False, draft=False):
         if why:
             raise errors.not_ready(why, _REASONS.get(why, "busy"))
         outbox = st.get("outbox") or []
+        if not internal and not claimed.get("decisions") and decisions.pending_answers(u.name):
+            raise errors.not_ready("pending answers take priority", "busy")
         if outbox and not internal and not claimed.get("decisions") and claimed.get("queue_id") != _queue_entry(outbox[0], 0)["id"]:
             raise errors.not_ready("queued messages take priority", "busy")
         rt = runtimes.get(u.runtime)
@@ -207,7 +209,7 @@ def _send(ctx, name, text, queue=False, *, expected=None, draft=False, attachmen
         from . import units
         u = units._lookup(ctx, name)
         why = ready(u, _view(u)[1])
-        if not why and (state.get(name) or {}).get("outbox"):
+        if not why and ((state.get(name) or {}).get("outbox") or decisions.pending_answers(name)):
             why = "busy"
         if why and (not queue or why == "moving"):
             raise errors.not_ready(why, _REASONS.get(why, "busy"))
@@ -217,7 +219,18 @@ def _send(ctx, name, text, queue=False, *, expected=None, draft=False, attachmen
     u = _unit(name)
     claimed = None
     try:
-        claimed = claim(name)
+        # Yield before taking an input claim. Otherwise a sustained producer can
+        # hold the claim through gate checks and enqueue, starving answer delivery
+        # even though it cannot overtake the existing queue head.
+        with store.locked(store.lock_path(paths.unit_state(name))):
+            st = state.get(name) or {}
+            if st.get("move"):
+                raise errors.not_ready("unit is moving", "unit_moving")
+            if decisions.pending_answers(name):
+                raise errors.not_ready("pending answers take priority", "busy")
+            if st.get("outbox"):
+                raise errors.not_ready("queued messages take priority", "busy")
+            claimed = claim(name)
         claimed["expected"] = expected or {}
         claimed["attachments"] = attachments
         if draft:
@@ -269,7 +282,7 @@ def deliver_answers(name: str, ds: list) -> list[str]:
         if claimed:
             claimed["error"] = e.to_json()
             revert(name, claimed)
-        util.log(f"answer delivery {name}: {e.code}")
+        util.log(f"answer delivery {name}: {e.code}: {e.message}")
         return []
     except Exception as e:
         if claimed:
