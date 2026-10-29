@@ -67,6 +67,11 @@ They are `agent_safe: false` in `commands --json`. When the caller is a unit the
 
 ## 2. tmux model
 
+Live in-place adoptees count against host slots because their workloads consume host
+resources. Watching an unadopted pane does not consume a slot; releasing an in-place
+adoptee removes it from slot accounting. Adoption itself does not require a free slot,
+so adopting existing workloads can put a host over its configured limit.
+
 ### 2.1 Servers
 
 | Server | Socket | Writes | Listed as |

@@ -323,7 +323,7 @@ Operator only: always.
 | `id` | host id |
 | `--ssh` | ssh alias from ~/.ssh/config |
 | `--label` | display name (≤32 chars) |
-| `--slots` | max live lanes and agents |
+| `--slots` | max live units of all roles, including in-place adoptees; reservations also occupy slots |
 | `--heavy-slots` | how many slots may be heavy |
 | `--min-free-pct` | skip placement below this free memory % |
 | `--min-disk-gb` | skip placement below this free disk |
@@ -428,7 +428,7 @@ Operator only: --permissions, --unattended.
 |---|---|
 | `id` | host id |
 | `--label` | display name (≤32 chars) |
-| `--slots` | max live lanes and agents |
+| `--slots` | max live units of all roles, including in-place adoptees; reservations also occupy slots |
 | `--heavy-slots` | how many slots may be heavy |
 | `--min-free-pct` | skip placement below this free memory % |
 | `--min-disk-gb` | skip placement below this free disk |
@@ -1490,7 +1490,7 @@ JSON schema: `airship schema blocked`; data reference `#/$defs/data_dialog`.
 
 ### `start`
 
-Start a managed unit in its own tmux session.
+Start a managed unit in its own tmux session (default host: local; use --host auto for placement).
 
 ```text
 airship start [<name>] [--idle | --prompt T | --prompt-file F] [--role ROLE] [--runtime claude|codex] [--cwd DIR] [--worktree] [--base REF] [--branch B] [--tier T] [--provider ID] [--model M] [--effort E] [--ctx-limit N|PCT] [--weight light|heavy] [--permissions ask|auto] [--tag k=v]... [--cap +cap,…] [--set key=value]... [--resume SID]
@@ -1508,7 +1508,7 @@ Related JSON schema: `airship schema unit`.
 |---|---|
 | `name` | unit name (omitted: role template or role-N) |
 | `--idle` | wait at the runtime prompt without a framework kickoff |
-| `--role` | orchestrator \| lane \| agent \| a framework orchestrator role |
+| `--role` | orchestrator \| lane \| agent \| a framework role |
 | `--runtime` | agent runtime |
 | `--cwd` | working directory on the target host |
 | `--worktree` | new git worktree under $AIRSHIP_HOME/worktrees |

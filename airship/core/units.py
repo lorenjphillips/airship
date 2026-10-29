@@ -337,14 +337,15 @@ def _launch(ctx, spec, resume, prompt, restarting=False):
             cap = placement.capacity(ctx, ctx.host_id)
             missing = set((spec.worktree or {}).get("needs", {}).get("host_tags", [])) - set(cap.tags)
             if missing:
-                raise errors.no_capacity("missing host tags: " + ", ".join(sorted(missing)))
+                raise placement._capacity_error(ctx, ctx.host_id, spec.role, cap,
+                                                "missing host tags: " + ", ".join(sorted(missing)))
             # A move's reservation is consumed by this very launch.
             matching = [r for r in placement._reservations() if r.get("name") == spec.name and r.get("move_id") == spec.settings.get("move_id")]
             cap.reserved -= len(matching)
             cap.heavy_used -= sum(r.get("weight") == "heavy" for r in matching)
             why = placement.fits(cap, spec.role, spec.weight)
             if why:
-                raise errors.no_capacity(why)
+                raise placement._capacity_error(ctx, ctx.host_id, spec.role, cap, why)
         if restarting:
             cwd, owns = spec.cwd or previous.get("dir"), bool(previous.get("owns_worktree"))
         else:
@@ -548,7 +549,7 @@ def _preview_start(ctx, spec, resume, prompt):
 
 def start(ctx, spec: UnitSpec, *, resume: str | None = None, prompt: str | None = None) -> Unit:
     from . import placement
-    want = spec.host
+    want = ctx.host_id if ctx.forwarded else spec.host
     if want and want != ctx.host_id:
         tags = (spec.worktree or {}).get("needs", {}).get("host_tags", [])
         host = placement.place(ctx, spec.role, spec.weight, want=want, need_tags=tags,
@@ -967,8 +968,9 @@ def preflight(ctx, u) -> list[dict]:
         cap = placement.capacity(ctx, u.host or ctx.host_id)
         why = placement.fits(cap, u.role, u.weight)
         rows.append({"id": "slot", "level": "fail" if why else "pass",
-                     "title": why or f"slot available ({cap.used + cap.reserved}/{cap.slots} used)",
-                     "remedy": "stop a unit or raise host slots (airship host set <id> --slots N)" if why else None})
+                     "title": f"{u.host}: {why}" if why else f"slot available ({cap.used + cap.reserved}/{cap.slots} used)",
+                     "detail": {"host": u.host, "capacity": cap.to_json()},
+                     "remedy": placement._remedy(ctx, u.role) if why else None})
     except errors.AirshipError as exc:
         rows.append({"id": "slot", "level": "fail", "title": exc.message, "remedy": exc.hint})
     return rows
@@ -1015,6 +1017,7 @@ def cmd_start(ctx: Ctx, a: argparse.Namespace) -> dict:
                         tags=_pairs(a.tag), settings=_pairs(a.set),
                         add_caps=[v.lstrip("+") for v in (a.cap or "").split(",") if v],
                         parent=ctx.caller.unit)
+    spec.host = getattr(a, "host", None) or ctx.host_id
     if not a.name and not spec.framework_role:
         base = spec.name
         def next_counter(d):

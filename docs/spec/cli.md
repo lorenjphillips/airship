@@ -934,6 +934,16 @@ Dry run checks without writes. Schema: `airship schema queue`.
 
 ### 6.7 Lanes
 
+`start --role ROLE` defaults to the local host, including framework lane-kind roles.
+Use `--host auto` for capacity-based placement, or `--host ID` for one destination.
+Forwarded launches stay on that destination and never reconsider unrelated hosts.
+A rejected placement names its host and suggests `--host auto` to find hosts accepting the role.
+`no_capacity` details retain `hosts` (host-to-reason mapping) and add `capacity`
+(host-to-capacity mapping). Each capacity includes slot totals, heavy-slot totals,
+and `occupants:{units_by_role,reservations}`. Unit entries carry name, weight,
+in-place status and origin; reservations include name, role, weight and expiry.
+Dry-run slot preflight rows expose the same capacity under `detail`, with the host id.
+
 **`lane <role> <ref>`** — compile a framework role into a start (`frameworks.md`). Options: `--tier T`, `--weight light|heavy`, `--host ID|auto` (default `auto`), `--runtime`, `--provider`, `--model`, `--effort`, `--permissions`, `--set k=v`, `--prompt T`, `--name NAME` (override the name template), plus the role's declared flags (e.g. `--draft`, `--prs 12,15`). The ref is validated against `ref.pattern` (else 2 `invalid_ref`).
 - Unknown role, or framework `none`: 4 `role_not_found`, with hints for `lane run` and `start --worktree`. A broken configured framework: 14 (`framework_missing|framework_invalid|framework_incompatible`).
 - Role hook failure: 14 `framework_hook_failed`. A deliberate `refuse` from the role hook: 6 `role_refused`.

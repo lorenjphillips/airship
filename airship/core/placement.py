@@ -49,7 +49,12 @@ def capacity(ctx, host: str) -> Capacity:
     reservations = _reservations()
     return Capacity(slots=h.slots, used=len(live), heavy_slots=h.heavy_slots,
                     heavy_used=sum(u.weight == "heavy" for u in live) + sum(r.get("weight") == "heavy" for r in reservations),
-                    reserved=len(reservations), accepts=list(h.accepts), tags=list(h.tags),
+                    reserved=len(reservations),
+                    occupants={"units_by_role": {role: [{"name": u.name, "weight": u.weight,
+                                                         "in_place": u.in_place, "origin": u.origin}
+                                                        for u in sorted(live, key=lambda u: u.name) if u.role == role]
+                                                  for role in sorted({u.role for u in live})},
+                               "reservations": reservations}, accepts=list(h.accepts), tags=list(h.tags),
                     min_free_pct=h.min_free_pct, min_disk_gb=h.min_disk_gb,
                     mem_free_pct=platform.mem_free_pct(), disk_free_gb=platform.disk_free_gb(str(paths.home())))
 
@@ -66,6 +71,16 @@ def fits(cap: Capacity, role: str, weight: str | None) -> str:
     if cap.disk_free_gb is None or cap.disk_free_gb < cap.min_disk_gb:
         return "free disk below minimum" if cap.disk_free_gb is not None else "free disk unknown"
     return ""
+
+
+def _remedy(ctx, role):
+    return f"try --host auto for a host accepting {role}, stop a unit, or raise host slots"
+
+
+def _capacity_error(ctx, host, role, cap, why):
+    return errors.no_capacity(f"{host}: {why}", hint=_remedy(ctx, role),
+                              details={"host": host, "hosts": {host: why},
+                                       "capacity": {host: cap.to_json()}})
 
 
 def _score(cap, prefer, host):
@@ -87,7 +102,9 @@ def place(ctx, role: str, weight: str | None, *, want: str | None = None, prefer
         considered = list(pool.map(check, hosts))
     eligible = [(h, c) for h, c, why in considered if not why]
     if not eligible:
-        raise errors.no_capacity("no host has capacity", details={"hosts": {h: why for h, _, why in considered}})
+        raise errors.no_capacity("; ".join(f"{h}: {why}" for h, _, why in considered), hint=_remedy(ctx, role),
+                                 details={"hosts": {h: why for h, _, why in considered},
+                                          "capacity": {h: c.to_json() for h, c, _ in considered if c is not None}})
     return max(eligible, key=lambda pair: _score(pair[1], prefer, pair[0]))[0]
 
 
@@ -101,9 +118,10 @@ def reserve(ctx, host: str, *, role: str, weight: str | None, name: str, ttl_s: 
         existing = next((r for r in rows if r.get("name") == name and r.get("move_id") == move_id), None)
         if existing:
             return existing
-        why = fits(capacity(ctx, host), role, weight)
+        cap = capacity(ctx, host)
+        why = fits(cap, role, weight)
         if why:
-            raise errors.no_capacity(why)
+            raise _capacity_error(ctx, host, role, cap, why)
         r = {"id": "r-" + uuid.uuid4().hex[:12], "name": name, "role": role,
              "weight": weight, "move_id": move_id, "created": util.now(), "expires": util.now() + ttl_s}
         store.write_json(paths.state_dir() / "reservations.json", rows + [r])

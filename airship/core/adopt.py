@@ -123,9 +123,10 @@ def adopt(ctx, pane_ref: str, *, name: str | None = None, role: str = "agent", m
                 raise
             return u
         from . import placement
-        why = placement.fits(placement.capacity(ctx, ctx.host_id), role, None)
+        cap = placement.capacity(ctx, ctx.host_id)
+        why = placement.fits(cap, role, None)
         if why and not owned_source:
-            raise errors.no_capacity(why)
+            raise placement._capacity_error(ctx, ctx.host_id, role, cap, why)
         if not owned_source:
             store.write_json(paths.unit_dir(name) / "spec.json", spec.to_json())
         history.archive(u, reason="reparented", adopted_as=name)

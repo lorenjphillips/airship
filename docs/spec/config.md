@@ -153,7 +153,7 @@ Env overrides config for a fixed list of variables. There is no generic mapping.
 |---|---|---|---|
 | `ssh` | string | none | The ssh alias from `~/.ssh/config`. It is ignored on the host whose id equals `self`. A host without `ssh` can be reached only locally. The alias must resolve on every machine that needs to reach the host; `doctor --mesh` checks this. |
 | `label` | string ≤32 | the id | Display name (CLI, app, briefs). |
-| `slots` | int ≥0 | `2` | The maximum number of live lanes and agents. Orchestrators count against slots too. |
+| `slots` | int ≥0 | `2` | The maximum number of live managed units of every role, including orchestrators and in-place adoptees. Active reservations also occupy slots. Watched panes that have not been adopted do not count. |
 | `heavy_slots` | int ≥0 | `1` | How many of `slots` may be `heavy`. |
 | `min_free_pct` | int 0–90 | `10` | Placement skips the host when free memory is below this. |
 | `min_disk_gb` | number | `5` | Placement skips the host when free disk is below this. |

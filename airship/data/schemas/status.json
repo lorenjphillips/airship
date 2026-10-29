@@ -97,6 +97,49 @@
         },
         "min_free_pct": {
           "type": "number"
+        },
+        "occupants": {
+          "type": "object",
+          "properties": {
+            "units_by_role": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "weight": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "in_place": {
+                      "type": "boolean"
+                    },
+                    "origin": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "weight",
+                    "in_place",
+                    "origin"
+                  ]
+                }
+              }
+            },
+            "reservations": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              }
+            }
+          }
         }
       }
     },

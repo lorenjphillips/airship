@@ -495,6 +495,7 @@ class Capacity(JsonMixin):
     min_disk_gb: float = 5
     mem_free_pct: float | None = None
     disk_free_gb: float | None = None
+    occupants: dict = field(default_factory=dict)
 
 
 @dataclass(slots=True)

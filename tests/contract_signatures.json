@@ -410,7 +410,7 @@
   "airship.model:Blocked": "class(kind: 'str', text: 'str' = '', options: 'list[str]' = <factory>, fingerprint: 'str' = '', since: 'int | None' = None, source: 'str' = 'screen') -> None",
   "airship.model:Caller": "class(kind: 'str' = 'external', host: 'str' = 'local', unit: 'str | None' = None, role: 'str | None' = None, caps: 'Caps | None' = None, server: 'str | None' = None, pane: 'str | None' = None, source: 'str' = 'none', tty: 'str | None' = None, ssh_client: 'str | None' = None, client: 'str' = 'cli') -> None",
   "airship.model:Caller.managed": "property",
-  "airship.model:Capacity": "class(slots: 'int' = 2, used: 'int' = 0, heavy_slots: 'int' = 1, heavy_used: 'int' = 0, reserved: 'int' = 0, accepts: 'list[str]' = <factory>, tags: 'list[str]' = <factory>, min_free_pct: 'int' = 10, min_disk_gb: 'float' = 5, mem_free_pct: 'float | None' = None, disk_free_gb: 'float | None' = None) -> None",
+  "airship.model:Capacity": "class(slots: 'int' = 2, used: 'int' = 0, heavy_slots: 'int' = 1, heavy_used: 'int' = 0, reserved: 'int' = 0, accepts: 'list[str]' = <factory>, tags: 'list[str]' = <factory>, min_free_pct: 'int' = 10, min_disk_gb: 'float' = 5, mem_free_pct: 'float | None' = None, disk_free_gb: 'float | None' = None, occupants: 'dict' = <factory>) -> None",
   "airship.model:Caps": "class(refresh: 'bool' = False, inbox: 'bool' = False, restart: 'bool' = False, oneshot: 'bool' = False, may_ask: 'bool' = False) -> None",
   "airship.model:Caps.public": "(self) -> 'dict[str, bool]'",
   "airship.model:Caps.with_added": "(self, names: 'list[str]') -> \"'Caps'\"",

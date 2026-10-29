@@ -160,6 +160,12 @@ Warning codes: `framework_missing` `framework_invalid` `framework_incompatible`
 Exit codes are stable within `airship/v1`. New conditions get new codes, never new meanings for
 an existing exit.
 
+Capacity objects include optional `occupants` with `units_by_role` (named live units
+with weight, origin and in-place status) and active `reservations`. `no_capacity`
+error details include `hosts` reasons and `capacity` objects keyed by host; a local
+rejection also includes `host`. Dry-run slot preflight `detail` includes `host` and
+`capacity`. Explicit-host placement reports only the requested destination.
+
 ## 6. Callers and authority
 
 `airship whoami` reports how the CLI sees its caller (schema `whoami`):

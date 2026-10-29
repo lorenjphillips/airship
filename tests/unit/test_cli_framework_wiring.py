@@ -60,6 +60,41 @@ class TestCLIFrameworkWiring(unittest.TestCase):
                     self.assertTrue(any(c['id']=='slot' for c in env.data['preflight']))
                     self.assertTrue(text.render('lane',env.data).startswith('would launch '))
 
+    def test_explicit_host_dry_run_failure_lists_only_destination(self):
+        from airship.model import Capacity
+        from tests.fakes import FakeServer
+        fw = loader.load(self.cfg)
+        from airship.framework.model import RoleDef
+        fw.roles['build'] = RoleDef('build', kind='lane', name_template='worker')
+        def remote(cfg, host, argv, **kw):
+            self.assertEqual(host, 'build-box')
+            with mock.patch.dict(os.environ, {'AIRSHIP_FORWARDED': '1'}):
+                return self.dispatch(*argv, fw=fw, host_id='build-box', host=HostConfig('build-box'))
+        with mock.patch('airship.core.placement.capacity', return_value=Capacity(slots=0)), \
+             mock.patch('airship.host.tmux.managed', return_value=FakeServer()), \
+             mock.patch('airship.inventory.is_local', return_value=False), \
+             mock.patch('airship.transport.call', side_effect=remote) as call:
+            env = self.dispatch('start', 'worker', '--role', 'build', '--host', 'build-box', '--dry-run', fw=fw)
+        self.assertTrue(env.ok, env.error)
+        call.assert_called_once()
+        slot = next(r for r in env.data['preflight'] if r['id'] == 'slot')
+        self.assertEqual(slot['level'], 'fail')
+        self.assertEqual(slot['detail']['host'], 'build-box')
+        self.assertNotIn('forward again', str(env.data))
+        self.assertNotIn('local', str(env.data['preflight']))
+
+    def test_start_framework_lane_defaults_local_and_preserves_explicit_auto(self):
+        fw = loader.load(self.cfg)
+        from airship.framework.model import RoleDef
+        fw.roles['build'] = RoleDef('build', kind='lane', name_template='worker')
+        unit = Unit('worker', 'local', role='lane')
+        for host_args, expected in (([], 'local'), (['--host', 'auto'], 'auto')):
+            with mock.patch('airship.core.units.start', return_value=unit) as start, \
+                 mock.patch('airship.core.status.unit_json', return_value={'name': 'worker', 'role': 'lane'}):
+                env = self.dispatch('start', 'worker', '--role', 'build', '--idle', *host_args, fw=fw)
+            self.assertTrue(env.ok, env.error)
+            self.assertEqual(start.call_args.args[1].host, expected)
+
     def test_missing_framework_warning_and_needed_policy_error(self):
         cfg=config.Config(raw={'framework':'missing','self':'local','hosts':{'local':{}}})
         for argv in [('version',),('guide',),('role','ls')]:

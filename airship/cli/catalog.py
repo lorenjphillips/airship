@@ -203,7 +203,8 @@ OPERATOR = B("--operator", "confirm an operator action from an external caller")
 def host_options() -> list[Arg]:
     return [
         F("--label", "display name (≤32 chars)", metavar="L"),
-        F("--slots", "max live lanes and agents", type="int", metavar="N"),
+        # ASSUMED(Live in-place adoptees count: their workloads consume host resources; watched unadopted panes do not.)
+        F("--slots", "max live units of all roles, including in-place adoptees; reservations also occupy slots", type="int", metavar="N"),
         F("--heavy-slots", "how many slots may be heavy", type="int", metavar="N"),
         F("--min-free-pct", "skip placement below this free memory %", type="int", metavar="N"),
         F("--min-disk-gb", "skip placement below this free disk", type="int", metavar="N"),
@@ -574,10 +575,11 @@ START_MODEL = [
     F("--effort", "effort level", metavar="E"),
     F("--ctx-limit", "refresh/compact point (350k, 70%)", type="tokens", metavar="N|PCT"),
 ]
-C("start", "Start a managed unit in its own tmux session", [
+# ASSUMED(Start stays local by default for every role; cross-host placement requires explicit --host auto.)
+C("start", "Start a managed unit in its own tmux session (default host: local; use --host auto for placement)", [
     P("name", "unit name (omitted: role template or role-N)", nargs="?"),
     B("--idle", "wait at the runtime prompt without a framework kickoff", group="prompt"),
-    F("--role", "orchestrator | lane | agent | a framework orchestrator role", default="agent",
+    F("--role", "orchestrator | lane | agent | a framework role", default="agent",
       dynamic="roles", metavar="ROLE"),
     F("--runtime", "agent runtime", dynamic="runtimes", metavar="claude|codex"),
     F("--cwd", "working directory on the target host", type="path", metavar="DIR"),
