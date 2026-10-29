@@ -100,20 +100,24 @@ struct EmptyPane: View {
     @Environment(AirshipStore.self) private var store
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        EmptyState {
             Text(store.hosts.isEmpty ? "Set up this Mac to get started." : store.allHostsEmpty ? "Ready for your first agent." : "You’re all caught up.")
                 .textStyle(.body).foregroundStyle(P.text2)
-            AFlow(spacing: 8) {
-                if store.hosts.isEmpty {
-                    AButton("Set up this Mac", kind: .primary) { store.onboarding = 1 }
-                } else {
-                    AButton("New", kind: .primary, help: Shortcuts.help("New orchestrator", .new)) { store.beginNew() }
-                    AButton("Take the tour", kind: .quiet, help: Shortcuts.help("Take the Tour", .tour)) { GuidedTour.shared.start(store) }
-                    if store.allHostsEmpty { AButton("Add machine…", kind: .quiet) { store.sheet = .addHost } }
-                }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: Space.controlGap) { actions }
+                VStack(spacing: Space.controlGap) { actions }
             }
         }
-        .padding(32).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    @ViewBuilder private var actions: some View {
+        if store.hosts.isEmpty {
+            AButton("Set up this Mac", kind: .primary) { store.onboarding = 1 }
+        } else {
+            AButton("New", kind: .primary, help: Shortcuts.help("New orchestrator", .new)) { store.beginNew() }
+            AButton("Take the tour", kind: .quiet, help: Shortcuts.help("Take the Tour", .tour)) { GuidedTour.shared.start(store) }
+            if store.allHostsEmpty { AButton("Add machine…", kind: .quiet) { store.sheet = .addHost } }
+        }
     }
 }
 
@@ -132,8 +136,9 @@ struct MovesPane: View {
         let rows = PanelNav.moves(store).enumerated().map { Row(id: $1.id ?? "move-\($0)", move: $1) }
         Group {
             if rows.isEmpty {
-                Text("Drag a unit to another machine to move it.").textStyle(.body).foregroundStyle(P.text2)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).padding(12)
+                EmptyState {
+                    Text("Drag a unit to another machine to move it.").textStyle(.body).foregroundStyle(P.text2)
+                }
             } else {
                 Table(rows, selection: $selection) {
                     TableColumn("Unit") { r in
@@ -289,8 +294,9 @@ struct HistoryPane: View {
         let rows = store.hosts.flatMap { h in (store.frames[h]?.history ?? []).filter { store.matchesFilter($0.name ?? $0.id ?? "") }.map { Row(id: "\(h):\($0.id ?? $0.name ?? "")", host: h, entry: $0) } }
             .sorted { ($0.entry.closed ?? 0) > ($1.entry.closed ?? 0) }
         if rows.isEmpty {
-            Text("Closed units appear here.").textStyle(.body).foregroundStyle(P.text2)
-                .padding(32).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            EmptyState {
+                Text("Closed units appear here.").textStyle(.body).foregroundStyle(P.text2)
+            }
         } else {
             Table(rows, selection: $selection) {
                 TableColumn("Name") { r in

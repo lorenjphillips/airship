@@ -35,7 +35,23 @@ struct ErrorBlock: View {
     }
 }
 
-/// One action of an `EmptyBlock`: the first is `primary`, the rest `secondary`.
+/// A compact empty-state group centered in the space its parent offers, including detail panes.
+/// In a content-sized surface (such as a settings scroll view), it keeps its natural height.
+struct EmptyState<Content: View>: View {
+    var inset: CGFloat = Space.x32
+    var spacing: CGFloat = Space.x16
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        VStack(spacing: spacing) { content }
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, inset)
+            .padding(.vertical, Space.x16)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+    }
+}
+
+/// One action of an `EmptyBlock`, drawn with its existing secondary button style.
 struct AEmptyAction: Identifiable {
     let id: String
     let label: String
@@ -44,9 +60,8 @@ struct AEmptyAction: Identifiable {
     init(_ label: String, key: String? = nil, action: @escaping () -> Void) { id = label; self.label = label; self.key = key; self.action = action }
 }
 
-/// `EmptyBlock(title: "Nothing running", detail: "…", actions: […])`: left-aligned at `Space.textEdge`; the text
-/// takes the column minus the gutters, the actions are `secondary` `sm` buttons in one row (stacked when they
-/// do not fit), each followed by its full-opacity key cap. `heading` title, one `small` `text2` line.
+/// Centered heading, optional detail and a compact centered action row. Actions stack when
+/// the available width cannot fit the row; typography, buttons and key caps stay unchanged.
 struct EmptyBlock: View {
     let title: String
     var detail: String? = nil
@@ -54,20 +69,18 @@ struct EmptyBlock: View {
     var inset = true
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Space.x12) {
-            VStack(alignment: .leading, spacing: Space.x4) {
+        EmptyState(inset: inset ? Space.gutter : 0, spacing: Space.x12) {
+            VStack(spacing: Space.x4) {
                 Text(title).textStyle(.heading).foregroundStyle(P.text).lineLimit(2)
                 if let detail { Text(detail).textStyle(.small).foregroundStyle(P.text2).fixedSize(horizontal: false, vertical: true) }
             }
             if !actions.isEmpty {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: Space.controlGap) { buttons }
-                    VStack(alignment: .leading, spacing: Space.controlGap) { buttons }
+                    VStack(spacing: Space.controlGap) { buttons }
                 }
             }
         }
-        .padding(.leading, inset ? Space.textEdge : 0).padding(.trailing, Space.gutter).padding(.vertical, Space.x16)
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
     private var buttons: some View {
         ForEach(actions.prefix(3)) { a in

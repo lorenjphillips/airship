@@ -189,35 +189,40 @@ struct SearchResults: View {
         return search.results.map { $0.host + ":" + $0.unit }.filter { seen.insert($0).inserted }
     }
     var body: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: Space.x4) {
-                if search.loading { Text("Searching history…").textStyle(.caption).foregroundStyle(P.text3).padding(.vertical, Space.x8) }
-                if let failure = search.failure {
-                    ErrorBlock(message: failure.error?.message ?? "Search failed", hint: failure.error?.hint ?? "Check the host connection and retry.", command: "airship " + Shell.join(CLIArgs.full(search.command, host: host)), retry: more)
-                }
-                if search.indexing && !search.loading { Text("Indexing earlier history. Continue to search the next part.").textStyle(.caption).foregroundStyle(P.text2) }
-                if !search.loading && !search.indexing && search.failure == nil && search.results.isEmpty {
-                    Text(search.searched ? "No matches in searched history" : "Search messages, commands and decisions, including closed conversations.")
-                        .textStyle(.small).foregroundStyle(P.text3).padding(.vertical, Space.x12)
-                }
-                ForEach(groups, id: \.self) { group in
-                    if !compact { Text(group).textStyle(.captionMedium).foregroundStyle(P.text2).padding(.top, Space.x8) }
-                    ForEach(search.results.filter { $0.host + ":" + $0.unit == group }) { hit in
-                        Button { select(hit) } label: {
-                            VStack(alignment: .leading, spacing: Space.scaled(3)) {
-                                Text(FindText.snippet(hit, query: query)).textStyle(.body).foregroundStyle(P.text).lineLimit(3).multilineTextAlignment(.leading)
-                                HStack(spacing: Space.x6) {
-                                    Text(String(hit.session_id.prefix(8))).textStyle(.caption)
-                                    if let ts = hit.ts { Text(Date(timeIntervalSince1970: ts), style: .date).textStyle(.caption) }
-                                }.foregroundStyle(P.text3)
-                            }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, Space.x8).padding(.vertical, Space.x6)
-                        }.buttonStyle(HistoryHitStyle()).help("Open conversation at this match")
-                    }
-                }
+        if !search.loading && !search.indexing && search.failure == nil && search.results.isEmpty {
+            EmptyState(inset: Space.x8, spacing: Space.x12) {
+                Text(search.searched ? "No matches in searched history" : "Search messages, commands and decisions, including closed conversations.")
+                    .textStyle(.small).foregroundStyle(P.text3)
                 ForEach(search.warnings, id: \.self) { Text($0).textStyle(.caption).foregroundStyle(P.text2) }
-                if search.before != nil { AButton(search.indexing ? "Continue search" : "More results", kind: .quiet, size: .sm, action: more).disabled(search.loading) }
-            }.padding(Space.x2)
-        }.defaultScrollAnchor(.top)
+                if search.before != nil { AButton("More results", kind: .quiet, size: .sm, action: more) }
+            }
+        } else {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: Space.x4) {
+                    if search.loading { Text("Searching history…").textStyle(.caption).foregroundStyle(P.text3).padding(.vertical, Space.x8) }
+                    if let failure = search.failure {
+                        ErrorBlock(message: failure.error?.message ?? "Search failed", hint: failure.error?.hint ?? "Check the host connection and retry.", command: "airship " + Shell.join(CLIArgs.full(search.command, host: host)), retry: more)
+                    }
+                    if search.indexing && !search.loading { Text("Indexing earlier history. Continue to search the next part.").textStyle(.caption).foregroundStyle(P.text2) }
+                    ForEach(groups, id: \.self) { group in
+                        if !compact { Text(group).textStyle(.captionMedium).foregroundStyle(P.text2).padding(.top, Space.x8) }
+                        ForEach(search.results.filter { $0.host + ":" + $0.unit == group }) { hit in
+                            Button { select(hit) } label: {
+                                VStack(alignment: .leading, spacing: Space.scaled(3)) {
+                                    Text(FindText.snippet(hit, query: query)).textStyle(.body).foregroundStyle(P.text).lineLimit(3).multilineTextAlignment(.leading)
+                                    HStack(spacing: Space.x6) {
+                                        Text(String(hit.session_id.prefix(8))).textStyle(.caption)
+                                        if let ts = hit.ts { Text(Date(timeIntervalSince1970: ts), style: .date).textStyle(.caption) }
+                                    }.foregroundStyle(P.text3)
+                                }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, Space.x8).padding(.vertical, Space.x6)
+                            }.buttonStyle(HistoryHitStyle()).help("Open conversation at this match")
+                        }
+                    }
+                    ForEach(search.warnings, id: \.self) { Text($0).textStyle(.caption).foregroundStyle(P.text2) }
+                    if search.before != nil { AButton(search.indexing ? "Continue search" : "More results", kind: .quiet, size: .sm, action: more).disabled(search.loading) }
+                }.padding(Space.x2)
+            }.defaultScrollAnchor(.top)
+        }
     }
 }
 

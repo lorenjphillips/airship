@@ -111,7 +111,7 @@ final class DesignSystemTests: XCTestCase {
         XCTAssertEqual(PreviewWindow.windowSize(for: .settings, size: .small, env: [:]), CGSize(width: 720, height: 480))
         XCTAssertEqual(PreviewWindow.windowSize(for: .settings, size: .large, env: [:]), CGSize(width: 720, height: 800))
         XCTAssertFalse(names.contains("models-host"), "host defaults live in Settings → Defaults, never in a sheet")
-        for required in ["search", "main-selected", "checks", "moves", "history", "sidebar-hidden", "terminal-explorer"] { XCTAssertTrue(names.contains(required), "missing preview screen \(required)") }
+        for required in ["search", "search-empty", "main-selected", "checks", "moves", "moves-empty", "history", "history-empty", "sidebar-hidden", "terminal-explorer"] { XCTAssertTrue(names.contains(required), "missing preview screen \(required)") }
     }
 
     /// The main window is built from the system's own pieces (app/AGENTS.md): a split view with a source-list

@@ -174,3 +174,5 @@ Screens: `chat-find-zero`, `chat-find-one`, `chat-find-many`, `chat-find-earlier
 `history-search-error`, `history-search-indexing`. Render with `--themes all --contrasts normal,high`
 and both small/large sizes. Every hit uses synthetic stable session/event anchors; previews never read
 native runtime directories, start runtimes or contact hosts. `controls-states` includes Find match.
+
+Empty detail previews: `all-clear` (Needs You), `empty` (no sessions), `moves-empty`, `history-empty`, and `search-empty` share centered content. Render these in light/dark at both sizes; `states` also covers `EmptyBlock` with stacked actions.

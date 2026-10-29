@@ -291,7 +291,7 @@ Full-width inside the gutter, `warnSoft` / `accentSoft`, `r3`, 10 × 12 padding,
 ### 3.16 `ErrorBlock`, `EmptyBlock`, `LoadingBlock`
 
 - `ErrorBlock`: 1px `badFg` 40 % outline, `r3`, 12 pt padding; `small` `badFg` (envelope `message`), `small` `text2` (`hint`), a `mono` command line with "Copy ⇧⌘C" (bound on the button, so it works inside a sheet) when the hint contains one, optional `secondary` "Try again". Never a red fill.
-- `EmptyBlock`: left-aligned in the gutter at x = 48; the title and line measure 320 at most, the action row takes the column; `heading` title, one `small` `text2` line, then 1–3 `md` buttons in one row whenever they fit (first `primary`; they stack only below ~380 pt), each with its key cap. No illustration.
+- `EmptyState` centers one compact group horizontally and vertically in the available detail area, with symmetric gutters and centered multiline text. The message sits above centered actions with a 16 pt gap and 8 pt between buttons; actions stack when the row cannot fit. `EmptyBlock` uses this same container with its existing `heading` title, optional `small` `text2` detail, 12 pt action gap, secondary `sm` buttons and key caps. In content-sized surfaces it keeps its natural height. No illustration.
 - `LoadingBlock`: three skeleton rows (`inset` bars 12 h, widths 60/40/50 %, `m.pulse`), shown only after 300 ms. Never a centred spinner for lists; feed frames keep the last rows instead.
 
 ### 3.17 `CheckList`
@@ -377,7 +377,7 @@ Picker (`DesignSystem/AppIconPicker.swift`): 48 pt tiles with names in `caption`
 
 ### 5.2 Content rules
 
-- Detail pages are **leading-aligned** with the standard 20 pt margins; readable content (the Needs-you cards) caps at 760 and stays on the leading edge. Empty pages use one short line and relevant actions at the leading edge.
+- Detail pages are **leading-aligned** with the standard 20 pt margins; readable content (the Needs-you cards) caps at 760 and stays on the leading edge. Empty pages use the shared `EmptyState` to center one short line and relevant actions horizontally and vertically in the detail area.
 - Nothing is wider than its column. Labels are one line and truncate (tail for names, middle for paths); tables shrink their columns to their minimums.
 - Every row in the sidebar is one line (§6.4).
 
@@ -435,7 +435,7 @@ Pane rows (under "Other Terminals"): mark, title and quiet 11 pt activity text (
 
 ### 6.7 Empty states
 
-Per §6.2: one short line plus relevant actions in the detail; the sidebar still lists every host (without "No units" rows when all are empty).
+Per §6.2: one compact group centered horizontally and vertically in the available detail area: one short line above centered relevant actions. This applies to Needs You, Moves, History, an empty session list, no selection and empty search/filter results. Preserve existing typography and button styles, wrap text and stack actions at compact widths; the sidebar still lists every host (without "No units" rows when all are empty).
 
 ### 6.8 Sheets
 

@@ -276,6 +276,17 @@ import AppKit
             Screen(name: "moves", kind: .window, note: "the Moves table: stuck moves first, with their actions", prepare: { _ in ShellState.shared.page = .moves; ShellState.shared.panel.id = RowID.page(.moves).key }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "history", kind: .window, note: "History: closed units on every host", prepare: { _ in ShellState.shared.page = .history; ShellState.shared.panel.id = RowID.page(.history).key }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "empty", kind: .window, note: "initialized, nothing running", prepare: { clearUnits($0) }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "moves-empty", kind: .window, note: "Moves with no records", prepare: { s in
+                for id in s.frames.keys { s.frames[id]?.moves = [] }
+                ShellState.shared.page = .moves; ShellState.shared.panel.id = RowID.page(.moves).key
+            }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "history-empty", kind: .window, note: "History with no records", prepare: { s in
+                for id in s.frames.keys { s.frames[id]?.history = [] }
+                ShellState.shared.page = .history; ShellState.shared.panel.id = RowID.page(.history).key
+            }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "search-empty", kind: .window, note: "No matching sidebar or detail items", prepare: { _ in
+                ShellState.shared.filterText = "qzx-no-matches"
+            }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "all-clear", kind: .window, note: "units running, nothing needs you", prepare: { s in
                 for id in s.frames.keys {
                     s.frames[id]?.decisions = []
