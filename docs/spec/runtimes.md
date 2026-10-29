@@ -643,9 +643,9 @@ A unit with no session id starts fresh. That is reported, never hidden.
    - claude: the `submitted_at` set by UserPromptSubmit is ≥ t0;
    - codex: `input_draft()` is empty **and** (the rollout shows a `task_started` after t0, or `busy_hint`);
    - stub: `stub-state.json` received count increased.
-5. If it isn't confirmed, send Enter once more and re-check for 5 s. Still not confirmed: raise
-   `not_ready` with code `not_submitted` and the current `last_line`. The text is left in the box, and the
-   caller never types again over it.
+5. If it isn't confirmed, raise `not_ready` with code `not_submitted` and the current `last_line`.
+   Never retry Enter: the first submission may already have opened a dialog or a new composer.
+   Leave any remaining text in the box; the caller must inspect the uncertain submission.
 
 - `interrupt()` sends `Escape`, waits 4 s, and confirms `busy` has cleared. It is used by `move --when now`
   and `--apply now`.

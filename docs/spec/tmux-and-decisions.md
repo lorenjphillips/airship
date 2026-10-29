@@ -333,8 +333,8 @@ airship answer --accept-all [--ids ID,…] [--asker A] [--host H|all] [--operato
 **Transport rules** (`Runtime.send` and `Runtime.submitted`, runtimes.md §10, which owns them):
 - **All typed text**, single- or multi-line: `load-buffer` from stdin and `paste-buffer -p -d` (bracketed paste, so newlines don't submit), wait 0.4 s (Claude) or 0.6 s (Codex), then `Enter`.
 - **Post-check, within 5 s:** the runtime confirms the submit (Claude: UserPromptSubmit after t0; Codex: the input box is empty and a turn started).
-  - If it isn't confirmed, send `Enter` once more and re-check for 5 s.
-  - If it still isn't confirmed, revert the claim and log `not_submitted`. airship never clears what is in the box.
+  - If it isn't confirmed, log `not_submitted`; never send another `Enter`, which might act on a new dialog.
+    airship never clears what is in the box.
 - **Hook channels** carry the text as JSON strings, unchanged.
 
 **Outside callers.** The answer reaches an external asker only through polling:

@@ -96,6 +96,16 @@ class ChatDeliveryTests(InboxCase):
         self.assertEqual(delivery.flush_outbox(self.u.name), 0)
         self.assertEqual(self.server.sent, [(self.u.pane_id, 'perform the action once')])
 
+    def test_unconfirmed_send_does_not_press_return_in_the_next_dialog(self):
+        def accepted(server, pane, text):
+            server.send_text(pane, text)
+            server.send_key(pane, 'Enter')
+            server.screens[pane] = 'Do you want to proceed?\n1. Yes\n2. No'
+        with mock.patch.object(self.rt, 'send', side_effect=accepted), \
+             mock.patch.object(self.rt, 'submitted', return_value=False):
+            self.assertError('not_submitted', delivery.send, self.ctx, self.u.name, 'begin')
+        self.assertEqual(self.server.keys, [(self.u.pane_id, ('Enter',))])
+
     def test_dry_run_respects_existing_queue_and_does_not_enqueue(self):
         self.enqueue('first')
         self.server.screens[self.u.pane_id] = '> '

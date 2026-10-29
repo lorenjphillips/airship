@@ -302,7 +302,7 @@ class TestDelivery(InboxCase):
         with mock.patch.object(self.rt, "submitted", return_value=False):
             self.assertEqual(delivery.deliver_answers("planner", [d]), [])
         self.assertFalse(decisions.get(d.id).delivered)
-        self.assertEqual(self.server.keys[-1][1], ("Enter",))
+        self.assertEqual(self.server.keys, [])
         self.assertNotIn("Escape", [key for _, keys in self.server.keys for key in keys])
         self.assertEqual(delivery.deliver_answers("planner", [d]), [d.id])
         self.assertTrue(decisions.get(d.id).delivered)

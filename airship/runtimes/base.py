@@ -357,13 +357,12 @@ def _send(rt, server, pane, text, delay):
     state = _pane_state(row, pane)
     server.send_text(pane, text, paste=True, enter=False)
     util.sleep(delay)
-    for attempt in range(2):
-        server.send_key(pane, "Enter")
-        end = util.monotonic() + 5
-        while util.monotonic() < end:
-            if rt.submitted(server, pane, state, t0):
-                return
-            util.sleep(0.2)
+    server.send_key(pane, "Enter")
+    end = util.monotonic() + 5
+    while util.monotonic() < end:
+        if rt.submitted(server, pane, state, t0):
+            return
+        util.sleep(0.2)
     raise errors.not_ready("input was not submitted: " + screen.last_line(server.capture(pane)), "not_submitted")
 
 

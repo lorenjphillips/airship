@@ -169,9 +169,7 @@ def _emit(u, text, claimed, *, internal=False, draft=False):
                 return False
             util.sleep(min(0.1, end - util.monotonic()))
     if not submitted():
-        server.send_key(u.pane_id, "Enter")
-        if not submitted():
-            raise errors.not_ready("submit was not confirmed", "not_submitted")
+        raise errors.not_ready("submit was not confirmed", "not_submitted")
 
 
 def _send_internal(name, text, *, expected=None):

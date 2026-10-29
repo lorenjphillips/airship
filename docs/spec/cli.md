@@ -828,7 +828,7 @@ Omitting the name uses the role's framework template (with a suffix for repeated
 - Exactly one of `--text`, `--file F` (`-` = stdin), `--stdin`.
 - Not ready: exit 5 (`not_running`, `refreshing`, `starting`, `dialog_open`, `busy`, `draft_in_input`), unless `--queue`, which stores it in the unit's outbox (at most 20 entries, else 6 `outbox_full`) for the tick to deliver at the next ready point. A move lease always refuses with 5 `unit_moving`, including with `--queue`.
 - `--draft` types a bracketed paste without Return, through the same claim and ready gate. It returns `result: "drafted"`, performs no submission retry and cannot be combined with `--queue`. The user submits it in Terminal.
-- Normal delivery is a bracketed paste then Enter, confirmed within 5 s (one retry); unconfirmed exits 5 `not_submitted` and the text is left in the box (`runtimes.md` §10).
+- Normal delivery is a bracketed paste then one Enter, confirmed within 5 s. Return is never retried; unconfirmed exits 5 `not_submitted` and any remaining text is left in the box (`runtimes.md` §10).
 - Refused 6 `answer_forgery` if the text matches the forgery pattern (§4.2).
 - `data`: `{unit, result:"sent"|"queued"|"drafted", reason, bytes, message_id, status, revision}` (`reason` is the gate's reason when queued).
 

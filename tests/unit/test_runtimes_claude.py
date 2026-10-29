@@ -225,18 +225,32 @@ class TestClaude(_RuntimeTest):
         with self.assertRaises(errors.AirshipError):
             self.rt.import_session({"id": "one", "files": ["../../outside"]}, str(self.root), str(self.root))
 
-    def test_send_byte_exact_retry_and_failure(self):
+    def test_send_byte_exact_confirmation_and_failure(self):
         server = FakeServer()
         row = server.new_session("sample", ["claude"], cwd=str(self.root), tags={"unit": "sample"})
         text = "  leading\n\ntext ' quotes\ntrailing  "
-        with mock.patch.object(self.rt, "submitted", side_effect=[False] * 26 + [True]):
+        with mock.patch.object(self.rt, "submitted", side_effect=[False] * 5 + [True]):
             self.rt.send(server, row.pane_id, text)
         self.assertEqual(server.sent, [(row.pane_id, text)])
-        self.assertEqual(len(server.keys), 2)
+        self.assertEqual(len(server.keys), 1)
         with mock.patch.object(self.rt, "submitted", return_value=False):
             with self.assertRaises(errors.AirshipError) as cm:
                 self.rt.send(server, row.pane_id, text)
         self.assertEqual(cm.exception.code, "not_submitted")
+
+    def test_missing_submit_hook_never_confirms_a_following_dialog(self):
+        server = FakeServer()
+        row = server.new_session('sample', ['claude'], cwd=str(self.root), tags={'unit': 'sample'})
+        send_key = server.send_key
+        def accepted(pane, key):
+            send_key(pane, key)
+            server.screens[pane] = 'Do you want to proceed?\n❯ 1. Yes\n2. No\nEnter to confirm'
+        with mock.patch.object(server, 'send_key', side_effect=accepted), \
+             mock.patch.object(self.rt, 'submitted', return_value=False):
+            with self.assertRaises(errors.AirshipError) as caught:
+                self.rt.send(server, row.pane_id, 'begin')
+        self.assertEqual(caught.exception.code, 'not_submitted')
+        self.assertEqual(server.keys, [(row.pane_id, ('Enter',))])
 
     def test_submit_requires_new_hook(self):
         server = FakeServer()
