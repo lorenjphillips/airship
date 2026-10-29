@@ -42,6 +42,14 @@
   flags and config values are unchanged.
 - Busy Codex units no longer report `idle`: the live working indicator wins over an older
   completed turn.
+- The Mac app's sidebar is a file tree: lanes and agents sit indented under the session that
+  started them, collapsed with a count. Command lanes and finished lanes get native detail views,
+  and running agent lanes open as read-only Chat with an explicit Take over.
+- New (⌘N and the New menu) opens a draft Chat for every kind with kind, runtime, host, folder and
+  model choices; nothing starts until the first message is sent, and Terminal on a draft starts the
+  session without a message. The app never defaults into a running lane's worktree.
+- `start` refuses a folder inside a live unit's own worktree, naming that unit;
+  `--allow-shared-worktree` overrides it.
 
 ## 1.0.0
 
