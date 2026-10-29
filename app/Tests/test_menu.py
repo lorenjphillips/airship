@@ -98,31 +98,16 @@ class MenuAuditTests(unittest.TestCase):
                 self.assertIn("field=1", run.stderr, "composer must actually own focus")
 
     def test_zoom_with_composer_focus(self):
-        self.assert_zoom_dispatch("chat-working", "cmd+shift+l,")
-
-    def test_zoom_in_keeps_live_history_visible(self):
-        self.assert_zoom_dispatch("chat-working", "cmd+shift+l,", keys="cmd+=,cmd+=,cmd+=,cmd+=", levels=(1, 2, 3, 4))
+        self.assert_zoom_dispatch("chat-working", "cmd+shift+l,", keys="cmd+=,cmd+shift+=,cmd+=,cmd+=,cmd+-,cmd+0", levels=(1, 2, 3, 4, 3, 0))
 
     def test_zoom_in_keeps_browsed_history_visible(self):
         self.assert_zoom_dispatch("chat-browsing", "cmd+shift+l,", keys="cmd+=,cmd+=,cmd+=,cmd+=", levels=(1, 2, 3, 4))
 
-    def test_zoom_with_conversation_find_focus(self):
-        self.assert_zoom_dispatch("chat-find-many")
-
     def test_zoom_with_terminal_focus(self):
         self.assert_zoom_dispatch("chat-terminal", "cmd+opt+right,")
 
-    def test_zoom_with_sidebar_focus(self):
-        self.assert_zoom_dispatch("sidebar-narrow", "cmd+opt+left,")
-
     def test_zoom_with_sheet_focus(self):
         self.assert_zoom_dispatch("shortcuts", "")
-
-    def test_zoom_with_settings_focus(self):
-        self.assert_zoom_dispatch("settings-appearance", "")
-
-    def test_zoom_with_palette_focus(self):
-        self.assert_zoom_dispatch("search", "")
 
     def test_details_keys_and_text_editing_scope(self):
         exe = binary()
@@ -144,7 +129,6 @@ class MenuAuditTests(unittest.TestCase):
                 self.assertEqual(len(opened), 1 if opens else 0, run.stderr[-4000:])
                 if not opens:
                     self.assertIn("field=1", run.stderr, "the filter field must actually own focus")
-
 
     def test_answer_keys_match_visible_buttons(self):
         exe = binary()

@@ -165,7 +165,7 @@ struct RuntimeSignInView: View {
             header(model)
             activeFlow(model)
             if !loginBlocked, model.snapshot?.state == "signed_in", let target {
-                AButton("Restart session", kind: loginBlocked ? .primary : .secondary, size: .sm, help: "Resume this conversation with the signed-in account") {
+                AButton("Restart session", kind: .secondary, size: .sm, help: "Resume this conversation with the signed-in account") {
                     guard !store.mock else { return }
                     store.perform(["restart", target], host: host)
                 }

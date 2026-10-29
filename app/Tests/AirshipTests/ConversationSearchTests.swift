@@ -42,18 +42,14 @@ import SwiftUI
     }
 
     func testServerScalarRangesHighlightUnicodeExpansion() {
-        let hit = HistoryHit(host: "studio", unit: "planner", session_id: "synthetic", event_id: "one", snippet: "☀ Straße", ranges: [[2, 8]])
-        let rich = FindText.snippet(hit, query: "STRASSE")
-        XCTAssertEqual(String(rich.characters), hit.snippet)
-        XCTAssertEqual(rich.runs.filter { $0.swiftUI.underlineStyle != nil }.map { String(rich[$0.range].characters) }, ["Straße"])
-        XCTAssertEqual(rich.runs.first { $0.swiftUI.underlineStyle != nil }?.swiftUI.underlineStyle, .single)
-    }
-    func testServerScalarRangesAccountForEmojiAndCombiningScalars() {
-        let hit = HistoryHit(host: "studio", unit: "planner", session_id: "synthetic", event_id: "two",
-                             snippet: "😀 e\u{301} Straße!", ranges: [[5, 11]])
-        let rich = FindText.snippet(hit, query: "STRASSE")
-        XCTAssertEqual(String(rich.characters), hit.snippet)
-        XCTAssertEqual(rich.runs.filter { $0.swiftUI.underlineStyle != nil }.map { String(rich[$0.range].characters) }, ["Straße"])
+        for (snippet, range) in [("☀ Straße", [2, 8]), ("😀 e\u{301} Straße!", [5, 11])] {
+            let hit = HistoryHit(host: "studio", unit: "planner", session_id: "synthetic", event_id: "one",
+                                 snippet: snippet, ranges: [range])
+            let rich = FindText.snippet(hit, query: "STRASSE")
+            XCTAssertEqual(String(rich.characters), hit.snippet)
+            XCTAssertEqual(rich.runs.filter { $0.swiftUI.underlineStyle != nil }.map { String(rich[$0.range].characters) }, ["Straße"])
+            XCTAssertEqual(rich.runs.first { $0.swiftUI.underlineStyle != nil }?.swiftUI.underlineStyle, .single)
+        }
     }
 
     func testMalformedServerRangesDoNotHighlightUnrelatedText() {

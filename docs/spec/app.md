@@ -866,22 +866,19 @@ no-match and failure states. Failures show recovery text, copyable CLI argv and 
 `chat-slash-empty`, `chat-slash-filtered`, `chat-slash-long`, `chat-slash-terminal`,
 `chat-slash-failure`, `chat-slash-loading`, `chat-slash-hint`. Render both sizes and contrasts and all ten themes.
 
-Dialog compactness is a shared control rule, including decisions and recovery: content determines
-height; labels stay on one line when they fit and wrap without truncating the answer. Small
-keycaps, minimal padding and one quiet footer keep Chat visible. The outer approval region is
-the only scrolling container above the pinned composer. Successful choices clear Chat and Needs
-You immediately; full feed frames reconcile blocked state and invalidate pending dialog reads.
-Reads retain a matching visible card instead of flashing it away.
+Decisions and recovery share the content-sized, untruncated rows, compact keycaps/footer and
+single outer approval scroller in [design/system.md §13](../design/system.md#13-native-conversation-surface).
+Successful choices clear Chat and Needs You immediately; full frames reconcile blocked state and
+invalidate pending reads. Reads keep a matching visible card.
 
-Configured/remembered New launches do not wait for model-menu reads. Runtime fallback uses cached
-rosters or concurrent models/defaults reads; existing-chat transcript loading is independent of
-roster loading. The returned unit seeds the sidebar immediately and queued New is guarded
-synchronously. SessionLaunch retains timestamps for New, config, roster, start, Chat and first
-idle observation for synthetic timing audits.
+Configured/remembered New launches bypass model-menu reads; fallback uses cached rosters or
+concurrent models/defaults reads. Existing Chat loads independently. Guard queued New synchronously
+and seed the sidebar immediately from its result. SessionLaunch records New/config/roster/start/Chat/
+first-idle timestamps for synthetic audits.
 
-Pending creation/failure uses a finite viewport boundary and vertically scrollable SessionBar;
-a long attempted command cannot enlarge the native split view or hide the sidebar. New closes
-the previous transcript follower before awaiting launch. Fresh-session previews use empty history.
+Pending creation/failure has a finite viewport and vertically scrolling SessionBar; long commands
+must not enlarge the split view or hide the sidebar. New closes the old follower before awaiting
+launch. Fresh-session previews use empty history.
 
 ### Durable conversation drafts and queued sends
 

@@ -826,18 +826,15 @@ same anchored surface. Errors use ErrorBlock with hint, copyable command and Ret
 are prompt placeholders, never an extra caption row. Inspect popup, composer, toolbar and sidebar in
 normal and Increase Contrast at both window sizes. Controls states includes a synthetic command row.
 
-Dialog compactness is a shared control rule, including decisions and recovery: content determines
-height; labels stay on one line when they fit and wrap without truncating the answer. Small
-keycaps, minimal padding and one quiet footer keep Chat visible. The outer approval region is
-the only scrolling container above the pinned composer. Successful choices clear Chat and Needs
-You immediately; full feed frames reconcile blocked state and invalidate pending dialog reads.
-Reads retain a matching visible card instead of flashing it away.
+Decisions and recovery use §13's content-sized, untruncated answer rows, compact keycaps/footer and
+single outer approval scroller. Choice/feed reconciliation follows
+[app.md](../spec/app.md#composer-commands-and-skills): clear both surfaces immediately, invalidate stale
+reads and keep a matching card while reading.
 
-Configured/remembered New launches do not wait for model-menu reads. Runtime fallback uses cached
-rosters or concurrent models/defaults reads; existing-chat transcript loading is independent of
-roster loading. The returned unit seeds the sidebar immediately and queued New is guarded
-synchronously. SessionLaunch retains timestamps for New, config, roster, start, Chat and first
-idle observation for synthetic timing audits.
+New launch ordering and synthetic timestamps follow
+[app.md](../spec/app.md#composer-commands-and-skills): no model-menu wait for configured/remembered
+launches, cached or concurrent fallback reads, independent Chat loading, immediate sidebar seeding
+and a synchronous queued-New guard.
 
 Recommended answer rows retain their accent boundary under Increase Contrast; other rows use
 `borderStrong`. A completed answer may suppress one status frame already in flight, then requests
@@ -865,8 +862,8 @@ Increase Contrast keeps the same semantic tokens and boundaries. Controls states
 Interrupt and queue edit. Synthetic chat-draft-a/b, chat-interrupt-working/landed/failed and
 chat-queue-1/3/many cover the feature at both sizes and contrasts.
 
-Delivered queue ids acknowledged in the native transcript are retained in the conversation’s local
-preferences, so paging, bounded history eviction and relaunch do not resurface delivered queue rows.
+Retain acknowledged queue IDs in conversation preferences across paging, eviction and relaunch
+([app.md](../spec/app.md#durable-conversation-drafts-and-queued-sends)).
 
 ## 17. Composer attachments
 
@@ -886,7 +883,7 @@ area with message/hint/copy command, and failed files remain in the draft. All t
 Increase Contrast use identical geometry. Controls-states includes an attachment specimen.
 Preview `chat-attach-empty/file/many/failed/unsupported/queued/uploading/sent/range` at both sizes.
 
-## 17. Conversation find and history search
+## 18. Conversation find and history search
 
 Conversation find sits immediately below the unified toolbar inside the existing detail column.
 All find and search geometry scales through `Space`; text uses `.appSystem` or `textStyle`,

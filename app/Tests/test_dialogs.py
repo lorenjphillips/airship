@@ -10,14 +10,22 @@ APP = Path(__file__).resolve().parents[1]
 
 
 class DialogRegression(unittest.TestCase):
-    def test_production_state_and_launch(self):
+    def test_production_dialogs_launch_and_attachments(self):
         with tempfile.TemporaryDirectory(prefix="airship-dialog-harness-") as temporary:
             root = Path(temporary)
             sources = root / "Sources/Airship"
             shutil.copytree(APP / "Sources/Airship", sources, symlinks=False)
             launcher = sources / "AirshipApp.swift"
             launcher.write_text(launcher.read_text().replace("@main enum Launcher", "enum Launcher"))
-            shutil.copy2(APP / "Tests/DialogHarness.swift", sources / "DialogHarness.swift")
+            for name in ("DialogHarness", "AttachmentHarness"):
+                source = (APP / "Tests" / (name + ".swift")).read_text()
+                (sources / (name + ".swift")).write_text(source.replace("@main struct", "struct"))
+            (sources / "RegressionHarness.swift").write_text(
+                "@main struct RegressionHarness {\n"
+                "    @MainActor static func main() async throws {\n"
+                "        try await DialogHarness.main()\n"
+                "        try await AttachmentHarness.main()\n"
+                "    }\n}\n")
             package = (APP / "Package.swift").read_text()
             package = package[:package.index('        .testTarget(')] + '    ]\n)\n'
             (root / "Package.swift").write_text(package)

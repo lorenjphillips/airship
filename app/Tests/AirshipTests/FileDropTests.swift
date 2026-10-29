@@ -45,12 +45,6 @@ final class FileDropTests: XCTestCase {
         addTeardownBlock { NotificationCenter.default.removeObserver(observer) }
         return observer
     }
-    func testMentionsPreserveDraftAndPathBoundaries() {
-        XCTAssertEqual(DropPaths.mentioning(paths, in: "Review"), "Review @\"/tmp/design notes.txt\" @\"/tmp/source folder\" ")
-        XCTAssertEqual(DropPaths.mentioning(["/tmp/a\"b\nc"], in: ""), "@\"/tmp/a\\\"b\\nc\" ")
-        XCTAssertEqual(DropPaths.mentioning(["/tmp/x"], in: "Draft\n"), "Draft\n@\"/tmp/x\" ")
-        XCTAssertEqual(DropPaths.mentioning([], in: "Draft"), "Draft")
-    }
     @MainActor func testChatFilesStageAttachmentsWithoutCLIOrPathMentions() async throws {
         let fixture = try files()
         for local in [true, false] {
@@ -132,7 +126,7 @@ final class FileDropTests: XCTestCase {
         s.chat.draft = "Review"
         var pasted: String?
         _ = observePaste { pasted = $0 }
-        runner.reply = .success(.object(["paths": .array([.string("/uploads/notes"), .string("/uploads/source")])]))
+        runner.reply = .success(.object(["paths": .array([.string("/uploads/notes with spaces"), .string("/uploads/source")])]))
         runner.duringRun = {
             XCTAssertEqual(s.chat.draft, "Review")
             XCTAssertNil(pasted)
@@ -140,7 +134,7 @@ final class FileDropTests: XCTestCase {
         }
         await s.insertFiles(urls, target: target, destination: .terminal)
         XCTAssertEqual(runner.calls, [CLIArgs.full(["upload"] + paths, host: target.host)])
-        XCTAssertEqual(pasted, DropPaths.typed(["/uploads/notes", "/uploads/source"]))
+        XCTAssertEqual(pasted, "/uploads/notes\\ with\\ spaces /uploads/source ")
         XCTAssertEqual(s.chat.draft, "Review")
         XCTAssertFalse(s.fileTransfers[target.id]?.busy == true)
     }
@@ -210,17 +204,6 @@ final class FileDropTests: XCTestCase {
         XCTAssertEqual(s.fileTransfers[target.id]?.copyLabel, "Copy paths")
         s.openTerminal(target.host, target.target)
         XCTAssertEqual(s.chat.draft, "Original draft")
-    }
-    @MainActor func testTerminalUsesReturnedRemotePathsAndExistingPasteNotification() async {
-        let (s, runner, target) = store(local: false)
-        defer { s.shutdown() }
-        s.terminalModes[target.id] = true
-        runner.reply = .success(.object(["paths": .array([.string("/uploads/item with spaces")])]))
-        var pasted: String?
-        _ = observePaste { pasted = $0 }
-        await s.insertFiles([urls[0]], target: target, destination: .terminal)
-        XCTAssertEqual(pasted, "/uploads/item\\ with\\ spaces ")
-        XCTAssertTrue(s.chat.draft.isEmpty)
     }
     @MainActor func testModeChangeDuringUploadDoesNotPasteIntoHiddenTerminal() async {
         let (s, runner, target) = store(local: false)

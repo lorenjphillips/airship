@@ -144,8 +144,8 @@ Review at least two render/critique/fix rounds, including sidebar and toolbar cr
 
 `python3.12 Tests/test_dialogs.py` compiles production Store, ChatSession and SessionLaunch with a
 synthetic entrypoint and injected CLI, without XCTest, services, real runtime sessions or accounts.
-It covers answer/feed reconciliation, late reads, duplicate New and optional roster latency, and
-writes `.renders/timings-swift.json`. The 400 ms roster in that timing fixture is simulated.
+One build covers dialog/feed reconciliation, late reads, duplicate New, attachment routing and
+optional roster ordering; suspended replies replace timing sleeps. It writes `.renders/timings-swift.json`.
 
 Fresh-session screens use the empty transcript fixture. The recovered-login fixture timestamps
 the block before synthetic sign-in completion, so it must show Restart session, not Sign in.

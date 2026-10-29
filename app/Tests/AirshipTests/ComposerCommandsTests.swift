@@ -13,19 +13,23 @@ final class ComposerCommandsTests: XCTestCase {
         let skill = ComposerCommand(name: "check", description: "Check", invocation: "$check")
         XCTAssertEqual(ComposerMatch.nativeText("/check  FILE=\"a b\"\nmore", command: skill), "$check  FILE=\"a b\"\nmore")
     }
-    @MainActor func testMockDiscoveryAndInvalidation() async {
-        let store = AirshipStore(env: ["AIRSHIP_MOCK": "1"])
+    @MainActor func testDiscoveryAndInvalidation() async {
+        let cli = MockCLI(fixtures: nil)
+        cli.useChatResponse("unit-commands", .success(.object(["commands": .array([
+            .object(["name": .string("review"), "behavior": .string("send")])
+        ])])))
+        let store = AirshipStore(env: [:], runner: cli)
         let commands = ComposerCommands()
         let target = TermTarget(host: "box-a", target: "planner", title: "planner")
         await commands.load(target, identity: "first", store: store)
         XCTAssertFalse(commands.loading)
         XCTAssertTrue(commands.isReady(for: "first"))
         XCTAssertFalse(commands.isReady(for: "other-runtime"))
-        XCTAssertEqual(commands.rows, ComposerCommands.examples)
+        XCTAssertEqual(commands.rows.map(\.name), ["review"])
         commands.invalidate("changed-cwd")
         XCTAssertTrue(commands.rows.isEmpty)
         XCTAssertFalse(commands.ready)
-        store.commandPreview = "failure"
+        cli.useChatResponse("unit-commands", .local("unreachable", "Host unavailable", hint: "Retry discovery"))
         await commands.load(target, identity: "changed-cwd", store: store)
         XCTAssertNotNil(commands.failure)
         XCTAssertFalse(commands.ready)

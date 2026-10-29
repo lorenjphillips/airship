@@ -18,19 +18,6 @@ struct FileTransfer {
     var copyLabel = "Copy command"
 }
 
-extension DropPaths {
-    /// Mentions remain readable and preserve spaces, quotes and line breaks as one path.
-    static func mentioning(_ paths: [String], in draft: String) -> String {
-        guard !paths.isEmpty else { return draft }
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.withoutEscapingSlashes]
-        let mentions = paths.map { path in
-            "@" + String(data: try! encoder.encode(path), encoding: .utf8)!
-        }.joined(separator: " ")
-        return draft + (draft.isEmpty || draft.last?.isWhitespace == true ? "" : " ") + mentions + " "
-    }
-}
-
 extension AirshipStore {
     func insertFiles(_ urls: [URL], target: TermTarget, destination: FileDestination) async {
         if destination == .chat { chat.attachFiles(urls, target: target, store: self); return }
@@ -75,7 +62,7 @@ extension AirshipStore {
             return
         }
         NotificationCenter.default.post(name: .airshipPasteTerminal, object: DropPaths.typed(paths))
-        fileTransfers[target.id] = FileTransfer(message: "\(paths.count) item\(paths.count == 1 ? "" : "s") added to \(destination == .chat ? "message" : "Terminal")")
+        fileTransfers[target.id] = FileTransfer(message: "\(paths.count) item\(paths.count == 1 ? "" : "s") added to Terminal")
         NotificationCenter.default.post(name: .airshipFocusTerminal, object: nil)
     }
 }
