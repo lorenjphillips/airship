@@ -137,7 +137,7 @@ A controller that receives a remote envelope with a different `schema` major exi
 | 2 | `usage` | Bad flags or values, missing confirmation phrase, invalid effort or ctx limit, field too long, no TTY for `attach`. | fix the call |
 | 3 | `no_capacity` | No host can take the unit now. `details.hosts` gives a reason per host. Nothing was changed. | later, or another host |
 | 4 | `not_found` | Unit, host, pane, decision, move or history id does not exist. | no |
-| 5 | `not_ready` | Busy, dialog open, draft in input, not running, submit not confirmed, unit leased by a move, decision moving, wait timeout, move cancelled. Nothing was changed. | **yes** |
+| 5 | `not_ready` | Busy, dialog open, draft in input, not running, submit not confirmed, unit leased by a move, decision moving, wait timeout, move cancelled. An unconfirmed dialog may have received its one Enter; inspect before acting again. | **yes** |
 | 6 | `refused` | Policy said no: operator-only, lane asking, ask cap, answer forgery, unmanaged pane, permission exceeds host, role needs unattended, role not accepted by host, move preflight fail, version skew. | only after the remedy |
 | 7 | `unreachable` | A host could not be reached (before any change). | yes |
 | 8 | `partial` | Fan-out or multi-target command where some hosts or units failed. `data` holds what succeeded; `error.details` lists failures. Also config pushes that left hosts stale, and evacuate with mixed results. | the failed part |
@@ -158,7 +158,7 @@ Each code belongs to exactly one kind. Tests assert the mapping.
 |---|---|
 | `usage` | `bad_args`, `confirmation_required`, `operator_flag_required`, `as_required`, `invalid_effort`, `invalid_ctx_limit`, `invalid_name`, `invalid_ref`, `reserved_name`, `field_too_long`, `no_tty`, `unknown_key`, `invalid_value`, `role_requires_reparent`, `stub_disabled`, `config_invalid`, `config_version`, `upload_source_missing`, `invalid_provider` |
 | `not_found` | `unit_not_found`, `host_not_found`, `pane_not_found`, `decision_not_found`, `move_not_found`, `history_not_found`, `role_not_found`, `tier_not_found`, `runtime_not_installed`, `provider_not_found` |
-| `not_ready` | `busy`, `dialog_open`, `draft_in_input`, `not_running`, `not_submitted`, `starting`, `refreshing`, `unit_moving`, `decision_moving`, `idle_timeout`, `blocked_wait`, `move_cancelled`, `dialog_changed`, `timeout`, `not_answered`, `sign_in_changed` |
+| `not_ready` | `busy`, `dialog_open`, `draft_in_input`, `not_running`, `not_submitted`, `starting`, `refreshing`, `unit_moving`, `decision_moving`, `idle_timeout`, `blocked_wait`, `move_cancelled`, `dialog_changed`, `dialog_closed`, `dialog_unconfirmed`, `dialog_unanswerable`, `timeout`, `not_answered`, `sign_in_changed` |
 | `refused` | `operator_only`, `lane_cannot_ask`, `ask_cap`, `ask_cap_host`, `answer_forgery`, `outbox_full`, `not_managed`, `not_adoptable`, `permissions_exceed_host`, `needs_unattended`, `requirement_missing`, `role_refused`, `role_not_accepted`, `preflight_failed`, `single_host`, `past_freeze`, `nested_attach`, `protected_key`, `not_controller`, `version_skew`, `runtime_logged_out`, `exec_outside_runner`, `already_exists`, `already_answered`, `no_refresh_cap`, `host_has_units`, `units_running`, `upload_too_large`, `sign_in_unsupported`, `provider_unsupported`, `provider_key_missing`, `provider_secret_unavailable`, `provider_in_use`, `provider_request_failed`, `provider_unavailable` |
 | `no_capacity` | `no_capacity` |
 | `unreachable` | `unreachable` |
@@ -816,7 +816,17 @@ Omitting the name uses the role's framework template (with a suffix for repeated
 
 **`answer --accept-all`** — accept the recommendation on every open decision on the target hosts, or only `--ids`, or only one `--asker`. `data`: `{answered:[id], skipped:[{id, reason}]}`; exit 8 if some failed.
 
-**`dialog <target> --choose N --fingerprint F`** — operator only. Re-captures the screen; types digit N (no Enter) only if the live dialog's fingerprint still equals F, else 5 `dialog_changed`. Confirms the dialog cleared within 3 s, else exit 1 with the screen tail. An `other` row needs an in-place adopt first (6 `not_managed`). `data`: `{unit, chose:N, option, cleared:true}`.
+**`dialog <target> --choose N --fingerprint F`** — operator only. Re-captures before every key,
+checks the fingerprint, navigates from the live highlighted row through the runtime adapter, and
+sends one Enter. Never types a digit. Confirms closure within 3 s; persists a pane/session-scoped
+receipt so the same choice retried after closure succeeds without input. Closure before submission
+without a matching receipt exits 5 `dialog_closed`; a different live fingerprint exits 5
+`dialog_changed`; no supported highlighted menu exits 5 `dialog_unanswerable`; unconfirmed
+submission exits 5 `dialog_unconfirmed`. An unconfirmed Enter is observed on retry, never resent.
+These errors include a read/attach recovery hint. A different choice after closure cannot reuse
+a receipt. An `other` row needs an in-place adopt first (6 `not_managed`).
+`data`: `{unit, result:"chosen", chose:N, option, cleared:true}`. Dry-run validates without input or receipts.
+
 
 ### 6.9 Move
 

@@ -201,6 +201,8 @@ class Claude:
         b = _dialogs.detect(_common._screen(pv))
         if b:
             return b
+        if screen.composer_visible(_common._screen(pv)):
+            return None
         record = self._record(pv)
         if state.get("blocked") and state.get("state") == "waiting" and state.get("notify_type") not in ("idle_prompt", "auth_success"):
             value = state["blocked"]
@@ -209,6 +211,9 @@ class Claude:
             text = str(record.get("waitingFor") or "Waiting for input")
             return _common._blocked("question" if "question" in text.lower() else "permission", text, source="session")
         return None
+
+    def dialog_key(self, pv: PaneView, choice: int) -> str | None:
+        return _dialogs.choose_key(_common._screen(pv), choice)
 
     def idle_reason(self, obs: Observation, pv: PaneView) -> str:
         return _common._gate(self, obs, pv)
@@ -367,7 +372,7 @@ class Claude:
             activity, reason, active = "needs_you", b.text, False
         elif hook == "working" or (hook not in ("idle", "waiting") and native == "busy"):
             activity, reason, active = "working", "", True
-        elif hook == "waiting" and state.get("notify_type") not in ("idle_prompt", "auth_success"):
+        elif hook == "waiting" and not screen.composer_visible(frame) and state.get("notify_type") not in ("idle_prompt", "auth_success"):
             b = _common._blocked("permission", state.get("last_message") or "Waiting for input", source="hook")
             activity, reason, active = "needs_you", b.text, False
         elif not native and hook not in ("idle", "waiting") and (screen.busy_hint(frame) or _common._recent(pv, state)):

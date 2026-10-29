@@ -32,7 +32,7 @@ Mock chat only reads generated fixtures. Retain at most 400 prepared events, rep
 markdown only on content changes. Use LazyVStack, cursor paging and Jump to latest; no transcript timer.
 The composer reuses SessionBar chips and freezes replacement before send. Feed blocked state reads
 `dialog` and answers through the existing fingerprint path. Shared dialog/decision options are vertical
-`AChoiceRow`s: full width, two lines plus full-text help, number keycaps, primary recommendation/first
+`AChoiceRow`s: full width, content-sized single-line labels that wrap only when needed, full-text help, compact number keycaps, primary recommendation/first
 choice and destructive negative text. Keep Open Terminal separate as a quiet link. Bound approval/error
 scrolling so the composer stays visible; no newline hint caption or empty hint row below it. Dialog keys
 live in the catalog and yield to fields/sidebar/terminal/sheets; Escape returns to the composer. Use token colors and contrast-aware borders.
@@ -79,3 +79,25 @@ Complete `/name `, then send the native invocation through ChatSession and the e
 Interactive entries switch to Terminal on Send; keep errors and failed drafts recoverable there.
 Local popup keys live in the shortcut catalog and Conversation reference. Preview `chat-slash-*`
 uses synthetic rows only, including empty/loading/failure. Render all themes and both contrasts.
+
+Dialog compactness is a shared control rule, including decisions and recovery: content determines
+height; labels stay on one line when they fit and wrap without truncating the answer. Small
+keycaps, minimal padding and one quiet footer keep Chat visible. The outer approval region is
+the only scrolling container above the pinned composer. Successful choices clear Chat and Needs
+You immediately; full feed frames reconcile blocked state and invalidate pending dialog reads.
+Reads retain a matching visible card instead of flashing it away.
+
+Configured/remembered New launches do not wait for model-menu reads. Runtime fallback uses cached
+rosters or concurrent models/defaults reads; existing-chat transcript loading is independent of
+roster loading. The returned unit seeds the sidebar immediately and queued New is guarded
+synchronously. SessionLaunch retains timestamps for New, config, roster, start, Chat and first
+idle observation for synthetic timing audits.
+
+Dialog regressions without XCTest: `python3.12 Tests/test_dialogs.py` builds the production app
+with a synthetic entrypoint under the shared Swift lock. Keep its injected-CLI paths isolated.
+Do not retain an indefinite answered-fingerprint tombstone: consume a stale-frame fence once,
+request fresh status and allow later blocks to surface.
+
+The pending SessionWorkspace owns a finite GeometryReader viewport and vertical ScrollView.
+Long inline launch errors must wrap inside the proposed detail width instead of expanding the
+native split view's ideal height. New closes the old transcript follower synchronously.

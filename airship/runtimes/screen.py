@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 
+_DIALOG_HINT = re.compile(r"\b(?:esc\s+(?:to |quit|cancel)|enter\s+(?:to |continue|confirm|select)|return\s+(?:to |confirm|select)|to navigate questions|Type your answer)", re.I)
 _SGR = re.compile(r"\x1b\[([0-9;:]*)m|\x1b\[[0-9;?]*[A-Za-z]")
 
 
@@ -37,7 +38,7 @@ def input_draft(screen: str) -> str:
         s = undimmed(line).strip().strip("│").strip()
         if s[:1] in ("›", "❯", ">"):
             text = s[1:].strip()
-            if re.match(r"\d+[.)]\s", text) and "esc to cancel" in tail.lower() and len(options(tail)) > 1:
+            if re.match(r"\d+[.)]\s", text) and menu_region(dialog_lines(screen)):
                 return ""
             return text
     return ""
@@ -72,3 +73,68 @@ def options(screen: str) -> list[str]:
         if m:
             out.append(m[1].strip())
     return out
+
+
+def dialog_lines(screen: str) -> list[str]:
+    """Visible bottom region, excluding terminal rules and box furniture."""
+    lines = []
+    for raw in _SGR.sub("", screen).splitlines():
+        line = raw.strip().strip("│┃║╭╮╰╯┌┐└┘ ").strip()
+        if line and (any(c.isalnum() for c in line) or line[:1] in ("❯", "›", ">")):
+            lines.append(line)
+    return lines[-24:]
+
+
+def composer_visible(frame: str) -> bool:
+    # A numbered highlighted answer is a menu cursor, never a composer.
+    lines = dialog_lines(frame)
+    selected = max((i for i, line in enumerate(lines) if re.match(r"^[❯›>]\s*\d+[.)]\s", line)), default=-1)
+    return any(i > selected and line[:1] in ("❯", "›", ">") and not re.match(r"\d+[.)]\s", line[1:].strip())
+               for i, line in enumerate(lines) if i >= len(lines) - 5)
+
+
+def menu_region(lines: list[str]) -> list[str]:
+    """Require a selected numbered menu at the live bottom, not a quoted transcript."""
+    selected = [i for i, line in enumerate(lines) if re.match(r"^[❯›>]\s*\d+[.)]\s", line)]
+    if not selected or composer_visible("\n".join(lines)):
+        return []
+    start = next((i for i in range(selected[-1], -1, -1)
+                  if re.match(r"^(?:[❯›>]\s*)?1[.)]\s", lines[i])), None)
+    if start is None:
+        return []
+    end = next((i for i in range(selected[-1] + 1, len(lines))
+                if _DIALOG_HINT.search(lines[i])
+                and not re.match(r"^(?:[❯›>]\s*)?\d+[.)]\s", lines[i])), len(lines))
+    footer = lines[end:]
+    ordinals = [int(m[1]) for line in lines[start:end]
+                if (m := re.match(r"^(?:[❯›>]\s*)?(\d+)[.)]\s", line))]
+    if len(ordinals) < 2 or ordinals != list(range(1, len(ordinals) + 1)) or len(footer) > 3:
+        return []
+    if footer and not all(_DIALOG_HINT.search(l) for l in footer):
+        return []
+    # A question/command immediately above the options belongs to this menu.
+    return lines[max(0, start - 4):]
+
+
+def dialog_options(region: list[str]) -> list[str]:
+    out = []
+    for line in region:
+        match = re.match(r"^(?:[❯›>]\s*)?\d+[.)]\s+(.+)", line)
+        if match:
+            out.append(match[1])
+        elif out:
+            if _DIALOG_HINT.search(line):
+                break
+            out[-1] += " " + line
+    return out
+
+
+def dialog_key(frame: str, choice: int) -> str | None:
+    """One navigation key from the current highlight; never emit a printable digit."""
+    region = menu_region(dialog_lines(frame))
+    for line in region:
+        match = re.match(r"^[❯›>]\s*(\d+)[.)]\s", line)
+        if match:
+            selected = int(match[1])
+            return "Enter" if selected == choice else "Down" if selected < choice else "Up"
+    return None

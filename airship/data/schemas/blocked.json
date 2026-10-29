@@ -85,6 +85,13 @@
           ],
           "maxLength": 4000,
           "description": "Terminal diagnostic output, separate from the human dialog text; show only on request."
+        },
+        "result": {
+          "type": "string",
+          "enum": [
+            "chosen"
+          ],
+          "description": "Choice accepted and its dialog closed; also returned for a matching receipt on retry."
         }
       }
     }

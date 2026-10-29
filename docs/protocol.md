@@ -107,7 +107,7 @@ Schema: `airship schema event`.
 | 2 | `usage` | bad flags or values, missing confirmation phrase, invalid effort or ctx limit, field too long, no TTY for `attach` | fix the call |
 | 3 | `no_capacity` | no host can take the unit; `details.hosts` gives a reason per host; nothing changed | later |
 | 4 | `not_found` | unit, host, pane, decision, move, history id, role or tier does not exist | no |
-| 5 | `not_ready` | busy, dialog, draft, not running, not submitted, leased by a move, decision moving, wait timeout; nothing changed | **yes** |
+| 5 | `not_ready` | busy, dialog, draft, not running, not submitted, leased by a move, decision moving, wait timeout; unconfirmed dialog input requires inspection | **yes** |
 | 6 | `refused` | policy said no (operator-only, lane asking, ask cap, answer forgery, unmanaged pane, permissions, preflight fail, version skew) | after the remedy |
 | 7 | `unreachable` | a host could not be reached, before any change | yes |
 | 8 | `partial` | fan-out or multi-target with mixed results; `data` holds what succeeded | the failed part |
@@ -125,7 +125,7 @@ fields `x-exit`, `x-codes`, `x-warnings`):
 |---|---|
 | `usage` | `bad_args` `confirmation_required` `operator_flag_required` `as_required` `invalid_effort` `invalid_ctx_limit` `invalid_name` `invalid_ref` `reserved_name` `field_too_long` `no_tty` `unknown_key` `invalid_value` `role_requires_reparent` `stub_disabled` `config_invalid` `config_version` `upload_source_missing` `invalid_provider` |
 | `not_found` | `unit_not_found` `host_not_found` `pane_not_found` `decision_not_found` `move_not_found` `history_not_found` `role_not_found` `tier_not_found` `runtime_not_installed` `provider_not_found` |
-| `not_ready` | `busy` `dialog_open` `draft_in_input` `not_running` `not_submitted` `starting` `refreshing` `unit_moving` `decision_moving` `idle_timeout` `blocked_wait` `move_cancelled` `dialog_changed` `timeout` `not_answered` `sign_in_changed` |
+| `not_ready` | `busy` `dialog_open` `draft_in_input` `not_running` `not_submitted` `starting` `refreshing` `unit_moving` `decision_moving` `idle_timeout` `blocked_wait` `move_cancelled` `dialog_changed`, `dialog_closed`, `dialog_unconfirmed`, `dialog_unanswerable` `timeout` `not_answered` `sign_in_changed` |
 | `refused` | `operator_only` `lane_cannot_ask` `ask_cap` `ask_cap_host` `answer_forgery` `outbox_full` `not_managed` `not_adoptable` `permissions_exceed_host` `needs_unattended` `requirement_missing` `role_refused` `role_not_accepted` `preflight_failed` `single_host` `past_freeze` `nested_attach` `protected_key` `not_controller` `version_skew` `runtime_logged_out` `exec_outside_runner` `already_exists` `already_answered` `no_refresh_cap` `host_has_units` `units_running` `upload_too_large` `sign_in_unsupported` `provider_unsupported` `provider_key_missing` `provider_secret_unavailable` `provider_in_use` `provider_request_failed` `provider_unavailable` |
 | `no_capacity` | `no_capacity` |
 | `unreachable` | `unreachable` |
@@ -252,7 +252,7 @@ the schema in `output_schema`.
 | `wait` | `unit` | `{unit, until, met, activity, waited_s}` (timeout: exit 5 with `met:false`) |
 | `history ls` | `history` | `{records:[history]}`, newest first |
 | `decisions ls` / `get` | `decision` | `{decisions:[decision]}` (oldest first) / `{decision}` |
-| `dialog` | `blocked` | `{unit, blocked}` (with `--choose`: `{unit, chose, option, cleared}`) |
+| `dialog` | `blocked` | `{unit?, blocked, screen_tail}` (with `--choose`: `{unit, result:"chosen", chose, option, cleared:true}`) |
 | `doctor` | `check` | `{verdict, checks[]}` |
 | `host check` | `check` | `{hosts:{<id>:{verdict, checks[]}}}` |
 | `framework validate` | `check` | `{identity, verdict, checks[]}` |
@@ -491,3 +491,11 @@ names, hints, sources, groups, behavior and native invocations. Replace only the
 command prefix with `invocation`, retaining the argument suffix exactly, before ordinary `send`.
 For `terminal` commands, switch to Terminal and call `send --draft --text` through the same ready
 gate. The user submits in the TUI. Never submit a second Return to confirm a picker command.
+
+Dialog choices use adapter navigation and a single Enter, with a fresh fingerprint check before
+each key. A pane/session-scoped receipt makes a retry after confirmed closure succeed without
+input. `dialog_closed` means another actor closed it before this choice could be confirmed;
+`dialog_changed` means another dialog is live; `dialog_unanswerable` requires Terminal;
+`dialog_unconfirmed` requires observation, without automatic input retry. All are `not_ready` (5).
+Clients clear matching cards immediately on success or observed closure and reconcile with full
+status frames; notification history is not the source of a live card.

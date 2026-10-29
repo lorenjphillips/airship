@@ -20,13 +20,13 @@ struct AChoiceRow: View {
 
     private var control: some View {
         Button(action: action) {
-            HStack(alignment: .top, spacing: 10) {
-                if let cap = number.map(String.init) ?? key { KeyCap(cap).frame(minWidth: 20).padding(.top, 1) }
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                if let cap = number.map(String.init) ?? key { KeyCap(cap, compact: true).frame(minWidth: 16) }
                 Text(label).font(.system(size: 13, weight: primary ? .medium : .regular))
-                    .lineLimit(2).multilineTextAlignment(.leading)
+                    .lineLimit(nil).multilineTextAlignment(.leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
-            }.padding(.horizontal, 10).padding(.vertical, 8).frame(minHeight: 36)
+            }.padding(.horizontal, 8).padding(.vertical, 4).frame(minHeight: 28)
         }
         .buttonStyle(AChoiceStyle(primary: primary, destructive: destructive))
         .focusEffectDisabled().focusRing(focused || focus?.wrappedValue == focusValue || preview == .focus, radius: Radius.r2)
@@ -53,7 +53,7 @@ struct AChoiceStyle: ButtonStyle {
             .foregroundStyle(!enabled ? P.text3 : destructive ? P.badFg : P.text)
             .background(pressed ? P.active : hovering ? (destructive ? P.badSoft : P.hover) : primary && enabled ? P.accentSoft : P.inset,
                         in: RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
-            .stroked(increased ? P.borderStrong : primary && enabled ? P.accent : P.border, radius: Radius.r2)
+            .stroked(primary && enabled ? P.accent : increased ? P.borderStrong : P.border, radius: Radius.r2)
             .contentShape(RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
             .onHover { hover = $0 }.animation(Motion.hover, value: hover)
     }

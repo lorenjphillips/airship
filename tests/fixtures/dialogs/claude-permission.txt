@@ -1,0 +1,10 @@
+⏺ I will inspect the workspace.
+╭────────────────────────────────────────────╮
+│ Read(src/sample.py)                        │
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+Do you want to proceed?
+❯ 1. Yes
+  2. Yes, allow reading from this project
+  3. Yes, and switch to auto mode
+  4. No
+Enter to confirm · Esc to cancel

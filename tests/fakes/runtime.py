@@ -167,6 +167,9 @@ class FakeRuntime:
                                fingerprint=f"{kind}:{len(screen)}", source="screen")
         return None
 
+    def dialog_key(self, pv: PaneView, choice: int) -> str | None:
+        return "Enter"
+
     def idle_reason(self, obs: Observation, pv: PaneView) -> str:
         return "" if obs.activity == "idle" else obs.activity
 

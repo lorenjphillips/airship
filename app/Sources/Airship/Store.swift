@@ -63,6 +63,7 @@ struct Toast {
     var writtenFiles: [String] = []
     var framework = FrameworkDescribe()
     var frameworkList = FrameworkList()
+    var launchQueued = false
     var pendingSession: SessionLaunch?
     var sessions: [String: SessionLaunch] = [:]
     var terminal: TermTarget?
@@ -95,6 +96,8 @@ struct Toast {
     var explorerOpen: Bool
     var cli: any CLIRunner
     var machineApprovals: Set<String> = []
+    private var answeringDialogs: Set<String> = []
+    private var clearedDialogs: [String: String] = [:]
     var machineApprovalFailures: [String: Envelope] = [:]
     var runtimeSignIns: [String: RuntimeSignInModel] = [:]
     let mock: Bool
@@ -185,8 +188,9 @@ struct Toast {
     }
     func roster(_ host: String, fresh: Bool = false) async -> (ModelsList, ModelsDefaults) {
         if !fresh, let (at, models, defaults) = rosterCache[host], Date().timeIntervalSince(at) < 60 { return (models, defaults) }
-        let models = await cli.run(["models", "ls", "--all"], host: host)
-        let defaults = await cli.run(["models", "defaults"], host: host)
+        async let modelRead = cli.run(["models", "ls", "--all"], host: host)
+        async let defaultRead = cli.run(["models", "defaults"], host: host)
+        let (models, defaults) = await (modelRead, defaultRead)
         if !models.succeeded { show(models, args: ["models", "ls"], host: host) }
         if !defaults.succeeded { show(defaults, args: ["models", "defaults"], host: host) }
         let pair = (models.data(as: ModelsList.self) ?? ModelsList(), defaults.data(as: ModelsDefaults.self) ?? ModelsDefaults())
@@ -208,9 +212,27 @@ struct Toast {
             var visible = status
             if ProcessInfo.processInfo.environment["AIRSHIP_FIRSTRUN"] == "5" { visible.units = []; visible.decisions = []; visible.moves = []; visible.other = []; visible.history = []; visible.capacity?.used = 0; visible.capacity?.heavy_used = 0 }
             for unit in visible.units ?? [] {
+                if unit.activity == "idle" { sessions[id + "|" + unit.displayName]?.record("idle.observed") }
                 if unit.activity == "working" || unit.last_message?.isEmpty == false { sessions[id + "|" + unit.displayName]?.markSubmitted() }
             }
+            // A completed choose is newer than any frame already in flight.
+            for key in Array(clearedDialogs.keys) where key.hasPrefix(id + "|") {
+                let target = String(key.dropFirst(id.count + 1))
+                let index = visible.units?.firstIndex { $0.displayName == target }
+                if let index, visible.units?[index].blocked?.fingerprint == clearedDialogs[key] {
+                    visible.units?[index].blocked = nil
+                    if visible.units?[index].activity == "needs_you" { visible.units?[index].activity = "unknown" }
+                    // Consume the fence and request an authoritative read. Never
+                    // hide a genuinely repeated dialog behind a permanent tombstone.
+                    clearedDialogs.removeValue(forKey: key)
+                    refresh()
+                } else { clearedDialogs.removeValue(forKey: key) }
+            }
             frames[id] = visible; lastSeen[id] = Date()
+            if let target = terminal, target.host == id,
+               visible.units?.first(where: { $0.displayName == target.target })?.blocked == nil {
+                chat.clearDialog()
+            }
             notifier.consume(host: id, frame: status, focus: { [weak self] unit in self?.focus(host: id, unit: unit) }, decisionFocus: { [weak self] in self?.revealDecision($0) })
             if let identity = status.framework?.identity, identity != frameworkIdentity[id] {
                 frameworkIdentity[id] = identity
@@ -307,15 +329,33 @@ struct Toast {
     }
     func chooseDialog(host: String, target: String, blocked: Blocked, choice: Int, adoptFirst: Bool = false) async {
         guard let fingerprint = blocked.fingerprint, !blocked.terminalOnly else { return }
+        let key = host + "|" + target
+        guard answeringDialogs.insert(key).inserted else { return }
+        defer { answeringDialogs.remove(key) }
         var managedTarget = target
         if adoptFirst {
-            let e = await action(["adopt", target, "--in-place"], host: host)
+            let e = await action(["adopt", target, "--in-place"], host: host, silent: true)
             guard e.succeeded else { return }
             managedTarget = e.data?["unit"]?["name"]?.string ?? e.data?["unit"]?["id"]?.string ?? target
         }
-        let e = await action(["dialog", managedTarget, "--choose", String(choice), "--fingerprint", fingerprint, "--operator"], host: host)
-        if e.code == "dialog_changed" { refresh() }
+        let args = ["dialog", managedTarget, "--choose", String(choice), "--fingerprint", fingerprint, "--operator"]
+        let e = await cli.run(args, host: host)
+        if e.succeeded || e.code == "dialog_closed" {
+            clearedDialogs[host + "|" + managedTarget] = fingerprint
+            if let index = frames[host]?.units?.firstIndex(where: { $0.displayName == managedTarget }),
+               frames[host]?.units?[index].blocked?.fingerprint == fingerprint {
+                frames[host]?.units?[index].blocked = nil
+                if frames[host]?.units?[index].activity == "needs_you" { frames[host]?.units?[index].activity = "unknown" }
+            }
+            if terminal?.id == key, chat.dialog?.fingerprint == fingerprint { chat.clearDialog() }
+        }
+        if !e.succeeded { show(e, args: args, host: host) }
+        refresh(); updateHealth()
+        if e.code == "dialog_changed" || e.code == "dialog_unconfirmed", let active = terminal, active.id == key {
+            await chat.readDialog(active, blocked: blocked, store: self)
+        }
     }
+
     func answer(_ decision: Decision, host: String, text: String? = nil, accept: Bool = false) async {
         guard let id = decision.id else { return }
         if decision.action?.kind == "host.add", accept || text == decision.recommendation {

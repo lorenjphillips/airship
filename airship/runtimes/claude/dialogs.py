@@ -19,29 +19,35 @@ PATTERNS: dict[str, list] = {
 
 
 def detect(screen: str) -> Blocked | None:
-    lines = [re.sub(r"\x1b\[[0-9;:]*m", "", l).strip().strip("│╭╮╰╯─ ").strip() for l in screen.splitlines()]
-    lines = [l for l in lines if l][-14:]
-    tail = "\n".join(lines)
-    kind = next((k for k in ("login", "trust", "bypass_confirm", "picker")
-                 if any(p.search(tail) for p in PATTERNS[k])), None)
-    is_menu = any("esc to cancel" in l.lower() for l in lines) and any(re.match(r"❯\s*\d+\.\s", l) for l in lines)
-    if not kind and not is_menu:
+    lines = _screen.dialog_lines(screen)
+    region = _screen.menu_region(lines)
+    tail = "\n".join(region)
+    # Recovery messages must be anchored UI lines. Transcript prose containing
+    # login/trust words, even at the bottom, is not a dialog.
+    special = {"login": r"^(?:Not logged in|Invalid API key|Please (?:log|sign) in|/login\b)",
+               "trust": r"^(?:Do you trust|Trust (?:this|the))",
+               "picker": r"^(?:Select a conversation|Resume Session)",
+               "bypass_confirm": r"^(?:Enable bypass permissions|Bypass permissions|Enable dangerous mode|Do you want to (?:enable|use) dangerous mode)"}
+    for kind, pattern in special.items():
+        matching = [line for line in (region or lines[-4:]) if re.search(pattern, line, re.I)]
+        if matching and (region or not _screen.composer_visible("\n".join(lines))):
+            return _blocked(kind, "\n".join(matching)[:200], _screen.dialog_options(region))
+    if not region:
         return None
-    opts = _screen.options(tail)
-    if kind:
-        matching = [line for line in lines if any(p.search(line) for p in PATTERNS[kind])]
-        return _blocked(kind, "\n".join(matching)[:200], opts)
+    opts = _screen.dialog_options(region)
+    question = next((i for i in range(len(region) - 1, -1, -1) if region[i].endswith("?")), None)
     text = "Permission required"
-    for i in range(len(lines) - 1, -1, -1):
-        if lines[i].endswith("?"):
-            reason = lines[i - 1] if i > 0 and not lines[i - 1].endswith("?") else ""
-            text = ((reason + " — ") if reason else "") + lines[i]
-            break
-    if not kind:
-        kind = "question" if re.search(r"Type your answer|What would you|Which |How should|Enter to select", tail, re.I) else "permission"
-    if kind == "question" and text == "Permission required":
-        text = "Choose an option"
+    if question is not None:
+        reason = region[question - 1] if question > 0 and not region[question - 1].endswith("?") else ""
+        if reason[:1] in ("⏺", "●", "•", "❯", "›", ">"):
+            reason = ""
+        text = ((reason + " — ") if reason else "") + region[question]
+    kind = "question" if re.search(r"Type your answer|What would you|Which |How should|Enter to select", tail, re.I) else "permission"
     return _blocked(kind, text[:200], opts)
+
+
+def choose_key(screen: str, choice: int) -> str | None:
+    return _screen.dialog_key(screen, choice)
 
 
 def fingerprint(kind: str, text: str, options: list[str]) -> str:

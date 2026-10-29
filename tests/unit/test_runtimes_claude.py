@@ -74,9 +74,9 @@ class TestClaude(_RuntimeTest):
                 self.assertEqual(self.rt.parse_observed(argv), {"model": "test-model", "effort": "high", "permission": permission})
 
     def test_detect_only_binary_or_node_wrapper(self):
-        for args in ("claude --resume one", "/opt/bin/claude", "node /opt/lib/claude.js --resume one"):
+        for args in ("claude --resume one", "/opt/bin/claude", "node /opt/lib/claude.js --resume one", "sh -c claude"):
             self.assertTrue(self.rt.detect(args))
-        for args in ("sh -c claude", "echo claude", "vim /tmp/claude", "'broken"):
+        for args in ("sh -c 'echo claude'", "echo claude", "vim /tmp/claude", "'broken"):
             self.assertFalse(self.rt.detect(args))
 
     def test_slug_realpath_and_fallback(self):
@@ -171,6 +171,9 @@ class TestClaude(_RuntimeTest):
         pv = self.pane()
         obs = self.rt.observe(pv, {"state": "waiting", "notify_type": "idle_prompt"}, {})
         self.assertEqual(self.rt.ready_for_input(pv, {}, obs), "")
+        obs = self.rt.observe(pv, {"state": "waiting", "notify_type": "permission_prompt"}, {})
+        self.assertEqual(obs.activity, "idle", "Live composer clears stale hook state")
+        pv = self.pane(frame="Waiting for input")
         obs = self.rt.observe(pv, {"state": "waiting", "notify_type": "permission_prompt"}, {})
         self.assertEqual(obs.activity, "needs_you")
 

@@ -171,6 +171,7 @@ class Runtime(Protocol):
     # activity, gate, context (§6–§8)
     def observe(self, pv: PaneView, state: dict, cache: dict) -> Observation
     def blocked(self, pv: PaneView, state: dict) -> Blocked | None
+    def dialog_key(self, pv: PaneView, choice: int) -> str | None # one Up/Down/Enter, or unsupported
     def idle_reason(self, obs: Observation, pv: PaneView) -> str    # "" = idle
     def ready_for_input(self, pv: PaneView, state: dict, obs: Observation) -> str   # "" = ready
     def ctx_tokens(self, transcript: str | None) -> int | None
@@ -794,7 +795,7 @@ Directives (a line in a received prompt or a `send`). This table is the single l
 | `@lane NAME ARGS…` | runs `airship lane …` (`lane run` under `none`) from inside the pane |
 | `@tokens N` | report N context tokens (drives the refresh cycle) |
 | `@handoff` | write `handoff.md` and end the turn |
-| `@dialog permission\|question\|trust\|login\|bypass_confirm` | draw that dialog with real-looking option lines until an option digit arrives; fire the Notification hook (claude shape) |
+| `@dialog permission\|question\|trust\|login\|bypass_confirm` | draw that dialog with real-looking highlighted rows; arrows navigate, Enter confirms (Claude also accepts digits); fire the Notification hook (claude shape) |
 | `@draft TEXT` | leave TEXT undimmed in the input box |
 | `@nosubmit` | ignore the next Enter (tests §10 step 5 and the claim revert in `tmux-and-decisions.md` §3.5) |
 | `@spawn ARGV` | start a child process in the unit's tree (busy probe, blockers, ports) |
@@ -963,3 +964,18 @@ cache under `paths.command_cache`, with explicit refresh and separate keys per r
 `send --draft` keeps the claim and ready gate, then types a bracketed paste with `enter=False`.
 It never calls runtime submission confirmation or retries Return. This is the client route for local
 TUI commands whose results and pickers live in Terminal. Normal send behavior is unchanged.
+
+### Safe dialog navigation
+
+`dialog_key(pv, choice) -> str | None` returns one Up, Down or Enter from the current highlight,
+or None for unsupported structure. Core captures a fresh PaneView before every key. Selection
+markers are excluded from fingerprints; wrapped labels preserve their full payload. Dialog
+regions require a numbered highlight at the live bottom and a matching navigation footer when
+present. Rule/box/blank lines never become reasons. Anchored login/trust/picker messages exclude
+assistant transcript bullets and a subsequent live composer. A live Claude composer supersedes
+stale waiting hooks/session records. Process detection recognizes direct CLI children of shells
+and simple shell command wrappers, never arbitrary mentions in echo/editor arguments.
+
+A fresh Codex input box with no native turn/message and no busy marker is ready immediately.
+The 20-second recency fence remains for later turns and ambiguous output; active turns and busy
+markers always close the gate.

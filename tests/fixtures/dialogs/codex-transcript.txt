@@ -1,0 +1,8 @@
+• Earlier the message said: Sign in with ChatGPT
+• Do you trust the contents of this directory?
+› 1. Trust and continue
+  2. Quit
+enter continue · esc quit
+• Authentication finished and the directory is ready.
+›
+? for shortcuts

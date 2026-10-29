@@ -70,7 +70,7 @@ class RuntimeHardening(_RuntimeTest):
         self.assertEqual(rt.hook_response("SessionStart", {"context": answer})["hookSpecificOutput"]["additionalContext"], answer)
 
     def test_waiting_session_without_waiting_for_is_blocked(self):
-        rt, pv = Claude(), self.pane()
+        rt, pv = Claude(), self.pane(frame="Waiting for input")
         store.write_json(claude_session._root() / "sessions/900001.json",
                          {"pid": 900001, "sessionId": SID, "status": "waiting"})
         obs = rt.observe(pv, {}, {})

@@ -723,7 +723,7 @@ folder/model chips live in the footer: replacement before submission, model/effo
 afterwards. Feed activity draws a quiet Working indicator and the immediate Stop action with its visible catalog keycap.
 There is no standalone interrupt API. Feed blocked state triggers `dialog`; the inline card uses the
 existing fingerprint-checked choose path. The title is the question, with a quiet context caption;
-full-width answer rows show 1–9 keycaps and two lines of label text, with full text in help. The
+full-width 28 pt answer rows show compact 1–9 keycaps and single-line labels, wrapping only when needed, with full text in help. The
 recommended or first answer is primary, negative answers use destructive text, and Open Terminal
 is a separate secondary link. The approval/error region scrolls when space is short, keeping the
 composer pinned. There is no newline hint caption below it; Send’s tooltip explains Shift Return.
@@ -847,3 +847,20 @@ The popup is bounded by available window height, scrolls long lists, and has exp
 no-match and failure states. Failures show recovery text, copyable CLI argv and Retry. Preview screens:
 `chat-slash-empty`, `chat-slash-filtered`, `chat-slash-long`, `chat-slash-terminal`,
 `chat-slash-failure`, `chat-slash-loading`, `chat-slash-hint`. Render both sizes and contrasts and all ten themes.
+
+Dialog compactness is a shared control rule, including decisions and recovery: content determines
+height; labels stay on one line when they fit and wrap without truncating the answer. Small
+keycaps, minimal padding and one quiet footer keep Chat visible. The outer approval region is
+the only scrolling container above the pinned composer. Successful choices clear Chat and Needs
+You immediately; full feed frames reconcile blocked state and invalidate pending dialog reads.
+Reads retain a matching visible card instead of flashing it away.
+
+Configured/remembered New launches do not wait for model-menu reads. Runtime fallback uses cached
+rosters or concurrent models/defaults reads; existing-chat transcript loading is independent of
+roster loading. The returned unit seeds the sidebar immediately and queued New is guarded
+synchronously. SessionLaunch retains timestamps for New, config, roster, start, Chat and first
+idle observation for synthetic timing audits.
+
+Pending creation/failure uses a finite viewport boundary and vertically scrollable SessionBar;
+a long attempted command cannot enlarge the native split view or hide the sidebar. New closes
+the previous transcript follower before awaiting launch. Fresh-session previews use empty history.

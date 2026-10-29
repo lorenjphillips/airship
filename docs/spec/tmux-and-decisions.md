@@ -503,11 +503,15 @@ airship dialog <[host:]unit|server:pane>                                  # agen
 airship dialog <target> --choose N --fingerprint F --operator             # operator-only (§1)
 ```
 
-1. `--choose` re-captures the screen first. It types only if the live fingerprint equals `F`; otherwise it exits 5 `dialog_changed`.
-2. It sends the option digit with `send-keys -l`, without `Enter`.
-3. It confirms the dialog is gone within 3 s. If it isn't, it exits 1 with the current screen's last line.
+1. `--choose` re-captures before every key; only the fingerprinted live menu receives input.
+2. The adapter navigates from its current highlight, then sends one Enter. No printable digits.
+3. Closure after submission is confirmed within 3 s and recorded in unit state. The same choice
+   retried after closure returns success without keys. Closure by someone else is `dialog_closed`;
+   mismatch is `dialog_changed`; unsupported menu is `dialog_unanswerable`; uncertain submission
+   is `dialog_unconfirmed` (all exit 5, each with a recovery hint). Never resend an uncertain Enter.
 4. On a foreign pane it requires an in-place adopt first; otherwise it exits 6 `not_managed`.
-5. The action is written to `audit.jsonl`.
+5. The action is written to `audit.jsonl`. Clearing notification dedupe does not clear app cards:
+   clients reconcile cards with current `blocked`, and clear a successful answer immediately.
 
 ### 5.4 Retention
 

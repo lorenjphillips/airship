@@ -151,13 +151,13 @@ class TestCodex(_RuntimeTest):
         obs = self.rt.observe(pv, {}, {})
         self.assertEqual(obs.activity, "asked")
         self.assertEqual(self.rt.ready_for_input(pv, {}, obs), "")
-        pv = self.pane("codex", "Allow?\n1. Yes, proceed\n2. No, cancel\nesc to interrupt")
+        pv = self.pane("codex", "Allow?\n❯ 1. Yes, proceed\n2. No, cancel\nEnter to confirm · Esc to cancel")
         obs = self.rt.observe(pv, {}, {})
         self.assertEqual(obs.activity, "needs_you")
         self.assertEqual(self.rt.ready_for_input(pv, {}, obs), "dialog open")
 
     def test_recent_output_closes_gate_even_after_completed_turn(self):
-        pv = self.pane("codex", tags={"window_activity": str(self.clock.time())})
+        pv = self.pane("codex", frame="• Previous turn completed", tags={"window_activity": str(self.clock.time())})
         obs = self.rt.observe(pv, {}, {})
         self.assertEqual(self.rt.ready_for_input(pv, {}, obs), "busy")
         self.clock.advance(21)

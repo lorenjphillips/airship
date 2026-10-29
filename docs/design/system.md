@@ -403,7 +403,7 @@ Host headings are 11 pt semibold; only the name appears for the default Asks fir
 ### 6.2 Needs you
 
 - The detail page for the sidebar's "Needs You" (`tray.full`, badge = open items). A leading-aligned scrolling column (20 pt margins, max 1080, 12 pt between cards); the evacuate offer banner sits on top when there is one.
-- **Cards** (`InboxCard`: `ASurface`, token hairline border, 8 pt radius, 16 pt padding). The **current** card (the selected decision, else the first item) carries a subtle `borderStrong` outline; its primary button is `AButton(primary)` and answers ⌘⏎, and the digits 1–9 choose its alternatives. Every other primary uses the custom secondary style.
+- **Cards** (`InboxCard`: `ASurface`, token hairline border, 8 pt radius, 10 pt padding). The **current** card (the selected decision, else the first item) carries a subtle `borderStrong` outline; its primary button is `AButton(primary)` and answers ⌘⏎, and the digits 1–9 choose its alternatives. Every other primary uses the custom secondary style.
 - **Decision card**: question 13 pt semibold (4 lines, then Show More); one 11 pt meta line; quiet Context disclosure; the recommended answer as the primary button followed by alternatives and Reply…. A custom answer field appears only after Reply…. Moving answers queue; queued state stays inline.
 - **Dialog card**: the dialog text is the question, followed by one meta line and its options plus Open Terminal. Login and trust dialogs offer only the terminal.
 - Nothing to answer: “You’re all caught up.”; nothing running: “Ready for your first agent.” with New agent, Take the tour, and Add machine…; no hosts: “Set up this Mac to get started.” with Set up this Mac. No stock illustration or repeated heading.
@@ -750,8 +750,11 @@ Shift Return inserts a newline. Footer chips reuse SessionBar and SessionChip; r
 and model controls. Working is a static 5 pt accent dot plus caption, with Stop at the trailing edge.
 Dialogs sit immediately above the composer using the existing fingerprint-checked inline card.
 The question is the title; the context is quiet caption text. Answers use full-width `AChoiceRow`s,
-36 pt minimum, 6 pt gaps, `r2` corners, a fixed 20 pt number-key column, and 13 pt labels wrapping
-at two lines with the verbatim text in help. The recommended (or first) answer has an accent-soft
+28 pt minimum, 4 pt gaps, `r2` corners, a fixed 16 pt number-key column, and 13 pt labels on one
+line when they fit, wrapping to their content height only when needed, with verbatim text in help.
+Rows use 8 pt horizontal and 4 pt vertical padding. Cards use 10 pt padding and 6 pt gaps, a 13 pt
+question and 11 pt metadata. Terminal-output disclosure and Open Terminal share one 24 pt footer.
+No minimum card height, nested answer scroller, blank reserved body or oversized title. The recommended (or first) answer has an accent-soft
 fill and accent boundary; negative answers use `badFg`. Open Terminal is a separate 24 pt quiet link.
 Decision recommendations and alternatives use the same rows. In a short window, the approval/error
 area scrolls independently above the pinned composer; the prompt and its footer never scroll away.
@@ -815,3 +818,24 @@ text editor and yield to IME composition. Loading, no commands, no matches and e
 same anchored surface. Errors use ErrorBlock with hint, copyable command and Retry. Argument hints
 are prompt placeholders, never an extra caption row. Inspect popup, composer, toolbar and sidebar in
 normal and Increase Contrast at both window sizes. Controls states includes a synthetic command row.
+
+Dialog compactness is a shared control rule, including decisions and recovery: content determines
+height; labels stay on one line when they fit and wrap without truncating the answer. Small
+keycaps, minimal padding and one quiet footer keep Chat visible. The outer approval region is
+the only scrolling container above the pinned composer. Successful choices clear Chat and Needs
+You immediately; full feed frames reconcile blocked state and invalidate pending dialog reads.
+Reads retain a matching visible card instead of flashing it away.
+
+Configured/remembered New launches do not wait for model-menu reads. Runtime fallback uses cached
+rosters or concurrent models/defaults reads; existing-chat transcript loading is independent of
+roster loading. The returned unit seeds the sidebar immediately and queued New is guarded
+synchronously. SessionLaunch retains timestamps for New, config, roster, start, Chat and first
+idle observation for synthetic timing audits.
+
+Recommended answer rows retain their accent boundary under Increase Contrast; other rows use
+`borderStrong`. A completed answer may suppress one status frame already in flight, then requests
+fresh status and retires that fence. Never keep an indefinite fingerprint tombstone.
+
+Pending launch failures use a viewport-bound, vertically scrollable workspace so long command
+recovery text cannot enlarge the split view. Recovered login places Restart session and Recheck
+in one action row; omit redundant completion captions and empty action rows.

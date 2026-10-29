@@ -4,10 +4,13 @@ struct SessionWorkspace: View {
     @Environment(AirshipStore.self) private var store
     let session: SessionLaunch
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            SessionBar(session: session)
-            Spacer()
-        }.frame(maxWidth: .infinity, maxHeight: .infinity).background(P.canvas)
+        GeometryReader { geometry in
+            ScrollView {
+                SessionBar(session: session)
+                    .frame(width: geometry.size.width, alignment: .leading)
+            }
+            .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
+        }.background(P.canvas)
     }
 }
 

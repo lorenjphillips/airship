@@ -537,7 +537,7 @@ C("decisions get", "One decision (with --wait: poll until answered)", [
   output="decision")
 C("dialog", "Read a unit's blocking dialog, or (operator) choose an option", [
     TARGET,
-    F("--choose", "type option N (operator only)", type="int", metavar="N", operator_only=True),
+    F("--choose", "choose highlighted option N once (operator only)", type="int", metavar="N", operator_only=True),
     F("--fingerprint", "the dialog fingerprint the choice was made for", metavar="F"),
     OPERATOR,
 ], "airship.core.delivery:cmd_dialog", agent_safe=False, scope="remote",

@@ -126,6 +126,17 @@ class MenuAuditTests(unittest.TestCase):
             trace["debugLog"] = run.stderr
             return trace
 
+    def test_pending_launch_error_keeps_the_native_sidebar_in_the_viewport(self):
+        trace = self._chat_keys("session-failure", "")
+        lists = [view for view in trace["views"] if view["type"] == "SwiftUIOutlineListView"]
+        self.assertTrue(lists)
+        self.assertGreaterEqual(lists[0]["y"], -1)
+        cells = [view for view in trace["views"] if view["type"] == "cell-0"]
+        self.assertTrue(cells, "The first navigation row must remain visible")
+        self.assertGreaterEqual(cells[0]["y"], 0)
+        self.assertLess(cells[0]["y"] + cells[0]["height"], 540)
+        self.assertFalse(any(c and c[0] in {"start", "stop", "send"} for c in trace["mockCalls"]))
+
     def test_focus_composer_from_terminal(self):
         trace = self._chat_keys("chat-terminal", "cmd+shift+l,t:Draft")
         self.assertFalse(trace["terminalMode"])

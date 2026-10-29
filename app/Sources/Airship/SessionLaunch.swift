@@ -46,6 +46,10 @@ enum RecentFolders {
 /// A fresh session remains replaceable only until input may have reached its runtime.
 @MainActor @Observable final class SessionLaunch {
     var state: CreateState
+    private(set) var timings: [(step: String, at: Date)] = [("new", Date())]
+    func record(_ step: String) {
+        if !timings.contains(where: { $0.step == step }) { timings.append((step, Date())) }
+    }
     var target: TermTarget?
     var busy = false
     var submitted = false
@@ -81,6 +85,7 @@ enum RecentFolders {
         }
         let draft = SessionLaunch(CreateState(kind: kind, host: chosen, cwd: folder ?? selected ?? ""))
         pendingSession = draft
+        chat.close()
         terminal = nil
         ShellState.shared.selection = nil
         ShellState.shared.terminalAutofocus = true
@@ -88,10 +93,13 @@ enum RecentFolders {
             draft.state.role = framework.laneRoles.first?.name ?? ""
             draft.laneOpen = true
         } else if mock { draft.message = "Preview · no session started" }
-        else { Task { await startSession(draft, resolve: true) } }
+        else {
+            launchQueued = true
+            Task { defer { launchQueued = false }; await startSession(draft, resolve: true) }
+        }
     }
 
-    var launchBusy: Bool { pendingSession?.busy == true || sessions.values.contains { $0.busy } }
+    var launchBusy: Bool { launchQueued || pendingSession?.busy == true || sessions.values.contains { $0.busy } }
 
     func startSession(_ draft: SessionLaunch, resolve: Bool = false) async {
         guard !draft.busy, !draft.submitted else { return }
@@ -101,16 +109,26 @@ enum RecentFolders {
         defer { draft.busy = false }
         if resolve {
             let host = draft.state.host
+            draft.record("config.begin")
             let config = await cli.run(["config", "get"])
+            draft.record("config.end")
+            guard config.succeeded else {
+                draft.command = ["config", "get"]; draft.failure = config; draft.message = ""; return
+            }
             let cfg = config.data?["config"]
-            let (roster, defaults) = await sessionRoster(host)
-            draft.roster = roster; draft.defaults = defaults
             let remembered = sessionPreferences.string(forKey: "newRuntime." + host)
             let configured = cfg?["defaults"]?[draft.state.kind + "_runtime"]?.string
-            let installed = roster.hosts?.first(where: { $0.id == host })?.runtimes ?? [:]
-            draft.state.runtime = remembered ?? configured
-                ?? installed.keys.sorted().first(where: { installed[$0]?.installed == true && installed[$0]?.logged_in != false })
-                ?? defaults.role_runtimes?[draft.state.kind] ?? ""
+            if let runtime = remembered ?? configured {
+                draft.state.runtime = runtime
+            } else {
+                draft.record("roster.begin")
+                let (roster, defaults) = await sessionRoster(host)
+                draft.record("roster.end")
+                draft.roster = roster; draft.defaults = defaults
+                let installed = roster.hosts?.first(where: { $0.id == host })?.runtimes ?? [:]
+                draft.state.runtime = installed.keys.sorted().first(where: { installed[$0]?.installed == true && installed[$0]?.logged_in != false })
+                    ?? defaults.role_runtimes?[draft.state.kind] ?? ""
+            }
             if let saved = sessionPreferences.data(forKey: "newModel." + host + "." + draft.state.runtime),
                let model = try? JSONDecoder().decode(ModelSelection.self, from: saved) { draft.state.model = model }
             if draft.state.cwd.isEmpty {
@@ -120,7 +138,9 @@ enum RecentFolders {
             }
         }
         draft.command = draft.state.argv()
+        draft.record("start.begin")
         let result = await cli.run(draft.command)
+        draft.record("start.end")
         refresh()
         guard result.succeeded else { draft.failure = result; draft.message = ""; return }
         guard let unit = result.data?["unit"], let decoded = result.data(as: StartSessionResult.self)?.unit,
@@ -140,6 +160,13 @@ enum RecentFolders {
         draft.target = target
         let shouldOpen = pendingSession === draft || terminal == draft.target
         sessions[target.id] = draft
+        if frames[host] == nil { frames[host] = HostStatus(id: host) }
+        if let index = frames[host]?.units?.firstIndex(where: { $0.displayName == name }) {
+            frames[host]?.units?[index] = decoded
+        } else {
+            if frames[host]?.units == nil { frames[host]?.units = [] }
+            frames[host]?.units?.append(decoded)
+        }
         if pendingSession === draft { pendingSession = nil }
         // Retain the CLI's resolved values for the chips, leaving overrides empty.
         draft.message = ""
@@ -153,13 +180,21 @@ enum RecentFolders {
         ShellState.shared.terminalAutofocus = true
         ShellState.shared.selection = .unit(host: host, name: name)
         openTerminal(host, name)
+        draft.record("chat.open")
+        // Model menus are optional after a configured launch. They never gate Chat.
+        if resolve && !draft.timings.contains(where: { $0.step == "roster.end" }) {
+            Task {
+                draft.record("roster.begin")
+                let pair = await sessionRoster(host)
+                draft.roster = pair.0; draft.defaults = pair.1
+                draft.record("roster.end")
+            }
+        }
         NotificationCenter.default.post(name: .airshipFocusTerminal, object: nil)
     }
 
     func sessionRoster(_ host: String) async -> (ModelsList, ModelsDefaults) {
-        let models = await cli.run(["models", "ls", "--all"], host: host)
-        let defaults = await cli.run(["models", "defaults"], host: host)
-        return (models.data(as: ModelsList.self) ?? ModelsList(), defaults.data(as: ModelsDefaults.self) ?? ModelsDefaults())
+        await roster(host)
     }
 
     func replaceSession(_ draft: SessionLaunch, with next: CreateState) async {

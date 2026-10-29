@@ -19,17 +19,27 @@ PATTERNS: dict[str, list] = {
 
 
 def detect(screen: str) -> Blocked | None:
-    plain = re.sub(r"\x1b\[[0-9;:]*m", "", screen)
-    tail = "\n".join([l for l in plain.splitlines() if l.strip()][-20:])
-    kind = next((k for k in ("login", "trust", "picker", "question", "permission")
-                 if any(p.search(tail) for p in PATTERNS[k])), None)
+    lines = _screen.dialog_lines(screen)
+    region = _screen.menu_region(lines)
+    special = {"login": r"^(?:Sign in with ChatGPT|codex login|Invalid API key|Not logged in)",
+               "trust": r"^(?:Trust this folder\?|Do you trust (?:the contents of )?this directory)",
+               "picker": r"^(?:Working directory\s*·\s*resume|Select a session to resume)"}
+    for kind, pattern in special.items():
+        matching = [line for line in (region or lines[-4:]) if re.search(pattern, line, re.I)]
+        if matching and (region or not _screen.composer_visible("\n".join(lines))):
+            return _blocked(kind, "\n".join(matching)[:200], _screen.dialog_options(region))
+    if not region:
+        return None
+    tail = "\n".join(region)
+    kind = next((k for k in ("question", "permission") if any(p.search(tail) for p in PATTERNS[k])), None)
     if not kind:
         return None
-    if kind in ("login", "trust", "picker"):
-        matching = [line.strip(" │") for line in tail.splitlines() if any(p.search(line) for p in PATTERNS[kind])]
-        return _blocked(kind, "\n".join(matching)[:200], _screen.options(tail))
-    text = next((l.strip(" │") for l in reversed(tail.splitlines()) if l.strip(" │").endswith("?")), "Choose an option" if kind == "question" else "Permission required")
-    return _blocked(kind, text, _screen.options(tail))
+    text = next((line for line in reversed(region) if line.endswith("?")), "Choose an option" if kind == "question" else "Permission required")
+    return _blocked(kind, text, _screen.dialog_options(region))
+
+
+def choose_key(screen: str, choice: int) -> str | None:
+    return _screen.dialog_key(screen, choice)
 
 
 def fingerprint(kind: str, text: str, options: list[str]) -> str:

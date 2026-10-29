@@ -119,16 +119,23 @@ import Observation
         }
         else { failure = result; command = args }
     }
+    func clearDialog() {
+        dialogToken = UUID(); dialog = nil; dialogOutput = nil; dialogFailure = nil
+    }
     func readDialog(_ target: TermTarget, blocked: Blocked?, store: AirshipStore) async {
+        guard store.terminal?.id == target.id else { return }
+        guard let blocked, store.chatVisible else { clearDialog(); return }
+        guard store.units.first(where: { $0.0 == target.host && $0.1.displayName == target.target })?.1.blocked?.fingerprint == blocked.fingerprint else { return }
         dialogToken = UUID(); let reading = dialogToken
-        dialog = nil; dialogOutput = nil; dialogFailure = nil
-        guard blocked != nil, store.chatVisible else { return }
-        let active = token
+        // Keep the current card during a read; a refresh must not flash it away.
+        if dialog?.fingerprint != blocked.fingerprint { dialog = blocked; dialogOutput = nil }
+        dialogFailure = nil
         let result = await store.cli.run(["dialog", target.target], host: target.host)
-        guard active == token else { return }
-        guard reading == dialogToken else { return }
-        if result.succeeded { dialog = result.data?["blocked"]?.decode(Blocked.self); dialogOutput = result.data?["screen_tail"]?.string }
-        else { dialogFailure = result }
+        guard reading == dialogToken, store.terminal?.id == target.id, store.chatVisible else { return }
+        if result.succeeded {
+            dialog = result.data?["blocked"]?.decode(Blocked.self)
+            dialogOutput = result.data?["screen_tail"]?.string
+        } else { dialogFailure = result }
     }
     func send(_ target: TermTarget, store: AirshipStore) {
         guard !loading, !sending, store.sessions[target.id]?.busy != true, store.chatVisible, store.terminal?.id == target.id, !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }

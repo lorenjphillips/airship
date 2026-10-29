@@ -319,32 +319,75 @@ def cmd_dialog(ctx: Ctx, a: argparse.Namespace) -> dict:
             u = units._lookup(ctx, a.target)
         else:
             u = _unit(a.target)
-        with store.locked(store.lock_path(paths.unit_state(u.name))):
-            if not ctx.dry_run:
-                claimed = claim(u.name)
-            server, pv = _view(u)
-            st = state.get(u.name) or {}
-            if st.get("move"):
-                raise errors.not_ready("unit is moving", "unit_moving")
-            rt = runtimes.get(u.runtime) if u.runtime else None
-            blocked = rt.blocked(pv, st) if rt else None
-            if not blocked or blocked.fingerprint != a.fingerprint:
-                raise errors.not_ready("dialog changed", "dialog_changed")
-            if not 1 <= a.choose <= len(blocked.options):
-                raise errors.usage("option index is out of range")
-            if ctx.dry_run:
-                return {"unit": u.id, "result": "chosen"}
-            server.send_text(u.pane_id, str(a.choose), paste=False, enter=False)
+        if not ctx.dry_run:
+            claimed = claim(u.name)
         end = util.monotonic() + 3
-        while util.monotonic() < end:
-            _, fresh = _view(u)
-            current = rt.blocked(fresh, state.get(u.name) or {})
-            if not current or current.fingerprint != blocked.fingerprint:
-                notify._clear(f"blocked:{u.name}:")
-                policy.audit(ctx, "dialog", {"unit": u.name, "choose": a.choose}, "ok")
-                return {"unit": u.id, "result": "chosen"}
-            util.sleep(0.1)
-        raise errors.internal("dialog remains open", details={"screen": fresh.screen().splitlines()[-1:]})
+        entered = False
+        previous_frame = None
+        while True:
+            with store.locked(store.lock_path(paths.unit_state(u.name))):
+                st = state.get(u.name) or {}
+                identity = [u.socket, u.pane_id, u.pane_pid, st.get("launch_id"), u.started]
+                if st.get("move"):
+                    raise errors.not_ready("unit is moving", "unit_moving")
+                if claimed and (st.get("delivery_claim") or {}).get("token") != claimed["token"]:
+                    raise errors.not_ready("input claim expired", "busy")
+                server, pv = _view(u)
+                if pv.row.pane_dead:
+                    raise errors.not_ready("unit is not running", "not_running")
+                rt = runtimes.get(u.runtime) if u.runtime else None
+                current = rt.blocked(pv, st) if rt else None
+                receipt = st.get("dialog_answer") or {}
+                same = receipt.get("identity") == identity and receipt.get("fingerprint") == a.fingerprint
+                applied = same and receipt.get("choice") == a.choose
+                matches = current and current.fingerprint == a.fingerprint
+                if not matches:
+                    if applied and (receipt.get("confirmed") or receipt.get("entered")):
+                        if not ctx.dry_run:
+                            state.update(u.name, dialog_answer={**receipt, "confirmed": True})
+                            notify._clear(f"blocked:{u.name}:")
+                            policy.audit(ctx, "dialog", {"unit": u.name, "choose": a.choose}, "ok")
+                        return {"unit": u.id, "result": "chosen", "chose": a.choose,
+                                "option": receipt["option"], "cleared": True}
+                    code = "dialog_changed" if current else "dialog_closed"
+                    raise errors.not_ready("Dialog changed" if current else "Dialog already closed; this choice was not confirmed",
+                                           code, hint=f"airship dialog {u.name}")
+                if not 1 <= a.choose <= len(current.options):
+                    raise errors.usage("option index is out of range")
+                if ctx.dry_run:
+                    return {"unit": u.id, "result": "chosen"}
+                # A confirmed receipt already observed closure. A currently live menu
+                # is a new presentation, even if its question/options are identical.
+                if same and receipt.get("confirmed"):
+                    same = False
+                # A prior Enter may still be processing. Observe it, never submit twice.
+                if same and receipt.get("attempted"):
+                    if not applied:
+                        raise errors.not_ready("Another choice was already submitted for this dialog", "dialog_unconfirmed",
+                                               hint=f"airship dialog {u.name}")
+                    entered = True
+                frame = pv.screen(escapes=True)
+                if not entered and frame != previous_frame:
+                    key = rt.dialog_key(pv, a.choose)
+                    if key not in ("Up", "Down", "Enter"):
+                        raise errors.not_ready("This dialog has no supported highlighted option", "dialog_unanswerable",
+                                               hint=f"airship attach {u.name}")
+                    if key == "Enter":
+                        # Persist intent before the irreversible key; uncertainty never causes a resend.
+                        state.update(u.name, dialog_answer={"identity": identity, "fingerprint": a.fingerprint,
+                                     "choice": a.choose, "option": current.options[a.choose - 1], "attempted": True,
+                                     "confirmed": False})
+                        entered = True
+                    server.send_key(u.pane_id, key)
+                    if key == "Enter":
+                        saved = (state.get(u.name) or {}).get("dialog_answer") or {}
+                        state.update(u.name, dialog_answer={**saved, "entered": True})
+                    previous_frame = frame
+            if util.monotonic() >= end:
+                raise errors.not_ready("Dialog answer was not confirmed; no input will be retried automatically",
+                                       "dialog_unconfirmed", hint=f"airship dialog {u.name}",
+                                       details={"fingerprint": a.fingerprint, "choice": a.choose, "entered": entered})
+            util.sleep(0.05)
     except errors.AirshipError as e:
         policy.audit(ctx, "dialog", {"target": a.target, "choose": a.choose}, e.code)
         raise

@@ -31,10 +31,13 @@ def other_rows(poll) -> list[dict]:
                 permission = {"mode": mode, "source": "observed"}
         adoptable = bool(runtime and obs.session_id)
         text = pv.screen()
+        title = row.window_name or row.command
+        if runtime and title == row.command.rsplit("/", 1)[-1]:
+            title = runtime
         out.append({"id": f"{row.server}:{row.pane_id}", "server": row.server, "socket": row.socket,
                     "target": row.target, "session": row.session, "window": row.window,
                     "pane_id": row.pane_id, "pane_pid": row.pane_pid,
-                    "name": row.window_name or row.command, "command": row.command, "cwd": row.cwd,
+                    "name": title, "command": row.command, "cwd": row.cwd,
                     "runtime": runtime, "session_id": obs.session_id, "activity": act.activity,
                     "activity_reason": act.reason, "activity_since": act.since,
                     "last_line": text.rstrip().splitlines()[-1] if text.strip() else "",

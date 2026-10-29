@@ -66,6 +66,8 @@ private final class SessionRunner: CLIRunner, @unchecked Sendable {
     func run(_ args: [String], host: String?, timeout: TimeInterval?) async -> Envelope {
         lock.withLock {
             calls.append(CLIArgs.full(args, host: host))
+            if args.prefix(2) == ["models", "defaults"], let index = replies.firstIndex(where: { $0.data?["role_runtimes"] != nil }) { return replies.remove(at: index) }
+            if args.prefix(2) == ["models", "ls"], let index = replies.firstIndex(where: { $0.data?["hosts"] != nil }) { return replies.remove(at: index) }
             return replies.isEmpty ? .local("unexpected_call", "No scripted result") : replies.removeFirst()
         }
     }

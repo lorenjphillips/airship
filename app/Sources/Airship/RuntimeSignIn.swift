@@ -163,7 +163,7 @@ struct RuntimeSignInView: View {
         VStack(alignment: .leading, spacing: Space.x8) {
             header(model)
             activeFlow(model)
-            if model.snapshot?.state == "signed_in", (!loginBlocked || model.recoveredLogin(since: recoverySince)), let target {
+            if !loginBlocked, model.snapshot?.state == "signed_in", let target {
                 AButton("Restart session", kind: loginBlocked ? .primary : .secondary, size: .sm, help: "Resume this conversation with the signed-in account") {
                     guard !store.mock else { return }
                     store.perform(["restart", target], host: host)
@@ -184,7 +184,7 @@ struct RuntimeSignInView: View {
     @ViewBuilder private func header(_ model: RuntimeSignInModel) -> some View {
         if loginBlocked {
             VStack(alignment: .leading, spacing: Space.x8) {
-                if model.snapshot?.active == true || model.recoveredLogin(since: recoverySince) {
+                if model.snapshot?.active == true {
                     Text(model.statusLabel(blocked: true, since: recoverySince)).textStyle(.caption).foregroundStyle(P.text2)
                 }
                 HStack(spacing: Space.x8) {
@@ -207,6 +207,11 @@ struct RuntimeSignInView: View {
     @ViewBuilder private func signInAction(_ model: RuntimeSignInModel) -> some View {
         if model.snapshot?.active == true {
             AButton("Cancel", kind: .quiet, size: .sm) { Task { await model.update(store.cli, mock: store.mock) } }.disabled(model.busy)
+        } else if loginBlocked, model.recoveredLogin(since: recoverySince), let target {
+            AButton("Restart session", kind: .primary, size: .sm, help: "Resume this conversation with the signed-in account") {
+                guard !store.mock else { return }
+                store.perform(["restart", target], host: host)
+            }
         } else if (model.snapshot?.state != "signed_in" || (loginBlocked && !model.recoveredLogin(since: recoverySince))) && model.snapshot?.installed != false {
             AButton("Sign in", kind: .primary, size: .sm, help: "Sign in on \(host.isEmpty ? "this Mac" : store.label(host))") {
                 Task { await model.start(store.cli, mock: store.mock) }

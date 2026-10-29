@@ -153,6 +153,7 @@ class Runtime(Protocol):
     # activity, gate, context
     def observe(self, pv: PaneView, state: dict, cache: dict) -> Observation: ...
     def blocked(self, pv: PaneView, state: dict) -> Blocked | None: ...
+    def dialog_key(self, pv: PaneView, choice: int) -> str | None: ...
     def idle_reason(self, obs: Observation, pv: PaneView) -> str: ...
     def ready_for_input(self, pv: PaneView, state: dict, obs: Observation) -> str: ...
     def ctx_tokens(self, transcript: str | None) -> int | None: ...
@@ -181,7 +182,7 @@ PROTOCOL_METHODS: tuple[str, ...] = (
     "statusline", "usage", "check", "sign_in_status", "sign_in_plan", "sign_in_update", "sign_in_input",
     "detect", "probe", "roster", "commands", "context_window", "observed_window", "efforts", "permission_argv",
     "launch", "resume", "parse_exec_line", "session_id", "transcript", "hook_settings",
-    "transcript_source", "transcript_parser", "normalize_hook", "hook_response", "observe", "blocked", "idle_reason", "ready_for_input",
+    "transcript_source", "transcript_parser", "normalize_hook", "hook_response", "observe", "blocked", "dialog_key", "idle_reason", "ready_for_input",
     "ctx_tokens", "refresh_text", "clear_text", "send", "submitted", "interrupt", "session_ref",
     "session_quiescent", "export_session", "import_session", "carry_strategy", "verify_resumed",
     "verify_session_files", "last_step", "parse_observed",
@@ -253,6 +254,19 @@ def _detect(name, args):
     if not argv:
         return False
     first = Path(argv[0]).name
+    if first in ("sh", "bash", "zsh", "fish", "dash", "ksh"):
+        # A shell wrapper is evidence only when its command invokes the runtime,
+        # never when the name occurs in an echo, comment or transcript argument.
+        for i, arg in enumerate(argv[1:], 1):
+            if arg.startswith("-") and "c" in arg[1:] and i + 1 < len(argv):
+                try:
+                    command = shlex.split(argv[i + 1])
+                except ValueError:
+                    return False
+                if command[:1] == ["exec"]:
+                    command = command[1:]
+                return bool(command) and Path(command[0]).name not in ("sh", "bash", "zsh", "fish", "dash", "ksh") and _detect(name, shlex.join(command))
+        return False
     return first == name or (len(argv) > 1 and
                              (first in ("node", "nodejs", "bun") or first.lower().startswith("python")) and
                              Path(argv[1]).name in (name, name + ".js", name + ".py"))

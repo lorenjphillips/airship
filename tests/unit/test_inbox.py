@@ -360,19 +360,59 @@ class TestDelivery(InboxCase):
         self.assertIsNone(cleared['blocked'])
         self.assertIsNone(cleared['screen_tail'])
 
-    def test_dialog_stale_and_success_no_enter(self):
+    def test_dialog_stale_and_success_confirm_once(self):
         self.server.screens[self.u.pane_id] = "Do you want to proceed?\n1. Yes\n2. No"
         blocked = self.rt.blocked(delivery._view(self.u)[1], {})
         args = argparse.Namespace(target="planner", choose=1, fingerprint="old", operator=True)
         self.assertError("dialog_changed", delivery.cmd_dialog, self.ctx, args)
         args.fingerprint = blocked.fingerprint
-        original = self.server.send_text
-        def choose(pane, text, **kw):
-            self.assertFalse(kw["enter"])
-            original(pane, text, **kw)
+        def choose(pane, key):
+            self.assertEqual(key, "Enter")
             self.server.screens[pane] = "> "
-        with mock.patch.object(self.server, "send_text", side_effect=choose):
+        with mock.patch.object(self.server, "send_key", side_effect=choose) as keys:
             self.assertEqual(delivery.cmd_dialog(self.ctx, args)["result"], "chosen")
+            state.update("planner", session_id="assigned-after-first-input")
+            self.assertEqual(delivery.cmd_dialog(self.ctx, args)["result"], "chosen")
+            self.assertEqual(keys.call_count, 1)
+        args.choose = 2
+        self.assertError("dialog_closed", delivery.cmd_dialog, self.ctx, args)
+
+    def test_confirmed_receipt_does_not_prevent_a_new_live_presentation(self):
+        frame = "Do you want to proceed?\n1. Yes\n2. No"
+        self.server.screens[self.u.pane_id] = frame
+        blocked = self.rt.blocked(delivery._view(self.u)[1], {})
+        args = argparse.Namespace(target="planner", choose=1, fingerprint=blocked.fingerprint, operator=True)
+        with mock.patch.object(self.server, "send_key") as keys:
+            keys.side_effect = lambda *a: self.server.screens.update({self.u.pane_id: "> "})
+            delivery.cmd_dialog(self.ctx, args)
+            self.server.screens[self.u.pane_id] = frame
+            delivery.cmd_dialog(self.ctx, args)
+            self.assertEqual(keys.call_count, 2)
+
+    def test_dialog_closed_elsewhere_never_types(self):
+        self.server.screens[self.u.pane_id] = "> "
+        args = argparse.Namespace(target="planner", choose=1, fingerprint="old", operator=True)
+        with mock.patch.object(self.server, "send_key") as keys, mock.patch.object(self.server, "send_text") as text:
+            self.assertError("dialog_closed", delivery.cmd_dialog, self.ctx, args)
+            keys.assert_not_called(); text.assert_not_called()
+
+    def test_dialog_disappears_during_navigation_never_confirms(self):
+        self.server.screens[self.u.pane_id] = "Do you want to proceed?\n1. Yes\n2. No"
+        blocked = self.rt.blocked(delivery._view(self.u)[1], {})
+        args = argparse.Namespace(target="planner", choose=2, fingerprint=blocked.fingerprint, operator=True)
+        with mock.patch.object(self.rt, "dialog_key", return_value="Down"), mock.patch.object(self.server, "send_key") as keys:
+            keys.side_effect = lambda *a: self.server.screens.update({self.u.pane_id: "> "})
+            self.assertError("dialog_closed", delivery.cmd_dialog, self.ctx, args)
+            keys.assert_called_once_with(self.u.pane_id, "Down")
+
+    def test_dialog_unconfirmed_is_specific_and_retry_never_reenters(self):
+        self.server.screens[self.u.pane_id] = "Do you want to proceed?\n1. Yes\n2. No"
+        blocked = self.rt.blocked(delivery._view(self.u)[1], {})
+        args = argparse.Namespace(target="planner", choose=1, fingerprint=blocked.fingerprint, operator=True)
+        with mock.patch.object(self.server, "send_key") as keys, mock.patch("airship.util.monotonic", side_effect=range(100)):
+            self.assertError("dialog_unconfirmed", delivery.cmd_dialog, self.ctx, args)
+            self.assertError("dialog_unconfirmed", delivery.cmd_dialog, self.ctx, args)
+            keys.assert_called_once_with(self.u.pane_id, "Enter")
 
 
 class TestModels(InboxCase):

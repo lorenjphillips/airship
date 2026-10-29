@@ -1410,7 +1410,7 @@ JSON schema: `airship schema blocked`; data reference `#/$defs/data_dialog`.
 | Argument | Meaning |
 |---|---|
 | `target` | [host:]name, or a pane ([host:]server:%pane) |
-| `--choose` | type option N (operator only) |
+| `--choose` | choose highlighted option N once (operator only) |
 | `--fingerprint` | the dialog fingerprint the choice was made for |
 | `--operator` | confirm an operator action from an external caller |
 

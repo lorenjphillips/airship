@@ -194,14 +194,17 @@ class Codex:
     def blocked(self, pv: PaneView, state: dict) -> Blocked | None:
         return _dialogs.detect(_common._screen(pv))
 
+    def dialog_key(self, pv: PaneView, choice: int) -> str | None:
+        return _dialogs.choose_key(_common._screen(pv), choice)
+
     def idle_reason(self, obs: Observation, pv: PaneView) -> str:
-        return _common._gate(self, obs, pv) or ("busy" if screen.busy_hint(_common._screen(pv)) or self._recent(pv, {}) else "")
+        return _common._gate(self, obs, pv) or ("busy" if screen.busy_hint(_common._screen(pv)) or (obs.reason != "Ready for first message" and self._recent(pv, {})) else "")
 
     def ready_for_input(self, pv: PaneView, state: dict, obs: Observation) -> str:
         reason = _common._ready(self, pv, state, obs)
         if reason in ("not running", "moving", "refreshing", "dialog open", "starting", "busy"):
             return reason
-        return "busy" if screen.busy_hint(_common._screen(pv)) or self._recent(pv, state) else reason
+        return "busy" if screen.busy_hint(_common._screen(pv)) or (obs.reason != "Ready for first message" and self._recent(pv, state)) else reason
 
     def ctx_tokens(self, transcript: str | None) -> int | None:
         return _session.ctx_tokens(transcript)
@@ -385,6 +388,8 @@ class Codex:
         active = turn.get("active")
         if b:
             activity, reason = "needs_you", b.text
+        elif active is None and not last and screen.composer_visible(frame) and not screen.busy_hint(frame):
+            activity, reason = "idle", "Ready for first message"
         elif active is True or (active is None and (screen.busy_hint(frame) or self._recent(pv, state))):
             activity, reason = "working", ""
         elif not path and state.get("started") and util.now() - state["started"] < 60 and not re.search(r"^[\s│]*[›❯>]", frame, re.M):

@@ -75,6 +75,7 @@ class _TUI:
         self.settings = _common._json(self._value("--settings"), {}) or {} if self._value("--settings") else {}
         self.state = {"status": "idle", "received": 0, "session_id": self.sid, "tokens": 0, "last_message": "", "draft": ""}
         self.dialog = None
+        self.selected = 1
         self.nosubmit = False
         self.exit_code = None
         self.held = []
@@ -149,7 +150,11 @@ class _TUI:
         if self.dialog:
             questions = {"permission": "Allow this command?", "question": "Which option should I use?", "trust": "Trust this folder?",
                          "login": "Sign in with ChatGPT" if self.emulate == "codex" else "Not logged in · /login", "bypass_confirm": "Enable bypass permissions?"}
-            lines += [questions.get(self.dialog, "Continue?"), "❯ 1. Yes, proceed", "  2. No, cancel", "Esc to cancel"]
+            choices = ["Trust and continue", "Quit"] if self.emulate == "codex" and self.dialog == "trust" else ["Yes, proceed", "No, cancel"]
+            cursor = "›" if self.emulate == "codex" else "❯"
+            lines += [questions.get(self.dialog, "Continue?")]
+            lines += [(cursor if self.selected == i else " ") + f" {i}. {label}" for i, label in enumerate(choices, 1)]
+            lines += ["enter continue · esc quit" if self.emulate == "codex" else "Enter to confirm · Esc to cancel"]
             if self.dialog == "question":
                 lines.append("↑/↓ to navigate questions · Type your answer")
         elif self.state["status"] == "busy":
@@ -227,6 +232,7 @@ class _TUI:
                 self.nosubmit = True
             elif command == "@dialog":
                 self.dialog = arg.strip()
+                self.selected = 1
                 self.state["status"] = "waiting"
                 self._hook("Notification", notification_type="permission_prompt" if self.dialog == "permission" else self.dialog, message="Waiting for " + self.dialog)
             elif command == "@hold":
@@ -303,10 +309,17 @@ class _TUI:
                     if escape in (b"\x1b[200~", b"\x1b[201~"):
                         pasted = escape == b"\x1b[200~"
                         escape = b""
-                    elif not any(seq.startswith(escape) for seq in (b"\x1b[200~", b"\x1b[201~")):
+                    elif escape in (b"\x1b[A", b"\x1b[B"):
+                        if self.dialog:
+                            self.selected = min(2, max(1, self.selected + (1 if escape.endswith(b"B") else -1)))
+                            self._draw()
+                        escape = b""
+                    elif not any(seq.startswith(escape) for seq in (b"\x1b[200~", b"\x1b[201~", b"\x1b[A", b"\x1b[B")):
                         escape = b""
                     continue
-                if self.dialog and chunk in b"123456789":
+                if self.dialog and (chunk in (b"\r", b"\n") or self.emulate != "codex" and chunk in b"123456789"):
+                    choice = int(chunk) if chunk in b"123456789" else self.selected
+                    self.state["choices"] = [*self.state.get("choices", []), {"kind": self.dialog, "choice": choice}]
                     self.dialog = None
                     self.state["status"] = "idle"
                     self._save()
@@ -329,6 +342,9 @@ class _TUI:
                     pending = pending[:-1]
                 else:
                     pending += chunk
+                    self.state["draft"] = pending.decode("utf-8", "replace")
+                    if not pasted:
+                        self._save()
         finally:
             if saved:
                 termios.tcsetattr(sys.stdin.fileno(), termios.TCSADRAIN, saved)

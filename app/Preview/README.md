@@ -133,3 +133,21 @@ Preview/render-all.sh --no-build --screens chat-slash-long --themes all --contra
 
 Tab/Return complete, arrows move the selection and Escape closes. These actions never start runtime
 sessions in mock mode. Commands and sources are example strings, independent of installed skills.
+
+Compact dialog review: `chat-dialog` has four Claude permission options; `chat-dialog-many` has
+nine choices. Include `chat-block-login`, `chat-block-login-recovered`, `chat-block-trust`,
+`chat-block-bypass_confirm` and `chat-block-picker` in `--themes all --appearances dark --sizes
+small,large --contrasts normal,high`. Explicit palettes retain their authored light/dark appearance.
+Review at least two render/critique/fix rounds, including sidebar and toolbar crops. Use a pinned
+`AIRSHIP_PREVIEW_BINARY` for a long matrix while another build runs. Dialog answers use 28 pt rows,
+14 pt caps and a single footer. No empty fixed-height wells or nested choice scrolling.
+
+`python3.12 Tests/test_dialogs.py` compiles production Store, ChatSession and SessionLaunch with a
+synthetic entrypoint and injected CLI, without XCTest, services, real runtime sessions or accounts.
+It covers answer/feed reconciliation, late reads, duplicate New and optional roster latency, and
+writes `.renders/timings-swift.json`. The 400 ms roster in that timing fixture is simulated.
+
+Fresh-session screens use the empty transcript fixture. The recovered-login fixture timestamps
+the block before synthetic sign-in completion, so it must show Restart session, not Sign in.
+Inspect session-failure in a small window: navigation and the inline failure must both remain
+visible. `test_menu.py` covers this viewport regression without starting a runtime.

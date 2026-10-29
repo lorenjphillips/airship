@@ -33,7 +33,7 @@ enum NeedsItem: Identifiable {
     }
 }
 
-/// A card in the inbox: a rounded, hairline-bordered surface with standard 16 pt padding. `current` marks the
+/// A card in the inbox: a rounded, hairline-bordered surface with compact 10 pt padding. `current` marks the
 /// item ⌘⏎ and the digit keys answer (an accent border).
 struct InboxCard<Content: View>: View {
     var current = false
@@ -41,7 +41,7 @@ struct InboxCard<Content: View>: View {
     @ViewBuilder var content: Content
     var body: some View {
         content
-            .padding(16)
+            .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)
             .modifier(ASurface(selected: current))
             .opacity(dimmed ? 0.7 : 1)
@@ -204,9 +204,6 @@ struct DialogCard: View {
     var canAnswer = true
     var current = false
     var conversation = false
-    var maximumHeight: CGFloat? = nil
-    @State private var headerHeight: CGFloat = 40
-    @State private var choicesHeight: CGFloat = 200
     @State private var busy = false
     @State private var selected = 0
     @FocusState private var focusedOption: Int?
@@ -230,18 +227,17 @@ struct DialogCard: View {
 
     var body: some View {
         InboxCard(current: current) {
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 6) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(title).textStyle(.heading)
-                        .lineLimit(6).help(title)
+                        .lineLimit(3).help(title)
                         .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                     Text("\(target) · \(store.label(host))" + (blocked.since.map { " · \(Fmt.elapsed(since: $0)) ago" } ?? "") + (adoptFirst ? " · adopts the pane first" : ""))
                         .textStyle(.caption).foregroundStyle(P.text3).lineLimit(1)
                         .help(adoptFirst ? "Airship takes over the pane in place; nothing restarts" : "\(target) · \(store.label(host))")
                 }
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerHeight = $0 }
                 if let hint = blocked.recoveryHint {
-                    Text(recovered ? "Restart the session to resume the same conversation with the signed-in account." : hint).textStyle(.body).foregroundStyle(P.text2)
+                    Text(recovered ? "Restart the session to resume the same conversation with the signed-in account." : hint).textStyle(.small).foregroundStyle(P.text2)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if blocked.kind == "login" {
@@ -253,17 +249,19 @@ struct DialogCard: View {
                     }
                 }
                 if !options.isEmpty {
-                    if let maximumHeight {
-                        ScrollViewReader { proxy in
-                            ScrollView { choices }
-                                .frame(height: min(choicesHeight, max(40, maximumHeight - headerHeight - 80)))
-                                .onChange(of: focusedOption) { _, index in
-                                    if let index { proxy.scrollTo(index) }
-                                }
-                        }
-                    } else { choices }
+                    choices
                 }
-                ADisclosure("Show terminal output", inset: 0, isExpanded: $showOutput) {
+                HStack(spacing: 8) {
+                    AButton(showOutput ? "Hide terminal output" : "Show terminal output", kind: .quiet, size: .sm, glyph: showOutput ? .chevronDown : .chevronRight) { showOutput.toggle() }
+                    Spacer(minLength: 0)
+                    AButton("Open Terminal", kind: blocked.kind != "login" && options.isEmpty ? .primary : .link, size: .sm, help: "Continue in the terminal") {
+                        let row: RowID = adoptFirst ? .pane(host: host, ref: target) : .unit(host: host, name: target)
+                        ShellState.shared.activate(row.key, store, focusTerminal: true)
+                        if let t = store.terminal { store.terminalModes[t.id] = true }
+                        NotificationCenter.default.post(name: .airshipFocusTerminal, object: nil)
+                    }
+                }
+                if showOutput {
                     if let failure = outputFailure {
                         ErrorBlock(message: failure.error?.message ?? "Could not read terminal output",
                                    hint: failure.error?.hint ?? "Open Terminal to inspect this session.",
@@ -275,19 +273,15 @@ struct DialogCard: View {
                             .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
                     }.frame(maxHeight: 160)
                 }
-                .task(id: showOutput) {
-                    guard showOutput, terminalOutput == nil, fetchedOutput == nil else { return }
-                    let result = await store.cli.run(["dialog", target], host: host)
-                    if result.succeeded { fetchedOutput = result.data?["screen_tail"]?.string; outputFailure = nil }
-                    else { outputFailure = result }
-                }
-                AButton("Open Terminal", kind: blocked.kind != "login" && options.isEmpty ? .primary : .link, size: .sm, help: "Continue in the terminal") {
-                    let row: RowID = adoptFirst ? .pane(host: host, ref: target) : .unit(host: host, name: target)
-                    ShellState.shared.activate(row.key, store, focusTerminal: true)
-                    if let t = store.terminal { store.terminalModes[t.id] = true }
-                    NotificationCenter.default.post(name: .airshipFocusTerminal, object: nil)
-                }.frame(minHeight: 24)
+
             }
+        }
+        .task(id: showOutput) {
+            guard showOutput, terminalOutput == nil, fetchedOutput == nil else { return }
+            let result = await store.cli.run(["dialog", target], host: host)
+            guard !Task.isCancelled else { return }
+            if result.succeeded { fetchedOutput = result.data?["screen_tail"]?.string; outputFailure = nil }
+            else { outputFailure = result }
         }
         .disabled(busy)
         .background(DialogKeys(active: current || conversation, handle: handleKey).frame(width: 0, height: 0))
@@ -305,13 +299,12 @@ struct DialogCard: View {
     }
 
     private var choices: some View {
-        VStack(spacing: 6) {
+        VStack(spacing: 4) {
             ForEach(Array(options.enumerated()), id: \.offset) { index, option in
                 AChoiceRow(label: option, number: index + 1, primary: index == primary && !AChoiceRow.isDestructive(option), destructive: AChoiceRow.isDestructive(option), focus: $focusedOption, focusValue: index) { choose(index + 1) }
                     .id(index)
             }
         }.padding(3)
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { choicesHeight = $0 }
     }
 
     private func handleKey(_ event: NSEvent) -> Bool {

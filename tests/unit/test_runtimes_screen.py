@@ -78,7 +78,7 @@ class TestScreen(unittest.TestCase):
                  (codex, "picker", "Select a session to resume"))
         for detector, kind, line in cases:
             with self.subTest(kind=kind, detector=detector.__name__):
-                raw = "Unrelated task finished. Should we continue?\n✻ Finished in 2m 52s\n" + line + "\nexample-session\n❯..."
+                raw = "Unrelated task finished. Should we continue?\n✻ Finished in 2m 52s\n" + line + "\nexample-session"
                 blocked = detector.detect(raw)
                 self.assertEqual((blocked.kind, blocked.text), (kind, line))
                 self.assertEqual(blocked.fingerprint, detector.fingerprint(kind, line, blocked.options))

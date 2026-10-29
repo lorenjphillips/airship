@@ -65,6 +65,7 @@ import AppKit
             if let target = s.terminal { s.terminalModes[target.id] = terminal }
         }
         @MainActor func freshSession(_ s: AirshipStore) async {
+            (s.cli as? MockCLI)?.useTranscriptFixture("transcript-empty")
             guard let (h, u) = unit(s, "planner") else { return }
             let draft = SessionLaunch(CreateState(kind: "orchestrator", name: u.displayName, host: h, runtime: u.runtime ?? "claude", cwd: u.dir ?? "~/src/app"))
             let pair = await s.sessionRoster(h); draft.roster = pair.0; draft.defaults = pair.1
@@ -92,7 +93,7 @@ import AppKit
                 let fixture = kind == "login-recovered" ? "login" : kind
                 (s.cli as? MockCLI)?.useDialogFixture("dialog-" + fixture)
                 if let index = s.frames["box-a"]?.units?.firstIndex(where: { $0.name == "test-queue" }) {
-                    s.frames["box-a"]?.units?[index].blocked = Blocked(kind: fixture, text: "Not logged in · Run /login", fingerprint: "synthetic-" + fixture)
+                    s.frames["box-a"]?.units?[index].blocked = Blocked(kind: fixture, text: "Not logged in · Run /login", fingerprint: "synthetic-" + fixture, since: Date().timeIntervalSince1970 - 85)
                     s.frames["box-a"]?.units?[index].activity = "needs_you"
                 }
                 let model = s.runtimeSignIn(host: "box-a", runtime: "claude")
