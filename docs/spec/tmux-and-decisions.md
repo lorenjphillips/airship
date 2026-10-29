@@ -216,13 +216,19 @@ airship release <unit>          # undo an in-place adopt; nothing is killed
 1. **Wait for the ready gate** (§3.6). `--wait S` polls every 10 s for up to S seconds (cap 4 h). Without `--wait`, a busy pane exits 5 `busy`. `--force` skips the wait, and the in-flight turn is lost.
 2. **Archive** a history record for the old pane, with `adopted_as: NAME`.
 3. **Kill** the agent's process tree only, sending TERM and then KILL, leaves first.
-   - If the agent was the pane's root process, the pane closes on its own server.
+   - If the agent was the pane's root process, the source window's `remain-on-exit` option determines whether the exited pane stays visible.
    - Otherwise the user's shell stays, and airship never types into it.
 4. **Restart.** Run `start NAME --runtime R --role ROLE --resume <sid> --cwd <cwd>` on the airship server.
-   - The model, effort and ctx limit come from the old argv when they are readable, and from config defaults otherwise.
+   - Model and effort come from the old argv. Absent flags remain null (unknown / runtime default) in status and the saved spec; reparent and subsequent restarts omit those flags even when launch defaults are configured. Explicit later setting changes still apply. Context limits follow the recorded or configured context policy.
    - Reparenting an already adopted unit keeps its recorded context policy and exact-session window observation. Resolving a default never turns it into an explicit token choice.
    - Permission flags come from **this host's** policy, never from the old argv.
 5. **Return** `{unit, target, session_id, mode: "reparent", from: {server, pane_id}}` (cli.md §6.6).
+
+**Migrating from another supervisor.** Stop or disable the other supervisor's restart for this session first, leaving the current agent running. Wait for the session to be idle with no dialog or draft, then run `airship adopt <server:pane> --reparent`. Verify there is exactly one live copy of the conversation across the source and managed panes before continuing work. A source pane's exit message does not prove that its supervisor has stopped restarting it.
+
+Reparent returns envelope warnings `adoption_remain_on_exit` when the source window has `remain-on-exit on`, and `adoption_wrapper` when the source or an enclosing shell command contains an exit-line printer or loop. These are warning signs of a possible restart mechanism, not proof of another supervisor. Airship does not disable it or change the source window's options; the warning hint gives the migration procedure above. Neither warning prompts or changes the successful exit code.
+
+The saved adoption spec uses `settings.preserve_runtime_defaults` to retain which model/effort flags were absent. Resolution still accepts explicit later overrides and saved non-null unit values before considering this absence; configured launch defaults cannot fill it.
 
 Reparenting is the only way to give an in-place unit full capabilities. The app runs `adopt … --wait 14400 --json` detached, with its log at `$AIRSHIP_HOME/jobs/adopt-<ts>.log` (app.md).
 

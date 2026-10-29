@@ -7,10 +7,11 @@ import re
 import shlex
 import shutil
 import time
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .. import errors, paths, store, util, runtimes
-from ..host import tmux, procs
+from ..host import tmux, procs, platform
 from ..model import Unit, UnitSpec, Caps, ROLE_PRESETS
 from . import state, units, history, delivery, models
 from .activity import Poll, _runtime, _observe
@@ -38,6 +39,30 @@ def _source(ctx, pane_ref):
     return poll, row, pv, adapter, process, obs, observed
 
 
+def _warn_source(ctx, srv, row, process, table):
+    hint = ("Stop or disable the other supervisor's restart for this session, wait until idle, "
+            "then reparent and verify that only one live copy of the conversation remains.")
+    if srv.display(row.pane_id, "#{remain-on-exit}") in ("on", "1"):
+        ctx.warn("adoption_remain_on_exit", "Source window has remain-on-exit on; another supervisor may restart the session.", hint)
+    by_pid = {p["pid"]: p for p in table}
+    parent = process["pid"]
+    seen = set()
+    while parent in by_pid and parent not in seen:
+        seen.add(parent)
+        shell = by_pid[parent]
+        argv = shell.get("argv") or shell.get("args") or []
+        if isinstance(argv, str):
+            argv = argv.split()
+        if argv and Path(argv[0]).name.lstrip("-") in platform.SHELLS:
+            command = " ".join(argv[1:])
+            if re.search(r"\b(?:while|until|for|echo|printf)\b", command):
+                ctx.warn("adoption_wrapper", "Source runtime has a wrapper shell that may print an exit line or restart the session.", hint)
+                break
+        if parent == row.pane_pid:
+            break
+        parent = shell.get("ppid")
+
+
 def adopt(ctx, pane_ref: str, *, name: str | None = None, role: str = "agent", mode: str | None = None, wait: float | None = None, force: bool = False) -> Unit:
     if role not in ("agent", "orchestrator"):
         raise errors.usage("invalid adoption role", "invalid_value")
@@ -50,6 +75,9 @@ def adopt(ctx, pane_ref: str, *, name: str | None = None, role: str = "agent", m
     poll, row, pv, adapter, process, obs, observed = _source(ctx, pane_ref)
     name = name or row.unit or re.sub(r"[^A-Za-z0-9_-]", "-", row.session)[:40].strip("-_") or "adopted"
     units._validate_name(name)
+    if mode == "reparent" and ctx.dry_run:
+        srv = tmux.Server(path=row.socket) if row.server == "airship" else tmux.ForeignServer(row.server, row.socket)
+        _warn_source(ctx, srv, row, process, poll.procs)
     if ctx.dry_run:
         return Unit(name=name, host=ctx.host_id, role=role, caps=Caps() if mode == "in_place" else ROLE_PRESETS[role],
                     runtime=adapter.name, session_id=obs.session_id, dir=row.cwd, origin="adopted",
@@ -100,8 +128,12 @@ def adopt(ctx, pane_ref: str, *, name: str | None = None, role: str = "agent", m
             if why:
                 raise errors.not_ready(f"pane is {why}", delivery._REASONS.get(why, "busy"))
         poll = fresh[0]
+        if mode == "reparent":
+            _warn_source(ctx, srv, fresh_row, fresh_process, poll.procs)
         recorded = existing if owned_source else {"session_id": sid, "model": observed.get("model")}
-        resolved = models.resolve(ctx, role, adapter.name, {**observed, "state": recorded})
+        # Missing argv settings are runtime-owned, including on future launches.
+        settings = {"preserve_runtime_defaults": [key for key in ("model", "effort") if observed.get(key) is None]}
+        resolved = models.resolve(ctx, role, adapter.name, {**observed, "state": {**recorded, **observed}, "settings": settings})
         u = Unit(name=name, host=ctx.host_id, role=role, caps=Caps() if mode == "in_place" else ROLE_PRESETS[role],
                  runtime=adapter.name, origin="adopted", server=row.server, socket=row.socket, target=row.target,
                  pane_id=row.pane_id, pane_pid=row.pane_pid, session_id=sid, dir=row.cwd,
@@ -109,7 +141,7 @@ def adopt(ctx, pane_ref: str, *, name: str | None = None, role: str = "agent", m
                  permission=observed.get("permission") or "ask", in_place=True, started=util.now())
         spec = UnitSpec(name=name, role=role, runtime=adapter.name, cwd=row.cwd, model=u.model,
                         effort=u.effort, ctx_limit=u.ctx_limit, ctx_limit_source=resolved["ctx_limit_source"],
-                        context_snapshot=recorded.get("context_snapshot"))
+                        context_snapshot=recorded.get("context_snapshot"), settings=settings)
         if mode == "in_place":
             paths.unit_dir(name).mkdir(parents=True, exist_ok=True, mode=0o700)
             state.update(name, **{k: v for k, v in u.to_json().items() if k != "name"}, permission_source="observed",

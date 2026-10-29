@@ -155,12 +155,13 @@ def resolve(ctx, role: str, runtime: str, flags: dict) -> dict:
     recorded = flags.get("state") or flags.get("unit_state") or {}
     for field in ("model", "effort", "provider"):
         candidates = [(flags.get(field), "explicit"), (recorded.get(field), "unit")]
-        if tier:
+        preserve_default = field in (flags.get("settings") or {}).get("preserve_runtime_defaults", [])
+        if tier and not preserve_default:
             candidates.append((_conf(cfg, f"tiers.{tier}.{runtime}.{field}", None, host=host), f"tier:{tier}"))
             if level:
                 table = getattr(level, field, {})
                 candidates.append((table.get(runtime, table.get("*")), f"tier:{tier}"))
-        for key in (f"models.{runtime}.{role}.{field}", f"models.{runtime}.default.{field}"):
+        for key in (() if preserve_default else (f"models.{runtime}.{role}.{field}", f"models.{runtime}.default.{field}")):
             candidates.extend([(_dig(_raw(cfg), f"hosts.{host}.{key}"), f"config:hosts.{host}.{key}"),
                                (_dig(_raw(cfg), key), f"config:{key}")])
         values[field], sources[field] = next(((v, src) for v, src in candidates if v is not None),

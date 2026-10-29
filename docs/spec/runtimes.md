@@ -746,6 +746,8 @@ release).
 | In place, works | status, activity, ctx, last message, `send` via the gate, `wait`, move | same |
 | In place, doesn't | hooks, so no refresh cycle and no Stop relay (answers go through the gate) | brief, window sizing |
 
+Absent model and effort argv flags are unknown / runtime default, represented by null. Adoption preserves this absence through reparent and restart; adapters omit flags for null values.
+
 ## 14. Tool checks and capability probes
 
 - **`check()`** runs `<cli> --version` (5 s), compares to `min_version` and calls

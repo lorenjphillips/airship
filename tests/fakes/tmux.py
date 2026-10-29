@@ -161,8 +161,9 @@ class FakeServer:
         row = self._by_target(target)
         values = {"pane_id": row.pane_id, "session_name": row.session,
                   "pane_pid": str(row.pane_pid or ""), "pane_current_path": row.cwd,
-                  "pane_dead": "1" if row.pane_dead else "0"}
-        return re.sub(r"#\{([a-z_]+)\}", lambda m: values.get(m.group(1), ""), fmt)
+                  "pane_dead": "1" if row.pane_dead else "0",
+                  "remain-on-exit": self.window_opts.get(row.target, {}).get("remain-on-exit", "off")}
+        return re.sub(r"#\{([a-z_-]+)\}", lambda m: values.get(m.group(1), ""), fmt)
 
     def start_command(self, pane_id: str) -> str:
         return self._row(pane_id).start_command

@@ -171,7 +171,7 @@ Each code belongs to exactly one kind. Tests assert the mapping.
 | `framework` | `framework_missing`, `framework_invalid`, `framework_incompatible`, `framework_hook_failed`, `framework_checks_failed` |
 | `internal` | `internal`, `not_implemented` |
 
-Warning codes (in `warnings[]`; never change the exit code): `framework_missing`, `framework_invalid`, `framework_incompatible`, `framework_changed`, `repo_overlay_unpinned`, `model_unverified`, `effort_clamped`, `permissions_degraded` `hooks_unavailable`, `session_missing`, `policy_stale`, `config_stale`, `as_ignored`, `unknown_config_key`.
+Warning codes (in `warnings[]`; never change the exit code): `framework_missing`, `framework_invalid`, `framework_incompatible`, `framework_changed`, `repo_overlay_unpinned`, `model_unverified`, `effort_clamped`, `permissions_degraded` `hooks_unavailable`, `session_missing`, `adoption_remain_on_exit`, `adoption_wrapper`, `policy_stale`, `config_stale`, `as_ignored`, `unknown_config_key`.
 
 Exit 14 means the framework itself is broken. A configured framework that is missing, invalid or incompatible exits 14 only on commands that need it (`lane <role>`, `--tier`, `framework use`); everywhere else airship runs with `none` semantics and adds a `framework_missing`/`framework_invalid`/`framework_incompatible` warning (`frameworks.md` §10). A hook crash or bad output exits 14 `framework_hook_failed`; `framework validate` with fails exits 14 `framework_checks_failed`. Under a deliberately chosen `none` nothing is broken: `lane <role>` exits 4 `role_not_found` and `--tier` exits 4 `tier_not_found`, each with a hint. A role hook that deliberately refuses exits 6 `role_refused` with the hook's own code in `details.framework_code`.
 

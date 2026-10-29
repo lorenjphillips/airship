@@ -323,6 +323,8 @@
     "permissions_degraded",
     "hooks_unavailable",
     "session_missing",
+    "adoption_remain_on_exit",
+    "adoption_wrapper",
     "policy_stale",
     "config_stale",
     "as_ignored",

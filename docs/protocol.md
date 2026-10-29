@@ -155,7 +155,7 @@ fields `x-exit`, `x-codes`, `x-warnings`):
 
 Warning codes: `framework_missing` `framework_invalid` `framework_incompatible`
 `framework_changed` `repo_overlay_unpinned` `model_unverified` `effort_clamped`
-`permissions_degraded` `hooks_unavailable` `session_missing` `policy_stale` `config_stale` `as_ignored` `unknown_config_key`.
+`permissions_degraded` `hooks_unavailable` `session_missing` `adoption_remain_on_exit` `adoption_wrapper` `policy_stale` `config_stale` `as_ignored` `unknown_config_key`.
 
 Exit codes are stable within `airship/v1`. New conditions get new codes, never new meanings for
 an existing exit.
@@ -224,6 +224,7 @@ that controller remains in the inventory. A configured alias that fails is still
 ```
 
 - Configuration `model: null` inherits the next non-null value in config.md §7.2. A resolved unit `model: null` means no model flag is passed.
+- A resolved unit `effort: null` means unknown / runtime default; no effort flag is passed. Adoption records absent model and effort argv flags as null, preserves their absence through reparent and restart, and does not fill them from launch defaults.
 - `activity` ∈ `starting working needs_you asked idle shell running refreshing stopped done failed moving unknown`.
 - `role` ∈ `orchestrator lane agent`; `origin` ∈ `launched adopted moved`.
 - Both tick modes and status reconcile `derived:*` context limits with the best known session window. Observation updates preserve explicit limits and never initiate refresh or restart. If a reduced derived limit is already below usage, automatic handoff refresh waits for the next ordinary Stop hook and its existing cooldown checks.

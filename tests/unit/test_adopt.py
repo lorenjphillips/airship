@@ -1,7 +1,11 @@
+import shlex
 from unittest.mock import patch
 
 from airship import paths, store, errors
-from airship.core import adopt, activity, units, history, state, others, tick
+from airship.core import adopt, activity, units, history, state, others, tick, status
+from airship.cli import catalog
+from airship.framework.model import TierLevel
+from airship import util
 from tests.unit.test_units import UnitFixture
 
 
@@ -22,6 +26,90 @@ class TestAdopt(UnitFixture):
         self.assertEqual(result['pane'], row.pane_id)
         self.assertIsNotNone(self.foreign.pane(row.pane_id))
         self.assertEqual(len(others.other_rows(activity.Poll.take())), 1)
+
+    def test_absent_settings_stay_unknown_through_reparent_and_restart(self):
+        self.cfg.raw['models'] = {'fake': {'default': {'model': 'stub-large', 'effort': 'medium'}}}
+        self.ctx.fw.tiers.default = 'custom'
+        self.ctx.fw.tiers.levels['custom'] = TierLevel(name='custom', model={'fake': 'stub-small'}, effort={'fake': 'high'})
+        row = self.foreign_pane()
+        u = adopt.adopt(self.ctx, 'default:' + row.pane_id)
+        data = status.unit_json(u, *units._snapshot(u.name)[2:])
+        self.assertIsNone(data['effort'])
+        self.assertIsNone(data['model'])
+        self.assertEqual(util.schema_errors(catalog.load_schema('unit'), data), [])
+        spec = store.read_json(paths.unit_dir(u.name) / 'spec.json')
+        self.assertIsNone(spec['effort'])
+        self.assertIsNone(spec['model'])
+        u = adopt.adopt(self.ctx, 'default:' + row.pane_id, name=u.name, mode='reparent')
+        for restart in (False, True):
+            if restart:
+                units.restart(self.ctx, u.name)
+            script = (paths.unit_dir(u.name) / 'launch.sh').read_text()
+            argv = shlex.split(next(line for line in script.splitlines() if line.startswith('fake-agent ')))
+            self.assertNotIn('--effort', argv)
+            self.assertNotIn('--model', argv)
+            self.assertIsNone(state.get(u.name)['effort'])
+            self.assertIsNone(state.get(u.name)['model'])
+
+    def test_reparent_preserves_each_absent_flag_independently(self):
+        self.cfg.raw['models'] = {'fake': {'default': {'model': 'stub-large', 'effort': 'medium'}}}
+        for flags, expected in ((['--model', 'stub-small'], ('stub-small', None)),
+                                (['--effort', 'high'], (None, 'high'))):
+            with self.subTest(flags=flags):
+                row = self.foreign_pane(session='partial-' + flags[0][2:])
+                self.table[-1]['argv'] += flags
+                u = adopt.adopt(self.ctx, 'default:' + row.pane_id, mode='reparent')
+                self.assertEqual((u.model, u.effort), expected)
+                script = (paths.unit_dir(u.name) / 'launch.sh').read_text()
+                argv = shlex.split(next(line for line in script.splitlines() if line.startswith('fake-agent ')))
+                self.assertEqual('--effort' in argv, expected[1] is not None)
+                self.assertEqual('--model' in argv, expected[0] is not None)
+
+    def test_explicit_later_effort_overrides_preserved_default(self):
+        row = self.foreign_pane()
+        self.cfg.raw['models'] = {'fake': {'default': {'model': 'stub-large', 'effort': 'medium'}}}
+        u = adopt.adopt(self.ctx, 'default:' + row.pane_id, mode='reparent')
+        state.update(u.name, pending={'effort': 'high'})
+        units.restart(self.ctx, u.name)
+        self.assertEqual(self.rt.launched[-1].effort, 'high')
+        self.assertIsNone(self.rt.launched[-1].model)
+
+    def test_explicit_observed_settings_survive_reparent(self):
+        row = self.foreign_pane()
+        self.table[-1]['argv'] += ['--model', 'stub-small', '--effort', 'high']
+        self.cfg.raw['models'] = {'fake': {'default': {'model': 'stub-large', 'effort': 'medium'}}}
+        u = adopt.adopt(self.ctx, 'default:' + row.pane_id, mode='reparent')
+        self.assertEqual((u.model, u.effort), ('stub-small', 'high'))
+        units.restart(self.ctx, u.name)
+        self.assertEqual((self.rt.launched[-1].model, self.rt.launched[-1].effort), ('stub-small', 'high'))
+
+    # ASSUMED(Shell printer/loop evidence warrants a warning, without proving supervision.)
+    def test_reparent_source_warnings(self):
+        row = self.foreign_pane()
+        self.foreign.set_window_opts(row.target, {'remain-on-exit': 'on'})
+        self.table[0]['argv'] = ['/bin/sh', '-c', 'while true; do fake-agent; echo "session exited"; done']
+        with patch('airship.runtimes.detect', side_effect=lambda argv: 'fake' if shlex.split(argv)[0] == 'fake-agent' else None):
+            adopt.adopt(self.ctx, 'default:' + row.pane_id, mode='reparent')
+        warnings = {w['code']: w for w in self.ctx.warnings}
+        self.assertIn('adoption_remain_on_exit', warnings)
+        self.assertIn('adoption_wrapper', warnings)
+        for warning in warnings.values():
+            self.assertIn('disable', warning['hint'])
+            self.assertIn('one live copy', warning['hint'])
+        self.assertEqual(self.foreign.window_opts[row.target]['remain-on-exit'], 'on')
+
+    def test_exit_line_wrapper_warns_without_remain_on_exit(self):
+        row = self.foreign_pane()
+        self.table[0]['argv'] = ['/bin/bash', '-lc', 'fake-agent; printf "session exited"']
+        self.ctx.dry_run = True
+        adopt.adopt(self.ctx, 'default:' + row.pane_id, mode='reparent')
+        self.assertEqual([w['code'] for w in self.ctx.warnings], ['adoption_wrapper'])
+        self.assertFalse(row.unit)
+
+    def test_plain_interactive_shell_does_not_warn(self):
+        row = self.foreign_pane()
+        adopt.adopt(self.ctx, 'default:' + row.pane_id, mode='reparent')
+        self.assertEqual(self.ctx.warnings, [])
 
     def test_missing_session_and_role_mode_validation(self):
         row = self.foreign_pane()
