@@ -155,6 +155,53 @@ class TestCLIHardening(Isolated):
             env, _ = main._run(spec, ns, main.make_ctx(spec, ns, json_mode=True, overrides=self.overrides))
         self.assertEqual(env.exit_code, 2)
 
+    def attach_result(self, *args):
+        spec, ns = main.parse(["attach", *args])
+        ctx = main.make_ctx(spec, ns, json_mode=True, overrides=self.overrides)
+        return main._run(spec, ns, ctx)[0]
+
+    def test_plain_shell_plan_and_exec_are_isolated_from_agent(self):
+        from airship.core import units
+        cwd = self.root / "project with 'quotes' $(literal)"
+        cwd.mkdir()
+        spec, ns = main.parse(["attach", "worker", "--shell", "--dry-run"])
+        unit = Unit(name="worker", host="local", dir=str(cwd))
+        with mock.patch.object(units, "find", return_value=unit), mock.patch.object(units.platform, "login_shell", return_value="/bin/zsh"), mock.patch.object(units.tmux, "Server") as server:
+            result = self.attach_result("worker", "--shell", "--dry-run")
+            self.assertTrue(result.ok, result.error)
+            self.assertEqual(result.data["argv"], ["/bin/zsh", "-l"])
+            self.assertEqual(result.data["cwd"], str(cwd))
+            self.assertTrue(all(value is None for value in result.data["env"].values()))
+            ns.dry_run = False
+            self.ctx.dry_run = False
+            with mock.patch.object(units.sys.stdin, "isatty", return_value=True), mock.patch.object(units.os, "chdir") as chdir, mock.patch.object(units.os, "execvpe") as execute, mock.patch.dict(os.environ, {"AIRSHIP_UNIT": "worker", "AIRSHIP_CALLER": "fixture", "AIRSHIP_FORWARDED": "1", "TMUX": "fixture", "TMUX_PANE": "%1"}):
+                units.cmd_attach(self.ctx, ns)
+                chdir.assert_called_once_with(str(cwd))
+                self.assertEqual(execute.call_args.args[:2], ("/bin/zsh", ["/bin/zsh", "-l"]))
+                for key in result.data["env"]:
+                    self.assertNotIn(key, execute.call_args.args[2])
+            server.return_value.attach_argv.assert_not_called()
+
+    def test_plain_shell_refuses_panes_nesting_missing_directory_and_no_tty(self):
+        from airship.core import units
+        with mock.patch.object(units, "find", return_value=Unit(name="worker", host="local", dir=str(self.root))):
+            for args in (["default:%1", "--shell"], ["worker", "--shell", "--nest"]):
+                result = self.attach_result(*args, "--dry-run")
+                self.assertEqual(result.error["code"], "invalid_value")
+            with mock.patch.object(units.sys.stdin, "isatty", return_value=False):
+                self.assertEqual(self.attach_result("worker", "--shell").error["code"], "no_tty")
+        with mock.patch.object(units, "find", return_value=Unit(name="worker", host="local", dir=str(self.root / "missing"))):
+            self.assertEqual(self.attach_result("worker", "--shell", "--dry-run").error["code"], "invalid_value")
+
+    def test_plain_shell_remote_routes_cli_flag_with_tty(self):
+        spec, ns = main.parse(["attach", "box-a:worker", "--shell"])
+        ctx = main.make_ctx(spec, ns, json_mode=True, overrides=self.overrides)
+        with mock.patch.object(main.sys.stdin, "isatty", return_value=True), mock.patch.object(transport, "ssh_argv", return_value=["ssh", "-t", "fixture"]) as ssh:
+            result, _ = main._run(spec, ns, ctx)
+        self.assertTrue(result.ok, result.error)
+        self.assertIn("--shell", ssh.call_args.args[2])
+        self.assertTrue(ssh.call_args.kwargs["tty"])
+
     def test_catalog_choices_are_fetched_once_and_include_base_roles(self):
         calls = []
         with mock.patch.object(catalog, "_expand_dynamic", side_effect=lambda name, ctx: calls.append(name) or []):

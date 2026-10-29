@@ -295,6 +295,23 @@ struct Toast {
         let generation = toastGeneration
         if !value.error { Task { try? await Task.sleep(nanoseconds: UInt64(duration * 1_000_000_000)); if generation == toastGeneration { toast = nil } } }
     }
+    private var shellWindows: [UUID: PlainShellWindow] = [:]
+    func openShell(_ host: String, _ target: String) {
+        guard !mock else { return }
+        Task {
+            let args = ["attach", target, "--shell", "--dry-run"]
+            let result = await cli.run(args, host: host)
+            guard result.succeeded else { show(result, args: args, host: host); return }
+            // ASSUMED(Open Shell creates an independent window so Chat and agent attachment stay available.)
+            let id = UUID()
+            let controller = PlainShellWindow(term: TermTarget(host: host, target: target, title: target, isShell: true), store: self) { [weak self] in
+                self?.shellWindows.removeValue(forKey: id)
+            }
+            shellWindows[id] = controller
+            controller.showWindow(nil)
+            controller.window?.makeKeyAndOrderFront(nil)
+        }
+    }
     func openTerminal(_ host: String, _ target: String, title: String? = nil) {
         let id = host + "|" + target
         if historyHit?.host != host || historyHit?.unit != target { historyHit = nil }

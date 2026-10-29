@@ -640,6 +640,7 @@ C("upload", "Copy local files to a host and print their paths there", [
 C("attach", "Attach a terminal to a unit or pane (the only interactive command)", [
     TARGET,
     B("--nest", "attach inside another tmux (TMUX unset)"),
+    B("--shell", "open a plain login shell in the managed unit working directory"),
 ], "airship.core.units:cmd_attach", effects="interactive", agent_safe=False, scope="remote",
   envelope=False, exits=(4, 6, 7, 9), dry_run=True)
 C("stop", "Kill a unit's process tree (the unit stays; restart resumes it)", [TARGET],

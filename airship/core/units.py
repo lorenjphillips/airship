@@ -1087,6 +1087,30 @@ def cmd_wait(ctx: Ctx, a: argparse.Namespace) -> dict:
 
 def cmd_attach(ctx: Ctx, a: argparse.Namespace) -> dict:
     from .activity import Poll
+    if getattr(a, "shell", False):
+        if a.nest or ":%" in a.target or a.target.startswith("%"):
+            raise errors.usage("--shell requires a managed unit and cannot use --nest", "invalid_value")
+        u = find(a.target)
+        cwd = u.dir
+        if not cwd or not Path(cwd).is_absolute() or not Path(cwd).is_dir():
+            raise errors.usage("unit working directory is unavailable", "invalid_value",
+                               hint="Restore the unit working directory, then open the shell again.")
+        if not ctx.dry_run and not sys.stdin.isatty():
+            raise errors.usage("attach needs a terminal", "no_tty")
+        argv = [platform.login_shell(), "-l"]
+        env = dict(os.environ)
+        for key in ("TMUX", "TMUX_PANE", "AIRSHIP_UNIT", "AIRSHIP_CALLER", "AIRSHIP_FORWARDED", "AIRSHIP_JSON"):
+            env.pop(key, None)
+        if ctx.dry_run:
+            return {"argv": argv, "env": {key: None for key in (
+                "TMUX", "TMUX_PANE", "AIRSHIP_UNIT", "AIRSHIP_CALLER", "AIRSHIP_FORWARDED", "AIRSHIP_JSON")}, "cwd": cwd}
+        try:
+            os.chdir(cwd)
+        except OSError as exc:
+            raise errors.usage("cannot enter unit working directory", "invalid_value",
+                               hint="Check the directory permissions, then open the shell again.") from exc
+        os.execvpe(argv[0], argv, env)
+        return {}
     if ":%" in a.target or a.target.startswith("%"):
         row = _pane_ref(a.target, Poll.take())
         srv = tmux.Server(path=row.socket) if row.server == "airship" else tmux.ForeignServer(row.server, row.socket)

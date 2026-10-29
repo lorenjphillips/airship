@@ -356,7 +356,7 @@ Sessions
   release <target>                                                                     [W] remote
   send <target> (--text T | --file F | --stdin) [--queue] [--draft] [--attach PATH]... [--attach-range PATH:START:END]... [--attachment JSON]... [W] remote
   upload <file>… [--host ID]                                                           [W] controller
-  attach <target> [--nest]                                                             [I]* remote(ssh -t)  (--dry-run prints the argv)
+  attach <target> [--nest] [--shell]                                                             [I]* remote(ssh -t)  (--dry-run prints the argv)
   stop <target>                                                                        [W] remote
   restart <target> [--message T] [--fresh]                                             [W] remote
   interrupt <target>                                                                  [W] remote
@@ -1548,3 +1548,15 @@ Errors: usage `attachment_source_missing`, `attachment_type_unsupported`,
 `attachment_range_invalid`, `attachment_changed`; refused `attachment_too_large`,
 `attachment_upload_failed`, `attachments_unsupported`, `attachment_images_unsupported`.
 Every failure retains a hint; the app keeps draft text/files and a copyable attempted command.
+
+
+### Plain login shell
+
+`attach UNIT --shell` opens the host user's login shell (`-l`) in the managed unit's
+recorded working directory. Remote targets use the ordinary `ssh -t` attach route.
+It creates no tmux session and sends no input to the agent. It works for stopped units
+whose directory still exists. Pane references and `--nest` are refused with
+`invalid_value`; unavailable directories use the same error with a recovery hint.
+The shell environment removes tmux and managed-caller identity. No TTY still yields
+`no_tty`. `--dry-run` returns `{argv, env, cwd}` without changing directories or spawning
+a shell; `env` lists removed keys as null. Ordinary attach remains unchanged.

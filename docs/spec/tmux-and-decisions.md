@@ -170,6 +170,7 @@ service updates or restart units because an installation changed.
 ### 2.5 Attach
 
 `airship attach <[host:]unit | [host:]server:pane>` is the only interactive command.
+- **Plain shell:** `attach UNIT --shell` uses the recorded managed-unit cwd and host login shell (`-l`), independently of tmux and the agent. It clears tmux and managed-caller environment, requires a TTY, and rejects pane references and `--nest`. Remote shells use the same CLI over `ssh -t`.
 - **Local target:** run `select-window` and `select-pane`, then exec `tmux -L|-S … attach -t <target>`.
 - **Remote target:** exec `ssh -t <alias> .airship/bin/airship attach <target>`. Before
   invoking the remote CLI, probe the SSH-provided `TERM` with `infocmp`; preserve it on

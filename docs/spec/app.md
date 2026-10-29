@@ -961,3 +961,14 @@ menus and the searchable reference read that catalog. Preview screens `chat-find
 loading/error/context` and `history-search-results/empty/loading/error/indexing` use synthetic fixtures only.
 Render all ten themes at both sizes and normal/increased contrast. The control-state gallery includes
 match styling. See design/system.md for the compact find geometry.
+
+
+### Plain shell beside the agent
+
+Unit menus and the searchable palette offer the secondary Open Shell action, below
+Open Terminal in the Unit menu. It opens an independent native macOS terminal window
+using the shared Ghostty surface and theme, leaving Chat and Terminal attachment available
+in the main window. The app preflights `attach UNIT --shell --dry-run`, retains CLI
+errors/hints/copyable commands, then runs only `airship attach HOST:UNIT --shell`.
+Closing the window closes its shell; the agent keeps running. An ended shell offers
+Open Again and a selectable recovery command. Mock mode starts no shell or window.

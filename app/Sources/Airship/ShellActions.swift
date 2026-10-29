@@ -68,6 +68,7 @@ import AppKit
         case .details:
             let pane: Bool = { if case .pane? = st.selection { return true }; return false }()
             return listLive && !st.fieldFocused && s.sheet == nil && (pane || currentUnit(s) != nil)
+        case .openShell: return s.sheet == nil && currentUnit(s) != nil
         case .openTerminal:
             let pane: Bool = { if case .pane? = st.selection { return true }; return false }()
             return listLive && s.sheet == nil && (pane || currentUnit(s) != nil)
@@ -217,6 +218,7 @@ import AppKit
         case .tour: GuidedTour.shared.start(s)
         case .snoozeEvacuate: if s.evacuateOffer != nil { PowerWatch.snooze(store: s) }
         case .appearance: if n >= 1, n <= Appearance.allCases.count { Appearance.current = Appearance.allCases[n - 1] }
+        case .openShell: if let (h, u) = currentUnit(s) { s.openShell(h, u.displayName) }
         case .openTerminal:
             if case .pane? = st.selection, let key = st.panel.id { st.activate(key, s, focusTerminal: true) }
             else if let (h, u) = currentUnit(s) { st.activate(RowID.unit(host: h, name: u.displayName).key, s, focusTerminal: true) }

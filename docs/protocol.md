@@ -89,7 +89,7 @@ retain the original error kind; only `unreachable` denotes a transport failure.
 | Command | Output |
 |---|---|
 | `hook <runtime> <event>` | The runtime's native hook JSON, or nothing. Lifecycle hooks always exit 0. Internal `StatusLine` forwards the configured user command's stdout, stderr and exit status after collecting a sanitized local usage snapshot. |
-| `attach` | Execs tmux (or `ssh -t`). Errors before the exec use the envelope. `attach --dry-run` returns `{argv, env}` in an envelope. |
+| `attach` | Execs tmux (or `ssh -t`). Errors before the exec use the envelope. `attach --dry-run` returns `{argv, env}` in an envelope. `attach UNIT --shell` opens a plain login shell on the unit host; its dry run adds `cwd` and lists removed environment keys as null. |
 | `_move send` | A raw tar stream; errors on stderr. |
 | `_stub-tui` | The test runtime's screen. |
 | `schema <name> --raw` | The bare schema document. |

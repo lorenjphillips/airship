@@ -228,7 +228,9 @@ is local, it is one hop.
 ### 4.5 The app
 The app only runs the local `airship … --json`. Its status feed is one long-lived
 `airship status --host all --watch --interval 5 --json` process. Its terminal runs
-`airship attach <host:unit>` (the CLI execs tmux locally or `ssh -t` remotely). The app never
+`airship attach <host:unit>` (the CLI execs tmux locally or `ssh -t` remotely).
+A secondary plain-shell window uses `airship attach <host:unit> --shell`; the CLI selects
+the login shell and working directory on the target host. The app never
 calls tmux or ssh itself, except the `--tmux-server` launchd helper that parents the local
 `tmux -L airship -D` (macOS privacy attribution; see `tmux-and-decisions.md` §2.2).
 

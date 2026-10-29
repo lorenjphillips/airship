@@ -6,7 +6,8 @@ struct TermTarget: Equatable, Identifiable {
     let host: String
     let target: String
     let title: String
-    var id: String { host + "|" + target }
+    var isShell = false
+    var id: String { host + "|" + target + (isShell ? "|shell" : "") }
     var isPane: Bool { target.contains(":%") || target.hasPrefix("%") }
 }
 
@@ -69,7 +70,7 @@ struct TerminalPane: View {
 /// selection, mouse/trackpad reporting, IME and clipboard protocol.
 enum AirshipTerminal {
     static func command(for term: TermTarget, cli: String) -> String {
-        Shell.join([cli, "attach", term.host + ":" + term.target])
+        Shell.join([cli, "attach", term.host + ":" + term.target] + (term.isShell ? ["--shell"] : []))
     }
 
     @MainActor
@@ -197,7 +198,7 @@ private struct TerminalHost: NSViewRepresentable {
     let onDrop: ([URL]) -> Void
     let onSubmit: () -> Void
 
-    func makeCoordinator() -> Coordinator { Coordinator(fontSize: fontSize, onEnded: onEnded) }
+    func makeCoordinator() -> Coordinator { Coordinator(fontSize: fontSize, onEnded: onEnded, receivesAppNotifications: !term.isShell) }
 
     func makeNSView(context: Context) -> AppTerminalView {
         let view = AirshipGhosttyView(frame: .zero)
@@ -277,18 +278,20 @@ private struct TerminalHost: NSViewRepresentable {
             .appendingPathComponent("airship-term-\(UUID().uuidString)")
         private var exitTimer: Timer?
 
-        init(fontSize: Double, onEnded: @escaping () -> Void) {
+        init(fontSize: Double, onEnded: @escaping () -> Void, receivesAppNotifications: Bool) {
             self.onEnded = onEnded
             appliedFontSize = fontSize
             super.init()
-            focusObserver = NotificationCenter.default.addObserver(forName: .airshipFocusTerminal, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { _ = self?.view?.acquireProgrammaticFocus() }
-            }
-            pasteObserver = NotificationCenter.default.addObserver(forName: .airshipPasteTerminal, object: nil, queue: .main) { [weak self] n in
-                guard let text = n.object as? String else { return }
-                _ = MainActor.assumeIsolated {
-                    if text.contains("\n") || text.contains("\r") { (self?.view as? AirshipGhosttyView)?.onSubmit?() }
-                    return self?.view?.paste(text: text)
+            if receivesAppNotifications {
+                focusObserver = NotificationCenter.default.addObserver(forName: .airshipFocusTerminal, object: nil, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { _ = self?.view?.acquireProgrammaticFocus() }
+                }
+                pasteObserver = NotificationCenter.default.addObserver(forName: .airshipPasteTerminal, object: nil, queue: .main) { [weak self] n in
+                    guard let text = n.object as? String else { return }
+                    _ = MainActor.assumeIsolated {
+                        if text.contains("\n") || text.contains("\r") { (self?.view as? AirshipGhosttyView)?.onSubmit?() }
+                        return self?.view?.paste(text: text)
+                    }
                 }
             }
             keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
@@ -326,5 +329,48 @@ private struct TerminalHost: NSViewRepresentable {
             // User-initiated paste is allowed; remote processes cannot read the clipboard.
             request.respond(allow: request.kind == .paste)
         }
+    }
+}
+
+
+/// Independent native window: the agent's Chat and Terminal remain in the main window.
+@MainActor final class PlainShellWindow: NSWindowController, NSWindowDelegate {
+    private let onClose: () -> Void
+    init(term: TermTarget, store: AirshipStore, onClose: @escaping () -> Void) {
+        self.onClose = onClose
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 520),
+                              styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+        window.title = "Shell · \(term.target) · \(store.label(term.host))"
+        window.isReleasedWhenClosed = false
+        window.contentViewController = NSHostingController(rootView: PlainShellPane(term: term).environment(store))
+        super.init(window: window)
+        window.delegate = self
+        window.center()
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    func windowWillClose(_ notification: Notification) { window?.contentViewController = nil; onClose() }
+}
+
+struct PlainShellPane: View {
+    @Environment(AirshipStore.self) private var store
+    let term: TermTarget
+    @State private var ended = false
+    @State private var generation = 0
+    var body: some View {
+        VStack(spacing: 0) {
+            if ended {
+                HStack {
+                    Text("Shell ended").foregroundStyle(.secondary)
+                    Spacer()
+                    AButton("Open Again", kind: .secondary, size: .sm) { ended = false; generation += 1 }
+                }.padding(12)
+                Text("airship " + Shell.join(["attach", term.host + ":" + term.target, "--shell"]))
+                    .font(.caption.monospaced()).textSelection(.enabled).padding(.bottom, 8)
+            }
+            TerminalHost(term: term, freshRuntime: nil, underway: false, cli: store.cli.path, mock: store.mock,
+                         fontSize: ZoomState.shared.terminalFontSize, themeRevision: ThemeState.shared.revision,
+                         onEnded: { ended = true }, onDrop: { _ in }, onSubmit: {})
+                .id(generation).padding(8)
+        }.background(P.sidebar)
     }
 }

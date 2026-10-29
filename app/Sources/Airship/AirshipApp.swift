@@ -91,6 +91,7 @@ struct ShellMenus: Commands {
     @CommandsBuilder private var unitAndHost: some Commands {
         CommandMenu("Unit") {
             item(.openTerminal)
+            item(.openShell)
             item(.sendMessage)
             item(.details)
             item(.modelContext)

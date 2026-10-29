@@ -128,7 +128,7 @@ enum ShortcutID: String, CaseIterable {
     case explorerOpen, explorerInsert, explorerCopy, explorerReveal, explorerHidden, explorerOrigin
     case usage, controlActivate, controlMenu, tourNext, tourBack, tourClose
     // List (unit)
-    case openTerminal, sendMessage, details, modelContext, refreshContext, autoNudges, restart, rename, move, copyName, stop, closeToHistory
+    case openTerminal, openShell, sendMessage, details, modelContext, refreshContext, autoNudges, restart, rename, move, copyName, stop, closeToHistory
     case selectDown, selectUp, selectFirst, selectLast, cardContext
     // List (host)
     case permissions, hostModels, doctor, reap, evacuate, removeHost
@@ -242,6 +242,7 @@ enum Shortcuts {
         Shortcut(id: .appearance, title: "Appearance 1–3", chord: Chord("1–3", [.control, .command]), scope: .global, menu: .view),   // System · Light · Dark
         Shortcut(id: .snoozeEvacuate, title: "Snooze Evacuate Offer", chord: Chord("E", [.option, .shift, .command]), scope: .global, bindsInMenu: false),   // live while the banner shows; ⇧ widens ⌥⌘E
         // List: unit actions (§8.3)
+        Shortcut(id: .openShell, title: "Open Shell", chord: nil, scope: .list, menu: .unit, noKeyReason: "Secondary unit menu action; opens a separate login shell window."),
         Shortcut(id: .openTerminal, title: "Open Terminal", chord: Chord("⏎", []), scope: .list, menu: .unit, alternates: ["⌘O"], menuChord: Chord("O")),
         Shortcut(id: .sendMessage, title: "Send Message…", chord: Chord("⏎"), scope: .list, menu: .unit),
         Shortcut(id: .details, title: "Details", chord: Chord("␣", []), scope: .list, menu: .unit, alternates: ["⌘I"], menuChord: Chord("I")),

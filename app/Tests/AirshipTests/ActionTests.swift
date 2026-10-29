@@ -76,6 +76,12 @@ final class ActionTests: XCTestCase {
         XCTAssertEqual(AirshipTerminal.command(for: target, cli: "/mock/airship"), "/mock/airship attach box-a:default:%2")
         XCTAssertEqual(Shell.q("a'b $(x)"), "'a'\\''b $(x)'")
     }
+    func testShellUsesSeparateIdentityAndCLIFlag() {
+        let agent = TermTarget(host: "host-a", target: "worker", title: "worker")
+        let shell = TermTarget(host: "host-a", target: "worker", title: "worker", isShell: true)
+        XCTAssertNotEqual(agent.id, shell.id)
+        XCTAssertEqual(AirshipTerminal.command(for: shell, cli: "/mock/airship"), "/mock/airship attach host-a:worker --shell")
+    }
     func testQueuedAnswersPersistVerbatimAndReplaceByID() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }

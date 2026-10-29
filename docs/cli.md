@@ -1720,7 +1720,7 @@ Exits: 0, 1, 2, 4, 6, 7, 9.
 Attach a terminal to a unit or pane (the only interactive command).
 
 ```text
-airship attach <target> [--nest]
+airship attach <target> [--nest] [--shell]
 ```
 
 Effects: interactive. Agent safe: no. Scope: remote.
@@ -1733,6 +1733,7 @@ Exits: 0, 1, 2, 4, 6, 7, 9.
 |---|---|
 | `target` | [host:]name, or a pane ([host:]server:%pane) |
 | `--nest` | attach inside another tmux (TMUX unset) |
+| `--shell` | open a plain login shell in the managed unit working directory |
 ### `stop`
 
 Kill a unit's process tree (the unit stays; restart resumes it).

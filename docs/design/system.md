@@ -427,7 +427,7 @@ Each orchestrator is followed by its children, then independent lanes/agents. Fl
 
 One line: the status mark (§3.9) as the row's icon, the name (`.primary`, `.secondary` while the host is stale, 55 % while moving or dragged), and on the right either an orange count of what it waits on you for (its open decisions plus a blocking dialog) or its age in `.secondary` monospaced digits; ⌘ held shows ⌘1–⌘9 there instead. Reason, last message, runtime · model · effort · context and every chip (framework, permission mismatch, pending model change, model warning, move, arrival) live in the tooltip and the Details popover (⌘I, the toolbar's ⓘ): activity and meaning, specs, a context meter, the session id (Copy), started, folder and the chips.
 
-Context menu: Open Terminal ⌘O · Send Message… ⌘⏎ · Details ⌘I · Model & Context… ⌥⌘, · Refresh Context ⌥⌘R · Auto Nudges ✓ ⌥⌘A · ─ · Restart ⌃⌘R · Rename… ⇧⌘R · Move To › · Move Details · Copy Name · ─ · Host Permissions… ⌥⌘P · ─ · Stop ⌃⌘. · Close to History ⌘⌫. Stop and Close act immediately and show Restart / Bring back ⌘Z in a 30-second toast (§3.1); ⌘. only cancels (§8.4).
+Context menu: Open Terminal ⌘O · Open Shell · Send Message… ⌘⏎ · Details ⌘I · Model & Context… ⌥⌘, · Refresh Context ⌥⌘R · Auto Nudges ✓ ⌥⌘A · ─ · Restart ⌃⌘R · Rename… ⇧⌘R · Move To › · Move Details · Copy Name · ─ · Host Permissions… ⌥⌘P · ─ · Stop ⌃⌘. · Close to History ⌘⌫. Stop and Close act immediately and show Restart / Bring back ⌘Z in a 30-second toast (§3.1); ⌘. only cancels (§8.4).
 
 ### 6.6 Other terminals and history
 
@@ -475,7 +475,7 @@ Evacuate offer: `ABanner(warn)` above Needs-you: "Evacuate this Mac?" `small` wi
 - **Airship**: About · Settings… ⌘, · Services · Hide ⌘H · Hide Others ⌥⌘H · Quit ⌘Q (the key is held to quit, §3.19; a click quits at once).
 - **File**: New Agent ⌥⌘N · New Orchestrator ⇧⌘N · New Lane ⌃⌘N · ─ · Add Machine… ⌥⇧⌘N · ─ · Close ⌘W · Close Window ⇧⌘W.
 - **Edit**: standard, with one Undo item ⌘Z: it reads the visible toast action (Undo, Restart or Bring back) and undoes it for 30 s. Stop/Close toast undo takes priority over focused editors; permission undo yields to fields. Without a toast it is plain "Undo" (the field's own); Redo ⇧⌘Z; Copy Command ⇧⌘C.
-- **Unit**: Open Terminal ⌘O (⏎ in the list) · Send Message… ⌘⏎ · Details ⌘I (Space in the list) · Model & Context… ⌥⌘, · Refresh Context ⌥⌘R · Auto Nudges ⌥⌘A (check mark when on) · Restart ⌃⌘R · Rename… ⇧⌘R · Move… ⇧⌘M · Move To › · Copy Name ⌘C · ─ · Stop ⌃⌘. · Close to History ⌘⌫. Open Terminal and Details carry a `menuChord` (the ⌘ equivalent the menu bar binds while the list keeps ⏎ and Space); Copy Name is router-scoped (Edit › Copy owns ⌘C in the menu bar), so it is the one item without a key equivalent.
+- **Unit**: Open Terminal ⌘O (⏎ in the list) · Open Shell · Send Message… ⌘⏎ · Details ⌘I (Space in the list) · Model & Context… ⌥⌘, · Refresh Context ⌥⌘R · Auto Nudges ⌥⌘A (check mark when on) · Restart ⌃⌘R · Rename… ⇧⌘R · Move… ⇧⌘M · Move To › · Copy Name ⌘C · ─ · Stop ⌃⌘. · Close to History ⌘⌫. Open Terminal and Details carry a `menuChord` (the ⌘ equivalent the menu bar binds while the list keeps ⏎ and Space); Copy Name is router-scoped (Edit › Copy owns ⌘C in the menu bar), so it is the one item without a key equivalent.
 - **Host**: Permissions… ⌥⌘P · Defaults… ⌥⇧⌘, · Doctor ⇧⌘D · Reap Finished Lanes ⌥⌘⌫ · ─ · Evacuate… ⌥⌘E · Remove….
 - **Needs You**: Accept ⌘⏎ (router-scoped: Send Message owns the menu equivalent) · Accept All ⇧⌘A · Next ⌥⌘J · Previous ⌥⇧⌘J.
 - **Go**: Search ⌘K · Filter ⌘F · Focus List ⌥⌘← · Focus Terminal ⌥⌘→ · Next Unit ⌥⌘↓ · Previous Unit ⌥⌘↑ · Unit 1–9 ⌘1–9 · Host 1–7 ⌥⌘1–7.
@@ -775,6 +775,12 @@ Every custom boundary uses the shared contrast-aware stroke. All ten themes use 
 tokens; no literal chat colors. Verify chat, expanded edits, dialogs, working, empty and Terminal at both
 window sizes and normal/increased contrast. `controls-states` includes mode tabs and the native prompt.
 
+
+Open Shell is a secondary Unit/context-menu action and searchable palette entry without
+a global shortcut. It opens a separate native titled, resizable window with the shared
+terminal surface and theme, using the unit host's plain login shell and working directory.
+The main window retains Chat and the agent's Terminal attachment, including dialog/sign-in
+recovery. Use native window chrome; no additional toolbar or custom window frame.
 
 ## 14. Usage
 
