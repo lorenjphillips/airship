@@ -298,9 +298,11 @@ exec resume: claude -p --output-format stream-json --verbose --resume <sid> <per
 
 **Folder trust.** Before a TUI launch in a directory airship chose (its worktree, `--cwd` given to
 `start`, or a move destination), the adapter sets `projects[<realpath>].hasTrustDialogAccepted = true`
-in `~/.claude.json`. The key is the repository root for a regular checkout; for a linked git
-worktree it is the main checkout root (the parent of the shared `.git` directory), including
-when launching from a subdirectory or through a symlink. Outside git it is the launch directory.
+in `~/.claude.json` for the real launch directory and, when it differs, for its trust root: the
+repository root for a regular checkout, or the main checkout root (the parent of the shared `.git`
+directory) for a linked git worktree, including when launching from a subdirectory or through a
+symlink. Both keys are written because CLI versions differ in which one they check; each entry is
+recorded and reversed separately. Outside git only the launch directory is trusted.
 It writes atomically under a lock, only if the flag isn't already set, and records
 the entry (with its previous value) in `$AIRSHIP_HOME/install.json` so that `uninstall` can reverse it
 (`config.md` §8.1). Adopted panes are never pre-trusted.

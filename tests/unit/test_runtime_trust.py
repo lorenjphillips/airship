@@ -45,10 +45,12 @@ class TestRuntimeTrust(_RuntimeTest):
                 self.assertFalse((self.root / "codex" / "config.toml").exists())
                 runtime = Claude()
                 (runtime.resume if resuming else runtime.launch)(spec)
+                # Claude trusts the launch directory as well as the checkout root.
+                keys = list(dict.fromkeys((os.path.realpath(cwd), expected)))
                 data = store.read_json(self.root / ".claude.json")
-                self.assertEqual(data["projects"], {expected: {"hasTrustDialogAccepted": True}})
+                self.assertEqual(data["projects"], {k: {"hasTrustDialogAccepted": True} for k in keys})
                 records = store.read_json(paths.install_file())["outside"]
-                self.assertEqual([r["key"] for r in records if r["kind"] == "claude_trust"], [expected])
+                self.assertEqual([r["key"] for r in records if r["kind"] == "claude_trust"], keys)
 
     def test_linked_worktree_uses_main_checkout(self):
         self.assertTrue((self.linked / ".git").is_file())

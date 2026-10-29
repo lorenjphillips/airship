@@ -71,10 +71,17 @@ def last_assistant_text(path: str | None) -> str:
 
 
 def trust_folder(path: str) -> dict:
+    # ASSUMED(Trust both the launch directory and its checkout root: CLI versions differ on
+    # which key a linked worktree is checked against, and either entry is reversible.)
+    keys = dict.fromkeys((os.path.realpath(path), _trust_root(path)))
+    entries = [_trust_key(key) for key in keys]
+    return next((e for e in reversed(entries) if e), {})
+
+
+def _trust_key(key: str) -> dict:
     # CLAUDE_CONFIG_DIR follows the CLI's custom-home convention.
     root = _root()
     file = Path(str(root) + ".json") if os.environ.get("CLAUDE_CONFIG_DIR") else Path.home() / ".claude.json"
-    key = _trust_root(path)
     with store.locked(store.lock_path(file)):
         for _ in range(3):
             try:

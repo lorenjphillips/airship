@@ -570,9 +570,9 @@ Everything airship owns lives under `AIRSHIP_HOME`, with the exceptions below. E
 **Never written:** `~/.claude/settings.json` (hooks are passed per session with `--settings <unit dir>/settings.json`), `~/.codex/config.toml` (overrides are passed as `-c` flags), `~/.ssh/config`, shell rc files, the user's default tmux server (read-only unless a pane is adopted; see `tmux-and-decisions.md`), anything needing sudo. `doctor` reports what an admin must do instead, for example `loginctl enable-linger`.
 
 `~/.claude.json` writes are a read-modify-write of the `projects` key only. If the file's mtime changes during the write, airship re-reads and retries up to 3 times. A file it cannot parse is never rewritten; the start then reports `blocked.kind: "trust"` instead.
-The recorded project key follows native folder trust: the repository root, or the main
-checkout root for a linked worktree sharing its `.git` directory. Outside git it is the
-real launch directory. See `runtimes.md` §3.2–3.3.
+Airship records one entry per project key: the real launch directory and, when different, its
+trust root (the repository root, or the main checkout root for a linked worktree sharing its
+`.git` directory). See `runtimes.md` §3.2–3.3.
 
 `install.json`:
 ```json
