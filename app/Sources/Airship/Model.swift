@@ -391,6 +391,12 @@ struct OtherPane: Codable, Equatable, Identifiable {
     /// `<server>:<pane>`, the id the CLI's pane targets take.
     var paneRef: String { id ?? "\(server ?? "default"):\(pane_id ?? "")" }
     var title: String { [session, target].compactMap { $0 }.first ?? paneRef }
+    var statusLabel: String {
+        if blocked != nil || activity == "needs_you" || activity == "asked" { return "Waiting for input" }
+        if runtime == nil && activity == "shell" { return "Idle shell" }
+        if runtime != nil && (activity == "working" || activity == "running") { return "Running agent" }
+        return Activity(rawValue: activity ?? "")?.title ?? "Unknown"
+    }
 }
 
 struct Asker: Codable, Equatable {

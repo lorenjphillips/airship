@@ -148,18 +148,24 @@ struct SidebarNode: Identifiable {
     /// Every unit and pane row in visual order (`RowID.key` strings), for ↑ ↓ through the selection.
     static func order(_ s: AirshipStore) -> [String] {
         let shell = ShellState.shared
-        var keys = visibleUnits(s).map { RowID.unit(host: $0.0, name: $0.1.displayName).key }
-        for host in s.hosts where !shell.collapsedHosts.contains(host) && (shell.openPanes.contains(host) || s.filterActive) {
-            for p in (s.frames[host]?.other ?? []).filter({ s.matchesFilter($0.title) }) { keys.append(RowID.pane(host: host, ref: p.paneRef).key) }
+        return s.hosts.flatMap { host -> [String] in
+            guard !shell.collapsedHosts.contains(host) || s.filterActive else { return [] }
+            let units = nodes(host, s).flatMap { node in
+                [node.unit] + (shell.collapsedParents.contains(host + ":" + node.unit.displayName) && !s.filterActive ? [] : node.children)
+            }
+            var keys = units.map { RowID.unit(host: host, name: $0.displayName).key }
+            if shell.openPanes.contains(host) || s.filterActive {
+                keys += (s.frames[host]?.other ?? []).filter { s.matchesFilter($0.title) }.map { RowID.pane(host: host, ref: $0.paneRef).key }
+            }
+            return keys
         }
-        return keys
     }
 }
 
 // MARK: Host section
 
 /// One host: its header (label and permission mode, the host menu), notices (not reporting, framework
-/// unavailable, drop state), its units, arriving moves and the collapsed "Shells" group.
+/// unavailable, drop state), its units, arriving moves and the collapsed "Other Terminals" group.
 struct SidebarHostSection: View {
     @Environment(AirshipStore.self) private var store
     let host: String
@@ -276,7 +282,7 @@ struct SidebarHostSection: View {
                 if !shell.openPanes.insert(host).inserted { shell.openPanes.remove(host) }
             } label: {
             HStack(spacing: 8) {
-                Text("Shells").foregroundStyle(P.text2)
+                Text("Other Terminals").foregroundStyle(P.text2)
                 Spacer(minLength: 4)
                 Image(systemName: "chevron.right").font(.system(size: 9, weight: .medium))
                     .rotationEffect(.degrees(shell.openPanes.contains(host) ? 90 : 0)).foregroundStyle(P.text3)
@@ -286,13 +292,15 @@ struct SidebarHostSection: View {
             }
             .buttonStyle(.plain)
             .modifier(ASidebarRow(selected: false))
-            .help("Terminal sessions outside Airship")
+            .selectionDisabled()
+            .help("Terminal sessions on \(store.label(host)) outside Airship. Select a row to attach.")
             if shell.openPanes.contains(host) || store.filterActive {
                 ForEach(panes, id: \.paneRef) { pane in
                     let key = RowID.pane(host: host, ref: pane.paneRef).key
                     PaneSidebarRow(host: host, pane: pane)
                         .padding(.leading, 16)
                         .modifier(ASidebarRow(selected: shell.shownKey(store) == key)).tag(key).id(key)
+                        .onTapGesture { shell.activate(key, store, focusTerminal: true) }
                 }
             }
         }
@@ -606,7 +614,7 @@ struct UnitDetailsButton: View {
 
 // MARK: Pane row
 
-/// A tmux pane Airship does not manage, on one line: mark, title, its last line. Selecting it attaches; the
+/// A tmux pane Airship does not manage, on one line: mark, title, activity. Selecting it attaches; the
 /// menu adopts it (in place, or as an orchestrator) or moves it.
 struct PaneSidebarRow: View {
     @Environment(AirshipStore.self) private var store
@@ -622,14 +630,12 @@ struct PaneSidebarRow: View {
             HStack(spacing: 6) {
                 Text(pane.title).lineLimit(1)
                 Spacer(minLength: 4)
-                if let line = pane.last_line, !line.isEmpty {
-                    Text(line).font(.subheadline.monospaced()).foregroundStyle(P.text2).lineLimit(1).truncationMode(.tail)
-                }
+                Text(pane.statusLabel).font(.system(size: 11)).foregroundStyle(pane.blocked != nil || pane.activity == "needs_you" || pane.activity == "asked" ? P.warnFg : P.text2).lineLimit(1)
             }
         } icon: {
             StatusGlyph(info: ActivityInfo(pane.activity, reason: pane.activity_reason, since: pane.activity_since, runtime: pane.runtime, staleNote: store.isStale(host) ? "Host not reporting" : nil))
         }
-        .help([pane.command, pane.cwd, pane.adoptable?.reason].compactMap { $0 }.joined(separator: "\n"))
+        .help([pane.statusLabel, pane.activity_reason, pane.command, pane.cwd, pane.last_line, pane.adoptable?.reason].compactMap { $0 }.joined(separator: "\n"))
         .contextMenu {
             PanelMenuItems(items: menu)
             Menu("Move To") { PanelMenuItems(items: moveItems) }.disabled(!canMove || store.hosts.count < 2)

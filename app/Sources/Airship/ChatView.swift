@@ -4,7 +4,7 @@ import AppKit
 struct UnitWorkspace: View {
     @Environment(AirshipStore.self) private var store
     let term: TermTarget
-    private var terminalMode: Bool { store.terminalModes[term.id] == true }
+    private var terminalMode: Bool { term.isPane || store.terminalModes[term.id] == true }
     private var unit: Unit? { store.units.first { $0.0 == term.host && $0.1.displayName == term.target }?.1 }
     var body: some View {
         Group {

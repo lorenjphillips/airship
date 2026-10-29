@@ -7,6 +7,7 @@ struct TermTarget: Equatable, Identifiable {
     let target: String
     let title: String
     var id: String { host + "|" + target }
+    var isPane: Bool { target.contains(":%") || target.hasPrefix("%") }
 }
 
 /// The terminal pane (system.md §5.3): the unit's session fills the detail edge to edge, on the terminal's own

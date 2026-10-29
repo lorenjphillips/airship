@@ -401,8 +401,10 @@ struct ShellToolbar: ToolbarContent {
         if let target = store.terminal {
             ToolbarItem(placement: .primaryAction) {
                 HStack(spacing: 6) {
-                    ASegmented(["Chat", "Terminal"], selection: Binding(get: { store.terminalModes[target.id] == true ? "Terminal" : "Chat" }, set: { store.terminalModes[target.id] = $0 == "Terminal" }), size: .sm)
-                        .frame(width: 148).help(Shortcuts.help("Switch Chat / Terminal", .chatMode))
+                    if !target.isPane {
+                        ASegmented(["Chat", "Terminal"], selection: Binding(get: { store.terminalModes[target.id] == true ? "Terminal" : "Chat" }, set: { store.terminalModes[target.id] = $0 == "Terminal" }), size: .sm)
+                            .frame(width: 148).help(Shortcuts.help("Switch Chat / Terminal", .chatMode))
+                    }
                     if let u = store.units.first(where: { $0.0 == target.host && $0.1.displayName == target.target })?.1 {
                         ChatUnitMenu(term: target, unit: u).tourAnchor(.details)
                         if store.terminalModes[target.id] == true {

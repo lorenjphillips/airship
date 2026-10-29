@@ -72,7 +72,7 @@ enum PaletteLayout {
 /// Every action as a palette entry with its key cap (§3.18). Groups, in the order shown with an empty query:
 /// CREATE · NEEDS YOU · UNITS · HOSTS · OTHER PANES · HISTORY (search only) · AIRSHIP.
 @MainActor enum Palette {
-    static let groups = ["Conversation", "Create", "Needs you", "Units", "Hosts", "Shells", "History", "Airship"]
+    static let groups = ["Conversation", "Create", "Needs you", "Units", "Hosts", "Other Terminals", "History", "Airship"]
 
     static func commands(_ s: AirshipStore) -> [PaletteCommand] {
         var c: [PaletteCommand] = []
@@ -130,9 +130,9 @@ enum PaletteLayout {
             }
             for pane in s.frames[host]?.other ?? [] {
                 if pane.adoptable?.in_place == true {
-                    c.append(PaletteCommand(id: "adopt-\(host):\(pane.paneRef)", group: "Shells", title: "Adopt — \(pane.title)", subtitle: label, searchOnly: true, key: Shortcuts.key(.sendMessage)) { s.perform(["adopt", pane.paneRef, "--in-place"], host: host) })
+                    c.append(PaletteCommand(id: "adopt-\(host):\(pane.paneRef)", group: "Other Terminals", title: "Adopt — \(pane.title)", subtitle: label, searchOnly: true, key: Shortcuts.key(.sendMessage)) { s.perform(["adopt", pane.paneRef, "--in-place"], host: host) })
                 }
-                c.append(PaletteCommand(id: "attach-pane-\(host):\(pane.paneRef)", group: "Shells", title: "Attach — \(pane.title)", subtitle: label, keywords: pane.last_line ?? "", searchOnly: true, key: Shortcuts.key(.rowPrimary)) { s.openTerminal(host, pane.paneRef) })
+                c.append(PaletteCommand(id: "attach-pane-\(host):\(pane.paneRef)", group: "Other Terminals", title: "Attach — \(pane.title)", subtitle: label, keywords: pane.last_line ?? "", searchOnly: true, key: Shortcuts.key(.rowPrimary)) { ShellState.shared.activate(RowID.pane(host: host, ref: pane.paneRef).key, s, focusTerminal: true) })
             }
             for e in s.frames[host]?.history ?? [] where e.isResumable {
                 guard let id = e.id else { continue }

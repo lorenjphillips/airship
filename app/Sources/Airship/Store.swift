@@ -271,13 +271,15 @@ struct Toast {
     func openTerminal(_ host: String, _ target: String, title: String? = nil) {
         let id = host + "|" + target
         if terminal?.id != id { chat.close(); chat.draft = "" }
+        let destination = TermTarget(host: host, target: target, title: title ?? target)
+        if destination.isPane { terminalModes[id] = true }
         if terminalModes[id] == nil {
             let unit = units.first { $0.0 == host && $0.1.displayName == target }?.1
             let shell = frames[host]?.other?.contains { $0.paneRef == target } == true
             if shell || (unit != nil && unit?.runtime?.isEmpty != false) { terminalModes[id] = true }
         }
         pendingSession = nil
-        terminal = TermTarget(host: host, target: target, title: title ?? target); termEnded = false
+        terminal = destination; termEnded = false
     }
     func closeTerminal() { chat.close(); pendingSession = nil; terminal = nil; termEnded = false }
     func toggleExplorer() { explorerOpen.toggle(); if !mock { UserDefaults.standard.set(explorerOpen, forKey: "explorerOpen") } }

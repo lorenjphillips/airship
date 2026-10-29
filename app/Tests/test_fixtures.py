@@ -20,6 +20,18 @@ class FixtureTests(unittest.TestCase):
         self.assertEqual(util.schema_errors(schema, {"hosts": frames}), [])
         self.assertEqual({h["permissions"]["mode"] for h in frames}, {"ask", "auto", "unattended"})
 
+    def test_remote_terminal_rows_cover_shell_working_and_waiting(self):
+        frames = [json.loads(line)["event"]["data"]
+                  for line in (FIXTURES / "status.jsonl").read_text().splitlines()]
+        remote = next(frame for frame in frames if frame["id"] == "box-a")
+        panes = remote["other"]
+        self.assertEqual([pane["activity"] for pane in panes], ["shell", "working", "needs_you"])
+        self.assertFalse(panes[0]["adoptable"]["in_place"])
+        self.assertIsNone(panes[0].get("runtime"))
+        self.assertTrue(panes[1]["runtime"])
+        self.assertTrue(panes[2]["blocked"]["fingerprint"])
+        self.assertEqual(len({pane["id"] for pane in panes}), 3)
+
     def test_read_fixtures_match_catalog_data_shapes(self):
         commands = {
             "host-ls": "host ls", "version": "version", "doctor": "doctor",

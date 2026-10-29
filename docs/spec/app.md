@@ -100,7 +100,7 @@ Moves, evacuations and adopts that wait (`adopt --wait`) run detached. The app p
 │ ● planner        ⌄  1 │                                       │
 │   ● build-auth     2m │                                       │
 │ ● docs-agent       2m │                                       │
-│ Shells           ›  1 │                                       │
+│ Other Terminals  ›  1 │                                       │
 │ Box B  Unattended   ⌄ │                                       │
 └───────────────────────┴───────────────────────────────────────┘
 ```
@@ -137,7 +137,7 @@ Login at startup is off by default. It is a toggle in Settings → General.
   1. **Header:** the host name, plus a quiet Auto-review label or amber Unattended label when nondefault; Asks first is omitted from the header; the id, "this Mac", memory free (`metrics.mem_free_pct`) and capacity (`2/4 · heavy 1/1`) are its tooltip.
   2. **Units,** each orchestrator followed by the units it started (`parent`, nested), then the remaining lanes and agents, each sorted by name.
   3. **Arriving** rows for moves heading to this host.
-  4. **Shells · N,** collapsed (§6.4).
+  4. **Other Terminals · N,** collapsed (§6.4).
 - **History** is a sidebar page: every host's closed units in a table, newest first. Resume runs `history resume <id> --host h`, then opens the terminal; Forget (a second press confirms) runs `history forget <id>`.
 - **Header menu** (right-click): Permissions…, Defaults…, Doctor, Reap finished lanes (`reap --host h`), Evacuate…, Remove host….
 - **Unreachable host:** after 2 missed intervals every status dot dims and stops pulsing and the section shows "Not reporting · 40 s". The last frame stays visible, dimmed.
@@ -234,12 +234,13 @@ The sidebar's first page (badge = open items) and the detail when nothing else i
   - `dialog_changed` refreshes the card in place.
 - `login` offers the shared per-host runtime sign-in flow and keeps Open Terminal as a fallback. `trust` continues in Terminal.
 
-### 6.4 Shells
-- **"Shells · N"** is a collapsed disclosure under the host's units. Rows come from `host.other[]`; selecting one attaches.
-- Rows have no ✕ and no rename. Rows with a `runtime` show the full glyph; the rest show the `running`/`shell` glyph and `last_line`.
+### 6.4 Other Terminals
+- **"Other Terminals · N"** is a collapsed disclosure under the host's units. Rows come from `host.other[]`. Help reads “Terminal sessions on <host label> outside Airship. Select a row to attach.” A single row click explicitly activates its host and pane reference while retaining the native List selection. ↑/↓ follows the visible per-host order (units, then expanded terminal rows); Return attaches and focuses the terminal.
+- Pane targets always open Terminal, including after a saved Chat mode or a feed refresh that replaces, reorders or temporarily omits `other[]`. Re-selecting the same pane restores Terminal. Chat / Terminal and the conversation shortcuts are unavailable for pane targets. Closing the detail only detaches.
+- Rows have no ✕ and no rename. Each shows its activity dot, title and quiet status: “Idle shell”, “Running agent” or “Waiting for input”, with other activity titles as fallbacks. The command, folder, activity reason and `last_line` remain in help; adoption is never required to attach.
 - **Context menu:** Attach · Adopt (`adopt <server>:<pane> --in-place --host h`) · Adopt as orchestrator… · Move to ▸ (adopt plus move, one operation, per `moves.md`). The menu items are disabled with `adoptable.reason` as the tooltip when they don't apply.
 - **Adopt as orchestrator…** opens a sheet: "Restarts this Claude on the same conversation inside Airship once it is idle. Anything typed but not sent stays put until then." It has a name field. It runs `adopt … --reparent --role orchestrator --as NAME --wait 14400 --json` detached (§2.5). The row shows "adopting · waiting for idle".
-- The group title shows "40 of N shown" when `tmux.truncated` is set.
+- The group count gains “+” when host or tmux status is truncated. The `other-terminals` mock preview uses the remote idle shell, working agent and waiting runtime in `app/Fixtures/status.jsonl`.
 
 ---
 
@@ -691,7 +692,7 @@ Additional preview screens: `tour-sidebar`, `tour-new`, `tour-palette`, `tour-te
 ## 20. Native conversations
 
 Selecting a managed unit opens Chat by default. The unified toolbar offers Chat / Terminal
-and ⇧⌘J switches modes through the shared shortcut table. Shells and units without a runtime
+and ⇧⌘J switches modes through the shared shortcut table. Other terminals and units without a runtime
 transcript open Terminal automatically; a fresh idle session keeps its empty composer.
 Terminal mode retains the existing Ghostty input, clipboard, drops, zoom, attachment and Explorer.
 

@@ -161,6 +161,10 @@ import AppKit
             Screen(name: "setup-tmux", kind: .window, note: "tmux missing or too old", prepare: { $0.onboarding = 3 }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "setup-init", kind: .window, note: "init pending", prepare: { $0.onboarding = 4 }) { s in AnyView(RootView().environment(s)) },
             // Terminal
+            Screen(name: "other-terminals", kind: .window, note: "unmanaged remote terminals: idle shell, working agent and waiting runtime", prepare: { s in
+                ShellState.shared.openPanes.insert("box-a")
+                ShellState.shared.activate(RowID.pane(host: "box-a", ref: "default:%0").key, s, focusTerminal: false)
+            }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "terminal", kind: .window, note: "a unit selected: its terminal fills the detail, its actions in the toolbar", settle: 3.5, prepare: { s in openUnit(s, "planner"); if let t = s.terminal { s.terminalModes[t.id] = true } }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "terminal-explorer", kind: .window, note: "the Explorer (⇧⌘E) inspector open on the unit's folder", settle: 3.5, prepare: { s in
                 explorer(s, terminal: true)

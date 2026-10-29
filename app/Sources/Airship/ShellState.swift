@@ -79,7 +79,7 @@ enum RowID: Hashable {
     var detailsRequest: RowID?
     /// Whether the next terminal to open takes the keyboard: a click does, arrowing through the sidebar does not.
     var terminalAutofocus = true
-    /// Collapsed host sections, collapsed orchestrators and expanded "Shells" groups in the sidebar.
+    /// Collapsed host sections, collapsed orchestrators and expanded "Other Terminals" groups in the sidebar.
     var collapsedHosts: Set<String> = []
     var collapsedParents: Set<String> = []
     var openPanes: Set<String> = []
@@ -114,7 +114,7 @@ enum RowID: Hashable {
     /// Selects `key` and shows it: a unit or pane opens its terminal, a page or decision shows that page.
     func activate(_ key: String?, _ s: AirshipStore, focusTerminal: Bool? = nil) {
         guard let key else { return }
-        terminalAutofocus = focusTerminal ?? (NSApp.currentEvent?.type != .keyDown)
+        terminalAutofocus = focusTerminal ?? ((NSApp as NSApplication?)?.currentEvent?.type != .keyDown)
         panel.select(key)
         show(s)
     }
@@ -125,6 +125,7 @@ enum RowID: Hashable {
         case .unit(let h, let n)?:
             if s.terminal?.host != h || s.terminal?.target != n { s.openTerminal(h, n) }
         case .pane(let h, let ref)?:
+            s.terminalModes[h + "|" + ref] = true
             if s.terminal?.host != h || s.terminal?.target != ref {
                 s.openTerminal(h, ref, title: s.frames[h]?.other?.first { $0.paneRef == ref }?.title)
             }

@@ -47,7 +47,7 @@ import AppKit
         case .tour: return s.onboarding == nil
         case .snoozeEvacuate: return s.evacuateOffer != nil
         case .undoAction: return s.toast?.undo != nil && (s.toast?.undoTakesFocus == true || (!st.fieldFocused && !st.terminalFocused && !st.explorerFocused))
-        case .chatMode, .focusComposer: return s.terminal != nil
+        case .chatMode, .focusComposer: return s.terminal.map { !$0.isPane } == true
         case .chatSend: return chatLive(s) && !s.chat.loading && !s.chat.sending && s.sessions[s.terminal!.id]?.busy != true && !s.chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         case .chatLatest: return chatLive(s) && !s.chat.loading
         case .chatEarlier: return chatLive(s) && s.chat.history.before != nil && !s.chat.paging
@@ -78,7 +78,7 @@ import AppKit
         }
     }
     static func chatLive(_ s: AirshipStore) -> Bool {
-        s.terminal != nil && s.terminalModes[s.terminal!.id] != true && s.sheet == nil && !s.settingsOpen && !PreviewWindow.ownsScopedKeys
+        s.terminal != nil && !s.terminal!.isPane && s.terminalModes[s.terminal!.id] != true && s.sheet == nil && !s.settingsOpen && !PreviewWindow.ownsScopedKeys
     }
     static func lastReply(_ s: AirshipStore) -> String? {
         s.chat.history.items.last { $0.event.kind == "assistant" && $0.event.text?.isEmpty == false }?.event.text
@@ -167,7 +167,7 @@ import AppKit
             else if let last = st.lastTerminal { s.openTerminal(last.host, last.target, title: last.title) }
             else if let (h, u) = visualUnits(s).first { s.openTerminal(h, u.displayName) }
         case .focusComposer:
-            guard let target = s.terminal else { return }
+            guard let target = s.terminal, !target.isPane else { return }
             st.terminalAutofocus = true; s.terminalModes[target.id] = false
             DispatchQueue.main.async { NotificationCenter.default.post(name: .airshipFocusTerminal, object: nil) }
         case .chatSend: if let target = s.terminal, enabled(id, s) { s.chat.send(target, store: s) }
@@ -181,7 +181,7 @@ import AppKit
             }
         case .sessionNext, .sessionPrevious:
             if enabled(id, s) { NotificationCenter.default.post(name: .airshipSessionChip, object: id == .sessionNext ? 1 : -1) }
-        case .chatMode: if let target = s.terminal { s.terminalModes[target.id] = !(s.terminalModes[target.id] == true) }
+        case .chatMode: if let target = s.terminal, !target.isPane { s.terminalModes[target.id] = !(s.terminalModes[target.id] == true) }
         case .toggleExplorer: if s.terminal != nil { s.toggleExplorer() }
         case .fontBigger: adjustFont(1)
         case .fontSmaller: adjustFont(-1)
