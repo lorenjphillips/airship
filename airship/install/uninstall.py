@@ -160,7 +160,7 @@ def _reverse(record, dry_run):
             shutil.rmtree(p)
         else:
             p.unlink()
-        if kind == "skill":
+        if kind in ("skill", "terminfo"):
             for parent in record.get("created_parents", []):
                 directory = Path(parent)
                 if directory in p.parents:

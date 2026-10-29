@@ -171,7 +171,10 @@ service updates or restart units because an installation changed.
 
 `airship attach <[host:]unit | [host:]server:pane>` is the only interactive command.
 - **Local target:** run `select-window` and `select-pane`, then exec `tmux -L|-S … attach -t <target>`.
-- **Remote target:** exec `ssh -t <alias> .airship/bin/airship attach <target>`.
+- **Remote target:** exec `ssh -t <alias> .airship/bin/airship attach <target>`. Before
+  invoking the remote CLI, probe the SSH-provided `TERM` with `infocmp`; preserve it on
+  success, otherwise export `TERM=xterm-256color`. Missing `infocmp` also uses the
+  fallback. This works on hosts that have never received the bundled terminfo entry.
 - **Already inside tmux (`$TMUX` set):**
   - same server: `switch-client`;
   - different server: exit 6 `nested_attach` with the hint `detach first, or pass --nest`. `--nest` attaches with `TMUX` unset.

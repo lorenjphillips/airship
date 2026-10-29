@@ -28,9 +28,9 @@ class TestInit(HomeTest):
         runner.start()
         self.addCleanup(runner.stop)
 
-    def test_no_scheduler_records_only_internal_changes(self):
+    def test_no_scheduler_without_tic_records_only_internal_changes(self):
         self.cfg.raw["hosts"] = {"desk": {}}
-        with mock.patch("airship.framework.loader.extract_builtins", return_value=[]), mock.patch("airship.host.scheduler.install", side_effect=AssertionError("no services")):
+        with mock.patch("airship.framework.loader.extract_builtins", return_value=[]), mock.patch("airship.host.scheduler.install", side_effect=AssertionError("no services")), mock.patch("airship.install.terminfo.shutil.which", return_value=None):
             result = init.init(self.ctx, scheduler=False)
         self.assertEqual(result["permissions"]["mode"], "ask")
         self.assertFalse(result["scheduler"]["installed"])
@@ -203,9 +203,10 @@ class TestHosts(HomeTest):
         self.ctx.set("cfg", harness.cfg)
         self.ctx.set("host_id", "desk")
         config.save(harness.cfg)
-        with mock.patch.object(hosts, "_archive", return_value=b"verified zipapp bytes"), mock.patch("airship.framework.loader.sync", return_value={"digest": "framework-sum"}), mock.patch.object(transport, "call", return_value=Envelope("init", "box-a", data={})):
+        with mock.patch.object(hosts, "_archive", return_value=b"verified zipapp bytes"), mock.patch("airship.framework.loader.sync", return_value={"digest": "framework-sum"}), mock.patch.object(transport, "call", return_value=Envelope("init", "box-a", data={})) as remote:
             result = hosts.deploy(self.ctx, "box-a")
         self.assertTrue(result["ok"])
+        self.assertTrue(any(call.args[2][:2] == ["init", "--host-mode"] for call in remote.call_args_list))
         self.assertTrue(Path(result["python"]).is_absolute())
         self.assertEqual((worker / ".airship/lib/airship.pyz").read_bytes(), b"verified zipapp bytes")
         self.assertTrue((worker / ".airship/bin/airship").read_text().startswith("#!/bin/sh\nexec /"))
@@ -220,6 +221,7 @@ class TestHosts(HomeTest):
         with zipfile.ZipFile(io.BytesIO(archive)) as package:
             self.assertEqual(package.read("airship/__init__.py"), (ROOT / "airship/__init__.py").read_bytes())
             self.assertEqual(package.read("airship/install/hosts.py"), (ROOT / "airship/install/hosts.py").read_bytes())
+            self.assertEqual(package.read("airship/data/xterm-ghostty.terminfo"), (ROOT / "airship/data/xterm-ghostty.terminfo").read_bytes())
         self.assertEqual(paths.zipapp().read_bytes(), previous)
 
     def test_local_redeploy_preserves_no_scheduler_choice(self):

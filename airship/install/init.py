@@ -89,6 +89,8 @@ def init(ctx, framework: str = "default", permissions: str = "ask", confirm: str
         config.save(cfg)
     if not host_mode:
         config._apply(inventory.host_doc(cfg, hid))
+    from .terminfo import _install
+    _install()
     sched = {"backend": None, "installed": False}
     service = {"hosted_by": "cli", "service": None}
     def remember(data):

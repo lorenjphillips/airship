@@ -558,6 +558,7 @@ Everything airship owns lives under `AIRSHIP_HOME`, with the exceptions below. E
 | macOS, CLI only: `~/Library/LaunchAgents/party.airship.tmux.plist` | `init` (unless `--no-scheduler`) | Keeps `tmux -L airship -D` owned by a stable parent, so privacy grants stick (`tmux-and-decisions.md`) | bootout, delete |
 | Linux: `~/.config/systemd/user/airship-tmux.service` | `init` | same, for hosts without a GUI | disable, delete |
 | macOS with the app: `~/Library/LaunchAgents/<AIRSHIP_BUNDLE_ID>.tmux.plist` | the app's first run (`server rehost app`) | the app hosts the tmux server | bootout, delete (the CLI removes it if it is listed in `install.json`) |
+| `~/.terminfo/` compiled `xterm-ghostty` entry | `init`, `host deploy`, including `--no-scheduler` | Embedded terminal capabilities; compile bundled source with `tic -x` if available | delete recorded files only if their digests match; remove empty directories airship created |
 | `~/.claude.json` → `projects["<path>"].hasTrustDialogAccepted` | `start`, `lane` and move import, for directories airship itself launches in | Lets a headless Claude start without stopping at the folder-trust dialog | reset to `false` **only** for entries airship flipped from unset or false, and only if they are still `true` |
 | `~/.claude/skills/airship/` | `skill install --claude` | The airship skill for Claude sessions | delete if its digest is unchanged; otherwise keep and report |
 | The Codex skill location (settled by spike 7, `testing.md` §9) | `skill install --codex` | same, for Codex | same |
@@ -573,6 +574,11 @@ Everything airship owns lives under `AIRSHIP_HOME`, with the exceptions below. E
 Airship records one entry per project key: the real launch directory and, when different, its
 trust root (the repository root, or the main checkout root for a linked worktree sharing its
 `.git` directory). See `runtimes.md` §3.2–3.3.
+
+Terminfo compilation is optional: missing `tic` or compilation failure skips installation.
+The compiler runs in a temporary directory, then airship publishes and records individual
+compiled files in the platform’s character or hexadecimal directory under `~/.terminfo`.
+Pre-existing unowned entries, symlinks and edited owned entries are preserved.
 
 `install.json`:
 ```json

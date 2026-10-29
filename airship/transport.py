@@ -77,6 +77,10 @@ def ssh_argv(cfg, host: str, argv: list[str], *, tty: bool = False) -> list[str]
     if not tty and "--json" not in args[:cut]:
         args.insert(cut, "--json")
     command = " ".join(prefix + [shlex.quote(REMOTE_BIN), *map(shlex.quote, args)])
+    if tty:
+        # ASSUMED(missing infocmp uses the widely available xterm-256color fallback).
+        command = ('if ! infocmp "$TERM" >/dev/null 2>&1; then TERM=xterm-256color; fi; '
+                   'export TERM; ' + command)
     return ["ssh", "-t" if tty else "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
             "-o", "ControlMaster=auto", "-o", f"ControlPath={_control_path()}",
             "-o", "ControlPersist=10m", target.ssh, command]

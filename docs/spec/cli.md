@@ -442,6 +442,7 @@ use registered-host `host check H` after deployment to check the managed context
 
 **`init`** — create `$AIRSHIP_HOME`, extract the built-in frameworks, install the scheduler entry (`tick` every 10 min and `tick --fast` every 60 s) and the tmux server service, write `config.json` if absent.
 - `--framework` default `default`. `--permissions` default `ask`; a looser mode needs `--confirm "<mode> <host-id>"` (§6.2 rules). `--unattended` = `--permissions unattended`.
+- `init` also installs the bundled `xterm-ghostty` terminfo in `~/.terminfo` using `tic -x` when available, recording owned files for uninstall. Missing or failing `tic` skips this optional step; existing user entries are preserved.
 - `--no-scheduler` skips the scheduler and service (CI, containers). A bare rerun preserves that choice; `--scheduler` explicitly enables them again. The two flags exclude each other. `--host-mode` is used by `host deploy` and the installer on existing worker hosts: requires pushed settings, preserves framework and permission mode, creates no controller config. Plain worker `init` remains controller-only.
 - `init`, `host add` and `host deploy` migrate a persisted controller id `local` to a saved machine-derived name; `host deploy all` sends the new controller identity and inventory to every worker. See `config.md` §2.
 - Controller renaming waits for any moves to finish (exit 13 `move_in_progress`); running units stay live.
@@ -884,7 +885,7 @@ Omitting the name uses the role's framework template (with a suffix for repeated
 - A missing input: 2 `upload_source_missing` (`details.path`). More than 512 MiB in total: 6 `upload_too_large` (`details.bytes`, `details.limit`); nothing is sent. Host down: 7 `unreachable`.
 - `data`: `{host, dir, paths:[path]}`: `dir` is the absolute upload dir on the host (or `null`), `paths` the absolute path on the host of each input, in input order. `--dry-run` validates and sizes the inputs and returns `{host, dir:null, paths:[], bytes, names}`.
 
-**`attach <target>`** — exec `tmux attach` (local) or `ssh -t <alias> .airship/bin/airship attach …` (remote). Inside tmux on the same server it uses `switch-client`; on a different server it exits 6 `nested_attach` unless `--nest` (attaches with `TMUX` unset). No TTY: exit 2 `no_tty`. Works on `other` rows. No envelope on success (it execs). `--dry-run` returns `{argv, env}` in an envelope instead of exec'ing (tests).
+**`attach <target>`** — exec `tmux attach` (local) or `ssh -t <alias> .airship/bin/airship attach …` (remote). Inside tmux on the same server it uses `switch-client`; on a different server it exits 6 `nested_attach` unless `--nest` (attaches with `TMUX` unset). Remote attach probes the SSH-provided `TERM` with `infocmp` and exports `TERM=xterm-256color` if the entry or probe tool is unavailable. No TTY: exit 2 `no_tty`. Works on `other` rows. No envelope on success (it execs). `--dry-run` returns `{argv, env}` in an envelope instead of exec'ing (tests).
 
 **`stop <target>`** — immediate, with no confirmation. Kill the unit's process tree; the unit stays (pane dead, `activity: stopped`) and `restart` resumes it. In-place adopted units: only the agent's process tree is killed, never the user's shell. Refused 5 `unit_moving` while leased by a move. `data`: `{unit, history_id}`.
 

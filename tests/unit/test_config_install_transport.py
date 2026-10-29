@@ -35,7 +35,7 @@ if cmd == 'control':
  for line in sys.stdin:
   print(json.dumps({'event':'control','text':line.rstrip()}),flush=True)
  sys.exit(0)
-if cmd == 'echo': data={'args':args,'stdin':sys.stdin.read(),'caller':os.getenv('AIRSHIP_CALLER'),'client':os.getenv('AIRSHIP_CLIENT'),'forwarded':os.getenv('AIRSHIP_FORWARDED')}
+if cmd in ('echo', 'attach'): data={'args':args,'stdin':sys.stdin.read(),'caller':os.getenv('AIRSHIP_CALLER'),'client':os.getenv('AIRSHIP_CLIENT'),'forwarded':os.getenv('AIRSHIP_FORWARDED'),'term':os.getenv('TERM')}
 elif cmd == 'recv':
  import hashlib
  b=sys.stdin.buffer.read();data={'length':len(b),'sha':hashlib.sha256(b).hexdigest()}
@@ -91,6 +91,24 @@ class TestTransport(unittest.TestCase):
         self.assertEqual(result.data["forwarded"], "1")
         self.assertEqual(result.data["client"], "app")
         self.assertNotIn("--json", shlex.split(transport.ssh_argv(self.cfg, "box-a", ["attach", "unit"], tty=True)[-1]))
+
+    def test_remote_attach_terminal_probe_preserves_or_falls_back(self):
+        probe = self.root / "shim/infocmp"
+        for status, expected in ((0, "xterm-ghostty"), (1, "xterm-256color"), (127, "xterm-256color")):
+            with self.subTest(status=status):
+                probe.write_text(f'#!/bin/sh\n[ "$1" = xterm-ghostty ] || exit 9\nexit {status}\n')
+                probe.chmod(0o755)
+                with mock.patch.dict(os.environ, {"TERM": "xterm-ghostty", "AIRSHIP_CLIENT": "app"}):
+                    argv = transport.ssh_argv(self.cfg, "box-a", ["attach", "unit name", "--nest"], tty=True)
+                    result = transport.subprocess.run(argv, stdin=transport.subprocess.DEVNULL,
+                        capture_output=True, text=True, timeout=5)
+                self.assertEqual(argv[1], "-t")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                data = json.loads(result.stdout)["data"]
+                self.assertEqual(data["term"], expected)
+                self.assertEqual(data["args"], ["attach", "unit name", "--nest"])
+                self.assertEqual(data["client"], "app")
+                self.assertEqual(data["forwarded"], "1")
 
     def test_call_closes_stdin_and_classifies_failures(self):
         self.assertEqual(transport.call(self.cfg, "box-a", ["echo"]).data["stdin"], "")

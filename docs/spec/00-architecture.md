@@ -300,7 +300,7 @@ Rules:
   rebuilds missing state files from them. The state file is authoritative.
 - Files airship writes **outside** `AIRSHIP_HOME` are limited to the list in `config.md` §8.1
   (scheduler entries, the tmux server service, folder-trust entries in `~/.claude.json`, the
-  optional skill, the `~/.local/bin` symlink, owned worktree metadata and `airship/*` refs in user
+  optional skill, bundled user-level terminfo, the `~/.local/bin` symlink, owned worktree metadata and `airship/*` refs in user
   repos, carried session transcripts). Each is recorded in `install.json` when written; `init`
   lists them and `uninstall` reverses them.
 
@@ -511,6 +511,7 @@ a `RuntimeCaps` flag.
 | `install/uninstall.py` | `uninstall(ctx, keep_data)` |
 | `install/host_setup.py` | `setup_prompt`, `preflight`, `propose`, `approve`; read-only setup brief and unregistered checks, typed decision, operator add/deploy and health answer |
 | `install/hosts.py` | `add`, `ls`, `show`, `check`, `deploy` (find remote Python ≥3.12, copy zipapp, write wrapper and `host.json`, remote `init --host-mode`), `set_`, `rm` |
+| `install/terminfo.py` | private bundled terminfo compilation, user-level publication and ownership recording |
 | `install/skill.py` | `install(ctx, target)` (`claude`, `codex`, `print`) |
 | `install/tour.py` | `tour(ctx, runtime="stub")`: throwaway orchestrator + lane + decision + answer, then cleanup |
 
