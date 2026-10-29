@@ -203,6 +203,9 @@ class LiveDeploy(unittest.TestCase):
             "socket": self.srv.socket_path, "label": label, "path": str(legacy),
             "digest": util.sha256_file(legacy)})
         server._save(self.srv, hosted_by="launchd", pid=self.server_pid)
+        # Setup opts out for safety. This fixture represents an existing service-enabled
+        # install: deploy must otherwise preserve that opt-out and skip migration entirely.
+        store.update_json(paths.install_file(), lambda d: {**d, "scheduler": True})
         calls = []
         def runner(argv, **kwargs):
             if argv[0] in ("launchctl", "systemctl", "crontab"):
@@ -213,11 +216,18 @@ class LiveDeploy(unittest.TestCase):
         ctx = Ctx(cfg=cfg, host_id="box")
         ctx.set("caller", Caller(host="box"))
         with mock.patch.object(util, "_runner", runner), \
+             mock.patch.object(scheduler.platform, "os_name", return_value="macos"), \
              mock.patch.object(config, "_test_services_disabled", return_value=False), \
              mock.patch.object(hosts, "_archive", return_value=self.upgraded):
             self.assertTrue(hosts.deploy(ctx, "box")["ok"])
+            self.assertTrue(server.status()["services_pending"])
+            self.assertTrue(store.read_json(paths.install_file())["label_migration_pending"])
+            self.assertTrue(calls, "service-enabled deploy must register tick jobs")
+            deployed_calls = list(calls)
             # Exercise the same init entrypoint used on workers too.
             self.cli("init", "--host-mode", "--no-scheduler")
+            self.assertEqual(calls, deployed_calls)
+        self.assertFalse(store.read_json(paths.install_file())["scheduler"])
         self.assertTrue(all(a[0] == "launchctl" and a[1] == "bootstrap" and ".tick" in a[-1]
                             for a in calls), "deploy may register ticks, but must never unload the live tmux service")
         self.assertTrue(legacy.exists())

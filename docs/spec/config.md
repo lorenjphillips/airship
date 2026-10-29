@@ -538,8 +538,9 @@ finish service updates. Neither tick applies these pending service changes.
 With no running server, the scheduler retires recorded and recognizable legacy
 LaunchAgents before writing replacements. An edited
 recorded definition is preserved and blocks reinstall with a remedy; unrelated
-services are untouched. `init --no-scheduler` skips service registration, and a bare
-rerun keeps that choice until `init --scheduler` explicitly changes it. Test mode
+services are untouched. `init --no-scheduler` skips service registration and migration,
+preserving any already recorded pending service updates. A bare rerun or host deploy
+keeps that choice until `init --scheduler` explicitly changes it. Test mode
 refuses native service mutation regardless of HOME; deploy in test mode always
 passes `--no-scheduler`.
 
