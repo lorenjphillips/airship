@@ -435,7 +435,7 @@ next call. Ticks and status use it for "last nudged at" and similar.
 | Hook | Runs on | `input` | `result` |
 |---|---|---|---|
 | `describe` | anywhere | `{}` | `{hooks: [..], version}`. Every executable must answer it. |
-| `role.resolve` | invoking host, before placement | `{role, ref, flags, caller: {unit?, kind?, cwd, repo: {remote, default_branch}}}` | `{name?, weight?, tier?, cwd?{…}, needs?{host_tags}, affinity?{worktree_branch}, vars?{…}, tags?{k: v}, refuse?{code, message, hint}}` |
+| `role.resolve` | invoking host, before placement | `{role, ref, flags, caller: {unit?, kind?, cwd, repo: {remote, default_branch}}}` | `{name?, weight?, tier?, cwd?{…}, needs?{host_tags}, affinity?{worktree_branch}, vars?{…}, tags?{k: v}, parent? (accepted and ignored; ancestry comes from the caller), refuse?{code, message, hint}}` |
 | `refresh.busy` | unit's host | `{unit, process_tree: [{pid, argv}]}` | `{busy: bool, reason}` |
 | `tick.check` | unit's host, in the tick | `{units: [unit], all: {hosts: [{id, units: [..]}]}, last_sent: {unit: ts}}` | `{actions: [{unit, kind: "send"\|"notify", text}]}` |
 | `status.collect` | each host | `{units: [unit + tags + result]}` | `{units: {<unit>: {chips: [chip], data: {…}}}, host: {chips: [], data: {}}}` |
