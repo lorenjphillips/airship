@@ -827,13 +827,13 @@ are prompt placeholders, never an extra caption row. Inspect popup, composer, to
 normal and Increase Contrast at both window sizes. Controls states includes a synthetic command row.
 
 Decisions and recovery use §13's content-sized, untruncated answer rows, compact keycaps/footer and
-single outer approval scroller. Choice/feed reconciliation follows
-[app.md](../spec/app.md#composer-commands-and-skills): clear both surfaces immediately, invalidate stale
+single outer approval scroller, keeping Chat visible. Choice/feed reconciliation follows
+[app.md](../spec/app.md#composer-commands-and-skills): clear both surfaces immediately, full feed frames invalidate pending dialog
 reads and keep a matching card while reading.
 
 New launch ordering and synthetic timestamps follow
 [app.md](../spec/app.md#composer-commands-and-skills): no model-menu wait for configured/remembered
-launches, cached or concurrent fallback reads, independent Chat loading, immediate sidebar seeding
+launches, cached or concurrent runtime fallback reads, transcript loading independent of roster loading, immediate sidebar seeding
 and a synchronous queued-New guard.
 
 Recommended answer rows retain their accent boundary under Increase Contrast; other rows use

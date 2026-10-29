@@ -73,28 +73,28 @@ List selection/keyboard behavior. The filter and rows must share a stable leadin
 window widths; do not correct overflow with negative insets or forced horizontal scroll offsets.
 
 Composer commands: `ComposerCommands.swift` owns CLI `unit-commands` reads; never scan skills in
-Swift. `DesignSystem/SlashPopup.swift` draws the bounded list; ChatView anchors it and routes cataloged
+Swift. `DesignSystem/SlashPopup.swift` draws the bounded list; ChatView only anchors it and routes cataloged
 Conversation keys, while ChatPrompt keeps native editing/IME. Invalidate on unit/runtime/cwd change.
 Complete `/name `; ChatSession sends the native invocation through the ready gate. Interactive entries
 switch to Terminal on Send; retain failed drafts and recovery there. Render synthetic `chat-slash-*`,
 including empty/loading/failure, in all themes and both contrasts.
 
 Dialogs share content-sized, untruncated answer rows, minimal padding and compact keycaps with decisions and
-recovery, with one quiet footer; only the outer approval region scrolls above the pinned composer. Successful choices clear
-Chat and Needs You immediately. Full frames reconcile blocks and invalidate pending reads; a read
-keeps a matching visible card. Consume the answered-fingerprint fence once, request fresh status and
-allow later blocks; never retain a tombstone. `python3.12 Tests/test_dialogs.py` runs production dialog,
-launch and attachment regressions with an isolated injected CLI under the shared Swift lock.
+recovery, with one quiet footer, keeping Chat visible; only the outer approval region scrolls above the pinned composer. Successful choices clear
+Chat and Needs You immediately. Full feed frames reconcile blocked state and invalidate pending dialog reads; a read
+keeps a matching visible card. Consume a stale-frame fence once, request fresh status and
+allow later blocks; never retain an indefinite answered-fingerprint tombstone. `python3.12 Tests/test_dialogs.py` runs production dialog,
+launch and attachment regressions under the shared Swift lock; keep its injected-CLI paths isolated.
 
-New: guard queued launches synchronously, seed the sidebar from the returned unit and close the old
-transcript follower before awaiting launch. Configured/remembered launches never wait for model menus;
-fallback uses cached rosters or concurrent models/defaults reads. Existing Chat loads independently.
+New: guard queued launches synchronously and close the old transcript follower synchronously before
+awaiting launch; the returned unit seeds the sidebar immediately. Configured/remembered launches never wait for model menus;
+runtime fallback uses cached rosters or concurrent models/defaults reads. Existing-chat transcript loading is independent of roster loading.
 SessionLaunch records New/config/roster/start/Chat/first-idle timestamps for synthetic audits.
-SessionWorkspace uses a finite GeometryReader viewport and vertical ScrollView; long launch failures
+The pending SessionWorkspace uses a finite GeometryReader viewport and vertical ScrollView; long launch failures
 wrap within the proposed detail width, never enlarge the native split view's ideal height.
 
-ConversationDrafts persists host/unit text, slash selection/dismissal and failed sends across session
-changes. Select synchronously before Send; async completion clears only the original unchanged draft.
+ConversationDrafts persists local host/unit drafts (text, attachments), slash selection/dismissal and failed sends across session
+changes. Select drafts synchronously before Send; async completion clears only the original unchanged draft.
 Mock stores never access durable drafts. ChatQueue reads feed `unit.queue` and mutates it through
 revision-checked CLI commands: 28 pt single-line rows, at most four above the composer. Delivered rows
 come only from native transcript events; retain acknowledged queue IDs in local preferences across
@@ -113,9 +113,9 @@ Pasted PNGs persist in the app support directory for queued references. Mock mod
 in-memory images/paths: no panels, selected-file reads or pasted-image writes. Render
 `chat-attach-empty/file/many/failed/unsupported/queued/uploading/sent/range` in every theme, size and contrast.
 
-ConversationSearch.swift owns loaded-feed find and CLI history search. ⌘F is contextual Chat find /
+ConversationSearch.swift owns loaded-feed find and CLI-backed retained-history search. ⌘F is contextual Chat find /
 sidebar filter and stays with Terminal there; ⌘G/⇧⌘G require find navigation and yield to composer
-editing. ⇧⌘F searches conversations. Keep stable host/unit/session/event anchors, generation checks,
+editing. ⇧⌘F searches conversations. Keep stable host/unit/session/event anchors, generation checks that discard stale completions,
 400-event/300-result bounds, index continuation and coverage warnings. Historical Chat is read-only:
 indexed `transcript --session --around/--before/--full`, no follower/composer/session creation.
 Render `chat-find-zero/one/many/earlier/loading/error/context` and

@@ -867,12 +867,12 @@ no-match and failure states. Failures show recovery text, copyable CLI argv and 
 `chat-slash-failure`, `chat-slash-loading`, `chat-slash-hint`. Render both sizes and contrasts and all ten themes.
 
 Decisions and recovery share the content-sized, untruncated rows, compact keycaps/footer and
-single outer approval scroller in [design/system.md §13](../design/system.md#13-native-conversation-surface).
-Successful choices clear Chat and Needs You immediately; full frames reconcile blocked state and
-invalidate pending reads. Reads keep a matching visible card.
+single outer approval scroller (keeping Chat visible) in [design/system.md §13](../design/system.md#13-native-conversation-surface).
+Successful choices clear Chat and Needs You immediately; full feed frames reconcile blocked state and
+invalidate pending dialog reads. Reads keep a matching visible card.
 
-Configured/remembered New launches bypass model-menu reads; fallback uses cached rosters or
-concurrent models/defaults reads. Existing Chat loads independently. Guard queued New synchronously
+Configured/remembered New launches bypass model-menu reads; runtime fallback uses cached rosters or
+concurrent models/defaults reads. Existing-chat transcript loading is independent of roster loading. Guard queued New synchronously
 and seed the sidebar immediately from its result. SessionLaunch records New/config/roster/start/Chat/
 first-idle timestamps for synthetic audits.
 
