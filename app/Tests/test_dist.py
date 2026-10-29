@@ -14,6 +14,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import re
 import shutil
 import subprocess
 import sys
@@ -116,6 +117,20 @@ class StagedBundleTests(unittest.TestCase):
         self.assertRegex(self.plist["CFBundleVersion"], r"^[0-9]+(\.[0-9]+)*$")
         self.assertRegex(self.plist["CFBundleShortVersionString"], r"^[0-9][A-Za-z0-9.+-]*$")
         self.assertTrue((self.app / "Contents/MacOS" / self.plist["CFBundleExecutable"]).is_file())
+
+    @unittest.skipUnless(shutil.which("otool"), "Mach-O inspection unavailable")
+    def test_packaged_binary_links_the_modern_macos_sdk(self):
+        # A legacy SDK silently removes the native sidebar/toolbar branches, even
+        # when the resulting app runs on the latest macOS.
+        sdk = self.plist.get("DTSDKName", "")
+        self.assertRegex(sdk, r"^macosx[0-9]+(?:\.[0-9]+)*$")
+        self.assertGreaterEqual(int(sdk.removeprefix("macosx").split(".")[0]), 26)
+        binary = self.app / "Contents/MacOS" / self.plist["CFBundleExecutable"]
+        load = subprocess.run(["otool", "-l", str(binary)], stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, check=True, timeout=30)
+        linked = re.findall(r"^\s+sdk ([0-9]+)(?:\.[0-9]+)*$", load.stdout, re.M)
+        self.assertTrue(linked, "the packaged Mach-O must record its SDK")
+        self.assertTrue(all(int(major) >= 26 for major in linked), load.stdout)
 
     def test_only_the_main_executable_is_code(self):
         main = self.app / "Contents/MacOS" / self.plist["CFBundleExecutable"]
