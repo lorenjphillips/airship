@@ -77,8 +77,9 @@ class Claude:
                 parameters = parse_qsl(url.query, keep_blank_values=True)
                 allowed = {"response_type", "client_id", "redirect_uri", "scope", "code_challenge",
                            "code_challenge_method", "state", "orgUUID", "code", "login_method"}
-                if (url.netloc in {"claude.ai", "console.anthropic.com", "platform.claude.com"}
-                        and url.path == "/oauth/authorize" and not url.fragment
+                if ((url.netloc, url.path) in {("claude.ai", "/oauth/authorize"), ("console.anthropic.com", "/oauth/authorize"),
+                                               ("platform.claude.com", "/oauth/authorize"), ("claude.com", "/cai/oauth/authorize")}
+                        and not url.fragment
                         and parameters and all(key in allowed and (key != "code" or value == "true")
                                                for key, value in parameters)
                         and any(key == "state" and value for key, value in parameters)):

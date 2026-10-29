@@ -162,6 +162,10 @@ class TestSignIn(unittest.TestCase):
         url = "https://claude.ai/oauth/authorize?code=true&state=synthetic-state&code_challenge=challenge"
         self.assertEqual(Claude().sign_in_update(url + "\nPaste code here > "), {"url": url, "input_required": True})
         self.assertEqual(Claude().sign_in_update(url), {})
+        current = "https://claude.com/cai/oauth/authorize?code=true&client_id=synthetic&response_type=code&state=synthetic-state"
+        self.assertEqual(Claude().sign_in_update("If the browser didn't open, visit: " + current + "\r\nPaste code here if prompted > "),
+                         {"url": current, "input_required": True})
+        self.assertNotIn("url", Claude().sign_in_update(current.replace("/cai/oauth", "/oauth") + "\n"))
         for invalid in (url + "&access_token=discard-me", url.replace("claude.ai", "claude.ai.attacker.invalid"),
                         url.replace("code=true", "code=discard-me")):
             self.assertNotIn("url", Claude().sign_in_update(invalid + "\n"))
