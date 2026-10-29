@@ -33,7 +33,8 @@ struct RuntimeSignInState: Codable, Equatable {
         guard active, let url, let parsed = URLComponents(string: url), parsed.scheme == "https",
               parsed.user == nil, parsed.password == nil, parsed.port == nil, parsed.fragment == nil else { return nil }
         let allowed = ["claude.ai": "/oauth/authorize", "console.anthropic.com": "/oauth/authorize",
-                       "platform.claude.com": "/oauth/authorize", "auth.openai.com": "/codex/device"]
+                       "platform.claude.com": "/oauth/authorize", "claude.com": "/cai/oauth/authorize",
+                       "auth.openai.com": "/codex/device"]
         guard let host = parsed.host, allowed[host] == parsed.path else { return nil }
         return parsed.url
     }

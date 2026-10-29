@@ -39,7 +39,8 @@ import XCTest
     }
 
     func testBrowserOpensOnlyReviewedActiveEndpoints() {
-        for url in ["https://auth.openai.com/codex/device", "https://claude.ai/oauth/authorize?state=synthetic"] {
+        for url in ["https://auth.openai.com/codex/device", "https://claude.ai/oauth/authorize?state=synthetic",
+                    "https://claude.com/cai/oauth/authorize?state=synthetic"] {
             XCTAssertNotNil(RuntimeSignInState(state: "waiting", url: url).browserURL)
             XCTAssertNil(RuntimeSignInState(state: "expired", url: url).browserURL)
         }
