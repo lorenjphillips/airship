@@ -222,6 +222,12 @@ Otherwise the caller is **external**: a plain shell, cron, the app, or an agent 
 
 ### 4.2 Rules
 
+Every new unit launched by `start`, `lane <role>` or `lane run` records the calling
+unit name (`ctx.caller.unit`) as `parent`, regardless of caller role. External operator
+launches record `parent: null`. Forwarding preserves the invoking caller identity;
+state, `show` and status JSON expose the same parent. Framework resolvers cannot
+override launch ancestry. `exec` runs inside an existing runner and creates no unit.
+
 Any caller may start, send to and adopt units, and outside callers may ask with `--as`. Only the operator answers decisions; lanes never ask.
 
 | Action | External caller | Inbox unit (orchestrator) | Lane | Other unit (agent) |

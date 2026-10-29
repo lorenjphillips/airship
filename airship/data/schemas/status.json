@@ -1267,6 +1267,7 @@
           "type": "boolean"
         },
         "parent": {
+          "description": "Calling unit name at launch, or null for an external launch; preserved across host forwarding.",
           "type": [
             "string",
             "null"

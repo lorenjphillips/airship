@@ -435,12 +435,16 @@ next call. Ticks and status use it for "last nudged at" and similar.
 | Hook | Runs on | `input` | `result` |
 |---|---|---|---|
 | `describe` | anywhere | `{}` | `{hooks: [..], version}`. Every executable must answer it. |
-| `role.resolve` | invoking host, before placement | `{role, ref, flags, caller: {unit?, kind?, cwd, repo: {remote, default_branch}}}` | `{name?, weight?, tier?, cwd?{…}, needs?{host_tags}, affinity?{worktree_branch}, vars?{…}, tags?{k: v}, parent?, refuse?{code, message, hint}}` |
+| `role.resolve` | invoking host, before placement | `{role, ref, flags, caller: {unit?, kind?, cwd, repo: {remote, default_branch}}}` | `{name?, weight?, tier?, cwd?{…}, needs?{host_tags}, affinity?{worktree_branch}, vars?{…}, tags?{k: v}, refuse?{code, message, hint}}` |
 | `refresh.busy` | unit's host | `{unit, process_tree: [{pid, argv}]}` | `{busy: bool, reason}` |
 | `tick.check` | unit's host, in the tick | `{units: [unit], all: {hosts: [{id, units: [..]}]}, last_sent: {unit: ts}}` | `{actions: [{unit, kind: "send"\|"notify", text}]}` |
 | `status.collect` | each host | `{units: [unit + tags + result]}` | `{units: {<unit>: {chips: [chip], data: {…}}}, host: {chips: [], data: {}}}` |
 | `move.preflight` | source and destination | `{side: "src"\|"dst", unit, spec, process_tree, cwd, repo, mode}` | `{checks: [check]}` |
 | `move.rehydrate` | destination, workspace root | `{root, unit, builtin: [{id, dir, argv}]}` | `{jobs: [{id, dir, argv}], replace: bool, notes: [text]}` |
+
+Launch `parent` comes from the calling unit for every caller role, or is null for an
+external launch. Resolver output cannot override it. The same caller identity survives
+remote placement.
 
 `unit` objects in inputs are the unit JSON from `status` (`cli.md`), including `tags`, `parent`
 and `result`.

@@ -98,7 +98,8 @@ def compile_role(ctx, role: str, ref: str | None, flags: dict) -> UnitSpec:
             pass
         settings[key] = loader._setting_value(fw.settings[key], value)
     caller = ctx.caller
-    parent = caller.unit if caller.kind == "unit" and caller.role == "orchestrator" else None
+    # ASSUMED(Launch ancestry belongs to the caller; resolver hooks cannot override it.)
+    parent = caller.unit
     cwd = flags.get("cwd") or str(Path.cwd())
     context = _sample_context(fw)
     context.update(ref=ref or "", slug=util.safe_name(ref or role, fallback=role)[:24], parent=parent, vars=definition.vars,
@@ -192,7 +193,7 @@ def compile_role(ctx, role: str, ref: str | None, flags: dict) -> UnitSpec:
                     prompt=prompt, tier=tier, model=flags.get("model") or definition.model,
                     provider=flags.get("provider") or definition.provider, effort=flags.get("effort"),
                     weight=flags.get("weight") or resolved.get("weight") or definition.weight,
-                    permission=flags.get("permissions"), parent=resolved.get("parent", parent),
+                    permission=flags.get("permissions"), parent=parent,
                     tags={**resolved.get("tags", {}), "role": role, "ref": ref or ""}, settings=settings,
                     run=definition.run, framework=fw.identity, framework_role=role,
                     on_move=definition.on_move or ("restart" if definition.run else "resume"),

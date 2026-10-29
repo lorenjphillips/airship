@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 from airship import paths, store, errors
 from airship.model import Caller, LaunchPlan
-from airship.core import oneshot
+from airship.core import oneshot, state
 from tests.unit.test_units import UnitFixture
 
 
@@ -34,6 +34,15 @@ class TestOneshot(UnitFixture):
         self.assertEqual(result['last_message'], 'finished step')
         self.assertIsNotNone(result['finished'])
         self.assertEqual(store.read_json(paths.unit_dir(u.name) / 'exec.json')['agent'], result)
+
+    def test_exec_preserves_runner_parent_without_creating_units(self):
+        u = self.runner(parent='planner')
+        before = state.names()
+        with patch.object(self.rt, 'launch', side_effect=self.scripted):
+            oneshot.run(self.ctx, {'key': 'step', 'prompt': 'Run once'})
+        self.assertEqual(state.names(), before)
+        self.assertEqual(state.get(u.name)['parent'], 'planner')
+        self.assertEqual(store.read_json(paths.unit_dir(u.name) / 'spec.json')['parent'], 'planner')
 
     def test_unfinished_key_resumes_exact_session_with_continuation(self):
         u = self.runner()

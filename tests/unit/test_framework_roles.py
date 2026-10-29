@@ -43,6 +43,15 @@ class TestFrameworkRoles(unittest.TestCase):
         self.assertEqual(spec.runtime,'stub')
         self.assertEqual(spec.worktree['branch'],'airship/build-Fix-login-copy')
 
+    def test_resolver_cannot_replace_calling_unit_parent(self):
+        for role in ('orchestrator', 'lane', 'agent', None):
+            with self.subTest(role=role):
+                caller = Caller(kind='unit', unit='caller', role=role) if role else Caller()
+                self.ctx.set('caller', caller)
+                with mock.patch('airship.framework.exec.call', return_value={'parent': 'other'}):
+                    spec = roles.compile_role(self.ctx, 'gate', None, {})
+                self.assertEqual(spec.parent, caller.unit)
+
     def test_numeric_build_and_resolve_hook_metadata(self):
         reply = {'vars':{'title':'Task title'},'weight':'light','cwd':{'branch':'fix-login'},'needs':{'host_tags':['test']}}
         with mock.patch('airship.framework.exec.call', return_value=reply) as hook:

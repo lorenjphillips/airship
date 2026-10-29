@@ -224,6 +224,9 @@ that controller remains in the inventory. A configured alias that fails is still
 ```
 
 - Configuration `model: null` inherits the next non-null value in config.md §7.2. A resolved unit `model: null` means no model flag is passed.
+- `parent` is the calling unit name for new `start` and `lane` launches, including
+  remote placement, or null for external operator launches. Framework resolvers cannot
+  override it. `exec` steps retain their existing runner and its parent.
 - A resolved unit `effort: null` means unknown / runtime default; no effort flag is passed. Adoption records absent model and effort argv flags as null, preserves their absence through reparent and restart, and does not fill them from launch defaults.
 - `activity` ∈ `starting working needs_you asked idle shell running refreshing stopped done failed moving unknown`.
 - `role` ∈ `orchestrator lane agent`; `origin` ∈ `launched adopted moved`.

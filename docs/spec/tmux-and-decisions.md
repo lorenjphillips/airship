@@ -133,7 +133,7 @@ service updates or restart units because an installation changed.
 | `@airship_dir` | working directory at launch |
 | `@airship_origin` | `launched`, `adopted` or `moved` |
 | `@airship_host` | host id (also set on adopted foreign panes) |
-| `@airship_parent` | the launching orchestrator, if any |
+| `@airship_parent` | the calling unit that launched this unit, if any |
 | `@airship_perm` | effective permission mode: `ask`, `auto` or `unattended` (config.md) |
 | `@airship_model`, `@airship_effort`, `@airship_weight` | resolved launch values |
 | `@airship_framework` | framework identity `name@version+digest` (frameworks.md) |
