@@ -119,6 +119,13 @@ class Claude:
         m = next((m for m in self.roster() if m.id == model), None)
         return m.window if m else (1_000_000 if (model or "").endswith("[1m]") else 200_000)
 
+    def observed_window(self, state: dict) -> int | None:
+        snapshot = state.get("context_snapshot")
+        if not isinstance(snapshot, dict) or not state.get("session_id") or snapshot.get("session_id") != state["session_id"]:
+            return None
+        window = snapshot.get("window")
+        return window if type(window) is int and window > 0 else None
+
     def efforts(self, model: str | None) -> list[str]:
         return _roster._efforts()
 

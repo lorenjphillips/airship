@@ -240,7 +240,19 @@ def _launch(ctx, spec, resume, prompt, restarting=False):
             caps.refresh = False
             caps_reason = "runtime settings block session hooks; refresh is unavailable"
             ctx.warn("hooks_unavailable", caps_reason, "ask the administrator to allow per-session hooks")
-        resolved = models.resolve(ctx, spec.role, spec.runtime, spec.to_json())
+        recorded = (state.get(spec.name) or {}) if restarting else {}
+        recorded = {**recorded, "session_id": sid}
+        flags = spec.to_json()
+        if restarting and "ctx_limit" not in (recorded.get("pending") or {}):
+            flags.pop("ctx_limit", None)
+        elif sid and spec.ctx_limit_source:
+            recorded.update(ctx_limit=spec.ctx_limit, ctx_limit_source=spec.ctx_limit_source)
+            flags.pop("ctx_limit", None)
+        # Exact-session discovery also applies to first adoption and history/move resumes.
+        recorded.setdefault("model", spec.model)
+        recorded.setdefault("provider", spec.provider)
+        flags["state"] = recorded
+        resolved = models.resolve(ctx, spec.role, spec.runtime, flags)
         for key in ("model", "effort", "ctx_limit", "provider"):
             setattr(spec, key, resolved.get(key))
         if spec.provider:
@@ -373,7 +385,7 @@ def _launch(ctx, spec, resume, prompt, restarting=False):
               "permission": mode, "permission_source": "unit" if spec.permission else "host",
               "dir": cwd, "owns_worktree": owns, "session_id": plan.session_id or sid,
               "started": started, "state": "starting", "phase": "", "exit": None,
-              "ctx_tokens": None, "ctx_window": resolved.get("ctx_window"), "in_place": False,
+              "ctx_tokens": None, "ctx_window": resolved.get("ctx_window"), "window_source": resolved.get("window_source"), "in_place": False,
               "host_permission": ctx.host.mode, "model_warning": resolved.get("model_warning"),
               "launch_id": env["AIRSHIP_LAUNCH_ID"],
               "provider_launch": {"argv": list(plan.argv), "provider": spec.provider, "runtime": spec.runtime,
@@ -382,6 +394,8 @@ def _launch(ctx, spec, resume, prompt, restarting=False):
               "model_source": resolved.get("sources", {}).get("model"),
               "ctx_limit_source": resolved.get("sources", {}).get("ctx_limit"),
               "pending": None, "exited_seen": None, "restart_giveup": False, "caps_reason": caps_reason, "hooks_disabled": bool(caps_reason)}
+        if not previous or any(previous.get(k) != st.get(k) for k in ("session_id", "model", "provider")):
+            st["context_snapshot"] = None
         st.setdefault("origin", "launched")
         if getattr(ctx, "_airship_restart_expected", None) and st.get("restart_times"):
             st["restart_times"] = [*st["restart_times"][:-1], started]
@@ -1041,7 +1055,8 @@ def cmd_set(ctx: Ctx, a: argparse.Namespace) -> dict:
         pending = {k: v for k in ("model", "effort", "ctx_limit", "provider") if (v := getattr(a, k, None)) is not None}
         if not pending:
             raise errors.usage("provide a model, effort or context limit")
-        return {"unit": u.id, "pending": {**pending, "apply": a.apply}, "apply": a.apply}
+        resolved = models.resolve(ctx, u.role, u.runtime, {"state": state.get(u.name) or u.to_json(), **pending})
+        return {"unit": u.id, "pending": {**{k: resolved[k] for k in pending}, "apply": a.apply}, "apply": a.apply}
     from . import delivery
     with store.locked(paths.state_dir() / "placement.lock"), store.locked(store.lock_path(paths.unit_state(a.target))):
         u = find(a.target)
@@ -1053,10 +1068,12 @@ def cmd_set(ctx: Ctx, a: argparse.Namespace) -> dict:
         flags = {k: v for k in ("model", "effort", "ctx_limit", "provider") if (v := getattr(a, k, None)) is not None}
         if not flags:
             raise errors.usage("provide a model, effort or context limit")
-        resolved = models.resolve(ctx, u.role, u.runtime, {"model": u.model, "provider": u.provider, "effort": u.effort, "ctx_limit": u.ctx_limit, **flags})
+        recorded = models._refresh_context(ctx, u.name)
+        resolved = models.resolve(ctx, u.role, u.runtime, {"state": recorded, **flags})
         pending = {k: resolved[k] for k in flags} | {"apply": a.apply}
         if "ctx_limit" in flags and runtimes.get(u.runtime).caps.refresh_mode == "handoff":
-            state.update(u.name, ctx_limit=resolved["ctx_limit"], ctx_limit_source=resolved.get("sources", {}).get("ctx_limit"))
+            state.update(u.name, ctx_limit=resolved["ctx_limit"], ctx_window=resolved["ctx_window"], window_source=resolved["window_source"],
+                         ctx_limit_source=resolved.get("sources", {}).get("ctx_limit"))
             store.update_json(paths.unit_dir(u.name) / "spec.json", lambda spec: spec.update(
                 ctx_limit=resolved["ctx_limit"], ctx_limit_source=resolved.get("sources", {}).get("ctx_limit")))
             pending.pop("ctx_limit", None)

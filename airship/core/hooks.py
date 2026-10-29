@@ -6,7 +6,7 @@ import json
 from typing import TYPE_CHECKING
 
 from .. import paths, runtimes, store, util
-from . import delivery, notify, policy, refresh, state
+from . import delivery, notify, policy, refresh, state, models
 
 if TYPE_CHECKING:
     import argparse
@@ -120,6 +120,11 @@ def cmd_hook(ctx: Ctx, a: argparse.Namespace) -> dict:
             payload = raw.encode("utf-8") if isinstance(raw, str) else raw
             result = runtimes.get(a.runtime).statusline(payload, unit=policy._environment("AIRSHIP_UNIT"),
                 launch_id=policy._environment("AIRSHIP_LAUNCH_ID"), command=getattr(a, "statusline_command", None))
+            try:
+                if unit := policy._environment("AIRSHIP_UNIT"):
+                    models._refresh_context(ctx, unit)
+            except Exception as e:
+                util.log(f"statusline context: {e}")
             ctx.raw_output = result.out
             return {"stdout": result.out, "stderr": result.err, "exit_code": result.rc}
         payload = json.loads(raw or "{}")

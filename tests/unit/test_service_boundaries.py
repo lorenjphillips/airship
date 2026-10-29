@@ -59,15 +59,15 @@ class TestUnitBoundaries(UnitFixture):
         hold.assert_called_once_with(u.name)
 
     def test_context_only_handoff_runtime_setting_applies_without_restart(self):
-        u = self.launch()
+        u = self.launch(model="stub-small")
         self.rt.caps = dataclasses.replace(self.rt.caps, refresh_mode="handoff")
-        resolved = {"ctx_limit": 100000, "sources": {"ctx_limit": "explicit"}}
         args = argparse.Namespace(target=u.name, model=None, effort=None, ctx_limit="100k", apply="idle")
-        with mock.patch.object(units.models, "resolve", return_value=resolved), mock.patch.object(units, "restart") as restart:
+        with mock.patch.object(units, "restart") as restart:
             result = units.cmd_set(self.ctx, args)
         restart.assert_not_called()
         self.assertEqual(result["apply"], "now")
         self.assertEqual(state.get(u.name)["ctx_limit"], 100000)
+        self.assertEqual(state.get(u.name)["ctx_window"], 200000)
         self.assertEqual(store.read_json(paths.unit_dir(u.name) / "spec.json")["ctx_limit"], 100000)
 
     def test_unmanaged_preflight_does_not_adopt_or_write_unit_state(self):

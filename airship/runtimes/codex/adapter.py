@@ -95,6 +95,39 @@ class Codex:
         info = self._model(model)
         return info.window if info else None
 
+    def observed_window(self, state: dict) -> int | None:
+        sid = state.get("session_id")
+        if not sid:
+            return None
+        path = state.get("transcript")
+        path = path if isinstance(path, str) else None
+        if _session._meta(path).get("id") != sid:
+            path = _session.rollout_path(sid)
+        if _session._meta(path).get("id") != sid:
+            return None
+        records = _common._tail(path)
+        model = next((d["payload"].get("model") for d in reversed(records)
+                      if d.get("type") == "turn_context" and isinstance(d.get("payload"), dict)), None)
+        if state.get("model") and model and state["model"] != model:
+            return None
+        for index in range(len(records) - 1, -1, -1):
+            record = records[index]
+            payload = record.get("payload")
+            if not isinstance(payload, dict) or payload.get("type") != "token_count":
+                continue
+            info = payload.get("info")
+            window = info.get("model_context_window") if isinstance(info, dict) else None
+            if type(window) is int and window > 0:
+                token_model = next((d["payload"].get("model") for d in reversed(records[:index])
+                                    if d.get("type") == "turn_context" and isinstance(d.get("payload"), dict)), None)
+                if model and token_model and model != token_model:
+                    return None
+                # Native token_count reports the usable share, while sizing takes the full window.
+                import math
+                entry = self._model(model or state.get("model"))
+                return math.ceil(window / ((entry.compact_pct if entry else None) or 0.95))
+        return None
+
     def efforts(self, model: str | None) -> list[str]:
         m = self._model(model)
         return m.efforts if m else []
@@ -271,6 +304,12 @@ class Codex:
         argv += ["-c", "check_for_update_on_startup=false"]
         if spec.ctx_limit is not None:
             model = self._model(spec.model)
+            observed = self.observed_window({"session_id": spec.resume_id, "model": spec.model}) if resuming and not spec.provider else None
+            if observed:
+                model = ModelInfo.from_json(model.to_json()) if model else ModelInfo(id=spec.model or "")
+                model.window = observed
+                model.max_window = max(observed, model.max_window or 0)
+                model.window_source = "observed"
             for key, value in _window(model, spec.ctx_limit).items():
                 argv += ["-c", key + "=" + str(value)]
             if not model:

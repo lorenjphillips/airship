@@ -58,7 +58,10 @@ def _record(runtime, unit, launch_id, payload):
     if not unit or not isinstance(payload, dict):
         return
     snapshot = _snapshot(payload)
-    if snapshot is None:
+    context = payload.get("context_window")
+    window = context.get("context_window_size") if isinstance(context, dict) else None
+    window = window if type(window) is int and window > 0 else None
+    if snapshot is None and window is None:
         return
     path = paths.unit_state(unit)
     with store.locked(store.lock_path(path)):
@@ -69,10 +72,16 @@ def _record(runtime, unit, launch_id, payload):
             return
         if not launch_id or launch_id != current.get("launch_id") or current.get("move"):
             return
+        fields = {}
         previous = current.get("usage_snapshot")
-        if isinstance(previous, dict) and (previous.get("observed_at") or 0) > snapshot["observed_at"]:
-            return
-        store.update_json(path, lambda state: {**state, "usage_snapshot": snapshot})
+        if snapshot and not (isinstance(previous, dict) and (previous.get("observed_at") or 0) > snapshot["observed_at"]):
+            fields["usage_snapshot"] = snapshot
+        if window is not None:
+            model = payload.get("model")
+            fields["context_snapshot"] = {"session_id": payload["session_id"], "window": window,
+                "model": _text(model.get("id")) if isinstance(model, dict) else None, "observed_at": util.now()}
+        if fields:
+            store.update_json(path, lambda state: {**state, **fields})
 
 
 def _run(runtime, payload, *, unit, launch_id, command):

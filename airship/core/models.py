@@ -63,12 +63,62 @@ def validate_effort(ctx, runtime: str, model: str | None, effort: str | None) ->
 def parse_ctx_limit(value, window: int | None = None) -> int:
     kind, number = util.parse_tokens(value)
     if kind == "pct" and window is None:
-        raise errors.usage("a percentage requires a known context window", "invalid_ctx_limit")
+        raise errors.usage("a percentage requires a known context window", "invalid_ctx_limit",
+                           hint="wait for a session window observation or configure models.<runtime>.windows.<model>; then retry")
     tokens = int(window * number / 100) if kind == "pct" else int(number)
     if tokens < 50000 or window is not None and tokens > window:
         raise errors.usage(f"context limit must be between 50000 and {window or 'the model window'}", "invalid_ctx_limit",
                            hint=f"valid range 50000..{window or '<window>'} tokens; or pass a share (70%, 0.7) or auto")
     return tokens
+
+
+def _context(ctx, runtime, model, provider, recorded):
+    rt = runtimes.get(runtime)
+    entry = next((m for m in roster(ctx, runtime) if m.id == model and m.provider == provider), None)
+    observed = rt.observed_window(recorded) if recorded else None
+    if observed:
+        return observed, "observed", entry
+    if entry and entry.window:
+        return entry.window, entry.window_source, entry
+    window = None if provider else rt.context_window(model)
+    source = "roster" if window and rt.caps.roster_source == "native" else "assumed"
+    return window, source if window else "unknown", entry
+
+
+def _context_limit(runtime, window, entry):
+    if runtimes.get(runtime).caps.refresh_mode == "compact":
+        pct = (entry.compact_pct if entry else None) or 0.95
+        top = max(window or 0, (entry.max_window if entry else None) or 0)
+        return int(top * pct) - 30000 if top else None
+    return window
+
+
+def _refresh_context(ctx, name):
+    """Reconcile stored thresholds without initiating a refresh or restarting a runtime."""
+    from . import state
+    if ctx is None:
+        from ..context import Ctx
+        from . import notify
+        ctx = Ctx(cfg=notify._load_cfg(), host_id=notify._self_id())
+    with store.locked(store.lock_path(paths.unit_state(name))):
+        recorded = state.get(name) or {}
+        if not recorded.get("runtime") or recorded.get("move"):
+            return recorded
+        window, source, entry = _context(ctx, recorded["runtime"], recorded.get("model"), recorded.get("provider"), recorded)
+        fields = {"ctx_window": window, "window_source": source}
+        limit, limit_source = recorded.get("ctx_limit"), recorded.get("ctx_limit_source")
+        if window and limit_source and limit_source.startswith("derived:"):
+            limit = parse_ctx_limit(limit_source.removeprefix("derived:"), window)
+        maximum = _context_limit(recorded["runtime"], window, entry)
+        if limit is not None and maximum is not None:
+            limit = min(limit, maximum)
+        fields.update(ctx_limit=limit, ctx_limit_source=limit_source)
+        if any(recorded.get(k) != v for k, v in fields.items()):
+            recorded = state.update(name, **fields)
+            spec_path = paths.unit_dir(name) / "spec.json"
+            if spec_path.exists():
+                store.update_json(spec_path, lambda spec: {**spec, "ctx_limit": limit, "ctx_limit_source": limit_source})
+        return recorded
 
 
 def resolve(ctx, role: str, runtime: str, flags: dict) -> dict:
@@ -112,30 +162,46 @@ def resolve(ctx, role: str, runtime: str, flags: dict) -> dict:
         if sources["effort"].startswith("tier:"):
             values["effort"] = None
             sources["effort"] = "none"
-    models = roster(ctx, runtime)
-    entry = next((m for m in models if m.id == values["model"] and m.provider == provider), None)
-    window = entry.window if entry and entry.window else None if provider else rt.context_window(values["model"])
+    observation = recorded if all(values[k] == recorded.get(k) for k in ("model", "provider")) else {}
+    window, window_source, entry = _context(ctx, runtime, values["model"], provider, observation)
     warning = None
     if values["model"] and (not entry or entry.sources == ["config"]):
         warning = f"{values['model']} not in {runtime} roster"
         ctx.warn("model_unverified", warning)
     if not provider:
         values["effort"] = validate_effort(ctx, runtime, values["model"], values["effort"])
+    recorded_limit = recorded.get("ctx_limit")
+    recorded_source = recorded.get("ctx_limit_source") or "unit"
+    if recorded_source.startswith("derived:"):
+        recorded_limit = recorded_source.removeprefix("derived:") if window else None
     candidates = [(flags.get("ctx_limit"), "explicit"), (_environment("AIRSHIP_CTX_LIMIT"), "env:AIRSHIP_CTX_LIMIT"),
-                  (recorded.get("ctx_limit"), "unit"), (_conf(cfg, f"context.{runtime}.limit", None, host=host), f"config:context.{runtime}.limit")]
+                  (recorded_limit, recorded_source), (_conf(cfg, f"context.{runtime}.limit", None, host=host), f"config:context.{runtime}.limit")]
     limit, source = next(((v, s) for v, s in candidates if v is not None), (None, "runtime native"))
     if limit is None:
         pct = _conf(cfg, f"context.{runtime}.limit_pct", 70 if rt.caps.refresh_mode == "handoff" else None, host=host)
-        if pct is not None and window:
-            limit, source = f"{pct}%", f"derived:{pct}%"
+        if pct is not None:
+            source = f"derived:{pct}%"
+            if window:
+                limit = f"{pct}%"
     if limit is not None:
-        limit = parse_ctx_limit(limit, window)
-        if entry and entry.max_window and entry.compact_pct:
-            maximum = int(entry.max_window * entry.compact_pct) - 30000
-            if limit > maximum:
-                raise errors.usage(f"context limit must be at most {maximum}", "invalid_ctx_limit")
+        maximum = _context_limit(runtime, window, entry)
+        # Stored limits can outlive a window change; new explicit values must still validate.
+        if source == recorded_source and flags.get("ctx_limit") is None and maximum and isinstance(limit, int):
+            limit = min(limit, maximum)
+        try:
+            if util.parse_tokens(limit)[0] == "pct":
+                limit = parse_ctx_limit(limit, window)
+            limit = parse_ctx_limit(limit, maximum)
+        except errors.AirshipError as exc:
+            if exc.code == "invalid_ctx_limit" and window_source in ("assumed", "unknown"):
+                exc.hint = (f"context window is {window_source}; wait for a session window observation or "
+                            f"configure models.{runtime}.windows.<model>; then retry")
+            raise
+        if window_source == "unknown":
+            ctx.warn("model_unverified", "context window is unknown; the token limit could not be checked against it",
+                     "wait for a session window observation or configure models.<runtime>.windows.<model>")
     sources["ctx_limit"] = source
-    return {**values, "ctx_window": window, "ctx_limit": limit, "sources": sources,
+    return {**values, "ctx_window": window, "window_source": window_source, "ctx_limit": limit, "sources": sources,
             "model_source": sources["model"], "model_warning": warning, "ctx_limit_source": source}
 
 

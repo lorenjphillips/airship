@@ -802,6 +802,17 @@
             "string",
             "null"
           ]
+        },
+        "window_source": {
+          "enum": [
+            "observed",
+            "roster",
+            "config",
+            "id",
+            "assumed",
+            "unknown",
+            null
+          ]
         }
       },
       "required": [

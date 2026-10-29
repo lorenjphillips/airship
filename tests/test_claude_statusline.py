@@ -71,6 +71,15 @@ class StatuslineTests(unittest.TestCase):
         self.assertEqual(result.stderr, b"user diagnostic\n")
         self.assertIn("usage_snapshot", state.get("sample"))
 
+    def test_context_only_payload_repairs_default_window_through_cli(self):
+        payload = json.loads((ROOT / "tests/fixtures/context/claude-extended.json").read_text())
+        state.update("sample", ctx_limit=140000, ctx_limit_source="derived:70%", ctx_window=200000)
+        result = self.run_cli(json.dumps(payload).encode())
+        self.assertEqual((result.returncode, result.stdout), (0, b""))
+        saved = state.get("sample")
+        self.assertEqual((saved["ctx_window"], saved["ctx_limit"], saved["window_source"]), (1000000, 700000, "observed"))
+        self.assertNotIn("usage_snapshot", saved)
+
     def test_chaining_survives_invalid_payload_missing_unit_and_store_failure(self):
         command = shlex.join([sys.executable, "-c", "import sys;sys.stdout.buffer.write(sys.stdin.buffer.read())"])
         for raw in (b"not json\n", b"[]", json.dumps(self.payload).encode()):

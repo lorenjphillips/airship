@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 from .. import errors, paths, runtimes, store, util
 from ..framework import loader, render
 from ..framework.model import Framework
-from . import decisions, delivery, notify, state
+from . import decisions, delivery, notify, state, models
 
 if TYPE_CHECKING:
     import argparse
@@ -103,7 +103,7 @@ def on_stop(name: str, payload: dict) -> dict | None:
     spawn = False
     result = None
     with store.locked(store.lock_path(paths.unit_state(name))):
-        st = state.get(name) or {}
+        st = models._refresh_context(None, name)
         if not st or st.get("move"):
             return None
         active = st.get("delivery_claim") or {}

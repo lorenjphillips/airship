@@ -946,7 +946,7 @@ All fields optional to readers (§2.3). Timestamps are Unix seconds (int). Sizes
  "blocked":null,"last_message":"Opened PR for the login fix.",
  "session_id":"5b7e…","model":"<model>","model_source":"config:models.claude.orchestrator","model_warning":null,
  "effort":"high","tier":"balanced","weight":null,
- "ctx_tokens":182000,"ctx_window":1000000,"ctx_limit":700000,"ctx_limit_source":"derived:70%",
+ "ctx_tokens":182000,"ctx_window":1000000,"window_source":"observed","ctx_limit":700000,"ctx_limit_source":"derived:70%",
  "permissions":{"mode":"ask","source":"host","matches_host":true,"exceeds_host":false,"pending":null,"degraded":null},
  "pending":null,"auto":true,"parent":null,"dir":"/home/you/.airship/worktrees/app/planner","started":1791990000,
  "tags":{},"framework":{"chips":[{"text":"3 merged/2h","tone":"ok"}],"data":{}},"result":null,
@@ -956,6 +956,7 @@ All fields optional to readers (§2.3). Timestamps are Unix seconds (int). Sizes
 
 - `activity` ∈ `starting working needs_you asked idle shell running refreshing stopped done failed moving unknown`. `shell`/`running` occur only for command lanes (`runtime: null`) and `other` rows; `unknown` means nothing readable (degraded, never an error).
 - `origin` ∈ `launched adopted moved`. `role` ∈ `orchestrator lane agent`.
+- Unit `window_source` ∈ `observed roster config id assumed unknown`. An exact-session runtime observation takes precedence over the model roster and adapter assumption; `unknown` means no window could be resolved. Derived context limits follow the resolved window; valid explicit token limits retain their value.
 - `result` (lanes): the runner's `result.json` (`frameworks.md` §7.1).
 - `move`: `{id, role:"source|dest", phase, peer, state:"active|rolled_back|frozen|release_pending|done", outcome, failed_phase, error, hint, warnings:[], since}` (`moves.md` §17.3).
 - `pending`: `{model?, effort?, ctx_limit?, permissions?, apply}` for changes waiting on `--apply idle|next-restart`.
@@ -1122,7 +1123,7 @@ their desktop levels because portability could not be established.
                        "sources":["alias"],"last_seen":null,"default_for":[]}]}}}]}
 ```
 
-- `window_source` ∈ `roster config id assumed`. `sources` ⊆ `roster alias settings observed config`.
+- Unit `window_source` ∈ `observed roster config id assumed unknown`; model-roster `window_source` ∈ `roster config id assumed`. `sources` ⊆ `roster alias settings observed config`.
 - A model configured but absent from the roster still appears, with `sources:["config"]` and a `warnings[]` entry `model_unverified`.
 
 `models defaults`:

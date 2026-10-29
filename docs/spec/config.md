@@ -431,7 +431,9 @@ ctx_limit --ctx-limit > AIRSHIP_CTX_LIMIT > unit state (restart/resume)
 - `window(none)` is the window of the runtime's default model, from the roster (§7.3).
 - **Codex sizing.** With a limit set, airship passes `model_context_window` and `model_auto_compact_token_limit` so compaction lands at the limit. This is the predecessor's window-sizing math, ported exactly (`runtimes.md` §3.3). With no limit, it passes neither.
 - **Claude** refreshes (handoff, then `/clear`, then resume) when the transcript crosses the limit (`runtimes.md` §9).
-- Results are recorded in unit state and tags as `{model, effort, ctx_window, ctx_limit, sources: {model: "config:models.codex.lane", effort: "tier:best", ctx_limit: "derived:70%"}}`. Status shows them as `model`, `effort`, `model_source`, `model_warning`, `ctx_tokens`, `ctx_window`, `ctx_limit` and `ctx_limit_source`.
+- Window resolution uses the exact session's runtime observation first, then the roster/config, then the adapter's assumption. Claude reports `context_window.context_window_size` through its per-unit statusline; this works with the runtime default model and adopted sessions without an extended-window suffix. Codex reports its usable window in token-count events (normalized to the full window by the adapter).
+- Adoption and resume re-resolve the window. Derived limits retain their percentage and are recalculated; explicit token limits retain their value when valid and are clamped when above the new ceiling. Reconciliation does not initiate a refresh. A corrected 1M window with a derived 70% limit becomes 700000 before the next automatic refresh check.
+- Results are recorded in unit state as `{model, effort, ctx_window, window_source, ctx_limit, sources: {model: "config:models.codex.lane", effort: "tier:best", ctx_limit: "derived:70%"}}`. Status shows them as `model`, `effort`, `model_source`, `model_warning`, `ctx_tokens`, `ctx_window`, `window_source`, `ctx_limit` and `ctx_limit_source`.
 
 **Validation.**
 - **Effort** not in the resolved model's list → exit 2 `invalid_effort`, listing the valid values. When the model isn't in the roster, effort is checked against the runtime's general list instead.
@@ -439,6 +441,7 @@ ctx_limit --ctx-limit > AIRSHIP_CTX_LIMIT > unit state (restart/resume)
   - Claude: at most the window.
   - Codex: at most `max_window × compact_pct − 30000`.
   - Out of range → exit 2 `invalid_ctx_limit`, with the valid range.
+  - `set --ctx-limit` uses the resolved session window, including in dry runs. Unknown windows reject percentages with a hint to wait for an observation or configure `models.<rt>.windows.<model>`. Absolute limits with an unknown window are accepted with a `model_unverified` warning that the ceiling could not be checked. A rejected value against an assumed window also explains how to supply a measured/configured window.
 - **Input formats** for `--ctx-limit`, `AIRSHIP_CTX_LIMIT` and `models ctx`: `350k`, `350000`, `70%` or `0.7`. A percentage applies to the resolved window.
 - **Unknown model.** A model missing from the roster is **used anyway**, so the CLI can accept or reject it, and is flagged `model_warning: "<id> not in codex roster (fetched <t>)"` in status and `doctor`. `config set` returns the same text in `warnings[]` with exit 0. airship never substitutes a model silently.
 
@@ -451,7 +454,7 @@ ctx_limit --ctx-limit > AIRSHIP_CTX_LIMIT > unit state (restart/resume)
   - `~/.claude/settings.json` and `$ANTHROPIC_MODEL`;
   - models observed in recent transcripts;
   - `models.claude.extra`.
-- **Claude windows:** `models.claude.windows[id]`, else 1,000,000 for ids ending in `[1m]`, else 200,000, marked `window_source: "assumed"`.
+- **Claude roster windows:** `models.claude.windows[id]`, else 1,000,000 for ids ending in `[1m]` (`window_source: "id"`), else 200,000 (`assumed`). Per-unit observations take precedence without changing other sessions' roster windows.
 - The roster is cached in `state/roster.json` for 10 minutes. `--refresh` forces a fetch.
 
 ### 7.4 Commands

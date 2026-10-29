@@ -26,7 +26,7 @@ def roster(cfg=None, *, refresh: bool = False) -> list[ModelInfo]:
                                  pct / 100 if type(pct) in (int, float) and 0 < pct <= 100 else None,
                                  [l["effort"] for l in levels if isinstance(l, dict) and isinstance(l.get("effort"), str)],
                                  m.get("default_reasoning_level"), m.get("visibility", "list") != "list",
-                                 priority if type(priority) is int else None, ["roster"], "roster"))
+                                 priority if type(priority) is int else None, sources=["roster"], window_source="roster"))
         return sorted(out, key=lambda m: (m.hidden, m.priority if m.priority is not None else 10**9, m.id))
     return _roster_cached("codex", refresh, load)
 

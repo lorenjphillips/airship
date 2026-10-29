@@ -67,6 +67,11 @@ class FakeRuntime:
         m = next((x for x in self.models if x.id == model), None)
         return m.window if m else None
 
+    def observed_window(self, state: dict) -> int | None:
+        snapshot = state.get("context_snapshot") or {}
+        window = snapshot.get("window")
+        return window if state.get("session_id") and snapshot.get("session_id") == state["session_id"] and type(window) is int and window > 0 else None
+
     def efforts(self, model: str | None) -> list[str]:
         m = next((x for x in self.models if x.id == model), None)
         return list(m.efforts) if m else []

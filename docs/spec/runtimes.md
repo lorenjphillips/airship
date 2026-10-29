@@ -144,6 +144,7 @@ class Runtime(Protocol):
     def probe(self) -> dict[str, bool]                              # capability flags, §14
     def roster(self, *, refresh: bool = False) -> list[ModelInfo]   # §11
     def context_window(self, model: str | None) -> int | None
+    def observed_window(self, state: dict) -> int | None  # exact session, full window; None without evidence
     def efforts(self, model: str | None) -> list[str]
 
     def usage(self, sessions: list[dict]) -> dict  # accounts[], sessions{session_id: {tokens, observed_at}}
@@ -547,16 +548,19 @@ delivery, tick messages, the refresh request, `/clear`, `/compact`, the resume p
 
 | Runtime | `ctx_tokens(transcript)` | Window |
 |---|---|---|
-| claude | tail-read the last 512 KB; the newest `type:"assistant"` line with `isSidechain` false and a `usage` block: `input_tokens + cache_read_input_tokens + cache_creation_input_tokens` | `config.models.claude.windows[id]`, else 1 000 000 if the id ends in `[1m]`, else 200 000 (`window_source:"assumed"`) |
-| codex | tail-read the last 512 KB; the newest `token_count` event: `payload.info.last_token_usage.input_tokens`. `.zst` → `None` | roster `context_window` / `max_context_window` |
+| claude | tail-read the last 512 KB; the newest `type:"assistant"` line with `isSidechain` false and a `usage` block: `input_tokens + cache_read_input_tokens + cache_creation_input_tokens` | exact-session statusline `context_window.context_window_size`, then roster/config, then 1 000 000 for ids ending in `[1m]` (`id`) or 200 000 (`assumed`) |
+| codex | tail-read the last 512 KB; the newest `token_count` event: `payload.info.last_token_usage.input_tokens`. `.zst` → `None` | exact-session `token_count.info.model_context_window`, normalized from the usable share to the full window using the roster's effective percentage (95% fallback), then roster `context_window` / `max_context_window` |
 | stub | the last `@tokens N` directive | stub roster |
 
 - `ctx_limit` comes from `config.md`'s resolution chain and is stored in unit state.
 - The Claude Stop hook re-reads it from state on every Stop, so `airship set <unit> --ctx-limit` applies
   immediately.
 - For Codex it is a launch flag (§3.3), so a change applies at the next restart.
-- Status reports `ctx_tokens`, `ctx_window`, `ctx_limit` and `ctx_limit_source`. `ctx_tokens: null` means
+- Status reports `ctx_tokens`, `ctx_window`, `window_source`, `ctx_limit` and `ctx_limit_source`. Window sources are `observed`, `roster`, `config`, `id`, `assumed` or `unknown`. `ctx_tokens: null` means
   unreadable (a compressed rollout, or no turn yet), never 0.
+- Adoption and resume re-resolve the exact session's window. Fresh sessions and explicit model/provider changes do not inherit another session/model's observation. Codex resume sizing uses the observed full window so a stale roster cannot shrink it.
+- Observations stay local to their session; a model ID alone does not establish another session's window. A missing/invalid observation falls back without inventing a measurement.
+- When a window changes, derived thresholds are recalculated from their recorded percentage. Valid explicit token limits stay explicit; stored limits above the new ceiling are clamped. This reconciliation never requests a refresh; the next Stop compares against the corrected threshold.
 
 ## 9. Refresh cycle
 
@@ -869,8 +873,15 @@ allowlisted plan data into `state/<unit>.json.usage_snapshot`: `plan`, receipt `
 `windows[]` containing `id`, `used_percent`, `window_minutes`, `resets_at`, `observed_at`. It never
 persists the original payload, token counters, credentials, account identifiers or transcript
 paths. Writes use `store.py` under the unit lock and require the current runtime, session ID
-and launch ID; missing, adopted, replaced or moving units are inert. Missing data does not
+and launch ID; missing, adopted in place, replaced or moving units are inert. Missing data does not
 zero or refresh an older snapshot.
+
+Independently of rate limits, the collector retains a sanitized `context_snapshot` containing
+`session_id`, `model` (from `model.id`), positive integer `window` (from
+`context_window.context_window_size`) and receipt `observed_at`. Context-only payloads are
+accepted. The same identity fences apply, including to reparented units' new launches. The
+core reconciles `ctx_window`, `window_source` and the threshold after collection, before
+automatic refresh checks, and on status reads. The full payload is never persisted.
 
 The [official statusline documentation](https://code.claude.com/docs/en/statusline#rate-limit-usage)
 and installed runtime's statusline builder expose `rate_limits.five_hour.used_percentage` /

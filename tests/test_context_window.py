@@ -1,0 +1,184 @@
+"""Session windows, lifecycle threshold repair and validation using synthetic runtime data."""
+import tests
+
+import argparse
+import json
+from pathlib import Path
+from unittest.mock import patch
+
+from airship import config, paths, store
+from airship.core import adopt, models, refresh, state, status, units
+from airship.model import Activity, LaunchSpec, Observation
+from airship.runtimes.base import ModelInfo
+from airship.runtimes.claude.adapter import Claude
+from airship.runtimes.claude.statusline import _record
+from airship.runtimes.codex.adapter import Codex
+from airship.runtimes.codex.roster import roster
+from tests.unit.test_units import UnitFixture
+from tests.unit.test_runtimes_base import _RuntimeTest
+
+FIXTURES = Path(__file__).parent / "fixtures/context"
+
+
+class TestSessionWindows(_RuntimeTest):
+    def test_claude_native_shape_without_rate_limits_and_strict_window_types(self):
+        payload = json.loads((FIXTURES / "claude-extended.json").read_text())
+        state.update("sample", runtime="claude", session_id=payload["session_id"], launch_id="launch-one")
+        _record("claude", "sample", "launch-one", payload)
+        saved = state.get("sample")
+        self.assertEqual(Claude().observed_window(saved), 1_000_000)
+        self.assertNotIn("usage_snapshot", saved)
+        self.assertEqual(set(saved["context_snapshot"]), {"session_id", "model", "window", "observed_at"})
+        for value in (None, True, "1000000", 0, -1, 1.5):
+            with self.subTest(value=value):
+                payload["context_window"]["context_window_size"] = value
+                _record("claude", "sample", "launch-one", payload)
+                self.assertEqual(Claude().observed_window(state.get("sample")), 1_000_000)
+        self.assertIsNone(Claude().observed_window({**saved, "session_id": "different-session"}))
+
+    def test_claude_observations_remain_session_local(self):
+        payload = json.loads((FIXTURES / "claude-extended.json").read_text())
+        for fields, launch in (({"session_id": "different"}, "launch-one"), ({}, "old-launch"),
+                ({"move": {"role": "source"}}, "launch-one"), ({"in_place": True}, "launch-one")):
+            with self.subTest(fields=fields):
+                store.write_json(paths.unit_state("sample"), {"name": "sample", "runtime": "claude",
+                    "session_id": payload["session_id"], "launch_id": "launch-one", **fields})
+                _record("claude", "sample", launch, payload)
+                self.assertNotIn("context_snapshot", state.get("sample"))
+
+    def codex_rollout(self):
+        records = (FIXTURES / "codex-extended.jsonl").read_text()
+        sid = json.loads(records.splitlines()[0])["payload"]["id"]
+        path = self.root / "codex/sessions" / ("rollout-example-" + sid + ".jsonl")
+        path.parent.mkdir(parents=True)
+        path.write_text(records)
+        return path, sid
+
+    def test_codex_exact_session_window_overrides_stale_roster_and_resume_sizing(self):
+        path, sid = self.codex_rollout()
+        rt = Codex()
+        entry = ModelInfo(id="example-extended", window=200000, max_window=200000, compact_pct=.95,
+                          sources=["roster"], window_source="roster")
+        with patch.object(rt, "_model", return_value=entry), patch.object(rt, "probe", return_value={}):
+            self.assertEqual(rt.observed_window({"session_id": sid}), 1_000_000)
+            plan = rt.resume(LaunchSpec("sample", "agent", str(self.root), str(paths.unit_dir("sample")),
+                model=entry.id, ctx_limit=350000, resume_id=sid))
+            self.assertIn("model_context_window=1000000", plan.argv)
+            self.assertIn("model_auto_compact_token_limit=350000", plan.argv)
+            self.assertIsNone(rt.observed_window({"session_id": sid, "model": "another-model"}))
+            self.assertIsNone(rt.observed_window({"session_id": "22222222-2222-2222-2222-222222222222", "transcript": str(path)}))
+            with path.open("a") as stream:
+                stream.write('{"type":"turn_context","payload":{"model":"another-model"}}\n')
+            self.assertIsNone(rt.observed_window({"session_id": sid}))
+            path.write_text('{"type":"session_meta","payload":{"id":"' + sid + '"}}\ninvalid\n')
+            self.assertIsNone(rt.observed_window({"session_id": sid}))
+
+    def test_codex_roster_has_native_window_source_and_no_provider(self):
+        with patch("airship.runtimes.codex.roster.debug_models", return_value=[{"slug": "example", "context_window": 500000}]):
+            entry = roster(refresh=True)[0]
+        self.assertIsNone(entry.provider)
+        self.assertEqual(entry.window_source, "roster")
+
+
+class TestContextLifecycle(UnitFixture):
+    def observe_window(self, unit, window):
+        state.update(unit.name, context_snapshot={"session_id": unit.session_id, "window": window})
+
+    def test_first_observation_repairs_derived_limit_and_prevents_premature_refresh(self):
+        u = self.launch(role="orchestrator", model="stub-small")
+        self.assertEqual(state.get(u.name)["ctx_limit"], 140000)
+        self.observe_window(u, 1_000_000)
+        with patch.object(self.rt, "ctx_tokens", return_value=171594):
+            self.assertIsNone(refresh.on_stop(u.name, {}))
+        saved = state.get(u.name)
+        self.assertEqual((saved["ctx_window"], saved["window_source"], saved["ctx_limit"]), (1000000, "observed", 700000))
+        self.assertEqual(saved["phase"], "")
+        self.assertEqual(saved["ctx_limit_source"], "derived:70%")
+        self.assertEqual(store.read_json(paths.unit_dir(u.name) / "spec.json")["ctx_limit"], 700000)
+        data = status.unit_json(u, Activity("idle"), Observation())
+        self.assertEqual((data["ctx_limit"], data["window_source"]), (700000, "observed"))
+
+    def test_resume_rederives_threshold_and_preserves_source_across_restarts(self):
+        u = self.launch(model="stub-small")
+        self.observe_window(u, 1_000_000)
+        for _ in range(2):
+            units.restart(self.ctx, u.name)
+            self.assertEqual(self.rt.launched[-1].ctx_limit, 700000)
+            self.assertEqual(state.get(u.name)["ctx_limit_source"], "derived:70%")
+
+    def test_explicit_limit_preserved_or_clamped_on_smaller_window(self):
+        u = self.launch(model="stub-large", ctx_limit=350000)
+        self.observe_window(u, 1000000)
+        units.restart(self.ctx, u.name)
+        self.assertEqual(state.get(u.name)["ctx_limit"], 350000)
+        self.observe_window(u, 200000)
+        units.restart(self.ctx, u.name)
+        self.assertEqual(self.rt.launched[-1].ctx_limit, 200000)
+        self.assertEqual(state.get(u.name)["ctx_limit_source"], "explicit")
+
+    def test_set_validates_against_observed_window_including_dry_run(self):
+        u = self.launch(model="stub-small")
+        self.observe_window(u, 1000000)
+        args = argparse.Namespace(target=u.name, model=None, effort=None, ctx_limit="350k", apply="next-restart")
+        units.cmd_set(self.ctx, args)
+        self.assertEqual(state.get(u.name)["ctx_limit"], 350000)
+        args.ctx_limit = "1001k"
+        self.assertCode("invalid_ctx_limit", units.cmd_set, self.ctx, args)
+        self.ctx.dry_run = True
+        self.assertCode("invalid_ctx_limit", units.cmd_set, self.ctx, args)
+
+    def test_unknown_window_hint_and_unvalidated_absolute_limit_warning(self):
+        u = self.launch(model="unlisted")
+        args = argparse.Namespace(target=u.name, model=None, effort=None, ctx_limit="70%", apply="next-restart")
+        exc = self.assertCode("invalid_ctx_limit", units.cmd_set, self.ctx, args)
+        self.assertIn("configure models.", exc.hint)
+        args.ctx_limit = "350k"
+        units.cmd_set(self.ctx, args)
+        self.assertTrue(any("window is unknown" in warning["message"] for warning in self.ctx.warnings))
+
+    def test_observation_derives_previously_unknown_window_without_changing_native_policy(self):
+        u = self.launch(model="unlisted")
+        self.assertIsNone(state.get(u.name)["ctx_limit"])
+        self.observe_window(u, 1000000)
+        self.assertEqual(models._refresh_context(self.ctx, u.name)["ctx_limit"], 700000)
+        from airship.runtimes.base import RuntimeCaps
+        self.rt.caps = RuntimeCaps(True, True, "compact", True, True, "native")
+        native = self.launch(name="native", model="stub-small")
+        self.cfg.raw["context"] = {"fake": {"limit_pct": 70}}
+        self.observe_window(native, 1000000)
+        self.assertIsNone(models._refresh_context(self.ctx, native.name)["ctx_limit"])
+
+    def test_changed_model_and_fresh_restart_discard_old_observation(self):
+        u = self.launch(model="stub-small")
+        self.observe_window(u, 1000000)
+        state.update(u.name, pending={"model": "stub-large", "apply": "now"})
+        units.restart(self.ctx, u.name)
+        self.assertIsNone(state.get(u.name)["context_snapshot"])
+        self.observe_window(u, 500000)
+        units.restart(self.ctx, u.name, fresh=True)
+        self.assertEqual(state.get(u.name)["ctx_window"], 1000000)
+        self.assertIsNone(state.get(u.name)["context_snapshot"])
+
+    def test_adopt_resolves_exact_session_window(self):
+        row = self.foreign_pane()
+        with patch.object(self.rt, "observed_window", side_effect=lambda saved: 1000000 if saved.get("session_id") == "known-session" else None):
+            u = adopt.adopt(self.ctx, "default:" + row.pane_id, role="orchestrator", mode="reparent")
+        self.assertEqual((state.get(u.name)["ctx_window"], state.get(u.name)["ctx_limit"]), (1000000, 700000))
+
+    def test_configured_window_then_assumption_fallback(self):
+        self.cfg.raw["models"] = {"fake": {"windows": {"stub-small": 500000}}}
+        resolved = models.resolve(self.ctx, "agent", "fake", {"model": "stub-small"})
+        self.assertEqual((resolved["ctx_window"], resolved["window_source"]), (500000, "config"))
+        with patch.object(self.rt, "context_window", return_value=200000):
+            resolved = models.resolve(self.ctx, "agent", "fake", {"model": "unlisted"})
+        self.assertEqual((resolved["ctx_window"], resolved["window_source"]), (200000, "roster"))
+
+    def test_compact_validation_uses_full_window_for_percent_and_maximum_for_tokens(self):
+        from airship.runtimes.base import RuntimeCaps
+        self.rt.caps = RuntimeCaps(True, True, "compact", True, True, "native")
+        self.rt.models = [ModelInfo(id="sized", window=400000, max_window=1000000, compact_pct=.9)]
+        result = models.resolve(self.ctx, "agent", "fake", {"model": "sized", "ctx_limit": "70%"})
+        self.assertEqual(result["ctx_limit"], 280000)
+        result = models.resolve(self.ctx, "agent", "fake", {"model": "sized", "ctx_limit": "700k"})
+        self.assertEqual(result["ctx_limit"], 700000)
+        self.assertCode("invalid_ctx_limit", models.resolve, self.ctx, "agent", "fake", {"model": "sized", "ctx_limit": "871k"})

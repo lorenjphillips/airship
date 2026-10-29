@@ -1,0 +1,12 @@
+{
+  "session_id": "session-one",
+  "model": {"id": "claude-opus-5-5", "display_name": "Example extended model"},
+  "context_window": {
+    "context_window_size": 1000000,
+    "total_input_tokens": 171594,
+    "total_output_tokens": 4000,
+    "used_percentage": 17.16,
+    "remaining_percentage": 82.84,
+    "current_usage": {"input_tokens": 1594, "cache_read_input_tokens": 170000, "cache_creation_input_tokens": 0, "output_tokens": 4000}
+  }
+}

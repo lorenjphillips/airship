@@ -77,7 +77,7 @@ class ModelInfo(JsonMixin):
     sources: list[str] = field(default_factory=list)
     provider: str | None = None
     provider_name: str | None = None
-    window_source: str = "assumed"   # roster | config | id | assumed
+    window_source: str = "assumed"   # roster | config | id | assumed; sessions also observed | unknown
 
 
 @dataclass(slots=True)
@@ -125,6 +125,7 @@ class Runtime(Protocol):
     def probe(self) -> dict[str, bool]: ...
     def roster(self, *, refresh: bool = False) -> list[ModelInfo]: ...
     def context_window(self, model: str | None) -> int | None: ...
+    def observed_window(self, state: dict) -> int | None: ...
     def efforts(self, model: str | None) -> list[str]: ...
 
     def usage(self, sessions: list[dict]) -> dict: ...
@@ -177,7 +178,7 @@ class Runtime(Protocol):
 # Every protocol member, for contract tests and the stub adapters.
 PROTOCOL_METHODS: tuple[str, ...] = (
     "statusline", "usage", "check", "sign_in_status", "sign_in_plan", "sign_in_update", "sign_in_input",
-    "detect", "probe", "roster", "context_window", "efforts", "permission_argv",
+    "detect", "probe", "roster", "context_window", "observed_window", "efforts", "permission_argv",
     "launch", "resume", "parse_exec_line", "session_id", "transcript", "hook_settings",
     "transcript_source", "transcript_parser", "normalize_hook", "hook_response", "observe", "blocked", "idle_reason", "ready_for_input",
     "ctx_tokens", "refresh_text", "clear_text", "send", "submitted", "interrupt", "session_ref",

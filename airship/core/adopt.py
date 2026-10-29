@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 from .. import errors, paths, store, util, runtimes
 from ..host import tmux, procs
 from ..model import Unit, UnitSpec, Caps, ROLE_PRESETS
-from . import state, units, history, delivery
+from . import state, units, history, delivery, models
 from .activity import Poll, _runtime, _observe
 
 if TYPE_CHECKING:
@@ -108,6 +108,7 @@ def adopt(ctx, pane_ref: str, *, name: str | None = None, role: str = "agent", m
         if mode == "in_place":
             paths.unit_dir(name).mkdir(parents=True, exist_ok=True, mode=0o700)
             state.update(name, **{k: v for k, v in u.to_json().items() if k != "name"}, permission_source="observed")
+            models._refresh_context(ctx, name)
             spec = UnitSpec(name=name, role=role, runtime=adapter.name, cwd=row.cwd, model=u.model, effort=u.effort)
             store.write_json(paths.unit_dir(name) / "spec.json", spec.to_json())
             try:
