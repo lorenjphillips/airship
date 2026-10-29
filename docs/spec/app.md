@@ -750,7 +750,8 @@ first send reconnects the follower. Sending waits until the initial transcript r
 A persistent sidebar-footer Usage button shows the highest fresh percentage on a reachable
 host and an amber attention dot at 90 percent or higher, labeled partial when other limits are
 unknown. Unknown and stale/reset-passed data
-never imply spare capacity. Opening it shows a native sheet grouped by host and runtime
+never imply spare capacity. Opening it shows a compact popover anchored to the button (Esc or
+a click outside closes it; the rest of the app stays usable), grouped by host and runtime
 account, with plan labels, native linear progress, relative reset countdowns, absolute reset
 and observation times, and a disclosure listing token spend per retained session. Host totals
 are explicitly partial when any session total is missing. The view reads optional `usage` from

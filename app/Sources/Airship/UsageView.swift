@@ -22,8 +22,8 @@ struct UsageIndicator: View {
             .monospacedDigit()
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 16).padding(.vertical, 8)
-            .sheet(isPresented: $showing) {
-                UsageSheet(hosts: store.hosts.compactMap { host in
+            .popover(isPresented: $showing, arrowEdge: .top) {
+                UsagePopover(hosts: store.hosts.compactMap { host in
                     guard var usage = store.frames[host]?.usage else { return HostUsage(id: host) }
                     if store.isStale(host) {
                         usage.accounts = usage.accounts?.map { account in
@@ -33,57 +33,63 @@ struct UsageIndicator: View {
                         }
                     }
                     return usage
-                }) { showing = false }
+                })
             }
     }
 }
 
-struct UsageSheet: View {
+/// Anchored to the sidebar-footer Usage button; Esc or a click outside closes it.
+struct UsagePopover: View {
     var hosts: [HostUsage]
-    var onClose: () -> Void = {}
 
     var body: some View {
-        ASheet("Usage", width: .wide, onCancel: onClose) {
-            Text("Local plan snapshots and tokens from retained Airship sessions.")
-                .textStyle(.small).foregroundStyle(P.text2)
-            if hosts.isEmpty { Text("No usage data yet").foregroundStyle(P.text2) }
-            ForEach(Array(hosts.enumerated()), id: \.offset) { _, host in
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack {
-                        Text(host.id ?? "Machine").textStyle(.heading)
-                        Spacer()
-                        Text(host.tokens.map { "\($0.formatted()) tokens\(host.tokens_complete == true ? "" : " · partial")" } ?? "Tokens unknown")
-                            .textStyle(.caption).foregroundStyle(P.text2).monospacedDigit()
-                    }
-                    if (host.accounts ?? []).isEmpty {
-                        Text("Plan limits unknown · no local limit snapshot").textStyle(.small).foregroundStyle(P.text2)
-                    }
-                    ForEach(Array((host.accounts ?? []).enumerated()), id: \.offset) { _, account in
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("\(account.runtime ?? "Runtime") · \(account.plan ?? "Plan unknown")").textStyle(.bodyMedium)
-                            Text(account.account ?? "Account unknown").textStyle(.caption).foregroundStyle(P.text2).textSelection(.enabled)
-                            if (account.windows ?? []).isEmpty {
-                                Text("Plan limits unknown · no local limit snapshot").textStyle(.small).foregroundStyle(P.text2)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Usage").textStyle(.heading)
+                    Text("Local plan snapshots and tokens from retained Airship sessions.")
+                        .textStyle(.caption).foregroundStyle(P.text2)
+                }
+                if hosts.isEmpty { Text("No usage data yet").foregroundStyle(P.text2) }
+                ForEach(Array(hosts.enumerated()), id: \.offset) { _, host in
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack {
+                            Text(host.id ?? "Machine").textStyle(.heading)
+                            Spacer()
+                            Text(host.tokens.map { "\($0.formatted()) tokens\(host.tokens_complete == true ? "" : " · partial")" } ?? "Tokens unknown")
+                                .textStyle(.caption).foregroundStyle(P.text2).monospacedDigit()
+                        }
+                        if (host.accounts ?? []).isEmpty {
+                            Text("Plan limits unknown · no local limit snapshot").textStyle(.small).foregroundStyle(P.text2)
+                        }
+                        ForEach(Array((host.accounts ?? []).enumerated()), id: \.offset) { _, account in
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("\(account.runtime ?? "Runtime") · \(account.plan ?? "Plan unknown")").textStyle(.bodyMedium)
+                                Text(account.account ?? "Account unknown").textStyle(.caption).foregroundStyle(P.text2).textSelection(.enabled)
+                                if (account.windows ?? []).isEmpty {
+                                    Text("Plan limits unknown · no local limit snapshot").textStyle(.small).foregroundStyle(P.text2)
+                                }
+                                ForEach(Array((account.windows ?? []).enumerated()), id: \.offset) { _, window in UsageWindowRow(window: window) }
                             }
-                            ForEach(Array((account.windows ?? []).enumerated()), id: \.offset) { _, window in UsageWindowRow(window: window) }
                         }
-                    }
-                    DisclosureGroup("Token spend by session") {
-                        ForEach(Array((host.units ?? []).enumerated()), id: \.offset) { _, unit in
-                            HStack {
-                                Text("\(unit.unit ?? "Unit") · \(unit.runtime ?? "Runtime")").lineLimit(1)
-                                Spacer()
-                                Text(unit.tokens.map { $0.formatted() } ?? "Unknown").monospacedDigit()
-                            }.textStyle(.small).foregroundStyle(P.text2)
+                        DisclosureGroup("Token spend by session") {
+                            ForEach(Array((host.units ?? []).enumerated()), id: \.offset) { _, unit in
+                                HStack {
+                                    Text("\(unit.unit ?? "Unit") · \(unit.runtime ?? "Runtime")").lineLimit(1)
+                                    Spacer()
+                                    Text(unit.tokens.map { $0.formatted() } ?? "Unknown").monospacedDigit()
+                                }.textStyle(.small).foregroundStyle(P.text2)
+                            }
                         }
+                        Hairline()
                     }
-                    Hairline()
                 }
             }
-        } footer: {
-            Spacer()
-            AButton("Done", kind: .primary, key: "⎋", action: onClose)
+            .padding(16)
         }
+        .frame(width: 360)
+        .frame(maxHeight: 520)
+        .modifier(APopoverChrome())
     }
 }
 
