@@ -206,6 +206,8 @@ def _run(ctx, fast, dry):
                     u.ctx_limit = st.get("ctx_limit", u.ctx_limit)
                 pv = poll.view(row) if row else None
                 act, obs = activity.unit_activity(u, pv, st, [])
+                if not dry:
+                    activity._record_session(u, st, obs)
                 views[u.name] = _hook_unit(u, act, obs)
                 dead = row is None or row.pane_dead or act.activity in ("stopped", "done", "failed")
                 if dead:

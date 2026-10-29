@@ -393,6 +393,15 @@ CopyLedger is on for every step.
 2. A real run exits 0 when everything moves. When one destination is down mid-run, it exits 8, with each unit's code in `data.units[]`.
 3. Two moves plus an evacuate into one host never exceed its slots, because reservations are counted.
 
+### Codex session discovery (fake runtime processes)
+
+Concurrent TUI starts in linked worktrees, including a symlinked launch directory, must record
+only their own process-owned rollout ids. Interleave rollout creation, fd opening and metadata writes;
+include a rollout published after the startup period and an empty file whose metadata appears without
+a directory mtime change. Fast/full ticks and status must eventually persist the exact ids, dry runs
+must leave them absent, and stale observations must not overwrite a replacement launch. Transcript
+follow must retry missing evidence without relying on directory changes. No native runtime is launched.
+
 ### S12 Concurrency (stub)
 For 120 s, against one orchestrator, run in parallel: `tick` in a loop, Stop and SessionStart hook invocations, a running clear watcher, `send --queue` in a loop, and `answer` on 20 decisions. Then:
 1. TornReader saw no torn file.

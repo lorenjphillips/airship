@@ -401,9 +401,20 @@ Every session id that airship knows is exact. It is never guessed from recency.
    `thread_source != "subagent"` and `realpath(cwd) == realpath(unit cwd)`.
 3. Exactly one match: that is the id. Zero or several: `None`, with
    reason `"codex session not determinable: send it a first prompt"` or `"ambiguous: N rollouts"`.
-4. Once found, the id is written to unit state `session_id` and the pane tag `@airship_sid`. It is
-   re-checked every 10 min while the pid is unchanged, because a TUI `/new` switches files. A change is
-   recorded and the old id goes to history.
+4. Zero matches are retried on every later activity observation, without a startup deadline.
+   Transcript follow retries missing or ambiguous evidence every five seconds even when directory
+   mtimes have not changed: rollout creation can precede an open writer or a complete metadata line.
+   It refreshes successful ownership evidence at least every ten minutes as well as on directory changes.
+5. Once found, both fast/full tick and status persist the id to unit state `session_id`, under the
+   unit lock and only if the launch id, pane pid and prior session id still match the observation.
+   Dry runs never persist discoveries. Activity's successful selection cache is scoped to the
+   server/pane, runtime pid, launch id and real launch directory, and re-checked every ten minutes
+   because a TUI `/new` switches files. Missing and ambiguous selections are never reused as successes.
+
+Only the owning runtime process tree supplies candidates; neither nearby startup times nor the
+newest rollout in a shared repository establish ownership. The saved launch directory takes precedence
+for managed units, with realpath comparison preserving symlink equivalence and keeping linked worktrees
+separate. Discovery does not use exec events for TUI sessions.
 
 A unit that has never had a first prompt has no session yet. Status shows `session_id: null`,
 moves use `strategy: "fresh"`, and restart starts it fresh from its launch spec.

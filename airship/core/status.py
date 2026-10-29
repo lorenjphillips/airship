@@ -18,7 +18,7 @@ from .. import VERSION, errors, inventory, paths, store, transport, util, runtim
 from ..host import platform, server, tmux
 from ..model import Activity, Observation, Unit, PERMISSION_LABELS, PERMISSION_MODES
 from . import attachments, state, units, history, decisions, delivery, others, placement, models
-from .activity import Poll, unit_activity
+from .activity import Poll, unit_activity, _record_session
 
 if TYPE_CHECKING:
     import argparse
@@ -160,11 +160,8 @@ def host_status(ctx, brief: bool = False) -> dict:
         row = rows.get((u.socket, u.pane_id))
         asks = [d for d in opened if d.asker.get("unit") == u.name]
         act, obs = unit_activity(u, poll.view(row) if row else None, st, asks)
-        if obs.session_id and obs.session_id != u.session_id:
-            with store.locked(store.lock_path(paths.unit_state(u.name))):
-                current = state.get(u.name) or {}
-                if current and all(current.get(k) == st.get(k) for k in ("launch_id", "session_id", "pane_pid")):
-                    state.update(u.name, session_id=obs.session_id)
+        if not ctx.dry_run:
+            _record_session(u, st, obs)
         data = unit_json(u, act, obs)
         data["permissions"]["matches_host"] = data["permissions"]["mode"] == ctx.host.mode
         data["permissions"]["exceeds_host"] = PERMISSION_MODES.index(data["permissions"]["mode"]) > PERMISSION_MODES.index(ctx.host.mode)

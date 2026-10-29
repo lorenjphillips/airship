@@ -138,6 +138,49 @@ class TestCodex(_RuntimeTest):
         self.assertIsNone(self.rt.session_id(pv, {}))
         self.assertIsNone(self.rt.session_id(pv, {"session_id": SID}))
 
+    def test_discovery_cache_is_scoped_to_launch_and_worktree(self):
+        good = self.rollout()
+        pv = self.pane("codex")
+        self.processes.files[900001] = [good]
+        cache = {}
+        self.assertEqual(self.rt.observe(pv, {"launch_id": "first"}, cache).session_id, SID)
+        changed = self.rollout(CHILD)
+        self.processes.files[900001] = [changed]
+        # Same pane and pid can survive a launch replacement; do not reuse its id.
+        self.assertEqual(self.rt.observe(pv, {"launch_id": "second"}, cache).session_id, CHILD)
+        self.assertIsNone(self.rt.observe(pv, {"launch_id": "second", "dir": str(self.root / "elsewhere")}, cache).session_id)
+
+    def test_discovery_cache_is_scoped_to_socket_and_survives_json(self):
+        good = self.rollout()
+        pv = self.pane("codex")
+        self.processes.files[900001] = [good]
+        cache = {}
+        self.assertEqual(self.rt.observe(pv, {}, cache).session_id, SID)
+        cache = json.loads(json.dumps(cache))
+        changed = self.rollout(CHILD)
+        self.processes.files[900001] = [changed]
+        self.assertEqual(self.rt.observe(pv, {}, cache).session_id, SID)
+        pv.row.socket = "/tmp/another-fake-socket"
+        self.assertEqual(self.rt.observe(pv, {}, cache).session_id, CHILD)
+
+    def test_transcript_source_retries_incomplete_header_without_directory_change(self):
+        pv = self.pane("codex")
+        path = Path(self.rollout())
+        contents = path.read_text()
+        path.write_text("")
+        st = {"pane_pid": pv.row.pane_pid, "dir": str(self.root), "launch_id": "first"}
+        cache = {}
+        self.assertEqual(self.rt.transcript_source(st, cache), (None, None))
+        # An fd opens and session_meta lands after the directory change was seen.
+        before = path.parent.stat().st_mtime_ns
+        path.write_text(contents)
+        self.processes.files[900001] = [str(path)]
+        self.assertEqual(path.parent.stat().st_mtime_ns, before)
+        self.assertEqual(self.rt.transcript_source(st, cache), (None, None))
+        # ASSUMED(A five-second retry bounds discovery cost while a session is unpublished.)
+        self.clock.advance(5)
+        self.assertEqual(self.rt.transcript_source(st, cache), (SID, str(path)))
+
     def test_turn_tokens_last_step_and_priority(self):
         path = self.rollout(extra=[{"type": "event_msg", "timestamp": "2000-01-01T00:00:00Z", "payload": {"type": "task_started"}},
                                    {"type": "event_msg", "payload": {"type": "token_count", "info": {"last_token_usage": {"input_tokens": 123}}}}])

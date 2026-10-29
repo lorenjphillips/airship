@@ -366,17 +366,18 @@ class Codex:
         if not ps:
             return None
         pid = ps[0]["pid"]
-        key = pv.row.server + ":" + pv.row.pane_id
+        key = pv.row.socket + ":" + pv.row.pane_id
         rollouts = cache.setdefault("rollouts", {})
         hit = rollouts.get(key) or {}
-        if hit.get("pid") == pid and util.now() - hit.get("at", 0) < 600 and hit.get("path") and Path(hit["path"]).is_file():
+        identity = [pid, state.get("launch_id"), os.path.realpath(state.get("dir") or pv.row.cwd)]
+        if hit.get("identity") == identity and 0 <= util.now() - hit.get("at", 0) < 600 and hit.get("path") and Path(hit["path"]).is_file():
             return hit["path"]
         # Include child writers, but never another process tree's rollouts.
         tree = procs.proc_tree(pid, pv.procs)
         candidates = _session.open_rollouts([p["pid"] for p in tree] or [pid])
-        path = _session.select(candidates, pv.row.cwd)
+        path = _session.select(candidates, state.get("dir") or pv.row.cwd)
         reason = "" if path else ("ambiguous: %d rollouts" % len(candidates) if len(candidates) > 1 else "codex session not determinable: send it a first prompt")
-        rollouts[key] = {"pid": pid, "path": path, "at": util.now(), "reason": reason}
+        rollouts[key] = {"identity": identity, "path": path, "at": util.now(), "reason": reason}
         return path
 
     def _observe(self, pv, state, cache):

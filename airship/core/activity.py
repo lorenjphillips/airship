@@ -8,6 +8,7 @@ import shlex
 
 from .. import config, store, paths, util, runtimes
 from ..host import procs, tmux
+from . import state
 from ..model import Activity, Observation, PaneRow, PaneView, Unit
 
 _EXIT = re.compile(r"\[airship: [A-Za-z0-9_-]+ exited \((-?\d+)\)")
@@ -88,6 +89,17 @@ def _observe(adapter, pv, st):
         return obs
     except Exception:
         return Observation(reason="nothing readable")
+
+
+def _record_session(u, st, obs):
+    """Persist exact adapter evidence only for the launch that was observed."""
+    if not obs.session_id or obs.session_id == st.get("session_id"):
+        return
+    with store.locked(store.lock_path(paths.unit_state(u.name))):
+        current = state.get(u.name) or {}
+        if current and all(current.get(k) == st.get(k) for k in ("launch_id", "session_id", "pane_pid")):
+            state.update(u.name, session_id=obs.session_id)
+            u.session_id = obs.session_id
 
 
 def unit_activity(u: Unit, pv: PaneView | None, st: dict, asks: list) -> tuple[Activity, Observation]:
