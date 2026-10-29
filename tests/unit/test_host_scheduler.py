@@ -28,6 +28,8 @@ class SchedulerTests(unittest.TestCase):
 
     def run_command(self, argv, **kwargs):
         self.calls.append((argv, kwargs))
+        if argv[0] == "tmux":
+            return util.Proc(1, "", "no server running")
         if argv[:2] == ["crontab", "-l"]:
             return util.Proc(0, self.cron, "")
         if argv[:2] == ["crontab", "-"]:
@@ -119,6 +121,38 @@ class SchedulerTests(unittest.TestCase):
         self.assertEqual(len(scheduler._records()), 1)
         self.assertEqual(plistlib.loads(Path(new[0]).read_bytes())["StartInterval"], 120)
         self.assertFalse(Path(next(p for p in old if p not in new)).exists())
+
+    def test_live_server_defers_service_changes_until_explicit_retry(self):
+        old = self.install("launchd")
+        before = {p: Path(p).read_bytes() for p in old}
+        self.calls.clear()
+        with mock.patch("airship.host.tmux.Server.running", return_value=True):
+            self.assertEqual(self.install("launchd", {120: ["/bin/airship", "tick", "--fast"]}), old)
+        self.assertTrue(store.read_json(paths.install_file())["scheduler_pending"])
+        self.assertEqual({p: Path(p).read_bytes() for p in old}, before)
+        self.assertFalse(any(a[0] == "launchctl" for a, _ in self.calls))
+        self.install("launchd", {120: ["/bin/airship", "tick", "--fast"]})
+        self.assertFalse(store.read_json(paths.install_file())["scheduler_pending"])
+
+    def test_unchanged_live_reinstall_does_not_unload_jobs_or_mark_pending(self):
+        old = self.install("launchd")
+        self.calls.clear()
+        with mock.patch("airship.host.tmux.Server.running", return_value=True):
+            self.assertEqual(self.install("launchd"), old)
+        self.assertFalse(store.read_json(paths.install_file())["scheduler_pending"])
+        self.assertFalse(any(a[0] == "launchctl" for a, _ in self.calls))
+
+    def test_live_server_defers_systemd_and_cron_changes(self):
+        for kind in ("systemd", "cron"):
+            with self.subTest(kind=kind):
+                old = self.install(kind)
+                self.calls.clear()
+                cron = self.cron
+                with mock.patch("airship.host.tmux.Server.running", return_value=True):
+                    self.assertEqual(self.install(kind, {120: ["/bin/airship", "tick", "--fast"]}), old)
+                self.assertTrue(store.read_json(paths.install_file())["scheduler_pending"])
+                self.assertEqual(self.cron, cron)
+                self.assertFalse(any(a[0] in ("systemctl", "crontab") for a, _ in self.calls))
 
     def test_systemd_units_quote_argv_and_cleanup(self):
         argv = ["/opt/tools/airship", "tick", "space word", 'quote"', "%name", "$HOME", "line\nbreak"]

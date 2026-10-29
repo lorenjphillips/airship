@@ -176,6 +176,11 @@ an existing exit.
 All fields are optional to readers; clients must tolerate missing and unknown fields. Times are
 Unix seconds (int, or fractional seconds for transcript events); sizes are bytes unless the key ends in `_mb`/`_gb`.
 
+`host.tmux.server.services_pending` is an optional boolean. True means a scheduler
+update or legacy service-label migration was deferred to preserve the running
+managed server. Retry `airship init` on that host after its server stops naturally.
+It is distinct from `rehost_pending`, which tracks the tmux service definition or owner.
+
 **unit** (schema `unit`)
 
 ```json

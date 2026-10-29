@@ -1012,6 +1012,9 @@
             },
             "rehost_pending": {
               "type": "boolean"
+            },
+            "services_pending": {
+              "type": "boolean"
             }
           }
         },

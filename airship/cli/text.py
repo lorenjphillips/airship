@@ -198,6 +198,8 @@ def _status(d):
         capacity = host.get("capacity", {})
         out.append(f"{host.get('id')} ({host.get('label', '')}) · {_permission(host.get('permissions'))} · "
                    f"{capacity.get('used', 0)}/{capacity.get('slots', '?')} slots")
+        if host.get("tmux", {}).get("server", {}).get("services_pending"):
+            out.append("  Service update pending: run airship init on this host after the managed tmux server stops.")
         if host.get("units") or host.get("other"):
             out.append(_units(host))
         if host.get("decisions"):

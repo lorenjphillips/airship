@@ -493,8 +493,13 @@ airship set <unit> [--model M] [--effort E] [--ctx-limit N] [--apply next-restar
 
 Reverse-DNS service labels use `party.airship.*`; the Mac app bundle id is
 `party.airship.app` and its tmux helper label is `party.airship.app.tmux`.
-On reinstall, the scheduler retires recorded and recognizable legacy LaunchAgents
-before writing replacements, so old and new jobs cannot run together. An edited
+While the managed tmux server is running, reinstall keeps scheduler jobs registered
+and defers changed schedules and legacy-label migration. It never unloads a live
+tmux service to migrate its label. `status` reports `tmux.server.services_pending`;
+run `airship init` again on that host after the server has stopped naturally to
+finish service updates. Neither tick applies these pending service changes.
+With no running server, the scheduler retires recorded and recognizable legacy
+LaunchAgents before writing replacements. An edited
 recorded definition is preserved and blocks reinstall with a remedy; unrelated
 services are untouched. `init --no-scheduler` skips service registration, and a bare
 rerun keeps that choice until `init --scheduler` explicitly changes it. Test mode

@@ -74,8 +74,11 @@ def _status(server) -> dict:
         owner = actual["owner"] if actual else ("cli" if running else desired)
     pending = running and (owner != desired or
                            (meta.get("pid") == pid and bool(meta.get("definition_pending"))))
+    install = store.read_json(paths.install_file(), {})
     return {"socket": server.socket_path, "running": running, "pid": pid, "hosted_by": owner,
-            "service": service.get("label") if service else None, "rehost_pending": bool(pending)}
+            "service": service.get("label") if service else None, "rehost_pending": bool(pending),
+            "services_pending": any(install.get(k, False)
+                                    for k in ("scheduler_pending", "label_migration_pending"))}
 
 
 def status() -> dict:

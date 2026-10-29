@@ -456,6 +456,13 @@ such as Not now declines without adding a machine. Dry-run performs no deploymen
 
 **`host deploy <id>|all`** — find Python ≥ 3.12 on the host, copy the zipapp over ssh, write the wrapper with the absolute interpreter, push `host.json` and the active framework chain, run `init --host-mode`. `data`: `{hosts:{<id>:{ok, version, python, framework_digest}}}`. Exit 8 if some hosts failed.
 
+Deploy and installer upgrades preserve live unit processes, launchers, per-session
+hook/statusline settings and existing plugin directories. Service changes that
+would unload jobs wait while the managed tmux server is running. Status exposes
+`tmux.server.services_pending`; retry `airship init` on that host after the server
+stops naturally. Deploy never restarts units to apply new launch settings;
+those take effect on their next start or restart.
+
 **`host rm <id>`** — remove from inventory. Refused with 6 `host_has_units` if the host has live units, unless `--force` (which only forgets; it never stops remote units). `--uninstall` runs `uninstall` on that host first. `data`: `{removed:<id>}`.
 
 **`config get [KEY]`** — `data`: `{key, value, source}` or, with no key, `{config:{…}}`. `--resolved` adds defaults and per-host overlays applied for `--host ID`. `--raw` prints the file as is (works even when it doesn't validate).
@@ -481,7 +488,8 @@ Config-changing commands run only on the controller; on a worker they exit 6 `no
 searches Applications. Mounted disk images and App Translocation copies are refused:
 copy the app to Applications first. App hosting uses `<bundle id>.tmux`, normally
 `party.airship.app.tmux`; CLI launchd hosting uses `party.airship.tmux`. Reinstall
-retires legacy labels before installing replacements.
+retires legacy labels before installing replacements only when the managed server
+is stopped; otherwise `services_pending` records the deferred migration.
 
 ### 6.2 Permission modes
 

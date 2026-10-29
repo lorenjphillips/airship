@@ -103,6 +103,11 @@ On macOS, privacy (TCC) checks made inside a pane are charged to the process tha
 
 `init` and `server rehost <app|launchd|systemd|cli>` write the service file but never reload a running service, because a reload would orphan the server. The service wrapper waits out a server that was started by something else. Until then, status reports `rehost_pending: true`.
 
+Scheduler reloads and legacy service-label migration also wait while the managed
+server is running. `tmux.server.services_pending: true` means rerun `airship init`
+on that host after the server stops naturally. Fast/full ticks never apply these
+service updates or restart units because an installation changed.
+
 ### 2.3 Layout and tags
 
 - **One tmux session per unit.**

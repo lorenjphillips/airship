@@ -194,7 +194,34 @@ class HostingTests(unittest.TestCase):
         with mock.patch.object(tmux, "watched", return_value=[]):
             result = server.cmd_server_status(Ctx(cfg=object()), argparse.Namespace())
         self.assertEqual(set(result), {"version", "server", "watched"})
-        self.assertEqual(set(result["server"]), {"socket", "running", "pid", "hosted_by", "service", "rehost_pending"})
+        self.assertEqual(set(result["server"]), {"socket", "running", "pid", "hosted_by", "service", "rehost_pending", "services_pending"})
+
+    def test_rehost_preserves_live_legacy_tmux_service(self):
+        label = scheduler.platform.LEGACY_BUNDLE_PREFIXES[0] + ".tmux"
+        path = self.root / "user/Library/LaunchAgents" / (label + ".plist")
+        path.parent.mkdir(parents=True)
+        path.write_bytes(plistlib.dumps({"Label": label, "ProgramArguments": ["/bin/tmux", "-D"]}))
+        scheduler._record({"kind": "launchd", "purpose": "tmux", "owner": "launchd",
+                           "socket": self.s.socket_path, "path": str(path), "label": label,
+                           "digest": util.sha256_file(path)})
+        stray = path.with_name(scheduler.platform.LEGACY_BUNDLE_PREFIXES[0] + ".tick.plist")
+        stray.write_bytes(plistlib.dumps({"Label": stray.stem, "ProgramArguments": ["/bin/airship", "tick"]}))
+        self.running = True
+        server._save(self.s, hosted_by="launchd", pid=self.pid)
+        with mock.patch.object(server.platform, "os_name", return_value="macos"):
+            st = server.rehost("launchd")
+        self.assertTrue(path.exists())
+        self.assertTrue(stray.exists())
+        self.assertTrue(st["services_pending"])
+        self.assertTrue(st["rehost_pending"])
+        self.assertFalse(any(a[0] == "launchctl" for a, _ in self.calls))
+        self.running = False
+        server.ensure()
+        self.assertFalse(path.exists())
+        self.running = False
+        scheduler.migrate_labels()
+        self.assertFalse(stray.exists())
+        self.assertFalse(server.status()["services_pending"])
         with mock.patch.object(server, "ensure", return_value={"running": True}):
             self.assertTrue(server.cmd_server_ensure(None, None)["running"])
         with mock.patch.object(server, "rehost", return_value={"hosted_by": "cli"}) as rehost:

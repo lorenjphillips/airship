@@ -9,7 +9,7 @@ import shutil
 from pathlib import Path
 
 from .. import config, errors, paths, store, util
-from . import platform
+from . import platform, tmux
 
 BACKENDS = ("launchd", "systemd", "cron")
 
@@ -168,6 +168,22 @@ def install(argv_by_period: dict[int, list[str]]) -> list[str]:
     paths.ensure_layout()
     written = []
     with store.locked(store.lock_path(paths.install_file())):
+        previous = [r for r in _records() if r.get("purpose") == "scheduler"]
+        # Unloading a job is a process-lifecycle operation, including its descendants.
+        # Never do that as a side effect of upgrading a host with a live server.
+        # Even an unchanged reinstall used to bootout both LaunchAgents.
+        if tmux.managed().running():
+            expected = sorted((p, a) for p, a in argv_by_period.items())
+            actual = sorted((r["period"], r["argv"]) for r in previous
+                            if r["kind"] == kind and kind != "cron"
+                            and (kind != "systemd" or r["path"].endswith(".timer")))
+            unchanged = kind != "cron" and expected == actual and all(
+                Path(r["path"]).is_file() and util.sha256_file(r["path"]) == r.get("digest")
+                and (kind != "launchd" or r.get("digest") == util.sha256_bytes(
+                    _launch_plist(r["label"], r["argv"], period=r["period"])))
+                for r in previous)
+            store.update_json(paths.install_file(), lambda d: {**d, "scheduler_pending": not unchanged})
+            return [r["path"] for r in previous]
         migrate_labels()
         previous = [r for r in _records() if r.get("purpose") == "scheduler"]
         if kind == "cron":
@@ -235,6 +251,7 @@ def install(argv_by_period: dict[int, list[str]]) -> list[str]:
                     _remove(old)
         if any(r["kind"] == "systemd" and r.get("path") not in written for r in previous):
             _run(["systemctl", "--user", "daemon-reload"])
+        store.update_json(paths.install_file(), lambda d: {**d, "scheduler_pending": False})
     return written
 
 
@@ -245,9 +262,17 @@ def _legacy_label(label) -> bool:
 def migrate_labels() -> list[str]:
     """Retire LaunchAgents registered under an earlier label prefix (bootout, delete, forget).
 
-    Runs before anything is written, so an upgraded host never runs two schedulers or two tmux
-    services. Recorded entries go through `_remove`; an unrecorded plist is removed only when
+    Deferred while the managed server is running. Otherwise runs before replacements
+    are written. Recorded entries go through `_remove`; an unrecorded plist is removed only when
     it is a plist whose Label carries the legacy prefix. Returns the removed paths."""
+    # Called by both scheduler install and server rehost. The latter used to
+    # unload legacy tmux services BEFORE checking whether their server was live.
+    if tmux.managed().running():
+        legacy = any(r.get("kind") == "launchd" and _legacy_label(r.get("label")) for r in _records())
+        agents = Path.home() / "Library/LaunchAgents"
+        legacy = legacy or any(any(agents.glob(f"{prefix}.*.plist")) for prefix in platform.LEGACY_BUNDLE_PREFIXES)
+        store.update_json(paths.install_file(), lambda d: {**d, "label_migration_pending": legacy})
+        return []
     removed = []
     for entry in list(_records()):
         if entry.get("kind") == "launchd" and _legacy_label(entry.get("label")):
@@ -272,6 +297,7 @@ def migrate_labels() -> list[str]:
             util.run(["launchctl", "bootout", f"gui/{os.getuid()}/{label}"], timeout=10)
             path.unlink(missing_ok=True)
             removed.append(str(path))
+    store.update_json(paths.install_file(), lambda d: {**d, "label_migration_pending": False})
     return list(dict.fromkeys(removed))
 
 

@@ -17,6 +17,7 @@ class HostHardening(unittest.TestCase):
         self.enterContext(mock.patch.dict(os.environ, {"HOME": str(self.root), "AIRSHIP_HOME": str(self.root / "control")}))
         self.enterContext(mock.patch.object(util, "_runner", return_value=util.Proc(0, "", "")))
         self.enterContext(mock.patch.object(scheduler, "backend", return_value="launchd"))
+        self.enterContext(mock.patch("airship.host.tmux.Server.running", return_value=False))
 
     def test_reinstall_does_not_overwrite_edited_service(self):
         command = {60: ["/bin/airship", "tick", "--fast"]}
