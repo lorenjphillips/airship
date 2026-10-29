@@ -224,12 +224,15 @@ def _status(ctx, hosts, brief=False):
             return row
         except errors.AirshipError as e:
             old = cached.get(id, {})
-            return {**old, "id": id, "label": h.display, "reachable": False,
-                    "stale_s": max(0, util.now() - old.get("ts", util.now())), "error": e.to_json()}
+            answered = next((r for r in (e.data or {}).get("hosts", []) if r.get("id") == id), {})
+            if answered.get("error"):
+                e = errors.AirshipError.from_json(answered["error"])
+            return {**old, **answered, "id": id, "label": h.display, "reachable": e.kind != "unreachable",
+                    "stale_s": 0 if answered else max(0, util.now() - old.get("ts", util.now())), "error": e.to_json()}
     with ThreadPoolExecutor(max_workers=max(1, len(hosts))) as pool:
         rows = list(pool.map(read, hosts))
     if not brief:
-        fresh = {r["id"]: r for r in rows if r.get("reachable")}
+        fresh = {r["id"]: r for r in rows if r.get("reachable") and not r.get("error")}
         store.update_json(cache_path, lambda cur: {**(cur or {}), **fresh})
     return {"ts": util.now(), "hosts": rows}
 
@@ -258,7 +261,8 @@ def watch(ctx, hosts: list[str], interval: float) -> None:
                 if isinstance(row, dict) and row.get("id") == host:
                     updates.put((host, row))
             elif event.get("type") == "host_error":
-                updates.put((host, {"id": host, "reachable": False, "error": event.get("error")}))
+                error = event.get("error") or {}
+                updates.put((host, {"id": host, "reachable": error.get("kind", "unreachable") != "unreachable", "error": error}))
         while not stopped.is_set():
             try:
                 result = transport.stream(ctx.cfg, host, ["status", "--watch", "--interval", str(interval), "--json"],
@@ -268,7 +272,7 @@ def watch(ctx, hosts: list[str], interval: float) -> None:
                 return
             except Exception as e:
                 error = errors.unreachable(str(e)).to_json()
-            updates.put((host, {"id": host, "reachable": False, "error": error}))
+            updates.put((host, {"id": host, "reachable": error.get("kind", "unreachable") != "unreachable", "error": error}))
             if stopped.wait(interval):
                 return
     for host in peers:
@@ -299,7 +303,7 @@ def _watch_loop(ctx, local, interval, updates, remote, controls=None):
                 break
         for row in [*rows, *remote.values()]:
             host, ts = row["id"], util.now()
-            if not row.get("reachable"):
+            if not row.get("reachable") or row.get("error"):
                 ctx.emit({"type": "host_error", "host": host, "ts": ts, "error": row.get("error")})
                 previous.pop(host, None)
                 continue
@@ -347,8 +351,9 @@ def cmd_status(ctx: Ctx, a: argparse.Namespace) -> dict:
             ctx.stdin = getattr(sys.stdin, "buffer", sys.stdin)
         watch(ctx, hosts, a.interval)
     data = _status(ctx, hosts, a.brief)
-    if any(not r.get("reachable") for r in data["hosts"]):
-        raise errors.AirshipError("partial", "some hosts are unreachable", data=data)
+    failures = {r["id"]: r.get("error") for r in data["hosts"] if not r.get("reachable") or r.get("error")}
+    if failures:
+        raise errors.AirshipError("partial", "some hosts could not be checked", data=data, details={"hosts": failures})
     return data
 
 
@@ -359,6 +364,7 @@ def cmd_ls(ctx: Ctx, a: argparse.Namespace) -> dict:
             (not a.parent or u.get("parent") == a.parent) and
             (not a.dead or u.get("activity") in ("stopped", "done", "failed"))]
     result = {"units": rows, "other": [u for h in data["hosts"] for u in h.get("other", [])] if a.other else []}
-    if any(not h.get("reachable") for h in data["hosts"]):
-        raise errors.AirshipError("partial", "some hosts are unreachable", data=result)
+    failures = {h["id"]: h.get("error") for h in data["hosts"] if not h.get("reachable") or h.get("error")}
+    if failures:
+        raise errors.AirshipError("partial", "some hosts could not be checked", data=result, details={"hosts": failures})
     return result

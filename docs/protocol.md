@@ -63,11 +63,26 @@ Failure:
 | `ok` | `true` exactly when the exit code is 0. |
 | `command` | The catalog path joined by spaces (`"move check"`, `"host set"`). |
 | `host` | The host that executed the command (the invoking host for fan-out and controller commands). |
-| `data` | The result. On failure `null`, except partial results: exit 8, wait timeouts (exit 5 `timeout` / `not_answered`), move outcomes (exits 10–13). |
+| `data` | The result. On failure `null`, except useful results: exit 8, doctor reports (exit 6 `requirement_missing`), framework validation reports (exit 14 `framework_checks_failed`), wait timeouts (exit 5 `timeout` / `not_answered`), move outcomes (exits 10–13). |
 | `error` | Only when `ok` is false: `{kind, code, message, hint, details}`. `kind` maps 1:1 to the exit code; `code` is the specific string; `hint` is one copyable next step or `null`. |
 | `warnings` | Always present: `[{code, message, hint}]`. Warnings never change the exit code. |
 
 Schema: `airship schema envelope`.
+
+Fan-out retains useful `data` from answered failures. `doctor --host all` merges every
+answered report, prefixes check ids and titles with the host, and uses the worst check
+verdict. Failed checks exit 6 `requirement_missing`; only hosts that could not be checked
+cause exit 8 `partial`. `error.details.unreachable` lists transport failures only;
+`error.details.hosts` retains the original errors for hosts without a report. Framework
+validation follows the same rule, with exit 14 `framework_checks_failed` for answered fails.
+`host check` still returns reports with exit 0 even for failed checks. A named host without
+a report retains its original error (including exit 6 `version_skew`); `host check --all`
+retains that error alongside a synthetic failed check.
+
+Status distinguishes an unreachable host (`reachable:false`) from an answered collection
+error (`reachable:true`, non-null `error`). Returned partial fields and original errors are
+retained; `status` and `ls` exit 8 if collection could not finish. `host_error` watch events
+retain the original error kind; only `unreachable` denotes a transport failure.
 
 ### 3.1 Commands outside the envelope
 

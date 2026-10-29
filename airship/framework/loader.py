@@ -858,15 +858,24 @@ def cmd_framework_validate(ctx: Ctx, a: argparse.Namespace) -> dict:
         argv = ["framework", "validate", name, "--host", ctx.host_id] + (["--deep"] if a.deep else []) + (["--strict"] if a.strict else [])
         responses = transport.fanout(ctx.cfg, targets, argv)
         hosts, checks = {}, []
-        failed = False
+        unavailable = {}
         for host, env in responses.items():
             hosts[host] = env.data or {"error": env.error}
-            failed |= not env.ok
             for check in (env.data or {}).get("checks", []):
-                checks.append({**check, "id": host + "." + check["id"]})
+                checks.append({**check, "id": host + "." + check["id"], "title": host + ": " + check["title"]})
+            error = env.error or {}
+            if not env.ok and not (error.get("code") == "framework_checks_failed"
+                                   and isinstance(env.data, dict) and isinstance(env.data.get("checks"), list)):
+                unavailable[host] = error
+                checks.append(Check(host + ".error", "fail", host + ": " + error.get("message", "validation could not run"),
+                                    remedy=error.get("hint")).to_json())
         result = {"hosts": hosts, **Report([Check.from_json(c) for c in checks]).to_json()}
-        if failed:
-            raise errors.AirshipError("partial", "some hosts failed framework validation", code="partial", data=result)
+        if unavailable:
+            raise errors.AirshipError("partial", "some hosts could not be validated", data=result,
+                                      details={"hosts": unavailable})
+        if result["verdict"] == "fail":
+            raise errors.AirshipError("framework", "framework validation failed", code="framework_checks_failed",
+                                      details={"checks": result["checks"]}, data=result)
         return result
     report = validate(name, a.deep, a.strict)
     fw = load({"framework": name})

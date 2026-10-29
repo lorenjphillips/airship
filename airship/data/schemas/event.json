@@ -47,6 +47,10 @@
         "error": {
           "type": "object",
           "properties": {
+            "kind": {
+              "type": "string",
+              "description": "Original error kind. For host_error, only unreachable denotes a transport failure."
+            },
             "code": {
               "type": "string"
             },

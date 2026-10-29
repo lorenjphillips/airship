@@ -224,8 +224,12 @@ def check(ctx, host_id: str | None = None, *, all_hosts: bool = False) -> dict:
                 reports[hid] = result.data
             elif not result.ok:
                 if not all_hosts:
-                    raise errors.unreachable(f"cannot check {hid}", details={"error": result.error})
-                reports[hid] = {"verdict": "fail", "checks": [{"id": "ssh", "area": "host", "level": "fail", "title": f"{hid} is unreachable"}]}
+                    raise errors.AirshipError.from_json(result.error, data=result.data)
+                error = result.error or {}
+                unreachable = error.get("kind") == "unreachable"
+                reports[hid] = {"verdict": "fail", "checks": [{"id": "ssh" if unreachable else "doctor", "area": "host", "level": "fail",
+                    "title": f"{hid} is unreachable" if unreachable else f"{hid}: {error.get('message', 'doctor could not run')}",
+                    "detail": error.get("message", ""), "remedy": error.get("hint")}], "error": error}
             else:
                 reports[hid] = result.data
     return {"hosts": reports}

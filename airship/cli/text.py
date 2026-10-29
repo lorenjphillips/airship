@@ -200,6 +200,9 @@ def _status(d):
         if not host.get("reachable", True):
             out.append(f"{host.get('id')}: unreachable — {(host.get('error') or {}).get('message', '')}")
             continue
+        if host.get("error"):
+            out.append(f"{host.get('id')}: failed — {host['error'].get('message', '')}")
+            continue
         mode = (host.get("permissions") or {}).get("mode", "ask")
         if mode != "ask":
             explanation = "agents run commands without asking and without a sandbox" if mode == "unattended" else "the runtime reviewer decides routine actions"
@@ -238,7 +241,8 @@ class StatusFrames:
         if kind == "host" and isinstance(event.get("data"), dict):
             self.rows[event["host"]] = event["data"]
         elif kind == "host_error":
-            self.rows[event["host"]] = {"id": event["host"], "reachable": False, "error": event.get("error") or {}}
+            error = event.get("error") or {}
+            self.rows[event["host"]] = {"id": event["host"], "reachable": error.get("kind", "unreachable") != "unreachable", "error": error}
         else:
             return
         body = status_frame(list(self.rows.values()))

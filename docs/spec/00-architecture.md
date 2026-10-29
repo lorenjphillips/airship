@@ -98,8 +98,10 @@ the panes it hosts.
 - **Local target**: handler runs in process.
 - **Remote target**: `transport.call` runs `ssh <alias> .airship/bin/airship <argv> --json` with
   `AIRSHIP_FORWARDED=1` (a forwarded call never forwards again) and returns the remote envelope.
-- **`--host all`**: parallel fan-out (threads); unreachable hosts become error entries; exit 8
-  when any host failed.
+- **`--host all`**: parallel fan-out (threads); transport failures become unreachable entries.
+  Answered check reports retain their checks and worst verdict, even on a nonzero exit.
+  Exit 8 applies when a host's command could not complete; failed check verdicts retain the
+  command's own exit (doctor 6, framework validation 14).
 - Streaming commands (`move`, `evacuate`, `status --watch`) emit JSONL event envelopes, then a
   final envelope.
 

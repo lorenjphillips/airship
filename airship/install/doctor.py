@@ -252,18 +252,29 @@ def cmd_doctor(ctx: Ctx, a: argparse.Namespace) -> dict:
             if getattr(a, flag, False):
                 argv.append("--" + flag)
         results = transport.fanout(ctx.cfg, inventory._routable_ids(ctx.cfg), argv)
-        checks, failed = [], []
+        checks, unavailable, unreachable = [], {}, []
         for host, result in results.items():
-            if result.ok:
+            error = result.error or {}
+            answered = (result.ok or (error.get("code") == "requirement_missing"
+                        and isinstance(result.data, dict) and isinstance(result.data.get("checks"), list)))
+            if answered:
                 for raw in (result.data or {}).get("checks", []):
                     row = Check.from_json(raw)
                     row.id, row.area = f"{host}.{row.id}", host
+                    row.title = f"{host}: {row.title}"
                     checks.append(row)
             else:
-                failed.append(host)
-                checks.append(_row(f"{host}.unreachable", "fail", f"{host} is unreachable"))
+                unavailable[host] = error
+                if error.get("kind") == "unreachable":
+                    unreachable.append(host)
+                    checks.append(_row(f"{host}.unreachable", "fail", f"{host} is unreachable",
+                                       error.get("message"), error.get("hint")))
+                else:
+                    checks.append(_row(f"{host}.error", "fail", f"{host}: {error.get('message', 'doctor could not run')}",
+                                       remedy=error.get("hint")))
         report = Report(checks=checks).to_json()
-        if failed:
-            raise errors.AirshipError("partial", "some hosts could not be checked", data=report, details={"unreachable": failed})
+        if unavailable:
+            raise errors.AirshipError("partial", "some hosts could not be checked", data=report,
+                                      details={"unreachable": unreachable, "hosts": unavailable})
         return _refuse_on_fail(report)
     return _refuse_on_fail(doctor(ctx, a.mesh, a.canary, a.repair, live=a.live, strict=a.strict).to_json())

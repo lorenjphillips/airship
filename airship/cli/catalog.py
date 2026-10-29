@@ -310,7 +310,7 @@ C("host check", "Reachability, Python, tmux, runtimes, scheduler, version skew",
     P("id", "host id", type="host", nargs="?", dynamic="hosts"),
     B("--all", "check every host", name="all_hosts"),
     F("--ssh", "check an alias before adding it (read-only)", metavar="ALIAS"),
-], "airship.install.hosts:cmd_host_check", exits=(4, 7), output="check")
+], "airship.install.hosts:cmd_host_check", exits=(4, 6, 7), output="check")
 C("host deploy", "Install or update airship on a host", [
     P("id", "host id, or `all`", type="host", dynamic="hosts+all"),
 ], "airship.install.hosts:cmd_host_deploy", effects="write", agent_safe=False, operator_only=True, exits=(4, 7, 8, 13))
@@ -1213,7 +1213,9 @@ def cmd_schema(ctx: Ctx, a: argparse.Namespace) -> dict:
 
 
 def _markdown() -> str:
-    lines = ["# airship CLI", "", "Generated from `airship/cli/catalog.py`. Regenerate with:", "", "```sh", "python3.12 -c 'from airship.cli.catalog import _write_docs; _write_docs()'", "```", "", "Every command accepts `--json`. Commands never prompt; `attach` is interactive.", "", "## Global flags", "", "| Flag | Meaning |", "|---|---|"]
+    lines = ["# airship CLI", "", "Generated from `airship/cli/catalog.py`. Regenerate with:", "", "```sh", "python3.12 -c 'from airship.cli.catalog import _write_docs; _write_docs()'", "```", "", "Every command accepts `--json`. Commands never prompt; `attach` is interactive.", "",
+             "Fan-out retains useful data from answered failures. Doctor and framework validation merge all answered checks, prefix them with the host, and return the worst verdict (exit 6 or 14 for failed checks). Exit 8 means a host's command could not complete; only transport failures are unreachable. Status errors retain their actual cause, and an answered collection failure has `reachable:true` with a non-null `error`.", "",
+             "## Global flags", "", "| Flag | Meaning |", "|---|---|"]
     for arg in GLOBAL_FLAGS:
         lines.append("| `" + ", ".join(arg.flags) + "` | " + arg.help.replace("|", "\\|") + " |")
     for group_name, title in GROUPS:

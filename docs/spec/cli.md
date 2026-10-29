@@ -94,7 +94,7 @@ Config-shaped overrides (`AIRSHIP_MOVE_<KEY>`, `AIRSHIP_CTX_LIMIT`, …) are lis
 | `ok` | `true` exactly when the exit code is 0. |
 | `command` | The catalog path joined by spaces: `"move check"`, `"host set"`. |
 | `host` | The host that executed the command. For fan-out and controller commands (`status --host all`, `move`, `evacuate`), the invoking host. |
-| `data` | The command's result. Present on success. On failure it is `null`, except where useful partial data exists: `partial` (exit 8), wait timeouts (exit 5 `timeout` or `not_answered`), and move outcomes (exits 10–13). |
+| `data` | The command's result. Present on success. On failure it is `null`, except where useful data exists: `partial` (exit 8), doctor reports (exit 6 `requirement_missing`), framework validation reports (exit 14 `framework_checks_failed`), wait timeouts (exit 5 `timeout` or `not_answered`), and move outcomes (exits 10–13). |
 | `error` | Present only when `ok` is false: `{kind, code, message, hint, details}`. `kind` maps 1:1 to the exit code (§3.1); `code` is the specific machine string (§3.2). `hint` is one copyable next step or `null`. |
 | `warnings` | Always present (possibly empty): `[{code, message, hint}]`. Framework-missing, degraded permission modes, unverified models, clamped efforts and stale policy all appear here, never only on stderr. |
 
@@ -415,6 +415,13 @@ Internal (hidden from help; listed by `commands --all`)
 
 Each entry gives flags, what it does, and `data` on success. Shared object shapes (`unit`, `other`, `decision`, `history`, `check`, …) are in §9.
 
+**`doctor`** — `data`: `{verdict, checks:[check]}`. Failed checks exit 6
+`requirement_missing`, retaining every check and listing failed ids in `error.details.failed`.
+With `--host all`, prefix check ids and titles with the host and return the worst verdict
+(`fail` > `wait` > `warn` > `ok`). An answered failing report is complete and does not cause
+exit 8. Hosts without a report cause exit 8 `partial`; retain answered checks and original
+errors in `error.details.hosts`. `error.details.unreachable` contains transport failures only.
+
 ### 6.1 Setup
 
 **`init`** — create `$AIRSHIP_HOME`, extract the built-in frameworks, install the scheduler entry (`tick` every 10 min and `tick --fast` every 60 s) and the tmux server service, write `config.json` if absent.
@@ -466,7 +473,7 @@ such as Not now declines without adding a machine. Dry-run performs no deploymen
 
 **`host show <id>`** — `data`: `{host:<config>, permissions:<host permissions §9.8>, affected_units:[target], audit_tail:[audit entry], version, reachable}`.
 
-**`host check <id>|--all`** — reachability, Python, tmux ≥ 3.2, runtimes installed and logged in, scheduler, version skew. `data`: `{hosts:{<id>:{verdict, checks:[check]}}}`. With `--ssh ALIAS` (exclusive with id/`--all`), checks an unregistered target without installing Airship: strict host-key verification, BatchMode SSH, Python, tmux, runtime versions and sign-in, Homebrew or Linux user services/lingering. Authentication output is classified on the target and never returned. Exit 0 even with fails (read); exit 7 only if the host itself is unreachable and named alone.
+**`host check <id>|--all`** — reachability, Python, tmux ≥ 3.2, runtimes installed and logged in, scheduler, version skew. `data`: `{hosts:{<id>:{verdict, checks:[check]}}}`. With `--ssh ALIAS` (exclusive with id/`--all`), checks an unregistered target without installing Airship: strict host-key verification, BatchMode SSH, Python, tmux, runtime versions and sign-in, Homebrew or Linux user services/lingering. Authentication output is classified on the target and never returned. Exit 0 even with failed checks (read). A named host without a report retains its original command error (for example exit 6 `version_skew`); exit 7 denotes a transport failure only. With `--all`, missing reports become fail checks with the original error retained in the host's optional `error` field.
 
 **`host deploy <id>|all`** — find Python ≥ 3.12 on the host, copy the zipapp over ssh, write the wrapper with the absolute interpreter, push `host.json` and the active framework chain, run `init --host-mode`. `data`: `{hosts:{<id>:{ok, version, python, framework_digest}}}`. Exit 8 if some hosts failed.
 
@@ -601,14 +608,14 @@ Full contract: `frameworks.md`.
 - **`framework new NAME [--extends default] [--block roles.build]…`** — scaffold a child in `$AIRSHIP_HOME/frameworks/NAME/` copying only the named blocks and the files they reference. `data`: `{path, files:[path]}`.
 - **`framework eject`** — flatten the chain into one standalone directory. `data`: `{path, ejected_from, validate:{verdict, checks}}`.
 - **`framework diff`** — `data`: `{against, changes:[{path, kind:"added|removed|changed"}]}`.
-- **`framework validate`** — `data`: `{identity, verdict, checks:[check]}`. Exit 14 `framework_checks_failed` if any check fails (with the checks also in `error.details.checks`); 0 otherwise.
+- **`framework validate`** — `data`: `{identity, verdict, checks:[check]}`. Exit 14 `framework_checks_failed` if any check fails (with the checks also in `error.details.checks`); 0 otherwise. With `--host all`, retain per-host reports in `data.hosts`, prefix aggregate check ids and titles with the host, and use the worst check verdict. Answered failing reports still exit 14; exit 8 applies only when a host could not be validated, with original errors in `error.details.hosts`.
 - **`framework settings [KEY [VALUE]]`** — get or set `framework_settings.KEY`. Same rules and output as `config get/set`.
 
 ### 6.5 Read
 
 **`usage`** — local plan snapshots and retained-session token spend. See §10. Accepts only global flags.
 
-**`status`** — the full view of every host. See §9.2. `--brief` returns only `capacity` and `metrics` per host (no screen captures; used by placement). `--watch` streams per-host `host`, `host_beat` and `host_error` events (§2.4) every `--interval` seconds (default 5, minimum 2) until killed. Writing `refresh` on stdin forces full frames from every host; EOF is ignored. Exit 8 when any host is unreachable; `data` still holds every host, unreachable ones with `reachable:false`.
+**`status`** — the full view of every host. See §9.2. `--brief` returns only `capacity` and `metrics` per host (no screen captures; used by placement). `--watch` streams per-host `host`, `host_beat` and `host_error` events (§2.4) every `--interval` seconds (default 5, minimum 2) until killed. Writing `refresh` on stdin forces full frames from every host; EOF is ignored. Exit 8 when any host could not be checked; `data` still holds every host and any returned partial status, with original errors in `error.details.hosts`. Only transport failures set `reachable:false`; an answered command error has `reachable:true` and a non-null `error`. Error rows never replace the successful status cache. Watch errors retain their original kind so clients can distinguish these cases.
 
 **`ls`** — flat unit list across hosts. See §9.3.
 
@@ -1203,6 +1210,7 @@ their desktop levels because portability could not be established.
 - `units[]` are unit objects; `other[]` other rows; `decisions[]` open and moving decisions on that host; `history[]` the 20 newest records; `moves[]` in-flight and attention move records (`move ls` shape); `events[]` the newest notification events (at most 50, each with the host's monotonic `seq`; shape in `tmux-and-decisions.md` §5.1), which clients dedupe by `seq`.
 - `config_stale` is true when the controller holds a config change this host hasn't received (`config.md` §5.2).
 - Unreachable host: `{id, label, reachable:false, stale_s, error:{code, message}}` plus the last cached copy of the other fields when one exists.
+- Answered command failure: the same fields with `reachable:true` and the original command error; returned partial fields take precedence over cached fields. A non-null `error` means status collection failed even when the host is reachable.
 - `--brief`: each host carries only `id, label, reachable, version, metrics, capacity, permissions`.
 
 ### 9.3 `ls`

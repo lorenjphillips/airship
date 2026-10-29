@@ -8,6 +8,8 @@ python3.12 -c 'from airship.cli.catalog import _write_docs; _write_docs()'
 
 Every command accepts `--json`. Commands never prompt; `attach` is interactive.
 
+Fan-out retains useful data from answered failures. Doctor and framework validation merge all answered checks, prefix them with the host, and return the worst verdict (exit 6 or 14 for failed checks). Exit 8 means a host's command could not complete; only transport failures are unreachable. Status errors retain their actual cause, and an answered collection failure has `reachable:true` with a non-null `error`.
+
 ## Global flags
 
 | Flag | Meaning |
@@ -376,7 +378,7 @@ airship host check [<id>] [--all] [--ssh ALIAS]
 
 Effects: read. Agent safe: yes. Scope: local.
 
-Exits: 0, 1, 2, 4, 7.
+Exits: 0, 1, 2, 4, 6, 7.
 
 `--host`: host id. `--dry-run`: unsupported.
 

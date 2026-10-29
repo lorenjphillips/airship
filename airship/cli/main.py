@@ -398,12 +398,11 @@ def _aggregate(ctx, spec, ns):
     result = {field: [] for field in ns.aggregate_fields}
     failures = {}
     for host, env in responses.items():
-        if env.ok:
-            for field in ns.aggregate_fields:
-                result[field].extend((env.data or {}).get(field, []))
-            for warning in env.warnings:
-                ctx.warn(warning["code"], warning["message"], warning.get("hint"))
-        else:
+        for field in ns.aggregate_fields:
+            result[field].extend((env.data or {}).get(field, []))
+        for warning in env.warnings:
+            ctx.warn(warning["code"], warning["message"], warning.get("hint"))
+        if not env.ok:
             failures[host] = env.error
     if failures:
         raise errors.AirshipError("partial", "some hosts failed", data=result, details={"hosts": failures})
