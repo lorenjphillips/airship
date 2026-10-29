@@ -8,6 +8,12 @@ import Foundation
         precondition(host.units?.count == 1 && host.units?.first?.name == "worker")
         precondition(host.units?.first?.ctx_limit == nil && host.permissions?.mode == "unattended")
         _ = try decoder.decode(HostStatus.self, from: Data("{}".utf8))
+        for value in ["1e100", "-1e100", "-1", "101"] {
+            let metrics = try decoder.decode(HostMetrics.self, from: Data(("{\"mem_free_pct\":" + value + "}").utf8))
+            precondition(metrics.memoryFreePercent == nil, "Invalid memory metrics must not reach numeric UI conversion")
+        }
+        let healthy = try decoder.decode(HostMetrics.self, from: Data(#"{"mem_free_pct":42.5}"#.utf8))
+        precondition(healthy.memoryFreePercent == 42.5)
         precondition(!JSONValue.number(1e100).display.isEmpty)
 
         let passthrough = CLIArgs.full(["lane", "run", "job", "--", "tool", "--host", "payload", "--json"], host: "box-a")
@@ -37,7 +43,15 @@ import Foundation
         precondition(inherited.timedOut)
         let missing = await Shell.run("/nonexistent/airship-test", [], timeout: 1)
         precondition(!missing.ok)
+        let echoed = await Shell.run("/bin/cat", [], timeout: 1, input: "input preserved\n")
+        precondition(echoed.ok && String(decoding: echoed.out, as: UTF8.self) == "input preserved\n")
+        let closedInput = await Shell.run("/bin/sh", ["-c", "exec 0<&-; /bin/sleep 0.1"], timeout: 1, input: String(repeating: "x", count: 262144))
+        precondition(closedInput.ok, "Closed stdin must not terminate the app with SIGPIPE")
+        let blockedInput = await Shell.run("/bin/sleep", ["2"], timeout: 0.1, input: String(repeating: "x", count: 262144))
+        precondition(blockedInput.timedOut, "The deadline must include a child that never reads stdin")
         try await checkFeed()
+        try await checkClosedFeedInput()
+        try await checkSaturatedFeedInput()
         print("Swift protocol and process regressions passed")
     }
 
@@ -66,5 +80,50 @@ import Foundation
         precondition(invocations.count == 1)
         feed.stop()
         try await Task.sleep(nanoseconds: 50_000_000)
+    }
+
+    @MainActor static func checkClosedFeedInput() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("airship-feed-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let script = dir.appendingPathComponent("airship")
+        let frame = #"{"event":{"type":"host","host":"box-a","data":{"id":"box-a"}}}"#
+        let body = "#!/bin/sh\nexec 0<&-\nprintf '%s\\n' " + Shell.q(frame) + "\n/bin/sleep 0.3\n"
+        try body.write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+        var reports = 0
+        let feed = Feed(path: script.path, fixtures: nil, onLine: { switch $0 { case .host, .beat: reports += 1; default: break } }, onState: { _ in })
+        feed.start(interval: 5)
+        for _ in 0..<100 where reports == 0 { try await Task.sleep(nanoseconds: 5_000_000) }
+        feed.refresh()
+        for _ in 0..<100 where reports < 2 { try await Task.sleep(nanoseconds: 5_000_000) }
+        let refreshed = reports
+        feed.stop()
+        try await Task.sleep(nanoseconds: 350_000_000)
+        precondition(refreshed >= 2, "A broken refresh pipe must reconnect without terminating the app")
+    }
+
+    @MainActor static func checkSaturatedFeedInput() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("airship-feed-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let script = dir.appendingPathComponent("airship")
+        // An unresponsive CLI retains stdin without reading it. It exits on its own as a safety bound.
+        try "#!/bin/sh\nexec /bin/sleep 2\n".write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+        var launches = 0
+        let feed = Feed(path: script.path, fixtures: nil, onLine: { _ in }, onState: { _ in }, onInterval: { _ in launches += 1 })
+        feed.start(interval: 5)
+        for _ in 0..<100 where launches == 0 { try await Task.sleep(nanoseconds: 5_000_000) }
+        let start = ProcessInfo.processInfo.systemUptime
+        // More than the pipe capacity, even on systems that grow pipes dynamically.
+        for _ in 0..<20000 { feed.refresh() }
+        feed.restart()
+        for _ in 0..<600 where launches < 2 { try await Task.sleep(nanoseconds: 5_000_000) }
+        let elapsed = ProcessInfo.processInfo.systemUptime - start
+        feed.stop()
+        try await Task.sleep(nanoseconds: 50_000_000)
+        FileHandle.standardError.write(Data("Saturated feed restart: \(elapsed) seconds\n".utf8))
+        precondition(launches >= 2 && elapsed < 1, "Refresh backpressure must not block reconnect/stop")
     }
 }

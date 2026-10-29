@@ -44,6 +44,13 @@ enum Shell {
         p.environment = env ?? ProcessInfo.processInfo.environment
         let inputPipe = input == nil ? nil : Pipe()
         if let inputPipe { p.standardInput = inputPipe } else { p.standardInput = FileHandle.nullDevice }
+        if let writer = inputPipe?.fileHandleForWriting {
+            let fd = writer.fileDescriptor
+            #if os(macOS)
+            _ = fcntl(fd, F_SETNOSIGPIPE, 1)
+            #endif
+            _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
+        }
         let outPipe = Pipe(), errPipe = Pipe()
         p.standardOutput = outPipe
         p.standardError = errPipe
@@ -52,10 +59,9 @@ enum Shell {
         do { try p.run() } catch {
             return ShellResult(status: -1, out: Data(), err: error.localizedDescription)
         }
-        if let input, let inputPipe {
-            try? inputPipe.fileHandleForWriting.write(contentsOf: Data(input.utf8))
-            try? inputPipe.fileHandleForWriting.close()
-        }
+        let inputBytes = Data((input ?? "").utf8)
+        var inputOffset = 0, inputOpen = inputPipe != nil
+        defer { if inputOpen { try? inputPipe?.fileHandleForWriting.close() } }
         let readers = [outPipe.fileHandleForReading, errPipe.fileHandleForReading]
         defer { for reader in readers { try? reader.close() } }
         for reader in readers { _ = fcntl(reader.fileDescriptor, F_SETFL, O_NONBLOCK) }
@@ -63,6 +69,20 @@ enum Shell {
         var bytes = [UInt8](repeating: 0, count: 65536)
         let deadline = ProcessInfo.processInfo.systemUptime + timeout
         while true {
+            // Drain output and send stdin within the same deadline. A child that
+            // closes or stops reading input must not crash or strand this worker.
+            if inputOpen, let writer = inputPipe?.fileHandleForWriting {
+                if inputOffset < inputBytes.count {
+                    let written = inputBytes.withUnsafeBytes {
+                        write(writer.fileDescriptor, $0.baseAddress!.advanced(by: inputOffset), min(65536, inputBytes.count - inputOffset))
+                    }
+                    if written > 0 { inputOffset += written }
+                    else if written < 0 && errno != EAGAIN && errno != EINTR {
+                        try? writer.close(); inputOpen = false
+                    }
+                }
+                if inputOpen && inputOffset == inputBytes.count { try? writer.close(); inputOpen = false }
+            }
             for i in readers.indices where !eof[i] {
                 for _ in 0..<64 {
                     let count = read(readers[i].fileDescriptor, &bytes, bytes.count)
@@ -83,10 +103,13 @@ enum Shell {
             }
             // Sleep until there is output, EOF or exit; never spin while a command runs.
             let remaining = max(0, deadline - ProcessInfo.processInfo.systemUptime)
-            if eof.allSatisfy({ $0 }) {
+            if eof.allSatisfy({ $0 }) && !inputOpen {
                 exited = done.wait(timeout: .now() + remaining) == .success
             } else {
                 var fds = readers.indices.filter { !eof[$0] }.map { pollfd(fd: readers[$0].fileDescriptor, events: Int16(POLLIN), revents: 0) }
+                if inputOpen, let writer = inputPipe?.fileHandleForWriting {
+                    fds.append(pollfd(fd: writer.fileDescriptor, events: Int16(POLLOUT), revents: 0))
+                }
                 _ = poll(&fds, nfds_t(fds.count), Int32(min(remaining, 0.05) * 1000))
             }
         }

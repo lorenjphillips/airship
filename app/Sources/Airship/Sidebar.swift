@@ -349,7 +349,7 @@ struct SidebarHostHeader: View {
         let status = store.frames[host]
         var lines = [store.label(host) + (store.label(host) != host ? " (\(host))" : "") + (store.inventory.first { $0.id == host }?.isLocal == true ? " · this Mac" : "")]
         lines.append("Permissions: \(PermissionMark.label(store.permissions(host)?.mode))")
-        if let free = status?.metrics?.mem_free_pct { lines.append("\(Int(free.rounded()))% memory free") }
+        if let free = status?.metrics?.memoryFreePercent { lines.append("\(Int(free.rounded()))% memory free") }
         if let c = status?.capacity, let slots = c.slots {
             lines.append("\(c.used ?? 0) of \(slots) slots" + ((c.heavy_slots ?? 0) > 0 ? " · heavy \(c.heavy_used ?? 0) of \(c.heavy_slots ?? 0)" : ""))
         }

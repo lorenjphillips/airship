@@ -150,8 +150,15 @@ final class Feed: @unchecked Sendable {
     /// Ask every host for an immediate frame (after each action).
     func refresh() {
         queue.async {
+            guard !self.stopped else { return }
             if self.fixtures != nil { self.emitMockBeats(); return }
-            try? self.stdin?.write(contentsOf: Data("refresh\n".utf8))
+            guard let stdin = self.stdin else { self.attempt = 0; self.relaunch(); return }
+            // A full pipe already contains pending refreshes. Never block the
+            // queue that owns reconnect, stdout consumption and shutdown.
+            let bytes = Array("refresh\n".utf8)
+            let count = bytes.withUnsafeBytes { write(stdin.fileDescriptor, $0.baseAddress, $0.count) }
+            if count < 0 && (errno == EAGAIN || errno == EINTR) { return }
+            if count != bytes.count { self.attempt = 0; self.relaunch() }
         }
     }
 
@@ -203,6 +210,11 @@ final class Feed: @unchecked Sendable {
         p.arguments = ["status", "--host", "all", "--watch", "--interval", String(interval), "--json"]
         p.environment = CLIArgs.environment()
         let inPipe = Pipe(), outPipe = Pipe()
+        #if os(macOS)
+        _ = fcntl(inPipe.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
+        #endif
+        let inputFD = inPipe.fileHandleForWriting.fileDescriptor
+        _ = fcntl(inputFD, F_SETFL, fcntl(inputFD, F_GETFL) | O_NONBLOCK)
         p.standardInput = inPipe
         p.standardOutput = outPipe
         p.standardError = FileHandle.nullDevice

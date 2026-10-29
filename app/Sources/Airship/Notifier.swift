@@ -76,7 +76,7 @@ enum NotificationState: String {
             guard ledger.take(host: host, seq: seq) else { continue }
             post(id: id, title: event.unit.map { "\($0) · \(host)" } ?? event.title ?? host, body: event.body ?? event.title ?? event.type ?? "Needs you", urgent: event.level == "urgent", quiet: event.level == "quiet")
         }
-        if let pct = frame.metrics?.mem_free_pct, pct < 15 { appEvent(key: "memory:\(host)", title: "Memory low · \(host)", body: "\(String(format: "%.0f", pct))% free") }
+        if let pct = frame.metrics?.memoryFreePercent, pct < 15 { appEvent(key: "memory:\(host)", title: "Memory low · \(host)", body: "\(String(format: "%.0f", pct))% free") }
         else { ledger.keys.remove("memory:\(host)") }
         for unit in frame.units ?? [] where unit.role == "lane" && ["done", "failed"].contains(unit.activity ?? "") {
             let key = NotificationLedger.laneKey(host: host, unit: unit.displayName, started: unit.started)
@@ -89,7 +89,7 @@ enum NotificationState: String {
     }
     func unreachable(_ host: String, duration: Double) {
         if duration > 30 { appEvent(key: "unreachable:\(host)", title: "Not reporting · \(host)", body: "No status for \(Int(duration)) s") }
-        else if duration == 0 { ledger.keys.remove("unreachable:\(host)"); save() }
+        else if duration == 0, ledger.keys.remove("unreachable:\(host)") != nil { save() }
     }
     func appEvent(key: String, title: String, body: String) {
         guard ledger.take(key: key) else { return }

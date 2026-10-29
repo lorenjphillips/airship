@@ -159,6 +159,10 @@ struct HostMetrics: Codable, Equatable {
     var mem_free_pct: Double?
     var disk_free_gb: Double?
     var chip: String?
+    var memoryFreePercent: Double? {
+        guard let value = mem_free_pct, value.isFinite, (0...100).contains(value) else { return nil }
+        return value
+    }
 }
 
 struct HostCapacity: Codable, Equatable {

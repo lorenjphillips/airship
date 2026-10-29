@@ -32,7 +32,7 @@ struct ModelSelection: Codable, Equatable {
 enum DefaultContextSelection {
     static func initial(runtime: String, defaults: DefaultRow?) -> (context: String, percent: String) {
         if defaults?.sources?["ctx_limit"]?.hasPrefix("config:") == true, let limit = defaults?.ctx_limit { return (String(limit), "auto") }
-        if defaults?.sources?["ctx_limit"]?.hasPrefix("derived:") == true, let limit = defaults?.ctx_limit, let window = defaults?.ctx_window, window > 0 { return ("", String(Int((Double(limit) / Double(window) * 100).rounded()))) }
+        if defaults?.sources?["ctx_limit"]?.hasPrefix("derived:") == true, let limit = defaults?.ctx_limit, let window = defaults?.ctx_window, window > 0 { return ("", String(format: "%.0f", Double(limit) / Double(window) * 100)) }
         return ("", runtime == "codex" ? "auto" : "70")
     }
     static func argv(runtime: String, context: String, percent: String) -> [String] {

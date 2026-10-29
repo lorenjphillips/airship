@@ -51,7 +51,7 @@ airship status --host all --watch --interval 5 --json
   - `{"type":"host_beat","host":"box-a","ts":…}`, sent when nothing changed;
   - `{"type":"host_error","host":"box-a","ts":…,"error":{code,message,hint}}`, for unreachable or failing hosts.
 - **Remote hosts.** For each remote host, the controller's watch holds one long-lived `ssh … .airship/bin/airship status --watch` stream instead of spawning Python per interval. This is a `cli.md` §2.4 contract.
-- **Refresh now.** Writing a line (`refresh\n`) to the feed's stdin asks for an immediate frame from every host. The app does this after every action. EOF on stdin is ignored and does not end the watch.
+- **Refresh now.** Writing a line (`refresh\n`) to the feed's stdin asks for an immediate frame from every host. The app does this after every action. Writes are nonblocking; a full pipe already holds pending refreshes, so another request is coalesced. A broken input pipe reconnects without terminating the app. EOF on stdin is ignored and does not end the watch.
 - **Restarts.** If the feed exits, the app restarts it with backoff 1, 2, 5, 10, 10… s. While it is down, the header shows "Reconnecting…", and every row keeps its last state drawn as stale (§6.2).
 - **Interval.** The interval is 5 s while the window is visible, and 15 s when it is hidden, or the screen is locked. The feed is restarted with the new interval when this changes, at most once per 30 s.
 - **Decoding.** Frames are decoded off the main actor. A frame is applied only if its hash differs from that host's last frame.
