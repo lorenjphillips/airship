@@ -189,7 +189,8 @@ def _units(d):
         rows.append("  ".join(str(x) for x in (u.get("host", ""), u.get("name", ""), u.get("role", ""),
                     u.get("runtime") or "command", activity, model, context, chips) if x))
     for row in d.get("other", []):
-        rows.append(f"{row.get('id', '')}  {row.get('command', '')}  {row.get('activity', '')}  {row.get('cwd', '')}")
+        runtime = row.get("runtime") or row.get("command", "")
+        rows.append(f"{row.get('id', '')}  {runtime}  {row.get('activity', '')}  {row.get('cwd', '')}")
     return "\n".join(rows) or "No units."
 
 

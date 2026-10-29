@@ -55,6 +55,27 @@ class TestParsing(unittest.TestCase):
 
 
 class TestRenderers(unittest.TestCase):
+    def test_other_rows_prefer_detected_runtime_and_fall_back_to_command(self):
+        rows = [{"id": "default:%7", "name": "session", "command": "zsh", "runtime": "claude",
+                 "activity": "working", "cwd": "/workspace"},
+                {"id": "default:%8", "command": "zsh", "runtime": "codex", "activity": "idle"},
+                {"id": "default:%9", "command": "zsh", "runtime": None, "activity": "shell"},
+                {"id": "default:%10", "command": "python", "activity": "running"}]
+        host = {"id": "local", "other": rows}
+        for label, body in (("ls", text.render("ls", {"other": rows})),
+                            ("lane ls", text.render("lane ls", {"other": rows})),
+                            ("status", text.render("status", {"hosts": [host]})),
+                            ("watch", text.status_frame([host]))):
+            with self.subTest(renderer=label):
+                self.assertIn("default:%7  claude  working  /workspace", body)
+                self.assertIn("default:%8  codex  idle", body)
+                self.assertIn("default:%9  zsh  shell", body)
+                self.assertIn("default:%10  python  running", body)
+                self.assertNotIn("default:%7  zsh", body)
+        out = io.StringIO()
+        text.StatusFrames(out, clock=lambda: "12:00:00")({"type": "host", "host": "local", "data": host})
+        self.assertIn("default:%7  claude  working", out.getvalue())
+
     def test_generic_lists_get_bullets_and_empties_say_none(self):
         out = text.render("anything", {"tiers": [{"name": "fast", "use": "edits"}, {"name": "best", "use": "reviews"}],
                                        "kept": [], "note": "", "undo": ["airship", "host", "set", "a", "--permissions", "ask"],

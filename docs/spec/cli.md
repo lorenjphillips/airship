@@ -1143,6 +1143,7 @@ their desktop levels because portability could not be established.
 - Flattened across hosts (each unit carries `host`), sorted by host order then name.
 - `other` only with `--other`. Dead and stopped units are included unless filtered; `--dead` returns only those.
 - Text mode: one line per unit — `host  name  role  runtime  activity  model·effort  ctx  chips`.
+- Text `other` rows in `ls`, `status` and `status --watch` show the detected `runtime`, falling back to `command` only when no runtime is detected.
 - A recent failed move retains the source activity and appends `move failed: <reason>`; the unit's `move.error`, `move.failed_phase` and `move.hint` retain the cause and remedy. An untouched source whose move failed before freeze uses the `rolled_back` attention state while its source move record is `cancelled`.
 
 ### 9.4 `show`

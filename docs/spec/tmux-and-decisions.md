@@ -420,6 +420,12 @@ For each unit on this host, the tick goes through the steps in order and stops a
 | 6 | **blocked** | both | Re-run `blocked()` on units that have no hooks, and fire notifications (§5). |
 | 7 | **framework checks** | full | Covered in §4.3. |
 
+After the skip checks, both tick modes reconcile `derived:*` context limits against the
+best known session window, even with `auto off`. This updates state and the saved spec
+without input or lifecycle actions. Explicit limits remain unchanged. A lower derived
+limit below current usage waits for the next ordinary Stop-hook refresh check; tick
+does not initiate refresh. Dry runs do not persist reconciliation.
+
 **Host-level steps** (full tick unless noted):
 - **Sweep:** dead oneshot and agent panes past a 60 s grace go to history. Frozen move sources are never swept.
 - **Move GC:** the moves.md §15.2 duties (auto-resume, self-heal, reservation TTL, retention).

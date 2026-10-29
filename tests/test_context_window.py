@@ -3,6 +3,7 @@ import tests
 
 import argparse
 import json
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
@@ -187,6 +188,91 @@ class TestContextLifecycle(UnitFixture):
         tick.tick(self.ctx, fast=True)
         units.restart(self.ctx, u.name)
         self.assertEqual((state.get(u.name)["ctx_limit"], state.get(u.name)["ctx_limit_source"]), (200000, "explicit"))
+    def test_reparented_unit_rederives_later_observations_on_both_ticks(self):
+        row = self.foreign_pane()
+        self.rt.caps = replace(self.rt.caps, roster_source="merged")
+        with patch.object(self.rt, "context_window", return_value=200000):
+            u = adopt.adopt(self.ctx, "default:" + row.pane_id, role="orchestrator", mode="reparent")
+            self.assertEqual(state.get(u.name)["ctx_limit"], 140000)
+            self.assertEqual(state.get(u.name)["window_source"], "assumed")
+            self.server.screens[u.pane_id] = ">"
+            state.update(u.name, ctx_tokens=300000, auto=False)
+            before = state.get(u.name)
+            launched = len(self.rt.launched)
+            for fast, window in ((True, 1000000), (False, 800000)):
+                with self.subTest(fast=fast):
+                    self.observe_window(u, window)
+                    calls = list(self.server.calls)
+                    result = tick.tick(self.ctx, fast=fast)
+                    self.assertFalse(any(a.get("step") == "error" for a in result), result)
+                    saved = state.get(u.name)
+                    self.assertEqual((saved["ctx_window"], saved["window_source"], saved["ctx_limit"]),
+                                     (window, "observed", window * 70 // 100))
+                    self.assertEqual(saved["ctx_limit_source"], "derived:70%")
+                    self.assertEqual(saved["phase"], "")
+                    self.assertFalse(saved.get("refresh"))
+                    for key in ("session_id", "launch_id", "pane_pid", "started"):
+                        self.assertEqual(saved[key], before[key])
+                    self.assertEqual(len(self.rt.launched), launched)
+                    self.assertFalse(any(verb in ("paste-buffer", "send-keys", "respawn-pane", "new-session", "kill-pane", "kill-session")
+                                         for verb, _ in self.server.calls[len(calls):]))
+                    spec = store.read_json(paths.unit_dir(u.name) / "spec.json")
+                    self.assertEqual((spec["ctx_limit"], spec["ctx_limit_source"]),
+                                     (window * 70 // 100, "derived:70%"))
+
+    def test_window_decrease_below_usage_waits_for_normal_stop_check(self):
+        u = self.launch(role="orchestrator", model="stub-large")
+        state.update(u.name, ctx_tokens=300000)
+        self.observe_window(u, 200000)
+        calls = len(self.server.calls)
+        launched = len(self.rt.launched)
+        for fast in (True, False):
+            result = tick.tick(self.ctx, fast=fast)
+            self.assertFalse(any(a.get("step") == "error" for a in result), result)
+        data = status.unit_json(u, Activity("idle"), Observation(ctx_tokens=300000))
+        self.assertEqual((data["ctx_window"], data["ctx_limit"]), (200000, 140000))
+        self.assertEqual(state.get(u.name)["phase"], "")
+        self.assertFalse(state.get(u.name).get("refresh"))
+        self.assertEqual(len(self.rt.launched), launched)
+        self.assertFalse(any(verb in ("paste-buffer", "send-keys", "respawn-pane", "new-session", "kill-pane", "kill-session")
+                             for verb, _ in self.server.calls[calls:]))
+        # The corrected threshold applies at the next normal turn boundary.
+        with patch.object(self.rt, "ctx_tokens", return_value=300000):
+            self.assertEqual(refresh.on_stop(u.name, {})["decision"], "block")
+        self.assertEqual(state.get(u.name)["phase"], "handoff")
+
+    def test_tick_and_status_preserve_explicit_limits_for_any_window(self):
+        u = self.launch(model="stub-large", ctx_limit=350000)
+        for fast, window in ((True, 1000000), (False, 200000)):
+            with self.subTest(window=window):
+                self.observe_window(u, window)
+                tick.tick(self.ctx, fast=fast)
+                data = status.unit_json(u, Activity("idle"), Observation())
+                self.assertEqual((data["ctx_window"], data["ctx_limit"], data["ctx_limit_source"]),
+                                 (window, 350000, "explicit"))
+                spec = store.read_json(paths.unit_dir(u.name) / "spec.json")
+                self.assertEqual((spec["ctx_limit"], spec["ctx_limit_source"]), (350000, "explicit"))
+
+    def test_tick_reconciliation_respects_dry_run_move_and_refresh_fences(self):
+        u = self.launch(model="stub-small")
+        self.observe_window(u, 1000000)
+        before = state.get(u.name)
+        spec = (paths.unit_dir(u.name) / "spec.json").read_bytes()
+        tick.tick(self.ctx, fast=True, dry=True)
+        self.assertEqual(state.get(u.name), before)
+        self.assertEqual((paths.unit_dir(u.name) / "spec.json").read_bytes(), spec)
+        for fields in ({"move": {"id": "move-example"}}, {"move": None, "phase": "handoff"}):
+            state.update(u.name, **fields)
+            tick.tick(self.ctx, fast=True)
+            self.assertEqual(state.get(u.name)["ctx_limit"], 140000)
+
+    def test_status_alone_rederives_new_window(self):
+        u = self.launch(model="stub-small")
+        self.observe_window(u, 1000000)
+        data = status.unit_json(u, Activity("working"), Observation())
+        self.assertEqual((data["ctx_window"], data["window_source"], data["ctx_limit"]),
+                         (1000000, "observed", 700000))
+        self.assertEqual(state.get(u.name)["phase"], "")
 
     def test_first_observation_repairs_derived_limit_and_prevents_premature_refresh(self):
         u = self.launch(role="orchestrator", model="stub-small")

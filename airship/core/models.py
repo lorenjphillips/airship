@@ -127,7 +127,8 @@ def _refresh_context(ctx, name):
         elif limit is not None and not isinstance(limit, int):
             limit = parse_ctx_limit(limit, None)
         maximum = _context_limit(recorded["runtime"], window, entry)
-        if limit is not None and maximum is not None:
+        # Observation clamps derived limits only; an explicit choice survives window changes.
+        if limit is not None and maximum is not None and (limit_source or "").startswith("derived:"):
             limit = min(limit, maximum)
         fields.update(ctx_limit=limit, ctx_limit_source=limit_source)
         if any(recorded.get(k) != v for k, v in fields.items()):

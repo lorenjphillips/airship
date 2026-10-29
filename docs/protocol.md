@@ -205,6 +205,7 @@ that controller remains in the inventory. A configured alias that fails is still
 - Configuration `model: null` inherits the next non-null value in config.md §7.2. A resolved unit `model: null` means no model flag is passed.
 - `activity` ∈ `starting working needs_you asked idle shell running refreshing stopped done failed moving unknown`.
 - `role` ∈ `orchestrator lane agent`; `origin` ∈ `launched adopted moved`.
+- Both tick modes and status reconcile `derived:*` context limits with the best known session window. Observation updates preserve explicit limits and never initiate refresh or restart. If a reduced derived limit is already below usage, automatic handoff refresh waits for the next ordinary Stop hook and its existing cooldown checks.
 - `move`: `{id, role:"source|dest", phase, peer, state:"active|rolled_back|frozen|release_pending|done", outcome, failed_phase, error, hint, warnings, since}`.
   Recent failures retain their reason and remedy after recovery. A failed move that kept the original source process uses `state:"rolled_back"` for attention even when its authoritative source record is `cancelled`; explicit user cancellation without an error remains `done`.
 

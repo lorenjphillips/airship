@@ -195,8 +195,10 @@ def _run(ctx, fast, dry):
                     actions.append({"unit": u.name, "step": "skip", "result": "refreshing"})
                     continue
                 if not dry:
+                    # Window observations repair derived limits, never request a refresh.
+                    # A lower limit is enforced at the next ordinary Stop-hook check.
                     st = models._refresh_context(ctx, u.name)
-                    u.ctx_limit = st.get("ctx_limit")
+                    u.ctx_limit = st.get("ctx_limit", u.ctx_limit)
                 pv = poll.view(row) if row else None
                 act, obs = activity.unit_activity(u, pv, st, [])
                 views[u.name] = _hook_unit(u, act, obs)
