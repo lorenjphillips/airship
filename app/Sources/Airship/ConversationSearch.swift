@@ -124,7 +124,9 @@ enum FindText {
                   let end = AttributedString.Index(range.upperBound, within: result) else { continue }
             result[start..<end].foregroundColor = P.accentText
             result[start..<end].backgroundColor = P.accentSoft
-            result[start..<end].underlineStyle = ordinal == active ? .double : .single
+            // Text reads SwiftUI's line style; the AppKit style is a separate attribute.
+            result[start..<end].swiftUI.underlineStyle = .single
+            result[start..<end].appKit.underlineStyle = ordinal == active ? .double : .single
         }
         return result
     }

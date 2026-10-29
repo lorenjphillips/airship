@@ -45,7 +45,32 @@ import SwiftUI
         let hit = HistoryHit(host: "studio", unit: "planner", session_id: "synthetic", event_id: "one", snippet: "☀ Straße", ranges: [[2, 8]])
         let rich = FindText.snippet(hit, query: "STRASSE")
         XCTAssertEqual(String(rich.characters), hit.snippet)
-        XCTAssertTrue(rich.runs.contains { $0.underlineStyle != nil })
+        XCTAssertEqual(rich.runs.filter { $0.swiftUI.underlineStyle != nil }.map { String(rich[$0.range].characters) }, ["Straße"])
+        XCTAssertEqual(rich.runs.first { $0.swiftUI.underlineStyle != nil }?.swiftUI.underlineStyle, .single)
+    }
+    func testServerScalarRangesAccountForEmojiAndCombiningScalars() {
+        let hit = HistoryHit(host: "studio", unit: "planner", session_id: "synthetic", event_id: "two",
+                             snippet: "😀 e\u{301} Straße!", ranges: [[5, 11]])
+        let rich = FindText.snippet(hit, query: "STRASSE")
+        XCTAssertEqual(String(rich.characters), hit.snippet)
+        XCTAssertEqual(rich.runs.filter { $0.swiftUI.underlineStyle != nil }.map { String(rich[$0.range].characters) }, ["Straße"])
+    }
+
+    func testMalformedServerRangesDoNotHighlightUnrelatedText() {
+        let hit = HistoryHit(host: "studio", unit: "planner", session_id: "synthetic", event_id: "three",
+                             snippet: "😀 retry", ranges: [[], [0], [-1, 3], [4, 2], [0, 99], [2, 2]])
+        let rich = FindText.snippet(hit, query: "retry")
+        XCTAssertEqual(String(rich.characters), hit.snippet)
+        XCTAssertFalse(rich.runs.contains { $0.swiftUI.underlineStyle != nil })
+    }
+
+    func testLocalFindUnderlinesMatchesAndRetainsCurrentNativeStyle() {
+        let text = "😀 retry then retry"
+        let matches = FindText.ranges(text, "retry")
+        let rich = FindText.highlighted(text, query: "retry", current: matches[1])
+        let marked = rich.runs.filter { $0.swiftUI.underlineStyle != nil }
+        XCTAssertEqual(marked.map { String(rich[$0.range].characters) }, ["retry", "retry"])
+        XCTAssertEqual(marked.map { $0.appKit.underlineStyle }, [.single, .double])
     }
 
 }

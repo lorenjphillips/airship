@@ -224,10 +224,27 @@ final class ShellShortcutTests: XCTestCase {
         XCTAssertEqual(Shortcuts.key(.fontReset), "⌘0")
     }
 
-    func testConversationActionsAreDiscoverable() {
-        for id in Shortcuts.chatCommands where id != .chatSend {
-            XCTAssertNotEqual(Shortcuts.find(id).menu, .none)
-            XCTAssertTrue(Shortcuts.find(id).bindsInMenu)
+    @MainActor func testConversationActionsAreDiscoverable() {
+        let s = AirshipStore(env: ["AIRSHIP_MOCK": "1"])
+        defer { s.shutdown() }
+        s.frames["studio"] = HostStatus(id: "studio", units: [Unit(name: "worker", runtime: "stub", activity: "working")])
+        s.openTerminal("studio", "worker"); s.chat.draft = "Ready to send"
+        let state = ShellState.shared, selection = ShellState.shared.selection
+        defer { state.selection = selection }
+        state.selection = .unit(host: "studio", name: "worker")
+        let commands = Palette.commands(s)
+        for id in Shortcuts.chatCommands {
+            let shortcut = Shortcuts.find(id)
+            if shortcut.menu != .none {
+                XCTAssertTrue(shortcut.bindsInMenu, "\(id) must bind its menu route")
+            } else {
+                // Send and Interrupt are composer controls with tooltip and palette discovery.
+                let command = commands.first { $0.id == "action-" + id.rawValue }
+                XCTAssertNotNil(command, "\(id) needs a real discovery route")
+                XCTAssertEqual(command?.title, shortcut.title)
+                XCTAssertEqual(command?.key, shortcut.key)
+                XCTAssertEqual(command?.group, "Conversation")
+            }
         }
         XCTAssertEqual(Shortcuts.find(.chatSend).scope, .chat, "composer tooltip and palette own Send; list Send Message owns the menu equivalent")
         XCTAssertEqual(Shortcuts.digitKey(.unitN, 9), "⌘9")
