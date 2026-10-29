@@ -451,7 +451,7 @@ does not initiate refresh. Dry runs do not persist reconciliation.
   - at most one message per unit per tick;
   - at least `ticks.min_gap_minutes` between framework messages to a unit, tracked in state as `framework_sent_at`.
 - **Actions** are `{unit, kind, text}`:
-  - `kind: "send"` is delivered as `[airship-tick HH:MM <check-id>] <text>` through the gate and the forgery check. If the gate fails, the action is dropped; it is never queued.
+  - Hooks return plain text. Core adds `[airship-tick HH:MM <check-id>]` using the host's local time, replacing any leading tick stamps from older hooks. `kind: "send"` is delivered as `[airship-tick HH:MM <check-id>] <text>` through the gate and the forgery check. If the gate fails, the action is dropped; it is never queued.
   - `kind: "notify"` becomes a `framework` event (§5) with the check id as the dedupe key.
 - **A failing check** (crash, timeout, `ok: false`, or a forgery hit) is skipped for this tick. It is added to `status.framework.errors[]` and produces one notification per check per 24 h. Core steps are unaffected.
 

@@ -64,8 +64,7 @@ def _ticks(request):
                 text = (Path(__file__).parent.parent/'prompts'/('tick-'+id_+'.md')).read_text().strip()
                 update['sent'] = now
         if text and '[answer' not in text.lower():
-            stamp = datetime.datetime.fromtimestamp(now, datetime.timezone.utc).strftime('%H:%M')
-            actions.append({'unit':name, 'kind':'send', 'text':'[airship-tick '+stamp+' '+id_+'] '+text})
+            actions.append({'unit':name, 'kind':'send', 'text':text})
             state[name] = update
     return {'actions':actions}, state
 

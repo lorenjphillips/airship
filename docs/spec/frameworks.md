@@ -277,7 +277,9 @@ keep running."
 3. Deliver queued answers verbatim through the ready gate.
 4. Run due framework checks for ready units in `applies_to`.
 
-Each action is `{unit, kind, text}`. `kind: "send"` (the default) is delivered as
+Each action is `{unit, kind, text}`. Hooks return plain text without a tick stamp. Core owns
+the stamp, using the host's local time, and replaces any leading tick stamps from older hooks.
+`kind: "send"` (the default) is delivered as
 `[airship-tick HH:MM <check-id>] <text>` through the ready gate (dropped, never queued, when the gate
 is closed), at most one framework message per unit per tick and at least `min_gap_minutes` apart per
 unit. `kind: "notify"` becomes a `framework` notification event instead (`tmux-and-decisions.md`

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 
 import fcntl
+import re
 import time
 from typing import TYPE_CHECKING
 
@@ -79,6 +80,8 @@ def _framework_checks(ctx, ready_units, all_units, actions, dry, views):
                 elif kind == "send" and name not in sent and now - last[name] >= fw.ticks.min_gap_minutes * 60:
                     try:
                         prefix = time.strftime("%H:%M", time.localtime(now))
+                        # ASSUMED(Replace leading hook stamps with the current core stamp.)
+                        text = re.sub(r"^(?:\[airship-tick [0-2][0-9]:[0-5][0-9] [^\]\s]+\]\s*)+", "", text)
                         delivery.send(ctx, name, f"[airship-tick {prefix} {check.id}] {text}")
                         with store.locked(store.lock_path(paths.unit_state(name))):
                             if state.get(name):

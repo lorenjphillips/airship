@@ -44,7 +44,7 @@ class TestDefaultHooks(unittest.TestCase):
                  'settings':self.fw.setting_values,'now':10000,'state':{},'id':'idle'}
         result,state=tick._ticks(request)
         self.assertEqual(result['actions'][0]['unit'],'planner')
-        self.assertIn('[airship-tick',result['actions'][0]['text'])
+        self.assertEqual(result['actions'][0]['text'], (BUNDLED/'prompts/tick-idle.md').read_text().strip())
         request.update(state=state)
         self.assertEqual(tick._ticks(request)[0]['actions'],[])
         request.update(id='lane-done',state={})
