@@ -761,6 +761,13 @@ class TestNotify(InboxCase):
 
 
 class TestIntegrationEdges(InboxCase):
+    def test_stale_permission_snapshot_cannot_loosen_without_confirmation(self):
+        self.cfg.raw.setdefault("hosts", {}).setdefault("local", {})["permissions"] = {"mode": "unattended"}
+        config.save(config.Config(raw={"self": "local", "hosts": {"local": {"permissions": {"mode": "ask"}}}}))
+        with mock.patch.object(config, "cmd_config_push", return_value={}):
+            self.assertError("busy", permissions.change, self.ctx, "local", "auto", None, None)
+        self.assertEqual(config.load().raw["hosts"]["local"]["permissions"]["mode"], "ask")
+
     def test_hook_handler_returns_native_stdout_and_malformed_is_inert(self):
         import io
         args = argparse.Namespace(runtime="fake", event="SessionStart")

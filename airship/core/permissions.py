@@ -72,6 +72,10 @@ def change(ctx, host: str, mode: str, confirm: str | None, apply: str | None) ->
         record = {"mode": mode, "changed_at": util.now(), "changed_by": f"operator ({ctx.caller.client})", "previous": previous}
         with store.locked(store.lock_path(paths.config_file())):
             raw = store.read_json(paths.config_file(), cfg.raw)
+            current = inventory.get(config.Config(raw=raw, implicit=False), host).mode
+            if current != previous:
+                raise errors.not_ready("host permissions changed before this update", "busy",
+                                       hint="Retry the permission change against the current host policy.")
             raw.setdefault("hosts", {}).setdefault(host, {})["permissions"] = record
             updated = config.Config(raw=raw, implicit=False)
             config.save(updated)
