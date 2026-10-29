@@ -9,6 +9,13 @@ import XCTest
         XCTAssertFalse(state.argv().contains("--model"))
     }
 
+    func testEveryKindHasAPlainIdleDraftLaunch() {
+        for kind in ["orchestrator", "agent", "lane"] {
+            let state = CreateState(kind: kind, host: "build-box", runtime: "codex", cwd: "/workspace/project")
+            XCTAssertEqual(state.argv(plainSession: true), ["start", "--role", kind, "--host", "build-box", "--runtime", "codex", "--idle", "--cwd", "/workspace/project"])
+        }
+    }
+
     func testSubmissionPermanentlyLocksPlacementAndCollapsesBar() {
         let session = SessionLaunch(CreateState(kind: "orchestrator"))
         XCTAssertTrue(session.editable)
@@ -32,6 +39,27 @@ import XCTest
         XCTAssertTrue(cli.calls.isEmpty)
         XCTAssertEqual(session.state.host, original.host)
         XCTAssertFalse(session.busy)
+    }
+
+    func testDraftNewRetargetsWithoutStartingAndPreservesText() async throws {
+        let runner = SessionRunner([])
+        let (store, _) = try fixtureStore(runner)
+        store.beginNew("orchestrator")
+        let draft = try XCTUnwrap(store.pendingSession)
+        draft.text = "Plan the next change"
+        store.beginNew("agent")
+        XCTAssertTrue(store.pendingSession === draft)
+        XCTAssertEqual(draft.text, "Plan the next change")
+        XCTAssertEqual(draft.state.kind, "agent")
+        await draft.resolution?.value
+        XCTAssertFalse(runner.calls.contains { ["start", "stop", "send", "wait"].contains($0.first ?? "") })
+        XCTAssertTrue(ShellActions.enabled(.sessionNext, store))
+        XCTAssertTrue(ShellActions.enabled(.chatSend, store))
+        XCTAssertTrue(ShellActions.enabled(.chatMode, store))
+        draft.busy = true
+        XCTAssertFalse(ShellActions.enabled(.sessionNext, store))
+        XCTAssertFalse(ShellActions.enabled(.chatSend, store))
+        XCTAssertFalse(ShellActions.enabled(.chatMode, store))
     }
 
     func testModelChoicesRoundTripWithoutTurningInheritedValuesIntoOverrides() throws {
@@ -95,7 +123,10 @@ private final class SessionRunner: CLIRunner, @unchecked Sendable {
         let (store, preferences) = try fixtureStore(runner)
         let session = SessionLaunch(CreateState(kind: "orchestrator", host: "box-a"))
         store.pendingSession = session
-        await store.startSession(session, resolve: true)
+        await store.resolveDraft(session)
+        XCTAssertFalse(runner.calls.contains { $0.first == "start" })
+        XCTAssertTrue(session.editable)
+        await store.startSession(session)
         XCTAssertEqual(session.state.runtime, "codex")
         XCTAssertEqual(session.state.cwd, "/project")
         XCTAssertEqual(store.terminal?.target, "fresh")

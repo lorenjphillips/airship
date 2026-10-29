@@ -45,6 +45,14 @@ class TestStatus(UnitFixture):
         for name in ('blocked', 'pending', 'refresh', 'permissions', 'caps_reason', 'moved_at', 'move_notes', 'ctx_limit_source'):
             self.assertIn(name, result)
 
+    def test_worktree_ownership_is_explicit_for_clients(self):
+        u = self.launch()
+        self.assertFalse(status.unit_json(u, Activity('idle'), Observation())['owns_worktree'])
+        state.update(u.name, owns_worktree=True)
+        result = status.unit_json(u, Activity('idle'), Observation())
+        self.assertTrue(result['owns_worktree'])
+        self.assertEqual(util.schema_errors(catalog.load_schema('unit'), result), [])
+
     def test_status_unreachable_preserves_cached_fields(self):
         h = HostConfig('box-a', label='Box A')
         store.write_json(paths.state_dir() / 'status-cache.json', {'box-a': {'id': 'box-a', 'ts': 10, 'units': [{'name': 'old'}]}})

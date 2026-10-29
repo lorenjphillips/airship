@@ -227,7 +227,13 @@ struct Toast {
             if ProcessInfo.processInfo.environment["AIRSHIP_FIRSTRUN"] == "5" { visible.units = []; visible.decisions = []; visible.moves = []; visible.other = []; visible.history = []; visible.capacity?.used = 0; visible.capacity?.heavy_used = 0 }
             for unit in visible.units ?? [] {
                 if unit.activity == "idle" { sessions[id + "|" + unit.displayName]?.record("idle.observed") }
-                if unit.activity == "working" || unit.last_message?.isEmpty == false { sessions[id + "|" + unit.displayName]?.markSubmitted() }
+                // Screen tails and startup activity are not evidence of user submission.
+                if let session = sessions[id + "|" + unit.displayName], let since = session.awaitingSince,
+                   Date().timeIntervalSince(since) >= 120 {
+                    session.awaitingSince = nil; session.pendingText = ""
+                    // The ordinary feed expires the grace and reopens history; no transcript timer.
+                    if terminal?.id == session.target?.id { termGeneration += 1 }
+                }
             }
             // A completed choose is newer than any frame already in flight.
             for key in Array(clearedDialogs.keys) where key.hasPrefix(id + "|") {
@@ -329,10 +335,11 @@ struct Toast {
         let destination = TermTarget(host: host, target: target, title: title ?? target)
         if destination.isPane { terminalModes[id] = true }
         chat.selectDraft(destination, store: self)
+        saveNewDraft(pendingSession)
         pendingSession = nil
         terminal = destination; termEnded = false
     }
-    func closeTerminal() { historyHit = nil; chat.find.close(); chat.close(); pendingSession = nil; terminal = nil; termEnded = false }
+    func closeTerminal() { saveNewDraft(pendingSession); historyHit = nil; chat.find.close(); chat.close(); pendingSession = nil; terminal = nil; termEnded = false }
     func toggleExplorer() { explorerOpen.toggle(); if !mock { UserDefaults.standard.set(explorerOpen, forKey: "explorerOpen") } }
     /// The open unit's folder when it runs on this Mac; the Explorer marks it.
     var terminalFolder: String? {

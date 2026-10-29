@@ -406,7 +406,15 @@ struct RootView: View {
 struct ShellToolbar: ToolbarContent {
     @Environment(AirshipStore.self) private var store
 
-    var body: some ToolbarContent {
+    @ToolbarContentBuilder private var sessionControls: some ToolbarContent {
+        if let draft = store.pendingSession, draft.target == nil {
+            ToolbarItem(placement: .primaryAction) {
+                DraftModeControl(session: draft)
+            }.airshipToolbarChrome()
+        }
+    }
+
+    @ToolbarContentBuilder private var activeSessionControls: some ToolbarContent {
         let shell = ShellState.shared
         if let target = store.terminal {
             ToolbarItem(placement: .primaryAction) {
@@ -429,6 +437,11 @@ struct ShellToolbar: ToolbarContent {
                         help: Shortcuts.help("Accept every recommendation", .acceptAll)) { ShellActions.perform(.acceptAll, store) }
             }.airshipToolbarChrome()
         }
+    }
+
+    var body: some ToolbarContent {
+        sessionControls
+        activeSessionControls
         ToolbarItem(placement: .primaryAction) {
             HStack(spacing: 2) {
                 AButton("New", kind: toolbarButtonKind, size: .md, help: Shortcuts.help("New orchestrator", .new)) {
@@ -559,5 +572,17 @@ struct ShellWindowAccessor: NSViewRepresentable {
 
     func windowWillClose(_ notification: Notification) {
         store?.settingsOpen = false
+    }
+}
+
+private struct DraftModeControl: View {
+    @Environment(AirshipStore.self) private var store
+    let session: SessionLaunch
+    var body: some View {
+        ASegmented(["Chat", "Terminal"], selection: Binding(get: { "Chat" }, set: { value in
+            if value == "Terminal" { Task { await store.launchDraft(session, terminal: true) } }
+        }), size: .sm)
+            .frame(width: Space.scaled(172)).disabled(session.busy)
+            .help(Shortcuts.help("Start this session in Terminal", .chatMode))
     }
 }

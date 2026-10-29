@@ -122,13 +122,17 @@ import Observation
         }
         stream = follower; follower.start()
     }
+    func awaitingFirst(_ target: TermTarget, store: AirshipStore) -> Bool {
+        history.items.isEmpty && store.sessions[target.id]?.awaitingSince.map { Date().timeIntervalSince($0) < 120 } == true
+    }
     private func apply(_ page: TranscriptPage, target: TermTarget, store: AirshipStore) {
         loading = false
-        let fresh = store.sessions[target.id]?.submitted == false
+        let fresh = store.sessions[target.id]?.submitted == false || awaitingFirst(target, store: store)
         // ASSUMED(A fresh idle launch keeps its composer while the first transcript is created.)
         unavailable = fresh && page.reason != "runtime_unsupported" ? nil : page.unavailableMessage
         if unavailable != nil { close() }
         history.replace(page)
+        if !history.items.isEmpty { store.sessions[target.id]?.awaitingSince = nil; store.sessions[target.id]?.pendingText = "" }
         if store.mock, let state = store.findPreview {
             find.show(); find.query = state == "zero" ? "unmatched phrase" : state == "one" ? "Conversation started" : "retry"
             find.update(history.items, scroll: true)
@@ -158,10 +162,11 @@ import Observation
                 loading = false; failure = error
             case .ended:
                 loading = false
-                let freshEmpty = store.sessions[target.id]?.submitted == false && history.items.isEmpty && failure == nil
+                let freshEmpty = (store.sessions[target.id]?.submitted == false || awaitingFirst(target, store: store)) && history.items.isEmpty && failure == nil
                 ended = !freshEmpty; stream = nil
             }
         }
+        if !events.isEmpty { store.sessions[target.id]?.awaitingSince = nil; store.sessions[target.id]?.pendingText = "" }
         let existing = Set(history.items.map(\.id))
         let incoming = Set(events.map(\.id)).subtracting(existing).count
         let wouldOverflow = !history.browsing && history.items.count + incoming > ChatHistory.limit
@@ -233,6 +238,39 @@ import Observation
             dialogOutput = result.data?["screen_tail"]?.string
         } else { dialogFailure = result }
     }
+    func keepFirstDraft(_ text: String, target: TermTarget, store: AirshipStore) {
+        drafts.configure(durable: !store.mock && durableDrafts)
+        var saved = drafts.get(target.id); saved.text = text
+        drafts.put(saved, key: target.id)
+        if store.terminal?.id == target.id { selectDraft(target, store: store); draft = text }
+    }
+
+    func sendFirst(_ target: TermTarget, text: String, store: AirshipStore) async {
+        guard !store.mock else { return }
+        store.sessions[target.id]?.markSubmitted()
+        sending = true
+        _ = await store.cli.run(["wait", target.target, "--until", "ready", "--timeout", "45"], host: target.host, timeout: 50)
+        let args = ["send", target.target, "--text", text, "--queue"]
+        let result = await store.cli.run(args, host: target.host, timeout: 30)
+        sending = false; store.refresh()
+        var saved = drafts.get(target.id)
+        if result.succeeded {
+            if saved.text == text { saved.text = "" }
+            saved.failure = nil; saved.command = []
+        } else { saved.text = text; saved.failure = result; saved.command = args; store.sessions[target.id]?.pendingText = "" }
+        drafts.put(saved, key: target.id)
+        guard draftTarget == target.id else { return }
+        if result.succeeded {
+            if draft == text { draft = "" }
+            sendFailure = nil
+            if result.data?["result"]?.string == "queued" {
+                let listed = await store.cli.run(["queue", "ls", target.target], host: target.host)
+                if draftTarget == target.id, listed.succeeded { queueOverride = listed.data(as: MessageQueue.self) }
+            }
+            if stream == nil, store.terminal?.id == target.id, store.chatVisible { await open(target, store: store) }
+        } else { failedSendCommand = args; failedSendTargetID = target.id; sendFailure = result }
+    }
+
     func send(_ target: TermTarget, store: AirshipStore) {
         guard store.canCompose(target), store.historyHit == nil, contextSession == nil, draftTarget == target.id, !loading, !sending, store.sessions[target.id]?.busy != true, store.chatVisible, store.terminal?.id == target.id, (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !draftAttachments.isEmpty) else { return }
         guard !draft.hasPrefix("/") || composerCommands.isReady(for: ComposerCommands.identity(target, store: store)) else { return }

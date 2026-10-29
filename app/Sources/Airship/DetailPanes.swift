@@ -29,7 +29,8 @@ struct DetailView: View {
         @Bindable var store = store
         Group {
             if let session = store.pendingSession {
-                SessionWorkspace(session: session)
+                if session.target != nil { SessionWorkspace(session: session) }
+                else { NewSessionPane(session: session) }
             } else if let term = store.terminal {
                 UnitWorkspace(term: term).id(term.id)
                     .modifier(ExplorerPresentation(fullHeight: false))

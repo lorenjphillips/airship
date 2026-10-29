@@ -92,22 +92,29 @@ import Foundation
         let launched = store.pendingSession!
         store.beginNew("orchestrator", host: "box-a", folder: "/workspace")
         check(store.pendingSession === launched, "Two New clicks share one queued start")
-        await settle { store.sessions[target.id] != nil && !launched.busy }
+        check(!runner.calls.contains { $0.first == "start" }, "New makes zero starts")
+        await settle { runner.rosterReads.count >= 2 }
+        // Retargeting New invalidates the first read; drain both resolver generations.
+        while launched.resolving || !launched.timings.contains(where: { $0.step == "roster.end" }) {
+            let reads = runner.rosterReads; runner.rosterReads = []
+            reads.forEach { $0.resume(returning: .success()) }
+            for _ in 0..<20 { await Task.yield() }
+        }
+        await launched.resolution?.value
+        launched.text = "Review the project"
+        await store.launchDraft(launched)
         check(store.terminal == target && !launched.busy, "Returned unit opens Chat")
         check(runner.calls.filter { $0.first == "start" }.count == 1, "One CLI start")
-        await settle { runner.rosterReads.count == 2 }
-        check(!launched.timings.contains { $0.step == "roster.end" }, "Chat opens while optional roster reads are suspended")
+        check(runner.calls.filter { $0.first == "send" }.count == 1, "One first send")
         store.apply(.host(id: "box-a", status: HostStatus(id: "box-a", units: [clear]), ts: nil))
         check(launched.timings.contains { $0.step == "idle.observed" }, "Feed records first idle")
-        runner.rosterReads.forEach { $0.resume(returning: .success()) }; runner.rosterReads = []
-        await settle { launched.timings.contains { $0.step == "roster.end" } }
         let timingRows = launched.timings.map { ["step": $0.step, "timestamp": ISO8601DateFormatter().string(from: $0.at), "elapsed_ms": $0.at.timeIntervalSince(launched.timings[0].at) * 1000] as [String: Any] }
         if CommandLine.arguments.count > 1 {
             try JSONSerialization.data(withJSONObject: timingRows, options: [.prettyPrinted, .sortedKeys]).write(to: URL(fileURLWithPath: CommandLine.arguments[1]))
         }
         let mock = AirshipStore(env: ["AIRSHIP_MOCK": "1"], preferences: prefs)
         mock.beginNew(); await mock.startSession(SessionLaunch(CreateState()), resolve: true)
-        check((mock.cli as? MockCLI)?.calls.isEmpty == true, "Mock never starts a unit")
+        check((mock.cli as? MockCLI)?.calls.contains { ["start", "stop", "send", "wait"].contains($0.first ?? "") } == false, "Mock never starts a unit")
         print("Dialog harness: \(checks) assertions passed; configured launch \(Int(launched.timings.first(where: { $0.step == "chat.open" })!.at.timeIntervalSince(launched.timings[0].at) * 1000)) ms with suspended optional roster reads")
     }
 }

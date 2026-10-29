@@ -360,6 +360,7 @@ struct Unit: Codable, Equatable, Identifiable {
     var since: Double?
     var blocked: Blocked?
     var last_message: String?
+    var owns_worktree: Bool?
     var session_id: String?
     var model: String?
     var provider: String?

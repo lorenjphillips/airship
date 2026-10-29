@@ -79,11 +79,31 @@ enum PaletteLayout {
         let q = s.paletteQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         for role in s.framework.laneRoles where role.accepts(ref: q) {
             guard let name = role.name else { continue }
-            c.append(PaletteCommand(id: "role-\(name)", group: "Create", title: "\(name.capitalized) \(q)", subtitle: "lane", keywords: q, mark: .plus) { s.perform(["lane", name, q, "--host", "auto"]) })
+            c.append(PaletteCommand(id: "role-\(name)", group: "Create", title: "\(name.capitalized) \(q)", subtitle: "lane", keywords: q, mark: .plus) { s.beginNew("lane"); if let draft = s.pendingSession { draft.state.role = name; draft.state.ref = q; s.saveNewDraft(draft) } })
         }
         for (kind, id): (String, ShortcutID) in [("orchestrator", .newOrchestrator), ("lane", .newLane), ("agent", .newAgent)] {
             let key = Shortcuts.key(id)
             c.append(PaletteCommand(id: "new-\(kind)", group: "Create", title: "New \(kind)", keywords: "create start", key: key, mark: .plus) { s.beginNew(kind) })
+        }
+        if let draft = s.pendingSession, draft.target == nil, draft.editable {
+            func choice(_ chip: String, _ value: String, label: String? = nil, mutate: @escaping (inout CreateState) -> Void) {
+                c.append(PaletteCommand(id: "draft-" + chip + ":" + value, group: "Conversation", title: chip.capitalized + ": " + (label ?? value), keywords: "new draft session chip", searchOnly: true) {
+                    var next = draft.state; mutate(&next); s.editDraft(draft, next)
+                    NotificationCenter.default.post(name: .airshipFocusTerminal, object: nil)
+                })
+            }
+            for kind in ["orchestrator", "agent", "lane"] { choice("kind", kind) { $0.kind = kind } }
+            for runtime in ["claude", "codex"] { choice("runtime", runtime, label: RuntimeName.label(runtime)) { $0.runtime = runtime } }
+            for host in s.hosts { choice("host", host, label: s.label(host)) { $0.host = host } }
+            var folders = [draft.state.cwd, "~"] + RecentFolders.list(host: draft.state.host, defaults: s.sessionPreferences)
+            var seen = Set<String>()
+            folders = folders.filter { s.folderAllowed($0, host: draft.state.host) && seen.insert($0).inserted }
+            for folder in folders { choice("folder", folder) { $0.cwd = folder } }
+            choice("model", "default", label: "Default") { $0.model = ModelSelection() }
+            for model in draft.roster.hosts?.first(where: { $0.id == draft.state.host })?.runtimes?[draft.state.runtime]?.models ?? [] {
+                guard let id = model.id else { continue }
+                choice("model", (model.provider ?? "") + ":" + id, label: model.label ?? id) { $0.model = ModelSelection(model: id, provider: model.provider ?? "") }
+            }
         }
         c.append(PaletteCommand(id: "add-host", group: "Create", title: "Add machine…", keywords: "host ssh remote", key: Shortcuts.key(.addHost), mark: .plus) { s.sheet = .addHost })
         for (host, decision) in s.decisions {

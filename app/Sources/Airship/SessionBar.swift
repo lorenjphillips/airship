@@ -39,17 +39,11 @@ struct SessionBar: View {
             if composer || session.expanded || !session.submitted {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: Space.x4) {
-                        if !session.state.runtime.isEmpty && (session.state.kind != "lane" || session.target != nil) {
-                            chip(modelDisplay.name, "model", editable: !session.busy)
-                        }
                         chip(session.state.kind.capitalized, "kind", editable: session.editable)
-                        if session.state.kind != "lane" || session.target != nil {
-                            chip(session.state.runtime.isEmpty ? (session.state.kind == "lane" ? "Runner" : "Runtime") : RuntimeName.label(session.state.runtime), "runtime", editable: session.editable && session.state.kind != "lane")
-                        }
+                        chip(session.state.runtime.isEmpty ? "Runtime" : RuntimeName.label(session.state.runtime), "runtime", editable: session.editable)
                         chip(store.label(session.state.host), "host", editable: session.editable)
-                        if session.state.kind != "lane" || session.target != nil {
-                            chip(FileEntry.abbreviated(session.state.cwd.isEmpty ? "~" : session.state.cwd), "folder", editable: session.editable && session.state.kind != "lane")
-                        }
+                        chip(FileEntry.abbreviated(session.state.cwd.isEmpty ? "~" : session.state.cwd), "folder", editable: session.editable)
+                        chip(modelDisplay.name, "model", editable: !session.busy && !session.state.runtime.isEmpty)
                         if session.submitted && !composer {
                             AIconButton(.chevronDown, size: .sm, help: "Collapse session details") { session.expanded = false }
                         }
@@ -124,7 +118,6 @@ struct SessionBar: View {
     private var editableChips: [String] {
         if session.busy { return [] }
         if !session.editable { return session.state.runtime.isEmpty ? [] : ["model"] }
-        if session.state.kind == "lane" { return ["kind", "host"] }
         return ["kind", "runtime", "host", "folder"] + (session.state.runtime.isEmpty ? [] : ["model"])
     }
     private func openChooser(_ key: String) {
@@ -144,20 +137,19 @@ struct SessionBar: View {
             AMenu(items: ["orchestrator", "agent", "lane"].map { kind in
                 AMenuItem(kind.capitalized, id: kind) {
                     guard kind != session.state.kind else { chooser = nil; refocus(); return }
-                    if kind == "lane" { chooser = nil; if session.state.role.isEmpty { session.state.role = store.framework.laneRoles.first?.name ?? "" }; session.laneOpen = true }
-                    else { change { $0.kind = kind; $0.role = ""; $0.ref = ""; $0.runtime = ""; $0.model = ModelSelection() } }
+                    change { $0.kind = kind; $0.role = ""; $0.ref = ""; $0.runtime = ""; $0.model = ModelSelection() }
                 }
             }, selected: session.state.kind) { chooser = nil; refocus() }
         case "runtime": runtimeMenu
         case "host":
             AMenu(items: store.hosts.map { host in AMenuItem(store.label(host), id: host) {
                 guard host != session.state.host else { chooser = nil; refocus(); return }
-                change { $0.host = host; $0.cwd = ""; $0.runtime = ""; $0.model = ModelSelection() }
+                change { $0.host = host; $0.runtime = ""; $0.model = ModelSelection() }
             } }, selected: session.state.host) { chooser = nil; refocus() }
         case "folder":
             APopoverBody(maxWidth: 300) {
                 AField("Folder", text: $folder, placeholder: "~", mono: true, onSubmit: { change { $0.cwd = folder } })
-                ForEach(RecentFolders.list(host: session.state.host, defaults: store.sessionPreferences), id: \.self) { path in
+                ForEach(RecentFolders.list(host: session.state.host, defaults: store.sessionPreferences).filter { store.folderAllowed($0, host: session.state.host) }, id: \.self) { path in
                     AButton(FileEntry.abbreviated(path), kind: .quiet, size: .sm, help: path) { change { $0.cwd = path } }
                 }
                 AButton("Use folder", kind: .primary, size: .sm, help: "Replace the fresh session in this folder") { change { $0.cwd = folder } }
@@ -209,14 +201,23 @@ struct SessionBar: View {
     private func startLane() {
         var next = session.state; next.kind = "lane"; next.ref = next.ref.trimmingCharacters(in: .whitespacesAndNewlines)
         if next.role.isEmpty { next.role = store.framework.laneRoles.first?.name ?? "" }
-        session.laneOpen = false
-        Task { await store.replaceSession(session, with: next) }
+        session.laneOpen = false; session.frameworkDispatch = true
+        Task {
+            await session.resolution?.value
+            await store.replaceSession(session, with: next)
+            if let target = session.target, session.failure == nil, !store.mock {
+                store.sessionPreferences.removeObject(forKey: "newDraft.v1")
+                store.chat.keepFirstDraft(session.text, target: target, store: store)
+                session.text = ""
+            }
+        }
     }
     private func change(_ mutate: (inout CreateState) -> Void) {
         var next = session.state; mutate(&next); chooser = nil; session.previewPopover = false
         if next.host != session.state.host || next.kind != session.state.kind { session.rememberRuntime = false }
         else if next.runtime != session.state.runtime { session.rememberRuntime = true }
         guard next.kind != session.state.kind || next.host != session.state.host || next.runtime != session.state.runtime || next.cwd != session.state.cwd || next.model != session.state.model else { refocus(); return }
+        if session.target == nil { store.editDraft(session, next); refocus(); return }
         Task { await store.replaceSession(session, with: next) }
     }
     private func saveModel() {

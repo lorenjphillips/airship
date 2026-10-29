@@ -6,6 +6,10 @@ struct UnitWorkspace: View {
     let term: TermTarget
     private var terminalMode: Bool { term.isPane || store.terminalModes[term.id] == true }
     private var unit: Unit? { store.units.first { $0.0 == term.host && $0.1.displayName == term.target }?.1 }
+    private var awaitingIdentity: String {
+        guard store.sessions[term.id]?.awaitingSince != nil else { return "" }
+        return "|\(unit?.activity ?? "")|\(unit?.session_id ?? "")"
+    }
     var body: some View {
         Group {
             if terminalMode { TerminalPane(term: term) }
@@ -13,7 +17,7 @@ struct UnitWorkspace: View {
                 LaneDetail(term: term, unit: unit)
             } else { ChatPane(term: term, chat: store.chat) }
         }
-        .task(id: "\(term.id)|\(terminalMode)|\(store.chatVisible)|\(store.termGeneration)|\(store.historyHit?.id ?? "")|\(unit?.isCommand == true)") {
+        .task(id: "\(term.id)|\(terminalMode)|\(store.chatVisible)|\(store.termGeneration)|\(store.historyHit?.id ?? "")|\(unit?.isCommand == true)\(awaitingIdentity)") {
             guard !Task.isCancelled, store.terminal?.id == term.id else { return }
             store.chat.close()
             guard store.chatVisible else { return }
@@ -99,7 +103,10 @@ struct ChatPane: View {
                                     .frame(maxWidth: .infinity)
 
                             }
-                            if chat.loading {
+                            if chat.awaitingFirst(term, store: store), let pending = store.sessions[term.id]?.pendingText, !pending.isEmpty {
+                                ChatEventRow(item: ChatItem(TranscriptEvent(id: "first-message", kind: "user", text: pending)))
+                                Text("Starting…").textStyle(.caption).foregroundStyle(P.text3)
+                            } else if chat.loading {
                                 Text("Loading conversation…").textStyle(.small).foregroundStyle(P.text3).padding(.top, 32)
                             } else if store.canCompose(term) && chat.history.items.isEmpty && chat.failure == nil && chat.unavailable == nil {
                                 VStack(alignment: .leading, spacing: 8) {

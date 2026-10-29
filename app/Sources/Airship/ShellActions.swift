@@ -50,14 +50,14 @@ import AppKit
         case .tour: return s.onboarding == nil
         case .snoozeEvacuate: return s.evacuateOffer != nil
         case .undoAction: return s.toast?.undo != nil && (s.toast?.undoTakesFocus == true || (!st.fieldFocused && !st.terminalFocused && !st.explorerFocused))
-        case .chatMode, .focusComposer: return s.terminal.map { !$0.isPane } == true
+        case .chatMode, .focusComposer: return draftOpen(s) || s.terminal.map { !$0.isPane } == true
         case .interruptTurn: return s.terminal.map { s.canCompose($0) } == true && chatLive(s) && s.historyHit == nil && s.chat.contextSession == nil && !s.chat.interrupting && currentUnit(s)?.1.activity == "working" && currentUnit(s)?.1.interrupt_supported != false
-        case .chatSend: return s.terminal.map { s.canCompose($0) } == true && chatLive(s) && s.historyHit == nil && s.chat.contextSession == nil && !s.chat.loading && !s.chat.sending && s.sessions[s.terminal!.id]?.busy != true && !s.chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        case .chatSend: return (draftOpen(s) && s.pendingSession?.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false) || s.terminal.map { s.canCompose($0) } == true && chatLive(s) && s.historyHit == nil && s.chat.contextSession == nil && !s.chat.loading && !s.chat.sending && s.sessions[s.terminal!.id]?.busy != true && !s.chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         case .chatLatest: return chatLive(s) && !s.chat.loading
         case .chatEarlier: return chatLive(s) && s.chat.history.before != nil && !s.chat.paging
         case .copyLastReply: return chatLive(s) && lastReply(s) != nil
         case .toolToggle: return chatLive(s) && s.chat.history.items.contains { $0.event.kind == "tool" }
-        case .sessionNext, .sessionPrevious: return chatLive(s) && s.terminal.flatMap { s.sessions[$0.id] }.map { !$0.busy } == true
+        case .sessionNext, .sessionPrevious: return draftOpen(s) || chatLive(s) && s.terminal.flatMap { s.sessions[$0.id] }.map { !$0.busy } == true
         case .focusTerminal, .toggleExplorer: return s.terminal != nil
         case .copyCommand: return !st.terminalFocused && s.toast?.command != nil
         case .nextUnit, .previousUnit, .unitN: return s.sheet == nil && !s.settingsOpen && !PreviewWindow.ownsScopedKeys && !s.units.isEmpty
@@ -81,6 +81,9 @@ import AppKit
         case .permissions, .hostModels, .doctor, .reap, .evacuate: return listLive && s.sheet == nil && currentHost(s) != nil
         default: return false
         }
+    }
+    static func draftOpen(_ s: AirshipStore) -> Bool {
+        s.pendingSession.map { $0.target == nil && !$0.busy } == true && s.sheet == nil && !s.settingsOpen && !PreviewWindow.ownsScopedKeys
     }
     static func chatLive(_ s: AirshipStore) -> Bool {
         s.terminal != nil && !s.terminal!.isPane && s.terminalModes[s.terminal!.id] != true && s.sheet == nil && !s.settingsOpen && !PreviewWindow.ownsScopedKeys
@@ -179,11 +182,14 @@ import AppKit
             else if let last = st.lastTerminal { s.openTerminal(last.host, last.target, title: last.title) }
             else if let (h, u) = visualUnits(s).first { s.openTerminal(h, u.displayName) }
         case .focusComposer:
+            if draftOpen(s) { st.terminalAutofocus = true; NotificationCenter.default.post(name: .airshipFocusTerminal, object: nil); return }
             guard let target = s.terminal, !target.isPane else { return }
             st.terminalAutofocus = true; s.terminalModes[target.id] = false
             DispatchQueue.main.async { NotificationCenter.default.post(name: .airshipFocusTerminal, object: nil) }
         case .interruptTurn: if let target = s.terminal, enabled(id, s) { s.chat.interrupt(target, store: s) }
-        case .chatSend: if let target = s.terminal, enabled(id, s) { s.chat.send(target, store: s) }
+        case .chatSend:
+            if let draft = s.pendingSession, draftOpen(s) { Task { await s.launchDraft(draft) }; return }
+            if let target = s.terminal, enabled(id, s) { s.chat.send(target, store: s) }
         case .copyLastReply: if chatLive(s), let text = lastReply(s) { copyText(text) }
         case .chatLatest, .chatEarlier, .toolToggle:
             if enabled(id, s) {
@@ -194,7 +200,9 @@ import AppKit
             }
         case .sessionNext, .sessionPrevious:
             if enabled(id, s) { NotificationCenter.default.post(name: .airshipSessionChip, object: id == .sessionNext ? 1 : -1) }
-        case .chatMode: if let target = s.terminal, !target.isPane { s.terminalModes[target.id] = !(s.terminalModes[target.id] == true) }
+        case .chatMode:
+            if let draft = s.pendingSession, draftOpen(s) { Task { await s.launchDraft(draft, terminal: true) }; return }
+            if let target = s.terminal, !target.isPane { s.terminalModes[target.id] = !(s.terminalModes[target.id] == true) }
         case .toggleExplorer: if s.terminal != nil { s.toggleExplorer() }
         case .fontBigger: ZoomState.shared.step(1); logZoom()
         case .fontSmaller: ZoomState.shared.step(-1); logZoom()

@@ -396,21 +396,27 @@ macOS charges privacy checks in a pane to the process that started its tmux serv
 
 ## 12. New sessions
 
-New and ⌘N immediately start an orchestrator with `start --role orchestrator --idle --host H --runtime R --cwd D --json`, omitting the positional name so the CLI resolves it. No creation sheet is used. On success the app uses the returned unit address and focuses the native chat composer. Terminal mode opens `airship attach H:NAME` and focuses the runtime prompt. Claude Code, Codex and remote attachment share this route. Mock mode never starts or stops a session.
+New and ⌘N open one local draft in Chat and focus its composer. No session or runtime starts until Send (or explicit Start in Terminal). No creation sheet is used. Repeating New focuses or retargets the same draft, preserving its text. Read-only configuration and model roster resolution use generations so stale host/kind results cannot overwrite edited choices; chips stay editable during resolution. Mock mode never starts, waits, sends or stops.
 
 Defaults resolve in this order:
 
-- Host: sidebar selection (including its unit), then the local inventory host, then a reachable host with reported capacity, then implicit `local`. The CLI remains authoritative for admission and placement.
-- Runtime: last app choice on this host, explicitly configured `defaults.<role>_runtime`, an installed signed-in runtime from `models ls`, then `models defaults`' role runtime. No configured model is substituted.
-- Folder: Explorer's explicit folder, selected unit's directory on the chosen host, first configured checkout in `hosts.H.repos` sorted by key, last folder used on that host, then `~` on the destination. Idle starts use that directory directly; worktrees require explicit CLI `--worktree`. The returned directory is displayed and remembered.
-- Name: the CLI's role template. Templates without a sequence receive a collision suffix on repeated unnamed starts. Core-only starts use `<role>-N`. Explicit names retain their existing behavior.
-- Model, effort and context: remembered explicit app model overrides per host/runtime, otherwise the CLI's complete role/tier/host resolution chain. The result's resolved values are shown; inherited values are not copied into config.
+- Host: last host successfully used for this kind if still in inventory, otherwise the local inventory host, otherwise implicit `local`. Sidebar selection does not choose the host. Explicit Explorer host/folder arguments take precedence.
+- Runtime: last explicit app choice on this host, configured `defaults.<role>_runtime`, installed signed-in runtime, then the CLI role default.
+- Folder: Explorer's explicit folder, selected unit's directory on the chosen host if safe, first configured checkout sorted by key, safe recent folder, then `~`. Automatic defaults and recents exclude live lane directories, directories owned by live units, and paths containing `/.airship/worktrees/`. Returned unsafe paths are not remembered. Explicit folder choices remain visible; a host change preserves a user-chosen folder.
+- Name: resolved by the CLI, with no positional name supplied by the app.
+- Model, effort and context: remembered explicit overrides per host/runtime, otherwise the CLI resolution chain. Inherited values remain inherited.
 
-The chat composer footer has kind, runtime, host, folder and model chips; Terminal mode retains the slim session bar above its surface. Before the first submission, a change detaches the fresh terminal, stops its unit, then starts the replacement. No replacement starts if stop fails. The bar shows progress inline and focuses the active prompt on success. A native chat send, terminal submit key (Return/keypad Return, Ctrl-J/M), potentially submitted multiline terminal paste, or feed evidence of work locks kind/runtime/host/folder and collapses the bar. This observation is deliberately conservative: a runtime setup response can also lock the session. Existing sessions and sessions after app relaunch are always treated as underway. Model/effort/context stay available via `set`; its exact application message remains inline.
+The draft composer has kind, runtime, host, folder and model chips and a placement caption. Chip changes edit local state and never stop/start anything. ⇧⌘]/[ cycles chips without a terminal; native menu keys select values. The palette offers searchable entries for each known chip value. Host/kind changes re-resolve defaults; runtime changes reset model selection. Draft text and choices persist locally under `newDraft.v1`, including on close or selection changes, and restore on New. Mock preferences remain in memory.
 
-New's small menu offers Orchestrator, Agent and Lane. The kind chip offers the same choices. A lane asks only for its framework role and reference inline, validates the framework pattern and then calls `lane ROLE [REF] --host H`; no sheet is used. Roles without a reference need none. Frameworks with no lane roles explain this inline; generic command lanes remain available through the CLI. A running framework lane may have no interactive runtime prompt; its runner terminal is attached as usual. Explorer's New Agent Here… starts directly in that local folder.
+First Send freezes the chosen settings and runs unnamed `start --role K --idle --host H [--runtime R] --cwd D` plus explicit model flags. It uses the returned address, explicitly selects Chat, then calls `wait NAME --until ready --timeout 45` followed by `send NAME --text T --queue`, even if the wait times out. An optimistic user bubble remains while awaiting the native transcript. A queued result refreshes the queue. Start failure preserves text and re-enables chips; send failure preserves the text in the new unit's composer. A leading slash starts the unit but keeps the command for a second Send, when its runtime command catalog is available.
 
-Failures show the CLI message, hint/details and copyable attempted command in the bar, with Retry and alternate host/runtime actions. Creation never uses a modal alert. Progress and errors stay in the detail even before there is a terminal.
+⇧⌘J or the toolbar's Terminal segment on a draft means Start in Terminal: start using the current choices, attach explicitly, and keep any typed text in that unit's Chat draft without pasting it. Only a launched, unsubmitted session uses the existing stop-then-replace rules. Native sends and observed terminal submit/paste lock placement; startup activity and screen-tail text never mark submission. Existing/relaunched sessions remain immutable except model/effort/context through `set`. Programmatic read-only Chat and explicit Take over remain unchanged.
+
+An empty first transcript page retains the fresh composer. After first Send, an awaiting session with no events suppresses unavailable/disconnected notices for up to 120 seconds; activity/session identity changes reopen its follower. The first native event removes the optimistic bubble. After that grace, normal Chat unavailable with Retry / Open Terminal applies; Chat never switches to Terminal silently.
+
+New's menu and kind chip offer Orchestrator, Agent and Lane. Every kind, including Lane, opens the same composer and chips; first Send creates a plain idle session of that kind. Lane also retains inline framework role/reference validation and the separate explicit Start lane action, which dispatches `lane ROLE [REF] --host H` using framework workspace policy. Nothing launches on New or chip edits. Frameworks with no lane roles explain this inline. Explorer's New Agent Here opens a prefilled local agent draft.
+
+Failures keep the CLI message, hint and copyable attempted command inline. Retry and alternate host/runtime choices preserve the text. Progress and failures remain bounded within the detail viewport. Attachments are available after creation.
 
 ---
 
@@ -872,8 +878,7 @@ single outer approval scroller (keeping Chat visible) in [design/system.md §13]
 Successful choices clear Chat and Needs You immediately; full feed frames reconcile blocked state and
 invalidate pending dialog reads. Reads keep a matching visible card.
 
-Configured/remembered New launches bypass model-menu reads; runtime fallback uses cached rosters or
-concurrent models/defaults reads. Existing-chat transcript loading is independent of roster loading. Guard queued New synchronously
+New resolves configuration and model menus read-only before launch; roster/default reads run concurrently. Existing-chat transcript loading is independent of roster loading. Guard queued New synchronously
 and seed the sidebar immediately from its result. SessionLaunch records New/config/roster/start/Chat/
 first-idle timestamps for synthetic audits.
 

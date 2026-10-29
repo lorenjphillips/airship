@@ -17,7 +17,7 @@ class DialogRegression(unittest.TestCase):
             shutil.copytree(APP / "Sources/Airship", sources, symlinks=False)
             launcher = sources / "AirshipApp.swift"
             launcher.write_text(launcher.read_text().replace("@main enum Launcher", "enum Launcher"))
-            for name in ("DialogHarness", "AttachmentHarness"):
+            for name in ("DialogHarness", "AttachmentHarness", "SessionDraftHarness"):
                 source = (APP / "Tests" / (name + ".swift")).read_text()
                 (sources / (name + ".swift")).write_text(source.replace("@main struct", "struct"))
             (sources / "RegressionHarness.swift").write_text(
@@ -25,6 +25,7 @@ class DialogRegression(unittest.TestCase):
                 "    @MainActor static func main() async throws {\n"
                 "        try await DialogHarness.main()\n"
                 "        try await AttachmentHarness.main()\n"
+                "        try await SessionDraftHarness.main()\n"
                 "    }\n}\n")
             package = (APP / "Package.swift").read_text()
             package = package[:package.index('        .testTarget(')] + '    ]\n)\n'
@@ -34,7 +35,7 @@ class DialogRegression(unittest.TestCase):
             build = subprocess.run(["lockf", str(Path.home() / "airship-swift.lock"), "nice", "-n", "10", "swift", "build", "-j", "4",
                                     "--package-path", str(root), "--scratch-path", str(cache)],
                                    stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=600)
-            self.assertEqual(build.returncode, 0, build.stdout[-4000:] + build.stderr[-4000:])
+            self.assertEqual(build.returncode, 0, "\n".join(line for line in (build.stdout + build.stderr).splitlines() if "error:" in line) + build.stdout[-4000:] + build.stderr[-2000:])
             executable = cache / "debug/Airship"
             timing = APP.parent / ".renders/timings-swift.json"
             timing.parent.mkdir(exist_ok=True)

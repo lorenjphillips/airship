@@ -37,7 +37,7 @@ def unit_json(u: Unit, act: Activity, obs: Observation) -> dict:
     out.update(id=u.id, caps=u.caps.public(), activity=act.activity, reason=act.reason, since=act.since,
                blocked=obs.blocked.to_json() if obs.blocked else None,
                last_message=obs.last_message or st.get("last_message") or st.get("last") or "",
-               session_id=obs.session_id or u.session_id,
+               session_id=obs.session_id or u.session_id, owns_worktree=bool(st.get("owns_worktree")),
                model_source=st.get("model_source"), model_warning=st.get("model_warning"),
                ctx_tokens=obs.ctx_tokens if obs.ctx_tokens is not None else st.get("ctx_tokens"), ctx_window=st.get("ctx_window"),
                window_source=st.get("window_source"), ctx_limit=st.get("ctx_limit", u.ctx_limit), ctx_limit_source=st.get("ctx_limit_source"),

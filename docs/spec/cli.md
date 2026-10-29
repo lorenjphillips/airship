@@ -1146,6 +1146,7 @@ All fields optional to readers (§2.3). Timestamps are Unix seconds (int). Sizes
 ```
 
 - `activity` ∈ `starting working needs_you asked idle shell running refreshing stopped done failed moving unknown`. `shell`/`running` occur only for command lanes (`runtime: null`) and `other` rows; `unknown` means nothing readable (degraded, never an error).
+- `owns_worktree` is a boolean identifying an owned checkout; clients must not infer ownership from activity or screen text.
 - `origin` ∈ `launched adopted moved`. `role` ∈ `orchestrator lane agent`.
 - Unit `window_source` ∈ `observed roster config id assumed unknown`. An exact-session runtime observation takes precedence over the model roster and adapter assumption; `unknown` means no window could be resolved. Derived context limits follow the resolved window; valid explicit token limits retain their value.
 - `result` (lanes): the runner's `result.json` (`frameworks.md` §7.1).

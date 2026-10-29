@@ -82,6 +82,13 @@ import AppKit
             s.openTerminal(h, u.displayName)
             ShellState.shared.selection = .unit(host: h, name: u.displayName)
         }
+        @MainActor func newDraft(_ s: AirshipStore) async {
+            s.closeTerminal()
+            let draft = SessionLaunch(CreateState(kind: "orchestrator", host: firstHost(s), runtime: "claude", cwd: "/workspace/project"))
+            let pair = await s.sessionRoster(draft.state.host); draft.roster = pair.0; draft.defaults = pair.1
+            s.pendingSession = draft
+            ShellState.shared.selection = nil; ShellState.shared.terminalAutofocus = true
+        }
         let signInScreens: [Screen] = ["signed_out", "waiting", "signed_in", "failed", "expired", "cancelled"].map { phase in
             Screen(name: "sign-in-" + phase, kind: .page, note: "Per-host native account sign-in", prepare: { store in
                 for runtime in ["claude", "codex"] {
@@ -353,22 +360,34 @@ import AppKit
             Screen(name: "permissions", kind: .sheet(.standard), note: "Permissions for a host on Asks first") { s in let h = firstHost(s); return sheet(PermissionsSheet(host: h, mode: s.permissions(h)?.mode).environment(s)) },
             Screen(name: "permissions-unattended", kind: .sheet(.standard), note: "Permissions for a Full Access host") { s in let h = s.hosts.first { s.permissions($0)?.mode == "unattended" } ?? firstHost(s); return sheet(PermissionsSheet(host: h, mode: s.permissions(h)?.mode).environment(s)) },
             Screen(name: "models-unit", kind: .sheet(.narrow), note: "Model & context for one unit") { s in let (h, u) = unit(s, "planner") ?? (firstHost(s), Unit()); return sheet(ModelPickers(host: h, unit: u).environment(s)) },
-            Screen(name: "session-fresh", kind: .window, note: "Fresh orchestrator, expanded chips and native prompt", settle: 3.5, prepare: { s in await freshSession(s) }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "session-fresh", kind: .window, note: "Fresh orchestrator, expanded chips and native prompt", settle: 3.5, prepare: { s in await newDraft(s) }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "session-popover", kind: .window, note: "Fresh session with runtime chooser open", settle: 3.5, prepare: { s in
-                await freshSession(s); if let t = s.terminal { s.sessions[t.id]?.previewPopover = true }
+                await newDraft(s); s.pendingSession?.previewPopover = true
             }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "session-running", kind: .window, note: "Codex session underway, collapsed session bar", settle: 3.5, prepare: { s in
                 await freshSession(s); if let t = s.terminal { s.sessions[t.id]?.state.runtime = "codex"; s.sessions[t.id]?.markSubmitted() }
             }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "session-failure", kind: .window, note: "Inline no capacity failure and alternate host/runtime retries", prepare: { s in
-                await freshSession(s)
-                if let t = s.terminal, let draft = s.sessions[t.id] {
-                    draft.target = nil; draft.state.name = ""; draft.command = draft.state.argv()
+                await newDraft(s)
+                if let draft = s.pendingSession {
+                    draft.text = "Review the project and suggest the next change."
+                    draft.command = draft.state.argv()
                     draft.failure = .local("no_capacity", "No capacity on this host", hint: "All slots are in use. Try another host or stop an idle session.")
-                    s.terminal = nil; s.pendingSession = draft
                 }
             }) { s in AnyView(RootView().environment(s)) },
-            Screen(name: "session-lane", kind: .window, note: "Only role and reference are requested inline", prepare: { s in
+            Screen(name: "session-draft-starting", kind: .window, note: "First message retained during start", prepare: { s in
+                await newDraft(s); s.pendingSession?.pendingText = "Review the project."; s.pendingSession?.busy = true
+                s.pendingSession?.message = "Starting session…"
+            }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "session-draft-awaiting", kind: .window, note: "First send awaiting native transcript", prepare: { s in
+                await freshSession(s)
+                if let t = s.terminal { s.sessions[t.id]?.markSubmitted(); s.sessions[t.id]?.awaitingSince = Date(); s.sessions[t.id]?.pendingText = "Review the project." }
+                (s.cli as? MockCLI)?.useTranscriptFixture("transcript-awaiting")
+            }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "session-draft-palette", kind: .window, note: "Searchable draft chip values", prepare: { s in
+                await newDraft(s); s.paletteQuery = "host:"; s.paletteOpen = true
+            }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "session-lane", kind: .window, note: "Lane draft composer with optional framework role and reference", prepare: { s in
                 let draft = SessionLaunch(CreateState(kind: "lane", host: firstHost(s)))
                 draft.state.role = s.framework.laneRoles.first?.name ?? ""; draft.laneOpen = true; s.pendingSession = draft
             }) { s in AnyView(RootView().environment(s)) },

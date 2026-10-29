@@ -624,6 +624,9 @@
             }
           ]
         },
+        "owns_worktree": {
+          "type": "boolean"
+        },
         "last_message": {
           "type": [
             "string",

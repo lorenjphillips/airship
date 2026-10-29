@@ -72,6 +72,13 @@ class FixtureTests(unittest.TestCase):
                 for start, end in hit["ranges"]:
                     self.assertEqual(hit["snippet"][start:end].casefold(), "retry")
 
+    def test_first_transcript_can_be_missing_without_activity_evidence(self):
+        page = json.loads((FIXTURES / "transcript-awaiting.json").read_text())["data"]
+        self.assertEqual(page["events"], [])
+        self.assertIsNone(page["session_id"])
+        self.assertEqual(page["reason"], "transcript_missing")
+        self.assertEqual(util.schema_errors(catalog.load_schema("transcript"), page), [])
+
     def test_all_usage_states_match_schema(self):
         schema = catalog.load_schema("usage")
         for fixture in FIXTURES.glob("usage-*.json"):
