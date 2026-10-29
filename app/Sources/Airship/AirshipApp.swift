@@ -411,20 +411,20 @@ struct ShellToolbar: ToolbarContent {
             ToolbarItem(placement: .primaryAction) {
                 HStack(spacing: 6) {
                     if !target.isPane {
-                        ASegmented(["Chat", "Terminal"], selection: Binding(get: { store.terminalModes[target.id] == true ? "Terminal" : "Chat" }, set: { store.terminalModes[target.id] = $0 == "Terminal" }), size: .sm)
+                        ASegmented(["Chat", "Terminal"], selection: Binding(get: { store.terminalModes[target.id] == true ? "Terminal" : "Chat" }, set: { store.terminalModes[target.id] = $0 == "Terminal" }), size: compactToolbarSize)
                             .frame(width: Space.scaled(148)).help(Shortcuts.help("Switch Chat / Terminal", .chatMode))
                     }
                     if let u = store.units.first(where: { $0.0 == target.host && $0.1.displayName == target.target })?.1 {
                         ChatUnitMenu(term: target, unit: u).tourAnchor(.details)
                         if store.terminalModes[target.id] == true {
-                            AButton("Stop", kind: .destructive, size: .sm, key: Shortcuts.key(.stop), prominentKey: true, help: "Stop; Restart resumes this unit") { UnitActions.stop(target.host, u, store) }
+                            AButton("Stop", kind: .destructive, size: compactToolbarSize, key: Shortcuts.key(.stop), prominentKey: true, help: "Stop; Restart resumes this unit") { UnitActions.stop(target.host, u, store) }
                         }
                     }
                 }
             }.airshipToolbarChrome()
         } else if store.terminal == nil, shell.page == .needsYou, ShellActions.recommendations(store).count >= 2 {
             ToolbarItem(placement: .primaryAction) {
-                AButton("Accept all (\(ShellActions.recommendations(store).count))", kind: toolbarButtonKind, size: AWindowChrome.usesNativeSurfaces ? .md : .sm,
+                AButton("Accept all (\(ShellActions.recommendations(store).count))", kind: toolbarButtonKind, size: compactToolbarSize,
                         help: Shortcuts.help("Accept every recommendation", .acceptAll)) { ShellActions.perform(.acceptAll, store) }
             }.airshipToolbarChrome()
         }
@@ -449,6 +449,7 @@ struct ShellToolbar: ToolbarContent {
         }
     }
 
+    private var compactToolbarSize: AButtonSize { AWindowChrome.usesNativeSurfaces ? .md : .sm }
     private var toolbarButtonKind: AButtonKind { AWindowChrome.usesNativeSurfaces ? .quiet : .secondary }
 }
 
