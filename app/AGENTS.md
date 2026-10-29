@@ -2,6 +2,8 @@
 
 Read `../docs/spec/app.md`, `00-architecture.md` and `cli.md`. macOS 15+, SwiftUI, pinned libghostty-spm. The app is a thin client: only `CLI.swift`, `Feed.swift` and `Transcript.swift` spawn local airship commands. Set `AIRSHIP_CLIENT=app` for every CLI invocation. Terminal attachment goes through `airship attach`; the only direct tmux caller is `TmuxHost.runServer`, in launchd helper mode.
 
+Packaged builds (`build.sh`) require Swift 6.2+ and macOS SDK 26+ so modern native chrome is included. The app still runs on macOS 15; raw `swift build` with older tools is only a compatibility check.
+
 `Model.swift` tolerates missing and unknown fields. `Store.swift` applies feed frames, caches on-demand reads, and routes actions. Preserve exact answers and persist answers queued during a move. Every failure shows message, hint and a copyable command. Host headers show the host name; show Auto-review as quiet text and Unattended in amber, and omit the default Asks first mode. The Permissions sheet and palette always show every mode. Amber is reserved for attention and unattended. Permission changes use CLI dry runs and typed host confirmation.
 
 macOS 26: hide shared toolbar glass around custom 28 pt controls; let the native full-height sidebar and presentation frames own their corners and Increase Contrast outlines, with no opaque toolbar/sidebar fills. Guard Tahoe behavior with `#if compiler(>=6.2)` and `if #available(macOS 26, *)`; preserve macOS 15 chrome and native content safe areas.
