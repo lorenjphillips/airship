@@ -332,9 +332,16 @@ A caller inside a managed or adopted pane is refused with exit 6 `operator_only`
 | `idle` | Each affected unit restarts at its next ready point (idle, no dialog, no draft), on the same session id, with the new flags. The tick carries this out. Until then the unit shows `permissions.pending`. |
 | `now` | Interrupt, then restart on the same session. The in-flight turn re-runs. |
 
-- **Stricter** changes default to `idle`. A unit that runs looser than its host is never left running that way.
+- Explicit **stricter** permission changes default to `idle`. `next-restart` may be chosen to preserve running work.
 - **Looser** changes default to `next-restart`, so nothing is disrupted.
 - Adopted-in-place units are never restarted. They are listed under `skipped`.
+- Deploy and ordinary config pushes always defer policy changes to `next-restart`, including stricter policies.
+  Tick reconciliation uses the same rule; only an explicit `--apply idle|now` request authorizes a policy restart.
+  Running units retain their current mode and expose the pending policy until restarted, resumed or moved.
+- Pending idle applies recheck the unit identity and ready gate under its lock. Session units must have a saved
+  runtime launch spec, session id and available transcript. If a conversation cannot be resumed safely, tick
+  reports `restart needed` and leaves the running unit and pending change intact. It never starts a fresh
+  conversation as a fallback for an idle apply, including on a reparented unit.
 
 A successful change does four things:
 1. writes `hosts.<id>.permissions = {mode, changed_at, changed_by, previous}`;

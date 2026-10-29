@@ -495,7 +495,7 @@ def _apply(doc):
                 "data": {"previous": previous, "mode": mode}})
         return {"applied": True, "digest": doc["digest"], "previous_digest": old.get("digest"),
                 "permission_change": {"from": previous, "to": mode,
-                    "apply": doc.get("permissions_apply"), "event": event} if previous != mode else None}
+                    "apply": doc.get("permissions_apply") or "next-restart", "event": event} if previous != mode else None}
 
 
 def _push(cfg, selected=None, permissions_apply=None):

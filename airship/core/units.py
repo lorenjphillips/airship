@@ -322,6 +322,8 @@ def _launch(ctx, spec, resume, prompt, restarting=False):
         if restarting or sid:
             env["AIRSHIP_RESUME"] = "1"
         if adapter and spec.kind == "session" and sid and restarting and not adapter.transcript(sid, cwd):
+            if (previous.get("pending") or {}).get("apply") == "idle" and ctx.command != "restart":
+                raise errors.refused("restart needed: the conversation transcript is unavailable; unit left running", "not_adoptable")
             # A session that never got a first message has nothing to resume; the runtime would exit.
             ctx.warn("session_missing", f"session {sid} has no transcript; started a fresh session")
             sid = None
@@ -359,6 +361,9 @@ def _launch(ctx, spec, resume, prompt, restarting=False):
             plan = LaunchPlan(argv=([sys.executable, spec.run] if spec.run.endswith(".py") else [spec.run]), session_id=sid)
         if not plan.argv:
             raise errors.usage("command argv is required")
+        if (restarting and spec.kind == "session" and (previous.get("pending") or {}).get("apply") == "idle"
+                and ctx.command != "restart" and plan.session_id != sid):
+            raise errors.refused("restart needed: the runtime did not preserve the conversation; unit left running", "not_adoptable")
         _plan_files(ud, plan)
         env.update(plan.env)
         env["AIRSHIP_MODE"] = mode
@@ -652,6 +657,19 @@ def restart(ctx, name: str, *, message: str | None = None, fresh: bool = False) 
             raise errors.not_ready("unit changed before tick restart", "busy")
         raw = store.read_json(paths.unit_dir(name) / "spec.json", {})
         spec = UnitSpec.from_json({**raw, "name": name, "cwd": u.dir})
+        applying = getattr(ctx, "_airship_apply_expected", None)
+        if applying or ((current.get("pending") or {}).get("apply") == "idle" and ctx.command != "restart"):
+            if applying and any(current.get(k) != v for k, v in applying.items()):
+                raise errors.not_ready("unit changed before pending apply", "busy")
+            from . import delivery
+            _, pv = delivery._view(u)
+            why = delivery.ready(u, pv)
+            if why:
+                raise errors.not_ready(f"unit is {why}", delivery._REASONS.get(why, "busy"))
+            if u.kind == "session" and (not u.runtime or spec.kind != "session" or spec.runtime != u.runtime
+                    or not u.session_id or not runtimes.get(u.runtime).caps.idle_resume
+                    or not runtimes.get(u.runtime).transcript(u.session_id, u.dir)):
+                raise errors.refused("restart needed: the conversation cannot be resumed safely; unit left running", "not_adoptable")
         pending = current.get("pending") or {}
         for k in ("model", "effort", "ctx_limit", "provider"):
             if k in pending:

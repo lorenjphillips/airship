@@ -148,7 +148,9 @@ def _policy_pending_locked(ctx, u, st, dry):
         desired = min((u.permission, host_mode), key=PERMISSION_MODES.index)
     if u.permission == desired or pending.get("permissions") == desired:
         return pending
-    chosen = "idle" if PERMISSION_MODES.index(desired) < PERMISSION_MODES.index(u.permission) else "next-restart"
+    # A pushed document is configuration, not authorization to interrupt a unit.
+    # Only an explicit policy/set command may queue an idle restart.
+    chosen = "next-restart"
     # A default change applies only when the host changed, never to a deliberate unit request.
     if old == host_mode:
         return pending
@@ -257,9 +259,19 @@ def _run(ctx, fast, dry):
             why = delivery.ready(u, pv)
             pending_apply = _policy_pending(ctx, u, state.get(u.name) or st, dry)
             if fast and pending_apply.get("apply") == "idle" and not why and not u.in_place:
-                actions.append({"unit": u.name, "step": "apply", "result": "planned" if dry else "restarted"})
                 if not dry:
-                    units.restart(ctx, u.name)
+                    ctx._airship_apply_expected = {**{k: st.get(k) for k in ("launch_id", "started", "pane_pid")},
+                                                   "pending": pending_apply}
+                    try:
+                        units.restart(ctx, u.name)
+                    except errors.AirshipError as exc:
+                        if exc.code != "not_adoptable":
+                            raise
+                        actions.append({"unit": u.name, "step": "apply", "result": "restart needed", "detail": exc.message})
+                        continue
+                    finally:
+                        del ctx._airship_apply_expected
+                actions.append({"unit": u.name, "step": "apply", "result": "planned" if dry else "restarted"})
                 continue
             if u.runtime and (u.in_place or not runtimes.get(u.runtime).caps.hooks):
                 with store.locked(store.lock_path(paths.unit_state(u.name))):

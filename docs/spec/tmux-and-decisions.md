@@ -414,7 +414,7 @@ For each unit on this host, the tick goes through the steps in order and stops a
 | 2 | **restart** | full | The pane is dead or shows the exit line, and `caps.restart` and `auto` are on. The first sighting records `exited_seen`. After `tick.restart_after_minutes` (30) still down, the unit restarts with `--resume <sid>` and the message "Restarted by the airship tick after it exited." At most `tick.max_restarts` (3) per 6 h; after that the unit gets `restart_giveup`, an urgent notification, and no more restarts until `airship restart`. Never restarts in-place adoptees or a leased orchestrator after a reboot. |
 | 3 | **answers** | both | Pending answers through the gate (§3.5, channel 4). |
 | 4 | **outbox** | both | Flush in order (§3.6). |
-| 5 | **pending apply** | fast | `--apply idle` restarts once the gate passes (config.md). |
+| 5 | **pending apply** | fast | Explicit `--apply idle` restarts once the gate passes and the same conversation can be resumed; otherwise reports `restart needed` without stopping the unit (config.md). Deploy pushes wait for the next restart. |
 | 6 | **blocked** | both | Re-run `blocked()` on units that have no hooks, and fire notifications (§5). |
 | 7 | **framework checks** | full | Covered in §4.3. |
 

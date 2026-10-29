@@ -1,7 +1,7 @@
 from unittest.mock import patch
 
 from airship import paths, store, errors
-from airship.core import adopt, activity, units, history, state, others
+from airship.core import adopt, activity, units, history, state, others, tick
 from tests.unit.test_units import UnitFixture
 
 
@@ -43,6 +43,50 @@ class TestAdopt(UnitFixture):
         self.assertEqual(history.records()[0].adopted_as, u.name)
         self.assertEqual(u.origin, 'adopted')
         self.assertEqual(self.rt.launched[-1].permission, 'ask')
+
+    def test_pending_apply_never_replaces_an_unresumable_adopted_conversation(self):
+        row = self.foreign_pane()
+        u = adopt.adopt(self.ctx, 'default:' + row.pane_id, name='managed', role='orchestrator')
+        self.server.screens[u.pane_id] = '> '
+        state.update(u.name, pending={'model': 'stub-large', 'apply': 'idle'}, state='idle')
+        before = state.get(u.name)
+        files = {p: p.read_bytes() for p in paths.unit_dir(u.name).iterdir() if p.is_file()}
+        records = history.records()
+        self.rt.missing_transcripts.add(u.session_id)
+        self.server.calls.clear()
+        result = tick.tick(self.ctx, fast=True)
+        self.assertEqual(result, [{'unit': u.name, 'step': 'apply', 'result': 'restart needed',
+            'detail': 'restart needed: the conversation cannot be resumed safely; unit left running'}])
+        self.assertEqual(state.get(u.name), before)
+        self.assertEqual(history.records(), records)
+        self.assertFalse(any(verb == 'respawn-pane' for verb, _ in self.server.calls))
+        for p, content in files.items():
+            self.assertEqual(p.read_bytes(), content)
+
+    def test_pending_apply_resumes_reparented_unit_on_same_conversation(self):
+        row = self.foreign_pane()
+        u = adopt.adopt(self.ctx, 'default:' + row.pane_id, name='managed', role='orchestrator')
+        self.server.screens[u.pane_id] = '> '
+        state.update(u.name, pending={'model': 'stub-large', 'apply': 'idle'}, state='idle')
+        result = tick.tick(self.ctx, fast=True)
+        self.assertEqual(result[0]['result'], 'restarted')
+        self.assertEqual(state.get(u.name)['session_id'], u.session_id)
+        self.assertEqual(self.rt.launched[-1].resume_id, u.session_id)
+        self.assertEqual(state.get(u.name)['origin'], 'adopted')
+        self.assertIsNone(state.get(u.name)['pending'])
+
+    def test_pending_apply_leaves_adopted_unit_alive_without_saved_launch_spec(self):
+        row = self.foreign_pane()
+        u = adopt.adopt(self.ctx, 'default:' + row.pane_id, name='managed', role='orchestrator')
+        self.server.screens[u.pane_id] = '> '
+        state.update(u.name, pending={'permissions': 'ask', 'apply': 'idle'}, state='idle')
+        (paths.unit_dir(u.name) / 'spec.json').unlink()
+        before = state.get(u.name)
+        self.server.calls.clear()
+        result = tick.tick(self.ctx, fast=True)
+        self.assertEqual(result[0]['result'], 'restart needed')
+        self.assertEqual(state.get(u.name), before)
+        self.assertFalse(any(verb == 'respawn-pane' for verb, _ in self.server.calls))
 
     def test_busy_dialog_and_draft_reparent_gates_and_force(self):
         row = self.foreign_pane()

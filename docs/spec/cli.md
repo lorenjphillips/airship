@@ -464,6 +464,11 @@ such as Not now declines without adding a machine. Dry-run performs no deploymen
 
 **`host deploy <id>|all`** — find Python ≥ 3.12 on the host, copy the zipapp over ssh, write the wrapper with the absolute interpreter, push `host.json` and the active framework chain, run `init --host-mode`. `data`: `{hosts:{<id>:{ok, version, python, framework_digest}}}`. Exit 8 if some hosts failed.
 
+Running units retain their processes and conversations, including adopted/reparented units. Pushed permission
+changes remain pending until the next restart; deploy never schedules an idle policy restart. Explicit
+`host set --permissions … --apply idle` may resume the same conversation at a ready point. If its launch
+spec, session id or transcript is unavailable, tick reports `restart needed` and leaves the unit running.
+
 Deploy and installer upgrades preserve live unit processes, launchers, per-session
 hook/statusline settings and existing plugin directories. Service changes that
 would unload jobs wait while the managed tmux server is running. Status exposes

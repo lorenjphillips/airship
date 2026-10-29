@@ -146,8 +146,6 @@ def plan_apply(units: list, from_: str, to: str, apply: str | None) -> dict:
     chosen = apply or ("idle" if PERMISSION_MODES.index(after) < PERMISSION_MODES.index(before) else "next-restart")
     if chosen not in APPLY_MODES:
         raise errors.usage("invalid apply mode", "invalid_value")
-    if PERMISSION_MODES.index(after) < PERMISSION_MODES.index(before) and chosen == "next-restart":
-        raise errors.usage("a stricter policy must apply at idle or now", "invalid_value")
     result = {"apply": chosen, "will_restart": [], "unchanged": [], "skipped": [], "cleared": [], "degraded": []}
     for u in units:
         doc = u.to_json() if hasattr(u, "to_json") else u

@@ -182,6 +182,21 @@ class TestConfig(HomeTest):
         self.assertEqual(len(store.read_jsonl(paths.audit_file())), 1)
         self.assertEqual(store.read_jsonl(paths.events_file())[0]["seq"], 1)
 
+    def test_host_document_preserves_running_work_unless_apply_is_explicit(self):
+        self.cfg.raw["hosts"]["desk"]["permissions"] = {"mode": "unattended"}
+        old = inventory.host_doc(self.cfg, "desk")
+        self.cfg.raw["hosts"]["desk"]["permissions"] = {"mode": "ask"}
+        doc = inventory.host_doc(self.cfg, "desk")
+        for apply in (None, "idle", "now"):
+            with self.subTest(apply=apply):
+                config._apply(old)
+                changed = copy.deepcopy(doc)
+                if apply:
+                    changed["permissions_apply"] = apply
+                    changed["digest"] = config._digest(changed)
+                result = config._apply(changed)
+                self.assertEqual(result["permission_change"]["apply"], apply or "next-restart")
+
 
 class TestInventory(HomeTest):
     def test_defaults_order_aliases_and_ambiguity(self):

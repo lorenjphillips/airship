@@ -479,7 +479,7 @@ class TestPermissions(InboxCase):
         result = permissions.plan_apply([self.u, adopted], "unattended", "ask", None)
         self.assertEqual(result, {"apply": "idle", "will_restart": ["planner"], "unchanged": [], "skipped": ["adopted"]})
         self.assertEqual(permissions.plan_apply([], "ask", "auto", None)["apply"], "next-restart")
-        self.assertError("invalid_value", permissions.plan_apply, [], "auto", "ask", "next-restart")
+        self.assertEqual(permissions.plan_apply([], "auto", "ask", "next-restart")["apply"], "next-restart")
 
     def test_revert_clears_stale_pending_and_unsupported_modes_are_flagged(self):
         # A unit slated for unattended is cleared, not "unchanged", when the host returns to ask.
@@ -1015,13 +1015,13 @@ class TestAuthorityAndRemotePlans(InboxCase):
 
 
 class TestWorkerPolicyAndRestartBudget(InboxCase):
-    def test_pushed_stricter_policy_gets_pending_idle_restart(self):
+    def test_pushed_stricter_policy_waits_for_next_restart(self):
         state.update("planner", permission="unattended", host_permission="unattended", permission_source="host")
         with mock.patch("airship.core.units.restart", return_value={}) as restart:
             result = tick.tick(self.ctx, fast=True)
-        self.assertEqual(result[0]["step"], "apply")
-        restart.assert_called_once()
-        self.assertEqual(state.get("planner")["pending"], {"permissions": "ask", "apply": "idle"})
+        self.assertFalse(any(a["step"] == "apply" for a in result))
+        restart.assert_not_called()
+        self.assertEqual(state.get("planner")["pending"], {"permissions": "ask", "apply": "next-restart"})
 
     def test_pushed_looser_policy_waits_for_next_restart(self):
         self.ctx.set("host", HostConfig("local", permissions={"mode": "auto"}))
