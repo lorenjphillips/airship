@@ -28,6 +28,20 @@
 - Trust the folder Codex and Claude actually check for linked git worktrees, so worktree lanes no
   longer stop at the trust dialog.
 - Make the test bootstrap guard robust to concurrent test runs and live runtimes on the same host.
+- Chat works for in-place adopted Claude and Codex units; `transcript` reports a `reason` when no
+  conversation can load, and the Chat pane shows it with Retry and Open Terminal instead of
+  switching to Terminal silently.
+- `adopt --reparent` renders and validates the complete replacement launch before stopping the
+  source agent, and `framework validate` checks `{{#each hosts}}` bodies against a sample host.
+- Reparenting never adds a model or effort flag the original session did not have.
+- Codex units record their session id reliably, including several lanes started at once and
+  rollouts that appear late.
+- Every launch path (`start`, `lane <role>`, `lane run`) records the calling unit as `parent`,
+  across forwarding.
+- The `unattended` permission mode is labelled "Full Access" everywhere users see it; mode ids,
+  flags and config values are unchanged.
+- Busy Codex units no longer report `idle`: the live working indicator wins over an older
+  completed turn.
 
 ## 1.0.0
 
