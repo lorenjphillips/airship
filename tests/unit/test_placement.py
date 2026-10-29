@@ -1,6 +1,6 @@
 import concurrent.futures
 import copy
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from airship import errors, paths, store
 from airship.core import placement, state, adopt, units
@@ -99,6 +99,10 @@ class TestPlacement(UnitFixture):
         self.assertEqual(err.message, 'local: role lane not accepted')
         self.assertEqual(err.details['hosts'], {'local': 'role lane not accepted'})
         self.assertIn('--host auto', err.hint)
+        self.assertNotIn('hosts accepting', err.hint)
+        others = [Mock(id='build-box', accepts=['lane']), Mock(id='local', accepts=['agent'])]
+        with patch.object(placement.inventory, 'hosts', return_value=others):
+            self.assertIn('hosts accepting lane: build-box', placement._remedy(self.ctx, 'lane', 'role lane not accepted'))
 
     def test_explicit_placement_error_only_checks_requested_host(self):
         with patch('airship.inventory.get', return_value=HostConfig('build-box')), \

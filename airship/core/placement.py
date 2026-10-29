@@ -73,12 +73,19 @@ def fits(cap: Capacity, role: str, weight: str | None) -> str:
     return ""
 
 
-def _remedy(ctx, role):
-    return f"try --host auto for a host accepting {role}, stop a unit, or raise host slots"
+def _remedy(ctx, role, why=""):
+    if "not accepted" not in why:
+        return "try --host auto, stop a unit, or raise host slots"
+    try:
+        accepting = [h.id for h in inventory.hosts(ctx.cfg) if role in h.accepts]
+    except (errors.AirshipError, AttributeError):
+        accepting = []
+    where = f" (hosts accepting {role}: {', '.join(accepting)})" if accepting else ""
+    return f"try --host auto{where}"
 
 
 def _capacity_error(ctx, host, role, cap, why):
-    return errors.no_capacity(f"{host}: {why}", hint=_remedy(ctx, role),
+    return errors.no_capacity(f"{host}: {why}", hint=_remedy(ctx, role, why),
                               details={"host": host, "hosts": {host: why},
                                        "capacity": {host: cap.to_json()}})
 
@@ -102,7 +109,8 @@ def place(ctx, role: str, weight: str | None, *, want: str | None = None, prefer
         considered = list(pool.map(check, hosts))
     eligible = [(h, c) for h, c, why in considered if not why]
     if not eligible:
-        raise errors.no_capacity("; ".join(f"{h}: {why}" for h, _, why in considered), hint=_remedy(ctx, role),
+        raise errors.no_capacity("; ".join(f"{h}: {why}" for h, _, why in considered),
+                                 hint=_remedy(ctx, role, " ".join(why for _, _, why in considered)),
                                  details={"hosts": {h: why for h, _, why in considered},
                                           "capacity": {h: c.to_json() for h, c, _ in considered if c is not None}})
     return max(eligible, key=lambda pair: _score(pair[1], prefer, pair[0]))[0]

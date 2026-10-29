@@ -937,7 +937,7 @@ Dry run checks without writes. Schema: `airship schema queue`.
 `start --role ROLE` defaults to the local host, including framework lane-kind roles.
 Use `--host auto` for capacity-based placement, or `--host ID` for one destination.
 Forwarded launches stay on that destination and never reconsider unrelated hosts.
-A rejected placement names its host and suggests `--host auto` to find hosts accepting the role.
+A rejected placement names its host and suggests `--host auto`; when the host does not accept the role, the hint also lists the hosts that do.
 `no_capacity` details retain `hosts` (host-to-reason mapping) and add `capacity`
 (host-to-capacity mapping). Each capacity includes slot totals, heavy-slot totals,
 and `occupants:{units_by_role,reservations}`. Unit entries carry name, weight,

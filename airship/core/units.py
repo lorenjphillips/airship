@@ -970,7 +970,7 @@ def preflight(ctx, u) -> list[dict]:
         rows.append({"id": "slot", "level": "fail" if why else "pass",
                      "title": f"{u.host}: {why}" if why else f"slot available ({cap.used + cap.reserved}/{cap.slots} used)",
                      "detail": {"host": u.host, "capacity": cap.to_json()},
-                     "remedy": placement._remedy(ctx, u.role) if why else None})
+                     "remedy": placement._remedy(ctx, u.role, why) if why else None})
     except errors.AirshipError as exc:
         rows.append({"id": "slot", "level": "fail", "title": exc.message, "remedy": exc.hint})
     return rows
