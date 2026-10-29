@@ -54,14 +54,87 @@ class SnapshotScope(unittest.TestCase):
             root = Path(tmp)
             with mock.patch.object(bootstrap, "WATCHED", ()), mock.patch.object(bootstrap, "ORIGINAL_SOCKET_DIR", root):
                 before = bootstrap.snapshot()
-                socket = root / "airship-test"
+                for name in ("airship", "airship-custom", "airship-test"):
+                    with self.subTest(name=name):
+                        socket = root / name
+                        socket.touch()
+                        self.assertNotEqual(bootstrap.snapshot(), before)
+                        socket.unlink()
+                        self.assertEqual(bootstrap.snapshot(), before)
+
+    def test_independent_test_socket_lifecycle_does_not_affect_snapshot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            socket = root / "airship-test-0123456789abcdef"
+            with mock.patch.object(bootstrap, "WATCHED", ()), \
+                    mock.patch.object(bootstrap, "ORIGINAL_SOCKET_DIR", root):
+                before = bootstrap.snapshot()
                 socket.touch()
-                self.assertNotEqual(bootstrap.snapshot(), before)
+                self.assertEqual(bootstrap.snapshot(), before)
+                socket.write_text("changed metadata")
+                self.assertEqual(bootstrap.snapshot(), before)
                 socket.unlink()
                 self.assertEqual(bootstrap.snapshot(), before)
+            # Snapshot exclusion never authorizes access to another test's server.
+            with mock.patch.object(bootstrap, "PROTECTED", (root.resolve(),)):
+                with self.assertRaises(AssertionError):
+                    socket.touch()
+                with self.assertRaises(AssertionError):
+                    bootstrap._audit("subprocess.Popen", ("tmux",
+                        ["tmux", "-S", str(socket), "-N", "list-sessions"], None, {}))
 
 
 class NativeCommandGuard(unittest.TestCase):
+    def test_fd_relative_mutations_use_the_directory_instead_of_cwd(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            safe, protected = root / "safe", root / "protected"
+            safe.mkdir()
+            protected.mkdir()
+            safe_fd = os.open(safe, os.O_RDONLY)
+            protected_fd = os.open(protected, os.O_RDONLY)
+            self.addCleanup(os.close, safe_fd)
+            self.addCleanup(os.close, protected_fd)
+            with mock.patch.object(bootstrap, "PROTECTED", (protected,)):
+                for event, tail in (("os.remove", ()), ("os.rmdir", ()),
+                                    ("os.mkdir", (0o700,)), ("os.chmod", (0o700,)),
+                                    ("os.utime", (None, None))):
+                    with self.subTest(event=event):
+                        bootstrap._audit(event, ("child", *tail, safe_fd))
+                        with self.assertRaises(AssertionError):
+                            bootstrap._audit(event, ("child", *tail, protected_fd))
+                for event in ("os.rename", "os.link"):
+                    with self.subTest(event=event):
+                        bootstrap._audit(event, ("child", "other", safe_fd, safe_fd))
+                        for fds in ((protected_fd, safe_fd), (safe_fd, protected_fd)):
+                            with self.assertRaises(AssertionError):
+                                bootstrap._audit(event, ("child", "other", *fds))
+                # A protected cwd must not turn disposable fd-relative cleanup
+                # into an attempted mutation of the checkout.
+                with mock.patch.object(bootstrap, "PROTECTED", (Path.cwd().resolve(),)):
+                    bootstrap._audit("os.rmdir", ("child", safe_fd))
+                    bootstrap._audit("os.symlink", ("relative-target", str(safe / "link"), -1))
+                with self.assertRaises(AssertionError):
+                    bootstrap._audit("os.symlink", ("relative-target", str(protected / "link"), -1))
+
+    def test_child_cleanup_and_symlink_text_ignore_protected_cwd(self):
+        # The generated child guard must apply the same path rules as bootstrap.
+        script = '''import os, pathlib, tempfile
+with tempfile.TemporaryDirectory() as tmp:
+    root = pathlib.Path(tmp)
+    fd = os.open(root, os.O_RDONLY)
+    try:
+        os.mkdir("child", dir_fd=fd)
+        os.rmdir("child", dir_fd=fd)
+        os.symlink("relative-target", root / "link")
+    finally:
+        os.close(fd)
+'''
+        result = subprocess.run([sys.executable, "-c", script],
+                                cwd=Path(__file__).resolve().parents[1],
+                                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_cli_refuses_service_install_even_without_python_audit_hooks(self):
         # -I bypasses sitecustomize: the application guard must refuse BEFORE
         # writing definitions or calling any native manager, on either platform.

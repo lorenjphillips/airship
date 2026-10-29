@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import atexit
 import faulthandler
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -59,6 +60,11 @@ def snapshot():
         visit(p)
     if ORIGINAL_SOCKET_DIR.is_dir():
         for p in sorted(ORIGINAL_SOCKET_DIR.glob("airship*")):
+            # ASSUMED(airship-test-* names belong to independent disposable test servers.)
+            # Their lifecycle is not evidence of a write by this suite. Access
+            # to the entire original socket directory stays audit/native guarded.
+            if p.name.startswith("airship-test-"):
+                continue
             visit(p)
     return result
 
@@ -111,7 +117,7 @@ _native_profile = "(version 1)(allow default)" + "".join(
     for p in (*PROTECTED, NATIVE_GUARD))
 _native_profile += "".join("(deny process-exec (literal " + json.dumps(p) + "))"
                            for p in sorted(_native_runtime_paths))
-(_site / "sitecustomize.py").write_text('''import os, pathlib, shlex, shutil, subprocess, sys, tempfile
+(_site / "sitecustomize.py").write_text('''import fcntl, os, pathlib, shlex, shutil, subprocess, sys, tempfile
 protected = [pathlib.Path(p) for p in PROTECTED_PATHS]
 native_sandbox_active = os.environ.get("TEST_NATIVE_SANDBOX_ACTIVE") == "1"
 original_popen = subprocess.Popen
@@ -188,10 +194,23 @@ def guard(event, args):
             if any(p == root or root in p.parents for root in protected):
                 raise AssertionError("child attempted a real runtime write")
     if event in ("os.mkdir", "os.remove", "os.rmdir", "os.chmod", "os.utime", "os.rename", "os.symlink", "os.link"):
-        count = 2 if event in ("os.rename", "os.symlink", "os.link") else 1
-        for value in args[:count]:
+        if event in ("os.rename", "os.link"):
+            mutations = zip(args[:2], args[2:4])
+        elif event == "os.symlink":
+            mutations = [(args[1], args[2])]
+        else:
+            fd_index = 3 if event == "os.utime" else 2 if event in ("os.mkdir", "os.chmod") else 1
+            mutations = [(args[0], args[fd_index])]
+        for value, dir_fd in mutations:
             if isinstance(value, (str, bytes)):
-                p = pathlib.Path(os.fsdecode(value)).resolve()
+                p = pathlib.Path(os.fsdecode(value))
+                if not p.is_absolute() and dir_fd is not None and dir_fd != -1:
+                    if sys.platform == "darwin":
+                        parent = os.fsdecode(fcntl.fcntl(dir_fd, fcntl.F_GETPATH, bytes(1024)).split(bytes(1), 1)[0])
+                    else:
+                        parent = os.readlink(f"/proc/self/fd/{dir_fd}")
+                    p = pathlib.Path(parent) / p
+                p = p.resolve()
                 if any(p == root or root in p.parents for root in protected):
                     raise AssertionError("child attempted a real runtime mutation")
 sys.addaudithook(guard)
@@ -225,10 +244,19 @@ _tmux = shutil.which("tmux")
 _sockets = set()
 
 
-def _protected(path):
+def _protected(path, dir_fd=None):
     if not isinstance(path, (str, bytes, os.PathLike)):
         return False
-    p = Path(os.fsdecode(path)).resolve()
+    p = Path(os.fsdecode(path))
+    if not p.is_absolute() and dir_fd is not None and dir_fd != -1:
+        # shutil's fd-relative cleanup must be checked against its directory,
+        # rather than the checkout's cwd (which can itself be protected).
+        if sys.platform == "darwin":
+            parent = os.fsdecode(fcntl.fcntl(dir_fd, fcntl.F_GETPATH, b"\0" * 1024).split(b"\0", 1)[0])
+        else:
+            parent = os.readlink(f"/proc/self/fd/{dir_fd}")
+        p = Path(parent) / p
+    p = p.resolve()
     return any(p == root or root in p.parents for root in PROTECTED)
 
 
@@ -241,8 +269,15 @@ def _audit(event, args):
                 raise AssertionError("test attempted to write a real runtime or socket directory")
     elif event in ("os.mkdir", "os.remove", "os.rmdir", "os.chmod", "os.utime",
                    "os.rename", "os.symlink", "os.link"):
-        count = 2 if event in ("os.rename", "os.symlink", "os.link") else 1
-        if any(_protected(p) for p in args[:count]):
+        if event in ("os.rename", "os.link"):
+            mutations = zip(args[:2], args[2:4])
+        elif event == "os.symlink":
+            # The source is link text, not a path being mutated in cwd.
+            mutations = [(args[1], args[2])]
+        else:
+            fd_index = 3 if event == "os.utime" else 2 if event in ("os.mkdir", "os.chmod") else 1
+            mutations = [(args[0], args[fd_index])]
+        if any(_protected(p, fd) for p, fd in mutations):
             raise AssertionError("test attempted to modify a real runtime or socket directory")
     elif event == "subprocess.Popen":
         executable, argv, cwd, env = args

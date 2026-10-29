@@ -20,6 +20,11 @@ sidecars and the global runtime config may change independently while tests run.
 global config is never read by this guard and remains protected by Python audit and native
 write guards; its metadata is not evidence of a test write. Airship skill/plugin paths,
 settings and real airship sockets remain in the final snapshot check.
+Sockets named `airship-test-*` are excluded from that snapshot because independent
+test runs can create or remove them concurrently. The entire original socket directory,
+including those test sockets, remains protected against test access and native writes.
+Python mutation checks resolve directory-fd-relative paths against that directory,
+so disposable cleanup works even when the checkout is inside a protected tree.
 
 ---
 
