@@ -41,6 +41,38 @@ CARRY_STRATEGIES = ("resume", "handoff", "fresh")
 BLOCKING_SCREEN_KINDS = ("login", "trust", "picker", "permission")
 
 
+def _trust_root(cwd: str) -> str:
+    """Resolve native folder trust for a checkout, including linked worktrees.
+
+    Native trust follows .git/worktrees/<id> back to the main checkout, rather
+    than trusting the linked checkout's top level. Do not follow an unrelated
+    gitdir pointer: both administrative links must agree with this checkout.
+    """
+    directory = Path(os.path.realpath(cwd))
+    try:
+        for root in (directory, *directory.parents):
+            marker = root / ".git"
+            if marker.is_symlink():
+                return str(directory)
+            if marker.is_dir() and (marker / "HEAD").is_file():
+                return str(root)
+            if not marker.is_file():
+                continue
+            pointer = marker.read_text().strip()
+            if not pointer.startswith("gitdir:"):
+                return str(directory)
+            gitdir = (root / pointer[7:].strip()).resolve()
+            common = (gitdir / (gitdir / "commondir").read_text().strip()).resolve()
+            backlink = (gitdir / (gitdir / "gitdir").read_text().strip()).resolve()
+            if (gitdir.parent == common / "worktrees" and backlink == marker
+                    and common.name == ".git" and (common / "HEAD").is_file()):
+                return str(common.parent)
+            return str(directory)
+    except (OSError, ValueError, RuntimeError):
+        pass
+    return str(directory)
+
+
 @dataclass(slots=True, frozen=True)
 class RuntimeCaps(JsonMixin):
     hooks: bool                  # native hooks drive state

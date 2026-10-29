@@ -298,7 +298,10 @@ exec resume: claude -p --output-format stream-json --verbose --resume <sid> <per
 
 **Folder trust.** Before a TUI launch in a directory airship chose (its worktree, `--cwd` given to
 `start`, or a move destination), the adapter sets `projects[<realpath>].hasTrustDialogAccepted = true`
-in `~/.claude.json`. It writes atomically under a lock, only if the flag isn't already set, and records
+in `~/.claude.json`. The key is the repository root for a regular checkout; for a linked git
+worktree it is the main checkout root (the parent of the shared `.git` directory), including
+when launching from a subdirectory or through a symlink. Outside git it is the launch directory.
+It writes atomically under a lock, only if the flag isn't already set, and records
 the entry (with its previous value) in `$AIRSHIP_HOME/install.json` so that `uninstall` can reverse it
 (`config.md` §8.1). Adopted panes are never pre-trusted.
 
@@ -315,7 +318,7 @@ TUI, fresh:
 codex -c developer_instructions=<toml string of brief.md> [-m <model>] [-c model_reasoning_effort=<e>]
       -c check_for_update_on_startup=false
       [-c model_context_window=<W> -c model_auto_compact_token_limit=<C>]
-      [-c 'projects."<cwd>".trust_level="trusted"']      # only when probe()["trust_override"]
+      [-c 'projects."<trust-root>".trust_level="trusted"'] # only when probe()["trust_override"]
       <permission argv> [<prompt>]
 ```
 TUI, resume: the same flags, then `-c tui.resume_cwd="current" resume <sid> [<prompt>]`. With no prompt
@@ -351,7 +354,17 @@ def size_window(m: ModelInfo | None, lim: int) -> tuple[int, int]:
 The fallback base 272 000 is used only when the roster has no entry, and it is reported as
 `window_source: "assumed"`.
 
-**Trust.** When `trust_override` isn't supported, Codex's trust prompt surfaces as
+**Trust.** The override names Codex's detected repository trust root, following its native
+`resolve_root_git_project_for_trust` resolver (`codex-rs/git-utils/src/trust.rs`). For a normal
+checkout this is the checkout root. For a linked git worktree with a shared `.git` directory,
+this is the main checkout root (the shared git directory's parent), not the linked checkout's
+top level or its per-worktree administrative directory. Both adapters resolve the `.git`
+pointer and `commondir` relative to their containing directories and verify the administrative
+backlink before selecting the main checkout. A broken or unrelated pointer falls back to the
+real launch directory. Non-git directories use that directory too. Resolution stays inside
+`airship/runtimes/`; it does not change the launch cwd or session/transcript paths.
+
+When `trust_override` isn't supported, Codex's trust prompt surfaces as
 `blocked.kind = "trust"` (§6.3), and the remedy is `codex` run once in that directory. Airship never
 writes `config.toml`.
 

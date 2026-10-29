@@ -11,7 +11,7 @@ from pathlib import Path
 
 from ... import paths, store
 from ...model import LaunchSpec
-from ..base import _json, _tail
+from ..base import _json, _tail, _trust_root
 
 
 def _root():
@@ -74,7 +74,7 @@ def trust_folder(path: str) -> dict:
     # CLAUDE_CONFIG_DIR follows the CLI's custom-home convention.
     root = _root()
     file = Path(str(root) + ".json") if os.environ.get("CLAUDE_CONFIG_DIR") else Path.home() / ".claude.json"
-    key = os.path.realpath(path)
+    key = _trust_root(path)
     with store.locked(store.lock_path(file)):
         for _ in range(3):
             try:

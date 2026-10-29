@@ -570,12 +570,15 @@ Everything airship owns lives under `AIRSHIP_HOME`, with the exceptions below. E
 **Never written:** `~/.claude/settings.json` (hooks are passed per session with `--settings <unit dir>/settings.json`), `~/.codex/config.toml` (overrides are passed as `-c` flags), `~/.ssh/config`, shell rc files, the user's default tmux server (read-only unless a pane is adopted; see `tmux-and-decisions.md`), anything needing sudo. `doctor` reports what an admin must do instead, for example `loginctl enable-linger`.
 
 `~/.claude.json` writes are a read-modify-write of the `projects` key only. If the file's mtime changes during the write, airship re-reads and retries up to 3 times. A file it cannot parse is never rewritten; the start then reports `blocked.kind: "trust"` instead.
+The recorded project key follows native folder trust: the repository root, or the main
+checkout root for a linked worktree sharing its `.git` directory. Outside git it is the
+real launch directory. See `runtimes.md` §3.2–3.3.
 
 `install.json`:
 ```json
 {"version": 1, "host": "box-a", "outside": [
   {"kind": "launchd", "path": "~/Library/LaunchAgents/party.airship.tick.plist", "label": "party.airship.tick", "written_at": 1792000000},
-  {"kind": "claude_trust", "path": "~/.claude.json", "key": "/home/you/.airship/worktrees/app/fix-login", "previous": null},
+  {"kind": "claude_trust", "path": "~/.claude.json", "key": "/path/to/project", "previous": null},
   {"kind": "skill", "path": "~/.claude/skills/airship", "digest": "sha256:…"},
   {"kind": "symlink", "path": "~/.local/bin/airship", "target": "~/.airship/bin/airship"}]}
 ```

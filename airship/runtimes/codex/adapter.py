@@ -331,7 +331,7 @@ class Codex:
             if not model:
                 notes.append("window_source: assumed")
         if self.probe().get("trust_override"):
-            argv += ["-c", "projects." + json.dumps(os.path.realpath(spec.cwd)) + '.trust_level="trusted"']
+            argv += ["-c", "projects." + json.dumps(_common._trust_root(spec.cwd)) + '.trust_level="trusted"']
         permission_mode = "exec_resume" if spec.mode == "exec" and resuming else spec.mode
         if spec.env.get("AIRSHIP_ACCESS", "write") == "read":
             argv += ["-c", 'sandbox_mode="read-only"', "-c",
