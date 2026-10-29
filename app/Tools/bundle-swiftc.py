@@ -42,8 +42,11 @@ for source in dict.fromkeys(inputs(arguments)):
     write_changed(overlay, json.dumps({
         "version": 0,
         "use-external-names": False,
-        "roots": [{"type": "file", "name": str(source.resolve()),
-                   "external-contents": str(mapped.resolve())}],
+        # Swift may retain a lexical /tmp path while resolve() follows /private/tmp.
+        # Cover both spellings so an alias cannot bypass the accessor replacement.
+        "roots": [{"type": "file", "name": name,
+                   "external-contents": str(mapped.resolve())}
+                  for name in dict.fromkeys((str(source.absolute()), str(source.resolve())))],
     }))
     arguments += ["-vfsoverlay", str(overlay)]
 
