@@ -103,7 +103,9 @@ struct DecisionCard: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
-                if decision.isDeliveryUnknown {
+                if decision.isDeliveryUnknown && decision.delivery_pending == true {
+                    Text("Confirming answer…").textStyle(.small).foregroundStyle(P.text2)
+                } else if decision.isDeliveryUnknown {
                     Text("Answer delivery unknown").textStyle(.bodyMedium).foregroundStyle(P.warnFg)
                     Text("Check Terminal before continuing. This answer will never be sent again automatically.")
                         .textStyle(.small).foregroundStyle(P.text2).fixedSize(horizontal: false, vertical: true)

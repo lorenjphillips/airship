@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import secrets
 import hashlib
+import time
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .. import errors, paths, runtimes, store, util
@@ -15,6 +17,8 @@ if TYPE_CHECKING:
     from ..context import Ctx
 
 OUTBOX_MAX = 20
+_ANSWER_GRACE = 10
+_ATTEMPT_IDENTITY = ("runtime", "socket", "pane_id", "pane_pid", "started", "launch_id", "session_id")
 _REASONS = {"not running": "not_running", "moving": "unit_moving", "refreshing": "refreshing",
             "dialog open": "dialog_open", "busy": "busy", "draft in input": "draft_in_input",
             "starting": "starting"}
@@ -124,6 +128,114 @@ def revert(unit: str, claim: dict) -> None:
     _release(unit, claim)
 
 
+def _record_answer_attempt(u, st, text, claimed, t0):
+    attempt = {"at": t0, "token": claimed["token"], "text": text,
+               "identity": {k: st.get(k) for k in _ATTEMPT_IDENTITY},
+               "received": st.get("received", 0)}
+    rt = runtimes.get(u.runtime)
+    path = rt.transcript(u.session_id, u.dir) if u.session_id else None
+    if path:
+        attempt["transcript"] = path
+        try:
+            stat = Path(path).stat()
+            attempt.update(offset=stat.st_size, file_id=[stat.st_dev, stat.st_ino])
+        except OSError:
+            pass
+    with decisions._lock():
+        for old in claimed["decisions"]:
+            d = decisions.get(old.id)
+            if d.status == "delivery_unknown":
+                d.delivery_attempt = attempt
+                decisions._write(d)
+    claimed["answer_attempt"] = attempt
+
+
+def _answer_transcript_receipt(rt, st, attempt):
+    """Only native user events, parsed by the adapter, can confirm exact text."""
+    from ..runtimes.transcript import scan_records
+    sid = attempt["identity"].get("session_id")
+    if not sid:
+        return False
+    path = attempt.get("transcript") or rt.transcript(sid, st.get("dir", ""))
+    if not path or path.endswith(".zst"):
+        return False
+    try:
+        stat = Path(path).stat()
+        identity = [stat.st_dev, stat.st_ino]
+        offset = attempt.get("offset", 0) if attempt.get("file_id") == identity else 0
+        if stat.st_size < offset:
+            offset = 0
+        attempt.update(transcript=path, file_id=identity, offset=offset)
+        parser = rt.transcript_parser(sid)
+        for begin, end, record in scan_records(path, offset, deadline=time.monotonic() + .1):
+            attempt["offset"] = end
+            if record:
+                for event in parser.feed(record, begin):
+                    if (event.get("kind") == "user" and event.get("text") == attempt["text"]
+                            and event.get("ts", 0) >= attempt["at"] - 1):
+                        return True
+    except (OSError, ValueError, TypeError, KeyError):
+        pass
+    return False
+
+
+def _reconcile_answers(name=None, *, prompt=None):
+    """Observe fenced attempts without claiming input or emitting any keys."""
+    ds = [d for d in decisions._all() if d.status == "delivery_unknown" and d.delivery_attempt
+          and (name is None or d.asker.get("unit") == name)]
+    confirmed = []
+    # A batch has one native receipt and one saved attempt, even for several answers.
+    batches = {}
+    for d in ds:
+        batches.setdefault((d.asker["unit"], d.delivery_attempt["token"]), []).append(d)
+    for (unit, token), batch in batches.items():
+        with store.locked(store.lock_path(paths.unit_state(unit))):
+            st = state.get(unit) or {}
+            attempt = dict(batch[0].delivery_attempt)
+            if not st or any(st.get(k) != v for k, v in attempt["identity"].items()):
+                continue
+            rt = runtimes.get(st["runtime"])
+            received = prompt == attempt["text"] if prompt is not None else False
+            if not received and prompt is None and (st.get("input_attempt") or {}).get("token") == token:
+                # Later native sends replace this token. An unrelated hook prompt
+                # cannot lend its timestamp to an older uncertain answer.
+                hook_matches = (st.get("submitted_at", 0) < attempt["at"] or
+                                st.get("submitted_prompt") in (None, attempt["text"]))
+                if hook_matches:
+                    try:
+                        u = _unit(unit)
+                        server, _ = _view(u)
+                        received = rt.submitted(server, u.pane_id, {**st, "received": attempt["received"]}, attempt["at"])
+                    except (errors.AirshipError, OSError):
+                        pass
+            received = received or _answer_transcript_receipt(rt, st, attempt)
+            with decisions._lock():
+                current = [decisions.get(d.id) for d in batch]
+                current = [d for d in current if d.status == "delivery_unknown" and
+                           (d.delivery_attempt or {}).get("token") == token]
+                if received:
+                    decisions._confirm(current)
+                    confirmed.extend(d.id for d in current)
+                else:
+                    for d in current:
+                        d.delivery_attempt = attempt
+                        decisions._write(d)
+    return confirmed
+
+
+def _await_answer_confirmation(name, claimed):
+    attempt = claimed.get("answer_attempt")
+    if not attempt:
+        return []
+    end = util.monotonic() + max(0, attempt["at"] + _ANSWER_GRACE - util.now_f())
+    while True:
+        _reconcile_answers(name)
+        ids = [d.id for d in claimed["decisions"] if decisions.get(d.id).delivered]
+        if len(ids) == len(claimed["decisions"]) or util.monotonic() >= end:
+            return ids
+        util.sleep(min(.1, end - util.monotonic()))
+
+
 def _emit(u, text, claimed, *, internal=False, draft=False):
     # Do not hold the state lock during submit confirmation: hooks write submitted_at.
     with store.locked(store.lock_path(paths.unit_state(u.name))):
@@ -140,6 +252,9 @@ def _emit(u, text, claimed, *, internal=False, draft=False):
         why = _gate(u, pv, st, internal=internal)
         if why:
             raise errors.not_ready(why, _REASONS.get(why, "busy"))
+        # Consume any late acknowledgement before a new input supersedes its
+        # adapter signal. Exact transcript receipts remain eligible afterwards.
+        _reconcile_answers(u.name)
         outbox = st.get("outbox") or []
         if not internal and not claimed.get("decisions") and decisions.pending_answers(u.name):
             raise errors.not_ready("pending answers take priority", "busy")
@@ -157,6 +272,10 @@ def _emit(u, text, claimed, *, internal=False, draft=False):
                 state.update(u.name, attachment_receipts=((st.get('attachment_receipts') or []) + [receipt])[-200:])
             text = native
         t0 = util.now_f()
+        if not draft:
+            if claimed.get("decisions"):
+                _record_answer_attempt(u, st, text, claimed, t0)
+            state.update(u.name, input_attempt={"token": claimed["token"], "at": t0})
     # The claim fences lifecycle changes while native hooks acquire the state lock.
     if draft:
         server.send_text(u.pane_id, text, paste=True, enter=False)
@@ -281,16 +400,20 @@ def deliver_answers(name: str, ds: list) -> list[str]:
     except errors.AirshipError as e:
         if claimed:
             claimed["error"] = e.to_json()
-            revert(name, claimed)
+            decisions._revert(claimed.get("decisions", []), input_attempted=claimed.get("input_attempted", False),
+                              error=claimed["error"])
+            if claimed.get("input_attempted"):
+                return _await_answer_confirmation(name, claimed)
         util.log(f"answer delivery {name}: {e.code}: {e.message}")
         return []
     except Exception as e:
         if claimed:
             claimed["error"] = errors.internal("native answer delivery failed").to_json()
-            revert(name, claimed)
+            decisions._revert(claimed.get("decisions", []), input_attempted=claimed.get("input_attempted", False),
+                              error=claimed["error"])
             if claimed.get("input_attempted"):
                 util.log(f"answer delivery {name}: {type(e).__name__}")
-                return []
+                return _await_answer_confirmation(name, claimed)
         raise
     finally:
         if claimed:

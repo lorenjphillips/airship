@@ -207,6 +207,10 @@
           ],
           "description": "Typed operator action, created by host propose."
         },
+        "delivery_pending": {
+          "type": "boolean",
+          "description": "True during the bounded native confirmation grace; answering remains disabled and the recovery hint is deferred."
+        },
         "delivery_hint": {
           "type": [
             "string",

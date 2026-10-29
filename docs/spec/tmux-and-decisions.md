@@ -327,15 +327,17 @@ airship answer --accept-all [--ids ID,…] [--asker A] [--host H|all] [--operato
 
 **Exactly once.** `delivery.claim(unit)` runs under `decisions/.lock`.
 1. It selects answered, undelivered decisions under the unit input claim and decisions lock. Native sends persist `delivery_unknown` and `delivered:false` with attempt channel/time **before** emitting.
-2. Confirmed submission becomes `answered`, `delivered:true`. Any error after attempted input, or process death, leaves uncertainty fenced from every later channel. Only a failure before input may restore pending delivery. No Return or answer is retried after uncertainty.
+2. Confirmed submission becomes `answered`, `delivered:true`. Any error after attempted input, or process death, leaves uncertainty fenced from every later input channel. Only a failure before input may restore pending delivery. No Return or answer is retried after uncertainty. Before input, a host-local attempt receipt records the exact native text (including a whole batch), timestamp, input token, runtime, pane/socket/process, launch/start and session identity, plus a transcript offset when available.
 3. Hooks still mark delivered before writing stdout and cannot claim uncertain records.
-4. Unknown answers remain visible in default `decisions ls` and status, with a Check Terminal hint. Re-answer and waited get exit 5 `decision_delivery_unknown`. Operator-only `decisions resolve <id> --operator` closes the record as `resolved` without typing or asserting delivery. Accept-all excludes unknown records.
+4. The answer command observes late confirmation within a total 10-second grace from attempted input, including the adapter's own wait. While grace is open, public `delivery_pending:true` suppresses the Check Terminal hint and clients show “Confirming answer…” with answers disabled. If still unconfirmed at return, `answer` succeeds with `delivery:"unconfirmed"`; this acknowledges the saved operator answer without falsely reporting failure or confirmed delivery. Unknown answers remain visible in default `decisions ls` and status with the Check Terminal hint after grace. Re-answer and waited get exit 5 `decision_delivery_unknown`. Operator-only `decisions resolve <id> --operator` closes the record as `resolved` without typing or asserting delivery. Accept-all excludes unknown records.
+5. Both ticks, status, decision reads and submit hooks reconcile uncertainty without input. The original unit and session identity must still match. A submit hook with exact native text, a native transcript user event with exact whole text and a timestamp at or after the attempt (allowing one second for native timestamp precision), or the adapter's existing submit signal confirms delivery. The generic adapter signal is eligible only until another native input attempt supersedes the saved token; an unrelated hook prompt cannot confirm an old answer. Exact transcript evidence remains eligible after later input. Partial, stale, assistant, different-text and different-session events do not confirm. Resolved records stay closed. Confirmation clears the hint/error and removes the decision from status attention items, so app cards clear on the next frame. Legacy unknown records without a saved attempt remain fenced for explicit resolution.
 
 **Transport rules** (`Runtime.send` and `Runtime.submitted`, runtimes.md §10, which owns them):
 - **All typed text**, single- or multi-line: `load-buffer` from stdin and `paste-buffer -p -d` (bracketed paste, so newlines don't submit), wait 0.4 s (Claude) or 0.6 s (Codex), then `Enter`.
 - **Post-check, within 5 s:** the runtime confirms the submit (Claude: UserPromptSubmit after t0; Codex: the input box is empty and a turn started).
   - If it isn't confirmed, log `not_submitted`; never send another `Enter`, which might act on a new dialog.
     airship never clears what is in the box.
+- Decision answers additionally observe the bounded grace above, and later reconcile runtime evidence. Observation never repeats a paste or Enter.
 - **Hook channels** carry the text as JSON strings, unchanged.
 
 **Outside callers.** The answer reaches an external asker only through polling:
@@ -581,7 +583,7 @@ airship/core/notify.py     events.jsonl, dedupe, channels, app_seen
 - `answer` from a managed pane exits 6 `operator_only`, including through `env -u TMUX -u AIRSHIP_UNIT` (the ancestry rule). An external caller without `--operator` exits 2.
 - **Byte-exact delivery** in the stub's received log over all four channels, including a multi-line answer through bracketed paste.
 - **Concurrency:** the Stop hook, the fast tick and `answer` race on one unit, and every answer is delivered exactly once.
-- A post-check failure or lost native acknowledgement leaves `delivery_unknown`; tick, hooks and re-answer never replay it. Explicit resolution sends no input.
+- A delayed submit confirmation reconciles within the answer wait or later through hooks, both ticks and status. A missing receipt stays `delivery_unknown`; tick, hooks and re-answer never replay it. Explicit resolution sends no input. Replaced units and unrelated input cannot confirm old attempts.
 - An external `ask --as nightly` then `decisions get --wait` round-trips, and no pane receives the text.
 - Answering a `moving` decision exits 5.
 

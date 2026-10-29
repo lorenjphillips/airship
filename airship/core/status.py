@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING
 from .. import VERSION, errors, inventory, paths, store, transport, util, runtimes
 from ..host import platform, server, tmux
 from ..model import Activity, Observation, Unit, PERMISSION_LABELS, PERMISSION_MODES
-from . import attachments, state, units, history, decisions, others, placement, models
+from . import attachments, state, units, history, decisions, delivery, others, placement, models
 from .activity import Poll, unit_activity
 
 if TYPE_CHECKING:
@@ -145,6 +145,8 @@ def host_status(ctx, brief: bool = False) -> dict:
             "permissions": _permission_status(ctx)}
     if brief:
         return host
+    if not ctx.dry_run:
+        delivery._reconcile_answers()
     opened = decisions.open_()
     rows = {(r.socket, r.pane_id): r for r in poll.rows()}
     unit_rows = []

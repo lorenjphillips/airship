@@ -910,13 +910,13 @@ Dry run checks without writes. Schema: `airship schema queue`.
 
 **`answer <id>`** — operator only.
 - Exactly one of `--text T`, `--accept` (the recommendation, verbatim) or `--choose N` (option N, verbatim). External callers must pass `--operator`. Without a host, the id is looked up locally, then across hosts; found on two hosts: 9 `ambiguous`.
-- Unknown native delivery: 5 `decision_delivery_unknown`; check Terminal and explicitly resolve, never retry input.
+- Re-answering an unknown native delivery: 5 `decision_delivery_unknown`; check Terminal and explicitly resolve, never retry input. Reads reconcile late runtime evidence first.
 - Already answered: 6 `already_answered` (follow up with `send`). `moving` decision: 5 `decision_moving` (retry after the move; the app queues it).
-- After the record is written, delivery is tried once at once (`tmux-and-decisions.md` §3.5). `data`: `{decision, delivery:"sent"|"queued"|"poll", reason}` (`queued`: a later channel delivers it; `reason` says why it wasn't sent now).
+- After the record is written, delivery is tried once at once (`tmux-and-decisions.md` §3.5). `data`: `{decision, delivery:"sent"|"queued"|"poll"|"unconfirmed", reason}` (`queued`: a later channel delivers it; `reason` says why it wasn't sent now). After attempted input, the command observes confirmation for a total grace of up to 10 seconds from the attempt, including the adapter's submit wait. A confirmed answer returns `sent`. Otherwise it succeeds with `unconfirmed`: the answer is saved, input may have landed, and it will never be typed or submitted again. This is an acknowledgement of the saved answer, not an assertion of delivery or a failure inviting a retry. Later evidence can still reconcile it.
 
 **`decisions resolve <id> --operator`** closes a `delivery_unknown` record as `resolved` after the operator checks Terminal. It sends no input, retains the answer and uncertainty, and never claims confirmed delivery. Repeating it succeeds without changes; other states exit 5 `decision_not_unknown`. Agents exit 6 `operator_only`; missing `--operator` exits 2. `data`: `{decision}`.
 
-`decisions ls` defaults to open attention items, including `moving` and `delivery_unknown`; `--status delivery_unknown|resolved|answered|all` filters explicitly. Status includes uncertain records until resolved. `decisions get --wait` returns 5 `decision_delivery_unknown` immediately for uncertainty, with the decision and recovery hint; resolved records return without changing delivery.
+`decisions ls` defaults to open attention items, including `moving` and `delivery_unknown`; `--status delivery_unknown|resolved|answered|all` filters explicitly. Status includes uncertain records until confirmed or resolved. Answer, decision reads, both ticks and submit hooks reconcile late evidence against the original attempt. `decisions get --wait` returns 5 `decision_delivery_unknown` for remaining uncertainty, with the decision and recovery hint; resolved records return without changing delivery.
 
 **`answer --accept-all`** — accept the recommendation on every open decision (uncertain deliveries are excluded) on the target hosts, or only `--ids`, or only one `--asker`. `data`: `{answered:[id], skipped:[{id, reason}]}`; exit 8 if some failed.
 
@@ -1122,7 +1122,7 @@ and picker screen text contains only matching dialog lines, never an arbitrary s
 
 - `asker` = `{kind:"unit", unit}`, `{kind:"external", label, caller_host, via_unit}` (`via_unit` is set when a plain agent asked with `--as`), or `{kind:"core", label}` (core's own decisions, e.g. move reconciliation).
 - `status` ∈ `open answered moving delivery_unknown resolved`. `delivery` (how the answer will reach the asker) ∈ `pane poll`. `delivered_via` (which channel did) ∈ `send hook_stop hook_session_start tick poll`.
-- `delivery_unknown` means native input may have arrived; `delivered:false` never authorizes replay. `delivery_hint` directs the operator to Terminal, `delivery_error` optionally retains the cause, and `delivered_at`/`delivered_via` describe the attempted native send. Confirmation changes the record to `answered` with `delivered:true`. `resolved_at` records explicit closure without delivery confirmation.
+- `delivery_unknown` means native input may have arrived; `delivered:false` never authorizes replay. Optional `delivery_pending:true` means the 10-second observation grace is still open; clients show “Confirming answer…” and disable answering. After grace, `delivery_hint` directs the operator to Terminal. `delivery_error` optionally retains the cause, and `delivered_at`/`delivered_via` describe the attempted native send. Late confirmation changes the record to `answered` with `delivered:true`, clears uncertainty metadata, and removes it from status attention cards. `resolved_at` records explicit closure without delivery confirmation. Host-local `delivery_attempt` bookkeeping is not part of the public decision shape.
 - `answered_by` = `{kind:"operator", client:"app|cli", host, tty?, ssh_client?}`.
 
 **history**

@@ -454,6 +454,7 @@ struct Decision: Codable, Equatable, Identifiable {
     var context: String?
     var answer: String?
     var delivery_hint: String?
+    var delivery_pending: Bool?
     var asker_live: Bool?
     var age_s: Double?
     var action: HostAction?

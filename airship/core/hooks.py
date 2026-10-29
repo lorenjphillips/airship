@@ -71,7 +71,9 @@ def handle(runtime: str, event: str, payload: dict) -> dict | None:
             elif normalized == "stop":
                 result = refresh.on_stop(name, data)
             elif normalized == "prompt_submit":
-                state.update(name, state="working", notify_type="", submitted_at=util.now_f(), blocked=None, idle_since=None)
+                state.update(name, state="working", notify_type="", submitted_at=util.now_f(),
+                             submitted_prompt=data.get("prompt"), blocked=None, idle_since=None)
+                delivery._reconcile_answers(name, prompt=data.get("prompt"))
                 notify._clear(f"blocked:{name}:")
             elif normalized == "notification":
                 kind = data.get("notify_type") or data.get("notification_type") or ""

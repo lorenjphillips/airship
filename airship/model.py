@@ -412,6 +412,8 @@ class Decision(JsonMixin):
     delivery_error: dict[str, Any] | None = None
     delivery_hint: str | None = None
     resolved_at: int | None = None
+    delivery_attempt: dict[str, Any] | None = None
+    delivery_pending: bool = False
 
 
 @dataclass(slots=True)

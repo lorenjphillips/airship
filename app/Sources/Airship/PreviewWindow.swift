@@ -232,6 +232,12 @@ import AppKit
                 s.frames[host]?.decisions = [d]
                 ShellState.shared.selection = .decision(id: d.id ?? "")
             }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "decision-confirming", kind: .window, note: "An attempted answer waits for confirmation with answering disabled", prepare: { s in
+                guard let host = s.hosts.first, var d = s.frames[host]?.decisions?.first else { return }
+                d.status = "delivery_unknown"; d.answer = "Proceed once"; d.delivery_pending = true
+                s.frames[host]?.decisions = [d]
+                ShellState.shared.selection = .decision(id: d.id ?? "")
+            }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "main-numbers", kind: .window, note: "⌘ held: number caps on the first nine units", prepare: { $0.showNumbers = true }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "main-stale", kind: .window, note: "status feed down: Reconnecting… in the sidebar, rows keep their last state", prepare: { $0.feedUp = false }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "main-evacuate", kind: .window, note: "the evacuate offer above the inbox", prepare: { $0.evacuateOffer = "Battery at 15% or less" }) { s in AnyView(RootView().environment(s)) },

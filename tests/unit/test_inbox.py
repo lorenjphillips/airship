@@ -16,7 +16,7 @@ from unittest import mock
 
 from airship import config, errors, paths, runtimes, store, util
 from airship.context import Ctx
-from airship.core import decisions, delivery, hooks, models, notify, permissions, policy, refresh, state, tick
+from airship.core import decisions, delivery, hooks, models, notify, permissions, policy, refresh, state, status, tick
 from airship.framework.model import Framework, TickCheck, TierLevel
 from airship.model import Caps, Caller, HostConfig, Observation, Unit
 from airship.runtimes.base import ModelInfo, RuntimeCaps
@@ -268,6 +268,16 @@ class TestDecisions(InboxCase):
 
 
 class TestDelivery(InboxCase):
+    def test_answer_confirms_after_original_submit_deadline(self):
+        d = self.ask()
+        before = self.clock.time()
+        with mock.patch.object(self.rt, "submitted", side_effect=lambda *args: self.clock.time() >= before + 6):
+            result = decisions.answer(self.ctx, d.id, text="  late answer λ", operator=True)
+        self.assertEqual(result["delivery"], "sent")
+        self.assertTrue(decisions.get(d.id).delivered)
+        self.assertEqual(self.server.sent, [(self.u.pane_id, decisions.answer_message(decisions.get(d.id)))])
+        self.assertEqual(self.server.keys, [])
+
     def test_gate_order_and_draft(self):
         _, pv = delivery._view(self.u)
         self.assertEqual(delivery.ready(self.u, pv), "")
@@ -366,7 +376,7 @@ class TestDelivery(InboxCase):
         def lost_ack(*args):
             send(*args)
             raise errors.internal("native input acknowledgement lost")
-        with mock.patch.object(self.rt, "send", side_effect=lost_ack):
+        with mock.patch.object(self.rt, "send", side_effect=lost_ack), mock.patch.object(self.rt, "submitted", return_value=False):
             self.assertEqual(delivery.deliver_answers("planner", [d]), [])
         delivery.deliver_answers("planner", [d])
         self.assertEqual(len(self.server.sent), 1)
@@ -378,7 +388,7 @@ class TestDelivery(InboxCase):
         def lost_ack(*args):
             send(*args)
             raise OSError("input acknowledgement lost")
-        with mock.patch.object(self.rt, "send", side_effect=lost_ack):
+        with mock.patch.object(self.rt, "send", side_effect=lost_ack), mock.patch.object(self.rt, "submitted", return_value=False):
             self.assertEqual(delivery.deliver_answers("planner", ds), [])
         self.clock.advance(121)
         self.assertTrue(all(decisions.get(d.id).status == "delivery_unknown" for d in ds))
@@ -406,6 +416,7 @@ class TestDelivery(InboxCase):
         self.assertEqual(delivery.deliver_answers("planner", [d]), [d.id])
 
     def test_operator_resolves_unknown_without_replaying_or_claiming_delivery(self):
+        self.patch("tests.fakes.runtime.FakeRuntime.submitted", return_value=False)
         d = self.answered()
         with mock.patch.object(self.rt, "submitted", return_value=False):
             delivery.deliver_answers("planner", [d])
@@ -557,6 +568,144 @@ class TestDelivery(InboxCase):
             self.assertError("dialog_unconfirmed", delivery.cmd_dialog, self.ctx, args)
             self.assertError("dialog_unconfirmed", delivery.cmd_dialog, self.ctx, args)
             keys.assert_called_once_with(self.u.pane_id, "Enter")
+
+
+class TestLateAnswers(InboxCase):
+    def setUp(self):
+        super().setUp()
+        self.confirmation = mock.patch.object(self.rt, "submitted", return_value=False)
+        self.confirmed = self.confirmation.start()
+        self.addCleanup(self.confirmation.stop)
+
+    def uncertain(self):
+        d = self.ask()
+        result = decisions.answer(self.ctx, d.id, text="  answer λ\nsecond line", operator=True)
+        self.assertEqual(result["delivery"], "unconfirmed")
+        self.assertFalse(result["decision"]["delivery_pending"])
+        self.assertIn("Terminal", result["decision"]["delivery_hint"])
+        self.assertFalse(decisions.get(d.id).delivered)
+        return decisions.get(d.id)
+
+    def test_late_signal_reconciles_in_both_tick_modes(self):
+        for fast in (True, False):
+            with self.subTest(fast=fast):
+                self.confirmed.return_value = False
+                d = self.uncertain()
+                before = list(self.server.sent)
+                self.confirmed.return_value = True
+                tick.tick(self.ctx, fast=fast)
+                self.assertTrue(decisions.get(d.id).delivered)
+                self.assertEqual(self.server.sent, before)
+                self.assertEqual(decisions.get(d.id).status, "answered")
+                self.assertIsNone(decisions.get(d.id).delivery_error)
+
+    def test_status_removes_reconciled_attention_card(self):
+        d = self.uncertain()
+        self.confirmed.return_value = True
+        self.patch("airship.host.server.status", return_value={})
+        frame = status.host_status(self.ctx)
+        self.assertNotIn(d.id, [row["id"] for row in frame["decisions"]])
+        self.assertTrue(decisions.get(d.id).delivered)
+        self.assertIsNone(decisions._public(decisions.get(d.id))["delivery_hint"])
+        self.assertEqual(len(self.server.sent), 1)
+
+    def test_late_exact_submit_hook_confirms_without_adapter_signal(self):
+        d = self.uncertain()
+        with mock.patch.dict(os.environ, AIRSHIP_UNIT="planner"):
+            hooks.handle("fake", "UserPromptSubmit", {"session_id": "sid", "prompt": decisions.answer_message(d)})
+        self.assertTrue(decisions.get(d.id).delivered)
+        self.assertEqual(len(self.server.sent), 1)
+        self.assertEqual(self.server.keys, [])
+
+    def test_other_hook_prompt_cannot_confirm_old_answer(self):
+        d = self.uncertain()
+        with mock.patch.dict(os.environ, AIRSHIP_UNIT="planner"):
+            hooks.handle("fake", "UserPromptSubmit", {"session_id": "sid", "prompt": "An unrelated question"})
+        self.confirmed.return_value = True
+        self.assertEqual(delivery._reconcile_answers("planner"), [])
+        self.assertFalse(decisions.get(d.id).delivered)
+
+    def test_later_native_input_cannot_lend_its_confirmation(self):
+        d = self.uncertain()
+        original = self.rt.send
+        def send(*args):
+            original(*args)
+            self.confirmed.return_value = True
+        with mock.patch.object(self.rt, "send", side_effect=send):
+            delivery.send(self.ctx, "planner", "Unrelated input")
+        self.assertEqual(delivery._reconcile_answers("planner"), [])
+        self.assertFalse(decisions.get(d.id).delivered)
+        self.assertEqual(len(self.server.sent), 2)
+
+    def test_changed_unit_or_session_never_confirms(self):
+        for key, value in (("pane_pid", 999), ("pane_id", "%999"), ("socket", "other"),
+                           ("started", 9999), ("launch_id", "replacement"), ("session_id", "other"), ("runtime", "other")):
+            with self.subTest(key=key):
+                self.confirmed.return_value = False
+                d = self.uncertain()
+                original = state.get("planner").get(key)
+                state.update("planner", **{key: value})
+                self.confirmed.return_value = True
+                self.assertEqual(delivery._reconcile_answers("planner", prompt=decisions.answer_message(d)), [])
+                self.assertFalse(decisions.get(d.id).delivered)
+                state.update("planner", **{key: original})
+                # Close without delivery so later cases do not hit the open cap.
+                decisions.cmd_decisions_resolve(self.ctx, argparse.Namespace(id=d.id, operator=True))
+
+    def test_exact_late_transcript_user_event_confirms_after_later_input(self):
+        path = Path(self.temp.name) / "native.jsonl"
+        path.touch()
+        self.patch("tests.fakes.runtime.FakeRuntime.transcript", return_value=str(path))
+        d = self.uncertain()
+        # Lose eligibility for the old adapter signal without confirming it.
+        state.update("planner", input_attempt={"token": "later"})
+        self.confirmed.return_value = True
+        delivery.send(self.ctx, "planner", "Later input")
+        self.confirmed.return_value = False
+        for kind, text, ts in (("assistant", decisions.answer_message(d), self.clock.time()),
+                               ("user", decisions.answer_message(d) + " ", self.clock.time()),
+                               ("user", decisions.answer_message(d), self.clock.time() - 100)):
+            store.append_jsonl(path, {"type": kind, "timestamp": ts, "message": {"content": text}})
+        self.assertEqual(delivery._reconcile_answers("planner"), [])
+        # A partial receipt cannot confirm until the complete JSONL record lands.
+        record = json.dumps({"type": "user", "timestamp": self.clock.time(),
+                             "message": {"content": decisions.answer_message(d)}}, ensure_ascii=False)
+        with path.open("a") as stream:
+            stream.write(record)
+        self.assertEqual(delivery._reconcile_answers("planner"), [])
+        with path.open("a") as stream:
+            stream.write("\n")
+        self.assertEqual(delivery._reconcile_answers("planner"), [d.id])
+        self.assertEqual(len(self.server.sent), 2)
+
+    def test_batch_hook_requires_exact_whole_message_and_resolved_stays_closed(self):
+        ds = [self.answered(question=f"Choice {i}?") for i in range(2)]
+        delivery.deliver_answers("planner", ds)
+        self.assertEqual(delivery._reconcile_answers("planner", prompt=decisions.answer_message(ds[0])), [])
+        decisions.cmd_decisions_resolve(self.ctx, argparse.Namespace(id=ds[0].id, operator=True))
+        text = self.server.sent[0][1]
+        self.assertEqual(delivery._reconcile_answers("planner", prompt=text), [ds[1].id])
+        self.assertEqual(decisions.get(ds[0].id).status, "resolved")
+        self.assertFalse(decisions.get(ds[0].id).delivered)
+        self.assertEqual(len(self.server.sent), 1)
+
+    def test_missing_evidence_stays_fenced_and_grace_has_no_recovery_hint(self):
+        d = self.answered()
+        claimed = delivery.claim("planner")
+        claimed["decisions"] = decisions._claim("planner", "send")
+        delivery._record_answer_attempt(self.u, state.get("planner"), decisions.answer_message(d), claimed, self.clock.time())
+        pending = decisions._public(decisions.get(d.id))
+        self.assertTrue(pending["delivery_pending"])
+        self.assertIsNone(pending["delivery_hint"])
+        delivery._release("planner", claimed)
+        self.clock.advance(11)
+        self.assertEqual(delivery._reconcile_answers("planner"), [])
+        self.assertIn("Terminal", decisions._public(decisions.get(d.id))["delivery_hint"])
+        self.assertError("decision_delivery_unknown", decisions.answer, self.ctx, d.id, accept=True, operator=True)
+        self.assertError("decision_delivery_unknown", decisions.wait, d.id, 0)
+        self.assertEqual(delivery.deliver_answers("planner", [d]), [])
+        self.assertEqual(refresh._answers("planner", "hook_stop"), [])
+        self.assertEqual(self.server.sent, [])
 
 
 class TestModels(InboxCase):

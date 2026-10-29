@@ -175,6 +175,8 @@ def tick(ctx, fast: bool = False, dry: bool = False) -> list[dict]:
 
 
 def _run(ctx, fast, dry):
+    if not dry:
+        delivery._reconcile_answers()
     poll = activity.Poll.take()
     poll.dry_run = dry
     us = units.list_units(poll=poll)

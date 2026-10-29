@@ -12,6 +12,12 @@ Scope: macOS 15+, distributed as a signed and notarized GitHub Releases DMG or b
 
 ## 1. Principles
 
+Decision answers awaiting native confirmation remain disabled. During the CLI's bounded grace,
+`delivery_pending:true` shows “Confirming answer…”. A successful `answer` result with
+`delivery:"unconfirmed"` does not produce a failure message or authorize retry. After grace the
+unknown card offers Check Terminal and explicit resolution. A reconciled status frame removes
+the card from Needs You and Chat. Synthetic previews: `decision-confirming`, `decision-unknown`.
+
 1. **Thin client.** The app spawns only the local CLI. It never runs `ssh`, `tmux`, `git` or `gh` itself. The one exception is `Airship --tmux-server`, the launchd helper in §11. The Explorer (§11.3) reads this Mac's own disk to draw a file tree; it never lists or copies anything on another host (uploads go through `airship upload`).
 2. **Small is the feature.** One native window: a source-list sidebar and a detail its selection drives (a unit’s native conversation with a terminal toggle, or the Needs You, Moves and History pages). A Settings window and sheets. Nothing else.
 3. **Every field is optional.** `Model.swift` decodes `airship/v1` with every property optional and unknown keys ignored. A missing field hides that part of the UI and never fails decoding.

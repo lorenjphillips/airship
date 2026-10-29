@@ -76,9 +76,12 @@ def _is_unknown(d):
 
 
 def _unknown(d):
-    return errors.not_ready("Answer delivery is unknown; it will never be replayed automatically",
-                            "decision_delivery_unknown", hint=_delivery_hint(d),
-                            data={"decision": _public(d), "delivery": "delivery_unknown"})
+    public = _public(d)
+    pending = public["delivery_pending"]
+    return errors.not_ready("Answer confirmation is pending" if pending else
+                            "Answer delivery is unknown; it will never be replayed automatically",
+                            "decision_delivery_unknown", hint="Wait for confirmation; do not re-answer" if pending else _delivery_hint(d),
+                            data={"decision": public, "delivery": "unconfirmed" if pending else "delivery_unknown"})
 
 
 def _delivery_hint(d):
@@ -98,6 +101,9 @@ def answer(ctx, id: str, text: str | None = None, accept: bool = False, choose: 
     try:
         if sum((text is not None, accept, choose is not None)) != 1:
             raise errors.usage("choose exactly one of --text, --accept or --choose")
+        if not ctx.dry_run:
+            from . import delivery
+            delivery._reconcile_answers(get(id).asker.get("unit"))
         with _lock():
             d = get(id)
             if _is_unknown(d):
@@ -130,9 +136,9 @@ def answer(ctx, id: str, text: str | None = None, accept: bool = False, choose: 
         from . import delivery
         name = d.asker["unit"]
         delivery.deliver_answers(name, pending_answers(name))
-        if _is_unknown(get(id)):
-            raise _unknown(get(id))
-        result = "sent" if get(id).delivered else "queued"
+        result = "unconfirmed" if _is_unknown(get(id)) else "sent" if get(id).delivered else "queued"
+        if result == "unconfirmed":
+            reason = "Confirmation pending; this answer will never be replayed automatically"
         if result == "queued":
             try:
                 u = delivery._unit(name)
@@ -203,6 +209,7 @@ def _confirm(ds):
             if d.status == "delivery_unknown":
                 d.status, d.delivered = "answered", True
                 d.delivered_at = util.now()
+                d.delivery_error, d.delivery_hint, d.delivery_pending = None, None, False
                 _write(d)
 
 
@@ -218,6 +225,7 @@ def _revert(ds, *, input_attempted=False, error=None):
                 continue
             d.status = "answered"
             d.delivered, d.delivered_at, d.delivered_via = False, None, None
+            d.delivery_attempt = None
             _write(d)
 
 
@@ -265,6 +273,8 @@ def install_parked(files: list[str]) -> list[str]:
 def wait(id: str, timeout: float) -> Decision:
     end = util.monotonic() + max(0, timeout)
     while True:
+        from . import delivery
+        delivery._reconcile_answers(get(id).asker.get("unit"))
         with _lock():
             d = get(id)
             if _is_unknown(d):
@@ -285,11 +295,15 @@ def wait(id: str, timeout: float) -> Decision:
 def _public(d):
     from . import state, history
     d.age_s = max(0, util.now() - d.created)
-    d.delivery_hint = _delivery_hint(d) if _is_unknown(d) else None
+    d.delivery_pending = bool(_is_unknown(d) and d.delivery_attempt and
+                              util.now_f() < d.delivery_attempt["at"] + 10)
+    d.delivery_hint = _delivery_hint(d) if _is_unknown(d) and not d.delivery_pending else None
     if d.asker.get("kind") == "unit":
         name = d.asker["unit"]
         d.asker_live = bool(state.get(name)) or bool(history.records(name=name))
-    return d.to_json()
+    result = d.to_json()
+    result.pop("delivery_attempt", None)  # Native receipt bookkeeping is host-local.
+    return result
 
 
 def _prune(cfg):
@@ -315,11 +329,17 @@ def cmd_answer(ctx: Ctx, a: argparse.Namespace) -> dict:
 
 
 def cmd_decisions_ls(ctx: Ctx, a: argparse.Namespace) -> dict:
+    if not ctx.dry_run:
+        from . import delivery
+        delivery._reconcile_answers()
     ds = _all() if a.status == "all" else open_() if a.status == "open" else [d for d in _all() if d.status == a.status]
     return {"decisions": [_public(d) for d in ds if not a.asker or _asker_key(d.asker)[1] == a.asker]}
 
 
 def cmd_decisions_get(ctx: Ctx, a: argparse.Namespace) -> dict:
+    if not ctx.dry_run:
+        from . import delivery
+        delivery._reconcile_answers(get(a.id).asker.get("unit"))
     d = wait(a.id, a.wait) if a.wait is not None else get(a.id)
     if d.status == "answered" and d.delivery == "poll":
         mark_delivered(d.id, "poll")

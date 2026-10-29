@@ -70,6 +70,17 @@ private final class DialogRunner: CLIRunner, @unchecked Sendable {
         await store.chat.readDialog(target, blocked: blocked, store: store)
         check(store.chat.dialog == nil, "Stale read requested after clear cannot resurrect a card")
         runner.delayDialog = false
+        let pending = Decision(id: "d-late", host: "box-a", asker: Asker(kind: "unit", unit: "fresh"),
+                               status: "delivery_unknown", question: "Proceed?", delivery_pending: true)
+        store.apply(.host(id: "box-a", status: HostStatus(id: "box-a", units: [clear], decisions: [pending]), ts: nil))
+        check(store.decisions.count == 1 && store.decisions[0].1.isDeliveryUnknown, "Pending confirmation remains fenced")
+        await store.answer(pending, host: "box-a", accept: true)
+        check(!runner.calls.contains { $0.first == "answer" }, "Pending answer cannot be typed again")
+        var unknown = pending; unknown.delivery_pending = false
+        store.apply(.host(id: "box-a", status: HostStatus(id: "box-a", units: [clear], decisions: [unknown]), ts: nil))
+        check(store.decisions.count == 1, "Missing confirmation retains Check Terminal card")
+        store.apply(.host(id: "box-a", status: HostStatus(id: "box-a", units: [clear], decisions: []), ts: nil))
+        check(store.decisions.isEmpty, "Reconciled status removes Check Terminal card")
         store.closeTerminal(); ShellState.shared.selection = nil
         store.beginNew("orchestrator", host: "box-a", folder: "/workspace")
         let launched = store.pendingSession!
