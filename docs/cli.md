@@ -1493,7 +1493,7 @@ JSON schema: `airship schema blocked`; data reference `#/$defs/data_dialog`.
 Start a managed unit in its own tmux session (default host: local; use --host auto for placement).
 
 ```text
-airship start [<name>] [--idle | --prompt T | --prompt-file F] [--role ROLE] [--runtime claude|codex] [--cwd DIR] [--worktree] [--base REF] [--branch B] [--tier T] [--provider ID] [--model M] [--effort E] [--ctx-limit N|PCT] [--weight light|heavy] [--permissions ask|auto] [--tag k=v]... [--cap +cap,…] [--set key=value]... [--resume SID]
+airship start [<name>] [--idle | --prompt T | --prompt-file F] [--role ROLE] [--runtime claude|codex] [--cwd DIR] [--worktree] [--allow-shared-worktree] [--base REF] [--branch B] [--tier T] [--provider ID] [--model M] [--effort E] [--ctx-limit N|PCT] [--weight light|heavy] [--permissions ask|auto] [--tag k=v]... [--cap +cap,…] [--set key=value]... [--resume SID]
 ```
 
 Effects: write. Agent safe: yes. Scope: auto.
@@ -1512,6 +1512,7 @@ Related JSON schema: `airship schema unit`.
 | `--runtime` | agent runtime |
 | `--cwd` | working directory on the target host |
 | `--worktree` | new git worktree under $AIRSHIP_HOME/worktrees |
+| `--allow-shared-worktree` | allow a directory inside a live unit-owned worktree |
 | `--base` | worktree base ref (default: the remote's default branch) |
 | `--branch` | worktree branch name |
 | `--prompt` | first message |

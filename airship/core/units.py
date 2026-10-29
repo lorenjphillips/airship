@@ -238,7 +238,36 @@ def _launcher(spec, plan, cwd, env, caps):
     return "\n".join(lines) + "\n"
 
 
-def _launch(ctx, spec, resume, prompt, restarting=False, *, source_handoff=None):
+def _refuse_shared_worktree(ctx, cwd):
+    """Only recorded ownership and a matching live pane can reserve a directory."""
+    from .activity import Poll, _EXIT
+    poll = Poll.take()
+    rows = {(r.socket, r.pane_id): r for r in poll.rows()}
+    directory = Path(cwd).expanduser().resolve()
+    for name in state.names():
+        st = state.get(name) or {}
+        if (not st.get("owns_worktree") or not st.get("dir") or
+                st.get("state") == "stopped" or st.get("host", ctx.host_id) != ctx.host_id):
+            continue
+        owned = Path(st["dir"]).expanduser().resolve()
+        if not directory.is_relative_to(owned):
+            continue
+        row = rows.get((st.get("socket"), st.get("pane_id")))
+        if not row or row.pane_dead or row.pane_pid != st.get("pane_pid"):
+            continue
+        # A finished launch can leave its enclosing login shell alive.
+        if _EXIT.search(poll.view(row).screen()):
+            continue
+        owner = f"{ctx.host_id}:{name}"
+        raise errors.refused(
+            f"working directory {directory} is inside the worktree owned by live unit {owner}",
+            "worktree_in_use",
+            hint="choose another directory, use --worktree, or pass --allow-shared-worktree",
+            details={"owner": owner, "worktree": str(owned), "cwd": str(directory)})
+
+
+def _launch(ctx, spec, resume, prompt, restarting=False, *, source_handoff=None,
+            allow_shared_worktree=True):
     from . import placement
     from ..repo import worktree, checkout
     _validate_name(spec.name)
@@ -356,6 +385,8 @@ def _launch(ctx, spec, resume, prompt, restarting=False, *, source_handoff=None)
         cwd = str(Path(cwd).expanduser().resolve())
         if not Path(cwd).is_dir():
             raise errors.usage(f"working directory does not exist: {cwd}", "invalid_value")
+        if not restarting and spec.cwd_strategy != "worktree" and not allow_shared_worktree:
+            _refuse_shared_worktree(ctx, cwd)
         spec.cwd = cwd
         ud = paths.unit_dir(spec.name)
         ud.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -554,7 +585,12 @@ def _preview_start(ctx, spec, resume, prompt):
                 parent=spec.parent, tags=dict(spec.tags), framework=spec.framework or ctx.fw.identity)
 
 
-def start(ctx, spec: UnitSpec, *, resume: str | None = None, prompt: str | None = None) -> Unit:
+def start(ctx, spec: UnitSpec, *, resume: str | None = None, prompt: str | None = None,
+          allow_shared_worktree: bool | None = None) -> Unit:
+    """Launch a unit; explicit start folder choices pass allow_shared_worktree=False.
+
+    None identifies internal lifecycle callers, which retain workspace semantics.
+    """
     from . import placement
     want = ctx.host_id if ctx.forwarded else spec.host
     if want and want != ctx.host_id:
@@ -565,7 +601,7 @@ def start(ctx, spec: UnitSpec, *, resume: str | None = None, prompt: str | None 
             if spec.framework_role and not ctx.dry_run:
                 from ..framework import loader
                 loader.sync(ctx.cfg, host)
-            argv = _remote_start_argv(spec, resume, prompt)
+            argv = _remote_start_argv(spec, resume, prompt, allow_shared_worktree=allow_shared_worktree)
             cut = argv.index("--") if "--" in argv else len(argv)
             argv[cut:cut] = ["--json"] + (["--dry-run"] if ctx.dry_run else [])
             env = transport.call(ctx.cfg, host, argv)
@@ -576,8 +612,11 @@ def start(ctx, spec: UnitSpec, *, resume: str | None = None, prompt: str | None 
     spec = copy.deepcopy(spec)
     spec.host = ctx.host_id
     if ctx.dry_run:
-        return _preview_start(ctx, spec, resume, prompt)
-    return _launch(ctx, spec, resume, prompt)
+        unit = _preview_start(ctx, spec, resume, prompt)
+        if spec.cwd_strategy != "worktree" and allow_shared_worktree is False:
+            _refuse_shared_worktree(ctx, unit.dir)
+        return unit
+    return _launch(ctx, spec, resume, prompt, allow_shared_worktree=allow_shared_worktree is not False)
 
 
 def _affinity_hosts(ctx, spec):
@@ -601,11 +640,11 @@ def _affinity_hosts(ctx, spec):
     return preferred
 
 
-def _remote_start_argv(spec, resume, prompt):
+def _remote_start_argv(spec, resume, prompt, *, allow_shared_worktree=None):
     metadata = spec.worktree or {}
     if spec.kind == "command":
         argv = ["lane", "run", spec.name]
-    elif spec.framework_role and spec.caps and spec.caps.oneshot:
+    elif spec.framework_role and spec.caps and spec.caps.oneshot and allow_shared_worktree is None:
         argv = ["lane", spec.framework_role]
         if metadata.get("ref"):
             argv.append(str(metadata["ref"]))
@@ -621,13 +660,15 @@ def _remote_start_argv(spec, resume, prompt):
             argv += ["--resume", resume or spec.resume_id]
         if spec.add_caps:
             argv += ["--cap", ",".join("+" + c for c in spec.add_caps)]
+    if argv[0] == "start" and allow_shared_worktree is not False:
+        argv += ["--allow-shared-worktree"]
     for key, flag in (("runtime", "--runtime"), ("provider", "--provider"), ("model", "--model"), ("effort", "--effort"),
                       ("ctx_limit", "--ctx-limit"), ("tier", "--tier"), ("weight", "--weight"),
                       ("permission", "--permissions")):
         value = getattr(spec, key)
         if value is not None and (spec.kind != "command" or key == "weight"):
             argv += [flag, str(value)]
-    if not spec.framework_role:
+    if not spec.framework_role or allow_shared_worktree is not None:
         if spec.cwd:
             argv += ["--cwd", spec.cwd]
         if spec.cwd_strategy == "worktree":
@@ -640,7 +681,7 @@ def _remote_start_argv(spec, resume, prompt):
         goal = _read_prompt(spec.prompt_file)
     if metadata.get("start_idle"):
         argv += ["--idle"]
-        if spec.framework_role and spec.cwd:
+        if spec.framework_role and spec.cwd and allow_shared_worktree is None:
             argv += ["--cwd", spec.cwd]
             if spec.cwd_strategy == "worktree":
                 argv += ["--worktree"]
@@ -1052,7 +1093,8 @@ def cmd_start(ctx: Ctx, a: argparse.Namespace) -> dict:
             for key in ("base", "branch"):
                 if getattr(a, key, None):
                     spec.worktree[key] = getattr(a, key)
-    return _start_result(ctx, start(ctx, spec, resume=a.resume))
+    return _start_result(ctx, start(ctx, spec, resume=a.resume,
+                                     allow_shared_worktree=getattr(a, "allow_shared_worktree", False)))
 
 
 def cmd_stop(ctx: Ctx, a: argparse.Namespace) -> dict:

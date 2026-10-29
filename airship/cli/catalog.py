@@ -584,6 +584,8 @@ C("start", "Start a managed unit in its own tmux session (default host: local; u
     F("--runtime", "agent runtime", dynamic="runtimes", metavar="claude|codex"),
     F("--cwd", "working directory on the target host", type="path", metavar="DIR"),
     B("--worktree", "new git worktree under $AIRSHIP_HOME/worktrees"),
+    # ASSUMED(--allow-shared-worktree explicitly opts into a live unit-owned directory.)
+    B("--allow-shared-worktree", "allow a directory inside a live unit-owned worktree"),
     F("--base", "worktree base ref (default: the remote's default branch)", metavar="REF"),
     F("--branch", "worktree branch name", metavar="B"),
     F("--prompt", "first message", metavar="T", group="prompt"),

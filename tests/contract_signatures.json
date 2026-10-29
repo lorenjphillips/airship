@@ -219,7 +219,7 @@
   "airship.core.units:restart": "(ctx, name: 'str', *, message: 'str | None' = None, fresh: 'bool' = False) -> 'dict'",
   "airship.core.units:set_auto": "(ctx, name: 'str', on: 'bool') -> 'dict'",
   "airship.core.units:show": "(ctx, name: 'str') -> 'dict'",
-  "airship.core.units:start": "(ctx, spec: 'UnitSpec', *, resume: 'str | None' = None, prompt: 'str | None' = None) -> 'Unit'",
+  "airship.core.units:start": "(ctx, spec: 'UnitSpec', *, resume: 'str | None' = None, prompt: 'str | None' = None, allow_shared_worktree: 'bool | None' = None) -> 'Unit'",
   "airship.core.units:stop": "(ctx, name: 'str') -> 'dict'",
   "airship.core.units:wait_until": "(ctx, name: 'str', until: 'str', timeout: 'float') -> 'dict'",
   "airship.core.uploads:cmd__upload": "(ctx: 'Ctx', a: 'argparse.Namespace') -> 'dict'",

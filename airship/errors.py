@@ -54,7 +54,7 @@ CODES: dict[str, tuple[str, ...]] = {
         "needs_unattended", "requirement_missing", "role_refused", "role_not_accepted",
         "preflight_failed", "single_host", "past_freeze", "nested_attach", "protected_key",
         "not_controller", "version_skew", "runtime_logged_out", "exec_outside_runner",
-        "already_exists", "already_answered", "no_refresh_cap", "host_has_units",
+        "already_exists", "worktree_in_use", "already_answered", "no_refresh_cap", "host_has_units",
         "units_running", "upload_too_large", "sign_in_unsupported",
         "provider_unsupported", "provider_key_missing",
         "provider_secret_unavailable", "provider_in_use", "provider_request_failed", "provider_unavailable", "interrupt_unsupported", "attachment_too_large", "attachment_upload_failed",

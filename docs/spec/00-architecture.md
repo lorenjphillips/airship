@@ -461,7 +461,7 @@ a `RuntimeCaps` flag.
 | Module | Public interface |
 |---|---|
 | `core/state.py` | `get(name)`, `update(name, **kw)`, `mutate(name, fn)`, `delete`, `rename`, `names()`; `lease(name, move_id, role, phase)`, `release_lease(name)`, `leased(name) -> dict\|None` |
-| `core/units.py` | `list_units(role=None, poll=None)`, `find(name)`, `start(ctx, spec, *, resume, prompt) -> Unit` (the single launch path, also used by restart, history resume, adopt reparent and move resume/rollback as `start(ctx, spec, resume=sid, prompt=…)`), `stop`, `restart`, `close`, `rename`, `set_auto`, `wait_until`, `peek`, `show`, `refuse_if_moving(u)`; `cmd_start cmd_stop cmd_restart cmd_close cmd_rename cmd_auto cmd_show cmd_peek cmd_wait cmd_attach cmd_lane_run cmd_set` |
+| `core/units.py` | `list_units(role=None, poll=None)`, `find(name)`, `start(ctx, spec, *, resume, prompt, allow_shared_worktree=None) -> Unit` (the single launch path; the CLI start handler passes its explicit shared-worktree override, while internal callers keep workspace semantics; also used by restart, history resume, adopt reparent and move resume/rollback as `start(ctx, spec, resume=sid, prompt=…)`), `stop`, `restart`, `close`, `rename`, `set_auto`, `wait_until`, `peek`, `show`, `refuse_if_moving(u)`; `cmd_start cmd_stop cmd_restart cmd_close cmd_rename cmd_auto cmd_show cmd_peek cmd_wait cmd_attach cmd_lane_run cmd_set` |
 | `core/usage.py` | `host_usage(ctx)`, `cmd_usage`: local snapshots and retained session token totals |
 | `core/search.py` | `cmd_search`: bounded derived transcript index, immutable result snapshots and multi-host keyset pagination |
 | `core/transcript.py` | `cmd_transcript`: session-scoped pagination, full events and read-only incremental following |
