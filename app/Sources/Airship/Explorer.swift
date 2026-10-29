@@ -63,8 +63,7 @@ struct ExplorerPane: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if let term = store.terminal {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Drop files to add them to \(term.title)\(cwd == nil ? " on " + store.label(term.host) : "").")
-                        .textStyle(.caption).foregroundStyle(P.text2)
+                    ExplorerDropTip(target: term.title + (cwd == nil ? " on " + store.label(term.host) : ""))
                     FileTransferFeedback(target: term)
                 }.padding(.horizontal, 16).padding(.vertical, 8)
             }
@@ -242,7 +241,9 @@ struct ExplorerPresentation: ViewModifier {
             )) {
                 ExplorerPane().inspectorColumnWidth(min: 200, ideal: 260, max: 420)
                     .toolbar {
-                        if fullHeight {
+                        // The collapsed inspector keeps its toolbar items in the window, beside the main
+                        // toolbar's own toggle, so this one exists only while the Explorer is open.
+                        if fullHeight && store.explorerOpen {
                             ToolbarItem(placement: .primaryAction) { ExplorerToggle() }.airshipToolbarChrome()
                         }
                     }
@@ -257,6 +258,36 @@ struct ExplorerToggle: View {
         AIconButton("sidebar.right", active: store.explorerOpen, help: Shortcuts.help("Explorer", .toggleExplorer)) { store.toggleExplorer() }
             .accessibilityLabel(store.explorerOpen ? "Hide Explorer" : "Show Explorer")
             .accessibilityValue(store.explorerOpen ? "Expanded" : "Collapsed")
+    }
+}
+
+/// A one-time tip that files can be dropped here. It retires once dismissed or after it has shown in
+/// three app launches; mock mode keeps it in memory only.
+struct ExplorerDropTip: View {
+    @Environment(AirshipStore.self) private var store
+    let target: String
+    static let retiredKey = "explorerDropTipRetired", launchesKey = "explorerDropTipLaunches"
+    @MainActor private static var countedThisLaunch = false
+    @State private var retired = false
+
+    var body: some View {
+        if !retired && !(!store.mock && UserDefaults.standard.bool(forKey: Self.retiredKey)) {
+            ABanner(tone: .info, text: "Drop files here", detail: "They're added to \(target).", closeHelp: "Dismiss tip", inset: false) { retire() }
+                .onAppear(perform: countLaunch)
+        }
+    }
+
+    private func countLaunch() {
+        guard !store.mock, !Self.countedThisLaunch else { return }
+        Self.countedThisLaunch = true
+        let launches = UserDefaults.standard.integer(forKey: Self.launchesKey) + 1
+        UserDefaults.standard.set(launches, forKey: Self.launchesKey)
+        if launches > 3 { retire() }
+    }
+
+    private func retire() {
+        retired = true
+        if !store.mock { UserDefaults.standard.set(true, forKey: Self.retiredKey) }
     }
 }
 
