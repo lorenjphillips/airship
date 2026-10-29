@@ -325,7 +325,7 @@ Models and frameworks
   tiers ls                                                                             [R]
   role ls                                                                              [R]
   framework ls                                                                         [R]
-  framework show [NAME] [--resolved] [--block B] [--render ROLE]                                       [R]
+  framework show [NAME] [--resolved] [--block B] [--render ROLE]                       [R]
   framework describe                                                                   [R]
   framework use NAME|PATH [--host ID|all]                                              [W]*
   framework new NAME [--extends NAME] [--block B]...                                   [W]*
