@@ -471,7 +471,9 @@ def _validate_host_doc(doc, identity=True):
 
 
 def _apply(doc):
-    with store.locked(store.lock_path(paths.host_file())):
+    # Scheduler updates take tick.lock; controller migration takes it before
+    # host.json.lock too. Never wait for a tick while holding the host lock.
+    with store.locked(paths.state_dir() / "tick.lock"), store.locked(store.lock_path(paths.host_file())):
         _validate_host_doc(doc)
         old = store.read_json(paths.host_file(), {})
         tick = doc["settings"].get("tick", DEFAULTS["tick"])

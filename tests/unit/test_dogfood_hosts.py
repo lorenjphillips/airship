@@ -1,7 +1,10 @@
 """Controller naming and worker fan-out with disposable homes and simulated transport."""
 import json
+import contextlib
+import fcntl
 import os
 import sys
+import threading
 from argparse import Namespace
 from unittest import mock
 
@@ -14,6 +17,47 @@ from tests.unit.test_config_install_config import HomeTest
 
 
 class DogfoodHosts(HomeTest):
+    def test_host_push_does_not_hold_host_lock_while_waiting_for_tick(self):
+        from airship.host import scheduler
+        config._apply(inventory.host_doc(self.cfg, 'desk'))
+        self.cfg.raw['tick'] = {'fast_seconds': 120}
+        doc = inventory.host_doc(self.cfg, 'desk')
+        tick_path = paths.state_dir() / 'tick.lock'
+        real_lock = store.locked
+        requested = threading.Event()
+        failures = []
+        @contextlib.contextmanager
+        def observed_lock(path):
+            if path == tick_path and threading.current_thread() is not threading.main_thread():
+                requested.set()
+            with real_lock(path):
+                yield
+        def install(argv):
+            with store.locked(tick_path):
+                pass
+        def push():
+            try:
+                config._apply(doc)
+            except Exception as exc:
+                failures.append(exc)
+        with mock.patch.object(store, 'locked', side_effect=observed_lock), \
+             mock.patch.object(scheduler, 'status', return_value={'installed': True}), \
+             mock.patch.object(scheduler, 'install', side_effect=install):
+            worker = threading.Thread(target=push)
+            try:
+                with real_lock(tick_path):
+                    worker.start()
+                    self.assertTrue(requested.wait(3))
+                    # Controller migration holds tick.lock before taking host.json.lock.
+                    # It must be able to take that lock while this push waits for tick.
+                    with store.lock_path(paths.host_file()).open('a') as handle:
+                        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        fcntl.flock(handle, fcntl.LOCK_UN)
+            finally:
+                worker.join(3)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(failures, [])
+
     def test_fresh_init_and_host_add_save_machine_name_once(self):
         for operation in ("init", "add"):
             with self.subTest(operation=operation), mock.patch.dict(os.environ, {
