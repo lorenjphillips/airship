@@ -14,7 +14,7 @@ PATTERNS: dict[str, list] = {
     "trust": [re.compile(r"trust (?:this|the) (?:folder|directory)|trust the files", re.I)],
     "picker": [re.compile(r"Select a conversation|Resume Session", re.I)],
     "permission": [re.compile(r"Esc to cancel", re.I)],
-    "bypass_confirm": [re.compile(r"bypass permissions|dangerously.skip.permissions|dangerous mode", re.I)],
+    "bypass_confirm": [re.compile(r"bypass permissions(?! on)|dangerous mode", re.I)],
 }
 
 

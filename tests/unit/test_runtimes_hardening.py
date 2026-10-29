@@ -86,6 +86,11 @@ class RuntimeHardening(_RuntimeTest):
                              {"pid": 900001, "sessionId": SID, "tmux": location})
             self.assertEqual(rt.session_id(pv, {}), sid, location)
 
+    def test_bypass_footer_is_not_a_dialog(self):
+        self.assertIsNone(dialogs.detect("done\n❯ \n⏵⏵ bypass permissions on (shift+tab to cycle)"))
+        self.assertIsNone(dialogs.detect("ran claude --dangerously-skip-permissions\n❯ "))
+        self.assertEqual(dialogs.detect("Enable bypass permissions?\n❯ 1. No\n  2. Yes").kind, "bypass_confirm")
+
     def test_dialog_remains_blocked_when_second_option_selected(self):
         blocked = dialogs.detect("Run a command\nAllow this command?\n  1. Yes\n❯ 2. No\nEsc to cancel")
         self.assertIsNotNone(blocked)
