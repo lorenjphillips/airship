@@ -120,6 +120,7 @@ def _timings(src, dst):
 
 def _outcome(cache, kind, src=None, dst=None, *, message=None, cause=None):
     src, dst = src or {}, dst or {}
+    failure = dst.get("error") or src.get("error") or src.get("terminal_error") or {}
     details = {"move_id": cache["id"], "outcome": kind, "source": cache["src"], "dest": cache["dst"],
                "source_state": src.get("state", "unreachable"), "dest_state": dst.get("state", "unreachable"),
                "failed_phase": dst.get("failed_phase") or src.get("failed_phase") or cache.get("phase"),
@@ -129,9 +130,12 @@ def _outcome(cache, kind, src=None, dst=None, *, message=None, cause=None):
     if kind == "frozen" and src.get("state") in records.PRE_FENCE:
         details["self_heal_at"] = int(((src.get("driver") or {}).get("beat") or util.now()) +
             float(src.get("self_heal_min", cache.get("self_heal_min", 30))) * 60)
-    return errors.AirshipError(kind, message or f"move {cache['id']}: {kind.replace('_', ' ')}",
+    summary = f"move {cache['id']}: {kind.replace('_', ' ')}"
+    if failure.get("message"):
+        summary += ": " + failure["message"]
+    return errors.AirshipError(kind, message or summary,
                                code="move_cancelled" if kind == "not_ready" else None,
-                               hint=f"airship move resume {cache['id']}", details=details,
+                               hint=failure.get("hint") or f"airship move resume {cache['id']}", details=details,
                                data=_result(cache, src, dst, "cancelled" if kind == "not_ready" else kind))
 
 

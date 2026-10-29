@@ -87,7 +87,11 @@ def run_source(facts: dict, opts: dict) -> list[Check]:
     add("unit.not_moving", "fail" if u.get("moving") or u.get("move") else "pass", u.get("moving") or u.get("move"))
     add("unit.on_move", "fail" if u.get("on_move") == "refuse" else "pass")
     add("unit.runtime_movable", "fail" if s.get("runtime_movable") is False else "pass")
-    add("unit.adopted", "info" if u.get("adopted") else "pass", "adopt in place" if u.get("adopted") else "")
+    unsafe = u.get("adopted") and u.get("move_safe") is False
+    add("unit.adopted", "fail" if unsafe else "info" if u.get("adopted") else "pass",
+        f"{u.get('name', 'unit')}: cannot safely stop and resume this adopted session; source unit is untouched and still running"
+        if unsafe else "adopt in place" if u.get("adopted") else "",
+        remedy=u.get("move_remedy") if unsafe else None)
     add("unit.self", "info" if u.get("self") else "pass", "forces --detach" if u.get("self") else "")
     strategy = opts.get("carry") if opts.get("carry") in ("resume", "handoff") else s.get("strategy", "resume")
     add("session.id", "fail" if u.get("kind", "session") == "session" and strategy != "fresh" and not s.get("id") else "pass")

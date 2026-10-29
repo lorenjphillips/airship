@@ -203,6 +203,7 @@ It is distinct from `rehost_pending`, which tracks the tmux service definition o
 - `activity` ∈ `starting working needs_you asked idle shell running refreshing stopped done failed moving unknown`.
 - `role` ∈ `orchestrator lane agent`; `origin` ∈ `launched adopted moved`.
 - `move`: `{id, role:"source|dest", phase, peer, state:"active|rolled_back|frozen|release_pending|done", outcome, failed_phase, error, hint, warnings, since}`.
+  Recent failures retain their reason and remedy after recovery. A failed move that kept the original source process uses `state:"rolled_back"` for attention even when its authoritative source record is `cancelled`; explicit user cancellation without an error remains `done`.
 
 **blocked** (schema `blocked`): `{kind, text, options[], fingerprint, since, source}`;
 `kind` ∈ `permission question bypass_confirm trust login`; `source` ∈ `hook session screen`.

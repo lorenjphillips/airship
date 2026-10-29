@@ -62,6 +62,8 @@ def source_facts(ctx, unit: str, opts: dict) -> dict:
     spec = {**u.to_json(), **spec, **st, "name": unit}
     spec["cwd"] = spec.get("cwd") or spec.get("dir") or str(Path.home())
     row = next((r for r in poll.rows() if r.pane_id == u.pane_id and r.socket == u.socket), None)
+    if row:
+        spec = freeze._pane_unit(spec, u, row)
     pv = poll.view(row) if row else None
     activity, observation = unit_activity(u, pv, st, [])
     classes = freeze.classify(poll.procs, spec)
@@ -192,6 +194,11 @@ def source_facts(ctx, unit: str, opts: dict) -> dict:
                      "moving": st.get("move"), "adopted": u.origin == "adopted", "self": bool(caller and caller.unit == unit)},
             "session": session, "shared": shared, "git": gitfacts, "ws": wsfacts,
             "from_env": {"home": str(Path.home())}, "options": effective}
+    if u.origin == "adopted":
+        result["unit"].update(
+            move_safe=bool(classes.get("agent") and session.get("id") and session.get("strategy") == "resume"
+                           and session.get("runtime_movable")),
+            move_remedy="reparent the adopted session with airship adopt <pane> --reparent, then retry the move")
     with store.locked(paths.decisions_dir() / ".lock"):
         result["decisions"] = [d.id for d in decisions._all() if d.asker.get("kind") == "unit" and
                                d.asker.get("unit") == unit and (d.status == "open" or d.status == "answered" and not d.delivered)]

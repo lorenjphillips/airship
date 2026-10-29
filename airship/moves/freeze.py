@@ -20,6 +20,14 @@ IRREVERSIBLE: tuple[str, ...] = (
 )
 
 
+def _pane_unit(spec, unit, row):
+    # Saved specs may contain an old/null PID. Only this live pane owns the stop.
+    current = {**spec, **unit.to_json(), "pane_pid": row.pane_pid}
+    current.pop("pid", None)
+    current.pop("agent_pid", None)
+    return current
+
+
 def _tree(unit: dict, table: list[dict]) -> list[dict]:
     root = int(unit.get("agent_pid") or unit.get("pid") or unit.get("pane_pid") or 0)
     if unit.get("in_place") and not unit.get("agent_pid"):

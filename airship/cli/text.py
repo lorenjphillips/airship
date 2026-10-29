@@ -181,6 +181,11 @@ def _units(d):
         chips = " · ".join(c.get("text", "") for c in (u.get("framework") or {}).get("chips", []))
         move = u.get("move")
         activity = "moving → " + str(move.get("peer", "?")) if move else u.get("activity", "unknown")
+        if move and move.get("state") in ("rolled_back", "frozen", "release_pending"):
+            reason = (move.get("error") or {}).get("message")
+            activity = u.get("activity", "unknown") + " · move failed"
+            if reason:
+                activity += ": " + reason
         rows.append("  ".join(str(x) for x in (u.get("host", ""), u.get("name", ""), u.get("role", ""),
                     u.get("runtime") or "command", activity, model, context, chips) if x))
     for row in d.get("other", []):

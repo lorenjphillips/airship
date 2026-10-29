@@ -117,6 +117,24 @@
             "null"
           ]
         },
+        "failed_phase": {
+          "type": ["string", "null"]
+        },
+        "error": {
+          "description": "Original phase failure, retained after rollback or an untouched-source cancellation.",
+          "type": ["object", "null"],
+          "properties": {
+            "kind": {"type": "string"},
+            "code": {"type": "string"},
+            "message": {"type": "string"},
+            "hint": {"type": ["string", "null"]},
+            "details": {"type": "object"}
+          }
+        },
+        "source_state": {
+          "description": "A failed move may be shown as rolled_back while the untouched source record is cancelled.",
+          "type": ["string", "null"]
+        },
         "started": {
           "type": [
             "integer",

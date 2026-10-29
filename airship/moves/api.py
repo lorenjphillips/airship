@@ -19,6 +19,8 @@ def _row(move_id):
         outcome = "done"
     elif dst.get("state") == "committed":
         outcome = "done"
+    elif src.get("state") == "cancelled" and (src.get("error") or src.get("terminal_error")):
+        outcome = "rolled_back"
     elif src.get("state") == "cancelled" or dst.get("state") in ("aborted", "expired"):
         outcome = "done"
     elif drive.get("done") and outcome not in ("frozen", "release_pending", "rolled_back"):
@@ -32,7 +34,7 @@ def _row(move_id):
         outcome = "done"
     visible = outcome if outcome in ("rolled_back", "frozen", "release_pending", "done") else "active"
     peer = src.get("to") if src else dst.get("source") if dst else drive.get("dst")
-    err = rec.get("error") or drive.get("error")
+    err = rec.get("error") or rec.get("terminal_error") or drive.get("error")
     started = rec.get("started_at") or rec.get("created_at") or drive.get("started")
     if started is None and isinstance(rec.get("created"), (int, float)):
         started = rec["created"]

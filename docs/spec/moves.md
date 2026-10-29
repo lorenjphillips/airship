@@ -191,7 +191,7 @@ Fields:
 | `driver{host, pid, beat}` | Driver lease (§5.4). |
 | `to`, `when`, `leave[]`, `note`, `opts` | The request. |
 | `spec` | The full resumable unit spec. It contains runtime, role, caps, model, `model_source` (`explicit`, `tier:<t>` or `default`), effort, `ctx_limit` with its source, mode (`tui` or `exec`), tags, cwd, `owns_worktree`, `branch_created`, `session_id`, `on_move`, framework identity, and the launch prompt. |
-| `last_step`, `frozen_at`, `source_stopped_at` | Timing. |
+| `last_step`, `frozen_at`, `source_stopped_at` | Timing; fields are optional until their phase succeeds. `source_stopped_at` proves process death, separately from session quiescence. A partial frozen record may lack it and must roll back before retrying. |
 | `ws_digest_at_freeze`, `manifest_sha256` | Integrity. |
 | `decisions[]`, `stopped_processes[]` | What freeze parked or stopped. |
 | `phases[[name, ts]]`, `failed_phase`, `error`, `hint`, `notes[]` | Progress and outcome. |
@@ -583,14 +583,18 @@ The **irreversible-command regex** (`freeze.IRREVERSIBLE`, replaceable) matches:
 
 1. Fast re-check of D: reachable, capacity including its own reservation, disk, runtime login. If this fails the move is cancelled with exit 3, 6 or 7, and nothing has been touched.
 2. Set `remain-on-exit on` on the unit's pane.
-3. Kill the process tree, plus any cwd strays in an owned worktree.
-4. Confirm `pane_dead` and that every pid is gone, then re-scan cwds.
+3. Identify the runtime tree using the live pane PID, ignoring stale process identities in saved specs. Adapter observations and session selection see only this pane's subtree. If the runtime tree cannot be identified, refuse with `preflight_failed`, naming the unit, saying the source unit is untouched and still running, and giving a remedy.
+4. Kill the process tree, plus any cwd strays in an owned worktree. Confirm `pane_dead` (except for adopted enclosing shells) and that every pid is gone, then re-scan cwds. Record `source_stopped_at` as the process-stop proof.
 5. Run `session_quiescent()`. A failure here rolls back (exit 10) with, e.g., "session is also driven by pid X (codex app-server); stop it there first".
-6. Record `source_stopped_at`. D's `recv` and `prepare` refuse any manifest without it.
+6. Snapshot only with both proofs. D's `recv` and `prepare` refuse any manifest without `source_stopped_at`. A resumed frozen export rechecks process death and session quiescence; a missing stop proof returns `preflight_failed` with a rollback command, never an internal error.
 
 The kill set always excludes the driver's process group.
 
 **Adopted in-place units** (on a watched server; see [tmux-and-decisions.md](tmux-and-decisions.md) §2.6) can be moved (INFO `unit.adopted`). Freeze kills only the agent's process tree, never the user's pane or shell. On release, airship removes its pane options and never types into the user's shell. On rollback, the unit comes back as a managed unit on the airship server, resumed from `spec`.
+
+An adopted unit needs an identifiable runtime tree and an exact resumable session with a transcript. `move check` emits FAIL `unit.adopted` with a reparent remedy when these are unavailable. Disabled refresh, inbox and automatic restart capabilities do not by themselves prevent a safe move. Waiting for idle never substitutes for stopping the runtime process: the input box can be idle while the process remains alive.
+
+Failures before the stop keep the original source process and state. Failures after the stop restart the source from its saved spec and session. Both retain the reason and remedy in move rows and the unit's move fields for ten minutes, including a failed pre-freeze cancellation. These rows use the existing `rolled_back` attention state; the authoritative source record remains `cancelled` when nothing was stopped. `ls` text shows the failure reason alongside the source activity. Move outcome errors include the original failure message and remedy.
 
 ### 12.3 The lease
 
@@ -839,7 +843,7 @@ The ids are stable. The catalogue is the registry `checks.CHECKS`, and `docs/mov
 
 | Area | Check ids |
 |---|---|
-| **unit** | `exists`, `alive` ("finished; nothing to move"), `not_moving` (names the id and state), `on_move` (refuse), `runtime_movable`, `adopted` (info), `self` (info: "forces --detach") |
+| **unit** | `exists`, `alive` ("finished; nothing to move"), `not_moving` (names the id and state), `on_move` (refuse), `runtime_movable`, `adopted` (info when safe; fail when the runtime tree or exact resume is unavailable), `self` (info: "forces --detach") |
 | **session** | `id` (fail if it can't be determined exactly), `strategy` (info for resume, warn for handoff, info for fresh), `exclusive` (fail: not quiescent at preflight), `dest_cli` (fail if missing, below the minimum, or logged out; warn if older than S), `model`, `ctx_limit`, `trust` (info), `mcp` (warn: user-scope MCP server names on S that are missing on D) |
 | **shared** | `idle` (wait or info), `hard_wait` (wait), `blockers`, `stack` (fail or wait), `strays`, `containers`, `children` (warn: "will be stopped") |
 | **git / ws** | `git.op_in_progress`, `git.conflicts`, `git.index_lock`, `git.submodule_dirty`, `git.lfs`, `git.stash`, `ws.mode`, `ws.source_kept`, `ws.carry_size`, `ws.ignored`, `ws.left_behind`, `ws.nested_repo`, `ws.case_collision`, `ws.history`, `ws.repo_config` |

@@ -67,7 +67,8 @@ def _view(u):
     else:
         server = tmux.managed()
     row = server.pane(u.pane_id) if u.pane_id else None
-    return server, PaneView(row=row, procs=procs.proc_table(), capture=server.capture) if row else None
+    tree = procs.proc_tree(row.pane_pid or 0, procs.proc_table()) if row else []
+    return server, PaneView(row=row, procs=tree, capture=server.capture) if row else None
 
 
 def _lease_source(ctx, move_id, args):
@@ -193,6 +194,20 @@ def _export(ctx, move_id):
             if rec["state"] not in ("leased", "quiescing", "frozen"):
                 raise errors.refused("source export was cancelled or rolled back", "past_freeze")
             if rec["state"] == "frozen":
+                # Older/partially written freeze records can precede the stop proof.
+                # Never infer that proof from the state name or enter snapshot blindly.
+                reason = ""
+                if any(procs.pid_alive(pid) for pid in rec.get("stopped_processes", [])):
+                    reason = "source process is still running"
+                if rec["spec"].get("runtime"):
+                    from ..runtimes.base import SessionRef
+                    ref = SessionRef.from_json(rec.get("session_ref") or {"id": rec["spec"].get("session_id")})
+                    reason = _runtime(rec["spec"]["runtime"]).session_quiescent(ref) or reason
+                if not rec.get("source_stopped_at"):
+                    reason = reason or "freeze has no confirmed source stop"
+                if reason:
+                    raise errors.refused(f"{rec['name']}: {reason}", "preflight_failed",
+                                         hint=f"airship move rollback {move_id}")
                 break
             if rec["state"] == "leased":
                 records.transition(rec, "quiescing")
@@ -203,15 +218,17 @@ def _export(ctx, move_id):
                 if freeze.kill_and_confirm(rec.get("stopped_processes", [])):
                     raise errors.AirshipError("frozen", "source has surviving processes after freeze",
                                               hint=f"airship move resume {move_id}")
-                if rec["spec"].get("runtime") and rec.get("session_ref"):
+                rec["source_stopped_at"] = util.now()
+                if rec["spec"].get("runtime"):
                     from ..runtimes.base import SessionRef
-                    why = _runtime(rec["spec"]["runtime"]).session_quiescent(SessionRef.from_json(rec["session_ref"]))
+                    ref = SessionRef.from_json(rec.get("session_ref") or {"id": rec["spec"].get("session_id")})
+                    why = _runtime(rec["spec"]["runtime"]).session_quiescent(ref)
                     if why:
                         records.transition(rec, "frozen")
                         _persist(rec)
-                        raise errors.refused(why, "preflight_failed")
+                        raise errors.refused(f"{rec['name']}: {why}", "preflight_failed",
+                                             hint="stop any other process driving this session, then retry the move")
                 records.transition(rec, "frozen")
-                rec["source_stopped_at"] = util.now()
                 rec["frozen_at"] = util.now()
                 rec["decisions"] = decisions.park(u.name, move_id)
                 _persist(rec, "snapshot")
@@ -245,9 +262,15 @@ def _export(ctx, move_id):
                     rec["session_ref"] = ref.to_json()
                     rec["spec"]["session_id"] = ref.id
                     rec["spec"]["last_step"] = rt.last_step(ref.files[0] if ref.files else None)
-                classified = freeze.classify(procs.proc_table(), {**u.to_json(), **rec["spec"]})
+                current = freeze._pane_unit(rec["spec"], u, pv.row)
+                classified = freeze.classify(procs.proc_table(), current)
                 if classified.get("hard_wait") or classified.get("irreversible"):
                     raise errors.not_ready("source acquired a hard wait before freeze", "blocked_wait")
+                if rt and not classified.get("agent"):
+                    raise errors.refused(
+                        f"{u.name}: cannot identify a runtime process to stop; source unit is untouched and still running",
+                        "preflight_failed", hint="reparent the adopted session with airship adopt <pane> --reparent, then retry the move")
+                previous_freeze = bool(rec.get("freeze_intent_at"))
                 rec["freeze_intent_at"] = rec.get("freeze_intent_at") or util.now()
                 _persist(rec, "freeze")
                 server.set_window_opts(pv.row.target, {"remain-on-exit": "on"}) if not u.in_place else None
@@ -265,23 +288,35 @@ def _export(ctx, move_id):
                 _persist(rec)
                 survivors = freeze.kill_and_confirm(pids)
                 if rec["spec"].get("owns_worktree") and not survivors:
-                    strays = freeze.strays({**u.to_json(), **rec["spec"]}, procs.proc_table())
+                    strays = freeze.strays(current, procs.proc_table())
                     if strays:
                         rec["stopped_processes"] = list(dict.fromkeys(pids + strays))
                         _persist(rec)
                         survivors = freeze.kill_and_confirm(strays)
                 row = server.pane(u.pane_id)
+                if not previous_freeze and pids and set(survivors) == set(pids) and row and not row.pane_dead:
+                    # Nothing stopped. Keep this exact source process instead of
+                    # escalating a refused stop into a destructive rollback/restart.
+                    rec.pop("freeze_intent_at", None)
+                    rec["stopped_processes"] = []
+                    _persist(rec)
+                    raise errors.refused(
+                        f"{u.name}: runtime process could not be stopped; source unit is untouched and still running",
+                        "preflight_failed", hint="check source process permissions, then retry the move")
                 if survivors or (not u.in_place and row and not row.pane_dead):
                     raise errors.AirshipError("frozen", "source process tree could not be confirmed stopped",
                                               hint=f"airship move resume {move_id}")
+                # The process stop and session quiescence are separate proofs. Persist
+                # the former even if the latter refuses the snapshot.
+                rec["source_stopped_at"] = util.now()
                 if rt:
                     reason = rt.session_quiescent(ref)
                     if reason:
                         # The tree has stopped: rollback, never a pre-freeze cancellation.
                         records.transition(rec, "frozen")
                         _persist(rec)
-                        raise errors.refused(reason, "preflight_failed")
-                rec["source_stopped_at"] = util.now()
+                        raise errors.refused(f"{u.name}: {reason}", "preflight_failed",
+                                             hint="stop any other process driving this session, then retry the move")
                 rec["frozen_at"] = util.now()
                 rec["decisions"] = decisions.park(u.name, move_id)
                 records.transition(rec, "frozen")
@@ -857,6 +892,9 @@ def _rollback(ctx, rec, args):
 def _rollback_source(ctx, rec, args):
     if rec["state"] == "rolled_back":
         return rec
+    for key in ("failed_phase", "error", "hint"):
+        if args.get(key) is not None:
+            rec[key] = args[key]
     if rec["state"] in ("leased", "quiescing") and not rec.get("freeze_intent_at"):
         return _cancel(rec)
     if rec["state"] in ("released", "cancelled"):
@@ -867,9 +905,6 @@ def _rollback_source(ctx, rec, args):
         rec["forced_dest_down"] = args["dest_down"]
     if args.get("dest_abort_confirmed"):
         rec["dest_abort_confirmed"] = True
-    for key in ("failed_phase", "error", "hint"):
-        if args.get(key) is not None:
-            rec[key] = args[key]
     if rec["state"] == "quiescing":
         records.transition(rec, "frozen")
     if rec["state"] != "rolling_back":
@@ -920,6 +955,8 @@ def _cancel(rec):
         raise errors.refused("freeze has started; use rollback", "past_freeze")
     records.transition(rec, "cancelled")
     state.release_lease(rec["name"])
+    if (rec.get("error") or rec.get("terminal_error")) and state.get(rec["name"]):
+        state.update(rec["name"], move_failed=rec["id"], move_failed_at=util.now())
     _persist(rec)
     return rec
 
@@ -1212,11 +1249,9 @@ def run_op(ctx, op: str, move_id: str, args: dict) -> dict:
         if op == "rollback":
             return _rollback(ctx, rec, args)
         if op == "cancel":
-            rec = _cancel(rec)
             if args.get("terminal_error"):
                 rec["terminal_error"] = args["terminal_error"]
-                _persist(rec)
-            return rec
+            return _cancel(rec)
     raise errors.internal(f"unhandled move op {op}")
 
 

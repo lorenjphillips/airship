@@ -841,7 +841,7 @@ Protocol, check catalogue and app flow: `moves.md`. All targets accept `other` r
 
 **`move check <target> --to HOST|auto|all`** — read-only preflight. See §9.9.
 
-**`move ls`** — `data`: `{moves:[{id, unit, from, to, phase, state:"active|rolled_back|frozen|release_pending|done", outcome, started, updated, hint}]}`. Default shows active and attention records; `--recent` adds the last 7 days.
+**`move ls`** — `data`: `{moves:[{id, unit, from, to, phase, state:"active|rolled_back|frozen|release_pending|done", outcome, started, updated, failed_phase, error, hint}]}`. Default shows active and attention records; `--recent` adds the last 7 days. Failed phases retain their original error and remedy after recovery, including when the source remained running and its authoritative record was cancelled.
 
 **`move show <id>`** — `data`: `{id, src_record, dst_record, report, events:[{ts, host, phase, status, msg}], phases:[{name, ms}], recovery:[{label, command}]}`.
 
@@ -1096,6 +1096,7 @@ their desktop levels because portability could not be established.
 - Flattened across hosts (each unit carries `host`), sorted by host order then name.
 - `other` only with `--other`. Dead and stopped units are included unless filtered; `--dead` returns only those.
 - Text mode: one line per unit — `host  name  role  runtime  activity  model·effort  ctx  chips`.
+- A recent failed move retains the source activity and appends `move failed: <reason>`; the unit's `move.error`, `move.failed_phase` and `move.hint` retain the cause and remedy. An untouched source whose move failed before freeze uses the `rolled_back` attention state while its source move record is `cancelled`.
 
 ### 9.4 `show`
 
