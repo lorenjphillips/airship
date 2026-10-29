@@ -160,7 +160,7 @@ class Runtime(Protocol):
     def session_id(self, pv: PaneView, state: dict) -> str | None
     def transcript(self, session_id: str, cwd: str) -> str | None
 
-    def transcript_source(self, state: dict, cache: dict)  # exact session discovery; cache across follow wakes
+    def transcript_source(self, state: dict, cache: dict)  # (known session id, optional path); cache across follow wakes
     def transcript_parser(self, session_id: str)  # incremental Parser: feed(record, byte_offset) -> events
 
     # hooks (§5)
@@ -1040,3 +1040,8 @@ for images; the stub emits synthetic host references. Range metadata requests in
 lines. Capabilities describe host-reference delivery, not direct image-input injection. Existing
 TUI sessions are never restarted for startup-only image flags, and Airship never changes the
 host clipboard. Runtime/model tool permissions can still refuse a file/image read.
+
+Transcript sources include in-place adopted units. Adapters use exact observed transcript paths
+when the stored session still matches, then locate files using the stored working directory and
+the runtime configuration home. Missing files preserve known session IDs. Ambiguous live
+ownership remains unknown rather than selecting an unrelated conversation.

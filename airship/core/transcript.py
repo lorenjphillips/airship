@@ -27,8 +27,6 @@ def _before(value, session_id, events):
 
 
 def _source(runtime, st, cache):
-    if st.get('in_place'):
-        return None, None
     return runtime.transcript_source(st, cache)
 
 
@@ -65,6 +63,9 @@ def cmd_transcript(ctx: Ctx, a: argparse.Namespace) -> dict:
                  else _source(runtime, st, source_cache) if runtime else (None, None))
     data = {'unit': u.name, 'host': ctx.host_id, 'runtime': u.runtime, 'session_id': sid,
             'events': [], 'before': None, 'cursor': None}
+    if not path:
+        data['reason'] = ('runtime_unsupported' if runtime is None else
+                          'session_unknown' if sid is None else 'transcript_missing')
     reader = Reader(path, runtime.transcript_parser(sid)) if path else None
     if reader:
         reader.read()
@@ -85,7 +86,7 @@ def cmd_transcript(ctx: Ctx, a: argparse.Namespace) -> dict:
     data['events'] = [bounded(attachments._enrich(e, st, sid), full=bool(a.full)) for e in selected]
     data['before'] = _cursor(sid, selected[0]['id']) if start and selected and not a.full else None
     data['cursor'] = _cursor(sid, events[-1]['id']) if events else None
-    if not a.follow:
+    if not a.follow or not path:
         return data
 
     def emit(event, kind='transcript'):

@@ -324,8 +324,14 @@ airship transcript <unit> [--host H] [--tail N] [--before CURSOR] [--follow] [--
   session changes. Never busy-poll: block on file growth (kqueue/inotify where available, else a sleep of
   at least 250 ms between stat checks), and exit cleanly on EOF of stdin or a broken pipe without a traceback.
 - `--full EVENT_ID`: one event with untruncated `text` / `result.text` / `result.diff`.
-- Adopted panes and units whose runtime has no session file yet: an empty list with `"session_id": null`,
-  not an error. A unit that doesn't exist: the existing not-found exit.
+- In-place adopted units resolve through the runtime adapter using the recorded session ID,
+  working directory and observed transcript path, falling back to the runtime's configured home.
+- An unavailable transcript returns an empty list and optional `reason`: `session_unknown`
+  (no exact session identified), `transcript_missing` (known session but no file), or
+  `runtime_unsupported` (no transcript runtime). A known `session_id` is retained even when
+  the file is missing. An available empty file has no reason. Unavailable `--follow` returns
+  this same final envelope immediately. A missing unit uses the existing not-found exit.
+  Clients keep Chat visible with the reason and an explicit Open Terminal action.
 
 ## Output
 

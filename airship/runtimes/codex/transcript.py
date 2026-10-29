@@ -163,16 +163,20 @@ def source(runtime, state, cache):
         except OSError:
             return str(path), None, None
     directories = sorted(signature(path) for path in watched)
-    key = (state.get('session_id'), state.get('pane_pid'), state.get('launch_id'), directories)
+    key = (state.get('session_id'), state.get('pane_pid'), state.get('launch_id'),
+           state.get('dir'), state.get('transcript'), directories)
     if key != cache.get('source_key'):
         processes = source_processes(runtime, state, cache, refresh=True)
-        selected = session.select(session.open_rollouts(cache.get('tree_pids', [])), state.get('dir') or '') if processes else None
-        if processes:
+        rollouts = session.open_rollouts(cache.get('tree_pids', [])) if processes else []
+        selected = session.select(rollouts, state.get('dir') or '')
+        if processes and (not state.get('in_place') or rollouts):
             sid = session._meta(selected).get('id') if selected else None
             path = selected
         else:
             sid = state.get('session_id')
-            path = runtime.transcript(sid, state.get('dir') or '') if sid else None
+            path = state.get('transcript') if sid else None
+            if not isinstance(path, str) or session._meta(path).get('id') != sid:
+                path = runtime.transcript(sid, state.get('dir') or '') if sid else None
         cache.update(source_key=key, source_id=sid, source_path=path)
     sid, path = cache.get('source_id'), cache.get('source_path')
-    return (sid, path) if path and Path(path).is_file() else (None, None)
+    return sid, path if path and Path(path).is_file() else None

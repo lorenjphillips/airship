@@ -28,6 +28,17 @@ struct TranscriptPage: Decodable, Sendable {
     var events: [TranscriptEvent]?
     var before: String?
     var cursor: String?
+    var reason: String?
+
+    var unavailableMessage: String? {
+        switch reason {
+        case "runtime_unsupported": return "Chat is unavailable for this runtime."
+        case "session_unknown": return "The conversation session has not been identified yet."
+        case "transcript_missing": return "The conversation transcript is not available yet."
+        case .some: return "The conversation could not be loaded."
+        case nil: return session_id == nil && (events ?? []).isEmpty ? "The conversation transcript is not available yet." : nil
+        }
+    }
 }
 enum TranscriptLine: Sendable {
     case page(TranscriptPage), event(TranscriptEvent), reset(String?), failure(Envelope), ended

@@ -145,6 +145,7 @@ def adopt(ctx, pane_ref: str, *, name: str | None = None, role: str = "agent", m
         if mode == "in_place":
             paths.unit_dir(name).mkdir(parents=True, exist_ok=True, mode=0o700)
             state.update(name, **{k: v for k, v in u.to_json().items() if k != "name"}, permission_source="observed",
+                         transcript=fresh_obs.transcript,
                          ctx_limit_source=resolved["ctx_limit_source"], ctx_window=resolved["ctx_window"],
                          window_source=resolved["window_source"])
             store.write_json(paths.unit_dir(name) / "spec.json", spec.to_json())

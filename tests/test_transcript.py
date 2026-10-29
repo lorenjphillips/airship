@@ -18,7 +18,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from airship import config, errors, paths, store
+from airship import config, errors, paths, store, util
 from airship.cli import main, catalog
 from airship.context import Ctx
 from airship.core import state, transcript
@@ -180,18 +180,70 @@ class TranscriptTests(unittest.TestCase):
         self.assertEqual(len(reader.parser.events),1)
         self.assertEqual(changed[0]['text'],'z'*60000)
 
+    def test_in_place_transcripts_use_runtime_home_and_recorded_directory(self):
+        for runtime in ('claude', 'codex'):
+            with self.subTest(runtime=runtime):
+                self.session(runtime)
+                expected = self.command()['events']
+                state.update('example', origin='adopted', in_place=True)
+                data = self.command()
+                self.assertEqual(data['session_id'], SID)
+                self.assertEqual(data['events'], expected)
+                self.assertNotIn('reason', data)
+
+    def test_in_place_codex_uses_known_session_without_open_rollout(self):
+        from tests.fakes import FakeProcs
+        self.session('codex')
+        fake = FakeProcs()
+        fake.add(321, 1, ['codex'])
+        state.update('example', origin='adopted', in_place=True, pane_pid=321)
+        with fake.installed(), patch('airship.runtimes.codex.session.open_rollouts', return_value=[]):
+            self.assertEqual(self.command()['session_id'], SID)
+            self.assertTrue(self.command()['events'])
+
+    def test_in_place_follow_reads_events(self):
+        state.update('example', origin='adopted', in_place=True)
+        self._follow()
+
+    def test_observed_transcript_outside_callers_runtime_home(self):
+        for runtime in ('claude', 'codex'):
+            with self.subTest(runtime=runtime):
+                file = self.session(runtime)
+                observed = self.root / 'native-home' / runtime / file.name
+                observed.parent.mkdir(parents=True, exist_ok=True)
+                file.rename(observed)
+                state.update('example', origin='adopted', in_place=True, transcript=str(observed))
+                self.assertEqual(self.command()['session_id'], SID)
+                self.assertTrue(self.command()['events'])
+
+    def test_observed_path_from_previous_session_is_not_reused(self):
+        for runtime in ('claude', 'codex'):
+            with self.subTest(runtime=runtime):
+                file = self.session(runtime)
+                state.update('example', in_place=True, transcript=str(file),
+                             session_id='22222222-2222-4222-8222-222222222222')
+                data = self.command()
+                self.assertEqual(data['reason'], 'transcript_missing')
+                self.assertEqual(data['events'], [])
+                self.assertEqual(util.schema_errors(
+                    catalog.load_schema('transcript'), data), [])
+
     def test_no_session_and_missing_unit(self):
-        state.update('example',origin='adopted',in_place=True)
-        self.assertIsNone(self.command()['session_id'])
-        state.update('example',session_id=None,origin='adopted',in_place=True)
-        data=self.command()
-        self.assertEqual(data['events'],[])
-        self.assertIsNone(data['session_id'])
-        state.update('example',session_id='absent')
-        self.assertIsNone(self.command()['session_id'])
-        with patch('airship.core.units.list_units',return_value=[]):
+        for runtime in ('claude', 'codex'):
+            state.update('example', runtime=runtime, session_id=None, origin='adopted', in_place=True)
+            data = self.command(follow=True)
+            self.assertEqual(data['events'], [])
+            self.assertIsNone(data['session_id'])
+            self.assertEqual(data['reason'], 'session_unknown')
+            state.update('example', session_id='22222222-2222-4222-8222-222222222222')
+            data = self.command()
+            self.assertEqual(data['session_id'], '22222222-2222-4222-8222-222222222222')
+            self.assertEqual(data['reason'], 'transcript_missing')
+        state.update('example', runtime=None)
+        self.assertEqual(self.command()['reason'], 'runtime_unsupported')
+        with patch('airship.core.units.list_units', return_value=[]):
             with self.assertRaises(errors.AirshipError) as caught: self.command(target='missing')
-        self.assertEqual(caught.exception.code,'unit_not_found')
+        self.assertEqual(caught.exception.code, 'unit_not_found')
 
     @unittest.skipUnless(shutil.which('zstd'), 'optional native zstd decoder unavailable')
     def test_compressed_codex_history(self):

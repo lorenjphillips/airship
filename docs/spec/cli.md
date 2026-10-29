@@ -677,8 +677,10 @@ airship transcript <unit> [--host H] [--tail N] [--before CURSOR] [--follow] [--
   session changes. Never busy-poll: block on file growth (kqueue/inotify where available, else a sleep of
   at least 250 ms between stat checks), and exit cleanly on EOF of stdin or a broken pipe without a traceback.
 - `--full EVENT_ID`: one event with untruncated `text` / `result.text` / `result.diff`.
-- Adopted panes and units whose runtime has no session file yet: an empty list with `"session_id": null`,
-  not an error. A unit that doesn't exist: the existing not-found exit.
+- In-place adoptees use their recorded session and working directory through the runtime adapter.
+  Missing transcripts return empty events with optional `reason`: `session_unknown`,
+  `transcript_missing`, or `runtime_unsupported` (protocol.md §8.1). Known session IDs are
+  retained. Unavailable `--follow` returns immediately. Missing units use the existing not-found exit.
 
 ## Output
 

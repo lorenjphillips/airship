@@ -98,7 +98,7 @@ struct ChatPane: View {
                             }
                             if chat.loading {
                                 Text("Loading conversation…").textStyle(.small).foregroundStyle(P.text3).padding(.top, 32)
-                            } else if chat.history.items.isEmpty && chat.failure == nil {
+                            } else if chat.history.items.isEmpty && chat.failure == nil && chat.unavailable == nil {
                                 VStack(alignment: .leading, spacing: 8) {
                                     Text("What shall we work on?").font(.appSystem(size: 22, weight: .medium)).foregroundStyle(P.text)
                                     Text("Send a message to get started.").textStyle(.body).foregroundStyle(P.text3)
@@ -245,9 +245,18 @@ struct ChatPane: View {
             ErrorBlock(message: failure.error?.message ?? "Attachment failed", hint: failure.error?.hint,
                        command: "airship " + Shell.join(CLIArgs.full(chat.attachmentCommand, host: term.host)))
         }
-        if let failure = chat.failure {
+        if let reason = chat.unavailable {
+            ErrorBlock(message: "Chat unavailable", hint: reason, command: "airship " + Shell.join(CLIArgs.full(chat.command, host: term.host)))
+            HStack {
+                AButton("Retry", kind: .quiet, size: .sm) { Task { await chat.open(term, store: store) } }
+                AButton("Open Terminal", kind: .link, size: .sm) { store.terminalModes[term.id] = true }
+            }
+        } else if let failure = chat.failure {
             ErrorBlock(message: failure.error?.message ?? "Could not load conversation", hint: failure.error?.hint ?? "Check the host connection and try again.", command: "airship " + Shell.join(CLIArgs.full(chat.command, host: term.host)))
-            AButton("Retry", kind: .quiet, size: .sm) { Task { await chat.open(term, store: store) } }
+            HStack {
+                AButton("Retry", kind: .quiet, size: .sm) { Task { await chat.open(term, store: store) } }
+                AButton("Open Terminal", kind: .link, size: .sm) { store.terminalModes[term.id] = true }
+            }
         } else if chat.ended {
             HStack {
                 Text("Conversation disconnected").textStyle(.caption).foregroundStyle(P.text3)

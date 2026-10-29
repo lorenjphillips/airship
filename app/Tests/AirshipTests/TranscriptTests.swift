@@ -92,7 +92,7 @@ final class TranscriptTests: XCTestCase {
         call.id = "new"; history.apply([call]); XCTAssertEqual(history.preparations, 2)
     }
 
-    @MainActor func testMockChatDoesNotFollowAndNullTranscriptFallsBackToTerminal() async {
+    @MainActor func testMockChatDoesNotFollowAndUnavailableTranscriptStaysInChat() async {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let cli = MockCLI(fixtures: root.appendingPathComponent("Fixtures"))
         cli.useTranscriptFixture("transcript-empty")
@@ -100,7 +100,8 @@ final class TranscriptTests: XCTestCase {
         store.openTerminal("studio", "planner")
         let target = store.terminal!
         await store.chat.open(target, store: store)
-        XCTAssertEqual(store.terminalModes[target.id], true)
+        XCTAssertNotEqual(store.terminalModes[target.id], true)
+        XCTAssertNotNil(store.chat.unavailable)
         XCTAssertFalse(cli.calls.contains { $0.contains("--follow") })
         store.terminalModes[target.id] = false
         let fresh = SessionLaunch(CreateState(host: "studio")); fresh.target = target
@@ -108,11 +109,20 @@ final class TranscriptTests: XCTestCase {
         await store.chat.open(target, store: store)
         XCTAssertEqual(store.terminalModes[target.id], false, "a fresh idle session keeps its composer")
         XCTAssertTrue(store.chat.history.items.isEmpty)
+        XCTAssertNil(store.chat.unavailable)
         let count = cli.calls.count
         store.visibility(false)
         await store.chat.open(target, store: store)
         XCTAssertEqual(cli.calls.count, count, "hidden windows do not read transcripts")
         store.shutdown()
+    }
+
+    func testUnavailableReasonsAndEmptyTranscript() {
+        for reason in ["session_unknown", "transcript_missing", "runtime_unsupported", "future_reason"] {
+            XCTAssertNotNil(TranscriptPage(reason: reason).unavailableMessage)
+        }
+        XCTAssertNil(TranscriptPage(session_id: "known", events: []).unavailableMessage)
+        XCTAssertNotNil(TranscriptPage(events: []).unavailableMessage)
     }
 
     func testOpaqueTranscriptCursorsCannotBecomeGlobalOptions() {

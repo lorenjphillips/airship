@@ -20,6 +20,8 @@ class TestAdopt(UnitFixture):
         self.assertTrue(u.in_place)
         self.assertFalse(u.caps.restart)
         self.assertEqual(state.get(u.name)['pane_pid'], row.pane_pid)
+        observed = self.rt.observe(activity.Poll.take().view(row), {}, {})
+        self.assertEqual(state.get(u.name)['transcript'], observed.transcript)
         self.assertEqual([v for v, _ in self.foreign.calls if v not in ('capture-pane',)], ['set-option'])
         self.assertEqual(others.other_rows(activity.Poll.take()), [])
         result = adopt.release(self.ctx, u.name)

@@ -42,6 +42,15 @@
             "string",
             "null"
           ]
+        },
+        "reason": {
+          "type": "string",
+          "enum": [
+            "runtime_unsupported",
+            "session_unknown",
+            "transcript_missing"
+          ],
+          "description": "Present when Chat cannot load a transcript; known session IDs are retained."
         }
       },
       "required": [

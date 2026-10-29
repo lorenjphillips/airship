@@ -82,6 +82,7 @@ class ClaudeParser(Parser):
 
 
 def source(runtime, state, cache):
+    from pathlib import Path
     from . import session
     from ..transcript import source_processes
     sid = state.get('session_id')
@@ -90,5 +91,7 @@ def source(runtime, state, cache):
         if record:
             sid = record['sessionId']
             break
-    path = runtime.transcript(sid, state.get('dir') or '') if sid else None
-    return (sid, path) if path else (None, None)
+    path = state.get('transcript') if sid and sid == state.get('session_id') else None
+    if not isinstance(path, str) or Path(path).name != sid + '.jsonl' or not Path(path).is_file():
+        path = runtime.transcript(sid, state.get('dir') or '') if sid else None
+    return sid, path

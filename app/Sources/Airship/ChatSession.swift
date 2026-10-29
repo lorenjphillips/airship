@@ -11,6 +11,7 @@ import Observation
     var selectedToolID: String?
     var failure: Envelope?
     var command: [String] = []
+    var unavailable: String?
     var ended = false
     var draft = "" { didSet { if !restoringDraft { composerCommands.selected = 0; composerCommands.dismissed = nil }; persistDraft() } }
     var draftAttachments: [DraftAttachment] = [] { didSet { persistDraft() } }
@@ -101,7 +102,7 @@ import Observation
         guard store.chatVisible else { return }
         contextSession = nil; contextAnchor = nil
         let active = token
-        loading = true; ended = false; failure = nil
+        loading = true; ended = false; failure = nil; unavailable = nil
         command = ["transcript", target.target, "--tail", "200"]
         if store.mock {
             let result = await store.cli.run(command, host: target.host)
@@ -124,9 +125,9 @@ import Observation
     private func apply(_ page: TranscriptPage, target: TermTarget, store: AirshipStore) {
         loading = false
         let fresh = store.sessions[target.id]?.submitted == false
-        if page.session_id == nil && (page.events ?? []).isEmpty && !fresh {
-            close(); store.terminalModes[target.id] = true; return
-        }
+        // ASSUMED(A fresh idle launch keeps its composer while the first transcript is created.)
+        unavailable = fresh && page.reason != "runtime_unsupported" ? nil : page.unavailableMessage
+        if unavailable != nil { close() }
         history.replace(page)
         if store.mock, let state = store.findPreview {
             find.show(); find.query = state == "zero" ? "unmatched phrase" : state == "one" ? "Conversation started" : "retry"

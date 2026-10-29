@@ -113,7 +113,7 @@ Moves, evacuations and adopts that wait (`adopt --wait`) run detached. The app p
 
 - macOS 26 uses 28 pt custom toolbar controls without shared glass, a canvas-blended titlebar and an unpainted native full-height sidebar; native sheets/popovers own their outer frames and Increase Contrast outlines. Preserve content safe areas and macOS 15 chrome with compiler (6.2+) and OS availability guards.
 - A `NavigationSplitView` with a unified toolbar. The sidebar (220–380 pt, ideal 260) lists Needs You, Moves and History, then one collapsible section per host whose header carries only nondefault permission text; units are one line each, lanes nested under the orchestrator that started them (`unit.parent`). View › Show/Hide Sidebar is ⌃⌘S.
-- The selection drives the detail. A unit opens Chat by default; other panes and units without transcripts open Terminal (⌘W closes the detail and only detaches); a page shows the inbox or a table. The window title is the selection's name, there is no subtitle. Host and state appear in Details and tooltips.
+- The selection drives the detail. A unit opens Chat by default; other panes open Terminal; units without transcripts keep Chat with a reason and Open Terminal action (⌘W closes the detail and only detaches); a page shows the inbox or a table. The window title is the selection's name, there is no subtitle. Host and state appear in Details and tooltips.
 - The toolbar carries Chat / Terminal and a unit-actions menu (Explorer, Details, Restart, Move, Stop), New (⌘N; choose the kind in its small menu) and Search (⌘K). The sidebar's filter narrows everything by name; ⌘F focuses it from the sidebar and opens conversation find from Chat.
 - System text styles and semantic colours throughout (13 pt body, 11 pt metadata, monospaced digits). Orange means attention or unattended; detail pages are leading-aligned with 20 pt margins (system.md §5).
 
@@ -712,8 +712,9 @@ Additional preview screens: `tour-sidebar`, `tour-new`, `tour-palette`, `tour-te
 ## 20. Native conversations
 
 Selecting a managed unit opens Chat by default. The unified toolbar offers Chat / Terminal
-and ⇧⌘J switches modes through the shared shortcut table. Other terminals and units without a runtime
-transcript open Terminal automatically; a fresh idle session keeps its empty composer.
+and ⇧⌘J switches modes through the shared shortcut table. Other panes open Terminal. Units without
+a runtime transcript keep Chat visible with a reason and an Open Terminal action; a fresh idle
+session keeps its empty composer.
 Terminal mode retains the existing Ghostty input, clipboard, drops, zoom, attachment and Explorer.
 
 `Transcript.swift` is the additional streaming process boundary beside CLI and Feed. A visible chat
