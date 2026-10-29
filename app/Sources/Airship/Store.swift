@@ -320,8 +320,8 @@ struct Toast {
             guard result.succeeded else { show(result, args: args, host: host); return }
             // ASSUMED(Open Shell creates an independent window so Chat and agent attachment stay available.)
             let id = UUID()
-            let controller = PlainShellWindow(term: TermTarget(host: host, target: target, title: target, isShell: true), store: self) { [weak self] in
-                self?.shellWindows.removeValue(forKey: id)
+            let controller = PlainShellWindow(term: TermTarget(host: host, target: target, title: target, isShell: true), store: self) { [weak store = self] in
+                store?.shellWindows.removeValue(forKey: id)
             }
             shellWindows[id] = controller
             controller.showWindow(nil)
