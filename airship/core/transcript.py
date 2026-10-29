@@ -104,7 +104,7 @@ def cmd_transcript(ctx: Ctx, a: argparse.Namespace) -> dict:
                 return data
             current_sid, current_path = _source(runtime, current, source_cache) if runtime else (None, None)
             # A rotation may briefly leave the pathname absent. Keep waiting for replacement.
-            if current_sid is None and current.get('session_id') == st.get('session_id') and path:
+            if current_path is None and current_sid in (None, sid) and current.get('session_id') == st.get('session_id') and path:
                 current_sid, current_path = sid, path
             if current_sid != sid or current_path != path:
                 emit({'session_id': current_sid}, 'transcript_reset')
