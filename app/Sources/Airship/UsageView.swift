@@ -97,14 +97,14 @@ struct UsageWindowRow: View {
             let resetPassed = window.resets_at.map { $0 <= context.date.timeIntervalSince1970 } ?? false
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
-                    Text(window.window_minutes.map { "\($0.formatted(.number.precision(.fractionLength(0)))) min · \(window.id ?? "Limit")" } ?? window.id ?? "Limit")
+                    Text(window.label)
                     Spacer()
                     Text(percent.map { "\(Int($0))% used" } ?? "Unknown").monospacedDigit()
                 }.textStyle(.small)
                 if let percent {
                     ProgressView(value: percent, total: 100).progressViewStyle(.linear)
                         .tint(percent >= 90 ? P.warnFg : P.accent)
-                        .accessibilityLabel(window.id ?? "Plan usage")
+                        .accessibilityLabel("\(window.label) plan usage")
                         .accessibilityValue("\(Int(percent)) percent used")
                 } else if let reported {
                     Text("Last reported \(Int(reported))% · \(resetPassed ? "reset passed; awaiting update" : "stale snapshot")")

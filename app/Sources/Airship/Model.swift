@@ -730,6 +730,18 @@ struct UsageWindow: Codable, Equatable {
     var freshness: String?
     var state: String?
 
+    var label: String {
+        guard let window_minutes, window_minutes > 0 else { return "Limit" }
+        let minutes = Int(window_minutes)
+        switch minutes {
+        case 10080: return "Weekly"
+        case 1440: return "Daily"
+        case _ where minutes % 1440 == 0: return "\(minutes / 1440)-day"
+        case _ where minutes % 60 == 0: return "\(minutes / 60)-hour"
+        default: return "\(minutes)-minute"
+        }
+    }
+
     func currentPercent(at date: Date) -> Double? {
         guard state != "reset_passed", freshness == "fresh",
               let observed_at, date.timeIntervalSince1970 - observed_at <= 900,

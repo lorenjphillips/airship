@@ -171,5 +171,9 @@ class UsageTests(unittest.TestCase):
         self.assertIn("Airship tokens: unknown", body)
         body = text._usage({"hosts": [{"id": "local", "accounts": [{"runtime": "example", "windows": [_window("session", {"used_percent": 94, "resets_at": NOW + 60}, NOW, NOW)]}]}]})
         self.assertIn("94% used", body)
-        self.assertIn("reset in 1 min", body)
-        self.assertIn("+00:00", body)
+        self.assertIn("resets in 1m", body)
+        body = text._usage({"hosts": [{"id": "local", "accounts": [{"runtime": "example", "windows": [
+            _window("primary", {"used_percent": 7, "window_minutes": 10080, "resets_at": NOW + 90000}, NOW, NOW),
+            _window("secondary", {"used_percent": 40, "window_minutes": 300, "resets_at": NOW + 4000}, NOW, NOW)]}]}]})
+        self.assertIn("Weekly · 7% used · resets in 1d 1h", body)
+        self.assertIn("5-hour · 40% used · resets in 1h 6m", body)

@@ -559,7 +559,7 @@ RENDERERS["host setup-prompt"] = lambda data: data.get("prompt", "")
 
 
 def _usage(data):
-    from datetime import datetime, timezone
+    from datetime import datetime
     from .. import util
     lines = []
     for host in data.get("hosts", []):
@@ -574,21 +574,46 @@ def _usage(data):
                 lines.append("    Plan limits unknown · no local limit snapshot")
             for window in windows:
                 percent = window.get("used_percent")
-                amount = f"{percent:g}% used" if percent is not None else "unknown"
-                minutes = window.get("window_minutes")
-                duration = f"{minutes:g} min" if minutes is not None else "length unknown"
+                amount = f"{percent:g}% used" if percent is not None else "usage unknown"
                 reset = window.get("resets_at")
                 reset_text = "reset unknown"
                 if reset is not None:
                     remaining = reset - util.now()
-                    relative = f"in {max(1, int(remaining / 60))} min" if remaining > 0 else "passed; awaiting new snapshot"
-                    absolute = datetime.fromtimestamp(reset, timezone.utc).isoformat()
-                    reset_text = f"reset {relative} ({absolute})"
-                lines.append(f"    {window.get('id')} · {duration} · {amount} · {reset_text} · {window.get('state')}")
+                    absolute = datetime.fromtimestamp(reset).astimezone().strftime("%a %d %b %H:%M")
+                    reset_text = f"resets in {_usage_duration(remaining)} ({absolute})" if remaining > 0 else "reset passed; awaiting new snapshot"
+                state = window.get("state")
+                suffix = f" · {state}" if state not in (None, "fresh") else ""
+                lines.append(f"    {_usage_window_label(window.get('window_minutes'))} · {amount} · {reset_text}{suffix}")
         for unit in host.get("units", []):
             tokens = unit.get("tokens")
             lines.append(f"  {unit.get('unit')} · {unit.get('runtime')}: {tokens if tokens is not None else 'unknown'} tokens")
     return "\n".join(lines)
+
+
+def _usage_window_label(minutes):
+    if not minutes:
+        return "Limit"
+    minutes = int(minutes)
+    if minutes == 10080:
+        return "Weekly"
+    if minutes == 1440:
+        return "Daily"
+    if minutes % 1440 == 0:
+        return f"{minutes // 1440}-day"
+    if minutes % 60 == 0:
+        return f"{minutes // 60}-hour"
+    return f"{minutes}-minute"
+
+
+def _usage_duration(seconds):
+    minutes = max(1, int(seconds // 60))
+    days, minutes = divmod(minutes, 1440)
+    hours, minutes = divmod(minutes, 60)
+    if days:
+        return f"{days}d {hours}h"
+    if hours:
+        return f"{hours}h {minutes}m"
+    return f"{minutes}m"
 
 
 RENDERERS["usage"] = _usage
