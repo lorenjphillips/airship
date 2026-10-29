@@ -31,6 +31,7 @@ class FakeRuntime:
                       sources=["roster"], window_source="roster"),
         ]
         self.launched: list[LaunchSpec] = []
+        self.missing_transcripts: set[str] = set()
 
     # discovery and tools
     def check(self, *, fresh: bool = False) -> ToolCheck:
@@ -92,13 +93,11 @@ class FakeRuntime:
         return state.get("session_id")
 
     def transcript(self, session_id: str, cwd: str) -> str | None:
-        return None
+        return None if session_id in self.missing_transcripts else "fake-transcript"
 
     # hooks
     def transcript_source(self, state: dict, cache: dict):
-        sid = state.get("session_id")
-        path = self.transcript(sid, state.get("dir") or "") if sid else None
-        return (sid, path) if path else (None, None)
+        return None, None
 
     def transcript_parser(self, session_id: str):
         from airship.runtimes.claude.transcript import ClaudeParser

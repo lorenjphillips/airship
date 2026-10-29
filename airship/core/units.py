@@ -299,6 +299,10 @@ def _launch(ctx, spec, resume, prompt, restarting=False):
         env["AIRSHIP_LAUNCH_ID"] = uuid.uuid4().hex
         if restarting or sid:
             env["AIRSHIP_RESUME"] = "1"
+        if adapter and spec.kind == "session" and sid and restarting and not adapter.transcript(sid, cwd):
+            # A session that never got a first message has nothing to resume; the runtime would exit.
+            ctx.warn("session_missing", f"session {sid} has no transcript; started a fresh session")
+            sid = None
         brief = _brief(ctx, spec, cwd, caps)
         skills_dir, skill_text = _skills(ctx, spec, adapter) if adapter else (None, "")
         if skill_text:
@@ -390,7 +394,8 @@ def _launch(ctx, spec, resume, prompt, restarting=False):
                 srv.ensure()
                 row = srv.new_session(spec.name, argv, cwd=cwd, env=env,
                                       window_name=spec.runtime or "command", tags=tags)
-            srv.set_window_opts(row.target, {"remain-on-exit": "on", "automatic-rename": "off"})
+            srv.set_window_opts(row.target, {"remain-on-exit": "on", "automatic-rename": "off",
+                                             "remain-on-exit-format": f"[airship: {spec.name} stopped — airship restart {spec.name}]"})
             state.update(spec.name, server=row.server, socket=row.socket, target=row.target,
                          pane_id=row.pane_id, pane_pid=row.pane_pid)
         except BaseException:
@@ -633,7 +638,7 @@ def restart(ctx, name: str, *, message: str | None = None, fresh: bool = False) 
         if ctx.command == "restart":
             state.update(name, restart_times=[])
         new = _launch(ctx, spec, sid, None, restarting=True)
-    result = {"unit": new.id, "session_id": new.session_id, "resumed": bool(sid)}
+    result = {"unit": new.id, "session_id": new.session_id, "resumed": bool(sid) and new.session_id == sid}
     if message is not None:
         from . import delivery
         end = util.monotonic() + 120

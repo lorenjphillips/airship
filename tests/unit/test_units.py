@@ -117,6 +117,7 @@ class TestUnits(UnitFixture):
         self.assertEqual(state.get(u.name)["session_id"], u.session_id)
         self.assertIsNotNone(u.session_id)
         self.assertEqual(self.server.window_opts[u.target]["remain-on-exit"], "on")
+        self.assertIn("airship restart worker", self.server.window_opts[u.target]["remain-on-exit-format"])
 
     def test_reserved_invalid_duplicate_names(self):
         for name, code in (("all", "reserved_name"), ("activity", "reserved_name"), ("../bad", "invalid_name")):
@@ -168,6 +169,16 @@ class TestUnits(UnitFixture):
         self.assertTrue(resumed.ok)
         self.assertEqual(units.find(u.name).session_id, u.session_id)
         self.assertEqual(self.rt.launched[-1].resume_id, u.session_id)
+
+    def test_restart_starts_fresh_when_session_has_no_transcript(self):
+        u = self.launch()
+        self.rt.missing_transcripts.add(u.session_id)
+        units.stop(self.ctx, u.name)
+        out = units.restart(self.ctx, u.name)
+        self.assertFalse(out["resumed"])
+        self.assertNotEqual(out["session_id"], u.session_id)
+        self.assertIsNone(self.rt.launched[-1].resume_id)
+        self.assertEqual([w["code"] for w in self.ctx.warnings], ["session_missing"])
 
     def test_restart_fresh_discards_stored_resume_id(self):
         u = self.launch()

@@ -76,6 +76,7 @@ KIND_OF_CODE: dict[str, str] = {code: kind for kind, codes in CODES.items() for 
 WARNING_CODES: tuple[str, ...] = (
     "framework_missing", "framework_invalid", "framework_incompatible", "framework_changed",
     "repo_overlay_unpinned", "model_unverified", "effort_clamped", "permissions_degraded", "hooks_unavailable",
+    "session_missing",
     "policy_stale", "config_stale", "as_ignored", "unknown_config_key",
 )
 

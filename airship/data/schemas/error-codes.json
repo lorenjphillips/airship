@@ -258,6 +258,7 @@
     "effort_clamped",
     "permissions_degraded",
     "hooks_unavailable",
+    "session_missing",
     "policy_stale",
     "config_stale",
     "as_ignored",

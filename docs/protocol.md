@@ -140,7 +140,7 @@ fields `x-exit`, `x-codes`, `x-warnings`):
 
 Warning codes: `framework_missing` `framework_invalid` `framework_incompatible`
 `framework_changed` `repo_overlay_unpinned` `model_unverified` `effort_clamped`
-`permissions_degraded` `hooks_unavailable` `policy_stale` `config_stale` `as_ignored` `unknown_config_key`.
+`permissions_degraded` `hooks_unavailable` `session_missing` `policy_stale` `config_stale` `as_ignored` `unknown_config_key`.
 
 Exit codes are stable within `airship/v1`. New conditions get new codes, never new meanings for
 an existing exit.
