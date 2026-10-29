@@ -52,6 +52,19 @@ class TestFrameworkPreview(UnitFixture):
         self.assertEqual(result.data["brief"], (paths.unit_dir("preview") / "brief.md").read_text())
         self.assertEqual(result.data["brief"], self.rt.launched[-1].brief)
 
+    def test_role_rendering_uses_launch_inventory_instead_of_sample_host(self):
+        root = Path(self.tmp) / "policy"
+        store.write_text(root / "rules.md", "{{#each hosts}}{{this.id}}:{{this.slots}}{{/each}}")
+        self.ctx.set("fw", loader.load(self.cfg))
+        result = self.dispatch("--render", "check")
+        self.assertTrue(result.ok, result.error)
+        self.assertIn(f"local:{self.host.slots}", result.data["brief"])
+        self.assertNotIn("host-a", result.data["brief"])
+        spec = roles.compile_role(self.ctx, "check", None, {"name": "inventory", "host": "local"})
+        units.start(self.ctx, spec)
+        self.assertIn(f"local:{self.host.slots}", self.rt.launched[-1].brief)
+        self.assertNotIn("host-a", self.rt.launched[-1].brief)
+
     def test_explicit_local_host_and_unknown_role(self):
         result = self.dispatch("--render", "check", "--host", "local")
         self.assertTrue(result.ok, result.error)

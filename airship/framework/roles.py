@@ -5,7 +5,7 @@ import json
 import re
 from pathlib import Path
 from typing import TYPE_CHECKING
-from .. import errors, paths, store, util
+from .. import errors, inventory, paths, store, util
 from ..model import ROLE_PRESETS, UnitSpec
 from . import exec as hook_exec, loader, render, tiers
 if TYPE_CHECKING:
@@ -57,11 +57,13 @@ def _render_values(value, context):
 
 def _sample_context(fw, unit=None):
     """Also used by validation; all documented template variables are present."""
+    from ..model import HostConfig
+    host = HostConfig(id="host-a", label="Sample host").to_json()
     return {"operator": "operator", "core": {"version": "1.0.0"},
             "unit": {"name": "sample", "role": "orchestrator", "kind": "orchestrator", "runtime": "claude",
                      "dir": "/tmp", "unit_dir": "/tmp/unit", "handoff_path": "/tmp/unit/handoff.md",
                      "caps": {"refresh": True, "inbox": True, "restart": True}, "parent": None, **(unit or {})},
-            "host": {"id": "local", "label": "Local"}, "hosts": [],
+            "host": {**host, "label": "Sample host"}, "hosts": [host],
             "repo": {"name": "app", "remote": "github.com/you/app", "default_branch": "main"},
             "roles": loader.describe(fw, {})["roles"], "tiers": loader.describe(fw, {})["tiers"],
             "settings": fw.setting_values, "runtime": {"claude": True, "codex": False},
@@ -112,7 +114,8 @@ def compile_role(ctx, role: str, ref: str | None, flags: dict) -> UnitSpec:
     context["permission"] = {"mode": mode, **{k: mode == k for k in ("ask", "auto", "unattended")}}
     context["unit"].update(role=definition.kind, kind=definition.kind,
                            caps=ROLE_PRESETS[definition.kind].to_json())
-    context["host"] = {"id": ctx.host_id, "label": ctx.host.display}
+    context["host"] = {**ctx.host.to_json(), "label": ctx.host.display}
+    context["hosts"] = [host.to_json() for host in inventory.hosts(ctx.cfg)]
     resolved = {}
     if definition.resolve and not preview:
         resolved = hook_exec.call(fw, definition.resolve, "role.resolve", {

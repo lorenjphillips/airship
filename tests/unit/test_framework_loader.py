@@ -41,6 +41,18 @@ class TestFrameworkLoader(unittest.TestCase):
         self.assertTrue(none.is_none)
         self.assertEqual((none.roles, none.tiers.levels, none.warnings), ({}, {}, []))
 
+    def test_validation_checks_fields_inside_host_inventory_loop(self):
+        from airship.model import HostConfig
+        p = self.child(brief={'sections': [{'id': 'inventory', 'file': 'inventory.md'}]})
+        template = p / 'inventory.md'
+        fields = HostConfig(id='host-a').to_json()
+        template.write_text('{{#each hosts}}' + ' '.join('{{this.' + key + '}}' for key in fields) + '{{/each}}')
+        self.assertNotEqual(loader.validate(str(p)).verdict, 'fail')
+        template.write_text('{{#each hosts}}{{this.unknown_host_field}}{{/each}}')
+        report = loader.validate(str(p))
+        self.assertEqual(report.verdict, 'fail')
+        self.assertIn('unknown variable {{this.unknown_host_field}}', report.checks[-1].title)
+
     def test_missing_deleted_and_incompatible(self):
         fw = loader.load({'framework': 'missing'})
         self.assertEqual(fw.broken, 'framework_missing')

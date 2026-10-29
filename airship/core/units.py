@@ -238,7 +238,7 @@ def _launcher(spec, plan, cwd, env, caps):
     return "\n".join(lines) + "\n"
 
 
-def _launch(ctx, spec, resume, prompt, restarting=False):
+def _launch(ctx, spec, resume, prompt, restarting=False, *, source_handoff=None):
     from . import placement
     from ..repo import worktree, checkout
     _validate_name(spec.name)
@@ -329,7 +329,8 @@ def _launch(ctx, spec, resume, prompt, restarting=False):
     lock = paths.unit_state(spec.name)
     with (contextlib.nullcontext() if restarting else store.locked(paths.state_dir() / "placement.lock")), store.locked(store.lock_path(lock)):
         previous = state.get(spec.name)
-        if not restarting and (previous or srv.has_session(spec.name)):
+        replacing_adopted = bool(source_handoff and previous and previous.get("in_place"))
+        if not restarting and ((previous and not replacing_adopted) or srv.has_session(spec.name)):
             raise errors.refused(f"{spec.name} already exists", "already_exists")
         if previous and previous.get("move") and restarting:
             refuse_if_moving(_from_state(previous))
@@ -344,7 +345,7 @@ def _launch(ctx, spec, resume, prompt, restarting=False):
             cap.reserved -= len(matching)
             cap.heavy_used -= sum(r.get("weight") == "heavy" for r in matching)
             why = placement.fits(cap, spec.role, spec.weight)
-            if why:
+            if why and not replacing_adopted:
                 raise placement._capacity_error(ctx, ctx.host_id, spec.role, cap, why)
         if restarting:
             cwd, owns = spec.cwd or previous.get("dir"), bool(previous.get("owns_worktree"))
@@ -382,7 +383,7 @@ def _launch(ctx, spec, resume, prompt, restarting=False):
         skills_dir, skill_text = _skills(ctx, spec, adapter) if adapter else (None, "")
         if skill_text:
             brief += "\n" + skill_text
-        store.write_text(ud / "brief.md", brief)
+        settings = None
         if adapter and spec.kind == "session":
             ls = LaunchSpec(unit=spec.name, role=spec.role, cwd=cwd, unit_dir=str(ud), model=spec.model,
                             effort=spec.effort, ctx_limit=spec.ctx_limit, permission=mode,
@@ -393,8 +394,6 @@ def _launch(ctx, spec, resume, prompt, restarting=False):
                             extra_dirs=list(allow.get("write_dirs", [])))
             if adapter.caps.hooks:
                 settings = adapter.hook_settings(ls, paths.self_argv() + ["hook", adapter.name])
-                if settings:
-                    store.write_json(ud / "settings.json", settings)
             degraded = None
             try:
                 plan = adapter.resume(ls) if sid else adapter.launch(ls)
@@ -415,11 +414,16 @@ def _launch(ctx, spec, resume, prompt, restarting=False):
         if (restarting and spec.kind == "session" and (previous.get("pending") or {}).get("apply") == "idle"
                 and ctx.command != "restart" and plan.session_id != sid):
             raise errors.refused("restart needed: the runtime did not preserve the conversation; unit left running", "not_adoptable")
+        # Finish rendering and adapter validation before any source handoff.
+        script_text = _launcher(spec, plan, cwd, {**env, **plan.env, "AIRSHIP_MODE": mode}, caps)
+        store.write_text(ud / "brief.md", brief)
+        if settings:
+            store.write_json(ud / "settings.json", settings)
         _plan_files(ud, plan)
         env.update(plan.env)
         env["AIRSHIP_MODE"] = mode
         script = ud / "launch.sh"
-        store.write_text(script, _launcher(spec, plan, cwd, env, caps), mode=0o700)
+        store.write_text(script, script_text, mode=0o700)
         spec.framework = spec.framework or ctx.fw.identity
         spec.resume_id = sid
         metadata = spec.worktree or {}
@@ -429,6 +433,9 @@ def _launch(ctx, spec, resume, prompt, restarting=False):
                 store.write_text(spec.prompt_file, goal or "")
         from ..repo.identity import identity
         repo = identity(cwd)
+        if source_handoff:
+            source_handoff()
+            previous = None
         store.write_json(ud / "spec.json", {**spec.to_json(), "unit": spec.name, "mode": mode,
                                             "ref": metadata.get("ref"), "flags": metadata.get("flags", {}),
                                             "vars": metadata.get("vars", {}), "repo": repo,

@@ -160,17 +160,35 @@ def adopt(ctx, pane_ref: str, *, name: str | None = None, role: str = "agent", m
         why = placement.fits(cap, role, None)
         if why and not owned_source:
             raise placement._capacity_error(ctx, ctx.host_id, role, cap, why)
-        if not owned_source:
-            store.write_json(paths.unit_dir(name) / "spec.json", spec.to_json())
-        history.archive(u, reason="reparented", adopted_as=name)
-        pids = [p["pid"] for p in procs.proc_tree(process["pid"], poll.procs)]
-        remaining = procs.kill_pids(list(reversed(pids)))
-        if remaining:
-            raise errors.not_ready("source runtime did not exit", "busy", details={"pids": remaining})
-        if owned_source:
-            tmux.AdoptedPane(srv, row.pane_id).set_tags({"unit": None, "origin": None, "host": None})
-            state.delete(name)
-        new = units.start(ctx, spec, resume=sid)
+        def handoff():
+            # Rendering may take time; recheck identity and readiness before the kill.
+            latest = _source(ctx, pane_ref)
+            _, latest_row, latest_view, _, latest_process, latest_obs, _ = latest
+            if (latest_row.socket, latest_row.pane_pid, latest_process["pid"], latest_obs.session_id) != (source_socket, expected_pid, process["pid"], sid):
+                raise errors.refused("source runtime changed", "not_adoptable")
+            if not force:
+                why = delivery.ready(u, latest_view)
+                if why:
+                    raise errors.not_ready(f"pane is {why}", delivery._REASONS.get(why, "busy"))
+            if not owned_source:
+                store.write_json(paths.unit_dir(name) / "spec.json", spec.to_json())
+            history.archive(u, reason="reparented", adopted_as=name)
+            pids = [p["pid"] for p in procs.proc_tree(latest_process["pid"], latest[0].procs)]
+            remaining = procs.kill_pids(list(reversed(pids)))
+            if remaining:
+                raise errors.not_ready("source runtime did not exit", "busy", details={"pids": remaining})
+            if owned_source:
+                tmux.AdoptedPane(srv, row.pane_id).set_tags({"unit": None, "origin": None, "host": None})
+                state.delete(name)
+
+        spec.host = ctx.host_id
+        # Use the actual launch builder once, handing off only its fully prepared plan.
+        try:
+            new = units._launch(ctx, spec, sid, None, source_handoff=handoff)
+        except errors.AirshipError as exc:
+            if exc.kind == "framework" and not exc.hint:
+                exc.hint = "Fix the framework template, run airship framework validate, then retry reparenting."
+            raise
         state.update(name, origin="adopted")
         tmux.managed(ctx.cfg).set_tags(new.pane_id, {"origin": "adopted"})
         new.origin = "adopted"

@@ -218,15 +218,16 @@ airship release <unit>          # undo an in-place adopt; nothing is killed
 
 **Reparent.** The unit restarts on the airship server under the same session.
 1. **Wait for the ready gate** (§3.6). `--wait S` polls every 10 s for up to S seconds (cap 4 h). Without `--wait`, a busy pane exits 5 `busy`. `--force` skips the wait, and the in-flight turn is lost.
-2. **Archive** a history record for the old pane, with `adopted_as: NAME`.
-3. **Kill** the agent's process tree only, sending TERM and then KILL, leaves first.
+2. **Prepare the complete replacement launch** with the same builder used by ordinary launches: render the brief and prompts, resolve settings and permissions, build runtime resume argv and hook settings, and prepare launch files. A validation error leaves the source process, adoption state and tags intact; framework errors include a hint to fix and validate the framework before retrying. Recheck the source identity and ready gate after preparation (`--force` skips only readiness).
+3. **Archive** a history record for the old pane, with `adopted_as: NAME`.
+4. **Kill** the agent's process tree only, sending TERM and then KILL, leaves first.
    - If the agent was the pane's root process, the source window's `remain-on-exit` option determines whether the exited pane stays visible.
    - Otherwise the user's shell stays, and airship never types into it.
-4. **Restart.** Run `start NAME --runtime R --role ROLE --resume <sid> --cwd <cwd>` on the airship server.
+5. **Restart.** Run `start NAME --runtime R --role ROLE --resume <sid> --cwd <cwd>` on the airship server.
    - Model and effort come from the old argv. Absent flags remain null (unknown / runtime default) in status and the saved spec; reparent and subsequent restarts omit those flags even when launch defaults are configured. Explicit later setting changes still apply. Context limits follow the recorded or configured context policy.
    - Reparenting an already adopted unit keeps its recorded context policy and exact-session window observation. Resolving a default never turns it into an explicit token choice.
    - Permission flags come from **this host's** policy, never from the old argv.
-5. **Return** `{unit, target, session_id, mode: "reparent", from: {server, pane_id}}` (cli.md §6.6).
+6. **Return** `{unit, target, session_id, mode: "reparent", from: {server, pane_id}}` (cli.md §6.6).
 
 **Migrating from another supervisor.** Stop or disable the other supervisor's restart for this session first, leaving the current agent running. Wait for the session to be idle with no dialog or draft, then run `airship adopt <server:pane> --reparent`. Verify there is exactly one live copy of the conversation across the source and managed panes before continuing work. A source pane's exit message does not prove that its supervisor has stopped restarting it.
 

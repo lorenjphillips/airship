@@ -671,7 +671,7 @@ Checks, each reported as a Check (§6.4):
 - schema, `api`, `requires_core`;
 - `extends` resolves, depth ≤ 4, no cycles;
 - every referenced file exists; executables are `.py` or have the exec bit and a shebang;
-- every template renders against the sample context; name templates render to valid unit names;
+- every template renders against the sample context; `hosts` contains a sample serialized host with the same fields as launch inventory rows, so unknown fields inside `{{#each hosts}}` are checked; name templates render to valid unit names;
 - tier efforts are known for each runtime (`runtimes.md` effort lists);
 - shipped frameworks contain no model ids;
 - settings defaults satisfy their schema; child settings don't change types;

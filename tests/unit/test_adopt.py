@@ -1,4 +1,6 @@
 import shlex
+from contextlib import ExitStack
+from pathlib import Path
 from unittest.mock import patch
 
 from airship import paths, store, errors
@@ -66,6 +68,121 @@ class TestAdopt(UnitFixture):
                 argv = shlex.split(next(line for line in script.splitlines() if line.startswith('fake-agent ')))
                 self.assertEqual('--effort' in argv, expected[1] is not None)
                 self.assertEqual('--model' in argv, expected[0] is not None)
+
+    def test_real_runtime_reparent_argv_preserves_each_runtime_default(self):
+        from airship.runtimes.claude.adapter import Claude
+        from airship.runtimes.codex.adapter import Codex
+        self.host.slots = 100
+        for runtime_type in (Claude, Codex):
+            adapter = runtime_type()
+            runtime = adapter.name
+            self.cfg.raw['models'] = {runtime: {
+                'default': {'model': 'stub-large', 'effort': 'medium'},
+                'orchestrator': {'model': 'stub-large', 'effort': 'high'}}}
+            self.ctx.fw.tiers.default = 'custom'
+            self.ctx.fw.tiers.levels['custom'] = TierLevel(
+                name='custom', model={runtime: 'stub-large'}, effort={runtime: 'high'})
+            with ExitStack() as stack:
+                stack.enter_context(patch('airship.runtimes.get', return_value=adapter))
+                stack.enter_context(patch('airship.runtimes.detect',
+                                         side_effect=lambda argv: runtime if runtime in argv else None))
+                for method in ('check', 'roster', 'context_window', 'observed_window', 'efforts',
+                               'observe', 'blocked', 'ready_for_input', 'idle_reason'):
+                    stack.enter_context(patch.object(adapter, method, side_effect=getattr(self.rt, method)))
+                stack.enter_context(patch.object(adapter, 'session_id', return_value='known-session'))
+                stack.enter_context(patch.object(adapter, 'probe', return_value={}))
+                # Native argv/settings construction is real; discovery and trust writes are fake.
+                stack.enter_context(patch.object(adapter, '_trust_folder', create=True))
+                if runtime == 'codex':
+                    stack.enter_context(patch.object(adapter, '_model', return_value=None))
+                for in_place in (False, True):
+                    for present in (None, 'model', 'effort'):
+                        with self.subTest(runtime=runtime, in_place=in_place, present=present):
+                            name = f'{runtime}-{in_place}-{present}'
+                            row = self.foreign_pane(session=name)
+                            original = [runtime]
+                            if present == 'model':
+                                original += ['--model', 'stub-small']
+                            if present == 'effort':
+                                original += (['--effort', 'high'] if runtime == 'claude' else
+                                             ['-c', 'model_reasoning_effort="high"'])
+                            self.table[-1]['argv'] = original
+                            if in_place:
+                                adopt.adopt(self.ctx, 'default:' + row.pane_id, name=name)
+                            u = adopt.adopt(self.ctx, 'default:' + row.pane_id, name=name,
+                                            role='orchestrator', mode='reparent')
+                            script = (paths.unit_dir(name) / 'launch.sh').read_text()
+                            argv = shlex.split(next(line for line in script.splitlines()
+                                                    if line.startswith(runtime + ' ')))
+                            observed = adapter.parse_observed(argv)
+                            expected_model = 'stub-small' if present == 'model' else None
+                            expected_effort = 'high' if present == 'effort' else None
+                            self.assertEqual(observed.get('model'), expected_model)
+                            self.assertEqual(observed.get('effort'), expected_effort)
+                            self.assertEqual(any(arg in ('--model', '-m') for arg in argv), present == 'model')
+                            self.assertEqual(any(arg == '--effort' or arg.startswith('model_reasoning_effort=')
+                                                 for arg in argv), present == 'effort')
+                            from airship.model import Activity, Observation
+                            data = status.unit_json(u, Activity(), Observation(session_id=u.session_id))
+                            self.assertEqual(data['model'], expected_model)
+                            self.assertEqual(data['effort'], expected_effort)
+                            if present != 'model':
+                                self.assertEqual(data['model_source'], 'runtime default')
+                            saved = history.records(name=name)[0].spec
+                            self.assertEqual(saved['settings']['preserve_runtime_defaults'],
+                                             [key for key in ('model', 'effort') if key != present])
+
+    def test_invalid_reparent_launch_leaves_source_and_adopted_state_untouched(self):
+        from airship.framework.model import BriefSection, Provenance
+        for in_place in (False, True):
+            for failure in ('template', 'settings', 'argv'):
+                with self.subTest(in_place=in_place, failure=failure), ExitStack() as stack:
+                    name = f'source-{in_place}-{failure}'
+                    row = self.foreign_pane(session=name)
+                    if in_place:
+                        adopt.adopt(self.ctx, 'default:' + row.pane_id, name=name)
+                    before = state.get(name)
+                    spec_path = paths.unit_dir(name) / 'spec.json'
+                    before_spec = spec_path.read_bytes() if spec_path.exists() else None
+                    records = history.records()
+                    if failure == 'template':
+                        template = Path(self.tmp) / 'invalid.md'
+                        template.write_text('{{unknown_launch_variable}}')
+                        stack.enter_context(patch.object(self.ctx.fw, 'brief', [BriefSection(
+                            id='invalid', file='invalid.md', provenance=Provenance(base_dir=self.tmp))]))
+                    else:
+                        method = 'hook_settings' if failure == 'settings' else 'resume'
+                        stack.enter_context(patch.object(self.rt, method, side_effect=errors.usage('invalid launch')))
+                    kill = stack.enter_context(patch('airship.host.procs.kill_pids', return_value=[]))
+                    with self.assertRaises(errors.AirshipError) as caught:
+                        adopt.adopt(self.ctx, 'default:' + row.pane_id, name=name,
+                                    role='orchestrator', mode='reparent')
+                    if failure == 'template':
+                        self.assertEqual(caught.exception.code, 'framework_invalid')
+                        self.assertIn('unknown_launch_variable', str(caught.exception))
+                        self.assertIn('framework validate', caught.exception.hint)
+                    kill.assert_not_called()
+                    self.assertEqual(state.get(name), before)
+                    self.assertEqual(history.records(), records)
+                    self.assertEqual(spec_path.read_bytes() if spec_path.exists() else None, before_spec)
+                    self.assertIs(self.foreign.pane(row.pane_id), row)
+                    self.assertFalse(self.server.has_session(name))
+                    self.assertEqual(row.unit, name if in_place else None)
+
+    def test_reparent_rechecks_readiness_after_building_launch(self):
+        row = self.foreign_pane()
+        original = self.rt.resume
+        def prepared(spec):
+            plan = original(spec)
+            self.foreign.screens[row.pane_id] = 'esc to interrupt'
+            return plan
+        with patch.object(self.rt, 'resume', side_effect=prepared), \
+             patch('airship.host.procs.kill_pids', return_value=[]) as kill:
+            self.assertCode('busy', adopt.adopt, self.ctx, 'default:' + row.pane_id, mode='reparent')
+        kill.assert_not_called()
+        self.assertEqual(history.records(), [])
+        self.assertIsNone(state.get(row.session))
+        self.assertFalse(row.unit)
 
     def test_explicit_later_effort_overrides_preserved_default(self):
         row = self.foreign_pane()
