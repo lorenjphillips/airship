@@ -48,6 +48,9 @@ def unit_json(u: Unit, act: Activity, obs: Observation) -> dict:
                refresh={"phase": st.get("phase") or (st["refresh"].get("phase", "") if isinstance(st.get("refresh"), dict) else ""),
                         "cooldown_until": st.get("cooldown_until")},
                move=st.get("move"), moved_from=st.get("moved_from"), moved_at=st.get("moved_at"), move_notes=st.get("move_notes", []))
+    from .queue import _snapshot
+    out["queue"] = _snapshot(st)
+    out["interrupt_supported"] = bool(u.runtime and runtimes.get(u.runtime).caps.interrupt)
     out.pop("permission", None)
     if u.in_place:
         out["caps"]["refresh"] = out["caps"]["restart"] = False

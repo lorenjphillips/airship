@@ -1511,6 +1511,8 @@ Exits: 0, 1, 2, 4, 5, 6, 7, 9.
 
 `--host`: host id. `--dry-run`: accepted.
 
+Related JSON schema: `airship schema send`.
+
 | Argument | Meaning |
 |---|---|
 | `target` | [host:]name, or a pane ([host:]server:%pane) |
@@ -1519,6 +1521,108 @@ Exits: 0, 1, 2, 4, 5, 6, 7, 9.
 | `--stdin` | message from stdin |
 | `--queue` | if not ready, deliver at the next ready point |
 | `--draft` | type without Return through the ready gate; cannot be queued |
+### `interrupt`
+
+Interrupt the current turn, keeping the session.
+
+```text
+airship interrupt <target>
+```
+
+Effects: write. Agent safe: yes. Scope: remote.
+
+Exits: 0, 1, 2, 4, 5, 6, 7, 9.
+
+`--host`: host id. `--dry-run`: accepted.
+
+JSON schema: `airship schema interrupt`; data reference `#/$defs/data_interrupt`.
+
+| Argument | Meaning |
+|---|---|
+| `target` | [host:]name |
+### `queue ls`
+
+List pending and recently delivered messages.
+
+```text
+airship queue ls <target>
+```
+
+Effects: read. Agent safe: yes. Scope: remote.
+
+Exits: 0, 1, 2, 4, 6, 7, 9.
+
+`--host`: host id. `--dry-run`: unsupported.
+
+JSON schema: `airship schema queue`; data reference `#/$defs/data_queue_ls`.
+
+| Argument | Meaning |
+|---|---|
+| `target` | [host:]name |
+### `queue cancel`
+
+Cancel queued messages at a known revision.
+
+```text
+airship queue cancel <target> <message_id> --revision REVISION
+```
+
+Effects: write. Agent safe: yes. Scope: remote.
+
+Exits: 0, 1, 2, 4, 5, 6, 7, 9.
+
+`--host`: host id. `--dry-run`: accepted.
+
+JSON schema: `airship schema queue`; data reference `#/$defs/data_queue_cancel`.
+
+| Argument | Meaning |
+|---|---|
+| `target` | [host:]name |
+| `message_id` | queued message id |
+| `--revision` | queue revision returned by queue ls |
+### `queue edit`
+
+Edit queued messages at a known revision.
+
+```text
+airship queue edit <target> <message_id> --revision REVISION --text TEXT
+```
+
+Effects: write. Agent safe: yes. Scope: remote.
+
+Exits: 0, 1, 2, 4, 5, 6, 7, 9.
+
+`--host`: host id. `--dry-run`: accepted.
+
+JSON schema: `airship schema queue`; data reference `#/$defs/data_queue_edit`.
+
+| Argument | Meaning |
+|---|---|
+| `target` | [host:]name |
+| `message_id` | queued message id |
+| `--revision` | queue revision returned by queue ls |
+| `--text` | replacement message text |
+### `queue reorder`
+
+Reorder queued messages at a known revision.
+
+```text
+airship queue reorder <target> <message_ids>… --revision REVISION
+```
+
+Effects: write. Agent safe: yes. Scope: remote.
+
+Exits: 0, 1, 2, 4, 5, 6, 7, 9.
+
+`--host`: host id. `--dry-run`: accepted.
+
+JSON schema: `airship schema queue`; data reference `#/$defs/data_queue_reorder`.
+
+| Argument | Meaning |
+|---|---|
+| `target` | [host:]name |
+| `message_ids` | all pending ids in the new order |
+| `--revision` | queue revision returned by queue ls |
 ### `upload`
 
 Copy local files to a host and print their paths there.

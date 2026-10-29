@@ -32,7 +32,7 @@ class Claude:
     """The `claude` runtime adapter (runtimes.md)."""
 
     name = "claude"
-    caps = RuntimeCaps(hooks=True, session_id_at_launch=True, refresh_mode="handoff", exec_mode=True, idle_resume=True, roster_source="merged")
+    caps = RuntimeCaps(interrupt=True, hooks=True, session_id_at_launch=True, refresh_mode="handoff", exec_mode=True, idle_resume=True, roster_source="merged")
     min_version = "0"  # Behavioural support is gated by per-version probes.
     blocking_screens: dict[str, list[re.Pattern]] = _dialogs.PATTERNS
 

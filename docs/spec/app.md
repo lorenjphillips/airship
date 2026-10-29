@@ -433,7 +433,8 @@ runs and keeps the palette open. Up/Down select, Command Up/Down jump, Esc or Co
 | Copy last assistant reply | ⌃⇧⌘C | Edit; palette; copies the last loaded assistant text |
 | Next / previous editable session chip | ⇧⌘] / ⇧⌘[ | Go; chip tooltips; palette |
 | Approval option | 1–9 outside text fields, visible card only | Card; reference; card routing owned by approval UI |
-| Stop unit | ⌃⌘. | Visible cap on composer, toolbar, unit/context menus and palette; immediate; works from composer |
+| Interrupt turn | ⌃⇧⌘. | Composer Interrupt tooltip/keycap; Conversation shortcuts; yields to Terminal, sidebar, sheets, slash-popup Escape |
+| Stop unit | ⌃⌘. | Visible cap on toolbar, unit/context menus and palette; immediate; works from composer |
 | Explorer | ⇧⌘E | View; toolbar tooltip; palette |
 | Previous / next unit | ⌥⌘↑ / ⌥⌘↓ | Go; palette |
 | Open unit 1–9 / select host 1–7 | ⌘1–9 / ⌥⌘1–7 | Go; unit number overlay; reference |
@@ -727,8 +728,8 @@ The native multiline composer sends on Return, inserts a newline on Shift Return
 composition. It uses the existing `send <unit> --text T` ready gate and preserves drafts on failure.
 Input freezes fresh-session replacement synchronously before sending. SessionBar’s kind/runtime/host/
 folder/model chips live in the footer: replacement before submission, model/effort/context through `set`
-afterwards. Feed activity draws a quiet Working indicator and the immediate Stop action with its visible catalog keycap.
-There is no standalone interrupt API. Feed blocked state triggers `dialog`; the inline card uses the
+afterwards. Feed activity draws a quiet Working indicator; the composer shows Interrupt with its catalog keycap. Stop remains in unit controls.
+`interrupt <unit>` interrupts the current turn without ending the session. Feed blocked state triggers `dialog`; the inline card uses the
 existing fingerprint-checked choose path. The title is the question, with a quiet context caption;
 full-width 28 pt answer rows show compact 1–9 keycaps and single-line labels, wrapping only when needed, with full text in help. The
 recommended or first answer is primary, negative answers use destructive text, and Open Terminal
@@ -871,3 +872,27 @@ idle observation for synthetic timing audits.
 Pending creation/failure uses a finite viewport boundary and vertically scrollable SessionBar;
 a long attempted command cannot enlarge the native split view or hide the sidebar. New closes
 the previous transcript follower before awaiting launch. Fresh-session previews use empty history.
+
+### Durable conversation drafts and queued sends
+
+`ConversationDrafts.swift` persists local preferences per host/unit, recording session identity
+while carrying unsent text across refresh/new sessions. Switching units restores that unit’s
+text, slash selection/dismissal and failed-send recovery. An async send clears only the original
+unit’s unchanged draft; a failed send remains recoverable there after switching or relaunch.
+Mock stores use memory only. Draft loading happens synchronously with selection before Send.
+
+Native Chat sends ordinary text through `send --queue`. The shared status feed’s `unit.queue`
+drives `ChatQueue.swift`: 28 pt single-line rows above the composer, at most four visible before
+scrolling, pending → sending → delivered. Edit uses an inline text area and explicit Save/Cancel;
+remove and earlier/later controls use snapshot revisions. Conflicts retain edits, show message,
+hint and copyable command, and reload the queue. Delivered messages appear through the native
+transcript once; no optimistic duplicate feed events are inserted. Unknown delivery outcomes
+stay visible with Check Terminal. Interactive slash commands still use `send --draft` in Terminal.
+
+Interrupt sits beside Send while working; ⌃⇧⌘. uses the Conversation scope and never captures
+Escape, composer Return or slash-popup keys. It calls only `interrupt` through the CLI and keeps
+the conversation open, showing a short feed notice on success or inline message/hint/copy command
+on failure. Stop remains the separate lifecycle action in unit controls and menus.
+
+Delivered queue ids acknowledged in the native transcript are retained in the conversation’s local
+preferences, so paging, bounded history eviction and relaunch do not resurface delivered queue rows.

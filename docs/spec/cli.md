@@ -157,9 +157,9 @@ Each code belongs to exactly one kind. Tests assert the mapping.
 | Kind | Codes |
 |---|---|
 | `usage` | `bad_args`, `confirmation_required`, `operator_flag_required`, `as_required`, `invalid_effort`, `invalid_ctx_limit`, `invalid_name`, `invalid_ref`, `reserved_name`, `field_too_long`, `no_tty`, `unknown_key`, `invalid_value`, `role_requires_reparent`, `stub_disabled`, `config_invalid`, `config_version`, `upload_source_missing`, `invalid_provider` |
-| `not_found` | `unit_not_found`, `host_not_found`, `pane_not_found`, `decision_not_found`, `move_not_found`, `history_not_found`, `role_not_found`, `tier_not_found`, `runtime_not_installed`, `provider_not_found` |
-| `not_ready` | `busy`, `dialog_open`, `draft_in_input`, `not_running`, `not_submitted`, `starting`, `refreshing`, `unit_moving`, `decision_moving`, `idle_timeout`, `blocked_wait`, `move_cancelled`, `dialog_changed`, `dialog_closed`, `dialog_unconfirmed`, `dialog_unanswerable`, `timeout`, `not_answered`, `sign_in_changed` |
-| `refused` | `operator_only`, `lane_cannot_ask`, `ask_cap`, `ask_cap_host`, `answer_forgery`, `outbox_full`, `not_managed`, `not_adoptable`, `permissions_exceed_host`, `needs_unattended`, `requirement_missing`, `role_refused`, `role_not_accepted`, `preflight_failed`, `single_host`, `past_freeze`, `nested_attach`, `protected_key`, `not_controller`, `version_skew`, `runtime_logged_out`, `exec_outside_runner`, `already_exists`, `already_answered`, `no_refresh_cap`, `host_has_units`, `units_running`, `upload_too_large`, `sign_in_unsupported`, `provider_unsupported`, `provider_key_missing`, `provider_secret_unavailable`, `provider_in_use`, `provider_request_failed`, `provider_unavailable` |
+| `not_found` | `unit_not_found`, `host_not_found`, `pane_not_found`, `decision_not_found`, `move_not_found`, `history_not_found`, `role_not_found`, `tier_not_found`, `runtime_not_installed`, `provider_not_found`, `queue_message_not_found` |
+| `not_ready` | `busy`, `dialog_open`, `draft_in_input`, `not_running`, `not_submitted`, `starting`, `refreshing`, `unit_moving`, `decision_moving`, `idle_timeout`, `blocked_wait`, `move_cancelled`, `dialog_changed`, `dialog_closed`, `dialog_unconfirmed`, `dialog_unanswerable`, `timeout`, `not_answered`, `sign_in_changed`, `queue_changed`, `queue_delivering`, `interrupt_timeout` |
+| `refused` | `operator_only`, `lane_cannot_ask`, `ask_cap`, `ask_cap_host`, `answer_forgery`, `outbox_full`, `not_managed`, `not_adoptable`, `permissions_exceed_host`, `needs_unattended`, `requirement_missing`, `role_refused`, `role_not_accepted`, `preflight_failed`, `single_host`, `past_freeze`, `nested_attach`, `protected_key`, `not_controller`, `version_skew`, `runtime_logged_out`, `exec_outside_runner`, `already_exists`, `already_answered`, `no_refresh_cap`, `host_has_units`, `units_running`, `upload_too_large`, `sign_in_unsupported`, `provider_unsupported`, `provider_key_missing`, `provider_secret_unavailable`, `provider_in_use`, `provider_request_failed`, `provider_unavailable`, `interrupt_unsupported` |
 | `no_capacity` | `no_capacity` |
 | `unreachable` | `unreachable` |
 | `partial` | `partial`, `stale_hosts` |
@@ -352,6 +352,11 @@ Sessions
   attach <target> [--nest]                                                             [I]* remote(ssh -t)  (--dry-run prints the argv)
   stop <target>                                                                        [W] remote
   restart <target> [--message T] [--fresh]                                             [W] remote
+  interrupt <target>                                                                  [W] remote
+  queue ls <target>                                                                    [R] remote
+  queue cancel <target> <message_id> --revision N                                       [W] remote
+  queue edit <target> <message_id> --revision N --text T                                 [W] remote
+  queue reorder <target> <message_ids...> --revision N                                  [W] remote
   refresh <target> [--queue]                                                           [W] remote
   close <target>                                                                       [W] remote
   rename <target> <new>                                                                [W] remote
@@ -667,10 +672,10 @@ plus `{"type": "transcript_reset", "data": {"session_id": "…"}}` when the unit
 
 ## Interaction (existing commands, unchanged)
 
-- Send a message: `airship send <unit> <text> --json` (through the ready gate).
+- Send a message: `airship send <unit> --text TEXT --json` (through the ready gate).
 - A blocking runtime dialog (permission prompts): the status feed's `blocked` field says so; read it with
   `airship dialog <unit> --json` and answer with the existing choose path.
-- Interrupt: the existing interrupt/escape path the app already uses, if any; otherwise list it as a gap.
+- Interrupt a turn: `airship interrupt <unit> --json`; the session and transcript remain open.
 
 ### Paging and stream details
 
@@ -703,9 +708,7 @@ absent carry file headers only. Encrypted reasoning without a visible summary is
 skipped. Compressed Codex `.jsonl.zst` histories use the optional `zstd` executable;
 if unavailable or decoding fails, a notice explains that history is unavailable.
 No runtime is launched, no native configuration is modified, and the status feed
-is unchanged. A standalone public interrupt command is not currently cataloged;
-the runtime Escape path is internal to move/settings operations. Native chat
-interrupt remains a gap. Schema: `airship schema transcript`.
+is unchanged. Turn interruption is cataloged as `interrupt`; lifecycle Stop remains a separate action. Schema: `airship schema transcript`.
 
 **`wait <target> --until COND`** — block until the condition holds. Conditions: `idle` (activity idle), `ready` (idle, no dialog, no draft — the send gate), `exited` (pane dead or unit stopped/done/failed), `needs_you`, `answered` (all decisions the unit asked are answered). `--timeout` default 600. Emits `waiting` events. `data`: `{unit, until, met:true, activity, waited_s}`. On timeout: exit 5 `timeout` with `data.met:false` and the current activity.
 
@@ -761,7 +764,7 @@ Omitting the name uses the role's framework template (with a suffix for repeated
 - `--draft` types a bracketed paste without Return, through the same claim and ready gate. It returns `result: "drafted"`, performs no submission retry and cannot be combined with `--queue`. The user submits it in Terminal.
 - Normal delivery is a bracketed paste then Enter, confirmed within 5 s (one retry); unconfirmed exits 5 `not_submitted` and the text is left in the box (`runtimes.md` §10).
 - Refused 6 `answer_forgery` if the text matches the forgery pattern (§4.2).
-- `data`: `{unit, result:"sent"|"queued"|"drafted", reason, bytes}` (`reason` is the gate's reason when queued).
+- `data`: `{unit, result:"sent"|"queued"|"drafted", reason, bytes, message_id, status, revision}` (`reason` is the gate's reason when queued).
 
 **`upload <file>…`** — copy local files or directories to a host so a unit there can read them (the app uses it for files dropped on a remote unit's terminal). It runs on the invoking host: `--host` names the destination (default: the local host) and is never forwarded.
 - Local destination: nothing is copied; the inputs come back as absolute paths and `dir` is `null`.
@@ -774,6 +777,32 @@ Omitting the name uses the role's framework template (with a suffix for repeated
 **`stop <target>`** — immediate, with no confirmation. Kill the unit's process tree; the unit stays (pane dead, `activity: stopped`) and `restart` resumes it. In-place adopted units: only the agent's process tree is killed, never the user's shell. Refused 5 `unit_moving` while leased by a move. `data`: `{unit, history_id}`.
 
 **`restart <target>`** — respawn on the same session id with current policy flags (destination policy after a move; host policy otherwise). `--message T` is sent once ready (forgery-checked). `--fresh` starts a new session instead. `data`: `{unit, session_id, resumed:bool}`.
+
+**`interrupt <target>`** — interrupt only the current turn through the runtime adapter,
+under the input claim. Wait at most 10 seconds (including the adapter wait) for the same live
+session to stop working. Returns `{unit, result:"interrupted"|"not_working"}`; never stops,
+restarts or clears the conversation. An unavailable adapter capability exits 6
+`interrupt_unsupported`; a still-working unit exits 5 `interrupt_timeout`. Moves and refreshes
+refuse normally. Session exit/replacement exits 5 `not_running`. Dry run observes without input.
+Remote targets use normal forwarding. Schema: `airship schema interrupt`.
+
+**`queue ls|cancel|edit|reorder <target>`** — list or change the unit's durable outbox.
+`send --queue` returns `message_id`, `status:"pending"` and the queue `revision` when queued.
+List and mutations return `{unit, revision, messages:[{id,text,status,created,delivered_at?,session_id?}]}`.
+Statuses are `pending`, `delivering`, `delivered` and `delivery_unknown`. The last 20 delivered
+records are retained; pending capacity remains 20. The same snapshot is in `unit.queue` in status.
+Delivery claims the head under the unit lock before touching the runtime; new sends cannot
+jump ahead. Answers keep priority. Clients draw user feed events from the native transcript,
+never by inserting an additional optimistic copy of a delivered queue row.
+
+Mutations require `--revision N` from the last snapshot. Cancel/edit take a message id;
+edit also takes `--text T`. Reorder takes every pending id exactly once, in the desired order.
+Stale revisions exit 5 `queue_changed`; delivering/delivered or unconfirmed messages cannot
+be edited/cancelled (5 `queue_delivering`). Reorder also refuses while any message is in flight.
+Missing ids exit 4 `queue_message_not_found`. Empty edits and forged answers refuse as for send.
+A submission with unknown outcome is retained as `delivery_unknown` and never retried automatically;
+check the conversation in Terminal. A crashed delivery retains `delivering` for the same reason.
+Dry run checks without writes. Schema: `airship schema queue`.
 
 **`refresh <target>`** — request a context refresh now: handoff → clear → re-inject for hook runtimes, `/compact` for compact-mode runtimes (`runtimes.md` §9). Requires the `refresh` capability (else 6 `no_refresh_cap`). For compact mode a closed ready gate exits 5 unless `--queue`. `data`: `{unit, mode:"handoff|compact", phase}`.
 

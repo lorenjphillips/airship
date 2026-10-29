@@ -48,6 +48,7 @@ import AppKit
         case .snoozeEvacuate: return s.evacuateOffer != nil
         case .undoAction: return s.toast?.undo != nil && (s.toast?.undoTakesFocus == true || (!st.fieldFocused && !st.terminalFocused && !st.explorerFocused))
         case .chatMode, .focusComposer: return s.terminal.map { !$0.isPane } == true
+        case .interruptTurn: return chatLive(s) && !s.chat.interrupting && currentUnit(s)?.1.activity == "working" && currentUnit(s)?.1.interrupt_supported != false
         case .chatSend: return chatLive(s) && !s.chat.loading && !s.chat.sending && s.sessions[s.terminal!.id]?.busy != true && !s.chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         case .chatLatest: return chatLive(s) && !s.chat.loading
         case .chatEarlier: return chatLive(s) && s.chat.history.before != nil && !s.chat.paging
@@ -170,6 +171,7 @@ import AppKit
             guard let target = s.terminal, !target.isPane else { return }
             st.terminalAutofocus = true; s.terminalModes[target.id] = false
             DispatchQueue.main.async { NotificationCenter.default.post(name: .airshipFocusTerminal, object: nil) }
+        case .interruptTurn: if let target = s.terminal, enabled(id, s) { s.chat.interrupt(target, store: s) }
         case .chatSend: if let target = s.terminal, enabled(id, s) { s.chat.send(target, store: s) }
         case .copyLastReply: if chatLive(s), let text = lastReply(s) { copyText(text) }
         case .chatLatest, .chatEarlier, .toolToggle:

@@ -58,6 +58,7 @@ struct ChatPane: View {
         return row.argument_hint
     }
     private var proposals: [(String, Decision)] { store.decisions.filter { $0.1.action?.kind == "host.add" && $0.1.asker?.unit == term.target && $0.0 == term.host } }
+    private var unit: Unit? { store.units.first { $0.0 == term.host && $0.1.displayName == term.target }?.1 }
     private var activity: String? { store.units.first { $0.0 == term.host && $0.1.displayName == term.target }?.1.activity }
 
     var body: some View {
@@ -83,6 +84,9 @@ struct ChatPane: View {
                                 ChatEventRow(item: item, expandedByDefault: store.chatPreviewExpanded) {
                                     Task { await chat.full(item.event, target: term, store: store) }
                                 }.equatable().padding(.bottom, Space.scaled(item.event.kind == "tool" ? 6 : item.event.kind == "thinking" ? 8 : 24)).id(item.id)
+                            }
+                            if let notice = chat.interruptNotice {
+                                ChatEventRow(item: ChatItem(TranscriptEvent(id: "interrupt-notice", kind: "notice", text: notice))).padding(.bottom, 12)
                             }
                             Color.clear.frame(height: 1).id("chat-bottom")
                         }
@@ -123,10 +127,15 @@ struct ChatPane: View {
                         }
                     }
                     .onChange(of: chat.history.revision) { _, _ in
+                        chat.observeQueue(chat.queue(unit), target: term)
                         if store.mock, let anchor = store.chatPreviewAnchor {
                             position.scrollTo(id: anchor, anchor: .top)
                         } else if !chat.history.browsing {
-                            position.scrollTo(edge: .bottom)
+                            Task { @MainActor in
+                                await Task.yield()
+                                guard store.terminal?.id == term.id, !chat.history.browsing else { return }
+                                proxy.scrollTo("chat-bottom", anchor: .bottom)
+                            }
                         }
                     }
                     .onReceive(NotificationCenter.default.publisher(for: .airshipChatAction)) { note in
@@ -155,7 +164,14 @@ struct ChatPane: View {
             commands.invalidate(commandIdentity)
             if slashRequested { await commands.load(term, identity: commandIdentity, store: store) }
         }
-        .onChange(of: slashQuery) { _, _ in commands.selected = 0; commands.dismissed = nil }
+        .onChange(of: unit?.session_id) { _, _ in chat.selectDraft(term, store: store) }
+        .onChange(of: commands.selected) { _, _ in chat.persistDraft() }
+        .onChange(of: commands.dismissed) { _, _ in chat.persistDraft() }
+        .onChange(of: chat.queueOverride, initial: true) { _, _ in chat.observeQueue(chat.queue(unit), target: term) }
+        .onChange(of: unit?.queue) { _, value in
+            if (value?.revision ?? 0) >= (chat.queueOverride?.revision ?? 0) { chat.queueOverride = nil }
+            chat.observeQueue(chat.queue(unit), target: term)
+        }
     }
     private func page(_ proxy: ScrollViewProxy) {
         guard !chat.paging, chat.history.before != nil else { return }
@@ -181,6 +197,12 @@ struct ChatPane: View {
         if let failure = chat.dialogFailure {
             ErrorBlock(message: failure.error?.message ?? "Could not read dialog", hint: failure.error?.hint ?? "Open Terminal to answer there.", command: "airship " + Shell.join(CLIArgs.full(["dialog", term.target], host: term.host)))
         }
+        if let failure = chat.interruptFailure {
+            ErrorBlock(message: failure.error?.message ?? "Could not interrupt turn", hint: failure.error?.hint ?? "Open Terminal to check the current turn.", command: "airship " + Shell.join(CLIArgs.full(["interrupt", term.target], host: term.host)))
+        }
+        if let failure = chat.queueFailure {
+            ErrorBlock(message: failure.error?.message ?? "Could not change queue", hint: failure.error?.hint ?? "Reload the queue and try again.", command: "airship " + Shell.join(CLIArgs.full(chat.queueCommand, host: term.host)))
+        }
         if let failure = chat.sendFailure {
             ErrorBlock(message: failure.error?.message ?? "Message was not sent", hint: failure.error?.hint ?? "Your draft is preserved. Try again when the unit is ready.", command: "airship " + Shell.join(CLIArgs.full(chat.failedSendCommand, host: term.host)))
         }
@@ -201,7 +223,7 @@ struct ChatPane: View {
     private func dock(noticeLimit: CGFloat, popupLimit: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             FileTransferFeedback(target: term)
-            if !proposals.isEmpty || chat.dialog != nil || chat.dialogFailure != nil || chat.sendFailure != nil || chat.failure != nil || chat.ended || (slashRequested && !slashOpen && commands.failure != nil) {
+            if !proposals.isEmpty || chat.dialog != nil || chat.dialogFailure != nil || chat.sendFailure != nil || chat.interruptFailure != nil || chat.queueFailure != nil || chat.failure != nil || chat.ended || (slashRequested && !slashOpen && commands.failure != nil) {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) { notices(limit: noticeLimit) }
                         .padding(3)
@@ -216,12 +238,10 @@ struct ChatPane: View {
                     Circle().fill(P.accent).frame(width: 5, height: 5)
                     Text(activity == "working" ? "Working" : activity == "starting" ? "Starting" : "Refreshing context").textStyle(.caption).foregroundStyle(P.text3)
                     Spacer()
-                    // Stop is the existing lifecycle action; there is no interrupt command in the CLI.
-                    AButton("Stop", kind: .destructive, size: .sm, key: Shortcuts.key(.stop), prominentKey: true, help: "Stop; Restart resumes this unit") {
-                        if let unit = store.units.first(where: { $0.0 == term.host && $0.1.displayName == term.target })?.1 { UnitActions.stop(term.host, unit, store) }
-                    }
+
                 }
             }
+            ChatQueue(target: term, unit: unit, chat: chat)
             VStack(spacing: 0) {
                 ChatPrompt(text: $chat.draft, autofocus: ShellState.shared.terminalAutofocus, enabled: !chat.sending && store.sessions[term.id]?.busy != true, onSend: { chat.send(term, store: store) }, onFiles: { urls in
                     Task { await store.insertFiles(urls, target: term, destination: .chat) }
@@ -230,7 +250,12 @@ struct ChatPane: View {
                     .padding(.horizontal, 14).padding(.top, 8)
                 HStack(alignment: .bottom, spacing: 4) {
                     if let session = store.sessions[term.id] { SessionBar(session: session, composer: true).frame(maxWidth: .infinity, alignment: .leading) }
-                    AIconButton("arrow.up", size: .md, active: !chat.draft.isEmpty, help: Shortcuts.help("Send; Return (Shift Return for a newline)", .chatSend)) { chat.send(term, store: store) }
+                    if activity == "working" || chat.interrupting {
+                        AButton("Interrupt", kind: .secondary, size: .sm, key: Shortcuts.key(.interruptTurn), loading: chat.interrupting, help: unit?.interrupt_supported == false ? "Turn interruption is unavailable for this unit; open Terminal" : "Interrupt this turn; keep the conversation") { chat.interrupt(term, store: store) }
+                            .disabled(chat.interrupting || unit?.interrupt_supported == false)
+                            .padding(.bottom, 10)
+                    }
+                    AIconButton("arrow.up", size: .md, active: !chat.draft.isEmpty, help: Shortcuts.help(working ? "Queue message; Return (Shift Return for a newline)" : "Send; Return (Shift Return for a newline)", .chatSend)) { chat.send(term, store: store) }
                         .disabled(chat.loading || chat.sending || chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.sessions[term.id]?.busy == true || (slashRequested && !commands.ready))
                         .padding(.trailing, 10).padding(.bottom, 10)
                 }

@@ -110,7 +110,32 @@ import AppKit
                 s.chat.draft = ["filtered", "hint"].contains(state) ? "/rvch" : state == "terminal" ? "/model" : "/"
             }, keys: state == "hint" ? "cmd+shift+l,return" : nil) { s in AnyView(RootView().environment(s)) }
         }
-        return signInScreens + blockedScreens + commandScreens + [
+        let chatWorkScreens: [Screen] = ["draft-a", "draft-b", "interrupt-working", "interrupt-landed", "interrupt-failed", "queue-1", "queue-3", "queue-many"].map { state in
+            Screen(name: "chat-" + state, kind: .window, note: "Synthetic conversation draft, interrupt and queue: " + state, settle: 4, prepare: { s in
+                openUnit(s, "planner")
+                (s.cli as? MockCLI)?.useTranscriptFixture("transcript-working")
+                if state.hasPrefix("draft") {
+                    s.chat.draft = "/review-changes docs/"
+                    s.chat.composerCommands.dismissed = s.chat.draft; s.chat.persistDraft()
+                    openUnit(s, "build-auth"); s.chat.draft = "Check the retry tests before changing the implementation."
+                    if state == "draft-a" { openUnit(s, "planner") }
+                } else if state.hasPrefix("queue") {
+                    let count = state == "queue-1" ? 1 : state == "queue-3" ? 3 : 20
+                    s.chat.queueOverride = MessageQueue(revision: 4, messages: (1...count).map {
+                        QueuedMessage(id: "queued-\($0)", text: ["Run the retry tests and summarize any failures.", "Check the cancellation path before making more changes.", "Keep the public interface stable; update the documentation."][($0 - 1) % 3], status: "pending", created: Date().timeIntervalSince1970)
+                    })
+                    s.chat.draft = "Then review the remaining changes."
+                } else if state == "interrupt-landed" {
+                    if let t = s.terminal, let i = s.frames[t.host]?.units?.firstIndex(where: { $0.displayName == t.target }) { s.frames[t.host]?.units?[i].activity = "idle" }
+                    s.chat.interruptNotice = "Turn interrupted"
+                } else if state == "interrupt-failed" {
+                    let failure = Envelope.local("interrupt_timeout", "The unit is still working", hint: "Open Terminal to check the current turn, then retry Interrupt.")
+                    s.chat.interruptFailure = failure
+                    (s.cli as? MockCLI)?.useChatResponse("interrupt", failure)
+                }
+            }) { s in AnyView(RootView().environment(s)) }
+        }
+        return signInScreens + blockedScreens + commandScreens + chatWorkScreens + [
             Screen(name: "sidebar-narrow", kind: .window, note: "Long remote unit names, selected Chat and Explorer at narrow width", prepare: { s in
                 let dir = explorerTree()
                 for host in s.hosts {

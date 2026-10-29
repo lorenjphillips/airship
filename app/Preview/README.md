@@ -151,3 +151,11 @@ Fresh-session screens use the empty transcript fixture. The recovered-login fixt
 the block before synthetic sign-in completion, so it must show Restart session, not Sign in.
 Inspect session-failure in a small window: navigation and the inline failure must both remain
 visible. `test_menu.py` covers this viewport regression without starting a runtime.
+
+Chat draft/turn/queue fixtures (synthetic only): `chat-draft-a`, `chat-draft-b` execute a unit
+switch with distinct draft text; `chat-interrupt-working`, `chat-interrupt-landed`,
+`chat-interrupt-failed` show the composer control and result; `chat-queue-1`, `chat-queue-3`,
+`chat-queue-many` show compact pending queues. Render with `--themes all --sizes small,large
+--contrasts normal,high`; the light presets remain light when `--appearances dark` is used.
+Queue edit/remove/order actions use the same custom controls as production; long queues show a remaining-row scroll cue. `controls-states`
+includes Interrupt and queue edit. Draft fixtures use in-memory preferences only.

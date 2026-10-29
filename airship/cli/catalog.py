@@ -31,7 +31,7 @@ SCHEMA_NAMES: tuple[str, ...] = (
     "envelope", "event", "error-codes", "status", "host", "unit", "other", "decision", "history",
     "blocked", "check", "models", "models-defaults", "tiers", "roles", "framework-describe",
     "move-report", "move-result", "move-show", "manifest", "config", "framework", "hook-events",
-    "providers", "commands", "unit-commands", "whoami", "audit", "transcript", "host-setup", "usage", "sign-in",
+    "providers", "commands", "queue", "interrupt", "send", "unit-commands", "whoami", "audit", "transcript", "host-setup", "usage", "sign-in",
 )
 
 GROUPS: tuple[tuple[str, str], ...] = (
@@ -596,7 +596,18 @@ C("send", "Type a message into a unit through the ready gate", [
     B("--queue", "if not ready, deliver at the next ready point"),
     B("--draft", "type without Return through the ready gate; cannot be queued"),
 ], "airship.core.delivery:cmd_send", effects="write", scope="remote", exits=(4, 5, 6, 7, 9),
-  reads_stdin=True, required_groups=("input",))
+  reads_stdin=True, required_groups=("input",), output="send")
+C("interrupt", "Interrupt the current turn, keeping the session", [UNIT_TARGET],
+  "airship.core.delivery:cmd_interrupt", effects="write", scope="remote", exits=(4, 5, 6, 7, 9), output="interrupt")
+C("queue ls", "List pending and recently delivered messages", [UNIT_TARGET],
+  "airship.core.queue:cmd_queue", scope="remote", exits=(4, 6, 7, 9), output="queue", defaults={"action": "ls"})
+for _action in ("cancel", "edit", "reorder"):
+    C("queue " + _action, _action.capitalize() + " queued messages at a known revision", [
+        UNIT_TARGET,
+        P("message_ids", "all pending ids in the new order", nargs="+") if _action == "reorder" else P("message_id", "queued message id"),
+        F("--revision", "queue revision returned by queue ls", type="int", required=True),
+        *([F("--text", "replacement message text", required=True)] if _action == "edit" else []),
+    ], "airship.core.queue:cmd_queue", effects="write", scope="remote", exits=(4, 5, 6, 7, 9), output="queue", defaults={"action": _action})
 C("upload", "Copy local files to a host and print their paths there", [
     P("files", "local files or directories", type="path", nargs="+", metavar="file"),
 ], "airship.core.uploads:cmd_upload", effects="write", scope="controller", exits=(4, 6, 7, 9),

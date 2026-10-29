@@ -51,6 +51,7 @@ class RuntimeCaps(JsonMixin):
     roster_source: str           # "native" | "merged"
     custom_providers: bool = False
     provider_wire_apis: tuple[str, ...] = ("responses",)
+    interrupt: bool = False
 
 
 @dataclass(slots=True)

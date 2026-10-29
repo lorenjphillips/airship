@@ -30,7 +30,7 @@ class Stub(_Claude):
     """The `stub` runtime adapter (runtimes.md)."""
 
     name = "stub"
-    caps = RuntimeCaps(hooks=True, session_id_at_launch=True, refresh_mode="handoff", exec_mode=True, idle_resume=True, roster_source="native", custom_providers=True, provider_wire_apis=("chat", "responses"))
+    caps = RuntimeCaps(interrupt=True, hooks=True, session_id_at_launch=True, refresh_mode="handoff", exec_mode=True, idle_resume=True, roster_source="native", custom_providers=True, provider_wire_apis=("chat", "responses"))
     min_version = "1"
     blocking_screens: dict[str, list[re.Pattern]] = _Claude.blocking_screens
 

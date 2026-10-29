@@ -813,6 +813,59 @@
             "unknown",
             null
           ]
+        },
+        "queue": {
+          "type": "object",
+          "properties": {
+            "unit": {
+              "type": "string"
+            },
+            "revision": {
+              "type": "integer"
+            },
+            "messages": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "id",
+                  "text",
+                  "status"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "text": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "enum": [
+                      "pending",
+                      "delivering",
+                      "delivered",
+                      "delivery_unknown"
+                    ]
+                  },
+                  "created": {
+                    "type": "number"
+                  },
+                  "delivered_at": {
+                    "type": "number"
+                  },
+                  "session_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "interrupt_supported": {
+          "type": "boolean"
         }
       },
       "required": [

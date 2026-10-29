@@ -3,6 +3,7 @@ from __future__ import annotations
 
 
 import secrets
+import hashlib
 from typing import TYPE_CHECKING
 
 from .. import errors, paths, runtimes, store, util
@@ -138,6 +139,9 @@ def _emit(u, text, claimed, *, internal=False, draft=False):
         why = _gate(u, pv, st, internal=internal)
         if why:
             raise errors.not_ready(why, _REASONS.get(why, "busy"))
+        outbox = st.get("outbox") or []
+        if outbox and not internal and not claimed.get("decisions") and claimed.get("queue_id") != _queue_entry(outbox[0], 0)["id"]:
+            raise errors.not_ready("queued messages take priority", "busy")
         rt = runtimes.get(u.runtime)
         t0 = util.now_f()
     # The claim fences lifecycle changes while native hooks acquire the state lock.
@@ -183,6 +187,8 @@ def _send(ctx, name, text, queue=False, *, expected=None, draft=False):
         from . import units
         u = units._lookup(ctx, name)
         why = ready(u, _view(u)[1])
+        if not why and (state.get(name) or {}).get("outbox"):
+            why = "busy"
         if why and (not queue or why == "moving"):
             raise errors.not_ready(why, _REASONS.get(why, "busy"))
         if why and len((state.get(name) or {}).get("outbox") or []) >= OUTBOX_MAX:
@@ -201,6 +207,7 @@ def _send(ctx, name, text, queue=False, *, expected=None, draft=False):
     except errors.AirshipError as e:
         if not queue or e.kind != "not_ready" or e.code in ("not_submitted", "unit_moving"):
             raise
+        queued = {}
         def enqueue(st):
             if not st:
                 raise errors.not_found(f"no unit {name}", "unit_not_found")
@@ -211,9 +218,13 @@ def _send(ctx, name, text, queue=False, *, expected=None, draft=False):
             outbox = st.setdefault("outbox", [])
             if len(outbox) >= OUTBOX_MAX:
                 raise errors.refused("outbox is full", "outbox_full")
-            outbox.append({"id": secrets.token_hex(8), "text": text, "created": util.now()})
+            entry = {"id": secrets.token_hex(8), "text": text, "created": util.now(), "status": "pending"}
+            outbox.append(entry)
+            st["queue_revision"] = st.get("queue_revision", 0) + 1
+            queued.update(entry)
         state.mutate(name, enqueue)
-        return {"unit": u.id, "result": "queued", "reason": e.message}
+        return {"unit": u.id, "result": "queued", "reason": e.message, "message_id": queued["id"], "status": "pending",
+                "revision": (state.get(name) or {}).get("queue_revision", 0)}
     finally:
         if claimed:
             _release(name, claimed)
@@ -253,23 +264,43 @@ def flush_outbox(name: str) -> int:
         if decisions.pending_answers(name):
             return count
         claimed = None
+        entry = None
         try:
             u = _unit(name)
             claimed = claim(name)
-            outbox = (state.get(name) or {}).get("outbox") or []
-            if not outbox:
-                return count
-            entry = outbox[0]
-            text = entry["text"] if isinstance(entry, dict) else entry
-            policy.forbid_forgery(text)
-            _emit(u, text, claimed)
+            with store.locked(store.lock_path(paths.unit_state(name))):
+                st = state.get(name) or {}
+                outbox = st.get("outbox") or []
+                if not outbox:
+                    return count
+                entry = _queue_entry(outbox[0], 0)
+                # A crashed or unconfirmed submission must never be submitted twice.
+                if entry["status"] != "pending":
+                    return count
+                def take(st):
+                    st["outbox"][0] = {**entry, "status": "delivering"}
+                    st["queue_revision"] = st.get("queue_revision", 0) + 1
+                state.mutate(name, take)
+            claimed["queue_id"] = entry["id"]
+            policy.forbid_forgery(entry["text"])
+            _emit(u, entry["text"], claimed)
             def dequeue(st):
                 current = st.get("outbox") or []
-                if current and current[0] == entry:
+                if current and current[0].get("id") == entry["id"]:
                     st["outbox"] = current[1:]
+                    st["queue_delivered"] = (st.get("queue_delivered", []) + [
+                        {**entry, "status": "delivered", "delivered_at": util.now(), "session_id": u.session_id}])[-OUTBOX_MAX:]
+                    st["queue_revision"] = st.get("queue_revision", 0) + 1
             state.mutate(name, dequeue)
             count += 1
         except errors.AirshipError as e:
+            if entry:
+                def restore(st):
+                    for item in st.get("outbox") or []:
+                        if isinstance(item, dict) and item.get("id") == entry["id"]:
+                            item["status"] = "delivery_unknown" if e.code == "not_submitted" else "pending"
+                            st["queue_revision"] = st.get("queue_revision", 0) + 1
+                state.mutate(name, restore)
             util.log(f"outbox {name}: {e.code}")
             return count
         finally:
@@ -391,6 +422,68 @@ def cmd_dialog(ctx: Ctx, a: argparse.Namespace) -> dict:
     except errors.AirshipError as e:
         policy.audit(ctx, "dialog", {"target": a.target, "choose": a.choose}, e.code)
         raise
+    finally:
+        if claimed:
+            _release(u.name, claimed)
+
+
+def _queue_entry(item, index):
+    if isinstance(item, dict):
+        result = dict(item)
+    else:
+        result = {"text": item}
+    result.setdefault("id", "legacy-" + hashlib.sha256(f'{index}:{result["text"]}'.encode()).hexdigest()[:16])
+    result.setdefault("status", "pending")
+    return result
+
+
+def cmd_interrupt(ctx: Ctx, a: argparse.Namespace) -> dict:
+    """Interrupt a turn under the same claim that fences sends and lifecycle changes."""
+    u = _unit(a.target)
+    rt = runtimes.get(u.runtime) if u.runtime else None
+    if rt is None or not rt.caps.interrupt:
+        raise errors.refused("this unit does not support turn interruption", "interrupt_unsupported",
+                             hint=f"airship attach {u.id}")
+    claimed = None
+    try:
+        if not ctx.dry_run:
+            claimed = claim(u.name)
+        with store.locked(store.lock_path(paths.unit_state(u.name))):
+            st = state.get(u.name) or {}
+            if st.get("move"):
+                raise errors.not_ready("unit is moving", "unit_moving")
+            if st.get("phase"):
+                raise errors.not_ready("unit is refreshing", "refreshing")
+            server, pv = _view(u)
+            obs = rt.observe(pv, st, {})
+            if not obs.turn_active and obs.activity != "working":
+                return {"unit": u.id, "result": "not_working"}
+        if ctx.dry_run:
+            return {"unit": u.id, "result": "interrupted"}
+        end = util.monotonic() + 10
+        try:
+            rt.interrupt(server, u.pane_id)
+        except runtimes.base.Unsupported:
+            raise errors.refused("runtime cannot interrupt this turn", "interrupt_unsupported",
+                                 hint=f"airship attach {u.id}") from None
+        except errors.AirshipError as e:
+            if e.code != "busy":
+                raise
+        while True:
+            # Never report success for an exited or replaced session.
+            fresh = _unit(u.name)
+            if (fresh.pane_id, fresh.pane_pid, fresh.session_id) != (u.pane_id, u.pane_pid, u.session_id):
+                raise errors.not_ready("session changed during interrupt", "not_running")
+            _, pv = _view(u)
+            obs = rt.observe(pv, state.get(u.name) or {}, {})
+            if pv.row.pane_dead or obs.activity in ("stopped", "done", "failed"):
+                raise errors.not_ready("session exited during interrupt", "not_running")
+            if not obs.turn_active and obs.activity != "working":
+                return {"unit": u.id, "result": "interrupted"}
+            if util.monotonic() >= end:
+                raise errors.not_ready("unit is still working after interrupt", "interrupt_timeout",
+                                       hint=f"airship attach {u.id}")
+            util.sleep(0.1)
     finally:
         if claimed:
             _release(u.name, claimed)

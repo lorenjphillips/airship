@@ -64,6 +64,7 @@ class RuntimeCaps:
     exec_mode: bool           # headless one-shot supported      all T
     idle_resume: bool         # resume with no prompt, idle at the input box   all T
     roster_source: str        # "native" | "merged"              codex native  claude merged
+    interrupt: bool = False   # supports interruption of a turn without ending the session
 
 @dataclass(slots=True)
 class ToolCheck:
@@ -979,3 +980,7 @@ and simple shell command wrappers, never arbitrary mentions in echo/editor argum
 A fresh Codex input box with no native turn/message and no busy marker is ready immediately.
 The 20-second recency fence remains for later turns and ambiguous output; active turns and busy
 markers always close the gate.
+
+`RuntimeCaps.interrupt` defaults to false. Adapters that support turn interruption opt in;
+`interrupt(server, pane)` must return within 10 seconds and must preserve the session.
+The CLI holds the input claim and checks the same live pane/session until working clears.

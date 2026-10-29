@@ -72,7 +72,7 @@ struct Toast {
     var chatPreviewExpanded = false
     var commandPreview: String?
     var chatPreviewAnchor: String?
-    var chat = ChatSession()
+    var chat: ChatSession
     var termEnded = false
     var termGeneration = 0
     var sheet: AppSheet?
@@ -115,6 +115,7 @@ struct Toast {
 
     init(env: [String: String] = ProcessInfo.processInfo.environment, runner: (any CLIRunner)? = nil, preferences: UserDefaults = .standard) {
         sessionPreferences = preferences
+        chat = ChatSession(draftPreferences: preferences, durableDrafts: runner == nil)
         mock = env["AIRSHIP_MOCK"] == "1"
         explorerOpen = env["AIRSHIP_EXPLORER"] == "1" || (!mock && UserDefaults.standard.bool(forKey: "explorerOpen"))
         fixtures = mock ? Fixtures.directory(env: env) : nil
@@ -293,7 +294,7 @@ struct Toast {
     }
     func openTerminal(_ host: String, _ target: String, title: String? = nil) {
         let id = host + "|" + target
-        if terminal?.id != id { chat.close(); chat.draft = "" }
+        if terminal?.id != id { chat.close() }
         let destination = TermTarget(host: host, target: target, title: title ?? target)
         if destination.isPane { terminalModes[id] = true }
         if terminalModes[id] == nil {
@@ -301,6 +302,7 @@ struct Toast {
             let shell = frames[host]?.other?.contains { $0.paneRef == target } == true
             if shell || (unit != nil && unit?.runtime?.isEmpty != false) { terminalModes[id] = true }
         }
+        chat.selectDraft(destination, store: self)
         pendingSession = nil
         terminal = destination; termEnded = false
     }

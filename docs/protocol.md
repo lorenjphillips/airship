@@ -344,10 +344,10 @@ plus `{"type": "transcript_reset", "data": {"session_id": "…"}}` when the unit
 
 ## Interaction (existing commands, unchanged)
 
-- Send a message: `airship send <unit> <text> --json` (through the ready gate).
+- Send a message: `airship send <unit> --text TEXT --json` (through the ready gate).
 - A blocking runtime dialog (permission prompts): the status feed's `blocked` field says so; read it with
   `airship dialog <unit> --json` and answer with the existing choose path.
-- Interrupt: the existing interrupt/escape path the app already uses, if any; otherwise list it as a gap.
+- Interrupt the current turn: `airship interrupt <unit> --json`; preserve the session.
 
 ### Paging and stream details
 
@@ -380,9 +380,7 @@ absent carry file headers only. Encrypted reasoning without a visible summary is
 skipped. Compressed Codex `.jsonl.zst` histories use the optional `zstd` executable;
 if unavailable or decoding fails, a notice explains that history is unavailable.
 No runtime is launched, no native configuration is modified, and the status feed
-is unchanged. A standalone public interrupt command is not currently cataloged;
-the runtime Escape path is internal to move/settings operations. Native chat
-interrupt remains a gap. Schema: `airship schema transcript`.
+is unchanged. Turn interruption is exposed by `interrupt`; lifecycle Stop remains a separate action. Schema: `airship schema transcript`.
 
 ## 9. Compatibility
 
@@ -499,3 +497,36 @@ input. `dialog_closed` means another actor closed it before this choice could be
 `dialog_unconfirmed` requires observation, without automatic input retry. All are `not_ready` (5).
 Clients clear matching cards immediately on success or observed closure and reconcile with full
 status frames; notification history is not the source of a live card.
+
+### Conversation drafts, interruption and queue
+
+Draft text, slash-popup selection/dismissal and failed-send recovery are local app preferences,
+keyed by stable host/unit identity with the latest session id recorded. A refresh or new session
+inherits that unit's unsent draft; successful send/queue/draft-to-Terminal clears only the sent
+text for that target, including when completion arrives after switching units.
+
+`interrupt TARGET` is a host-forwarded write through the runtime adapter. Its data is
+`{unit, result:"interrupted"|"not_working"}`. It holds the input claim and waits up to 10 seconds
+for the same live session to leave working. Unsupported: `interrupt_unsupported` (refused).
+Unsettled: `interrupt_timeout` (not_ready); moves and refreshes refuse normally. No lifecycle
+change or transcript reset occurs. `unit.interrupt_supported` advertises the adapter capability.
+
+A queued `send --queue` returns `{unit,result:"queued",message_id,status:"pending",revision,reason}`.
+`queue ls TARGET` and `unit.queue` return `{revision,messages}` (the command also includes `unit`).
+Each message has `{id,text,status,created?,delivered_at?,session_id?}`. Status is `pending`,
+`delivering`, `delivered` or `delivery_unknown`; at most 20 pending and 20 recent delivered rows.
+A crashed submission can remain `delivering`; unconfirmed submission becomes `delivery_unknown`.
+Neither is submitted again automatically: inspect Terminal before taking further action.
+
+`queue cancel TARGET ID --revision N`, `queue edit TARGET ID --revision N --text T` and
+`queue reorder TARGET ID... --revision N` return the updated snapshot. Reorder requires every
+pending id exactly once. Stale snapshots fail `queue_changed`; in-flight/delivered/unknown
+entries fail `queue_delivering` when edited/cancelled. Reordering also refuses in-flight entries.
+Missing ids fail `queue_message_not_found`. All mutations recheck under the unit-state lock.
+Dry runs validate without writing. New sends cannot overtake the existing queue; decision
+answers keep priority. Clients use native transcript ids for delivered user feed rows, removing
+matching delivered queue rows when the transcript arrives, without inserting optimistic duplicates.
+Schemas: `send`, `interrupt`, `queue`; ordinary envelope/forwarding rules apply.
+
+Delivered queue ids acknowledged in the native transcript are retained in the conversation’s local
+preferences, so paging, bounded history eviction and relaunch do not resurface delivered queue rows.

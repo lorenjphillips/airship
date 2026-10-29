@@ -42,7 +42,7 @@ def sample_argv(spec):
         if a.positional and a.required and a.type != "argv":
             argv.append(a.choices[0] if a.choices else SAMPLE_BY_TYPE.get(a.type, "x"))
         elif not a.positional and a.required:
-            argv += [a.flags[0], REQUIRED_FLAG_VALUES.get(a.flags[0], a.choices[0] if a.choices else "x")]
+            argv += [a.flags[0], REQUIRED_FLAG_VALUES.get(a.flags[0], a.choices[0] if a.choices else SAMPLE_BY_TYPE.get(a.type, "x"))]
     for g in spec.required_groups:
         argv += GROUP_SAMPLES[g]
     if any(a.type == "argv" for a in spec.args):

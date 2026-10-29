@@ -53,6 +53,7 @@
         "tier_not_found",
         "runtime_not_installed",
         "provider_not_found",
+        "queue_message_not_found",
         "busy",
         "dialog_open",
         "draft_in_input",
@@ -72,6 +73,9 @@
         "timeout",
         "not_answered",
         "sign_in_changed",
+        "queue_changed",
+        "queue_delivering",
+        "interrupt_timeout",
         "operator_only",
         "lane_cannot_ask",
         "ask_cap",
@@ -107,6 +111,7 @@
         "provider_in_use",
         "provider_request_failed",
         "provider_unavailable",
+        "interrupt_unsupported",
         "no_capacity",
         "unreachable",
         "partial",
@@ -176,7 +181,8 @@
       "role_not_found",
       "tier_not_found",
       "runtime_not_installed",
-      "provider_not_found"
+      "provider_not_found",
+      "queue_message_not_found"
     ],
     "not_ready": [
       "busy",
@@ -197,7 +203,10 @@
       "dialog_unanswerable",
       "timeout",
       "not_answered",
-      "sign_in_changed"
+      "sign_in_changed",
+      "queue_changed",
+      "queue_delivering",
+      "interrupt_timeout"
     ],
     "refused": [
       "operator_only",
@@ -234,7 +243,8 @@
       "provider_secret_unavailable",
       "provider_in_use",
       "provider_request_failed",
-      "provider_unavailable"
+      "provider_unavailable",
+      "interrupt_unsupported"
     ],
     "no_capacity": [
       "no_capacity"

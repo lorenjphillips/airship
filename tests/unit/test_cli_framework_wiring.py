@@ -94,6 +94,21 @@ class TestCLIFrameworkWiring(unittest.TestCase):
         self.assertEqual(env.host,'box-b')
         self.assertEqual(call.call_args.args[2],['version'])
 
+    def test_chat_actions_forward_targets_revisions_and_verbatim_text(self):
+        self.cfg.raw.update(self="local", hosts={"local": {}, "box-b": {"ssh": "box-b"}})
+        for argv in [("interrupt", "box-b:worker"),
+                     ("queue", "edit", "box-b:worker", "message-id", "--revision", "7", "--text", "  exact text  "),
+                     ("queue", "reorder", "box-b:worker", "second", "first", "--revision", "9")]:
+            answer = Envelope(command=argv[0], host="box-b", data={"result": "interrupted"})
+            with mock.patch('airship.inventory.hosts', return_value=[HostConfig(id='local'), HostConfig(id='box-b', ssh='box-b')]), mock.patch('airship.inventory.is_local', return_value=False), mock.patch('airship.transport.call', return_value=answer) as call:
+                result = self.dispatch(*argv)
+            self.assertTrue(result.ok, result.error)
+            forwarded = call.call_args.args[2]
+            self.assertIn("worker", forwarded)
+            self.assertNotIn("box-b:worker", forwarded)
+            if "--revision" in argv: self.assertEqual(forwarded[forwarded.index("--revision") + 1], argv[argv.index("--revision") + 1])
+            if "--text" in argv: self.assertEqual(forwarded[forwarded.index("--text") + 1], "  exact text  ")
+
     def test_raw_schema_and_injected_stdin_without_touching_process_stdin(self):
         env=self.dispatch('schema','envelope','--raw')
         self.assertEqual(env.data['$id'],'airship/v1/envelope')

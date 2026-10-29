@@ -39,12 +39,13 @@ CODES: dict[str, tuple[str, ...]] = {
     "not_found": (
         "unit_not_found", "host_not_found", "pane_not_found", "decision_not_found",
         "move_not_found", "history_not_found", "role_not_found", "tier_not_found",
-        "runtime_not_installed", "provider_not_found",
+        "runtime_not_installed", "provider_not_found", "queue_message_not_found",
     ),
     "not_ready": (
         "busy", "dialog_open", "draft_in_input", "not_running", "not_submitted", "starting",
         "refreshing", "unit_moving", "decision_moving", "idle_timeout", "blocked_wait",
         "move_cancelled", "dialog_changed", "dialog_closed", "dialog_unconfirmed", "dialog_unanswerable", "timeout", "not_answered", "sign_in_changed",
+        "queue_changed", "queue_delivering", "interrupt_timeout",
     ),
     "refused": (
         "operator_only", "lane_cannot_ask", "ask_cap", "ask_cap_host", "answer_forgery",
@@ -55,7 +56,7 @@ CODES: dict[str, tuple[str, ...]] = {
         "already_exists", "already_answered", "no_refresh_cap", "host_has_units",
         "units_running", "upload_too_large", "sign_in_unsupported",
         "provider_unsupported", "provider_key_missing",
-        "provider_secret_unavailable", "provider_in_use", "provider_request_failed", "provider_unavailable",
+        "provider_secret_unavailable", "provider_in_use", "provider_request_failed", "provider_unavailable", "interrupt_unsupported",
     ),
     "no_capacity": ("no_capacity",),
     "unreachable": ("unreachable",),

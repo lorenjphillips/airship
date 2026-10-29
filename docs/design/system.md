@@ -752,7 +752,7 @@ Notices use caption text between token hairlines. Event text remains selectable 
 The composer docks below scrolling history with 24 pt gutters, `surface` fill, 16 pt continuous corners,
 a strong token boundary and no shadow. The native prompt grows from 60 to 144 pt; Return sends and
 Shift Return inserts a newline. Footer chips reuse SessionBar and SessionChip; retain their replacement
-and model controls. Working is a static 5 pt accent dot plus caption, with Stop at the trailing edge.
+and model controls. Working is a static 5 pt accent dot plus caption. Interrupt sits beside Send in the composer; Stop stays in unit controls.
 Dialogs sit immediately above the composer using the existing fingerprint-checked inline card.
 The question is the title; the context is quiet caption text. Answers use full-width `AChoiceRow`s,
 28 pt minimum, 4 pt gaps, `r2` corners, a fixed 16 pt number-key column, and 13 pt labels on one
@@ -844,3 +844,24 @@ fresh status and retires that fence. Never keep an indefinite fingerprint tombst
 Pending launch failures use a viewport-bound, vertically scrollable workspace so long command
 recovery text cannot enlarge the split view. Recovered login places Restart session and Recheck
 in one action row; omit redundant completion captions and empty action rows.
+
+## 16. Conversation drafts, interrupt and queue
+
+Drafts belong to their host/unit across session refresh and app relaunch, including slash-command
+popup state and failed-send recovery. Interrupt uses a secondary 24 pt button beside Send while
+working, with the cataloged ⌃⇧⌘. tooltip/keycap and a loading state. Success is a short notice
+between feed hairlines; errors stay in the existing bounded notice area. Escape remains owned
+by the composer/slash popup/dialog and Terminal. Lifecycle Stop remains separately discoverable.
+
+Queue rows sit immediately above the composer: `surface`, 8 pt continuous corners, shared
+contrast-aware `border`, 28 pt one-line rows, 6 pt horizontal padding, 2 pt group gaps. The count
+and delivery state use caption styles; text uses small, truncating with full text in help. Edit,
+earlier, later and remove use shared 24 pt icon controls with tooltips. Show at most four rows
+before scrolling, with a quiet remaining-row count when there are more; keep the composer visible. Editing opens the shared inline text area with
+Save/Cancel. Pending/delivering/delivered state uses words, never hue alone. Every theme and
+Increase Contrast keeps the same semantic tokens and boundaries. Controls states includes
+Interrupt and queue edit. Synthetic chat-draft-a/b, chat-interrupt-working/landed/failed and
+chat-queue-1/3/many cover the feature at both sizes and contrasts.
+
+Delivered queue ids acknowledged in the native transcript are retained in the conversation’s local
+preferences, so paging, bounded history eviction and relaunch do not resurface delivered queue rows.

@@ -379,6 +379,8 @@ struct Unit: Codable, Equatable, Identifiable {
     var moved_at: Double?
     var move_notes: [String]?
     var on_move: String?
+    var queue: MessageQueue?
+    var interrupt_supported: Bool?
 
     var displayName: String { name ?? id?.split(separator: ":").last.map(String.init) ?? "?" }
     var roleName: String { role ?? "agent" }
@@ -812,3 +814,43 @@ struct ProviderRecord: Codable, Identifiable {
 }
 struct ProvidersList: Codable { var providers: [ProviderRecord]? }
 struct ProviderModels: Codable { var models: [ModelEntry]? }
+
+struct QueuedMessage: Codable, Equatable, Identifiable {
+    var id: String
+    var text: String = ""
+    var status: String = "pending"
+    var created: Double?
+    var delivered_at: Double?
+    var session_id: String?
+}
+struct MessageQueue: Codable, Equatable {
+    var revision: Int? = 0
+    var messages: [QueuedMessage]? = []
+}
+
+extension QueuedMessage {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = (try? c.decodeIfPresent(String.self, forKey: .id)) ?? ""
+        text = (try? c.decodeIfPresent(String.self, forKey: .text)) ?? ""
+        status = (try? c.decodeIfPresent(String.self, forKey: .status)) ?? ""
+        created = try? c.decodeIfPresent(Double.self, forKey: .created)
+        delivered_at = try? c.decodeIfPresent(Double.self, forKey: .delivered_at)
+        session_id = try? c.decodeIfPresent(String.self, forKey: .session_id)
+    }
+}
+
+// Acknowledgement outlives the bounded transcript window. Timestamps distinguish
+// repeated prompts, and delivered records older than the loaded tail are already history.
+extension MessageQueue {
+    func acknowledgedIDs(known: Set<String>, userMessages: [(text: String, ts: Double?)], oldest: Double?) -> Set<String> {
+        let records = messages ?? []
+        guard !records.isEmpty else { return known }
+        let matched = records.filter { message in
+            guard message.status == "delivered" else { return false }
+            if let at = message.delivered_at, let oldest, at < oldest { return true }
+            return userMessages.contains { $0.text == message.text && ($0.ts ?? message.delivered_at ?? message.created ?? 0) >= (message.created ?? 0) }
+        }.map(\.id)
+        return known.intersection(Set(records.map(\.id))).union(matched)
+    }
+}

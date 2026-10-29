@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "airship/v1/send",
+  "title": "send",
+  "type": "object",
+  "properties": {
+    "unit": {
+      "type": "string"
+    },
+    "result": {
+      "enum": [
+        "sent",
+        "queued",
+        "drafted"
+      ]
+    },
+    "message_id": {
+      "type": "string"
+    },
+    "status": {
+      "enum": [
+        "pending"
+      ]
+    },
+    "revision": {
+      "type": "integer"
+    },
+    "reason": {
+      "type": "string"
+    }
+  },
+  "$defs": {}
+}

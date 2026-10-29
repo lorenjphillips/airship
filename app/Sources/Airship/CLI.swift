@@ -279,6 +279,8 @@ final class MockCLI: CLIRunner, @unchecked Sendable {
     func useDialogFixture(_ name: String) { lock.withLock { dialogFixture = name } }
     private var transcriptFixture = "transcript"
     func useTranscriptFixture(_ name: String) { lock.withLock { transcriptFixture = name } }
+    private var chatResponses: [String: Envelope] = [:]
+    func useChatResponse(_ command: String, _ response: Envelope) { lock.withLock { chatResponses[command] = response } }
     var calls: [[String]] { lock.lock(); defer { lock.unlock() }; return _calls }
 
     init(fixtures: URL?) { self.fixtures = fixtures }
@@ -306,6 +308,7 @@ final class MockCLI: CLIRunner, @unchecked Sendable {
 
     func run(_ args: [String], host: String?, timeout: TimeInterval?) async -> Envelope {
         record(CLIArgs.full(args, host: host))
+        if let response = lock.withLock({ chatResponses[args.first ?? ""] }) { return response }
         var names = Self.fixtureNames(args)
         if args.first == "transcript" {
             names = [lock.withLock { transcriptFixture }]

@@ -1,0 +1,84 @@
+import XCTest
+@testable import Airship
+
+@MainActor final class ConversationStateTests: XCTestCase {
+    func testSelectionAndSessionRefreshPreserveDraftAndSlashState() async {
+        let store = AirshipStore(env: ["AIRSHIP_MOCK": "1"])
+        store.openTerminal("studio", "worker")
+        store.chat.draft = "/review docs/"
+        store.chat.composerCommands.selected = 2
+        store.chat.composerCommands.dismissed = store.chat.draft
+        store.chat.persistDraft()
+        store.openTerminal("box-a", "worker")
+        XCTAssertEqual(store.chat.draft, "")
+        store.chat.draft = "Other host"
+        store.openTerminal("studio", "worker")
+        XCTAssertEqual(store.chat.draft, "/review docs/")
+        XCTAssertEqual(store.chat.composerCommands.selected, 2)
+        XCTAssertEqual(store.chat.composerCommands.dismissed, "/review docs/")
+        store.closeTerminal()
+        store.openTerminal("studio", "worker")
+        XCTAssertEqual(store.chat.draft, "/review docs/")
+    }
+
+    func testSendCompletionAfterSwitchClearsOnlyOriginalDraft() async {
+        for success in [true, false] {
+            for close in [false, true] {
+                let runner = DeferredChatCLI()
+                let store = AirshipStore(env: ["AIRSHIP_MOCK": "1"], runner: runner)
+                store.openTerminal("studio", "worker")
+                store.chat.draft = "Original"
+                store.chat.send(store.terminal!, store: store)
+                await runner.waitForSend()
+                if close { store.closeTerminal() }
+                else { store.openTerminal("box-a", "worker"); store.chat.draft = "Other host" }
+                await runner.complete(success ? .success(.object(["result": .string("sent")])) : .local("busy", "Try later", hint: "Retry send"))
+                for _ in 0..<1000 { if !store.chat.sending { break }; await Task.yield() }
+                XCTAssertFalse(store.chat.sending)
+                if !close { XCTAssertEqual(store.chat.draft, "Other host"); XCTAssertNil(store.chat.sendFailure) }
+                store.openTerminal("studio", "worker")
+                XCTAssertEqual(store.chat.draft, success ? "" : "Original")
+                XCTAssertEqual(store.chat.sendFailure != nil, !success)
+                if !success { XCTAssertTrue(store.chat.failedSendCommand.contains("--queue")) }
+            }
+        }
+    }
+
+    func testDeliveredQueueRowsStayAcknowledgedAfterPagingAndSwitching() async {
+        let cli = MockCLI(fixtures: nil)
+        cli.useChatResponse("transcript", .success(.object(["session_id": .string("session"), "events": .array([])])))
+        let store = AirshipStore(env: ["AIRSHIP_MOCK": "1"], runner: cli)
+        store.openTerminal("studio", "worker")
+        let target = store.terminal!
+        await store.chat.open(target, store: store)
+        let snapshot = MessageQueue(revision: 2, messages: [QueuedMessage(id: "queued", text: "Exact message", status: "delivered", created: 1, delivered_at: 3)])
+        store.chat.history.apply([TranscriptEvent(id: "native", ts: 2, kind: "user", text: "Exact message")])
+        store.chat.observeQueue(snapshot, target: target)
+        XCTAssertTrue(store.chat.deliveredQueueIDs.contains("queued"))
+        store.chat.history.reset(); store.chat.observeQueue(snapshot, target: target)
+        XCTAssertTrue(store.chat.deliveredQueueIDs.contains("queued"))
+        store.openTerminal("box-a", "worker")
+        XCTAssertFalse(store.chat.deliveredQueueIDs.contains("queued"))
+        store.openTerminal("studio", "worker")
+        XCTAssertTrue(store.chat.deliveredQueueIDs.contains("queued"))
+    }
+
+    func testInterruptChordCannotMatchEscapeOrStop() {
+        XCTAssertEqual(Shortcuts.find(.interruptTurn).scope, .chat)
+        XCTAssertNotEqual(Shortcuts.find(.interruptTurn).chord, Shortcuts.find(.stop).chord)
+        XCTAssertNotEqual(Shortcuts.find(.interruptTurn).chord, Shortcuts.find(.slashClose).chord)
+        XCTAssertFalse(Shortcuts.terminalAppActions.contains(.interruptTurn))
+    }
+}
+
+private actor DeferredChatCLI: CLIRunner {
+    nonisolated let path: String? = "/mock/airship"
+    private var pending: CheckedContinuation<Envelope, Never>?
+    func run(_ args: [String], host: String?, timeout: TimeInterval?) async -> Envelope {
+        if args.first == "send" { return await withCheckedContinuation { pending = $0 } }
+        return .success()
+    }
+    func waitForSend() async { while pending == nil { await Task.yield() } }
+    func complete(_ result: Envelope) { pending?.resume(returning: result); pending = nil }
+    nonisolated func spawnDetached(_ args: [String], host: String?, log: String) -> Envelope { .success() }
+}

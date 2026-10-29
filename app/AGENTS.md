@@ -101,3 +101,16 @@ request fresh status and allow later blocks to surface.
 The pending SessionWorkspace owns a finite GeometryReader viewport and vertical ScrollView.
 Long inline launch errors must wrap inside the proposed detail width instead of expanding the
 native split view's ideal height. New closes the old transcript follower synchronously.
+
+ConversationDrafts owns local host/unit draft persistence across session changes, including slash
+selection/dismissal and failed sends. Select drafts synchronously before Send; async results must
+only clear the original target’s unchanged draft. Mock stores never read/write durable drafts.
+ChatQueue reads unit.queue through the feed and uses CLI revision-checked queue mutations; keep
+28 pt single-line rows and a four-row viewport above the composer. Native transcript events own
+delivered feed rows; never insert an optimistic duplicate. Interrupt uses CLI interrupt only,
+with ⌃⇧⌘. in the Conversation catalog, a composer button and a short success notice/inline
+recovery. Keep Escape and slash keys local. Preview chat-draft-a/b, chat-interrupt-working/landed/failed,
+chat-queue-1/3/many in all themes, sizes and contrasts. Stop remains a distinct lifecycle action.
+
+Delivered queue ids acknowledged in the native transcript are retained in the conversation’s local
+preferences, so paging, bounded history eviction and relaunch do not resurface delivered queue rows.

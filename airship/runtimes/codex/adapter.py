@@ -31,7 +31,7 @@ class Codex:
     """The `codex` runtime adapter (runtimes.md)."""
 
     name = "codex"
-    caps = RuntimeCaps(hooks=False, session_id_at_launch=False, refresh_mode="compact", exec_mode=True, idle_resume=True, roster_source="native", custom_providers=True)
+    caps = RuntimeCaps(interrupt=True, hooks=False, session_id_at_launch=False, refresh_mode="compact", exec_mode=True, idle_resume=True, roster_source="native", custom_providers=True)
     min_version = "0"  # Behavioural support is gated by per-version probes.
     blocking_screens: dict[str, list[re.Pattern]] = _dialogs.PATTERNS
 
