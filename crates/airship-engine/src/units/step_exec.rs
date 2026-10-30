@@ -262,7 +262,11 @@ pub fn spawn(launcher: &Launcher, unit: &Unit, step: &Step) -> storage::Result<S
             .server
             .new_step_window_recorded(&owned, &execution.window, &argv, |identity| {
                 let mut execution = execution.clone();
-                execution.client = Some(root(unit, NativeProcessInspector.inspect(identity.pid)?));
+                let client = NativeProcessInspector.inspect(identity.pid)?;
+                if client.identity != identity {
+                    return Err(tmux::Error::IdentityChanged);
+                }
+                execution.client = Some(root(unit, client));
                 save(launcher, &step, execution)
                     .map(|_| ())
                     .map_err(|_| tmux::Error::Invalid("step client persistence failed"))

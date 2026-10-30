@@ -6,11 +6,18 @@ pub(super) fn prepare(root: &Path, home: &Path) -> io::Result<()> {
     let mut document: Value = serde_json::from_slice(&fs::read(&manifest)?)?;
     document["roles"]["runner"] = json!({"kind":"lane","runtime":"none","run":"runner.sh"});
     document["roles"]["runnerpy"] = json!({"kind":"lane","runtime":"none","run":"runner.py"});
+    document["roles"]["runnerexec"] = json!({"kind":"lane","runtime":"codex","run":"runner.sh","permissions":{"allow":{"access":"read","bash":[]}}});
     fs::write(manifest, document.to_string())?;
     let script = r#"#!/bin/sh
 printf '%s\n' "$PWD" "$AIRSHIP_SPEC" "$AIRSHIP_UNIT" "$AIRSHIP_FRAMEWORK_DIR" "$AIRSHIP_MODE" "$AIRSHIP_RESUME" > "$AIRSHIP_UNIT_DIR/environment"
 "$AIRSHIP_BIN" whoami --json > "$AIRSHIP_UNIT_DIR/identity.tmp" || exit 125
 /bin/mv "$AIRSHIP_UNIT_DIR/identity.tmp" "$AIRSHIP_UNIT_DIR/identity.json"
+if [ "$AIRSHIP_UNIT" = "step-fixture" ]; then
+ while ! "$AIRSHIP_BIN" exec --key agent --access read --prompt 'Synthetic runner turn' --last-message "$AIRSHIP_UNIT_DIR/last-message" --json > "$AIRSHIP_UNIT_DIR/exec-reply.tmp"; do /bin/sleep 0.1; done
+ /bin/mv "$AIRSHIP_UNIT_DIR/exec-reply.tmp" "$AIRSHIP_UNIT_DIR/exec-reply.json"
+ "$AIRSHIP_BIN" exec --key agent --prompt 'Completed-key retry' --json > "$AIRSHIP_UNIT_DIR/cached-reply.json" || exit 125
+ printf '{"completed":["agent"]}' > "$AIRSHIP_UNIT_DIR/runner.json"
+fi
 if [ ! -f "$AIRSHIP_UNIT_DIR/runner.json" ]; then
  printf '{"completed":["prepare"]}' > "$AIRSHIP_UNIT_DIR/runner.json"
 fi
@@ -186,5 +193,137 @@ pub(super) fn exercise(
     )?;
     cli(airship, &["close", "missing-interpreter"])?;
     fs::write(config, original)?;
+    execution(airship, root, daemon, server)?;
+    Ok(())
+}
+
+fn execution(
+    airship: &Path,
+    root: &Path,
+    daemon: &mut OwnedChild,
+    server: &airship_engine::host::tmux::ManagedServer,
+) -> io::Result<()> {
+    let outside = cli_envelope(airship, &["exec", "--prompt", "synthetic"])?;
+    require(
+        outside["error"]["code"] == "exec_outside_runner",
+        "external caller entered runner exec",
+    )?;
+    let home = root.join("home/.airship");
+    let directory = home.join("units/step-fixture");
+    let shim = root.join("bin/codex");
+    let original = fs::read(&shim)?;
+    fs::write(
+        &shim,
+        r#"#!/bin/sh
+unit_dir="$AIRSHIP_HOME/units/step-fixture"
+printf '%s\n' "$*" >> "$unit_dir/runtime-launches"
+printf '%s\n' "$$" > "$unit_dir/runtime-pid"
+"$AIRSHIP_BIN" whoami --json > "$unit_dir/step-identity.tmp" || exit 125
+/bin/mv "$unit_dir/step-identity.tmp" "$unit_dir/step-identity.json"
+printf '%s\n' '{"type":"thread.started","thread_id":"abcdef01-1234-4234-8234-123456789abc"}'
+while [ ! -f "$unit_dir/release-runtime" ]; do /bin/sleep 0.02; done
+printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"Synthetic runner result"}}' '{"type":"turn.completed"}'
+"#,
+    )?;
+    cli(
+        airship,
+        &[
+            "lane",
+            "runnerexec",
+            "--name",
+            "step-fixture",
+            "--host",
+            "local",
+        ],
+    )?;
+    wait(|| Ok(directory.join("step-identity.json").exists().then_some(())))?;
+    let identity: Value = serde_json::from_slice(&fs::read(directory.join("step-identity.json"))?)?;
+    require(
+        identity["data"]["caller"]["kind"] == "unit"
+            && identity["data"]["caller"]["verified"] == true
+            && identity["data"].get("callback").is_none(),
+        "headless step lost Unit authority",
+    )?;
+    let session = "abcdef01-1234-4234-8234-123456789abc";
+    wait(|| {
+        Ok(
+            (cli(airship, &["show", "step-fixture"])?["unit"]["session_id"] == session)
+                .then_some(()),
+        )
+    })?;
+    let pid: u32 = fs::read_to_string(directory.join("runtime-pid"))?
+        .trim()
+        .parse()
+        .map_err(error)?;
+    let process = NativeProcessInspector.inspect(pid)?.identity;
+    cli(airship, &["service", "stop", "--operator"])?;
+    require(
+        daemon.wait(Duration::from_secs(10))?.success(),
+        "step fixture service stop failed",
+    )?;
+    require(
+        NativeProcessInspector.inspect(pid)?.identity == process,
+        "service stop replaced the headless runtime",
+    )?;
+    *daemon = service(airship, root)?;
+    require(
+        fs::read_to_string(directory.join("runtime-launches"))?
+            .lines()
+            .count()
+            == 1,
+        "service restart launched a duplicate native session",
+    )?;
+    cli(airship, &["stop", "step-fixture"])?;
+    require(
+        !NativeProcessInspector
+            .inspect(pid)
+            .is_ok_and(|current| current.identity == process),
+        "unit stop retained its headless runtime",
+    )?;
+    cli(airship, &["restart", "step-fixture"])?;
+    wait(|| {
+        Ok((fs::read_to_string(directory.join("runtime-launches"))?
+            .lines()
+            .count()
+            == 2)
+            .then_some(()))
+    })?;
+    let launches = fs::read_to_string(directory.join("runtime-launches"))?;
+    require(
+        launches
+            .lines()
+            .last()
+            .is_some_and(|line| line.contains("resume") && line.contains(session)),
+        "stopped runner did not resume its exact native session",
+    )?;
+    fs::write(directory.join("release-runtime"), "release")?;
+    wait(|| Ok(directory.join("cached-reply.json").exists().then_some(())))?;
+    let first: Value = serde_json::from_slice(&fs::read(directory.join("exec-reply.json"))?)?;
+    let cached: Value = serde_json::from_slice(&fs::read(directory.join("cached-reply.json"))?)?;
+    require(
+        first["ok"] == true
+            && first["data"]["session_id"] == session
+            && first["data"]["last_message"] == "Synthetic runner result"
+            && cached["data"] == first["data"],
+        "completed runner key lost its saved result",
+    )?;
+    require(
+        fs::read_to_string(directory.join("runtime-launches"))?
+            .lines()
+            .count()
+            == 2,
+        "completed runner key launched another process",
+    )?;
+    require(
+        !server
+            .read()
+            .panes()
+            .map_err(error)?
+            .iter()
+            .any(|pane| pane.session == "step-fixture" && pane.window.starts_with("step-")),
+        "completed headless step retained its tmux window",
+    )?;
+    cli(airship, &["close", "step-fixture"])?;
+    fs::write(shim, original)?;
     Ok(())
 }

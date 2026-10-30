@@ -587,6 +587,17 @@ async fn exec(
         .await?
     };
     admit(caller, unit, &step, RunnerRoute::Exec { key })?;
+    let resume_effect = step.phase == "unfinished"
+        || step
+            .execution
+            .as_ref()
+            .is_some_and(|execution| execution.stopped && execution.dispatching);
+    if resume_effect && step.session_id.is_empty() {
+        return Err(error(
+            "busy",
+            "stopped step has pending native session evidence; it cannot launch another session",
+        ));
+    }
     if step.phase == "intent" || step.phase == "unfinished" {
         step = transition(service, caller, &step, "running", None).await?;
     }
@@ -608,7 +619,7 @@ async fn exec(
         .to_string();
     if !step.session_id.is_empty() {
         input.session_id = Some(step.session_id.clone());
-        if resumed {
+        if resume_effect {
             input.resume_id = Some(step.session_id.clone());
         }
     }
@@ -1042,6 +1053,190 @@ fn detectors(root: &Path, files: &[String]) -> Result<Vec<Dependency>, ErrorReco
         .map(|(directory, (_, argv))| Dependency { directory, argv })
         .collect())
 }
+async fn rehydrate_hook(
+    service: &Service,
+    caller: &VerifiedCaller,
+    unit: &Unit,
+    framework: &Framework,
+    root: &Path,
+) -> Result<Value, ErrorRecord> {
+    let Some(entry) = framework
+        .entry_point("/move/rehydrate/exec")
+        .map_err(|failure| error(&failure.code, failure.message))?
+    else {
+        return Ok(json!({"jobs":[],"replace":false,"notes":[]}));
+    };
+    let key = "dependency:framework-hook";
+    if let Some(saved) = read(service, unit, key).await?
+        && saved.phase == "finished"
+    {
+        return saved
+            .result
+            .ok_or_else(|| error("internal", "rehydrate hook receipt missing"));
+    }
+    let mut step = begin(
+        service,
+        caller,
+        unit,
+        Intent {
+            key,
+            runtime: "dependency",
+            provider: None,
+            session: String::new(),
+            again: false,
+        },
+    )
+    .await?;
+    admit(caller, unit, &step, RunnerRoute::Rehydrate)?;
+    if step.phase != "intent" {
+        return Err(error(
+            "busy",
+            "framework rehydrate delivery is uncertain; inspect its saved job before retrying",
+        ));
+    }
+    step = transition(service, caller, &step, "running", None).await?;
+    let raw = units::raw_config(&service.home)?;
+    let python = raw["hosts"][&service.host]["frameworks"]["python"]
+        .as_str()
+        .or_else(|| raw["frameworks"]["python"].as_str())
+        .map(PathBuf::from);
+    let context = framework::context(&service.home, &service.host, python)?;
+    let writer = service.writer.clone();
+    let request = json!({"api":1,"hook":"move.rehydrate","core":{"version":airship_protocol::VERSION},"framework":{"name":framework.source,"version":framework.document["version"],"dir":entry.directory},"input":{"root":root,"unit":unit.name},"dry_run":false});
+    let scope = identity::CallbackScope {
+        framework_label: unit.spec.framework.clone(),
+        served: Some(identity::ServedUnit {
+            unit_id: unit.id.clone(),
+            launch_id: unit.launch_id.clone(),
+            parent: unit.spec.parent.clone(),
+        }),
+    };
+    let restrictions = caller.restrictions().clone();
+    let cancelled = service.stop.subscribe();
+    let timeout = framework.document["move"]["rehydrate"]["timeout_s"]
+        .as_u64()
+        .unwrap_or(900)
+        .clamp(1, 900);
+    let job_id = engine_units::new_launch_id().map_err(step_error)?;
+    let result = tokio::task::spawn_blocking(move || {
+        framework::dispatch(
+            &writer,
+            &context,
+            framework::Hook {
+                entry: &entry,
+                hook: "move.rehydrate",
+                id: "runner-rehydrate",
+                job_id,
+                request,
+                scope,
+                restrictions,
+                timeout: Duration::from_secs(timeout),
+                cancelled,
+            },
+        )
+        .map(framework::Outcome::value)
+    })
+    .await
+    .map_err(|failure| error("internal", failure.to_string()))??;
+    transition(service, caller, &step, "finished", Some(result.clone())).await?;
+    Ok(result)
+}
+async fn trusted_rehydrate(
+    service: &Service,
+    caller: &VerifiedCaller,
+    unit: &Unit,
+    root: &Path,
+) -> Result<bool, ErrorRecord> {
+    let record = dependency(
+        service,
+        caller,
+        unit,
+        "dependency:repo-roots",
+        root,
+        &[
+            "git".into(),
+            "rev-list".into(),
+            "--max-parents=0".into(),
+            "HEAD".into(),
+        ],
+    )
+    .await?;
+    if record["exit"] != 0 {
+        return Ok(false);
+    }
+    let mut roots = record["last_message"]
+        .as_str()
+        .unwrap_or_default()
+        .lines()
+        .map(String::from)
+        .collect::<Vec<_>>();
+    roots.sort();
+    roots.truncate(3);
+    if roots.is_empty()
+        || roots.iter().any(|root| {
+            ![40, 64].contains(&root.len()) || !root.bytes().all(|byte| byte.is_ascii_hexdigit())
+        })
+    {
+        return Ok(false);
+    }
+    let identity = json!({"roots":roots,"root":root,"name":root.file_name().map(|name|name.to_string_lossy()),"remotes":{}});
+    let DbReply::Repos(saved) = service
+        .writer
+        .submit(DbRequest::Repos(airship_engine::repos::Request::List))
+        .await
+        .map_err(step_error)?
+    else {
+        return Err(error("internal", "repository trust records unavailable"));
+    };
+    Ok(saved["repos"].as_array().is_some_and(|rows| {
+        rows.iter().any(|row| {
+            row["path"] == json!(root) && row["identity"] == identity && row["trusted"] == true
+        })
+    }))
+}
+fn extra_dependencies(root: &Path, values: &Value) -> Result<Vec<Dependency>, ErrorRecord> {
+    let mut jobs = Vec::new();
+    if let Some(values) = values.as_array() {
+        for job in values {
+            let relative = Path::new(job["dir"].as_str().unwrap_or("."));
+            if relative.is_absolute()
+                || relative
+                    .components()
+                    .any(|component| matches!(component, std::path::Component::ParentDir))
+            {
+                return Err(error(
+                    "framework_invalid",
+                    "dependency job escapes workspace",
+                ));
+            }
+            let directory = root
+                .join(relative)
+                .canonicalize()
+                .map_err(|failure| error("invalid_value", failure.to_string()))?;
+            if !directory.starts_with(root) {
+                return Err(error(
+                    "framework_invalid",
+                    "dependency job escapes workspace",
+                ));
+            }
+            let argv = job["argv"]
+                .as_array()
+                .ok_or_else(|| error("framework_invalid", "dependency job requires argv"))?
+                .iter()
+                .map(|value| {
+                    value.as_str().map(String::from).ok_or_else(|| {
+                        error("framework_invalid", "dependency argv must be strings")
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            if argv.is_empty() || argv.len() > 256 || argv.iter().any(|value| value.len() > 65536) {
+                return Err(error("framework_invalid", "invalid dependency argv bounds"));
+            }
+            jobs.push(Dependency { directory, argv });
+        }
+    }
+    Ok(jobs)
+}
 async fn rehydrate(
     service: &Service,
     caller: &VerifiedCaller,
@@ -1096,36 +1291,36 @@ async fn rehydrate(
     if settings["mode"] == "replace" {
         detected.clear();
     }
-    if let Some(extra) = settings["jobs"].as_array() {
-        for job in extra {
-            let directory = root.join(job["dir"].as_str().unwrap_or("."));
-            let directory = directory
+    detected.extend(extra_dependencies(&root, &settings["jobs"])?);
+    let hook = rehydrate_hook(service, caller, unit, &framework, &root).await?;
+    if hook["replace"] == true {
+        detected.clear();
+    }
+    detected.extend(extra_dependencies(&root, &hook["jobs"])?);
+    if let Some(values) = hook["notes"].as_array() {
+        notes.extend(values.iter().filter_map(Value::as_str).map(String::from));
+    }
+    let executable = root.join(".airship/rehydrate");
+    if executable.exists() {
+        if trusted_rehydrate(service, caller, unit, &root).await? {
+            let real = executable
                 .canonicalize()
                 .map_err(|failure| error("invalid_value", failure.to_string()))?;
-            if !directory.starts_with(&root) {
+            let metadata = fs::metadata(&real)
+                .map_err(|failure| error("invalid_value", failure.to_string()))?;
+            if !real.starts_with(&root) || !metadata.is_file() || metadata.mode() & 0o111 == 0 {
                 return Err(error(
-                    "framework_invalid",
-                    "dependency job escapes workspace",
+                    "invalid_value",
+                    "trusted repository rehydrate must be an executable within the workspace",
                 ));
             }
-            let argv = job["argv"]
-                .as_array()
-                .ok_or_else(|| error("framework_invalid", "dependency job requires argv"))?
-                .iter()
-                .map(|value| {
-                    value.as_str().map(String::from).ok_or_else(|| {
-                        error("framework_invalid", "dependency argv must be strings")
-                    })
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            detected.push(Dependency { directory, argv });
+            detected = vec![Dependency {
+                directory: root.clone(),
+                argv: vec![real.display().to_string()],
+            }];
+        } else {
+            notes.push(format!("Repository rehydrate executable skipped: trust this workspace with airship repo trust {}",root.display()));
         }
-    }
-    if settings["exec"].is_string() || settings["exec"].is_object() {
-        notes.push("framework executable rehydration requires the move hook consumer".to_owned());
-    }
-    if root.join(".airship/rehydrate").exists() {
-        notes.push("repository rehydrate executable was skipped; trusted repository identity execution is unavailable in this runner route".to_owned());
     }
     if root.join("mise.toml").exists() || root.join(".tool-versions").exists() {
         let argv=vec!["/bin/sh".into(),"-c".into(),"if command -v mise >/dev/null 2>&1; then exec mise install; elif command -v asdf >/dev/null 2>&1; then exec asdf install; fi".into()];
