@@ -84,6 +84,7 @@ struct Service {
     generation: String,
     stop: watch::Sender<bool>,
     ingress: Arc<Semaphore>,
+    jobs: tokio::sync::Mutex<JoinSet<()>>,
 }
 
 fn admit_run(
@@ -222,7 +223,25 @@ pub async fn run(home: &Path, config: &Config, dry_run: bool) -> Result<Value, E
         units: Some(unit_context),
         generation: generation.clone(),
         ingress: Arc::new(Semaphore::new(8 * 1024 * 1024)),
+        jobs: tokio::sync::Mutex::new(JoinSet::new()),
         stop,
+    });
+    let periodic_service = service.clone();
+    let mut periodic_stop = service.stop.subscribe();
+    let mut periodic = tokio::spawn(async move {
+        loop {
+            match race(
+                periodic_stop.changed(),
+                tokio::time::sleep(Duration::from_millis(250)),
+            )
+            .await
+            {
+                Left(_) => break,
+                Right(_) => {
+                    let _ = units::reconcile(&periodic_service).await;
+                }
+            }
+        }
     });
     let admission = Arc::new(Semaphore::new(32));
     let mut tasks = JoinSet::new();
@@ -260,9 +279,16 @@ pub async fn run(home: &Path, config: &Config, dry_run: bool) -> Result<Value, E
     service.stop.send_replace(true);
     let drained = tokio::time::timeout(Duration::from_secs(10), async {
         while tasks.join_next().await.is_some() {}
+        let mut jobs = service.jobs.lock().await;
+        while jobs.join_next().await.is_some() {}
+        let _ = (&mut periodic).await;
     })
     .await;
     if drained.is_err() {
+        periodic.abort();
+        let mut jobs = service.jobs.lock().await;
+        jobs.abort_all();
+        while jobs.join_next().await.is_some() {}
         tasks.abort_all();
         while tasks.join_next().await.is_some() {}
     }
@@ -276,8 +302,16 @@ pub async fn run(home: &Path, config: &Config, dry_run: bool) -> Result<Value, E
     {
         std::fs::remove_file(&socket).map_err(|e| error("internal", e.to_string()))?;
     }
+    let pending_operations = units::snapshot(&service)
+        .await?
+        .jobs
+        .iter()
+        .filter(|job| job.phase != "finished")
+        .count();
     drop(service);
-    Ok(json!({"stopped_by": stopped_by, "generation": generation, "pending_operations": 0}))
+    Ok(
+        json!({"stopped_by": stopped_by, "generation": generation, "pending_operations": pending_operations}),
+    )
 }
 
 fn external(caller: &VerifiedCaller) -> Result<(), ErrorRecord> {
@@ -297,11 +331,15 @@ async fn connection(mut stream: UnixStream, service: Arc<Service>) -> io::Result
     let peer = PeerCredentials::from_stream(&stream)?;
     let mut caller = {
         let roots = service
-            .roots
-            .read()
-            .map_err(|_| io::Error::other("launch roots unavailable"))?;
-        let managed = scope(&service.host, service.uid, &roots);
-        identity::verify_local(peer, &NativeProcessInspector, &managed).map_err(io::Error::other)?
+            .current_roots()
+            .await
+            .map_err(|failure| io::Error::other(failure.message))?;
+        identity::verify_local(
+            peer,
+            &NativeProcessInspector,
+            &scope(&service.host, service.uid, &roots),
+        )
+        .map_err(io::Error::other)?
     };
     let hello = tokio::time::timeout(
         Duration::from_secs(2),
@@ -355,30 +393,82 @@ async fn connection(mut stream: UnixStream, service: Arc<Service>) -> io::Result
             } else {
                 dispatch(&service, &mut caller, &invocation, request_key).await
             };
-            let (envelope, operation_id) = match result {
-                Ok((data, receipt)) => {
-                    if let Some(receipt) = &receipt {
-                        let sent = wire::send(
-                            &mut stream,
-                            Message::Accepted {
-                                id: id.clone(),
-                                operation_id: receipt.operation.clone(),
-                                cursor: receipt.cursor.clone(),
-                            },
-                        )
-                        .await;
-                        if receipt.shutdown {
-                            service.stop.send_replace(true);
+            let (envelope, operation_id) =
+                match result {
+                    Ok((mut data, receipt)) => {
+                        if let Some(receipt) = &receipt {
+                            let sent = wire::send(
+                                &mut stream,
+                                Message::Accepted {
+                                    id: id.clone(),
+                                    operation_id: receipt.operation.clone(),
+                                    cursor: receipt.cursor.clone(),
+                                },
+                            )
+                            .await;
+                            if receipt.shutdown {
+                                service.stop.send_replace(true);
+                            }
+                            sent?;
+                            if let Some(operation) = &receipt.job {
+                                let current = units::snapshot(&service)
+                                    .await
+                                    .map_err(|failure| io::Error::other(failure.message))?;
+                                if current.jobs.iter().any(|job| {
+                                    job.operation == *operation && job.phase == "accepted"
+                                }) {
+                                    let advanced = airship_engine::units::request(
+                                        &service.writer,
+                                        airship_engine::units::Request::JobPhase {
+                                            operation: operation.clone(),
+                                            from: "accepted".into(),
+                                            phase: "ready".into(),
+                                        },
+                                    )
+                                    .await;
+                                    match advanced {
+                                        Ok(_) | Err(storage::Error::RevisionChanged) => {}
+                                        Err(failure) => return Err(io::Error::other(failure)),
+                                    }
+                                }
+                                let worker = service.clone();
+                                let operation = operation.clone();
+                                let (completed, outcome) = tokio::sync::oneshot::channel();
+                                {
+                                    let mut jobs = service.jobs.lock().await;
+                                    while jobs.try_join_next().is_some() {}
+                                    jobs.spawn(async move {
+                                        let _ = completed
+                                            .send(units::run_job(&worker, &operation).await);
+                                    });
+                                }
+                                let outcome = outcome.await.map_err(io::Error::other)?;
+                                match outcome {
+                                    Ok(result) => data = result,
+                                    Err(failure) => {
+                                        let envelope =
+                                            Envelope::failure(command, &service.host, failure);
+                                        return wire::send(
+                                            &mut stream,
+                                            Message::Reply {
+                                                id,
+                                                exit: envelope.exit_code(),
+                                                envelope,
+                                                operation_id: Some(receipt.operation.clone()),
+                                            },
+                                        )
+                                        .await;
+                                    }
+                                }
+                            }
                         }
-                        sent?;
+                        (
+                            Envelope::success(command, &service.host, data),
+                            receipt.map(|receipt| receipt.operation),
+                        )
                     }
-                    (
-                        Envelope::success(command, &service.host, data),
-                        receipt.map(|receipt| receipt.operation),
-                    )
-                }
-                Err(failure) => (Envelope::failure(command, &service.host, failure), None),
-            };
+                    Err(failure) => (Envelope::failure(command, &service.host, failure), None),
+                };
             wire::send(
                 &mut stream,
                 Message::Reply {
@@ -406,9 +496,9 @@ async fn connection(mut stream: UnixStream, service: Arc<Service>) -> io::Result
                             &service.host,
                             service.uid,
                             &service
-                                .roots
-                                .read()
-                                .map_err(|_| io::Error::other("launch roots unavailable"))?,
+                                .current_roots()
+                                .await
+                                .map_err(|failure| io::Error::other(failure.message))?,
                         ),
                     )
                     .map_err(io::Error::other)?;
@@ -550,6 +640,20 @@ async fn connection(mut stream: UnixStream, service: Arc<Service>) -> io::Result
 }
 
 impl Service {
+    async fn current_roots(&self) -> Result<Vec<ManagedRoot>, ErrorRecord> {
+        if let Some(context) = &self.units {
+            let launcher = context.launcher.clone();
+            tokio::task::spawn_blocking(move || launcher.verification_roots())
+                .await
+                .map_err(|failure| error("internal", failure.to_string()))?
+                .map_err(storage_error)
+        } else {
+            self.roots
+                .read()
+                .map(|roots| roots.clone())
+                .map_err(|_| error("internal", "launch roots unavailable"))
+        }
+    }
     async fn status(&self) -> Result<Status, ErrorRecord> {
         match self
             .writer
@@ -586,6 +690,7 @@ struct Receipt {
     operation: OperationId,
     cursor: Cursor,
     shutdown: bool,
+    job: Option<String>,
 }
 
 type DispatchResult = Result<(Value, Option<Receipt>), ErrorRecord>;
@@ -626,6 +731,15 @@ async fn dispatch(
                     .operator_only_values
                     .contains(&text(invocation, arg.name))
         });
+    let _authority_guard = if matches!(
+        invocation.command,
+        CommandId::Ask | CommandId::Answer | CommandId::ServiceStop
+    ) && let Some(context) = &service.units
+    {
+        Some(context.gate.lock().await)
+    } else {
+        None
+    };
     if caller.verified()
         || requires_operator
         || matches!(
@@ -636,14 +750,7 @@ async fn dispatch(
         caller
             .revalidate(
                 &NativeProcessInspector,
-                &scope(
-                    &service.host,
-                    service.uid,
-                    &service
-                        .roots
-                        .read()
-                        .map_err(|_| error("internal", "launch roots unavailable"))?,
-                ),
+                &scope(&service.host, service.uid, &service.current_roots().await?),
             )
             .map_err(|e| error(e.code(), e.to_string()))?;
     }
@@ -667,14 +774,7 @@ async fn dispatch(
         caller
             .admit_privileged_mutation(
                 &NativeProcessInspector,
-                &scope(
-                    &service.host,
-                    service.uid,
-                    &service
-                        .roots
-                        .read()
-                        .map_err(|_| error("internal", "launch roots unavailable"))?,
-                ),
+                &scope(&service.host, service.uid, &service.current_roots().await?),
             )
             .map_err(|e| error(e.code(), e.to_string()))?;
     }
@@ -809,6 +909,7 @@ async fn dispatch(
                     operation,
                     cursor: cursor(receipt.cursor),
                     shutdown: false,
+                    job: None,
                 }),
             ));
         }
@@ -847,6 +948,7 @@ async fn dispatch(
                     operation,
                     cursor: cursor(receipt.cursor),
                     shutdown,
+                    job: None,
                 }),
             ));
         }
@@ -1174,6 +1276,7 @@ mod tests {
             generation: "fixture-generation".into(),
             stop,
             ingress: Arc::new(Semaphore::new(1024)),
+            jobs: tokio::sync::Mutex::new(JoinSet::new()),
         };
         let cursor_before = runtime
             .block_on(service.status())

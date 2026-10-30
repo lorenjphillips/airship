@@ -128,3 +128,115 @@ fn validation_is_read_only_and_unknown_preserves_rows() -> Result<()> {
     ));
     Ok(())
 }
+
+#[test]
+fn accepted_job_is_inert_and_phase_changes_are_fenced() -> Result<()> {
+    let mut connection = database()?;
+    let request = begin_request("job")?;
+    let Reply::Accepted { unit, .. } = apply(
+        &mut connection,
+        Request::Begin(Box::new(request.clone())),
+        1000,
+    )?
+    else {
+        return Err(Error::Closed);
+    };
+    let saved = snapshot(&connection)?;
+    assert_eq!(saved.jobs[0].phase, "accepted");
+    assert!(saved.launches[0].client.is_none());
+    assert!(saved.launches[0].root.is_none());
+    assert_eq!(saved.jobs[0].launch, request.launch_id);
+    assert_eq!(
+        saved.jobs[0].spec.launch.session_id,
+        request
+            .spec
+            .as_ref()
+            .and_then(|spec| spec.launch.session_id.clone())
+    );
+    apply(
+        &mut connection,
+        Request::JobPhase {
+            operation: unit.operation_id.clone(),
+            from: "accepted".into(),
+            phase: "ready".into(),
+        },
+        1001,
+    )?;
+    apply(
+        &mut connection,
+        Request::JobPhase {
+            operation: unit.operation_id.clone(),
+            from: "ready".into(),
+            phase: "prepared".into(),
+        },
+        1001,
+    )?;
+    assert!(matches!(
+        apply(
+            &mut connection,
+            Request::JobPhase {
+                operation: unit.operation_id.clone(),
+                from: "accepted".into(),
+                phase: "ready".into()
+            },
+            1002
+        ),
+        Err(Error::RevisionChanged)
+    ));
+    apply(
+        &mut connection,
+        Request::Transition {
+            unit: unit.id,
+            operation: unit.operation_id,
+            phase: "launch_unknown".into(),
+            diagnostic: None,
+        },
+        1002,
+    )?;
+    let held: u32 = connection.query_row("SELECT count(*) FROM unit_reservations", [], |row| {
+        row.get(0)
+    })?;
+    assert_eq!(held, 1);
+    assert_eq!(snapshot(&connection)?.jobs[0].phase, "prepared");
+    Ok(())
+}
+
+#[test]
+fn unknown_request_replay_keeps_operation_after_unit_progress() -> Result<()> {
+    let mut connection = database()?;
+    let request = begin_request("progress")?;
+    let Reply::Accepted { unit, .. } = apply(
+        &mut connection,
+        Request::Begin(Box::new(request.clone())),
+        1000,
+    )?
+    else {
+        return Err(Error::Closed);
+    };
+    connection.execute(
+        "UPDATE units SET operation_id='later-operation' WHERE id=?1",
+        [&unit.id],
+    )?;
+    let Reply::Accepted {
+        unit: replay,
+        replay: true,
+        ..
+    } = apply(
+        &mut connection,
+        Request::Replay {
+            authorization: request.authorization,
+            generation: request.generation,
+            key: request.key,
+            command: request.command,
+            payload: request.payload,
+        },
+        1001,
+    )?
+    else {
+        return Err(Error::Closed);
+    };
+    assert_eq!(replay.id, unit.id);
+    assert_eq!(replay.operation_id, unit.operation_id);
+    assert_eq!(snapshot(&connection)?.jobs.len(), 1);
+    Ok(())
+}

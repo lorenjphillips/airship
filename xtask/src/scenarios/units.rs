@@ -3,12 +3,18 @@ use airship_engine::host::{
     process::{NativeProcessInspector, ProcessInspector},
     tmux::{Client, Hosting, Socket},
 };
+use airship_protocol::{
+    CommandId,
+    ipc::{self, Invocation, Message, Record},
+};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     ffi::OsString,
     fs, io,
+    io::{Read, Write},
     os::unix::fs::PermissionsExt,
+    os::unix::net::UnixStream,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     thread,
@@ -36,6 +42,138 @@ fn wait<T>(mut check: impl FnMut() -> io::Result<Option<T>>) -> io::Result<T> {
         thread::sleep(Duration::from_millis(20));
     }
 }
+fn send(stream: &mut UnixStream, message: Message) -> io::Result<()> {
+    stream.write_all(&ipc::encode(&Record::new(message)).map_err(error)?)
+}
+fn receive(stream: &mut UnixStream) -> io::Result<Message> {
+    let mut length = [0; 4];
+    stream.read_exact(&mut length)?;
+    let length = u32::from_be_bytes(length) as usize;
+    require(
+        length > 0 && length <= ipc::MAX_FRAME_LEN,
+        "invalid unit frame length",
+    )?;
+    let mut bytes = vec![0; length];
+    stream.read_exact(&mut bytes)?;
+    Ok(ipc::decode_payload(&bytes).map_err(error)?.message)
+}
+fn connect() -> io::Result<(UnixStream, String)> {
+    let home =
+        PathBuf::from(std::env::var_os("AIRSHIP_HOME").ok_or_else(|| error("missing home"))?);
+    let mut stream = UnixStream::connect(home.join("run/service.sock"))?;
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(5)))?;
+    send(
+        &mut stream,
+        Message::Hello {
+            supported_minor: vec![0],
+            host_id: "fixture".into(),
+            generation: String::new(),
+            capabilities: vec![],
+            limits: json!({}),
+        },
+    )?;
+    let Message::Hello { generation, .. } = receive(&mut stream)? else {
+        return Err(error("missing hello"));
+    };
+    Ok((stream, generation))
+}
+fn request(command: CommandId, arguments: Value, key: &ipc::RequestKey) -> io::Result<UnixStream> {
+    let (mut stream, generation) = connect()?;
+    send(
+        &mut stream,
+        Message::Request {
+            id: "unit".into(),
+            generation,
+            request_key: Some(key.clone()),
+            timeout_ms: 30000,
+            invocation: Invocation {
+                command,
+                arguments: arguments
+                    .as_object()
+                    .ok_or_else(|| error("arguments"))?
+                    .clone(),
+                options: Default::default(),
+            },
+        },
+    )?;
+    Ok(stream)
+}
+fn key() -> io::Result<ipc::RequestKey> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(error)?
+        .as_secs();
+    let key = airship_engine::operations::RequestKey::generate(now).map_err(error)?;
+    Ok(ipc::RequestKey {
+        random: key.random,
+        issued_at: key.issued_at,
+    })
+}
+fn accepted(stream: &mut UnixStream) -> io::Result<String> {
+    let Message::Accepted { operation_id, .. } = receive(stream)? else {
+        return Err(error("effect completed before Accepted"));
+    };
+    Ok(operation_id.as_str().into())
+}
+fn reply(stream: &mut UnixStream) -> io::Result<Value> {
+    match receive(stream)? {
+        Message::Reply { envelope, .. } if envelope.ok => serde_json::to_value(envelope)
+            .map(|value| value["data"].clone())
+            .map_err(error),
+        message => Err(error(format!("unit reply failed: {message:?}"))),
+    }
+}
+fn authority_probe(root: &Path) -> io::Result<()> {
+    let airship = PathBuf::from(
+        std::env::var_os("AIRSHIP_TEST_CLIENT").ok_or_else(|| error("missing client"))?,
+    );
+    let (mut stale, stale_generation) = connect()?;
+    fs::write(root.join("stale-connection-ready"), "ready")?;
+    for index in 0..4 {
+        wait(|| Ok(root.join(format!("probe-{index}")).exists().then_some(())))?;
+        if index == 1 {
+            send(&mut stale,Message::Request {id:"stale".into(),generation:stale_generation.clone(),request_key:Some(key()?),timeout_ms:30000,
+                invocation:Invocation {command:CommandId::Ask,arguments:json!({"question":"Synthetic stale connection","rec":"Refuse revoked launch"}).as_object().ok_or_else(||error("probe arguments"))?.clone(),options:Default::default()}})?;
+            let Message::Reply { envelope, .. } = receive(&mut stale)? else {
+                return Err(error("stale connection mutation accepted"));
+            };
+            fs::write(
+                root.join("stale-connection.json"),
+                serde_json::to_vec(&envelope)?,
+            )?;
+        }
+        let mut command = Command::new(&airship);
+        command
+            .args(["whoami", "--json"])
+            .env_remove("AIRSHIP_UNIT")
+            .env_remove("AIRSHIP_LAUNCH")
+            .stdin(Stdio::null())
+            .stdout(fs::File::create(root.join(format!("whoami-{index}.json")))?)
+            .stderr(Stdio::null());
+        let _ = OwnedChild::spawn(&mut command)?.wait(Duration::from_secs(5))?;
+        let mut command = Command::new(&airship);
+        command
+            .args([
+                "ask",
+                "--question",
+                "Synthetic authority probe",
+                "--rec",
+                "Refuse stale authority",
+                "--json",
+            ])
+            .env_remove("AIRSHIP_UNIT")
+            .env_remove("AIRSHIP_LAUNCH")
+            .stdin(Stdio::null())
+            .stdout(fs::File::create(root.join(format!("ask-{index}.json")))?)
+            .stderr(Stdio::null());
+        let _ = OwnedChild::spawn(&mut command)?.wait(Duration::from_secs(5))?;
+        fs::write(root.join(format!("probed-{index}")), "done")?;
+    }
+    thread::sleep(Duration::from_secs(30));
+    Ok(())
+}
+
 pub fn run_suite() -> io::Result<()> {
     let exe = std::env::current_exe()?;
     let bin = exe
@@ -61,7 +199,14 @@ pub fn run_suite() -> io::Result<()> {
     fs::write(
         &shim,
         format!(
-            "#!/bin/sh\nexec {} --scenario {} \"$@\"\n",
+            "#!/bin/sh\nif [ -f {} ]; then exec {} units-scenario --orphan-runtime {}; fi\nif [ -f {} ]; then AIRSHIP_TEST_CLIENT={} exec {} units-scenario --authority-probe {}; fi\nexec {} --scenario {} \"$@\"\n",
+            quote(&fixture.root().join("orphan-runtime")),
+            quote(&exe),
+            quote(fixture.root()),
+            quote(&fixture.root().join("authority-runtime")),
+            quote(&airship),
+            quote(&exe),
+            quote(fixture.root()),
             quote(&fake),
             quote(&fixture.root().join("runtime.json"))
         ),
@@ -74,7 +219,15 @@ pub fn run_suite() -> io::Result<()> {
         format!(
             r#"#!/bin/sh
 for argument do
- if [ "$argument" = new-session ] && [ -f {} ]; then
+ if [ "$argument" = set-option ] && [ -f {} ]; then
+  printf '%s\n' "$$" > {}
+  n=0
+  while [ ! -f {} ]; do
+   n=$((n+1)); [ "$n" -lt 500 ] || exit 125
+   /bin/sleep 0.02
+  done
+ fi
+ if {{ [ "$argument" = new-session ] || [ "$argument" = respawn-pane ]; }} && [ -f {} ]; then
   printf '%s\n' "$$" > {}
   n=0
   while [ ! -f {} ]; do
@@ -85,6 +238,9 @@ for argument do
 done
 exec {} -N "$@"
 "#,
+            quote(&fixture.root().join("pause-stop")),
+            quote(&fixture.root().join("stop-client")),
+            quote(&fixture.root().join("release-stop")),
             quote(&fixture.root().join("pause-spawn")),
             quote(&fixture.root().join("spawn-client")),
             quote(&fixture.root().join("release-spawn")),
@@ -200,6 +356,58 @@ fn service(executable: &Path, root: &Path) -> io::Result<OwnedChild> {
     Ok(child)
 }
 pub fn scenario(args: &[String]) -> io::Result<()> {
+    if args.first().map(String::as_str) == Some("--orphan-child") {
+        let root = Path::new(args.get(1).ok_or_else(|| error("orphan child root"))?);
+        fs::write(
+            root.join("orphan-runtime-child"),
+            std::process::id().to_string(),
+        )?;
+        let deadline = Instant::now() + Duration::from_secs(12);
+        wait(|| Ok(root.join("probe-orphan-child").exists().then_some(())))?;
+        for (command, arguments, name) in [
+            (CommandId::Whoami, json!({}), "orphan-whoami.json"),
+            (
+                CommandId::Ask,
+                json!({"question":"Synthetic detached caller","rec":"Refuse revoked ancestry"}),
+                "orphan-ask.json",
+            ),
+        ] {
+            let mut stream = request(command, arguments, &key()?)?;
+            let Message::Reply { envelope, .. } = receive(&mut stream)? else {
+                return Err(error("detached caller gained mutation authority"));
+            };
+            fs::write(root.join(name), serde_json::to_vec(&envelope)?)?;
+        }
+        while Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(20));
+        }
+        return Ok(());
+    }
+    if args.first().map(String::as_str) == Some("--orphan-runtime") {
+        let root = Path::new(args.get(1).ok_or_else(|| error("orphan root"))?);
+        let mut child = Command::new("/bin/sh")
+            .args([
+                "-c",
+                &format!(
+                    "trap '' HUP TERM; exec {} units-scenario --orphan-child {}",
+                    quote(&std::env::current_exe()?),
+                    quote(root)
+                ),
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        wait(|| Ok(root.join("orphan-runtime-child").exists().then_some(())))?;
+        if child.try_wait()?.is_some() {
+            return Err(error("orphan child exited before root"));
+        }
+        wait(|| Ok(root.join("exit-orphan-runtime").exists().then_some(())))?;
+        return Ok(());
+    }
+    if args.first().map(String::as_str) == Some("--authority-probe") {
+        return authority_probe(Path::new(args.get(1).ok_or_else(|| error("probe root"))?));
+    }
     require(args.len() == 2, "invalid unit scenario arguments")?;
     require(
         std::env::var("AIRSHIP_TEST_NO_SERVICES").as_deref() == Ok("1"),
@@ -263,21 +471,39 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
         .map_err(error)?
         .managed(Hosting::Unregistered);
     let mut daemon = service(&airship, root)?;
-    let started = cli(
-        &airship,
-        &[
-            "start",
-            "fixture",
-            "--prompt",
-            "initial fixture prompt",
-            "--resume",
-            session,
-            "--runtime",
-            "claude",
-            "--cwd",
-            home.to_str().ok_or_else(|| error("non UTF-8 home"))?,
-        ],
+    fs::write(root.join("pause-spawn"), "hold")?;
+    let prompt = home.join("prompt.txt");
+    fs::write(&prompt, "initial fixture prompt")?;
+    let start_key = key()?;
+    let start_args = json!({"name":"fixture","prompt_file":prompt,"resume":session,"runtime":"claude","cwd":home});
+    let mut rpc = request(CommandId::Start, start_args.clone(), &start_key)?;
+    let operation = accepted(&mut rpc)?;
+    require(
+        cli(&airship, &["operation", "show", &operation])?["operation"]["result"].is_null(),
+        "operation completed before launch dispatch",
     )?;
+    wait(|| Ok(root.join("spawn-client").exists().then_some(())))?;
+    require(
+        !root.join("runtime-receipt.json").exists(),
+        "runtime started before accepted launch barrier",
+    )?;
+    fs::write(root.join("release-spawn"), "release")?;
+    let started = reply(&mut rpc)?;
+    fs::remove_file(&prompt)?;
+    let config_before = fs::read(airship_home.join("config.json"))?;
+    fs::write(
+        airship_home.join("config.json"),
+        "malformed changed configuration",
+    )?;
+    let mut replay = request(CommandId::Start, start_args, &start_key)?;
+    require(
+        accepted(&mut replay)? == operation && reply(&mut replay)? == started,
+        "replay re-resolved changed inputs",
+    )?;
+    fs::write(airship_home.join("config.json"), config_before)?;
+    for name in ["pause-spawn", "release-spawn", "spawn-client"] {
+        fs::remove_file(root.join(name))?;
+    }
     require(
         started["unit"]["session_id"] == session,
         "start changed native session",
@@ -359,7 +585,20 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
             && server.launch_receipt("fixture").map_err(error)? == stamp,
         "service restart replaced unit",
     )?;
-    let stopped = cli(&airship, &["stop", "fixture"])?;
+    fs::write(root.join("pause-stop"), "hold")?;
+    let mut stopping = request(CommandId::Stop, json!({"target":"fixture"}), &key()?)?;
+    let _ = accepted(&mut stopping)?;
+    wait(|| Ok(root.join("stop-client").exists().then_some(())))?;
+    require(
+        NativeProcessInspector.inspect(pane.pid)?.identity == identity,
+        "unit signalled before Accepted stop barrier",
+    )?;
+    fs::write(root.join("release-stop"), "release")?;
+    let stopped = reply(&mut stopping)?;
+    for name in ["pause-stop", "release-stop", "stop-client"] {
+        fs::remove_file(root.join(name))?;
+    }
+
     require(
         stopped["history_id"].as_str().is_some(),
         "stop did not archive",
@@ -373,7 +612,16 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
             .any(|row| row.id == pane.id && row.dead),
         "stop deleted pane",
     )?;
-    let restarted = cli(&airship, &["restart", "fixture"])?;
+    fs::write(root.join("pause-spawn"), "hold")?;
+    let mut restarting = request(CommandId::Restart, json!({"target":"fixture"}), &key()?)?;
+    let _ = accepted(&mut restarting)?;
+    wait(|| Ok(root.join("spawn-client").exists().then_some(())))?;
+    fs::write(root.join("release-spawn"), "release")?;
+    let restarted = reply(&mut restarting)?;
+    for name in ["pause-spawn", "release-spawn", "spawn-client"] {
+        fs::remove_file(root.join(name))?;
+    }
+
     require(
         restarted["session_id"] == session && restarted["resumed"] == true,
         "restart changed session",
@@ -403,7 +651,29 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
                 .any(|row| row.id == native_session),
         "restart lost tmux identity or launch stamp",
     )?;
-    let closed = cli(&airship, &["close", "fixture"])?;
+    fs::write(root.join("pause-stop"), "hold")?;
+    let closing_pid = server
+        .read()
+        .panes()
+        .map_err(error)?
+        .into_iter()
+        .find(|current| current.id == pane.id)
+        .ok_or_else(|| error("closing pane missing"))?
+        .pid;
+    let closing_identity = NativeProcessInspector.inspect(closing_pid)?.identity;
+    let mut closing = request(CommandId::Close, json!({"target":"fixture"}), &key()?)?;
+    let _ = accepted(&mut closing)?;
+    wait(|| Ok(root.join("stop-client").exists().then_some(())))?;
+    require(
+        NativeProcessInspector.inspect(closing_pid)?.identity == closing_identity,
+        "close signalled before Accepted barrier",
+    )?;
+    fs::write(root.join("release-stop"), "release")?;
+    let closed = reply(&mut closing)?;
+    for name in ["pause-stop", "release-stop", "stop-client"] {
+        fs::remove_file(root.join(name))?;
+    }
+
     require(
         closed["history"]["name"] == "fixture" && closed["history"]["id"] != stopped["history_id"],
         "close returned the wrong launch history",
@@ -419,31 +689,88 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
         "history rows were lost",
     )?;
     fs::write(root.join("pause-spawn"), "hold")?;
-    let mut start_command = Command::new(&airship);
-    start_command
-        .args([
-            "start",
-            "crash",
-            "--idle",
-            "--resume",
-            session,
-            "--runtime",
-            "claude",
-            "--json",
-        ])
-        .stdin(Stdio::null())
-        .stdout(fs::File::create(root.join("crash-start.stdout"))?)
-        .stderr(fs::File::create(root.join("crash-start.stderr"))?);
-    let mut start = OwnedChild::spawn(&mut start_command)?;
+    let mut receipt_rpc = request(
+        CommandId::Start,
+        json!({"name":"receipt-cut","idle":true,"resume":session,"runtime":"claude"}),
+        &key()?,
+    )?;
+    let receipt_operation = accepted(&mut receipt_rpc)?;
+    wait(|| Ok(root.join("spawn-client").exists().then_some(())))?;
+    let receipt_unit = cli(&airship, &["show", "receipt-cut"])?;
+    let receipt_launch = receipt_unit["unit"]["launch_id"]
+        .as_str()
+        .ok_or_else(|| error("missing receipt launch"))?
+        .to_owned();
+    let script = airship_home
+        .join("units/receipt-cut")
+        .join(&receipt_launch)
+        .join("launch.sh");
+    let original = fs::read_to_string(&script)?;
+    fs::write(
+        &script,
+        format!(
+            "n=0\nwhile [ ! -f {} ]; do n=$((n+1)); [ \"$n\" -lt 500 ] || exit 125; /bin/sleep 0.02; done\n{original}",
+            quote(&root.join("open-receipt-fifo"))
+        ),
+    )?;
+    fs::write(root.join("release-spawn"), "release")?;
+    wait(|| {
+        Ok(
+            (cli(&airship, &["show", "receipt-cut"])?["unit"]["activity"] == "starting")
+                .then_some(()),
+        )
+    })?;
+    let receipt_pane = server
+        .read()
+        .panes()
+        .map_err(error)?
+        .into_iter()
+        .find(|pane| pane.session == "receipt-cut")
+        .ok_or_else(|| error("receipt pane missing"))?;
+    let receipt_identity = NativeProcessInspector.inspect(receipt_pane.pid)?.identity;
+    drop(daemon);
+    drop(receipt_rpc);
+    daemon = service(&airship, root)?;
+    require(
+        cli(&airship, &["operation", "show", &receipt_operation])?["operation"]["outcome"]
+            == "unknown",
+        "receipt cut lost operation",
+    )?;
+    fs::write(root.join("open-receipt-fifo"), "open")?;
+    wait(|| {
+        Ok(
+            (cli(&airship, &["show", "receipt-cut"])?["unit"]["activity"] == "starting")
+                .then_some(()),
+        )
+    })?;
+    require(
+        NativeProcessInspector.inspect(receipt_pane.pid)?.identity == receipt_identity
+            && server.launch_receipt("receipt-cut").map_err(error)? == receipt_launch,
+        "receipt recovery replaced original pane",
+    )?;
+    cli(&airship, &["close", "receipt-cut"])?;
+    for name in ["pause-spawn", "release-spawn", "spawn-client"] {
+        fs::remove_file(root.join(name))?;
+    }
+    fs::write(root.join("pause-spawn"), "hold")?;
+    let crash_key = key()?;
+    let mut crash_start = request(
+        CommandId::Start,
+        json!({"name":"crash","idle":true,"resume":session,"runtime":"claude"}),
+        &crash_key,
+    )?;
+    let crash_operation = accepted(&mut crash_start)?;
+    drop(crash_start);
     wait(|| Ok(root.join("spawn-client").exists().then_some(())))?;
     let intent = cli(&airship, &["show", "crash"])?;
     let crash_launch = intent["unit"]["launch_id"].clone();
     drop(daemon);
-    require(
-        !start.wait(Duration::from_secs(10))?.success(),
-        "lost start client reported success",
-    )?;
     daemon = service(&airship, root)?;
+    require(
+        cli(&airship, &["operation", "show", &crash_operation])?["operation"]["outcome"]
+            == "unknown",
+        "lost client operation disappeared",
+    )?;
     let unknown = cli(&airship, &["show", "crash"])?;
     require(
         unknown["unit"]["activity"] == "unknown" && unknown["unit"]["launch_id"] == crash_launch,
@@ -453,6 +780,7 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
     while Instant::now() < until {
         thread::sleep(Duration::from_millis(50));
     }
+    fs::write(root.join("authority-runtime"), "probe")?;
     fs::write(root.join("release-spawn"), "release")?;
     wait(|| {
         Ok(server
@@ -462,18 +790,14 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
             .into_iter()
             .find(|pane| pane.session == "crash"))
     })?;
-    cli(&airship, &["service", "stop", "--operator"])?;
-    require(
-        daemon.wait(Duration::from_secs(10))?.success(),
-        "service stop after late dispatch failed",
-    )?;
-    daemon = service(&airship, root)?;
-    let recovered = cli(&airship, &["show", "crash"])?;
+    let recovered = wait(|| {
+        let unit = cli(&airship, &["show", "crash"])?;
+        Ok((unit["unit"]["activity"] == "starting").then_some(unit))
+    })?;
     require(
         recovered["unit"]["launch_id"] == crash_launch
-            && recovered["unit"]["session_id"] == session
-            && recovered["unit"]["activity"] == "starting",
-        "late birth did not reconcile same launch",
+            && recovered["unit"]["session_id"] == session,
+        "running service did not reconcile late birth",
     )?;
     require(
         server
@@ -494,18 +818,38 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
         .find(|pane| pane.session == "crash")
         .ok_or_else(|| error("recovered pane missing"))?;
     let live_identity = NativeProcessInspector.inspect(live_pane.pid)?.identity;
-    cli(&airship, &["service", "stop", "--operator"])?;
+    fs::write(root.join("probe-0"), "probe")?;
+    wait(|| Ok(root.join("probed-0").exists().then_some(())))?;
+    let probe: Value = serde_json::from_slice(&fs::read(root.join("whoami-0.json"))?)?;
     require(
-        daemon.wait(Duration::from_secs(10))?.success(),
-        "service stop before mismatch check failed",
+        probe["data"]["caller"]["kind"] == "unit" && probe["data"]["caller"]["verified"] == true,
+        "live probe lost unit authority",
     )?;
+
     set_stamp(&args[1], "crash", "foreign-launch")?;
-    daemon = service(&airship, root)?;
+    wait(|| {
+        Ok((cli(&airship, &["show", "crash"])?["unit"]["activity"] == "unknown").then_some(()))
+    })?;
     require(
         cli(&airship, &["show", "crash"])?["unit"]["activity"] == "unknown"
             && NativeProcessInspector.inspect(live_pane.pid)?.identity == live_identity,
         "mismatched live launch was adopted or killed",
     )?;
+    fs::write(root.join("probe-1"), "probe")?;
+    wait(|| Ok(root.join("probed-1").exists().then_some(())))?;
+    let stale: Value = serde_json::from_slice(&fs::read(root.join("stale-connection.json"))?)?;
+    require(
+        stale["error"]["code"] == "caller_unverified",
+        "previously opened connection retained launch authority",
+    )?;
+    for name in ["whoami-1.json", "ask-1.json"] {
+        let probe: Value = serde_json::from_slice(&fs::read(root.join(name))?)?;
+        require(
+            probe["data"]["caller"]["verified"] != true
+                && (name.starts_with("whoami") || probe["error"]["code"] == "caller_unverified"),
+            "mismatched root retained mutation authority",
+        )?;
+    }
     require(
         cli_envelope(&airship, &["restart", "crash"])?["ok"] == false,
         "restart bypassed ambiguous launch",
@@ -515,6 +859,20 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
         daemon.wait(Duration::from_secs(10))?.success(),
         "service stop after mismatch check failed",
     )?;
+    daemon = service(&airship, root)?;
+    fs::write(root.join("probe-2"), "probe")?;
+    wait(|| Ok(root.join("probed-2").exists().then_some(())))?;
+    let probe: Value = serde_json::from_slice(&fs::read(root.join("ask-2.json"))?)?;
+    require(
+        probe["error"]["code"] == "caller_unverified",
+        "revoked root authorized after restart",
+    )?;
+    cli(&airship, &["service", "stop", "--operator"])?;
+    require(
+        daemon.wait(Duration::from_secs(10))?.success(),
+        "probe restart stop failed",
+    )?;
+    fs::remove_file(root.join("authority-runtime"))?;
     set_stamp(
         &args[1],
         "crash",
@@ -615,6 +973,117 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
         "loader role/tier resolution or host overlay failed",
     )?;
     cli(&airship, &["close", "resolved"])?;
+    fs::write(root.join("orphan-runtime"), "orphan")?;
+    fs::write(
+        airship_home.join("config.json"),
+        json!({"self":"local","framework":"none","hosts":{"local":{"slots":1,"heavy_slots":1}}})
+            .to_string(),
+    )?;
+    cli(
+        &airship,
+        &[
+            "start",
+            "orphan-unit",
+            "--runtime",
+            "claude",
+            "--resume",
+            session,
+            "--idle",
+        ],
+    )?;
+    wait(|| Ok(root.join("orphan-runtime-child").exists().then_some(())))?;
+    fs::write(root.join("exit-orphan-runtime"), "exit")?;
+    wait(|| {
+        Ok(server
+            .read()
+            .panes()
+            .map_err(error)?
+            .iter()
+            .any(|pane| pane.session == "orphan-unit" && pane.dead)
+            .then_some(()))
+    })?;
+    let orphan_pid: u32 = fs::read_to_string(root.join("orphan-runtime-child"))?
+        .parse()
+        .map_err(error)?;
+    let _ = NativeProcessInspector.inspect(orphan_pid)?;
+    let stopped = cli_envelope(&airship, &["stop", "orphan-unit"])?;
+    require(
+        stopped["ok"] == false
+            && ["busy", "operation_outcome_unknown"]
+                .iter()
+                .any(|code| stopped["error"]["code"] == *code),
+        &format!("dead pane survivor incorrectly confirmed stopped: {stopped}"),
+    )?;
+    fs::write(root.join("probe-orphan-child"), "probe")?;
+    wait(|| Ok(root.join("orphan-ask.json").exists().then_some(())))?;
+    let detached: Value = serde_json::from_slice(&fs::read(root.join("orphan-whoami.json"))?)?;
+    require(
+        detached["data"]["caller"]["verified"] == false,
+        &format!(
+            "revoked detached child became an external operator: {}",
+            cli(&airship, &["show", "orphan-unit"])?
+        ),
+    )?;
+    let detached: Value = serde_json::from_slice(&fs::read(root.join("orphan-ask.json"))?)?;
+    require(
+        detached["error"]["code"] == "caller_unverified",
+        "revoked detached child retained mutation authority",
+    )?;
+    let other = cli_envelope(
+        &airship,
+        &[
+            "start",
+            "blocked-slot",
+            "--runtime",
+            "claude",
+            "--resume",
+            session,
+            "--idle",
+        ],
+    )?;
+    require(
+        other["error"]["code"] == "no_capacity",
+        "survivor released unit reservation",
+    )?;
+    wait(|| {
+        Ok(
+            (cli(&airship, &["show", "orphan-unit"])?["unit"]["activity"] == "stopped")
+                .then_some(()),
+        )
+    })?;
+    cli(&airship, &["close", "orphan-unit"])?;
+    fs::remove_file(root.join("orphan-runtime"))?;
+    let before = fs::read(root.join("runtime-receipt.json"))?;
+    let script = airship_home
+        .join("units/fixture")
+        .join(&stamp)
+        .join("launch.sh");
+    server
+        .new_session(
+            "gate-expiry",
+            "launch-gate-expiry",
+            &["/bin/bash".into(), script.display().to_string()],
+        )
+        .map_err(error)?;
+    let until = Instant::now() + Duration::from_secs(35);
+    loop {
+        let panes = server.read().panes().map_err(error)?;
+        if panes
+            .iter()
+            .any(|pane| pane.session == "gate-expiry" && pane.dead)
+        {
+            break;
+        }
+        require(
+            Instant::now() < until,
+            "unreleased FIFO shell waited indefinitely",
+        )?;
+        thread::sleep(Duration::from_millis(50));
+    }
+    require(
+        fs::read(root.join("runtime-receipt.json"))? == before,
+        "expired gate started runtime",
+    )?;
 
     cli(&airship, &["service", "stop", "--operator"])?;
     require(

@@ -76,8 +76,41 @@ pub struct Begin {
     pub dry_run: bool,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Job {
+    pub operation: String,
+    pub unit: String,
+    pub command: String,
+    pub launch: String,
+    pub spec: Spec,
+    pub phase: String,
+}
+
 #[derive(Clone, Debug)]
 pub enum Request {
+    Replay {
+        authorization: Authorization,
+        generation: String,
+        key: RequestKey,
+        command: String,
+        payload: Value,
+    },
+    JobPhase {
+        operation: String,
+        from: String,
+        phase: String,
+    },
+    JobResult {
+        operation: String,
+    },
+    ReadStopEvidence {
+        launch: String,
+    },
+    StopEvidence {
+        launch: String,
+        evidence: Value,
+    },
+    VerificationRoots,
     Begin(Box<Begin>),
     Read,
     Released {
@@ -117,6 +150,7 @@ pub struct Snapshot {
     pub units: Vec<Unit>,
     pub launches: Vec<Launch>,
     pub history: Vec<History>,
+    pub jobs: Vec<Job>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -128,6 +162,9 @@ pub struct History {
 
 #[derive(Clone, Debug)]
 pub enum Reply {
+    Missing,
+    StopEvidence(Value),
+    VerificationRoots(Vec<crate::identity::ManagedRoot>),
     Snapshot(Snapshot),
     Accepted {
         unit: Box<Unit>,
@@ -174,6 +211,17 @@ pub async fn request(writer: &storage::Writer, request: Request) -> storage::Res
 }
 
 impl Request {
+    pub(crate) fn changes_state(&self) -> bool {
+        match self {
+            Self::Read
+            | Self::ReadStopEvidence { .. }
+            | Self::VerificationRoots
+            | Self::Replay { .. }
+            | Self::JobResult { .. } => false,
+            Self::Begin(begin) => !begin.dry_run,
+            _ => true,
+        }
+    }
     pub(crate) fn bytes(&self) -> storage::Result<usize> {
         Ok(match self {
             Self::Begin(request) => {
@@ -181,7 +229,18 @@ impl Request {
                     + serde_json::to_vec(&request.spec)?.len()
                     + 4096
             }
-            Self::Read => 0,
+            Self::Read | Self::VerificationRoots => 0,
+            Self::ReadStopEvidence { launch } => launch.len(),
+            Self::StopEvidence { launch, evidence } => {
+                launch.len() + serde_json::to_vec(evidence)?.len()
+            }
+            Self::Replay { payload, .. } => serde_json::to_vec(payload)?.len() + 4096,
+            Self::JobResult { operation } => operation.len(),
+            Self::JobPhase {
+                operation,
+                from,
+                phase,
+            } => operation.len() + from.len() + phase.len(),
             Self::Released { launch } => launch.len(),
             Self::Replace {
                 unit,

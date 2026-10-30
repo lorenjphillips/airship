@@ -156,14 +156,26 @@ impl Prepared {
             durable(path, body.as_bytes())?;
         }
         let gate = root.join("release");
-        nix::unistd::mkfifo(
+        match nix::unistd::mkfifo(
             &gate,
             nix::sys::stat::Mode::S_IRUSR | nix::sys::stat::Mode::S_IWUSR,
-        )
-        .map_err(io::Error::from)?;
+        ) {
+            Ok(()) => {}
+            Err(nix::errno::Errno::EEXIST) => {
+                use std::os::unix::fs::FileTypeExt;
+                let metadata = fs::symlink_metadata(&gate)?;
+                if !metadata.file_type().is_fifo()
+                    || metadata.uid() != fs::metadata(root)?.uid()
+                    || metadata.mode() & 0o077 != 0
+                {
+                    return Err(storage::Error::InvalidRequest("launch_gate"));
+                }
+            }
+            Err(error) => return Err(io::Error::from(error).into()),
+        }
         fs::File::open(root)?.sync_all()?;
         let mut script = format!(
-            "IFS= read -r token < {} || exit 125\n[ \"$token\" = {} ] || exit 125\ncd {} || exit 125\nexec /usr/bin/env -i",
+            "exec 3<> {} || exit 125\nIFS= read -r -t 30 token <&3 || exit 125\nexec 3>&-\n[ \"$token\" = {} ] || exit 125\ncd {} || exit 125\nexec /usr/bin/env -i",
             quote(&gate.display().to_string()),
             quote(launch),
             quote(cwd)
@@ -192,11 +204,19 @@ impl Prepared {
         durable(&root.join("launch.sh"), script.as_bytes())?;
         Ok(Self {
             argv: vec![
-                "/bin/sh".into(),
+                "/bin/bash".into(),
                 root.join("launch.sh").display().to_string(),
             ],
         })
     }
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct SavedStopMember {
+    pub(super) root: LaunchRoot,
+    pub(super) parent: u32,
+    pub(super) group: u32,
+    pub(super) session: u32,
 }
 
 #[derive(Clone)]
@@ -217,13 +237,25 @@ impl Launcher {
         }
     }
     fn mark(&self, unit: &Unit, phase: &str, diagnostic: Option<String>) -> storage::Result<()> {
+        let mut roots = self.roots.write().map_err(|_| storage::Error::Closed)?;
         self.request(Request::Transition {
             unit: unit.id.clone(),
             operation: unit.operation_id.clone(),
             phase: phase.into(),
             diagnostic,
-        })
-        .map(|_| ())
+        })?;
+        for root in roots.iter_mut().filter(|root| root.unit_id == unit.id) {
+            root.launch_id.clear();
+        }
+        Ok(())
+    }
+    pub fn verification_roots(&self) -> storage::Result<Vec<ManagedRoot>> {
+        let mut roots = self.roots.write().map_err(|_| storage::Error::Closed)?;
+        let Reply::VerificationRoots(current) = self.request(Request::VerificationRoots)? else {
+            return Err(storage::Error::Closed);
+        };
+        *roots = current;
+        Ok(roots.clone())
     }
     fn release(&self, unit: &Unit) -> storage::Result<()> {
         self.paths.validate()?;
@@ -305,18 +337,17 @@ impl Launcher {
             known_descendants: Vec::new(),
         };
         let root = LaunchRoot::from_managed(&managed, process.gid, unit.started);
-        if launch.root.is_none() || unit.phase != "live" {
-            self.request(Request::Receipt {
-                launch: unit.launch_id.clone(),
-                pane: pane.id.clone(),
-                root,
-            })?;
-        }
         {
             let mut roots = self.roots.write().map_err(|_| storage::Error::Closed)?;
-            if !roots.iter().any(|root| root.launch_id == managed.launch_id) {
-                roots.push(managed);
+            if launch.root.is_none() || unit.phase != "live" {
+                self.request(Request::Receipt {
+                    launch: unit.launch_id.clone(),
+                    pane: pane.id.clone(),
+                    root,
+                })?;
             }
+            roots.retain(|root| root.process != managed.process);
+            roots.push(managed);
         }
         if release {
             self.release(unit)?;
@@ -375,44 +406,177 @@ impl Launcher {
         }
         receipt
     }
-    pub fn stop(&self, unit: &Unit) -> storage::Result<()> {
-        let pane_id = unit
-            .pane
-            .as_deref()
-            .ok_or(storage::Error::RevisionChanged)?;
-        if self.server.launch_receipt(&unit.name).map_err(failure)? != unit.launch_id {
-            return Err(storage::Error::RevisionChanged);
+    fn stop_evidence(&self, unit: &Unit) -> storage::Result<Vec<tmux::StopMember>> {
+        let Reply::StopEvidence(evidence) = self.request(Request::ReadStopEvidence {
+            launch: unit.launch_id.clone(),
+        })?
+        else {
+            return Err(storage::Error::Closed);
+        };
+        let members: Vec<SavedStopMember> = serde_json::from_value(evidence)?;
+        if members.len() > 8192 {
+            return Err(storage::Error::InvalidRequest("stop_evidence"));
         }
-        let row = self
-            .server
-            .read()
-            .panes()
-            .map_err(failure)?
+        members
             .into_iter()
-            .find(|pane| {
-                pane.id == pane_id
-                    && pane.session == unit.name
-                    && pane.launch == unit.launch_id
-                    && pane.unit == unit.name
+            .map(|saved| {
+                if saved.root.unit_id != unit.id || saved.root.launch_id != unit.launch_id {
+                    return Err(storage::Error::RevisionChanged);
+                }
+                Ok(tmux::StopMember {
+                    process: saved.root.managed()?.process,
+                    parent: saved.parent,
+                    group: saved.group,
+                    session: saved.session,
+                })
             })
-            .ok_or(storage::Error::RevisionChanged)?;
-        if !row.dead {
-            let roots = self.roots.read().map_err(|_| storage::Error::Closed)?;
-            let root = roots
-                .iter()
-                .find(|root| root.launch_id == unit.launch_id && root.unit_id == unit.id)
-                .ok_or(storage::Error::RevisionChanged)?
-                .clone();
-            drop(roots);
-            let owned = self
-                .server
-                .own(pane_id, &unit.name, &unit.launch_id, root.process)
-                .map_err(failure)?;
-            self.server.stop(&owned).map_err(failure)?;
+            .collect()
+    }
+    fn record_stop(&self, unit: &Unit, members: &[tmux::StopMember]) -> io::Result<()> {
+        let saved: Vec<_> = members
+            .iter()
+            .map(|member| SavedStopMember {
+                root: LaunchRoot::from_managed(
+                    &ManagedRoot {
+                        process: member.process.clone(),
+                        unit_id: unit.id.clone(),
+                        launch_id: unit.launch_id.clone(),
+                        restrictions: Restrictions::default(),
+                        known_descendants: Vec::new(),
+                    },
+                    0,
+                    unit.started,
+                ),
+                parent: member.parent,
+                group: member.group,
+                session: member.session,
+            })
+            .collect();
+        let evidence = serde_json::to_value(saved).map_err(io::Error::other)?;
+        let mut roots = self
+            .roots
+            .write()
+            .map_err(|_| io::Error::other("launch roots unavailable"))?;
+        self.request(Request::StopEvidence {
+            launch: unit.launch_id.clone(),
+            evidence,
+        })
+        .map_err(io::Error::other)?;
+        for root in roots.iter_mut().filter(|root| root.unit_id == unit.id) {
+            for member in members {
+                if member.process != root.process
+                    && !root.known_descendants.contains(&member.process)
+                {
+                    root.known_descendants.push(member.process.clone());
+                }
+            }
         }
-        self.mark(unit, "stopped", None)
+        Ok(())
+    }
+
+    pub fn stop(&self, unit: &Unit) -> storage::Result<()> {
+        let outcome = (|| {
+            let pane_id = unit
+                .pane
+                .as_deref()
+                .ok_or(storage::Error::RevisionChanged)?;
+            if self.server.launch_receipt(&unit.name).map_err(failure)? != unit.launch_id {
+                return Err(storage::Error::RevisionChanged);
+            }
+            let row = self
+                .server
+                .read()
+                .panes()
+                .map_err(failure)?
+                .into_iter()
+                .find(|pane| {
+                    pane.id == pane_id
+                        && pane.session == unit.name
+                        && pane.launch == unit.launch_id
+                        && pane.unit == unit.name
+                })
+                .ok_or(storage::Error::RevisionChanged)?;
+            let Reply::Snapshot(snapshot) = self.request(Request::Read)? else {
+                return Err(storage::Error::Closed);
+            };
+            let root = snapshot
+                .launches
+                .iter()
+                .find(|launch| launch.id == unit.launch_id)
+                .and_then(|launch| launch.root.as_ref())
+                .ok_or(storage::Error::RevisionChanged)?
+                .managed()?;
+            let known = self.stop_evidence(unit)?;
+            if row.dead {
+                self.server
+                    .confirm_stopped_tree_recorded(&root.process, &known, |members| {
+                        self.record_stop(unit, members)
+                    })
+                    .map_err(|error| {
+                        storage::Error::Io(io::Error::new(io::ErrorKind::TimedOut, error))
+                    })?;
+            } else {
+                let owned = self
+                    .server
+                    .own(pane_id, &unit.name, &unit.launch_id, root.process)
+                    .map_err(failure)?;
+                self.server
+                    .stop_recorded(&owned, &known, |members| self.record_stop(unit, members))
+                    .map_err(|error| {
+                        storage::Error::Io(io::Error::new(io::ErrorKind::TimedOut, error))
+                    })?;
+            }
+            self.mark(unit, "stopped", None)
+        })();
+        if let Err(error) = &outcome {
+            self.mark(
+                unit,
+                "launch_unknown",
+                Some(format!(
+                    "Stop evidence is incomplete; the reservation remains held. {error}"
+                )),
+            )?;
+        }
+        outcome
     }
     pub fn close(&self, unit: &Unit) -> storage::Result<()> {
+        let panes = self.server.read().panes().map_err(failure)?;
+        let sessions = self.server.read().sessions().map_err(failure)?;
+        if !panes
+            .iter()
+            .any(|pane| pane.session == unit.name || pane.launch == unit.launch_id)
+            && !sessions.iter().any(|session| session.name == unit.name)
+        {
+            let Reply::Snapshot(snapshot) = self.request(Request::Read)? else {
+                return Err(storage::Error::Closed);
+            };
+            let root = snapshot
+                .launches
+                .iter()
+                .find(|launch| launch.id == unit.launch_id)
+                .and_then(|launch| launch.root.as_ref())
+                .ok_or(storage::Error::RevisionChanged)?
+                .managed()?;
+            let known = self.stop_evidence(unit)?;
+            if self
+                .server
+                .confirm_stopped_tree_recorded(&root.process, &known, |members| {
+                    self.record_stop(unit, members)
+                })
+                .is_err()
+            {
+                self.mark(
+                    unit,
+                    "launch_unknown",
+                    Some(
+                        "Close tree termination is unconfirmed; the reservation remains held."
+                            .into(),
+                    ),
+                )?;
+                return Err(storage::Error::InvalidRequest("stop_unconfirmed"));
+            }
+            return self.mark(unit, "closed", None);
+        }
         self.stop(unit)?;
         self.server
             .close_stopped(
@@ -437,7 +601,16 @@ impl Launcher {
             else {
                 return Err(storage::Error::SchemaMismatch);
             };
-            if unit.phase == "stopped" {
+            if matches!(
+                unit.phase.as_str(),
+                "stopped" | "stop_intent" | "restart_intent"
+            ) {
+                continue;
+            }
+            if snapshot.jobs.iter().any(|job| {
+                job.operation == unit.operation_id
+                    && !["dispatching", "unknown", "finished"].contains(&job.phase.as_str())
+            }) {
                 continue;
             }
             let result = (|| {
@@ -455,7 +628,7 @@ impl Launcher {
                     && pane.launch == unit.launch_id
                     && pane.unit == unit.name
                 {
-                    return self.mark(unit, "stopped", None);
+                    return self.stop(unit);
                 }
                 self.receipt(unit, launch, launch.phase != "released")?;
                 if unit.phase != "live" && unit.operation_id == launch.operation_id {
@@ -487,10 +660,11 @@ impl Launcher {
                 }
                 Ok(())
             })();
-            if result.is_err() {
-                self.mark(unit,"launch_unknown",Some("Launch evidence is incomplete; inspect the unit before restart. No spawn was retried.".into()))?;
+            if let Err(error) = result {
+                self.mark(unit,"launch_unknown",Some(format!("Launch evidence is incomplete; inspect the unit before restart. No spawn was retried. {error}")))?;
             }
         }
+        self.verification_roots()?;
         Ok(())
     }
 }

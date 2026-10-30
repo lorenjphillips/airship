@@ -1006,8 +1006,7 @@ impl Database {
         self.reader_index = (self.reader_index + 1) % self.readers.len();
         match request {
             DbRequest::Units(request) => {
-                let changed = !matches!(request, crate::units::Request::Read)
-                    && !matches!(&request,crate::units::Request::Begin(begin) if begin.dry_run);
+                let changed = request.changes_state();
                 let result = (|| {
                     self.reconcile_commit()?;
                     self.checkpoint_if_due(4 * 1024 * 1024)?;

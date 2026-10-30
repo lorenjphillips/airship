@@ -31,6 +31,14 @@ fn unit_error(failure: storage::Error) -> ErrorRecord {
             error("no_capacity", "host has no available reservation")
         }
         storage::Error::NotFound => error("unit_not_found", "unit was not found"),
+        storage::Error::Io(error) if error.kind() == io::ErrorKind::TimedOut => super::error(
+            "busy",
+            format!("unit tree termination is unconfirmed: {error}; its reservation remains held"),
+        ),
+        storage::Error::InvalidRequest("stop_unconfirmed") => error(
+            "busy",
+            "unit tree termination is unconfirmed; its reservation remains held",
+        ),
         storage::Error::RevisionChanged => error(
             "busy",
             "unit lifecycle evidence is incomplete; inspect the unit before retrying",
@@ -162,7 +170,7 @@ pub fn initialize(
         runtimes,
     })
 }
-async fn snapshot(service: &Service) -> Result<Snapshot, ErrorRecord> {
+pub(super) async fn snapshot(service: &Service) -> Result<Snapshot, ErrorRecord> {
     match units::request(&service.writer, Request::Read)
         .await
         .map_err(unit_error)?
@@ -612,6 +620,36 @@ pub async fn dispatch(
         CommandId::Close => "close",
         _ => return Err(error("bad_args", "unknown unit mutation")),
     };
+    let authorization = Authorization::for_caller(caller, false, None).map_err(unit_error)?;
+    let dry_run = invocation.options.get("dry_run") == Some(&Value::Bool(true));
+    if !dry_run {
+        let replay = units::request(
+            &service.writer,
+            Request::Replay {
+                authorization: authorization.clone(),
+                generation: service.generation.clone(),
+                key: key.clone(),
+                command: command.into(),
+                payload: serde_json::to_value(invocation)
+                    .map_err(|failure| error("internal", failure.to_string()))?,
+            },
+        )
+        .await
+        .map_err(unit_error)?;
+        match replay {
+            Reply::Missing => {}
+            Reply::Complete {
+                operation_id,
+                result,
+            } => return Ok((result, Some(receipt(service, operation_id).await?))),
+            Reply::Accepted { unit, .. } => {
+                let mut receipt = receipt(service, unit.operation_id.clone()).await?;
+                receipt.job = Some(unit.operation_id.clone());
+                return Ok((Value::Null, Some(receipt)));
+            }
+            _ => return Err(error("internal", "unexpected replay reply")),
+        }
+    }
     if command == "restart"
         && (flag(invocation, "fresh") || option(invocation, "message").is_some())
     {
@@ -684,19 +722,33 @@ pub async fn dispatch(
 
     let raw = raw_config(context.launcher.paths.home())?;
     let host = &raw["hosts"][&service.host];
-    let dry_run = invocation.options.get("dry_run") == Some(&Value::Bool(true));
+    if command == "restart" {
+        let mut saved = snapshot(service)
+            .await?
+            .units
+            .into_iter()
+            .find(|unit| unit.name == name && unit.closed.is_none())
+            .ok_or_else(|| error("unit_not_found", "unit was not found"))?
+            .spec;
+        let host_mode = host["permissions"]["mode"].as_str().unwrap_or("ask");
+        let requested = saved.permission_override.as_deref().unwrap_or(host_mode);
+        let mode = if rank(requested)
+            .zip(rank(host_mode))
+            .is_some_and(|(unit, host)| unit <= host)
+        {
+            requested
+        } else {
+            host_mode
+        };
+        saved.permissions = mode.into();
+        saved.launch.permission = mode.into();
+        saved.launch.prompt = None;
+        spec = Some(saved);
+    }
     caller
         .revalidate(
             &NativeProcessInspector,
-            &scope(
-                &service.host,
-                service.uid,
-                &context
-                    .launcher
-                    .roots
-                    .read()
-                    .map_err(|_| error("internal", "launch roots unavailable"))?,
-            ),
+            &scope(&service.host, service.uid, &service.current_roots().await?),
         )
         .map_err(|failure| error(failure.code(), failure.to_string()))?;
     let authorization = Authorization::for_caller(caller, false, None).map_err(unit_error)?;
@@ -717,114 +769,133 @@ pub async fn dispatch(
     let accepted = units::request(&service.writer, Request::Begin(Box::new(begin)))
         .await
         .map_err(unit_error)?;
-    let (mut unit, mut stored_launch) = match accepted {
+    match accepted {
         Reply::Complete {
             operation_id,
             result,
-        } => return Ok((result, Some(receipt(service, operation_id).await?))),
-        Reply::Validated => {
-            return Ok((
-                json!({"dry_run":true,"validated":true,"command":command}),
-                None,
-            ));
+        } => Ok((result, Some(receipt(service, operation_id).await?))),
+        Reply::Validated => Ok((
+            json!({"dry_run":true,"validated":true,"command":command}),
+            None,
+        )),
+        Reply::Accepted { unit, .. } => {
+            let mut receipt = receipt(service, unit.operation_id.clone()).await?;
+            receipt.job = Some(unit.operation_id.clone());
+            Ok((Value::Null, Some(receipt)))
         }
-        Reply::Accepted {
-            unit,
-            launch,
-            replay,
-        } => {
-            if replay {
-                let mut record = error(
-                    "operation_outcome_unknown",
-                    "inspect the accepted unit operation; no spawn was retried",
-                );
-                record.details = json!({"operation_id":unit.operation_id,"inspect":format!("airship operation show {}",unit.operation_id)});
-                return Err(record);
-            }
-            (*unit, *launch)
-        }
-        _ => return Err(error("internal", "unexpected unit admission reply")),
-    };
-    let operation_id = unit.operation_id.clone();
-    let outcome = async {
-    let result = if command == "start" || command == "restart" {
-        if command=="restart" {
-            unit.spec.launch.prompt=None;
-            let host_mode=host["permissions"]["mode"].as_str().unwrap_or("ask");
-            let requested=unit.spec.permission_override.as_deref().unwrap_or(host_mode);
-            let mode=if rank(requested).zip(rank(host_mode)).is_some_and(|(unit,host)|unit<=host) {requested}else{host_mode};
-            unit.spec.permissions=mode.into();unit.spec.launch.permission=mode.into();
-        }
-        let runtime = context
-            .runtimes
-            .get(&unit.spec.runtime)
-            .ok_or_else(|| error("runtime_not_installed", "runtime adapter is unavailable"))?
-            .clone();
-        let paths = context.launcher.paths.clone();
-        let saved = unit.clone();
-        let id = if command == "restart" {
-            launch.clone()
-        } else {
-            unit.launch_id.clone()
-        };
-        let resume = command == "restart" || unit.spec.launch.resume_id.is_some();
-        let prepared = tokio::task::spawn_blocking(move || {
-            Prepared::build(
-                &paths,
-                &saved.name,
-                &id,
-                &saved.spec,
-                runtime.as_ref(),
-                resume,
-            )
-        })
+        _ => Err(error("internal", "unexpected unit admission reply")),
+    }
+}
+
+async fn phase(
+    service: &Service,
+    operation: &str,
+    from: &str,
+    phase: &str,
+) -> Result<(), ErrorRecord> {
+    units::request(
+        &service.writer,
+        Request::JobPhase {
+            operation: operation.into(),
+            from: from.into(),
+            phase: phase.into(),
+        },
+    )
+    .await
+    .map_err(unit_error)?;
+    Ok(())
+}
+
+pub async fn run_job(service: &Service, operation: &str) -> Result<Value, ErrorRecord> {
+    let context = service
+        .units
+        .as_ref()
+        .ok_or_else(|| error("internal", "unit context unavailable"))?;
+    let _guard = context.gate.lock().await;
+    let outcome = execute_job(service, operation).await;
+    outcome.map_err(|failure| {
+        let mut unknown=error("operation_outcome_unknown",failure.message);
+        unknown.details=json!({"operation_id":operation,"inspect":format!("airship operation show {operation}"),"cause":failure.code});
+        unknown
+    })
+}
+
+async fn execute_job(service: &Service, operation: &str) -> Result<Value, ErrorRecord> {
+    let context = service
+        .units
+        .as_ref()
+        .ok_or_else(|| error("internal", "unit context unavailable"))?;
+    let saved = snapshot(service).await?;
+    let mut job = saved
+        .jobs
+        .iter()
+        .find(|job| job.operation == operation)
+        .ok_or_else(|| error("internal", "unit job missing"))?
+        .clone();
+    if job.phase == "finished" {
+        let Reply::Complete { result, .. } = units::request(
+            &service.writer,
+            Request::JobResult {
+                operation: operation.into(),
+            },
+        )
         .await
-        .map_err(|failure| error("internal", failure.to_string()))?
-        .map_err(unit_error)?;
-        if command == "restart" {
-            let launcher = context.launcher.clone();
-            let saved = unit.clone();
-            tokio::task::spawn_blocking(move || launcher.stop(&saved))
-                .await
-                .map_err(|failure| error("internal", failure.to_string()))?
-                .map_err(unit_error)?;
-            units::request(
-                &service.writer,
-                Request::Replace {
-                    unit: unit.id.clone(),
-                    operation: unit.operation_id.clone(),
-                    launch: launch.clone(),
-                    permissions:unit.spec.permissions.clone(),
-                },
-            )
-            .await
-            .map_err(unit_error)?;
-            unit.launch_id = launch;
-            stored_launch = airship_engine::units::Launch {
-                id: unit.launch_id.clone(),
-                operation_id: unit.operation_id.clone(),
-                unit_id: unit.id.clone(),
-                previous: Some(stored_launch.id),
-                phase: "intent".into(),
-                client: None,
-                root: None,
-            };
-        }
-        let launcher = context.launcher.clone();
-        let saved = unit.clone();
-        tokio::task::spawn_blocking(move || launcher.spawn(&saved, &stored_launch, prepared))
+        .map_err(unit_error)?
+        else {
+            return Err(error("internal", "operation missing"));
+        };
+        return Ok(result);
+    }
+    let mut unit = saved
+        .units
+        .into_iter()
+        .find(|unit| unit.id == job.unit && unit.operation_id == operation)
+        .ok_or_else(|| error("busy", "unit job generation changed"))?;
+    if job.phase == "accepted" {
+        return Err(error("busy", "operation awaits acceptance delivery"));
+    }
+    if job.phase == "ready" {
+        if matches!(job.command.as_str(), "start" | "restart") {
+            let runtime = context
+                .runtimes
+                .get(&job.spec.runtime)
+                .ok_or_else(|| error("runtime_not_installed", "runtime adapter is unavailable"))?
+                .clone();
+            let paths = context.launcher.paths.clone();
+            let name = unit.name.clone();
+            let saved = job.clone();
+            tokio::task::spawn_blocking(move || {
+                Prepared::build(
+                    &paths,
+                    &name,
+                    &saved.launch,
+                    &saved.spec,
+                    runtime.as_ref(),
+                    saved.command == "restart" || saved.spec.launch.resume_id.is_some(),
+                )
+            })
             .await
             .map_err(|failure| error("internal", failure.to_string()))?
             .map_err(unit_error)?;
-        if command=="start" {
-            let current=snapshot(service).await?.units.into_iter().find(|saved|saved.id==unit.id).ok_or_else(||error("internal","started unit missing"))?;
-            units::start_result(&current)
-        } else {json!({"unit":format!("{}:{}",unit.host,unit.name),"session_id":unit.spec.launch.session_id,"resumed":resume})}
-    } else {
+        }
+        phase(service, operation, "ready", "prepared").await?;
+        job.phase = "prepared".into();
+    }
+    if job.phase == "prepared"
+        && (matches!(job.command.as_str(), "stop" | "close")
+            || (job.command == "restart" && unit.launch_id != job.launch))
+    {
+        phase(service, operation, "prepared", "stopping").await?;
+        job.phase = "stopping".into();
+    }
+    if job.phase == "stopping" {
         let launcher = context.launcher.clone();
         let saved = unit.clone();
-        let close = command == "close";
+        let close = job.command == "close";
         tokio::task::spawn_blocking(move || {
+            if close && saved.phase == "closed" {
+                return Ok(());
+            }
             if close {
                 launcher.close(&saved)
             } else {
@@ -834,37 +905,129 @@ pub async fn dispatch(
         .await
         .map_err(|failure| error("internal", failure.to_string()))?
         .map_err(unit_error)?;
-        let snapshot = snapshot(service).await?;
-        let history = snapshot
-            .history
-            .iter()
-            .find(|record| record.unit_id == unit.id && record.launch_id == unit.launch_id)
-            .map(|history|history.record.clone())
-            .ok_or_else(|| error("internal", "unit history missing"))?;
-        if close {
-            json!({"history":history})
-        } else {
-            json!({"unit":format!("{}:{}",unit.host,unit.name),"history_id":history["id"]})
+        if job.command == "restart" {
+            units::request(
+                &service.writer,
+                Request::Replace {
+                    unit: unit.id.clone(),
+                    operation: operation.into(),
+                    launch: job.launch.clone(),
+                    permissions: job.spec.permissions.clone(),
+                },
+            )
+            .await
+            .map_err(unit_error)?;
+            unit.launch_id = job.launch.clone();
+            unit.spec = job.spec.clone();
+            job.phase = "prepared".into();
         }
+    }
+    if matches!(job.command.as_str(), "start" | "restart") {
+        if job.phase == "prepared" {
+            phase(service, operation, "prepared", "dispatching").await?;
+            let stored = snapshot(service)
+                .await?
+                .launches
+                .into_iter()
+                .find(|launch| launch.id == unit.launch_id)
+                .ok_or_else(|| error("internal", "launch missing"))?;
+            let prepared = Prepared {
+                argv: vec![
+                    "/bin/bash".into(),
+                    context
+                        .launcher
+                        .paths
+                        .home()
+                        .join("units")
+                        .join(&unit.name)
+                        .join(&unit.launch_id)
+                        .join("launch.sh")
+                        .display()
+                        .to_string(),
+                ],
+            };
+            let launcher = context.launcher.clone();
+            let saved = unit.clone();
+            tokio::task::spawn_blocking(move || launcher.spawn(&saved, &stored, prepared))
+                .await
+                .map_err(|failure| error("internal", failure.to_string()))?
+                .map_err(unit_error)?;
+        } else {
+            let launcher = context.launcher.clone();
+            tokio::task::spawn_blocking(move || launcher.reconcile())
+                .await
+                .map_err(|failure| error("internal", failure.to_string()))?
+                .map_err(unit_error)?;
+        }
+    }
+    let current = snapshot(service).await?;
+    let unit = current
+        .units
+        .iter()
+        .find(|unit| unit.id == job.unit)
+        .ok_or_else(|| error("internal", "unit missing"))?;
+    let result = match job.command.as_str() {
+        "start" if unit.phase == "live" => units::start_result(unit),
+        "restart" if unit.phase == "live" && unit.launch_id == job.launch => {
+            json!({"unit":format!("{}:{}",unit.host,unit.name),"session_id":unit.session_id,"resumed":true})
+        }
+        "stop" | "close"
+            if unit.phase
+                == if job.command == "close" {
+                    "closed"
+                } else {
+                    "stopped"
+                } =>
+        {
+            let history = current
+                .history
+                .iter()
+                .find(|row| row.unit_id == unit.id && row.launch_id == unit.launch_id)
+                .ok_or_else(|| error("internal", "unit history missing"))?;
+            if job.command == "close" {
+                json!({"history":history.record})
+            } else {
+                json!({"unit":format!("{}:{}",unit.host,unit.name),"history_id":history.record["id"]})
+            }
+        }
+        _ => return Err(error("busy", "unit effect remains unconfirmed")),
     };
     units::request(
         &service.writer,
         Request::Complete {
-            unit: unit.id,
-            operation: unit.operation_id.clone(),
-            command: command.into(),
+            unit: unit.id.clone(),
+            operation: operation.into(),
+            command: job.command,
             result: result.clone(),
         },
     )
     .await
     .map_err(unit_error)?;
-    Ok((result, Some(receipt(service, unit.operation_id).await?)))
-    }.await;
-    outcome.map_err(|failure: ErrorRecord| {
-        let mut unknown=error("operation_outcome_unknown",failure.message);
-        unknown.details=json!({"operation_id":operation_id,"inspect":format!("airship operation show {operation_id}"),"cause":failure.code});
-        unknown
-    })
+    Ok(result)
+}
+
+pub async fn reconcile(service: &Service) -> Result<(), ErrorRecord> {
+    let context = service
+        .units
+        .as_ref()
+        .ok_or_else(|| error("internal", "unit context unavailable"))?;
+    let Ok(guard) = context.gate.try_lock() else {
+        return Ok(());
+    };
+    let launcher = context.launcher.clone();
+    tokio::task::spawn_blocking(move || launcher.reconcile())
+        .await
+        .map_err(|failure| error("internal", failure.to_string()))?
+        .map_err(unit_error)?;
+    let jobs = snapshot(service).await?.jobs;
+    for job in jobs
+        .iter()
+        .filter(|job| !["accepted", "finished"].contains(&job.phase.as_str()))
+    {
+        let _ = execute_job(service, &job.operation).await;
+    }
+    drop(guard);
+    Ok(())
 }
 
 async fn receipt(service: &Service, id: String) -> Result<Receipt, ErrorRecord> {
@@ -874,5 +1037,6 @@ async fn receipt(service: &Service, id: String) -> Result<Receipt, ErrorRecord> 
             .map_err(|failure| error("internal", failure.to_string()))?,
         cursor: cursor(status.cursor),
         shutdown: false,
+        job: None,
     })
 }

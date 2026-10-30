@@ -183,6 +183,30 @@ of client death and keeps a new launch ID fenced. Otherwise retain launch_unknow
 `airship restart <unit>` remains an authorized explicit recovery action, subject to these same
 process/session proofs; it cannot bypass ambiguity by replacing the native session.
 
+Unit launch shells open the private FIFO for read/write and wait at most 30 seconds for the
+matching launch token. Expiry exits the pane without starting the runtime. A bounded service
+pass runs every 250 milliseconds, serialized with lifecycle jobs; it reconciles starting and
+unknown launches while the service remains running. A matching late birth is registered and
+released under its original generation. An uncertain spawn is never dispatched again.
+
+Stop repeats bounded process enumeration and signalling until a complete pass finds no live
+member, including descendants discovered after earlier signals, the recorded session and its
+process groups. Observed identities and group/session membership commit in SQLite before
+signals, so recovery retains detached members and earlier groups. Two consecutive empty passes
+confirm absence. Dead panes require the same proof before stopped, close or replacement. The bound is 256 passes and the grace period plus two seconds; failure retains the reservation and
+returns an unconfirmed outcome. Linux opens a pidfd, checks native identity while the fdinfo PID
+still identifies that handle, then signals only through pidfd_send_signal. macOS signals only
+recorded owned process groups, checking live leader identity and member group/session immediately
+before each signal. macOS has no stable signal handle: leader exit and group-ID reuse between
+the last inspection and killpg remain a residual kernel-interface race. A dead or changed leader
+never authorizes a numeric-PID fallback; survivors without a verified live leader remain fenced.
+
+Changing a launch to unknown, stopped or closed revokes its active root in the same serialized
+storage/live-root transition. Historical process identities remain restrictive provenance. Every
+caller admission rebuilds active root bindings from the unit's current launch generation and
+phase; inactive roots classify matching ancestry as unverified rather than external. A receipt
+can restore authority only after matching launch, pane and native process evidence.
+
 Host-service launchd definitions set AbandonProcessGroup=true; systemd definitions set
 KillMode=process. The tmux server is never a service child and remains independently hosted.
 Injected-manager stop/restart/upgrade tests must prove unit, runner, pane/process start identity,
@@ -242,6 +266,16 @@ ordinary mutations stop at 180,000 rows with store_busy and an inspection/recove
 than evicting evidence. Lookup/cancel/recovery use reserved admission and remain available at
 capacity; new rows cannot exceed the hard cap. The separate 1,024 nonterminal admission limit
 still applies. Clock rollback/restart tests must cover expiry and tombstone pruning together.
+
+Unit admission first looks up the request key, principal and canonical typed payload before
+resolving mutable files, configuration or adapters. Begin persists the resolved launch input and
+a concrete lifecycle job atomically with the operation and event. Its accepted phase permits no
+effect. After writing Accepted to the client connection, the service commits ready, then runs
+the job independently of that connection. Recovery resumes ready/prepared jobs, re-verifies
+stopping jobs, and reconciles dispatching jobs without repeating spawn. Replacement and job-phase
+advance commit together; completion records the stored result and finished phase together.
+An accepted job whose acceptance write was interrupted remains inert until the same request is
+retried and Accepted is sent. Client disconnect after ready does not cancel accepted work.
 
 Before scheduling any external effect, emit Accepted{operation_id}. CLI reports the ID on stderr
 as text and includes details.operation_id and details.inspect=`airship operation show <id>` in
@@ -344,6 +378,7 @@ Pin Rust stable `1.99.1`, edition 2024, in root `rust-toolchain.toml`. Workspace
 | getrandom | `=0.4.3`, no optional backend; native random request/generation/channel IDs. No custom RNG. | https://docs.rs/getrandom/latest/getrandom/ |
 | sha2 | `=0.11.1`, std only; content/manifests/idempotency hashes. | https://docs.rs/sha2/latest/sha2/ |
 | libproc | macOS target dependency `=0.14.11`; safe process identity inspection. Linux uses bounded /proc reads in host module. | https://docs.rs/libproc/latest/libproc/ and https://docs.rs/libproc/latest/libproc/proc_pid/fn.pidinfo.html |
+| rustix | Unit lifecycle wave, Linux target only `=1.1.6`, defaults off; `std,process` only for safe pidfd open and signalling. No additional feature is required for these APIs. | https://docs.rs/rustix/1.1.6/rustix/process/fn.pidfd_open.html and https://docs.rs/rustix/1.1.6/rustix/process/fn.pidfd_send_signal.html |
 | tracing, tracing-subscriber | `=0.1.44` std; `=0.3.23`, defaults off, registry/std only with executable-owned redacting layer. No arbitrary Debug request dumps or SQL traces. | https://docs.rs/tracing/latest/tracing/ and https://docs.rs/tracing-subscriber/latest/tracing_subscriber/ |
 | schemars | `=1.2.3`, derive, protocol generation feature enabled by xtask; generated draft 2020-12 schemas compared with frozen contracts. No runtime schema generation required. | https://docs.rs/schemars/latest/schemars/ |
 | notify | runtime parity wave only `=8.2.1`, default macOS FSEvents backend, no event serde/debouncer package. Hints feed one bounded dirty-path set; overflow triggers rescan. | https://docs.rs/notify/latest/notify/ |
