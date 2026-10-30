@@ -102,7 +102,7 @@ pub(super) async fn dispatch(
             server::ensure(&context.launcher.server, dry_run(invocation))
                 .await
                 .map_err(|failure| error("unreachable", failure.to_string()))?;
-            let mut data = status(service).await?;
+            let mut data = status(service).await?["server"].clone();
             data["dry_run"] = json!(dry_run(invocation));
             data
         }

@@ -742,6 +742,11 @@ pub fn render(envelope: &Envelope, json_mode: bool, raw_schema: bool) -> String 
                 .unwrap_or_default()
         );
     }
+    if matches!(envelope.command.as_str(), "guide" | "skill install")
+        && let Some(text) = envelope.data["text"].as_str()
+    {
+        return text.into();
+    }
     if envelope.command == "version" {
         return envelope.data["version"].as_str().unwrap_or(VERSION).into();
     }
