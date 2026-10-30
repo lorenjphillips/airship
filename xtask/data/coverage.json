@@ -31926,6 +31926,28 @@
       ]
     },
     {
+      "id": "behavior:delegated-request-body",
+      "kind": "behavior",
+      "owner": "host-transport",
+      "wave": 2,
+      "scenario": "TRANSPORT-DELEGATED-BODY",
+      "expected": "Authenticated delegated bodies preserve UTF-8 bytes, bind the canonical request hash and refuse body tampering, canonical/frame overflow and local request body fields before dispatch.",
+      "status": "tested",
+      "evidence": [
+        {
+          "commit": "bd26ae8081547720b84571175a973801190488c7",
+          "check": "cargo xtask test-transport"
+        }
+      ],
+      "scenarios": [
+        {
+          "id": "TRANSPORT-DELEGATED-BODY",
+          "action": "Run delegated_body_hash_bounds_and_local_refusal and mutual_auth_forward_preserves_local_principal_and_restrictions in contained disposable homes on macOS and Linux.",
+          "expected": "Body bytes round-trip through authenticated transport; changed bodies fail admission; absent and empty bodies have distinct hashes; canonical payload, JSON escaping and full-frame overhead enforce the control cap before sending or advancing sequence; local body headers refuse. Service/CLI composition and delegated Helper acceptance remain pending."
+        }
+      ]
+    },
+    {
       "id": "behavior:transport-core",
       "kind": "behavior",
       "owner": "host-transport",
