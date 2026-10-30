@@ -25,6 +25,7 @@ fn satisfied(action: Action, backend: Backend, state: &Inspection) -> bool {
         Action::Register => state.loaded && state.enabled && state.definition_current,
         Action::Start => state.active && state.pid.is_some(),
         Action::Stop => !state.active,
+        Action::Quiesce => !state.enabled,
         Action::Unregister => match backend {
             Backend::Launchd => !state.loaded,
             Backend::Systemd => !state.enabled,
@@ -243,6 +244,7 @@ mod tests {
                         state.active = false;
                         state.pid = None;
                     }
+                    Action::Quiesce => state.enabled = false,
                     Action::Unregister => {
                         state.loaded = false;
                         state.enabled = false;

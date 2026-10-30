@@ -773,7 +773,7 @@ async fn exec(
 }
 pub(super) async fn dispatch(
     service: &Service,
-    caller: &VerifiedCaller,
+    caller: &mut VerifiedCaller,
     invocation: &Invocation,
 ) -> DispatchResult {
     if invocation.command == CommandId::InternalProviderExec && option(invocation, "key").is_none()
