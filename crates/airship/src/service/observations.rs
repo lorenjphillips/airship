@@ -182,9 +182,32 @@ struct Discovery {
     session: Option<String>,
     revision: u64,
     processes: Vec<airship_engine::host::process::ProcessIdentity>,
+    tree: observations::process::DescendantDiscovery,
+    tree_ready: bool,
     opened: Vec<airship_engine::runtimes::OpenFile>,
     next: usize,
     verification: Option<Verification>,
+}
+
+impl Discovery {
+    fn reconcile_processes(
+        &mut self,
+        processes: Vec<airship_engine::host::process::ProcessIdentity>,
+    ) {
+        let completed: Vec<_> = self.processes[..self.next]
+            .iter()
+            .filter(|process| processes.contains(process))
+            .cloned()
+            .collect();
+        self.opened.retain(|file| completed.contains(&file.process));
+        self.next = completed.len();
+        self.processes = completed;
+        for process in processes {
+            if !self.processes.contains(&process) {
+                self.processes.push(process);
+            }
+        }
+    }
 }
 
 struct Verification {
@@ -651,13 +674,53 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
             .map_err(|_| error("not_running", "runtime screen unavailable"))?;
         let activity_at = pane.activity_at.unwrap_or(0);
         let mut budget = airship_engine::runtimes::ReadBudget::default();
-        let processes = if running {
+        let config = adapter.config_home(&saved.spec.launch.env);
+        let mut pending = discovery
+            .lock()
+            .map_err(|_| error("internal", "discovery state unavailable"))?
+            .take()
+            .filter(|pending| {
+                pending.launch == saved.launch_id
+                    && pending.pane == pane.id
+                    && pending.session == saved.session_id
+                    && pending.revision == saved.revision
+            })
+            .unwrap_or_else(|| Discovery {
+                launch: saved.launch_id.clone(),
+                pane: pane.id.clone(),
+                session: saved.session_id.clone(),
+                revision: saved.revision,
+                processes: vec![],
+                tree: observations::process::DescendantDiscovery::default(),
+                tree_ready: false,
+                opened: vec![],
+                next: 0,
+                verification: None,
+            });
+        if running && !pending.tree_ready {
             let process = &root
                 .as_ref()
                 .ok_or_else(|| error("not_running", "launch root unavailable"))?
                 .process;
-            match observations::process::descendants_with_budget(process, &mut budget) {
-                Ok(processes) => processes,
+            match pending.tree.poll(process, &mut budget) {
+                Ok(Some(processes)) => {
+                    pending.reconcile_processes(processes);
+                    pending.tree_ready = true;
+                }
+                Ok(None) => {
+                    *discovery
+                        .lock()
+                        .map_err(|_| error("internal", "discovery state unavailable"))? =
+                        Some(pending);
+                    return Ok((
+                        reader,
+                        deferred(&saved, &previous),
+                        pane.exit_status,
+                        pane.dead,
+                        None,
+                        activity_at,
+                    ));
+                }
                 Err(_) => {
                     return Ok((
                         reader,
@@ -669,33 +732,12 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
                     ));
                 }
             }
-        } else {
-            Vec::new()
-        };
-        let config = adapter.config_home(&saved.spec.launch.env);
-        let mut pending = discovery
-            .lock()
-            .map_err(|_| error("internal", "discovery state unavailable"))?
-            .take()
-            .filter(|pending| {
-                pending.launch == saved.launch_id
-                    && pending.pane == pane.id
-                    && pending.session == saved.session_id
-                    && pending.revision == saved.revision
-                    && pending.processes == processes
-            })
-            .unwrap_or_else(|| Discovery {
-                launch: saved.launch_id.clone(),
-                pane: pane.id.clone(),
-                session: saved.session_id.clone(),
-                revision: saved.revision,
-                processes: processes.clone(),
-                opened: vec![],
-                next: 0,
-                verification: None,
-            });
+        }
+        if !running {
+            pending.reconcile_processes(Vec::new());
+        }
         if adapter.requires_open_files() {
-            while pending.next < processes.len() {
+            while pending.next < pending.processes.len() {
                 if !budget.available() {
                     *discovery
                         .lock()
@@ -710,11 +752,27 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
                         activity_at,
                     ));
                 }
-                let paths = observations::process::open_files_with_budget(
-                    &processes[pending.next],
-                    &mut budget,
-                )
-                .map_err(|_| error("caller_unverified", "runtime file observation unavailable"))?;
+                let process = &pending.processes[pending.next];
+                let paths =
+                    match observations::process::open_files_with_budget(process, &mut budget) {
+                        Ok(paths) => paths,
+                        Err(_)
+                            if !NativeProcessInspector
+                                .inspect(process.pid)
+                                .is_ok_and(|current| current.identity == *process) =>
+                        {
+                            let mut processes = pending.processes.clone();
+                            processes.remove(pending.next);
+                            pending.reconcile_processes(processes);
+                            continue;
+                        }
+                        Err(_) => {
+                            return Err(error(
+                                "caller_unverified",
+                                "runtime file observation unavailable",
+                            ));
+                        }
+                    };
                 pending.opened.extend(
                     paths
                         .into_iter()
@@ -742,6 +800,7 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
                 ));
             }
         }
+        let processes = pending.processes.clone();
         let opened = std::mem::take(&mut pending.opened);
         let verified_turn = pending
             .verification
@@ -801,6 +860,7 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
                 .cloned()
                 .collect();
             pending.next = 0;
+            pending.tree_ready = false;
             pending.verification = Some(Verification {
                 turn,
                 path,
@@ -1108,6 +1168,42 @@ mod tests {
     }
 
     #[test]
+    fn child_churn_preserves_completed_sibling_file_discovery() {
+        use airship_engine::host::process::{NativeStartIdentity, ProcessIdentity};
+        use airship_engine::runtimes::OpenFile;
+        let process = |pid| ProcessIdentity {
+            boot_id: "fixture".into(),
+            pid,
+            start: NativeStartIdentity::LinuxTicks(u64::from(pid)),
+            uid: 1000,
+        };
+        let file = |process| OpenFile {
+            process,
+            path: "/fixture/session.jsonl".into(),
+            device: 1,
+            inode: 1,
+        };
+        let mut pending = Discovery {
+            launch: "fixture".into(),
+            pane: "%1".into(),
+            session: None,
+            revision: 1,
+            processes: vec![process(1), process(2), process(3), process(4)],
+            tree: observations::process::DescendantDiscovery::default(),
+            tree_ready: true,
+            opened: vec![file(process(1)), file(process(2)), file(process(3))],
+            next: 3,
+            verification: None,
+        };
+        for pid in 5..25 {
+            pending.reconcile_processes(vec![process(1), process(pid), process(2), process(4)]);
+            assert_eq!(pending.next, 2);
+            assert_eq!(pending.processes[..2], [process(1), process(2)]);
+            assert_eq!(pending.opened, vec![file(process(1)), file(process(2))]);
+        }
+    }
+
+    #[test]
     fn directory_change_schedules_every_transcript() -> Result<(), Box<dyn std::error::Error>> {
         let units = units()?;
         let live: Vec<_> = units.iter().collect();
@@ -1197,6 +1293,8 @@ mod tests {
                 session: None,
                 revision: unit.revision,
                 processes: vec![process],
+                tree: observations::process::DescendantDiscovery::default(),
+                tree_ready: true,
                 opened: vec![],
                 next: 1,
                 verification: None,

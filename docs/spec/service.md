@@ -694,7 +694,10 @@ process discovery, session PID records, rollout selection, transcript prefix ver
 transcript ingestion and context-tail reads. A turn never renews that parse budget between
 stages. One selected unit may retain an unfinished discovery or unpublished parsed candidate;
 the next pass resumes that unit before advancing the round-robin cursor. Continuations retain
-launch, pane, session, unit revision and exact native process identities. A parsed candidate
+launch, pane, session, unit revision and exact native process identities. Descendant traversal
+retains its parent, child and verification cursors across turns. A changed or exited descendant
+discards only its own file evidence and dependent ancestry; stable siblings retain completed
+file discovery. A completed traversal is reused until that file-discovery pass finishes. A parsed candidate
 becomes complete only after fresh open-file evidence and unchanged native file metadata,
 screen and activity evidence agree. Incomplete candidates cannot authorize policy application
 or session binding. Native tmux snapshots, kernel/filesystem calls and one bounded macOS

@@ -12,48 +12,129 @@ pub fn descendants_with_budget(
     root: &ProcessIdentity,
     budget: &mut crate::runtimes::ReadBudget,
 ) -> io::Result<Vec<ProcessIdentity>> {
-    let inspector = NativeProcessInspector;
-    if inspector.inspect(root.pid)?.identity != *root {
-        return Err(io::Error::other("launch identity changed"));
+    DescendantDiscovery::default()
+        .poll(root, budget)?
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "process observation budget reached",
+            )
+        })
+}
+
+#[derive(Default)]
+pub struct DescendantDiscovery {
+    processes: Vec<crate::host::process::ProcessSnapshot>,
+    next: usize,
+    children: Option<(Vec<u32>, usize)>,
+    verified: Vec<ProcessIdentity>,
+    verification: usize,
+}
+
+impl DescendantDiscovery {
+    pub fn poll(
+        &mut self,
+        root: &ProcessIdentity,
+        budget: &mut crate::runtimes::ReadBudget,
+    ) -> io::Result<Option<Vec<ProcessIdentity>>> {
+        self.poll_with(root, budget, &NativeProcessInspector, children)
     }
-    let mut processes = vec![root.clone()];
-    let mut index = 0;
-    while index < processes.len() {
-        if !budget.available() {
-            return Err(io::Error::other("process observation budget reached"));
+
+    fn poll_with(
+        &mut self,
+        root: &ProcessIdentity,
+        budget: &mut crate::runtimes::ReadBudget,
+        inspector: &impl ProcessInspector,
+        mut children: impl FnMut(u32) -> io::Result<Vec<u32>>,
+    ) -> io::Result<Option<Vec<ProcessIdentity>>> {
+        let current = inspector.inspect(root.pid)?;
+        if current.identity != *root
+            || self
+                .processes
+                .first()
+                .is_some_and(|saved| saved.identity != *root)
+        {
+            return Err(io::Error::other("launch identity changed"));
         }
-        let parent = processes[index].clone();
-        for pid in children(parent.pid)? {
-            if processes.len() >= 64 {
-                return Err(io::Error::other("process observation bound reached"));
+        if self.processes.is_empty() {
+            self.processes.push(current);
+        }
+        while self.next < self.processes.len() {
+            if !budget.available() {
+                return Ok(None);
             }
+            let parent = &self.processes[self.next].identity;
+            if self.children.is_none() {
+                if !inspector
+                    .inspect(parent.pid)
+                    .is_ok_and(|current| current.identity == *parent)
+                {
+                    self.next += 1;
+                    continue;
+                }
+                let pids = children(parent.pid)?;
+                if pids.len() > 4096 {
+                    return Err(io::Error::other("process observation bound reached"));
+                }
+                self.children = Some((pids, 0));
+                budget.consume(1);
+            }
+            let Some((pids, next)) = self.children.as_mut() else {
+                return Err(io::Error::other("process discovery state unavailable"));
+            };
+            if *next == pids.len() {
+                self.children = None;
+                self.next += 1;
+                continue;
+            }
+            if !budget.available() {
+                return Ok(None);
+            }
+            let pid = pids[*next];
+            *next += 1;
+            budget.consume(1);
             let Ok(child) = inspector.inspect(pid) else {
                 continue;
             };
             if child.parent_pid == parent.pid
                 && child.identity.uid == root.uid
-                && !processes.contains(&child.identity)
+                && !self
+                    .processes
+                    .iter()
+                    .any(|saved| saved.identity == child.identity)
             {
-                processes.push(child.identity);
+                if self.processes.len() >= 64 {
+                    return Err(io::Error::other("process observation bound reached"));
+                }
+                self.processes.push(child);
             }
         }
-        if inspector.inspect(parent.pid)?.identity != parent {
-            return Err(io::Error::other("process observation changed"));
+        while self.verification < self.processes.len() {
+            if !budget.available() {
+                return Ok(None);
+            }
+            let saved = &self.processes[self.verification];
+            self.verification += 1;
+            budget.consume(1);
+            if inspector.inspect(saved.identity.pid).is_ok_and(|current| {
+                current.identity == saved.identity
+                    && current.parent_pid == saved.parent_pid
+                    && (saved.identity == *root
+                        || self
+                            .verified
+                            .iter()
+                            .any(|parent| parent.pid == current.parent_pid))
+            }) {
+                self.verified.push(saved.identity.clone());
+            }
         }
-        index += 1;
-    }
-    for process in &processes {
-        let current = inspector.inspect(process.pid)?;
-        if current.identity != *process
-            || process != root
-                && !processes
-                    .iter()
-                    .any(|parent| parent.pid == current.parent_pid)
-        {
-            return Err(io::Error::other("process ancestry changed"));
+        if inspector.inspect(root.pid)?.identity != *root {
+            return Err(io::Error::other("launch identity changed"));
         }
+        let complete = std::mem::take(&mut self.verified);
+        *self = Self::default();
+        Ok(Some(complete))
     }
-    Ok(processes)
 }
 
 #[cfg(target_os = "macos")]
@@ -360,4 +441,81 @@ fn native_launch_details(pid: u32) -> io::Result<(Vec<String>, PathBuf)> {
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn native_launch_details(_pid: u32) -> io::Result<(Vec<String>, PathBuf)> {
     Err(io::Error::other("runtime launch inspection unavailable"))
+}
+
+#[cfg(test)]
+mod discovery_tests {
+    use super::*;
+    use crate::host::process::{BoundaryProcess, NativeStartIdentity, ProcessSnapshot};
+    use std::{cell::RefCell, collections::BTreeMap};
+
+    struct Inspector(RefCell<BTreeMap<u32, ProcessSnapshot>>);
+
+    impl ProcessInspector for Inspector {
+        fn inspect(&self, pid: u32) -> io::Result<ProcessSnapshot> {
+            self.0
+                .borrow()
+                .get(&pid)
+                .cloned()
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "fixture process exited"))
+        }
+
+        fn inspect_boundary(&self, _pid: u32) -> io::Result<BoundaryProcess> {
+            Err(io::Error::other("fixture boundary unavailable"))
+        }
+    }
+
+    fn snapshot(pid: u32, parent_pid: u32) -> ProcessSnapshot {
+        ProcessSnapshot {
+            identity: ProcessIdentity {
+                boot_id: "fixture".into(),
+                pid,
+                start: NativeStartIdentity::LinuxTicks(u64::from(pid)),
+                uid: 1000,
+            },
+            parent_pid,
+            gid: 1000,
+            executable: "/fixture/runtime".into(),
+        }
+    }
+
+    #[test]
+    fn descendant_walk_resumes_across_budgets_and_child_churn() -> io::Result<()> {
+        let inspector = Inspector(RefCell::new(BTreeMap::from([
+            (1, snapshot(1, 0)),
+            (2, snapshot(2, 1)),
+            (3, snapshot(3, 1)),
+            (4, snapshot(4, 3)),
+        ])));
+        let root = inspector.inspect(1)?.identity;
+        let mut discovery = DescendantDiscovery::default();
+        let mut root_walks = 0;
+        let mut result = None;
+        for pass in 0..32 {
+            let mut budget = crate::runtimes::ReadBudget::new(1, Duration::from_secs(1));
+            result = discovery.poll_with(&root, &mut budget, &inspector, |pid| {
+                if pid == 1 {
+                    root_walks += 1;
+                }
+                Ok(inspector
+                    .0
+                    .borrow()
+                    .values()
+                    .filter(|child| child.parent_pid == pid)
+                    .map(|child| child.identity.pid)
+                    .collect())
+            })?;
+            if pass == 6 {
+                inspector.0.borrow_mut().remove(&3);
+                inspector.0.borrow_mut().insert(5, snapshot(5, 1));
+            }
+            if result.is_some() {
+                break;
+            }
+        }
+        let processes = result.ok_or_else(|| io::Error::other("discovery never completed"))?;
+        assert_eq!(root_walks, 1);
+        assert_eq!(processes, vec![root, inspector.inspect(2)?.identity]);
+        Ok(())
+    }
 }
