@@ -685,3 +685,61 @@ mod tests {
         Ok(())
     }
 }
+
+pub(super) fn bootstrap_input(
+    home: &Path,
+    request: &Invocation,
+) -> Result<Option<airship_engine::host::deploy::Bootstrap>, ErrorRecord> {
+    if !flag(request, "host_mode") || flag(request, "dry_run") {
+        return Ok(None);
+    }
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut input = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(nix::libc::O_NONBLOCK)
+        .open("/dev/stdin")
+        .map_err(|_| error("invalid_value", "bootstrap input is unavailable"))?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    let mut bytes = Vec::new();
+    loop {
+        let mut buffer = [0; 8192];
+        match input.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(count) => bytes.extend_from_slice(&buffer[..count]),
+            Err(failure) if failure.kind() == io::ErrorKind::Interrupted => continue,
+            Err(failure) if failure.kind() == io::ErrorKind::WouldBlock => {
+                if std::time::Instant::now() >= deadline {
+                    if bytes.is_empty() {
+                        return Ok(None);
+                    }
+                    return Err(error("invalid_value", "bootstrap input deadline exceeded"));
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            Err(_) => return Err(error("invalid_value", "bootstrap input could not be read")),
+        }
+        if bytes.len() > 1024 * 1024 {
+            return Err(error("invalid_value", "bootstrap input exceeds limit"));
+        }
+    }
+    if bytes.is_empty() {
+        return Ok(None);
+    }
+    let payload: airship_engine::host::deploy::Bootstrap = serde_json::from_slice(&bytes)
+        .map_err(|_| error("invalid_value", "invalid host bootstrap payload"))?;
+    payload.validate(home)?;
+    if ["scheduler", "no_scheduler", "unattended"]
+        .iter()
+        .any(|name| flag(request, name))
+        || ["framework", "permissions", "confirm"]
+            .iter()
+            .any(|name| !text(request, name).is_empty())
+    {
+        return Err(error(
+            "invalid_value",
+            "bootstrap preserves controller settings and service-manager choice",
+        ));
+    }
+    Ok(Some(payload))
+}

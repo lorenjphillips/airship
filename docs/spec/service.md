@@ -599,3 +599,16 @@ never forwarded operator or unit authority. Destination admission permits plain 
 with no arguments, body, unit scope, repair, canary, mesh or further forwarding. Its caller has
 empty capabilities, read-only scope and no verified operator identity. Normal delegation still
 refuses onward forwarding.
+
+The initial SSH deployment invokes `init --host-mode` with a bounded `airship/bootstrap/v1`
+stdin document containing the exact target home, an Asks-first worker publication, the
+controller's public enrollment and enrolled peer anchors. This is the explicit enrollment
+exception to ordinary bare-SSH admission; it never constructs a verified external caller.
+The writer requires a fresh database/home or the exact persisted bootstrap payload, refuses
+controller configuration and pre-existing unit/operation/installation state on first enrollment,
+validates all certificates and publication identity, and commits bootstrap intent before publishing
+host.json or generating identity. An exact retry may finish its original enrollment and host-mode
+installation; it cannot change settings, permission or scheduler options, rotate pins or enroll a
+different controller. General privileged SSH calls retain the ordinary refusal. Existing service
+maintenance uses mutual TLS and delegated authority. Native test mode refuses the CLI's real
+bootstrap manager path before creating state; writer tests inject service managers independently.

@@ -114,6 +114,21 @@ pub(super) async fn dispatch(
             if data["scheduler"] == true && data["dry_run"] != true {
                 data["services_pending"] = json!(true);
             }
+            if data["dry_run"] != true {
+                match airship_engine::transport::inventory::request(
+                    &service.writer,
+                    airship_engine::transport::inventory::Request::InitializeIdentity,
+                )
+                .await
+                .map_err(storage_error)?
+                {
+                    airship_engine::transport::inventory::Reply::Identity(enrollment) => {
+                        data["enrollment"] = serde_json::to_value(enrollment)
+                            .map_err(|_| error("internal", "identity encoding failed"))?
+                    }
+                    _ => return Err(error("internal", "unexpected service identity reply")),
+                }
+            }
             if !data["controller_renamed"].is_null() {
                 service.stop.send_replace(true);
             }
@@ -124,12 +139,30 @@ pub(super) async fn dispatch(
 }
 
 pub fn bootstrap(home: &Path, invocation: &Invocation) -> Result<Value, ErrorRecord> {
-    let initial = if home.join("state/control.sqlite3").exists() {
+    let bootstrap = super::host_cmds::bootstrap_input(home, invocation)?;
+    let initial = if let Some(payload) = &bootstrap {
+        payload.validate(home)?.to_owned()
+    } else if home.join("state/control.sqlite3").exists() {
         Config::load(home)?.host
     } else {
         install::initial_host(home)?
     };
-    let (own, roots) = admit_run(home, &initial, &NativeProcessInspector)?;
+    let (own, roots) = if bootstrap.is_some() {
+        install::manager::refuse_test_services().map_err(|_| {
+            error(
+                "invalid_value",
+                "native bootstrap requires injected service operations in tests",
+            )
+        })?;
+        (
+            NativeProcessInspector
+                .inspect(std::process::id())
+                .map_err(|e| error("caller_unverified", e.to_string()))?,
+            Vec::new(),
+        )
+    } else {
+        admit_run(home, &initial, &NativeProcessInspector)?
+    };
     let caller = identity::verify_local(
         PeerCredentials {
             uid: own.identity.uid,
@@ -140,7 +173,9 @@ pub fn bootstrap(home: &Path, invocation: &Invocation) -> Result<Value, ErrorRec
         &scope(&initial, own.identity.uid, &roots),
     )
     .map_err(|e| error(e.code(), e.to_string()))?;
-    external(&caller)?;
+    if bootstrap.is_none() {
+        external(&caller)?;
+    }
     let options = options(invocation)?;
     let saved = install::state(home).map_err(storage_error)?;
     if invocation.options.get("dry_run") == Some(&json!(true)) {
@@ -155,6 +190,25 @@ pub fn bootstrap(home: &Path, invocation: &Invocation) -> Result<Value, ErrorRec
         DecisionLimits::default(),
     )
     .map_err(storage_error)?;
+    let (authorization, enrollment) = if let Some(payload) = bootstrap {
+        match writer
+            .submit_blocking(DbRequest::Transport(
+                airship_engine::transport::inventory::Request::Bootstrap(payload),
+            ))
+            .map_err(storage_error)?
+        {
+            DbReply::Transport(airship_engine::transport::inventory::Reply::Bootstrap {
+                enrollment,
+                authorization,
+            }) => (authorization, Some(enrollment)),
+            _ => return Err(error("internal", "unexpected bootstrap enrollment reply")),
+        }
+    } else {
+        (
+            Authorization::for_caller(&caller, false, None).map_err(storage_error)?,
+            None,
+        )
+    };
     let policy = match writer
         .submit_blocking(DbRequest::Framework(
             airship_engine::framework::jobs::Request::Policy,
@@ -167,9 +221,7 @@ pub fn bootstrap(home: &Path, invocation: &Invocation) -> Result<Value, ErrorRec
     let reply = writer
         .submit_blocking(DbRequest::Install(request(
             invocation,
-            Authorization::for_caller(&caller, false, None)
-                .map_err(storage_error)?
-                .at_policy(policy),
+            authorization.at_policy(policy),
             paths.home(),
         )?))
         .map_err(storage_error)?;
@@ -177,6 +229,22 @@ pub fn bootstrap(home: &Path, invocation: &Invocation) -> Result<Value, ErrorRec
         DbReply::Installed(result) => result?,
         _ => return Err(error("internal", "unexpected installation reply")),
     };
+    let enrollment = match enrollment {
+        Some(enrollment) => enrollment,
+        None => match writer
+            .submit_blocking(DbRequest::Transport(
+                airship_engine::transport::inventory::Request::InitializeIdentity,
+            ))
+            .map_err(storage_error)?
+        {
+            DbReply::Transport(airship_engine::transport::inventory::Reply::Identity(
+                enrollment,
+            )) => enrollment,
+            _ => return Err(error("internal", "unexpected service identity reply")),
+        },
+    };
+    data["enrollment"] = serde_json::to_value(enrollment)
+        .map_err(|_| error("internal", "identity encoding failed"))?;
     drop(writer);
     if data["scheduler"] == true {
         let state = install::state(paths.home())

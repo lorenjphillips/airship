@@ -463,3 +463,120 @@ mod tests {
         Ok(())
     }
 }
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Bootstrap {
+    pub schema: String,
+    pub home: String,
+    pub document: serde_json::Value,
+    pub controller: crate::transport::Enrollment,
+    pub peers: Vec<crate::transport::Enrollment>,
+}
+
+impl Bootstrap {
+    pub fn validate(&self, home: &Path) -> Result<&str, ErrorRecord> {
+        let document = &self.document;
+        let id = document["self"]
+            .as_str()
+            .filter(|id| crate::config::valid_id(id))
+            .ok_or_else(|| error("config_invalid", "bootstrap target identity is invalid"))?;
+        if self.schema != "airship/bootstrap/v1"
+            || Path::new(&self.home) != home
+            || document["schema"] != "airship/host/v1"
+            || document["controller"] != self.controller.endpoint.identity.host
+            || id == self.controller.endpoint.identity.host
+            || document["publication"]["generation"] != self.controller.endpoint.generation
+            || document["publication"]["revision"]
+                .as_u64()
+                .is_none_or(|revision| revision == 0)
+            || document["host"]["permissions"]["mode"]
+                .as_str()
+                .unwrap_or("ask")
+                != "ask"
+            || self.peers.len() > 64
+            || document["digest"]
+                != crate::config::document::digest(
+                    &serde_json::json!({"host":document["host"],"inventory":document["inventory"],"settings":document["settings"]}),
+                )?
+        {
+            return Err(error(
+                "delegation_invalid",
+                "bootstrap identity, publication or permission scope is invalid",
+            ));
+        }
+        let mut resolved = document["settings"].clone();
+        if !resolved.is_object()
+            || !document["inventory"].is_object()
+            || !document["host"].is_object()
+        {
+            return Err(error(
+                "config_invalid",
+                "invalid bootstrap document sections",
+            ));
+        }
+        resolved["self"] = document["self"].clone();
+        resolved["hosts"] = document["inventory"].clone();
+        for host in resolved["hosts"]
+            .as_object_mut()
+            .into_iter()
+            .flat_map(|hosts| hosts.values_mut())
+        {
+            if let Some(mode) = host.get("permission_mode").cloned() {
+                host.as_object_mut()
+                    .map(|host| host.remove("permission_mode"));
+                host["permissions"] = serde_json::json!({"mode":mode});
+            }
+        }
+        resolved["hosts"][id] = document["host"].clone();
+        crate::config::document::validate(&resolved)?;
+        if serde_json::to_vec(self)
+            .map_err(|_| error("config_invalid", "invalid bootstrap payload"))?
+            .len()
+            > 1024 * 1024
+        {
+            return Err(error("invalid_value", "bootstrap payload exceeds limit"));
+        }
+        Ok(id)
+    }
+}
+
+pub fn bootstrap(
+    runner: &dyn Runner,
+    route: &SshRoute,
+    target: &Target,
+    payload: &Bootstrap,
+) -> Result<crate::transport::Enrollment, ErrorRecord> {
+    payload.validate(Path::new(&target.home))?;
+    let command = format!(
+        "AIRSHIP_HOME={} {} init --host-mode --json",
+        quote(&target.home),
+        quote(&format!("{}/bin/airship", target.home))
+    );
+    let output = runner.run(
+        route,
+        &command,
+        &serde_json::to_vec(payload).map_err(|_| error("internal", "bootstrap encoding failed"))?,
+    )?;
+    let envelope: airship_protocol::public::Envelope = serde_json::from_slice(&output)
+        .map_err(|_| error("unreachable", "invalid bootstrap response"))?;
+    if !envelope.ok {
+        return Err(envelope
+            .error
+            .unwrap_or_else(|| error("delegation_invalid", "bootstrap omitted its failure")));
+    }
+    let enrollment: crate::transport::Enrollment =
+        serde_json::from_value(envelope.data["enrollment"].clone())
+            .map_err(|_| error("delegation_invalid", "bootstrap omitted its identity"))?;
+    if enrollment.endpoint.identity.host != payload.document["self"]
+        || enrollment.endpoint.identity.home != target.home
+        || envelope.command != "init"
+        || envelope.schema != airship_protocol::SCHEMA
+    {
+        return Err(error(
+            "delegation_invalid",
+            "bootstrap response identity mismatch",
+        ));
+    }
+    Ok(enrollment)
+}

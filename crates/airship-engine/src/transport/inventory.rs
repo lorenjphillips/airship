@@ -24,6 +24,7 @@ pub struct PeerRecord {
 
 pub enum Request {
     InitializeIdentity,
+    Bootstrap(crate::host::deploy::Bootstrap),
     Open,
     List,
     Enroll(Enrollment),
@@ -34,6 +35,7 @@ pub enum Request {
 impl Request {
     pub(crate) fn bytes(&self) -> Result<usize> {
         let bytes = match self {
+            Self::Bootstrap(document) => serde_json::to_vec(document)?.len(),
             Self::Enroll(document) | Self::Rotate(document) => serde_json::to_vec(document)?.len(),
             Self::Revoke(peer) => serde_json::to_vec(peer)?.len(),
             _ => 0,
@@ -47,6 +49,10 @@ impl Request {
 
 pub enum Reply {
     Identity(Enrollment),
+    Bootstrap {
+        enrollment: Enrollment,
+        authorization: crate::operations::Authorization,
+    },
     Context(Option<Context>),
     Inventory(Vec<PeerRecord>),
     Updated,
@@ -145,6 +151,9 @@ pub(crate) fn apply(
     request: Request,
     now: u64,
 ) -> Result<Reply> {
+    if let Request::Bootstrap(payload) = request {
+        return bootstrap(connection, paths, owner, runtime, payload, now);
+    }
     if matches!(request, Request::InitializeIdentity) {
         if !paths.home().join("identity").exists() {
             let (host, generation): (String, String) = connection.query_row(
@@ -205,4 +214,146 @@ pub(crate) fn apply(
     })
 }
 
-pub(crate) const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS peer_trust(revision INTEGER PRIMARY KEY AUTOINCREMENT,host TEXT NOT NULL,home TEXT NOT NULL,generation TEXT NOT NULL,certificate BLOB NOT NULL,state TEXT NOT NULL CHECK(state IN ('active','rotated','revoked'))); CREATE INDEX IF NOT EXISTS peer_trust_identity ON peer_trust(host,home,revision);";
+pub(crate) const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS host_bootstrap(singleton INTEGER PRIMARY KEY CHECK(singleton=1),digest TEXT NOT NULL,content TEXT NOT NULL,phase TEXT NOT NULL); CREATE TABLE IF NOT EXISTS peer_trust(revision INTEGER PRIMARY KEY AUTOINCREMENT,host TEXT NOT NULL,home TEXT NOT NULL,generation TEXT NOT NULL,certificate BLOB NOT NULL,state TEXT NOT NULL CHECK(state IN ('active','rotated','revoked'))); CREATE INDEX IF NOT EXISTS peer_trust_identity ON peer_trust(host,home,revision);";
+
+fn bootstrap(
+    connection: &mut Connection,
+    paths: &Paths,
+    owner: &OwnerLock,
+    runtime: &mut Option<Context>,
+    payload: crate::host::deploy::Bootstrap,
+    now: u64,
+) -> Result<Reply> {
+    owner.validate()?;
+    let host = payload
+        .validate(paths.home())
+        .map_err(|_| Error::Refused)?
+        .to_owned();
+    let stored_host: String = connection.query_row(
+        "SELECT host_identity FROM meta WHERE singleton=1",
+        [],
+        |row| row.get(0),
+    )?;
+    if host != stored_host || paths.home().join("config.json").exists() {
+        return Err(Error::Refused);
+    }
+    for peer in std::iter::once(&payload.controller).chain(payload.peers.iter()) {
+        super::identity::verify_certificate(
+            &rustls::pki_types::CertificateDer::from(peer.certificate.clone()),
+            &peer.endpoint.identity,
+        )
+        .map_err(|_| Error::Refused)?;
+        if peer.endpoint.identity.host == host || peer.endpoint.generation.is_empty() {
+            return Err(Error::Refused);
+        }
+    }
+    let content = serde_json::to_string(&payload)?;
+    let digest = crate::operations::hash(content.as_bytes());
+    let existing: Option<String> = connection
+        .query_row(
+            "SELECT digest FROM host_bootstrap WHERE singleton=1",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(existing) = existing {
+        if existing != digest {
+            return Err(Error::Refused);
+        }
+    } else {
+        let occupied: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM installation) OR EXISTS(SELECT 1 FROM peer_trust) OR EXISTS(SELECT 1 FROM units) OR EXISTS(SELECT 1 FROM operations)", [], |row| row.get(0))?;
+        if occupied
+            || paths.home().join("host.json").exists()
+            || paths.home().join("identity").exists()
+        {
+            return Err(Error::Refused);
+        }
+        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
+            "INSERT INTO host_bootstrap VALUES(1,?1,?2,'intent')",
+            params![digest, content],
+        )?;
+        tx.execute("INSERT INTO events(transaction_id,kind,entity_id,revision,visibility,payload,created_at) VALUES(?1,'host.bootstrap_intent',?2,1,'operator','{}',?3)", params![crate::operations::random_hex(16)?,host,storage::db(now)?])?;
+        tx.commit()?;
+    }
+    let document = serde_json::to_string_pretty(&payload.document)?;
+    let path = paths.home().join("host.json");
+    if path.exists() {
+        if crate::config::document::read(&path).map_err(|_| Error::Refused)? != payload.document {
+            return Err(Error::Refused);
+        }
+    } else {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let temporary = paths
+            .home()
+            .join(format!(".bootstrap-{}", crate::operations::random_hex(12)?));
+        let result = (|| -> Result<()> {
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&temporary)?;
+            file.write_all(document.as_bytes())?;
+            file.sync_all()?;
+            owner.validate()?;
+            std::fs::hard_link(&temporary, &path)?;
+            std::fs::File::open(paths.home())?.sync_all()?;
+            Ok(())
+        })();
+        let _ = std::fs::remove_file(temporary);
+        result?;
+    }
+    let Reply::Identity(enrollment) = apply(
+        connection,
+        paths,
+        owner,
+        runtime,
+        Request::InitializeIdentity,
+        now,
+    )?
+    else {
+        return Err(Error::Refused);
+    };
+    for peer in std::iter::once(payload.controller).chain(payload.peers) {
+        let current = records(connection, false)?
+            .into_iter()
+            .filter(|record| record.enrollment.endpoint.identity == peer.endpoint.identity)
+            .last();
+        match current {
+            Some(record)
+                if record.state != "revoked"
+                    && record.enrollment.endpoint == peer.endpoint
+                    && record.enrollment.certificate == peer.certificate => {}
+            Some(_) => return Err(Error::Refused),
+            None => {
+                apply(
+                    connection,
+                    paths,
+                    owner,
+                    runtime,
+                    Request::Enroll(peer),
+                    now,
+                )?;
+            }
+        }
+    }
+    let policy_revision = connection.query_row(
+        "SELECT policy_revision FROM meta WHERE singleton=1",
+        [],
+        |row| storage::unsigned(row, 0),
+    )?;
+    connection.execute(
+        "UPDATE host_bootstrap SET phase='enrolled' WHERE singleton=1",
+        [],
+    )?;
+    Ok(Reply::Bootstrap {
+        enrollment,
+        authorization: crate::operations::Authorization {
+            principal_key: format!("bootstrap:{host}:{digest}"),
+            asker_key: "bootstrap".into(),
+            policy_revision,
+            inspect: crate::operations::InspectionScope::External,
+        },
+    })
+}
