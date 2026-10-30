@@ -163,6 +163,7 @@ fn handle(
             state.lock().map_err(invalid)?.capture(lines, escapes)
         }
         Request::Read { offset } => Ok(state.lock().map_err(invalid)?.read(offset)),
+        Request::Screen { offset } => Ok(state.lock().map_err(invalid)?.screen(offset)),
         Request::Status => {
             let state = state.lock().map_err(invalid)?;
             Ok(Reply {

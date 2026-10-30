@@ -73,6 +73,67 @@ struct Cleanup {
     registry: Registry,
     daemon: Child,
 }
+
+fn attached_terminal(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    use portable_pty::{CommandBuilder, PtySize, native_pty_system};
+    use std::io::{Read, Write};
+    let pair = native_pty_system().openpty(PtySize::default())?;
+    let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_airship"));
+    command.args(["attach", "fixture"]);
+    command.env("TERM", "xterm-256color");
+    let mut reader = pair.master.try_clone_reader()?;
+    let mut writer = pair.master.take_writer()?;
+    let mut child = pair.slave.spawn_command(command)?;
+    drop(pair.slave);
+    let output = root.join("attach.output");
+    let captured = output.clone();
+    let drain = std::thread::spawn(move || -> io::Result<()> {
+        let mut file = fs::File::create(captured)?;
+        let mut buffer = [0; 4096];
+        loop {
+            match reader.read(&mut buffer) {
+                Ok(0) | Err(_) => break,
+                Ok(length) => file.write_all(&buffer[..length])?,
+            }
+        }
+        Ok(())
+    });
+    let result = (|| {
+        wait(|| Ok(fs::read_to_string(&output).is_ok_and(|text| text.contains("hello terminal"))))?;
+        pair.master.resize(PtySize {
+            rows: 32,
+            cols: 110,
+            ..PtySize::default()
+        })?;
+        writer.write_all(b"@reply typed through attach\r")?;
+        writer.flush()?;
+        wait(|| {
+            Ok(fs::read_to_string(&output).is_ok_and(|text| text.contains("typed through attach")))
+        })?;
+        wait(|| {
+            let state: Value = serde_json::from_slice(&fs::read(
+                airship_engine::config::home().join("units/fixture/stub-state.json"),
+            )?)?;
+            Ok(state["status"] == "idle" && state["last_message"] == "typed through attach")
+        })?;
+        writer.write_all(&[0x1d])?;
+        writer.flush()?;
+        wait(|| Ok(child.try_wait()?.is_some()))?;
+        Ok::<_, Box<dyn std::error::Error>>(())
+    })();
+    if result.is_err() {
+        child.kill()?;
+    }
+    child.wait()?;
+    drop(writer);
+    drop(pair.master);
+    drain.join().map_err(|_| "attach drain failed")??;
+    result?;
+    let output = fs::read_to_string(output)?;
+    assert!(output.contains("\x1b[?1049h"));
+    assert!(output.contains("\x1b[?1049l"));
+    Ok(())
+}
 impl Drop for Cleanup {
     fn drop(&mut self) {
         if let Ok(receipts) = self.registry.receipts() {
@@ -171,6 +232,11 @@ fn scenario(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
     command(&["wait", "fixture", "--until", "ready", "--timeout", "5s"])?;
     command(&["send", "fixture", "--text", "@reply hello terminal"])?;
     wait(|| {
+        let state: Value =
+            serde_json::from_slice(&fs::read(home.join("units/fixture/stub-state.json"))?)?;
+        Ok(state["status"] == "idle" && state["last_message"] == "hello terminal")
+    })?;
+    wait(|| {
         Ok(command(&["peek", "fixture"])?
             .to_string()
             .contains("hello terminal"))
@@ -183,6 +249,7 @@ fn scenario(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
     )?;
     assert!(!replay.reset);
     assert!(!replay.bytes.is_empty());
+    attached_terminal(root)?;
     registry.request(
         &receipt.launch,
         Request::Resize {
@@ -195,13 +262,31 @@ fn scenario(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
             .request(&receipt.launch, Request::Resize { rows: 0, cols: 100 })
             .is_err()
     );
+    command(&["wait", "fixture", "--until", "ready", "--timeout", "5s"])?;
+    command(&["send", "fixture", "--text", "@busy 30"])?;
+    wait(|| {
+        let state: Value =
+            serde_json::from_slice(&fs::read(home.join("units/fixture/stub-state.json"))?)?;
+        Ok(state["status"] == "busy")
+    })?;
+    wait(|| Ok(command(&["peek", "fixture"])?["activity"] == "working"))?;
+    let interrupted = Instant::now();
     command(&["interrupt", "fixture"])?;
+    assert!(interrupted.elapsed() < Duration::from_secs(5));
+    wait(|| {
+        let state: Value =
+            serde_json::from_slice(&fs::read(home.join("units/fixture/stub-state.json"))?)?;
+        Ok(state["status"] == "idle")
+    })?;
     command(&["service", "stop", "--operator"])?;
     wait(|| Ok(cleanup.daemon.try_wait()?.is_some()))?;
     assert_eq!(
         NativeProcessInspector.inspect(receipt.child.pid)?.identity,
         receipt.child
     );
+    config["tmux"]["socket"] = json!(root.join("changed-unused.sock"));
+    config["terminal"]["units"]["fixture"] = json!("tmux");
+    fs::write(&config_path, serde_json::to_vec(&config)?)?;
     cleanup.daemon = Command::new(env!("CARGO_BIN_EXE_airship"))
         .args(["service", "run"])
         .stdin(Stdio::null())
@@ -216,13 +301,31 @@ fn scenario(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
     command(&["wait", "fixture", "--until", "ready", "--timeout", "5s"])?;
     command(&["send", "fixture", "--text", "@reply after reconnect"])?;
     wait(|| {
+        let state: Value =
+            serde_json::from_slice(&fs::read(home.join("units/fixture/stub-state.json"))?)?;
+        Ok(state["status"] == "idle" && state["last_message"] == "after reconnect")
+    })?;
+    wait(|| {
         Ok(command(&["peek", "fixture"])?
             .to_string()
             .contains("after reconnect"))
     })?;
     command(&["stop", "fixture"])?;
     wait(|| Ok(registry.request(&receipt.launch, Request::Status)?.dead))?;
-    registry.request(&receipt.launch, Request::Close)?;
+    command(&["restart", "fixture"])?;
+    let restarted = registry
+        .for_unit("fixture")?
+        .ok_or("missing restarted supervisor")?;
+    assert_ne!(restarted.launch, receipt.launch);
+    assert_ne!(restarted.child, receipt.child);
+    assert_eq!(
+        command(&["attach", "fixture", "--dry-run"])?["argv"][1],
+        "_terminal-attach"
+    );
+    command(&["wait", "fixture", "--until", "ready", "--timeout", "5s"])?;
+    command(&["stop", "fixture"])?;
+    wait(|| Ok(registry.request(&restarted.launch, Request::Status)?.dead))?;
+    registry.request(&restarted.launch, Request::Close)?;
     wait(|| Ok(registry.for_unit("fixture")?.is_none()))?;
     Ok(())
 }

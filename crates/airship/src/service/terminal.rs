@@ -58,7 +58,13 @@ fn unit_server(service: &Service, unit: &Unit) -> Result<ForeignServer, ErrorRec
         .launcher
         .server
         .read();
-    if unit.spec.socket.is_empty() {
+    if unit.spec.socket.is_empty()
+        || unit
+            .pane
+            .as_deref()
+            .and_then(airship_engine::host::supervisor::pane_unit)
+            .is_some()
+    {
         Ok(server)
     } else {
         let socket = if unit.spec.socket.starts_with('/') {

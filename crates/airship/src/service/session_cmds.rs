@@ -178,6 +178,16 @@ pub async fn dispatch(
             let unit = renamed
                 .as_mut()
                 .ok_or_else(|| error("unit_not_found", "unit was not found"))?;
+            if unit
+                .pane
+                .as_deref()
+                .and_then(airship_engine::host::supervisor::pane_unit)
+                .is_some()
+            {
+                return Err(ErrorRecord::not_implemented(
+                    "rename native supervisor unit",
+                ));
+            }
             let old = context.launcher.paths.home().join("units").join(&unit.name);
             let new = context.launcher.paths.home().join("units").join(name);
             if name != unit.name

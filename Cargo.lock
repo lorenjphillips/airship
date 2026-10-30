@@ -20,7 +20,9 @@ dependencies = [
  "crossterm",
  "nix 0.31.3",
  "notify",
+ "portable-pty",
  "serde_json",
+ "signal-hook",
  "tokio",
 ]
 

@@ -615,7 +615,8 @@ The supervisor drains output without viewers. It retains one MiB of byte replay 
 parsed scrollback lines. Reattachment supplies a parsed terminal snapshot and an output offset;
 readers outside the replay window receive a fresh snapshot. A reader cannot hold the parser
 lock while writing to a client. At most eight bounded client requests run concurrently.
-Terminal dimensions are bounded to 200 rows by 500 columns. Peek uses parsed screen and history,
+Interactive viewers receive changed parsed screen snapshots so runtime alternate-screen switches
+do not overwrite the viewer's saved shell screen. Terminal dimensions are bounded to 200 rows by 500 columns. Peek uses parsed screen and history,
 including alternate-screen state. Attach forwards raw input, propagates size changes, restores
 terminal modes on normal/error exit and detaches on Ctrl-]. EOF/disconnection detaches the
 viewer without terminating the runtime. Send retains the service ready gate and honors native
@@ -623,6 +624,8 @@ bracketed paste; interrupt sends the configured key through the PTY. Explicit st
 existing verified process-tree termination and retains the final terminal until close/restart.
 
 Native supervision remains opt-in while the full cross-platform terminal gate is pending.
+Runner step windows and live unit renaming return `not_implemented` before launch or rename
+effects; select tmux for those workflows.
 The terminal parser uses the vt100-compatible vt100-ctt 0.17.1 library with optional UI features
 disabled. It preserves dim placeholder attributes required by the ready gate while remaining
 compatible with the native process-inspection dependency's memchr constraint. No existing tmux

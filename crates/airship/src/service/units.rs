@@ -1254,6 +1254,15 @@ pub async fn dispatch(
         }
         spec.launch.env.insert("AIRSHIP_UNIT".into(), name.clone());
     }
+    if spec.as_ref().is_some_and(|spec| spec.runner.is_some())
+        && airship_engine::host::supervisor::Registry::new(context.launcher.paths.clone())
+            .selected(&name)
+            .map_err(|failure| error("config_invalid", failure.to_string()))?
+    {
+        return Err(ErrorRecord::not_implemented(
+            "native supervisor runner steps",
+        ));
+    }
     let launch = launch_id()?;
     if let Some(spec) = &mut spec {
         let runtime = context

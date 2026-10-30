@@ -57,6 +57,22 @@ impl State {
         }
     }
 
+    pub fn screen(&self, offset: Option<u64>) -> Reply {
+        let reset = offset != Some(self.offset);
+        Reply {
+            bytes: if reset {
+                self.parser.screen().state_formatted()
+            } else {
+                Vec::new()
+            },
+            offset: self.offset,
+            reset,
+            dead: self.dead && self.drained,
+            exit_status: self.exit_status,
+            ..Reply::default()
+        }
+    }
+
     pub fn capture(&mut self, lines: usize, escapes: bool) -> io::Result<Reply> {
         if !(1..=50_000).contains(&lines) {
             return Err(invalid("invalid capture bound"));
@@ -142,6 +158,9 @@ mod tests {
         assert!(capture.contains("one") && capture.contains("三") && capture.contains("four"));
         state.output(b"\x1b[?1049h\x1b[2J\x1b[Hdialog");
         assert!(state.parser.screen().alternate_screen());
+        let screen = state.screen(None);
+        assert!(!String::from_utf8_lossy(&screen.bytes).contains("\x1b[?1049"));
+        assert!(state.screen(Some(screen.offset)).bytes.is_empty());
         assert_eq!(state.parser.screen().contents(), "dialog");
         state.output(b"\x1b[?1049l");
         assert!(!state.parser.screen().alternate_screen());

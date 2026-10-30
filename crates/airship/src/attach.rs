@@ -43,7 +43,7 @@ impl Drop for RawTerminal {
         let _ = crossterm::terminal::disable_raw_mode();
         let _ = io::stdout()
             .lock()
-            .write_all(b"\x1b[?1049l\x1b[?25h\x1b[0m");
+            .write_all(b"\x1b[?2004l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?1l\x1b>\x1b[?1049l\x1b[?25h\x1b[0m");
     }
 }
 
@@ -57,7 +57,19 @@ fn supervisor_attach(paths: airship_engine::paths::Paths, launch: &str) -> io::R
     registry.receipt(launch)?;
     crossterm::terminal::enable_raw_mode()?;
     let _terminal = RawTerminal;
+    io::stdout().lock().write_all(b"\x1b[?1049h")?;
     let (tx, rx) = std::sync::mpsc::sync_channel(16);
+    let signal_tx = tx.clone();
+    let mut signals = signal_hook::iterator::Signals::new([
+        signal_hook::consts::SIGTERM,
+        signal_hook::consts::SIGHUP,
+        signal_hook::consts::SIGINT,
+    ])?;
+    std::thread::spawn(move || {
+        if signals.forever().next().is_some() {
+            let _ = signal_tx.send(Vec::new());
+        }
+    });
     std::thread::spawn(move || {
         let mut stdin = io::stdin().lock();
         let mut buffer = [0; 4096];
@@ -103,7 +115,7 @@ fn supervisor_attach(paths: airship_engine::paths::Paths, launch: &str) -> io::R
                 },
             )?;
         }
-        let reply = registry.request(launch, Request::Read { offset })?;
+        let reply = registry.request(launch, Request::Screen { offset })?;
         let mut stdout = io::stdout().lock();
         if reply.reset {
             stdout.write_all(b"\x1b[2J\x1b[H")?;

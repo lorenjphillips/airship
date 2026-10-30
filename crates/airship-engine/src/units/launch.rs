@@ -335,7 +335,7 @@ impl Prepared {
         }
         fs::File::open(root)?.sync_all()?;
         let mut script = format!(
-            "exec 3<> {} || exit 125\nIFS= read -r -t 30 token <&3 || exit 125\nexec 3>&-\n[ \"$token\" = {} ] || exit 125\ncd {} || exit 125\nif [ -n \"${{TMUX:-}}\" ]; then set -- \"TMUX=$TMUX\" \"TMUX_PANE=${{TMUX_PANE:-}}\"; else set --; fi\nexec /usr/bin/env -i \"$@\"",
+            "exec 3<> {} || exit 125\nIFS= read -r -t 30 token <&3 || exit 125\nexec 3>&-\n[ \"$token\" = {} ] || exit 125\ncd {} || exit 125\nif [ -n \"${{TMUX:-}}\" ]; then set -- \"TMUX=$TMUX\" \"TMUX_PANE=${{TMUX_PANE:-}}\"; else set --; fi\nexec /usr/bin/env -i \"$@\" TERM=\"${{TERM:-xterm-256color}}\"",
             quote(&gate.display().to_string()),
             quote(launch),
             quote(cwd)

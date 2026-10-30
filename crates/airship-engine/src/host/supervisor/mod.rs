@@ -14,7 +14,7 @@ mod server;
 mod state;
 pub use server::serve;
 
-const MAX_FRAME: usize = 32 * 1024 * 1024;
+const MAX_FRAME: usize = 80 * 1024 * 1024;
 pub const REPLAY_BYTES: usize = 1024 * 1024;
 const SCROLLBACK_LINES: usize = 2000;
 
@@ -49,6 +49,7 @@ pub struct Registry {
 pub enum Request {
     Capture { lines: usize, escapes: bool },
     Read { offset: Option<u64> },
+    Screen { offset: Option<u64> },
     Input { bytes: Vec<u8>, paste: bool },
     Resize { rows: u16, cols: u16 },
     Status,
