@@ -495,7 +495,7 @@ core if the hook did not.
 | Hook | On crash, timeout, bad JSON or `ok:false` |
 |---|---|
 | `role.resolve` | Lane refused. Exit 14, `error.code=framework_hook_failed`, hook hint, stderr tail. A deliberate `refuse{}` exits 6 `role_refused` with the hook's own code in `details.framework_code`. |
-| runner exits non-zero | Unit ends `failed` with `result.json`'s summary (exit 2 = `blocked`, §7.1). Never retried. |
+| runner exits non-zero or interpreter dispatch fails | Unit ends `failed` with its runner result/summary (exit 2 = `blocked`, §7.1). Missing/invalid user interpreter records hook_interpreter_missing with a remedy; preserve unfinished step/session, no automatic retry. Outer operation follows runner failure handling, not an unconditional exit 6. |
 | `refresh.busy` | Treated as busy until `clear_timeout_s`, then the cycle gives up for `giveup_cooldown_s`. Never `/clear` on doubt. |
 | `tick.check` | Skipped this tick; added to `status.framework.errors[]`; one notification per check per 24 h. Core tick duties are unaffected. |
 | `status.collect` | Last cache kept and marked `stale_s`. A status read never blocks on a framework. |
@@ -517,8 +517,18 @@ isolation and refuse only when their contract makes that hook fatal.
 ### 7.1 Runner
 
 - Core starts `role.run` in the lane's pane (`remain-on-exit on`) in the cwd it prepared, via the
-  user's login shell only when the role sets `"login_shell": true`. `.py` runners run with core's
-  interpreter.
+  user's login shell only when the role sets `"login_shell": true`.
+- A non-executable `.py` role.run runner, including one with no shebang, uses the same user
+  interpreter route as hooks: absolute host-scoped frameworks.python, else python3 from the
+  runner environment PATH. An invalid explicit interpreter does not fall back silently.
+  Preserve the prepared cwd and runner environment below, Unit{unit_id,launch_id} principal,
+  unfinished step and native session resume across restart/move. Executable runners retain
+  their language/shebang dispatch. No bundled interpreter or first-party Python is introduced.
+- Missing/invalid interpreter records a hook_interpreter_missing-class runner launch/result
+  failure with an actionable remedy. Apply the runner-specific failure policy (§6.5): report
+  the failed runner without automatic retry or a global outer exit-6 override; preserve its
+  unfinished step/session for authorized restart/move recovery under G0-CB-03. Interpreter
+  validation failure cannot mark a step completed or substitute a fresh native session.
 - Environment: `AIRSHIP_SPEC` (path to `spec.json`), `AIRSHIP_UNIT`, `AIRSHIP_UNIT_DIR`,
   `AIRSHIP_FRAMEWORK_DIR`, `AIRSHIP_BIN`, `AIRSHIP_HOST`, `AIRSHIP_PARENT`, `AIRSHIP_MODE`
   (`ask|auto|unattended`), `AIRSHIP_RESUME` (`1` when restarted by a move, `restart`, or the tick).

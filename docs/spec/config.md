@@ -27,11 +27,13 @@ Related specs: `00-architecture.md` (layout, controller and hosts), `cli.md` (th
 ### External framework interpreter
 
 Optional host-scoped `frameworks.python` is an absolute user interpreter path and is carried in
-host.json resolved settings. For non-executable .py framework hooks it takes precedence over
-python3 from the hook environment PATH. An invalid explicit path does not silently switch
-interpreters: record hook_interpreter_missing with a correction hint. Executable hooks keep their
+host.json resolved settings. For non-executable .py hooks and role.run runners, including
+no-shebang files, it takes precedence over python3 from the respective hook or runner environment
+PATH. An invalid explicit path does not silently switch
+interpreters: record hook_interpreter_missing with a correction hint. Executable hooks/runners keep their
 own language/shebang dispatch. This does not make any first-party path depend on Python;
-frameworks.md §6 owns hook-failure isolation and callback/runner authority.
+frameworks.md §§6–7 own caller-specific hook/runner failure handling, callback authority and
+runner Unit principal/step/session preservation across restart and move.
 
 ## 2. Example
 

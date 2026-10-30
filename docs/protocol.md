@@ -293,7 +293,7 @@ the schema in `output_schema`.
 | `host check` | `check` | `{hosts:{<id>:{verdict, checks[]}}}` |
 | `framework validate` | `check` | `{identity, verdict, checks[]}` |
 | `host ls` / `show` / `permissions` | `host` | see the schema |
-| `version` | `host` | `{version, schema, framework_api, move_api, python, platform, zipapp}` |
+| `version` | `host` | `{version, schema, framework_api, move_api, python, platform, zipapp}`; native responses retain compatibility fields `python:null` and `zipapp:null`, or omit them. Neither field names a required interpreter/archive; native host deploy likewise reports `python:null`. |
 | `server rehost` | `host` | The server object plus `files_outside_home:[path]` (recorded external service files). |
 | `server status` | `host` | the host `tmux` object |
 | `config get` / `validate`, `repo ls`, `framework settings` | `config` | see the schema |
