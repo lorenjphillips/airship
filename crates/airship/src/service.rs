@@ -1314,6 +1314,11 @@ async fn dispatch_secret(
     if invocation.command == CommandId::Init {
         return install::dispatch(service, caller, invocation).await;
     }
+    if invocation.command == CommandId::InternalRehydrate
+        && matches!(caller.principal(), Principal::Unit { .. })
+    {
+        return runners::dispatch(service, caller, invocation).await;
+    }
     if matches!(
         invocation.command,
         CommandId::Rename

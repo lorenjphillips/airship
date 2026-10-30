@@ -542,25 +542,58 @@ async fn exec(
         })?
         .clone();
     let framework = active_framework(service, unit)?;
-    let provider = option(invocation, "provider")
-        .map(String::from)
-        .or_else(|| {
+    let raw = units::raw_config(&service.home)?;
+    let provider = if option(invocation, "provider").is_none()
+        && saved.as_ref().is_some_and(|step| step.phase != "finished")
+    {
+        saved.as_ref().and_then(|step| step.provider.clone())
+    } else {
+        airship_engine::runtimes::providers::resolve_id(
+            &raw,
+            &service.host,
+            runtime_name,
+            &unit.spec.role,
+            unit.spec.tier.as_deref(),
+            option(invocation, "provider"),
             unit.spec
                 .launch
                 .provider
                 .as_ref()
-                .and_then(|value| value["id"].as_str())
-                .map(String::from)
-        });
-    if provider.is_some() {
-        return Err(error(
-            "not_implemented",
-            "provider-step execution awaits the provider owner's native secret-injection API",
-        ));
-    }
+                .and_then(|value| value["id"].as_str()),
+        )
+    };
     let resumed = saved.as_ref().is_some_and(|step| step.phase != "finished");
     let mut input = launch_input(unit, &framework, invocation, resumed)?;
-    let raw = units::raw_config(&service.home)?;
+    input.provider = if let Some(id) = &provider {
+        if !airship_engine::runtimes::providers::supports(runtime.read_adapter()) {
+            return Err(error(
+                "provider_unsupported",
+                "runtime does not support custom providers",
+            ));
+        }
+        let config = airship_engine::config::document::Document::load(&service.home)?.resolved(
+            Some(&service.host),
+            "",
+            &service.home,
+        )?;
+        let selected = airship_engine::runtimes::providers::configured(&config)?
+            .remove(id)
+            .ok_or_else(|| error("provider_not_found", "provider metadata is not configured"))?;
+        if selected.wire_api != "responses" {
+            return Err(error(
+                "provider_unsupported",
+                "runtime requires a Responses API provider",
+            ));
+        }
+        airship_engine::runtimes::providers::ensure_key(&context.launcher.paths, id)
+            .map_err(|failure| error(&failure.code, failure.message))?;
+        Some(
+            serde_json::to_value(selected)
+                .map_err(|failure| error("internal", failure.to_string()))?,
+        )
+    } else {
+        None
+    };
     let host_mode = raw["hosts"][&service.host]["permissions"]["mode"]
         .as_str()
         .unwrap_or("ask");
@@ -728,6 +761,10 @@ pub(super) async fn dispatch(
     caller: &VerifiedCaller,
     invocation: &Invocation,
 ) -> DispatchResult {
+    if invocation.command == CommandId::InternalProviderExec && option(invocation, "key").is_none()
+    {
+        return runtime_cmds::providers(service, caller, invocation, None, None).await;
+    }
     let unit = unit(service, caller).await?;
     if invocation.options["dry_run"] == true {
         return Ok((
@@ -1055,7 +1092,13 @@ fn detectors(root: &Path, files: &[String]) -> Result<Vec<Dependency>, ErrorReco
                 ),
             ];
         }
-        if chosen.get(&real).is_none_or(|(saved, _)| priority < *saved) {
+        if priority == 7
+            && let Some((7, prior)) = chosen.get_mut(&real)
+        {
+            if let Some(command) = prior.get_mut(2) {
+                command.push_str(&format!(" -r {}", shell_quote(basename)));
+            }
+        } else if chosen.get(&real).is_none_or(|(saved, _)| priority < *saved) {
             chosen.insert(real, (priority, argv));
         }
     }
@@ -1296,41 +1339,43 @@ async fn rehydrate(
     let mut detected = detectors(&root, &files)?;
     let framework = active_framework(service, unit)?;
     let settings = &framework.document["move"]["rehydrate"];
-    if settings["mode"] == "off" {
-        return Ok(json!({"jobs":[],"notes":[],"ok":true}));
-    }
-    if settings["mode"] == "replace" {
-        detected.clear();
-    }
-    detected.extend(extra_dependencies(&root, &settings["jobs"])?);
-    let hook = rehydrate_hook(service, caller, unit, &framework, &root).await?;
-    if hook["replace"] == true {
-        detected.clear();
-    }
-    detected.extend(extra_dependencies(&root, &hook["jobs"])?);
-    if let Some(values) = hook["notes"].as_array() {
-        notes.extend(values.iter().filter_map(Value::as_str).map(String::from));
-    }
     let executable = root.join(".airship/rehydrate");
-    if executable.exists() {
-        if trusted_rehydrate(service, caller, unit, &root).await? {
-            let real = executable
-                .canonicalize()
-                .map_err(|failure| error("invalid_value", failure.to_string()))?;
-            let metadata = fs::metadata(&real)
-                .map_err(|failure| error("invalid_value", failure.to_string()))?;
-            if !real.starts_with(&root) || !metadata.is_file() || metadata.mode() & 0o111 == 0 {
-                return Err(error(
-                    "invalid_value",
-                    "trusted repository rehydrate must be an executable within the workspace",
-                ));
-            }
-            detected = vec![Dependency {
-                directory: root.clone(),
-                argv: vec![real.display().to_string()],
-            }];
-        } else {
+    let repository_override =
+        executable.exists() && trusted_rehydrate(service, caller, unit, &root).await?;
+    if repository_override {
+        let real = executable
+            .canonicalize()
+            .map_err(|failure| error("invalid_value", failure.to_string()))?;
+        let metadata =
+            fs::metadata(&real).map_err(|failure| error("invalid_value", failure.to_string()))?;
+        if !real.starts_with(&root) || !metadata.is_file() || metadata.mode() & 0o111 == 0 {
+            return Err(error(
+                "invalid_value",
+                "trusted repository rehydrate must be an executable within the workspace",
+            ));
+        }
+        detected = vec![Dependency {
+            directory: root.clone(),
+            argv: vec![real.display().to_string()],
+        }];
+    } else {
+        if executable.exists() {
             notes.push(format!("Repository rehydrate executable skipped: trust this workspace with airship repo trust {}",root.display()));
+        }
+        if settings["mode"] == "off" {
+            return Ok(json!({"jobs":[],"notes":notes,"ok":true}));
+        }
+        if settings["mode"] == "replace" {
+            detected.clear();
+        }
+        detected.extend(extra_dependencies(&root, &settings["jobs"])?);
+        let hook = rehydrate_hook(service, caller, unit, &framework, &root).await?;
+        if hook["replace"] == true {
+            detected.clear();
+        }
+        detected.extend(extra_dependencies(&root, &hook["jobs"])?);
+        if let Some(values) = hook["notes"].as_array() {
+            notes.extend(values.iter().filter_map(Value::as_str).map(String::from));
         }
     }
     if root.join("mise.toml").exists() || root.join(".tool-versions").exists() {
@@ -1393,10 +1438,7 @@ async fn provider(
         &step,
         RunnerRoute::ProviderStep { key, provider: id },
     )?;
-    Err(error(
-        "not_implemented",
-        "provider-step execution awaits the provider owner's native secret-injection API; credentials cannot be read or passed to arbitrary argv",
-    ))
+    Ok(json!({"accepted":true}))
 }
 
 #[cfg(test)]

@@ -34,6 +34,10 @@ if [ "$AIRSHIP_UNIT" = "step-fixture" ]; then
  /bin/mv "$AIRSHIP_UNIT_DIR/exec-reply.tmp" "$AIRSHIP_UNIT_DIR/exec-reply.json"
  "$AIRSHIP_BIN" exec --key agent --prompt 'Completed-key retry' --json > "$AIRSHIP_UNIT_DIR/cached-reply.json" || exit 125
  printf '{"completed":["agent"]}' > "$AIRSHIP_UNIT_DIR/runner.json"
+ "$AIRSHIP_BIN" _provider-exec fixture --key agent -- codex >/dev/null 2>&1 && exit 125
+ "$AIRSHIP_BIN" _finish another-runner --json >/dev/null 2>&1 && exit 125
+ printf '{"status":"done","summary":"synthetic runner completed"}' > "$AIRSHIP_UNIT_DIR/result.json"
+ "$AIRSHIP_BIN" _finish "$AIRSHIP_UNIT" --json > "$AIRSHIP_UNIT_DIR/finish-reply.json" || exit 125
 fi
 if [ ! -f "$AIRSHIP_UNIT_DIR/runner.json" ]; then
  printf '{"completed":["prepare"]}' > "$AIRSHIP_UNIT_DIR/runner.json"
@@ -228,12 +232,25 @@ fn execution(
     )?;
     let home = root.join("home/.airship");
     let directory = home.join("units/step-fixture");
+    let config = home.join("config.json");
+    let original_config = fs::read(&config)?;
+    let mut settings: Value = serde_json::from_slice(&original_config)?;
+    settings["providers"]["fixture"] = json!({"id":"fixture","name":"Synthetic provider","base_url":"https://provider.example.invalid/v1","wire_api":"responses","headers":{},"models":[]});
+    fs::write(&config, settings.to_string())?;
+    let secrets = home.join("secrets");
+    fs::create_dir_all(&secrets)?;
+    fs::set_permissions(&secrets, fs::Permissions::from_mode(0o700))?;
+    let secret = secrets.join("fixture.key");
+    fs::write(&secret, "synthetic-provider-value")?;
+    fs::set_permissions(&secret, fs::Permissions::from_mode(0o600))?;
     let shim = root.join("bin/codex");
     let original = fs::read(&shim)?;
     fs::write(
         &shim,
         r#"#!/bin/sh
 unit_dir="$AIRSHIP_HOME/units/step-fixture"
+[ "$AIRSHIP_PROVIDER_KEY" = synthetic-provider-value ] || exit 125
+printf '%s\n' injected > "$unit_dir/provider-injected"
 printf '%s\n' "$*" >> "$unit_dir/runtime-launches"
 printf '%s\n' "$$" > "$unit_dir/runtime-pid"
 "$AIRSHIP_BIN" whoami --json > "$unit_dir/step-identity.tmp" || exit 125
@@ -250,6 +267,8 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"S
             "runnerexec",
             "--name",
             "step-fixture",
+            "--provider",
+            "fixture",
             "--cwd",
             &root.join("home").display().to_string(),
             "--host",
@@ -317,7 +336,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"S
         "stopped runner did not resume its exact native session",
     )?;
     fs::write(directory.join("release-runtime"), "release")?;
-    wait(|| Ok(directory.join("cached-reply.json").exists().then_some(())))?;
+    wait(|| Ok(directory.join("finish-reply.json").exists().then_some(())))?;
     let first: Value = serde_json::from_slice(&fs::read(directory.join("exec-reply.json"))?)?;
     let cached: Value = serde_json::from_slice(&fs::read(directory.join("cached-reply.json"))?)?;
     require(
@@ -343,7 +362,21 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"S
             .any(|pane| pane.session == "step-fixture" && pane.window.starts_with("step-")),
         "completed headless step retained its tmux window",
     )?;
+    let finished: Value = serde_json::from_slice(&fs::read(directory.join("finish-reply.json"))?)?;
+    require(
+        finished["ok"] == true
+            && finished["data"]["finished"] == true
+            && directory.join("provider-injected").exists(),
+        "runner finish or provider secret injection failed",
+    )?;
+    require(
+        !fs::read_to_string(directory.join("runtime-launches"))?
+            .contains("synthetic-provider-value"),
+        "provider credential entered recorded runtime argv",
+    )?;
     cli(airship, &["close", "step-fixture"])?;
+    fs::write(config, original_config)?;
+    fs::remove_file(secret)?;
     fs::write(shim, original)?;
     Ok(())
 }
