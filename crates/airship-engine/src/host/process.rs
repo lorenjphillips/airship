@@ -23,10 +23,28 @@ pub struct ProcessSnapshot {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PublicProcessIdentity {
+    pub boot_id: String,
+    pub pid: u32,
+    pub uid: u32,
+}
+
+impl From<&ProcessIdentity> for PublicProcessIdentity {
+    fn from(value: &ProcessIdentity) -> Self {
+        Self {
+            boot_id: value.boot_id.clone(),
+            pid: value.pid,
+            uid: value.uid,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BoundaryProcess {
-    pub identity: ProcessIdentity,
+    pub identity: PublicProcessIdentity,
     pub parent_pid: u32,
     pub command: String,
+    pub executable: Option<PathBuf>,
 }
 
 pub trait ProcessInspector {
@@ -88,7 +106,7 @@ fn native_boot_id() -> io::Result<String> {
 
 #[cfg(target_os = "macos")]
 fn inspect_boundary_native(pid: u32) -> io::Result<BoundaryProcess> {
-    use psutil::process::{Process, os::macos::kinfo_process};
+    use psutil::process::os::macos::kinfo_process;
     let info = kinfo_process(pid)
         .map_err(|error| io::Error::other(format!("read boundary kinfo_proc: {error}")))?;
     if info.kp_proc.p_pid != pid as i32 || !matches!(info.kp_proc.p_stat, 2..=4) {
@@ -97,9 +115,6 @@ fn inspect_boundary_native(pid: u32) -> io::Result<BoundaryProcess> {
             "process is not live",
         ));
     }
-    let start = Process::new(pid)
-        .map_err(|error| io::Error::other(format!("read boundary start time: {error}")))?
-        .create_time();
     let bytes: Vec<u8> = info.kp_proc.p_comm.iter().map(|byte| *byte as u8).collect();
     let end = bytes
         .iter()
@@ -112,25 +127,18 @@ fn inspect_boundary_native(pid: u32) -> io::Result<BoundaryProcess> {
         })?)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?
         .to_owned();
-    if !start.subsec_nanos().is_multiple_of(1000) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "invalid boundary start precision",
-        ));
-    }
     Ok(BoundaryProcess {
-        identity: ProcessIdentity {
+        identity: PublicProcessIdentity {
             boot_id: native_boot_id()?,
             pid,
             uid: info.kp_eproc.e_ucred.cr_uid,
-            start: NativeStartIdentity::MacOs {
-                seconds: start.as_secs(),
-                microseconds: u64::from(start.subsec_micros()),
-            },
         },
         parent_pid: u32::try_from(info.kp_eproc.e_ppid)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?,
         command,
+        executable: libproc::proc_pid::pidpath(pid as i32)
+            .ok()
+            .map(PathBuf::from),
     })
 }
 
@@ -226,8 +234,9 @@ fn inspect_boundary_native(pid: u32) -> io::Result<BoundaryProcess> {
         ));
     }
     Ok(BoundaryProcess {
-        identity: metadata.identity,
+        identity: PublicProcessIdentity::from(&metadata.identity),
         parent_pid: metadata.parent_pid,
+        executable: None,
         command: command.to_owned(),
     })
 }
@@ -338,7 +347,10 @@ mod tests {
         let pid = std::process::id();
         let full = NativeProcessInspector.inspect(pid)?;
         let boundary = NativeProcessInspector.inspect_boundary(pid)?;
-        assert_eq!(boundary.identity, full.identity);
+        assert_eq!(
+            boundary.identity,
+            PublicProcessIdentity::from(&full.identity)
+        );
         assert_eq!(boundary.parent_pid, full.parent_pid);
         let info = pidinfo::<BSDInfo>(pid as i32, 0).map_err(io::Error::other)?;
         let command: Vec<u8> = info

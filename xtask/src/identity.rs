@@ -64,7 +64,7 @@ pub fn run_suite() -> io::Result<()> {
         )?;
         fixture.cleanup()?;
         println!(
-            "caller-platform native self/parent and account boundary passed ({})",
+            "caller-platform native self/parent and PID 1 passed ({})",
             std::env::consts::OS
         );
     } else {
@@ -188,20 +188,40 @@ pub fn probe(args: &[String]) -> io::Result<()> {
                     Err(error) => eprintln!("next boundary record unavailable: {error}"),
                 }
             }
-            return Err(io::Error::other("native account ancestry incomplete"));
+            return Err(io::Error::other("native ancestry through PID 1 incomplete"));
         }
         let boundary = evidence
             .boundary
             .as_ref()
-            .ok_or_else(|| io::Error::other("native account boundary missing"))?;
+            .ok_or_else(|| io::Error::other("native PID 1 missing"))?;
         require(
-            boundary.identity.pid == 1 || boundary.identity.uid != own.identity.uid,
-            "native ancestry did not reach account boundary",
+            boundary.identity.pid == 1,
+            "native ancestry did not reach PID 1",
         )?;
         require(
             inspector.inspect_boundary(boundary.identity.pid)? == *boundary,
             "native boundary changed",
         )?;
+        for record in evidence
+            .other_accounts
+            .iter()
+            .chain(evidence.boundary.iter())
+        {
+            let path = libproc::proc_pid::pidpath(record.identity.pid as i32).map_err(|error| {
+                io::Error::other(format!(
+                    "public ancestor pidpath denied for {}: {error}",
+                    record.identity.pid
+                ))
+            })?;
+            require(
+                record.executable.as_deref() == Some(Path::new(&path)),
+                "public ancestor executable changed",
+            )?;
+            require(
+                inspector.inspect_boundary(record.identity.pid)? == *record,
+                "public ancestor record changed",
+            )?;
+        }
         require(
             evidence.ancestry.len() >= 3 && evidence.ancestry.get(1) == Some(&parent),
             "macOS native ancestry lost parent",
@@ -209,21 +229,21 @@ pub fn probe(args: &[String]) -> io::Result<()> {
         for snapshot in &evidence.ancestry {
             kernel_values(snapshot)?;
         }
-        println!("caller-platform macOS complete kernel account ancestry passed");
+        println!("caller-platform macOS complete kernel ancestry through PID 1 passed");
     }
     #[cfg(target_os = "linux")]
     {
         let boundary = inspector.inspect_boundary(parent.parent_pid)?;
         require(
-            boundary.identity.pid == 1 || boundary.identity.uid != own.identity.uid,
-            "Linux fixture did not reach account boundary",
+            boundary.identity.pid == 1,
+            "Linux fixture did not reach PID 1",
         )?;
         kernel_boundary_values(&boundary)?;
         require(
             inspector.inspect_boundary(boundary.identity.pid)? == boundary,
             "Linux boundary changed",
         )?;
-        println!("caller-platform Linux kernel account boundary passed");
+        println!("caller-platform Linux kernel PID 1 passed");
     }
     let receipt = Path::new(&args[0]);
     let home = std::env::var_os("AIRSHIP_HOME")
@@ -255,7 +275,7 @@ fn kernel_values(snapshot: &ProcessSnapshot) -> io::Result<()> {
         .take_while(|byte| *byte != 0)
         .collect();
     require(
-        boundary.identity == snapshot.identity
+        boundary.identity == process::PublicProcessIdentity::from(&snapshot.identity)
             && boundary.parent_pid == snapshot.parent_pid
             && boundary.command.as_bytes().get(..command.len()) == Some(command.as_slice())
             && (command.len() == 15 || command.len() == boundary.command.len())
@@ -279,7 +299,7 @@ fn kernel_values(snapshot: &ProcessSnapshot) -> io::Result<()> {
 #[cfg(target_os = "linux")]
 fn kernel_values(snapshot: &ProcessSnapshot) -> io::Result<()> {
     let boundary = NativeProcessInspector.inspect_boundary(snapshot.identity.pid)?;
-    kernel_boundary_values(&boundary)?;
+    let start_ticks = kernel_boundary_values(&boundary)?;
     let base = format!("/proc/{}", snapshot.identity.pid);
     let status = fs::read_to_string(format!("{base}/status"))?;
     let gid: u32 = status
@@ -290,8 +310,9 @@ fn kernel_values(snapshot: &ProcessSnapshot) -> io::Result<()> {
         .parse()
         .map_err(io::Error::other)?;
     require(
-        boundary.identity == snapshot.identity
+        boundary.identity == process::PublicProcessIdentity::from(&snapshot.identity)
             && boundary.parent_pid == snapshot.parent_pid
+            && snapshot.identity.start == NativeStartIdentity::LinuxTicks(start_ticks)
             && snapshot.gid == gid
             && snapshot.executable == fs::read_link(format!("{base}/exe"))?,
         "proc kernel values mismatch",
@@ -299,7 +320,7 @@ fn kernel_values(snapshot: &ProcessSnapshot) -> io::Result<()> {
 }
 
 #[cfg(target_os = "linux")]
-fn kernel_boundary_values(boundary: &process::BoundaryProcess) -> io::Result<()> {
+fn kernel_boundary_values(boundary: &process::BoundaryProcess) -> io::Result<u64> {
     let base = format!("/proc/{}", boundary.identity.pid);
     let stat = fs::read_to_string(format!("{base}/stat"))?;
     let fields: Vec<_> = stat
@@ -326,11 +347,11 @@ fn kernel_boundary_values(boundary: &process::BoundaryProcess) -> io::Result<()>
     let command = fs::read_to_string(format!("{base}/comm"))?;
     require(
         boundary.parent_pid as u64 == number(1)?
-            && boundary.identity.start == NativeStartIdentity::LinuxTicks(number(19)?)
             && boundary.identity.uid == uid
             && Some(boundary.command.as_str()) == command.strip_suffix('\n')
             && boundary.identity.boot_id
                 == fs::read_to_string("/proc/sys/kernel/random/boot_id")?.trim(),
         "proc boundary values mismatch",
-    )
+    )?;
+    number(19)
 }
