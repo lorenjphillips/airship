@@ -112,7 +112,11 @@ pub(super) fn requirements(
     } else {
         requested
     };
-    let role = active.roles.get(requested);
+    let role = if lane {
+        None
+    } else {
+        active.roles.get(requested)
+    };
     if let Some(failure) = active
         .failure
         .as_ref()
