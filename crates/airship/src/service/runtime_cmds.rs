@@ -118,20 +118,45 @@ pub async fn providers(
             let mut row = serde_json::to_value(provider)
                 .map_err(|_| error("internal", "provider metadata serialization failed"))?;
             row["key_present"] = present["key_present"].clone();
-            row["models"] = json!(provider.model_rows());
+            let fetched = match provider_request(
+                service,
+                providers::Request::Cached {
+                    id: provider.id.clone(),
+                    endpoint: provider.base_url.clone(),
+                },
+            )
+            .await?
+            {
+                providers::Reply::Cached(models) => models,
+                _ => return Err(error("internal", "unexpected provider cache reply")),
+            };
+            row["models"] = json!(provider.model_rows_with(&fetched));
             rows.push(row);
         }
         return Ok((json!({"providers":rows}), None));
     }
-    let id = text(invocation, "id");
-    let provider = records
-        .get(id)
-        .ok_or_else(|| error("provider_not_found", "provider metadata is not configured"))?;
-    if invocation.command == CommandId::ProvidersModels && !flag(invocation, "refresh") {
-        return Ok((json!({"id":id,"models":provider.model_rows()}), None));
+    if invocation.command == CommandId::ProvidersRm && !records.contains_key(text(invocation, "id"))
+    {
+        return Err(error(
+            "provider_not_found",
+            "provider metadata is not configured",
+        ));
     }
+    if matches!(
+        invocation.command,
+        CommandId::ProvidersAdd | CommandId::ProvidersRm
+    ) {
+        return provider_metadata(service, caller, invocation, key, secret_input, &document).await;
+    }
+    let id = text(invocation, "id");
     if invocation.command == CommandId::ProvidersKey {
         let stdin = flag(invocation, "stdin");
+        if stdin && !records.contains_key(id) {
+            return Err(error(
+                "provider_not_found",
+                "provider metadata is not configured",
+            ));
+        }
         let remove = flag(invocation, "remove");
         let dry_run = flag(invocation, "dry_run");
         if stdin == remove || !dry_run && stdin != secret_input.is_some() {
@@ -172,5 +197,266 @@ pub async fn providers(
             _ => Err(error("internal", "unexpected credential store reply")),
         };
     }
+    let provider = records
+        .get(id)
+        .ok_or_else(|| error("provider_not_found", "provider metadata is not configured"))?;
+    if matches!(
+        invocation.command,
+        CommandId::ProvidersModels | CommandId::ProvidersTest
+    ) {
+        let mut fetched = match provider_request(
+            service,
+            providers::Request::Cached {
+                id: id.into(),
+                endpoint: provider.base_url.clone(),
+            },
+        )
+        .await?
+        {
+            providers::Reply::Cached(models) => models,
+            _ => return Err(error("internal", "unexpected provider cache reply")),
+        };
+        if invocation.command == CommandId::ProvidersTest || flag(invocation, "refresh") {
+            if flag(invocation, "dry_run") {
+                return Ok((json!({"id":id,"dry_run":true}), None));
+            }
+            let providers::Reply::Prepared(probe) =
+                provider_request(service, providers::Request::Prepare(id.into())).await?
+            else {
+                return Err(error("internal", "unexpected provider probe reply"));
+            };
+            fetched = probe.execute().await?;
+            if invocation.command == CommandId::ProvidersTest {
+                return Ok((
+                    json!({"id":id,"connected":true,"model_count":fetched.len()}),
+                    None,
+                ));
+            }
+            provider_request(
+                service,
+                providers::Request::Save {
+                    id: id.into(),
+                    endpoint: provider.base_url.clone(),
+                    models: fetched.clone(),
+                },
+            )
+            .await?;
+        }
+        return Ok((
+            json!({"id":id,"models":provider.model_rows_with(&fetched)}),
+            None,
+        ));
+    }
     Err(ErrorRecord::not_implemented(invocation.command.wire()))
+}
+
+async fn provider_request(
+    service: &Service,
+    request: airship_engine::runtimes::providers::Request,
+) -> Result<airship_engine::runtimes::providers::Reply, ErrorRecord> {
+    match service
+        .writer
+        .submit(DbRequest::Providers(request))
+        .await
+        .map_err(storage_error)?
+    {
+        DbReply::Providers(reply) => reply,
+        _ => Err(error("internal", "unexpected provider writer reply")),
+    }
+}
+
+fn provider_from_invocation(
+    invocation: &Invocation,
+) -> Result<airship_engine::runtimes::providers::Provider, ErrorRecord> {
+    let mut headers = BTreeMap::new();
+    for header in invocation
+        .arguments
+        .get("header")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let (name, value) = header
+            .as_str()
+            .and_then(|header| header.split_once('='))
+            .ok_or_else(|| error("invalid_value", "provider headers require NAME=VALUE"))?;
+        if headers
+            .keys()
+            .any(|previous: &String| previous.eq_ignore_ascii_case(name))
+        {
+            return Err(error("invalid_value", "duplicate provider header"));
+        }
+        headers.insert(name.into(), value.into());
+    }
+    let provider = airship_engine::runtimes::providers::Provider {
+        id: text(invocation, "id").into(),
+        name: text(invocation, "name").into(),
+        base_url: text(invocation, "base_url").into(),
+        wire_api: text(invocation, "wire_api").into(),
+        headers,
+        models: invocation
+            .arguments
+            .get("model")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(String::from)
+            .collect(),
+    };
+    provider.validate()?;
+    Ok(provider)
+}
+
+async fn provider_metadata(
+    service: &Service,
+    caller: &VerifiedCaller,
+    invocation: &Invocation,
+    key: Option<airship_protocol::ipc::RequestKey>,
+    secret_input: Option<airship_protocol::ipc::SecretInput>,
+    document: &document::Document,
+) -> DispatchResult {
+    use airship_engine::{config::write, secrets};
+    if !document.controller {
+        return Err(error(
+            "not_controller",
+            "provider metadata changes require the controller",
+        ));
+    }
+    if caller.restrictions().read_only {
+        return Err(error(
+            "operator_only",
+            "read-only callers cannot change providers",
+        ));
+    }
+    let id = text(invocation, "id");
+    if !secrets::valid_id(id) {
+        return Err(error("invalid_value", "invalid provider id"));
+    }
+    let host = invocation
+        .options
+        .get("host")
+        .and_then(Value::as_str)
+        .map(String::from);
+    if host.as_ref().is_some_and(|host| host != &service.host) {
+        return Err(ErrorRecord::not_implemented(
+            "remote provider credential and metadata routing",
+        ));
+    }
+    let remove = invocation.command == CommandId::ProvidersRm;
+    let dry_run = flag(invocation, "dry_run");
+    let value = if remove {
+        if document.raw["hosts"]
+            .as_object()
+            .is_some_and(|hosts| hosts.keys().any(|host| host != &service.host))
+        {
+            return Err(ErrorRecord::not_implemented(
+                "provider removal across inventory hosts",
+            ));
+        }
+        None
+    } else {
+        if flag(invocation, "stdin") && secret_input.is_none() && !dry_run {
+            return Err(error("bad_args", "provider key input is missing"));
+        }
+        Some(
+            serde_json::to_value(provider_from_invocation(invocation)?)
+                .map_err(|_| error("internal", "provider serialization failed"))?,
+        )
+    };
+    let key = key.ok_or_else(|| error("bad_args", "provider metadata requires a request key"))?;
+    let key = RequestKey {
+        random: key.random,
+        issued_at: key.issued_at,
+    };
+    let authorization = Authorization::for_caller(caller, true, None)
+        .map_err(storage_error)?
+        .at_policy(framework::policy(service).await?);
+    let reply = service
+        .writer
+        .submit(DbRequest::ConfigWrite(write::Request {
+            authorization: authorization.clone(),
+            generation: service.generation.clone(),
+            key: key.clone(),
+            action: write::Action::Edit(write::Edit {
+                key: format!("providers.{id}"),
+                value: value.clone(),
+                host,
+            }),
+            dry_run,
+        }))
+        .await
+        .map_err(storage_error)?;
+    let DbReply::ConfigWritten(saved) = reply else {
+        return Err(error("internal", "unexpected provider metadata reply"));
+    };
+    if !dry_run
+        && (saved.is_ok()
+            || saved
+                .as_ref()
+                .err()
+                .is_some_and(|error| error.code == "partial"))
+        && (secret_input.is_some() || remove)
+    {
+        service
+            .writer
+            .submit(DbRequest::Secrets(secrets::Request::Change(
+                secrets::Mutation {
+                    authorization,
+                    generation: service.generation.clone(),
+                    key: secrets::metadata_key(key),
+                    id: id.into(),
+                    value: secret_input,
+                    dry_run: false,
+                },
+            )))
+            .await
+            .map_err(|_| {
+                error(
+                    "provider_secret_unavailable",
+                    "provider metadata saved; credential store change is incomplete",
+                )
+            })?;
+    }
+    let mut data = saved?;
+    if dry_run {
+        return Ok((data, None));
+    }
+    if remove {
+        data["removed"] = json!(id);
+    } else {
+        data["provider"] = value.unwrap_or(Value::Null);
+    }
+    Ok((data, None))
+}
+
+#[cfg(test)]
+mod provider_metadata_tests {
+    use super::*;
+    #[test]
+    fn metadata_never_accepts_credential_headers() -> Result<(), ErrorRecord> {
+        let mut invocation = Invocation {command:CommandId::ProvidersAdd,
+            arguments:json!({"id":"example","name":"Example","base_url":"https://example.invalid/v1","wire_api":"responses","model":["manual-model"],"header":["X-Client=example"]}).as_object().cloned().unwrap_or_default(),options:Default::default()};
+        let provider = provider_from_invocation(&invocation)?;
+        assert_eq!(provider.models, ["manual-model"]);
+        for header in [
+            "Authorization=private",
+            "X-Api-Key=private",
+            "Cookie=private",
+            "missing-delimiter",
+        ] {
+            invocation
+                .arguments
+                .insert("header".into(), json!([header]));
+            let failure = provider_from_invocation(&invocation)
+                .err()
+                .ok_or_else(|| error("internal", "credential header accepted"))?;
+            assert!(!failure.message.contains("private"));
+        }
+        invocation
+            .arguments
+            .insert("header".into(), json!(["X-Client=a", "x-client=b"]));
+        assert!(provider_from_invocation(&invocation).is_err());
+        Ok(())
+    }
 }

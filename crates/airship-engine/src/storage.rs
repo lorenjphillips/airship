@@ -389,6 +389,7 @@ fn list_operations(
 }
 
 pub enum DbRequest {
+    Providers(crate::runtimes::providers::Request),
     Secrets(crate::secrets::Request),
     ConfigWrite(crate::config::write::Request),
     Moves(crate::moves::Request),
@@ -420,6 +421,12 @@ pub enum DbRequest {
 }
 
 pub enum DbReply {
+    Providers(
+        std::result::Result<
+            crate::runtimes::providers::Reply,
+            airship_protocol::public::ErrorRecord,
+        >,
+    ),
     Secrets(serde_json::Value),
     ConfigWritten(std::result::Result<serde_json::Value, airship_protocol::public::ErrorRecord>),
     Moves(crate::moves::Reply),
@@ -519,6 +526,7 @@ impl RequestCharge {
         };
         let bytes = 1024
             + match request {
+                DbRequest::Providers(request) => crate::runtimes::providers::bytes(request)?,
                 DbRequest::Secrets(request) => crate::secrets::bytes(request)?,
                 DbRequest::Moves(request) => request.bytes()?,
                 DbRequest::Delivery(request) => request.bytes()?,
@@ -932,6 +940,7 @@ impl Database {
         transaction.execute_batch(crate::units::store::SCHEMA)?;
         transaction.execute_batch(crate::units::move_hooks::SCHEMA)?;
         transaction.execute_batch(crate::config::write::SCHEMA)?;
+        transaction.execute_batch(crate::runtimes::providers::SCHEMA)?;
         transaction.execute_batch(crate::moves::store::SCHEMA)?;
         transaction.execute_batch(crate::framework::jobs::SCHEMA)?;
         transaction.execute_batch(crate::observations::store::SCHEMA)?;
@@ -1032,6 +1041,20 @@ impl Database {
         let reader = &self.readers[self.reader_index];
         self.reader_index = (self.reader_index + 1) % self.readers.len();
         match request {
+            DbRequest::Providers(request) => {
+                let result = (|| {
+                    self.reconcile_commit()?;
+                    self.checkpoint_if_due(4 * 1024 * 1024)?;
+                    crate::runtimes::providers::apply(
+                        &self.connection,
+                        &self.paths,
+                        request,
+                        self.clock.now(),
+                    )
+                    .map(DbReply::Providers)
+                })();
+                reply.send(result);
+            }
             DbRequest::Secrets(request) => {
                 let result = (|| {
                     self.reconcile_commit()?;

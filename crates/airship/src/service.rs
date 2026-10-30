@@ -812,6 +812,8 @@ async fn dispatch_secret(
                 | CommandId::ConfigSet
                 | CommandId::ConfigUnset
                 | CommandId::ConfigPush
+                | CommandId::ProvidersAdd
+                | CommandId::ProvidersRm
         )
     {
         return Err(error(

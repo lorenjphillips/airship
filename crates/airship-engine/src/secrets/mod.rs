@@ -117,6 +117,23 @@ fn read(directory: &File, id: &str) -> storage::Result<Option<SecretInput>> {
         .map_err(|_| storage::Error::InvalidRequest("provider_secret_file"))
 }
 
+pub(crate) fn credential(paths: &Paths, id: &str) -> storage::Result<Option<SecretInput>> {
+    if !valid_id(id) {
+        return Err(storage::Error::InvalidRequest("provider_secret"));
+    }
+    directory(paths, false)?
+        .map(|directory| read(&directory, id))
+        .transpose()
+        .map(Option::flatten)
+}
+
+pub fn metadata_key(key: RequestKey) -> RequestKey {
+    RequestKey {
+        random: hash(format!("providers add:key:{}", key.random).as_bytes())[..32].into(),
+        issued_at: key.issued_at,
+    }
+}
+
 fn write(
     paths: &Paths,
     owner: &OwnerLock,
@@ -214,6 +231,12 @@ pub(crate) fn apply(
     }
     if change.dry_run {
         return Ok(json!({"id":change.id,"dry_run":true}));
+    }
+    let operations: u64 = connection.query_row("SELECT count(*) FROM operations", [], |row| {
+        unsigned(row, 0)
+    })?;
+    if operations >= 180000 {
+        return Err(storage::Error::StoreBusy);
     }
     let operation = format!("op-{}", random_hex(16)?);
     connection.execute("INSERT INTO operations(generation,id,request_key,issued_at,principal_key,payload_hash,payload,kind,phase,outcome,revision,created_at,updated_at,policy_revision) VALUES(?1,?2,?3,?4,?5,?6,?7,'providers key','writing','unknown',1,?8,?8,?9)", params![generation,operation,change.key.random,db(change.key.issued_at)?,change.authorization.principal_key,payload_hash,payload,db(now)?,db(policy)?])?;

@@ -378,6 +378,21 @@ pub(crate) fn apply(
     };
     let payload_hash = hash(payload.as_bytes());
     let existing: Option<(String,String,String,Option<String>)> = connection.query_row("SELECT id,principal_key,payload_hash,result FROM operations WHERE generation=?1 AND request_key=?2", params![request.generation,request.key.random], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?))).optional()?;
+    if existing.is_none()
+        && let Action::Edit(edit) = &request.action
+        && let Some(id) = edit.key.strip_prefix("providers.")
+        && edit.value.is_none()
+    {
+        let in_use: bool = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM units WHERE closed IS NULL AND (json_extract(spec,'$.launch.provider.id')=?1 OR json_extract(spec,'$.launch.provider')=?1))",
+            [id], |row| row.get(0))?;
+        if in_use {
+            return Ok(Err(document::error(
+                "provider_in_use",
+                "provider is used by a managed unit",
+            )));
+        }
+    }
     let prepared = if existing.is_none() {
         let applied: Option<String> = connection
             .query_row(

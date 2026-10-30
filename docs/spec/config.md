@@ -714,7 +714,9 @@ fetches `GET <base_url>/models` and updates the service provider-model cache; ma
 entries survive refreshes. Cached models are ignored if the endpoint URL changes.
 `providers test ID` makes exactly one GET of the same endpoint, without updating
 the model cache or generating tokens. Both use a ten-second timeout, a 2 MiB
-response cap and no redirects, retries or response-body diagnostics. No status,
+response cap and no redirects, retries or response-body diagnostics. Native HTTPS uses
+Rust TLS with the system PEM CA bundle (`/etc/ssl/cert.pem`, then
+`/etc/ssl/certs/ca-certificates.crt`); missing or invalid trust roots fail closed. No status,
 roster read, launch or dry run contacts the provider. Extra headers are nonsecret
 metadata only; authentication uses the host-local key.
 
