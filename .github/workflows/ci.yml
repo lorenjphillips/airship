@@ -100,5 +100,6 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
       - run: swift build -c release
         working-directory: app
-      - run: swift test --skip TerminalClipboardTests
-        working-directory: app
+      - run: app/Tests/check.sh swiftpm --skip TerminalClipboardTests
+      - run: app/Tests/check.sh harnesses
+      - run: ios/Scripts/check.sh

@@ -49,3 +49,7 @@ Docker context with the pinned fixture image already provisioned. Hosted runners
 formatting, linting, unit tests and local installer checks; the contained job also runs the
 Linux legs. Missing containment is a failed prerequisite. Scrub jobs retain the reference
 scanner until its native replacement is implemented, including the release artifact scan.
+
+The Phase A skill snapshot follows the native guide template and catalog without executing
+the candidate. The contained plugin check validates the snapshot against guide output during
+Phase B; guide must support a disposable uninitialized home without starting a service.

@@ -284,7 +284,7 @@ fn plugin(binary: &Path, check: bool) -> io::Result<()> {
     if outputs.len() != 1 {
         return Err(io::Error::other("skill generator output is ambiguous"));
     }
-    let text = fs::read_to_string(&outputs[0])?;
+    let text = format!("{}\n", fs::read_to_string(&outputs[0])?.trim_end());
     if !text.starts_with("---\n") || !text.contains("name: airship\n") {
         return Err(io::Error::other("guide did not produce skill frontmatter"));
     }

@@ -33,7 +33,9 @@ jobs:
       - name: Native bundle installer regressions
         env:
           AIRSHIP_STAGED_APP: ${{ runner.temp }}/app/Airship.app
-        run: cd app && swift test --filter CLIInstallTests
+        run: |
+          app/Tests/check.sh dist
+          app/Tests/check.sh swiftpm --filter CLIInstallTests
       - uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882
         with:
           name: airship-unsigned-dmg
