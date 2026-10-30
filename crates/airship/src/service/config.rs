@@ -220,7 +220,7 @@ pub(super) async fn show(service: &Service, invocation: &Invocation) -> Dispatch
             .map(|v| json!(v))
             .unwrap_or(Value::Null);
         flags["codex"][mode] = other
-            .permission_argv(mode, false)
+            .permission_argv(mode, "tui")
             .map(|v| json!(v))
             .unwrap_or(Value::Null);
     }
