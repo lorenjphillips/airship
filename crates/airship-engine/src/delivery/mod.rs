@@ -247,6 +247,7 @@ pub enum Request {
     Control(controls::Request),
     Mutate(Box<Mutation>),
     Queue(String),
+    TurnToken(String),
     Decisions,
     Arm(String),
     Job(String),
@@ -291,6 +292,7 @@ impl Request {
     pub(crate) fn changes_state(&self) -> bool {
         match self {
             Self::Queue(_)
+            | Self::TurnToken(_)
             | Self::Decisions
             | Self::Job(_)
             | Self::Attempts(_)

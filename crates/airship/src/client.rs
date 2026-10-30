@@ -110,6 +110,12 @@ async fn request_envelope(
     prepare_input(&mut invocation)?;
     let secret_input = provider_input(&invocation, &mut io::stdin().lock())?;
     let waited_decision = invocation.command == CommandId::DecisionsGet;
+    let asked_as = invocation.command == CommandId::Ask
+        && invocation
+            .arguments
+            .get("as_")
+            .and_then(Value::as_str)
+            .is_some_and(|label| !label.is_empty());
     let response_timeout = if waited_decision {
         airship_engine::delivery::wait_duration(invocation.arguments.get("wait"))
             .map_err(service::storage_error)?
@@ -180,6 +186,13 @@ async fn request_envelope(
                     if failure.details.get("inspect").is_none() {
                         failure.details["inspect"] = json!(inspect(accepted.as_ref()));
                     }
+                }
+                if asked_as && envelope.ok && envelope.data["decision"]["asker"]["kind"] == "unit" {
+                    envelope.warnings.push(airship_protocol::public::Warning {
+                        code: "as_ignored".into(),
+                        message: "The inbox unit retains its own decision attribution".into(),
+                        hint: None,
+                    });
                 }
                 return Ok(envelope);
             }

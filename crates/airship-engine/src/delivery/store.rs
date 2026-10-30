@@ -10,6 +10,7 @@ use std::time::Instant;
 
 pub const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS delivery_controls(id TEXT PRIMARY KEY,operation TEXT NOT NULL REFERENCES operations(id),unit TEXT NOT NULL REFERENCES units(id),launch TEXT NOT NULL,session TEXT NOT NULL,kind TEXT NOT NULL,fingerprint TEXT NOT NULL,choice INTEGER,payload TEXT NOT NULL,confirmed INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS delivery_turn_tokens(unit TEXT PRIMARY KEY REFERENCES units(id),token TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS delivery_input_tokens(unit TEXT PRIMARY KEY REFERENCES units(id),token TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS delivery_queues(unit TEXT PRIMARY KEY REFERENCES units(id),revision INTEGER NOT NULL,payload TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS delivery_jobs(operation TEXT PRIMARY KEY REFERENCES operations(id),action TEXT NOT NULL,armed INTEGER NOT NULL DEFAULT 0);
@@ -603,6 +604,9 @@ fn intent(db: &mut Connection, intent: Intent, now: u64) -> Result<Reply> {
         ],
     )?;
     tx.execute("INSERT INTO delivery_input_tokens VALUES(?1,?2) ON CONFLICT(unit) DO UPDATE SET token=excluded.token",params![attempt.fence.unit,attempt.id])?;
+    if attempt.channel != "draft" {
+        tx.execute("INSERT INTO delivery_turn_tokens VALUES(?1,?2) ON CONFLICT(unit) DO UPDATE SET token=excluded.token", params![attempt.fence.unit,attempt.id])?;
+    }
     for id in &attempt.decisions {
         tx.execute(
             "INSERT INTO delivery_links VALUES(?1,?2)",
@@ -664,7 +668,7 @@ fn confirm(db: &mut Connection, evidence: Evidence, now: u64) -> Result<Reply> {
         .optional()?;
     let token = evidence.token.as_ref() == Some(&attempt.id)
         && latest.as_ref() == Some(&attempt.id)
-        && (attempt.channel == "terminal" || attempt.channel == "draft");
+        && matches!(attempt.channel.as_str(), "terminal" | "tick" | "draft");
     if attempt.confirmed
         || !current
         || evidence.unit != attempt.fence.unit
@@ -728,7 +732,7 @@ fn confirm(db: &mut Connection, evidence: Evidence, now: u64) -> Result<Reply> {
                 integer(now)?
             ],
         )?;
-        tx.execute("DELETE FROM delivery_receipts WHERE unit=?1 AND session=?2 AND rowid NOT IN (SELECT rowid FROM delivery_receipts WHERE unit=?1 AND session=?2 ORDER BY rowid DESC LIMIT 200)",params![attempt.fence.unit,attempt.fence.session])?;
+        tx.execute("DELETE FROM delivery_receipts WHERE rowid NOT IN (SELECT rowid FROM delivery_receipts ORDER BY rowid DESC LIMIT 200)",[])?;
     }
     event(&tx, "delivery.confirmed", &attempt.id, 2, now)?;
     tx.commit()?;
@@ -746,6 +750,16 @@ pub fn apply(db: &mut Connection, request: Request, now: u64) -> Result<Reply> {
             ))
         }
         Request::Queue(unit) => Ok(Reply::Queue(queue(db, &unit)?)),
+        Request::TurnToken(unit) => {
+            let token: Option<String> = db
+                .query_row(
+                    "SELECT token FROM delivery_turn_tokens WHERE unit=?1",
+                    [unit],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            Ok(Reply::Result(json!(token)))
+        }
         Request::Decisions => Ok(Reply::Decisions(decisions(db)?)),
         Request::Intent(intent) => intent_fn(db, *intent, now),
         Request::Confirm(evidence) => confirm(db, *evidence, now),
@@ -755,7 +769,9 @@ pub fn apply(db: &mut Connection, request: Request, now: u64) -> Result<Reply> {
             if !valid {
                 return Err(Error::RevisionChanged);
             }
-            tx.execute("INSERT INTO delivery_input_tokens VALUES(?1,?2) ON CONFLICT(unit) DO UPDATE SET token=excluded.token",params![fence.unit,format!("native-{}",random_hex(16)?)])?;
+            let token = format!("native-{}", random_hex(16)?);
+            tx.execute("INSERT INTO delivery_input_tokens VALUES(?1,?2) ON CONFLICT(unit) DO UPDATE SET token=excluded.token",params![fence.unit,token])?;
+            tx.execute("INSERT INTO delivery_turn_tokens VALUES(?1,?2) ON CONFLICT(unit) DO UPDATE SET token=excluded.token",params![fence.unit,token])?;
             event(&tx, "delivery.native_input", &fence.unit, 1, now)?;
             tx.commit()?;
             Ok(Reply::Updated(true))
@@ -858,7 +874,7 @@ pub fn apply(db: &mut Connection, request: Request, now: u64) -> Result<Reply> {
                     != Some(&code)
             {
                 message.error = Some(
-                    json!({"kind":"usage","code":code,"message":"Queued attachment validation failed; cancel and reattach the source","hint":null,"details":{}}),
+                    json!({"kind":"usage","code":code,"message":"Queued attachment validation failed; cancel and reattach the source","hint":"Cancel this queue entry and reattach the file after correcting its source, type, range, or size.","details":{}}),
                 );
                 changed = true;
             }

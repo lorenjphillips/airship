@@ -30,6 +30,24 @@ pub fn read(
     if !metadata.is_file() {
         return Err(Error::DeliveryCode("invalid_value"));
     }
+    if metadata.len() > 64 * 1024 * 1024 {
+        return Err(Error::StoreBusy);
+    }
+    if path.extension().is_some_and(|extension| extension == "zst") {
+        return Ok(Snapshot {
+            events: vec![
+                json!({"id":hash(format!("{session}\0compressed").as_bytes()),"kind":"notice","ts":0.0,"text":"Compressed history is unavailable without a supported decoder.","truncated":false}),
+            ],
+            scope: hash(format!("{session}\0{}\0{}", metadata.dev(), metadata.ino()).as_bytes()),
+            source: super::Source {
+                path: path.display().to_string(),
+                device: metadata.dev(),
+                inode: metadata.ino(),
+                offset: metadata.len(),
+            },
+            offsets: BTreeMap::new(),
+        });
+    }
     let mut reader = BufReader::new(file.take(64 * 1024 * 1024 + 1));
     let deadline = Instant::now() + Duration::from_secs(2);
     let mut offset = 0u64;
@@ -89,7 +107,7 @@ pub fn read(
             path: path.display().to_string(),
             device: metadata.dev(),
             inode: metadata.ino(),
-            offset: 0,
+            offset: after.len(),
         },
         scope: hash(
             format!("{session}\0{}\0{}\0{first}", metadata.dev(), metadata.ino()).as_bytes(),
@@ -148,14 +166,26 @@ pub fn page(
         return Err(Error::DeliveryCode("bad_args"));
     }
     let Snapshot {
-        mut events, scope, ..
+        mut events,
+        scope,
+        source,
+        ..
     } = snapshot;
     let mut end = events.len();
     if !before.is_empty() {
         let prefix = format!("{scope}:");
-        let id = before
+        let token = before
             .strip_prefix(&prefix)
             .ok_or(Error::DeliveryCode("invalid_value"))?;
+        let (length, id) = token
+            .split_once(':')
+            .ok_or(Error::DeliveryCode("invalid_value"))?;
+        let length = length
+            .parse::<u64>()
+            .map_err(|_| Error::DeliveryCode("invalid_value"))?;
+        if length > source.offset {
+            return Err(Error::DeliveryCode("invalid_value"));
+        }
         end = events
             .iter()
             .position(|event| event["id"] == id)
@@ -173,19 +203,20 @@ pub fn page(
             end = index + 1;
         } else {
             start = index.saturating_sub(tail / 2);
-            end = (start + tail).min(events.len());
+            end = start.saturating_add(tail).min(events.len());
         }
     }
     let before = (start > 0).then(|| {
         format!(
-            "{scope}:{}",
+            "{scope}:{}:{}",
+            source.offset,
             events[start]["id"].as_str().unwrap_or_default()
         )
     });
     let cursor = events
         .get(end.saturating_sub(1))
         .and_then(|event| event["id"].as_str())
-        .map(|id| format!("{scope}:{id}"));
+        .map(|id| format!("{scope}:{}:{id}", source.offset));
     events.truncate(end);
     events.drain(..start);
     for event in &mut events {
@@ -253,5 +284,48 @@ mod tests {
             Some(70000)
         );
         assert_eq!(full["truncated"], false);
+    }
+    #[test]
+    fn native_reads_page_beyond_observation_window_and_recover_full_text() -> Result<()> {
+        use std::io::Write;
+        let root = std::env::temp_dir().join(format!(
+            "airship-delivery-transcript-{}",
+            crate::operations::random_hex(16)?
+        ));
+        std::fs::create_dir(&root)?;
+        let result = (|| -> Result<()> {
+            let path = root.join("session.jsonl");
+            let mut file = File::create(&path)?;
+            let session = "12345678-1234-4234-8234-123456789abc";
+            for index in 0..1100 {
+                serde_json::to_writer(
+                    &mut file,
+                    &json!({"type":"user","sessionId":session,"uuid":index.to_string(),"timestamp":"2026-01-01T00:00:00Z","message":{"content":[{"type":"text","text":if index==1099 {"é".repeat(9000)} else {format!("native {index}")}}]}}),
+                )?;
+                file.write_all(b"\n")?;
+            }
+            file.sync_all()?;
+            let snapshot = crate::runtimes::ReadAdapter::Claude.read_transcript(&path, session)?;
+            assert_eq!(snapshot.events.len(), 1100);
+            let last = snapshot.events[1099]["id"]
+                .as_str()
+                .ok_or(Error::NotFound)?
+                .to_owned();
+            let full = page(snapshot, 1, "", &last, "")?;
+            assert_eq!(
+                full["events"][0]["text"].as_str().map(str::len),
+                Some(18000)
+            );
+            let snapshot = crate::runtimes::ReadAdapter::Claude.read_transcript(&path, session)?;
+            let tail = page(snapshot, 1, "", "", "")?;
+            assert_eq!(
+                tail["events"][0]["text"].as_str().map(str::len),
+                Some(16384)
+            );
+            assert_eq!(tail["events"][0]["truncated"], true);
+            Ok(())
+        })();
+        std::fs::remove_dir_all(root)?;
+        result
     }
 }

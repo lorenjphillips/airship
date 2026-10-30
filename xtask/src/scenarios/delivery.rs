@@ -819,7 +819,204 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
         polled["decision"]["delivered_via"] == "poll",
         "external polling receipt missing",
     )?;
+    let batch = cli(
+        executable,
+        &[
+            "ask",
+            "--as",
+            "batch",
+            "--question",
+            "Batch?",
+            "--rec",
+            "Keep recommendation",
+        ],
+    )?;
+    let batch_id = batch["decision"]["id"]
+        .as_str()
+        .ok_or_else(|| io::Error::other("batch id"))?;
+    let mixed = envelope(
+        executable,
+        &[
+            "answer",
+            "--accept-all",
+            "--ids",
+            &format!("{batch_id},d-000000000000"),
+            "--operator",
+        ],
+    )?;
+    require(
+        mixed["error"]["code"] == "partial"
+            && mixed["data"]["answered"] == json!([batch_id])
+            && mixed["data"]["skipped"][0]["id"] == "d-000000000000",
+        "batch partial result lost successful ids",
+    )?;
+    let retained = cli(
+        executable,
+        &[
+            "transcript",
+            "fixture",
+            "--session",
+            "12345678-1234-4234-8234-123456789abc",
+            "--tail",
+            "1",
+        ],
+    )?;
+    require(
+        retained["events"].as_array().map(Vec::len) == Some(1),
+        "stopped retained transcript unavailable",
+    )?;
+    control_scenario(root, executable)?;
     fs::write(root.join("delivery-passed"), "passed")?;
     println!("delivery executable scenario passed");
+    Ok(())
+}
+
+fn control_scenario(root: &Path, executable: &Path) -> io::Result<()> {
+    let fake = executable
+        .parent()
+        .ok_or_else(|| io::Error::other("fixture binary directory"))?
+        .join("airship-fake-runtime");
+    let directory = root.join("control-tui");
+    let shim = root.join("bin/claude");
+    fs::write(
+        &shim,
+        format!(
+            "#!/bin/sh\nAIRSHIP_STUB_UNIT_DIR={} exec {} _stub-tui --emulate claude \"$@\"\n",
+            quote(&directory),
+            quote(&fake)
+        ),
+    )?;
+    fs::set_permissions(&shim, fs::Permissions::from_mode(0o700))?;
+    cli(
+        executable,
+        &[
+            "start",
+            "controls",
+            "--runtime",
+            "claude",
+            "--cwd",
+            root.to_str()
+                .ok_or_else(|| io::Error::other("fixture cwd"))?,
+            "--prompt",
+            "@dialog permission",
+        ],
+    )?;
+    let dialog = wait(|| {
+        let value = cli(executable, &["dialog", "controls"])?;
+        Ok(value["blocked"]["fingerprint"].is_string().then_some(value))
+    })?;
+    require(
+        dialog["screen_tail"]
+            .as_str()
+            .is_some_and(|tail| tail.chars().count() <= 4000),
+        "dialog diagnostic tail missing or oversized",
+    )?;
+    let fingerprint = dialog["blocked"]["fingerprint"]
+        .as_str()
+        .ok_or_else(|| io::Error::other("dialog fingerprint"))?;
+    let stale = envelope(
+        executable,
+        &[
+            "dialog",
+            "controls",
+            "--choose",
+            "2",
+            "--fingerprint",
+            "stale",
+            "--operator",
+        ],
+    )?;
+    require(
+        stale["error"]["code"] == "dialog_changed",
+        "dialog accepted stale fingerprint",
+    )?;
+    let dry = cli(
+        executable,
+        &[
+            "dialog",
+            "controls",
+            "--choose",
+            "2",
+            "--fingerprint",
+            fingerprint,
+            "--operator",
+            "--dry-run",
+        ],
+    )?;
+    require(dry["dry_run"] == true, "dialog dry run not validated")?;
+    let chosen = cli(
+        executable,
+        &[
+            "dialog",
+            "controls",
+            "--choose",
+            "2",
+            "--fingerprint",
+            fingerprint,
+            "--operator",
+        ],
+    )?;
+    require(
+        chosen["result"] == "chosen",
+        "dialog did not confirm selection",
+    )?;
+    cli(
+        executable,
+        &[
+            "dialog",
+            "controls",
+            "--choose",
+            "2",
+            "--fingerprint",
+            fingerprint,
+            "--operator",
+        ],
+    )?;
+    let state: Value = serde_json::from_slice(&fs::read(directory.join("stub-state.json"))?)?;
+    require(
+        state["choices"].as_array().map(Vec::len) == Some(1) && state["choices"][0]["choice"] == 2,
+        "dialog retry repeated input or chose wrong row",
+    )?;
+    for _ in 0..2 {
+        wait(|| {
+            let shown = cli(executable, &["show", "controls"])?;
+            Ok((shown["unit"]["activity"] == "idle"
+                && shown["unit"]["observation_complete"] == true)
+                .then_some(()))
+        })?;
+        cli(executable, &["send", "controls", "--text", "@busy 20"])?;
+        wait(|| {
+            let shown = cli(executable, &["show", "controls"])?;
+            Ok((shown["unit"]["activity"] == "working").then_some(()))
+        })?;
+        let interrupted = cli(executable, &["interrupt", "controls"])?;
+        require(
+            interrupted["result"] == "interrupted",
+            "interrupt could not handle a new turn",
+        )?;
+    }
+    wait(|| {
+        let shown = cli(executable, &["show", "controls"])?;
+        Ok(
+            (shown["unit"]["activity"] == "idle" && shown["unit"]["observation_complete"] == true)
+                .then_some(()),
+        )
+    })?;
+    let drafted = cli(
+        executable,
+        &["send", "controls", "--draft", "--text", "draft-body"],
+    )?;
+    require(
+        drafted["result"] == "drafted",
+        "draft paste was submitted or not confirmed",
+    )?;
+    let blocked = envelope(executable, &["send", "controls", "--text", "must wait"])?;
+    require(
+        blocked["error"]["code"] == "draft_in_input",
+        "send overwrote draft",
+    )?;
+    let state: Value = serde_json::from_slice(&fs::read(directory.join("stub-state.json"))?)?;
+    require(state["received"] == 3, "draft submitted a native turn")?;
+    cli(executable, &["stop", "controls"])?;
     Ok(())
 }

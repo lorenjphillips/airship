@@ -10,6 +10,79 @@ use std::{
 };
 
 impl ReadAdapter {
+    pub fn retained_transcript(
+        self,
+        config: &Path,
+        cwd: &Path,
+        session: &str,
+    ) -> crate::storage::Result<Option<std::path::PathBuf>> {
+        let valid = match self {
+            Self::Claude => claude::session::valid_id(session),
+            Self::Codex => codex::session::valid_id(session),
+        };
+        if !valid {
+            return Err(crate::storage::Error::DeliveryCode("invalid_value"));
+        }
+        match self {
+            Self::Claude => Ok(claude::session::transcript(config, session, cwd, None)),
+            Self::Codex => {
+                let deadline = std::time::Instant::now() + Duration::from_millis(250);
+                let mut remaining = 50_000usize;
+                let mut directories = vec![config.join("sessions")];
+                let mut found = None;
+                while let Some(directory) = directories.pop() {
+                    let entries = match std::fs::read_dir(&directory) {
+                        Ok(entries) => entries,
+                        Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => continue,
+                        Err(failure) => return Err(failure.into()),
+                    };
+                    for entry in entries {
+                        if remaining == 0 || std::time::Instant::now() >= deadline {
+                            return Err(crate::storage::Error::StoreBusy);
+                        }
+                        remaining -= 1;
+                        let entry = entry?;
+                        let kind = entry.file_type()?;
+                        if kind.is_symlink() {
+                            continue;
+                        }
+                        if kind.is_dir() {
+                            directories.push(entry.path());
+                            continue;
+                        }
+                        if !kind.is_file()
+                            || !entry
+                                .file_name()
+                                .to_str()
+                                .is_some_and(|name| name.contains(session))
+                        {
+                            continue;
+                        }
+                        let path = entry.path();
+                        let Some(metadata) = codex::session::metadata(&path) else {
+                            continue;
+                        };
+                        if metadata["id"].as_str() != Some(session) {
+                            continue;
+                        }
+                        if !path.extension().is_some_and(|extension| extension == "zst")
+                            && metadata["cwd"]
+                                .as_str()
+                                .and_then(|path| Path::new(path).canonicalize().ok())
+                                != cwd.canonicalize().ok()
+                        {
+                            continue;
+                        }
+                        if found.is_some() {
+                            return Err(crate::storage::Error::DeliveryCode("invalid_value"));
+                        }
+                        found = Some(path);
+                    }
+                }
+                Ok(found)
+            }
+        }
+    }
     pub fn read_transcript(
         self,
         path: &Path,

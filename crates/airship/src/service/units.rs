@@ -829,7 +829,10 @@ pub async fn dispatch(
                     spec[key] = value.clone();
                 }
                 let status = service.status().await?;
-                let decisions:Vec<_>=status.decisions.iter().filter(|decision|matches!(&decision.input.asker,Asker::Unit {unit:asker} if asker==&unit.id || asker==&unit.name)).map(public_decision).collect();
+                let mut decisions = Vec::new();
+                for decision in status.decisions.iter().filter(|decision| matches!(&decision.input.asker,Asker::Unit {unit:asker} if asker==&unit.id || asker==&unit.name)) {
+                    decisions.push(super::delivery::public_decision(service, decision).await?);
+                }
                 json!({"unit":observed[&unit.id],"exit":observed[&unit.id]["exit"],"finished":observed[&unit.id]["finished"],"spec":spec,"decisions":decisions,"exec":{},"result":null,"paths":{"unit_dir":dir,"state":context.launcher.paths.database(),"handoff":dir.join("handoff.md"),"log":dir.join("log")},"history":snapshot.history.iter().filter(|row|row.record["name"]==name).take(5).map(|row|&row.record).collect::<Vec<_>>()})
             }
             CommandId::HistoryLs => {

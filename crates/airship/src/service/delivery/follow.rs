@@ -92,7 +92,15 @@ pub(super) async fn run(home: &Path, mut invocation: Invocation) -> Result<Value
             )?;
             return Ok(Value::Null);
         }
-        let reset = !scope(&data).is_empty() && scope(&next) != scope(&data);
+        let length = |data: &Value| {
+            data["cursor"]
+                .as_str()
+                .and_then(|cursor| cursor.split(':').nth(1))
+                .and_then(|length| length.parse::<u64>().ok())
+                .unwrap_or(0)
+        };
+        let reset = !scope(&data).is_empty()
+            && (scope(&next) != scope(&data) || length(&next) < length(&data));
         if reset {
             if !emit(
                 &next,

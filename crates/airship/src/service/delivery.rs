@@ -328,14 +328,14 @@ pub async fn dispatch(
         .filter(|tail| *tail > 0)
         .ok_or_else(|| error("invalid_value", "tail must be positive"))?;
         let requested = text(invocation, "session");
-        if !requested.is_empty() && Some(requested) != unit.session_id.as_deref() {
-            return Err(ErrorRecord::not_implemented(
-                "retained session transcript discovery",
-            ));
-        }
+        let selected_session = if requested.is_empty() {
+            unit.session_id.clone()
+        } else {
+            Some(requested.to_owned())
+        };
         let projection = observations::projection(service, &unit).await?;
-        let base = json!({"unit":unit.name,"host":service.host,"runtime":unit.spec.runtime,"session_id":unit.session_id,"events":[],"before":null,"cursor":null});
-        let Some(session) = unit.session_id.as_ref() else {
+        let base = json!({"unit":unit.name,"host":service.host,"runtime":unit.spec.runtime,"session_id":selected_session,"events":[],"before":null,"cursor":null});
+        let Some(session) = selected_session.as_ref() else {
             let mut value = base;
             value["reason"] = json!("session_unknown");
             return Ok((value, None));
@@ -345,18 +345,29 @@ pub async fn dispatch(
             value["reason"] = json!("runtime_unsupported");
             return Ok((value, None));
         };
-        let Some(source) = source(&projection) else {
-            let mut value = base;
-            value["reason"] = json!("transcript_missing");
-            return Ok((value, None));
-        };
+        let observed = (selected_session == unit.session_id)
+            .then(|| source(&projection))
+            .flatten()
+            .map(|source| std::path::PathBuf::from(source.path));
+        let config = adapter.config_home(&unit.spec.launch.env);
+        let cwd = std::path::PathBuf::from(&unit.spec.cwd);
         let saved_session = session.clone();
-        let mut snapshot = tokio::task::spawn_blocking(move || {
-            adapter.read_transcript(Path::new(&source.path), &saved_session)
+        let snapshot = tokio::task::spawn_blocking(move || -> storage::Result<_> {
+            let path = match observed {
+                Some(path) => Some(path),
+                None => adapter.retained_transcript(&config, &cwd, &saved_session)?,
+            };
+            path.map(|path| adapter.read_transcript(&path, &saved_session))
+                .transpose()
         })
         .await
         .map_err(|_| error("internal", "transcript reader failed"))?
         .map_err(storage_error)?;
+        let Some(mut snapshot) = snapshot else {
+            let mut value = base;
+            value["reason"] = json!("transcript_missing");
+            return Ok((value, None));
+        };
         let Reply::Receipts(receipts) = request(
             service,
             Request::Receipts {
@@ -627,7 +638,19 @@ pub async fn dispatch(
                         choice: number(invocation, "choose").map(|choice| choice as usize),
                         fingerprint: Some(text(invocation, "fingerprint").into()),
                     };
-                    return admit(service, caller, action, key, dry_run).await;
+                    return admit(
+                        service,
+                        caller,
+                        action,
+                        key,
+                        dry_run,
+                        invocation
+                            .options
+                            .get("client")
+                            .and_then(Value::as_str)
+                            .unwrap_or("cli"),
+                    )
+                    .await;
                 } else {
                     return Err(error(
                         "dialog_closed",
@@ -730,7 +753,19 @@ pub async fn dispatch(
         _ => return Err(error("bad_args", "unsupported delivery command")),
     };
     let key = key.ok_or_else(|| error("invalid_value", "request key required"))?;
-    admit(service, caller, action, key, dry_run).await
+    admit(
+        service,
+        caller,
+        action,
+        key,
+        dry_run,
+        invocation
+            .options
+            .get("client")
+            .and_then(Value::as_str)
+            .unwrap_or("cli"),
+    )
+    .await
 }
 async fn admit(
     service: &Service,
@@ -738,6 +773,7 @@ async fn admit(
     action: Action,
     key: airship_protocol::ipc::RequestKey,
     dry_run: bool,
+    client: &str,
 ) -> DispatchResult {
     let operator = matches!(
         action,
@@ -759,7 +795,7 @@ async fn admit(
                 Principal::External { origin_host, .. } => origin_host,
                 _ => &service.host,
             };
-            Some(json!({"kind":"operator","client":"cli","host":host}))
+            Some(json!({"kind":"operator","client":client,"host":host}))
         } else {
             None
         },
@@ -954,7 +990,11 @@ pub async fn run_job(service: &Service, operation: &str) -> Result<Value, ErrorR
                 result["reason"] = json!(
                     gate(service, &unit)
                         .await
-                        .map(|(reason, _)| reason)
+                        .map(|(reason, _)| if reason.is_empty() {
+                            "busy".into()
+                        } else {
+                            reason
+                        })
                         .unwrap_or_else(|failure| failure.code)
                 );
             }
@@ -1038,7 +1078,7 @@ pub async fn hook(
         let pending = attempts(service, &unit.id).await?;
         if let Some(attempt) = pending.last().filter(|attempt| {
             attempt.attachments.is_empty()
-                && attempt.channel == "terminal"
+                && matches!(attempt.channel.as_str(), "terminal" | "tick")
                 && payload["prompt"].as_str() == Some(&attempt.text)
         }) {
             request(
@@ -1154,11 +1194,14 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
         .iter()
         .filter(|unit| unit.closed.is_none() && unit.phase == "live")
     {
-        flush(service, unit).await?;
+        flush_channel(service, unit, "tick").await?;
     }
     Ok(())
 }
 pub async fn flush(service: &Service, unit: &Unit) -> Result<(), ErrorRecord> {
+    flush_channel(service, unit, "terminal").await
+}
+async fn flush_channel(service: &Service, unit: &Unit, channel: &str) -> Result<(), ErrorRecord> {
     let Some(context) = &service.units else {
         return Ok(());
     };
@@ -1175,7 +1218,7 @@ pub async fn flush(service: &Service, unit: &Unit) -> Result<(), ErrorRecord> {
         return Ok(());
     }
     let attempt = if let Some(attempt) =
-        make_intent(service, &unit, &projection, "terminal", None, None, vec![]).await?
+        make_intent(service, &unit, &projection, channel, None, None, vec![]).await?
     {
         attempt
     } else {
@@ -1220,7 +1263,7 @@ pub async fn flush(service: &Service, unit: &Unit) -> Result<(), ErrorRecord> {
             service,
             &unit,
             &projection,
-            if message.draft { "draft" } else { "terminal" },
+            if message.draft { "draft" } else { channel },
             Some(message.id.clone()),
             Some(native),
             snapshots,
@@ -1241,23 +1284,36 @@ pub async fn flush(service: &Service, unit: &Unit) -> Result<(), ErrorRecord> {
         .iter()
         .any(|message| Some(&message.id) == attempt.message.as_ref() && message.draft);
     let writer = service.writer.clone();
-    let _result=tokio::task::spawn_blocking(move ||->Result<(),ErrorRecord>{
-        let process=proof.process.managed().map_err(storage_error)?.process;
-        let owned=server.own(&proof.pane,&saved.name,&proof.fence.launch,process).map_err(|_|error("not_running","input identity changed"))?;
-        let check=||{
+    let _result = tokio::task::spawn_blocking(move || -> Result<(), ErrorRecord> {
+        use airship_engine::host::tmux::Error::GateClosed;
+        use airship_engine::observations::{Reply as ObservationReply, Request as ObservationRequest};
+        let process = proof.process.managed().map_err(storage_error)?.process;
+        let owned = server.own(&proof.pane, &saved.name, &proof.fence.launch, process)
+            .map_err(|_| error("not_running", "input identity changed"))?;
+        let check = |pasted: bool| {
             if proof.message.is_some() {
-                let storage::DbReply::Delivery(Reply::Decisions(decisions))=writer.submit_blocking(storage::DbRequest::Delivery(Request::Decisions)).map_err(|_|airship_engine::host::tmux::Error::GateClosed)? else {return Err(airship_engine::host::tmux::Error::GateClosed);};
-                if decisions.iter().any(|decision|decision.status=="answered"&&!decision.delivered&&matches!(&decision.input.asker,Asker::Unit{unit} if unit==&proof.fence.unit)) {return Err(airship_engine::host::tmux::Error::GateClosed);}
+                let storage::DbReply::Delivery(Reply::Decisions(decisions)) = writer.submit_blocking(
+                    storage::DbRequest::Delivery(Request::Decisions)).map_err(|_| GateClosed)? else { return Err(GateClosed); };
+                if decisions.iter().any(|decision| decision.status == "answered" && !decision.delivered
+                    && matches!(&decision.input.asker, Asker::Unit { unit } if unit == &proof.fence.unit)) { return Err(GateClosed); }
             }
-            let frame=server.read().capture(&proof.pane,120,false)?;
-            let mut observed:Observation=serde_json::from_value(projection.data["observation"].clone()).map_err(|_|airship_engine::host::tmux::Error::GateClosed)?;
-            adapter.delivery_screen(&frame,&mut observed,now() as i64);
-            if delivery::ready(true,&saved.phase,true,&observed).is_empty(){Ok(())}else{Err(airship_engine::host::tmux::Error::GateClosed)}
+            let storage::DbReply::Observations(ObservationReply::Projection(Some(latest))) = writer.submit_blocking(
+                storage::DbRequest::Observations(ObservationRequest::Read(proof.fence.unit.clone()))).map_err(|_| GateClosed)? else { return Err(GateClosed); };
+            if latest.fence.launch != proof.fence.launch || latest.fence.session != proof.fence.session
+                || latest.data["complete"] != true || latest.data["continuation"] == true || latest.data["reconciliation"] == true { return Err(GateClosed); }
+            let frame = server.read().capture(&proof.pane, 120, false)?;
+            let mut observed: Observation = serde_json::from_value(latest.data["observation"].clone()).map_err(|_| GateClosed)?;
+            adapter.delivery_screen(&frame, &mut observed, now() as i64);
+            if pasted { observed.draft.clear(); }
+            if delivery::ready(true, &saved.phase, true, &observed).is_empty() && adapter.ready(&observed, &latest.data) { Ok(()) }
+            else { Err(GateClosed) }
         };
-        server.send_literal(&owned,&proof.text,check).map_err(|_|error("not_submitted","input outcome unknown"))?;
+        server.send_literal(&owned, &proof.text, || check(false))
+            .map_err(|_| error("not_submitted", "input outcome unknown"))?;
+        std::thread::sleep(adapter.delivery_delay());
         if !draft {
-            std::thread::sleep(adapter.delivery_delay());
-            server.send_key(&owned,"Enter",||Ok(())).map_err(|_|error("not_submitted","submit outcome unknown"))?;
+            server.send_key(&owned, "Enter", || check(true))
+                .map_err(|_| error("not_submitted", "submit outcome unknown"))?;
         }
         Ok(())
     }).await;
@@ -1351,7 +1407,7 @@ async fn run_control(
         .units
         .as_ref()
         .ok_or_else(|| error("not_running", "unit context unavailable"))?;
-    let _guard = context.gate.lock().await;
+    let mut guard = Some(context.gate.lock().await);
     let unit = find_unit(service, &unit.id).await?;
     let Reply::Result(prior) = request(
         service,
@@ -1409,6 +1465,9 @@ async fn run_control(
         last = Some(prior);
     }
     for _ in 0..32 {
+        if guard.is_none() {
+            guard = Some(context.gate.lock().await);
+        }
         let (root, frame, observation) = control_frame(service, &unit).await?;
         if kind == "dialog" {
             let Some(blocked) = observation.blocked.as_ref() else {
@@ -1557,6 +1616,7 @@ async fn run_control(
                 })
         })
         .await;
+        drop(guard.take());
         if step.key == "Enter" || step.key == "Escape" {
             let until = if step.key == "Enter" {
                 tokio::time::Instant::now() + Duration::from_secs(3)
@@ -1626,6 +1686,18 @@ async fn confirm_control(
 }
 
 async fn interrupt_fingerprint(service: &Service, unit: &Unit) -> Result<String, ErrorRecord> {
+    let Reply::Result(token) = request(service, Request::TurnToken(unit.id.clone())).await? else {
+        return Err(error("internal", "interrupt turn token reply"));
+    };
+    if !token.is_null() {
+        return delivery::interrupt_fingerprint(
+            &unit.launch_id,
+            unit.session_id.as_deref(),
+            None,
+            &token,
+        )
+        .map_err(storage_error);
+    }
     let projection = observations::projection(service, unit).await?;
     let airship_engine::observations::Reply::Events(events) =
         airship_engine::observations::request(
@@ -1669,4 +1741,25 @@ pub(super) fn failure_envelope(command: &str, host: &str, failure: ErrorRecord) 
     let mut envelope = Envelope::failure(command, host, failure);
     envelope.data = data;
     envelope
+}
+
+pub(super) async fn host_status(
+    service: &Service,
+    status: &Status,
+    brief: bool,
+) -> Result<Value, ErrorRecord> {
+    let mut data = super::host_status(status, brief);
+    if !brief {
+        let mut attention = Vec::new();
+        for decision in &status.decisions {
+            if matches!(
+                decision.status.as_str(),
+                "open" | "moving" | "delivery_unknown"
+            ) {
+                attention.push(public_decision(service, decision).await?);
+            }
+        }
+        data["decisions"] = json!(attention);
+    }
+    Ok(data)
 }

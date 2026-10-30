@@ -643,7 +643,9 @@ async fn connection(mut stream: UnixStream, service: Arc<Service>) -> io::Result
                                         entity_id: service.host.clone(),
                                         revision: status.cursor.seq,
                                         event_type: "refresh".into(),
-                                        data: host_status(&status, false),
+                                        data: delivery::host_status(&service, &status, false)
+                                            .await
+                                            .map_err(|failure| io::Error::other(failure.message))?,
                                     },
                                 )
                                 .await?;
@@ -663,10 +665,18 @@ async fn connection(mut stream: UnixStream, service: Arc<Service>) -> io::Result
                         watermark: cursor(watermark),
                     },
                     Frame::SnapshotChunk(decisions) => {
+                        let mut values = Vec::new();
+                        for decision in decisions {
+                            values.push(
+                                delivery::public_decision(&service, &decision)
+                                    .await
+                                    .map_err(|failure| io::Error::other(failure.message))?,
+                            );
+                        }
                         let message = Message::SnapshotChunk {
                             id: id.clone(),
                             chunk_index: index,
-                            data: json!(decisions.iter().map(public_decision).collect::<Vec<_>>()),
+                            data: json!(values),
                         };
                         index += 1;
                         message
@@ -696,7 +706,9 @@ async fn connection(mut stream: UnixStream, service: Arc<Service>) -> io::Result
                             entity_id: event.entity_id.clone(),
                             revision: event.revision,
                             event_type: event.kind.clone(),
-                            data: host_status(&status, false),
+                            data: delivery::host_status(&service, &status, false)
+                                .await
+                                .map_err(|failure| io::Error::other(failure.message))?,
                         }
                     }
                     Frame::ResyncRequired => Message::ResyncRequired {
@@ -1464,7 +1476,7 @@ async fn dispatch_secret(
         }
         CommandId::Status => {
             let status = service.status().await?;
-            json!({"hosts": [host_status(&status, flag(invocation, "brief"))]})
+            json!({"hosts": [delivery::host_status(service, &status, flag(invocation, "brief")).await?]})
         }
         CommandId::Whoami => public_whoami(caller, &service.host)?,
         CommandId::Guide => server_cmds::guide(service, caller, invocation)?,

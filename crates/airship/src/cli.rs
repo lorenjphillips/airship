@@ -929,6 +929,9 @@ pub fn invocation(spec: &CommandSpec, matches: &ArgMatches) -> airship_protocol:
     }
     let mut options = serde_json::Map::new();
     options.insert("dry_run".into(), json!(bool_arg(matches, "dry_run")));
+    if std::env::var("AIRSHIP_CLIENT").as_deref() == Ok("app") {
+        options.insert("client".into(), json!("app"));
+    }
     if let Some(host) = strings(matches, "host").first() {
         options.insert("host".into(), json!(host));
     }
@@ -954,6 +957,7 @@ pub fn validate_invocation(
     }
     for key in invocation.options.keys() {
         if !["dry_run", "host"].contains(&key.as_str())
+            && !(key == "client" && matches!(invocation.options[key].as_str(), Some("app" | "cli")))
             && !(invocation.command == CommandId::Hook
                 && ((key == "stdin" && invocation.options[key].is_object())
                     || (["unit_hint", "launch_hint"].contains(&key.as_str())
@@ -1019,6 +1023,10 @@ pub fn validate_invocation(
         .map_err(|e| ErrorRecord::usage(e.to_string()))?;
     validate_globals(spec, &matches)?;
     let mut checked = self::invocation(spec, &matches);
+    checked.options.remove("client");
+    if let Some(client) = invocation.options.get("client") {
+        checked.options.insert("client".into(), client.clone());
+    }
     if invocation.command == CommandId::Hook {
         for key in ["stdin", "unit_hint", "launch_hint"] {
             if let Some(value) = invocation.options.get(key) {
