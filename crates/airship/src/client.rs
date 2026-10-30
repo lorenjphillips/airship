@@ -107,7 +107,81 @@ pub(crate) async fn request_envelope(
     home: &Path,
     invocation: Invocation,
 ) -> Result<airship_protocol::public::Envelope, ErrorRecord> {
+    if invocation.command == CommandId::MoveWait {
+        return poll_move(home, invocation).await;
+    }
     request_envelope_key(home, invocation, None, true).await
+}
+
+async fn poll_move(
+    home: &Path,
+    mut invocation: Invocation,
+) -> Result<airship_protocol::public::Envelope, ErrorRecord> {
+    let timeout = airship_engine::delivery::wait_duration(invocation.arguments.get("timeout"))
+        .map_err(service::storage_error)?;
+    let timeout = if timeout.is_zero() {
+        Duration::from_secs(120)
+    } else {
+        timeout
+    };
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let wait = remaining
+            .min(Duration::from_secs(5))
+            .max(Duration::from_millis(1));
+        invocation
+            .arguments
+            .insert("timeout".into(), json!(wait.as_secs_f64().to_string()));
+        let response = tokio::time::timeout(
+            wait + Duration::from_secs(2),
+            Box::pin(request_envelope_key(home, invocation.clone(), None, false)),
+        )
+        .await;
+        match response {
+            Ok(Ok(envelope))
+                if envelope.error.as_ref().is_none_or(|failure| {
+                    !matches!(
+                        failure.code.as_str(),
+                        "service_unavailable" | "operation_outcome_unknown"
+                    )
+                }) =>
+            {
+                if envelope
+                    .error
+                    .as_ref()
+                    .is_none_or(|failure| failure.code != "move_in_progress")
+                    || tokio::time::Instant::now() >= deadline
+                {
+                    return Ok(envelope);
+                }
+            }
+            Ok(Err(failure))
+                if !matches!(
+                    failure.code.as_str(),
+                    "service_unavailable" | "operation_outcome_unknown"
+                ) =>
+            {
+                return Err(failure);
+            }
+            _ => {
+                if tokio::time::Instant::now() >= deadline {
+                    let mut failure = unavailable();
+                    failure.details = json!({"move_id":invocation.arguments.get("id")});
+                    failure.hint = Some(
+                        "Reconnect to the host service and repeat move wait for this move ID"
+                            .into(),
+                    );
+                    return Err(failure);
+                }
+                tokio::time::sleep(
+                    Duration::from_millis(100)
+                        .min(deadline.saturating_duration_since(tokio::time::Instant::now())),
+                )
+                .await;
+            }
+        }
+    }
 }
 
 async fn request_envelope_key(
@@ -764,6 +838,175 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::ResyncBudget;
+
+    use super::*;
+
+    async fn move_wait_fixture(
+        home: &Path,
+        finish_after: Duration,
+        disconnect: bool,
+        timeout: Value,
+    ) -> Result<airship_protocol::public::Envelope, Box<dyn std::error::Error>> {
+        let listener = tokio::net::UnixListener::bind(home.join("run/service.sock"))?;
+        let saved = home.join("move-result.json");
+        std::fs::write(
+            &saved,
+            json!({"move_id":"mv-fixture","outcome":"moved","session_id":"session-fixture"})
+                .to_string(),
+        )?;
+        let server: tokio::task::JoinHandle<io::Result<()>> = tokio::spawn(async move {
+            let finished = tokio::time::Instant::now() + finish_after;
+            let mut disconnects = if disconnect { 2 } else { 0 };
+            loop {
+                let (mut stream, _) = listener.accept().await?;
+                let _ = wire::receive(&mut stream).await?;
+                wire::send(
+                    &mut stream,
+                    Message::Hello {
+                        supported_minor: vec![0],
+                        host_id: "host-fixture".into(),
+                        generation: "generation-fixture".into(),
+                        capabilities: vec![],
+                        limits: json!({}),
+                    },
+                )
+                .await?;
+                let Message::Request { id, invocation, .. } = wire::receive(&mut stream).await?
+                else {
+                    return Err(io::Error::other("expected wait request"));
+                };
+                let invocation = crate::cli::validate_invocation(&invocation)
+                    .map_err(|failure| io::Error::other(failure.message))?;
+                assert_eq!(invocation.command, CommandId::MoveWait);
+                assert_eq!(invocation.arguments["id"], "mv-fixture");
+                if disconnects > 0 {
+                    disconnects -= 1;
+                    if disconnects == 0 {
+                        let envelope = airship_protocol::public::Envelope::failure(
+                            "move wait",
+                            "host-fixture",
+                            error("operation_outcome_unknown", "bridge connection ended"),
+                        );
+                        wire::send(
+                            &mut stream,
+                            Message::Reply {
+                                id,
+                                exit: envelope.exit_code(),
+                                envelope,
+                                operation_id: None,
+                            },
+                        )
+                        .await?;
+                    }
+                    continue;
+                }
+                let wait =
+                    airship_engine::delivery::wait_duration(invocation.arguments.get("timeout"))
+                        .map_err(io::Error::other)?;
+                tokio::time::sleep_until(finished.min(tokio::time::Instant::now() + wait)).await;
+                let envelope = if tokio::time::Instant::now() >= finished {
+                    airship_protocol::public::Envelope::success(
+                        "move wait",
+                        "host-fixture",
+                        serde_json::from_slice(&std::fs::read(&saved)?)?,
+                    )
+                } else {
+                    let mut failure = error(
+                        "move_in_progress",
+                        "move continues as a durable service job",
+                    );
+                    failure.details =
+                        json!({"move_id":"mv-fixture","outcome":"in_progress","state":"quiescing"});
+                    airship_protocol::public::Envelope::failure(
+                        "move wait",
+                        "host-fixture",
+                        failure,
+                    )
+                };
+                wire::send(
+                    &mut stream,
+                    Message::Reply {
+                        id,
+                        exit: envelope.exit_code(),
+                        envelope,
+                        operation_id: None,
+                    },
+                )
+                .await?;
+            }
+        });
+        let result = tokio::time::timeout(
+            Duration::from_secs(40),
+            request_envelope(
+                home,
+                Invocation {
+                    command: CommandId::MoveWait,
+                    arguments: serde_json::from_value(
+                        json!({"id":"mv-fixture","timeout":timeout}),
+                    )?,
+                    options: Default::default(),
+                },
+            ),
+        )
+        .await;
+        server.abort();
+        let _ = server.await;
+        Ok(result?.map_err(|failure| io::Error::other(failure.message))?)
+    }
+
+    fn move_wait_case(
+        finish_after: Duration,
+        disconnect: bool,
+        timeout: Value,
+    ) -> Result<airship_protocol::public::Envelope, Box<dyn std::error::Error>> {
+        let home = std::env::temp_dir().join(format!(
+            "as-wait-{}",
+            airship_engine::operations::random_hex(8)?
+        ));
+        std::fs::create_dir_all(home.join("run"))?;
+        let result = runtime()
+            .map_err(|failure| io::Error::other(failure.message))?
+            .block_on(move_wait_fixture(&home, finish_after, disconnect, timeout));
+        std::fs::remove_dir_all(home)?;
+        result
+    }
+
+    #[test]
+    fn move_wait_reconnects_to_saved_terminal_result() -> Result<(), Box<dyn std::error::Error>> {
+        let envelope = move_wait_case(Duration::ZERO, true, json!("45"))?;
+        assert!(envelope.ok);
+        assert_eq!(envelope.data["outcome"], "moved");
+        assert_eq!(envelope.data["session_id"], "session-fixture");
+        let attached_late = move_wait_case(Duration::ZERO, false, json!("45"))?;
+        assert_eq!(attached_late.data, envelope.data);
+        Ok(())
+    }
+
+    #[test]
+    fn move_wait_receives_terminal_result_after_thirty_seconds()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let envelope = move_wait_case(Duration::from_secs(31), false, json!("45"))?;
+        assert!(envelope.ok);
+        assert_eq!(envelope.data["outcome"], "moved");
+        Ok(())
+    }
+
+    #[test]
+    fn move_wait_timeout_retains_durable_state() -> Result<(), Box<dyn std::error::Error>> {
+        let envelope = move_wait_case(Duration::from_secs(60), false, json!("100ms"))?;
+        assert_eq!(
+            envelope.error.as_ref().map(|failure| failure.code.as_str()),
+            Some("move_in_progress")
+        );
+        assert_eq!(
+            envelope
+                .error
+                .as_ref()
+                .map(|failure| &failure.details["state"]),
+            Some(&json!("quiescing"))
+        );
+        Ok(())
+    }
 
     #[test]
     fn resync_stops_after_three_consecutive_attempts_and_resets_after_snapshot() {
