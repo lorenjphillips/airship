@@ -82,6 +82,58 @@ struct Member {
     group: Pid,
     session: Pid,
 }
+#[cfg(target_os = "macos")]
+fn macos_record(
+    candidate: u32,
+    root: &ProcessIdentity,
+) -> io::Result<Option<(ProcessIdentity, u32)>> {
+    use super::super::process::NativeStartIdentity;
+    let until = Instant::now() + Duration::from_millis(100);
+    loop {
+        nix::errno::Errno::clear();
+        let result = libproc::libproc::proc_pid::pidinfo::<libproc::libproc::bsd_info::BSDInfo>(
+            candidate as i32,
+            0,
+        );
+        match result {
+            Ok(info) if info.pbi_status == 5 || info.pbi_uid != root.uid => return Ok(None),
+            Ok(info)
+                if info.pbi_pid == candidate
+                    && matches!(info.pbi_status, 2..=4)
+                    && info.pbi_start_tvusec < 1_000_000 =>
+            {
+                return Ok(Some((
+                    ProcessIdentity {
+                        boot_id: root.boot_id.clone(),
+                        pid: candidate,
+                        uid: info.pbi_uid,
+                        start: NativeStartIdentity::MacOs {
+                            seconds: info.pbi_start_tvsec,
+                            microseconds: info.pbi_start_tvusec,
+                        },
+                    },
+                    info.pbi_ppid,
+                )));
+            }
+            result => {
+                if !libproc::processes::pids_by_type(libproc::processes::ProcFilter::All)?
+                    .contains(&candidate)
+                {
+                    return Ok(None);
+                }
+                if Instant::now() >= until {
+                    return Err(io::Error::other(
+                        result
+                            .err()
+                            .unwrap_or_else(|| "process metadata changed".into()),
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+    }
+}
+
 fn scan(
     root: &ProcessIdentity,
     known: &mut Vec<Member>,
@@ -101,34 +153,9 @@ fn scan(
             continue;
         }
         #[cfg(target_os = "macos")]
-        let record = {
-            use super::super::process::NativeStartIdentity;
-            let info = match libproc::libproc::proc_pid::pidinfo::<
-                libproc::libproc::bsd_info::BSDInfo,
-            >(candidate as i32, 0)
-            {
-                Ok(info) => info,
-                Err(_) if !candidates(root.uid)?.contains(&candidate) => continue,
-                Err(error) => return Err(io::Error::other(error)),
-            };
-            if info.pbi_status == 5 || info.pbi_uid != root.uid {
-                continue;
-            }
-            if info.pbi_pid != candidate || info.pbi_start_tvusec >= 1_000_000 {
-                return Err(changed());
-            }
-            (
-                ProcessIdentity {
-                    boot_id: root.boot_id.clone(),
-                    pid: candidate,
-                    uid: info.pbi_uid,
-                    start: NativeStartIdentity::MacOs {
-                        seconds: info.pbi_start_tvsec,
-                        microseconds: info.pbi_start_tvusec,
-                    },
-                },
-                info.pbi_ppid,
-            )
+        let record = match macos_record(candidate, root)? {
+            Some(record) => record,
+            None => continue,
         };
         #[cfg(target_os = "linux")]
         let record = {
@@ -216,7 +243,11 @@ fn scan(
         }
     }
     for member in &members {
-        if !known.iter().any(|known| known.identity == member.identity) {
+        if !known.iter().any(|known| {
+            known.identity == member.identity
+                && known.group == member.group
+                && known.session == member.session
+        }) {
             known.push(member.clone());
         }
     }
@@ -272,10 +303,11 @@ fn signal_members(members: &[Member], known: &[Member], kill: bool) -> io::Resul
         if signalled.contains(&member.group) {
             continue;
         }
-        let Some(leader) = known
-            .iter()
-            .find(|leader| leader.identity.pid == member.group.as_raw() as u32)
-        else {
+        let Some(leader) = known.iter().find(|leader| {
+            leader.identity.pid == member.group.as_raw() as u32
+                && leader.group == member.group
+                && leader.session == member.session
+        }) else {
             continue;
         };
         if !live(&leader.identity)? {
@@ -441,18 +473,26 @@ mod tests {
         assert!(inspect(orphan)?.is_some());
         stop_tree(&identity, Duration::from_millis(100))?;
         assert!(inspect(orphan)?.is_none());
+        std::fs::write(
+            "/tmp/group-parent.sh",
+            "/bin/sh /tmp/group-before.sh & printf %s \"$!\" > /tmp/group-child; wait",
+        )?;
+        std::fs::write(
+            "/tmp/group-before.sh",
+            "while [ ! -f /tmp/change-session ]; do /bin/sleep 0.02; done; exec /usr/bin/setsid /bin/sh /tmp/group-after.sh",
+        )?;
+        std::fs::write(
+            "/tmp/group-after.sh",
+            "printf ready > /tmp/new-session; while [ ! -f /tmp/birth-detached ]; do /bin/sleep 0.02; done; /bin/sleep 6 & printf %s \"$!\" > /tmp/detached-child",
+        )?;
         let mut child = Command::new("/usr/bin/setsid")
-            .args([
-                "/bin/sh",
-                "-c",
-                "/usr/bin/setsid /bin/sleep 6 & printf %s \"$!\" > /tmp/detached-child; wait",
-            ])
+            .args(["/bin/sh", "/tmp/group-parent.sh"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()?;
         let until = Instant::now() + Duration::from_secs(3);
-        while !std::path::Path::new("/tmp/detached-child").exists() {
+        while !std::path::Path::new("/tmp/group-child").exists() {
             if Instant::now() >= until {
                 child.kill()?;
                 child.wait()?;
@@ -461,7 +501,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         let identity = NativeProcessInspector.inspect(child.id())?.identity;
-        let detached: u32 = std::fs::read_to_string("/tmp/detached-child")?
+        let group_child: u32 = std::fs::read_to_string("/tmp/group-child")?
             .parse()
             .map_err(io::Error::other)?;
         let mut saved = Vec::new();
@@ -472,8 +512,32 @@ mod tests {
             })
             .is_err()
         );
-        child.kill()?;
+        std::fs::write("/tmp/change-session", "change")?;
+        let until = Instant::now() + Duration::from_secs(3);
+        while !std::path::Path::new("/tmp/new-session").exists() {
+            if Instant::now() >= until {
+                child.kill()?;
+                child.wait()?;
+                return Err(changed());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let old = saved.clone();
+        assert!(
+            stop_tree_recorded(&identity, Duration::from_millis(100), &old, |members| {
+                saved = members.to_vec();
+                Err(io::Error::other("fixture cut after group change"))
+            })
+            .is_err()
+        );
+        assert!(saved.iter().any(|member| member.process.pid == group_child
+            && member.group == group_child
+            && member.session == group_child));
+        std::fs::write("/tmp/birth-detached", "birth")?;
         child.wait()?;
+        let detached: u32 = std::fs::read_to_string("/tmp/detached-child")?
+            .parse()
+            .map_err(io::Error::other)?;
         stop_tree_recorded(&identity, Duration::from_millis(100), &saved, |_| Ok(()))?;
         assert!(inspect(detached)?.is_none());
         Ok(())
