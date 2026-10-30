@@ -85,11 +85,17 @@ async fn unit_pane(service: &Service, unit: &Unit) -> Result<Option<Pane>, Error
         .map(|root| root.managed().map(|root| root.process))
         .transpose()
         .map_err(storage_error)?;
+    let adoption = super::session_cmds::state(service, &unit.id)
+        .await?
+        .adoption;
     let saved = unit.clone();
     unit_server(service, unit)?
         .on_blocking_pool(move |server| {
             Ok(server.panes()?.into_iter().find(|row| {
                 row.id == pane
+                    && adoption
+                        .as_ref()
+                        .is_none_or(|adoption| adoption.verify(row).is_ok())
                     && ((row.unit == saved.name && row.launch == saved.launch_id)
                         || (!saved.spec.socket.is_empty()
                             && root.as_ref().is_some_and(|root| {

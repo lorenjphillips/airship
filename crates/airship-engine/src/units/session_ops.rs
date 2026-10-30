@@ -973,6 +973,156 @@ mod transaction_tests {
             .ok_or(Error::Closed)?;
         Ok((connection, unit))
     }
+    #[test]
+    fn adoption_binds_runtime_identity_and_release_removes_authority() -> Result<()> {
+        use crate::{
+            host::{
+                process::{NativeStartIdentity, ProcessIdentity},
+                tmux::{Adoption, Socket},
+            },
+            identity::{ManagedRoot, Restrictions},
+            storage::LaunchRoot,
+        };
+        let (mut connection, fixture) = database()?;
+        let launch = super::super::new_launch_id()?;
+        let mut spec = fixture.spec.clone();
+        spec.socket = "foreign-fixture".into();
+        spec.launch.unit = "adopted-fixture".into();
+        spec.launch.session_id = None;
+        let reply = super::super::store::apply(
+            &mut connection,
+            super::super::Request::Begin(Box::new(Begin {
+                authorization: authorization(),
+                generation: "generation".into(),
+                key: RequestKey::generate(1000)?,
+                command: "adopt".into(),
+                payload: serde_json::json!({}),
+                name: "adopted-fixture".into(),
+                spec: Some(Box::new(spec)),
+                launch_id: launch.clone(),
+                slots: 2,
+                heavy_slots: 1,
+                dry_run: false,
+            })),
+            1000,
+        )?;
+        let super::super::Reply::Accepted { unit, .. } = reply else {
+            return Err(Error::Closed);
+        };
+        let pane_root = ProcessIdentity {
+            boot_id: "fixture-boot".into(),
+            pid: 41,
+            start: NativeStartIdentity::LinuxTicks(1),
+            uid: 1000,
+        };
+        let runtime = ProcessIdentity {
+            pid: 42,
+            ..pane_root.clone()
+        };
+        let adoption = Adoption {
+            socket: Socket::Name("foreign-fixture".into()),
+            pane: "%9".into(),
+            pane_root,
+            runtime: runtime.clone(),
+        };
+        apply(
+            &mut connection,
+            Request::Adopted {
+                unit: unit.id.clone(),
+                launch: launch.clone(),
+                adoption: adoption.clone(),
+            },
+            1001,
+        )?;
+        assert!(matches!(
+            apply(
+                &mut connection,
+                Request::Adopted {
+                    unit: unit.id.clone(),
+                    launch: launch.clone(),
+                    adoption
+                },
+                1001
+            ),
+            Err(Error::RevisionChanged)
+        ));
+        let root = LaunchRoot::from_managed(
+            &ManagedRoot {
+                process: runtime.clone(),
+                unit_id: unit.id.clone(),
+                launch_id: launch.clone(),
+                restrictions: Restrictions::default(),
+                known_descendants: Vec::new(),
+            },
+            1000,
+            1001,
+        );
+        super::super::store::apply(
+            &mut connection,
+            super::super::Request::Receipt {
+                launch: launch.clone(),
+                pane: "%9".into(),
+                root: root.clone(),
+            },
+            1001,
+        )?;
+        let binding = |runtime_pid| super::super::Request::BindSession {
+            unit: unit.id.clone(),
+            launch: launch.clone(),
+            revision: 2,
+            expected: None,
+            session: "exact-fixture-session".into(),
+            runtime: "fixture".into(),
+            pane: "%9".into(),
+            root: root.clone(),
+            evidence: super::super::SessionEvidence::Adopted {
+                path: "/fixture/session.json".into(),
+                pane_pid: 41,
+                runtime_pid,
+            },
+        };
+        assert!(matches!(
+            super::super::store::apply(&mut connection, binding(43), 1002),
+            Err(Error::InvalidRequest("session_binding"))
+        ));
+        super::super::store::apply(&mut connection, binding(42), 1002)?;
+        let roots = storage::load_launch_roots(&connection)?;
+        assert!(
+            roots
+                .iter()
+                .any(|root| root.pid == 42 && root.unit_id == unit.id)
+        );
+        assert!(!roots.iter().any(|root| root.pid == 41));
+        let saved = super::super::store::snapshot(&connection)?
+            .units
+            .into_iter()
+            .find(|row| row.id == unit.id)
+            .ok_or(Error::Closed)?;
+        assert_eq!(saved.session_id.as_deref(), Some("exact-fixture-session"));
+        let mut release = mutation(&saved, Action::Release)?;
+        release.command = "release".into();
+        let Reply::Intent(operation) =
+            apply(&mut connection, Request::Mutate(Box::new(release)), 1003)?
+        else {
+            return Err(Error::Closed);
+        };
+        apply(
+            &mut connection,
+            Request::Finish {
+                operation,
+                result: serde_json::json!({"released":"adopted-fixture"}),
+            },
+            1004,
+        )?;
+        assert!(
+            !storage::load_launch_roots(&connection)?
+                .iter()
+                .any(|root| root.unit_id == unit.id)
+        );
+        assert!(state(&connection, &unit.id)?.adoption.is_none());
+        Ok(())
+    }
+
     fn authorization() -> Authorization {
         Authorization {
             principal_key: "external:fixture".into(),

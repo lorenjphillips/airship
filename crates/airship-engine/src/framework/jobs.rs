@@ -25,6 +25,11 @@ pub struct Intent {
 }
 #[derive(Clone, Debug)]
 pub enum Request {
+    CheckFailure {
+        framework: String,
+        check: String,
+        code: String,
+    },
     Due {
         framework: String,
         hook: String,
@@ -86,6 +91,11 @@ impl Request {
     }
     pub(crate) fn bytes(&self) -> Result<usize> {
         Ok(match self {
+            Self::CheckFailure {
+                framework,
+                check,
+                code,
+            } => framework.len() + check.len() + code.len(),
             Self::Admission {
                 authorization,
                 generation,
@@ -246,6 +256,26 @@ pub(crate) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
             let mut completed = false;
             let mut authorized = true;
             match request {
+                Request::CheckFailure {
+                    framework,
+                    check,
+                    code,
+                } => {
+                    tx.execute("INSERT INTO framework_state VALUES(?1,'tick.check',?2,'{}','{}',1,?3,?4) ON CONFLICT(framework,hook,hook_id) DO UPDATE SET failure=excluded.failure,revision=revision+1",params![framework,check,db(now)?,code])?;
+                    crate::notifications::emit(
+                        &tx,
+                        &crate::notifications::Event {
+                            kind: "framework_error".into(),
+                            level: "normal".into(),
+                            unit: None,
+                            title: format!("Framework check {check} failed"),
+                            body: code,
+                            key: format!("fwerr:{check}:{}", now / 86400),
+                            data: serde_json::json!({"check":check}),
+                        },
+                        now,
+                    )?;
+                }
                 Request::Begin(intent) => {
                     super::hooks::isolation(&intent.hook)
                         .map_err(|_| Error::InvalidRequest("hook"))?;

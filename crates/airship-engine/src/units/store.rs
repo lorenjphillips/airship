@@ -659,6 +659,11 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
         Request::BindSession {unit,launch,revision,expected,session,runtime,pane,root,evidence} => {
             let saved=units(&transaction)?.into_iter().find(|row|row.id==unit && row.launch_id==launch && row.revision==revision && row.session_id==expected && row.spec.runtime==runtime && row.pane.as_deref()==Some(pane.as_str()) && row.phase=="live" && row.closed.is_none()).ok_or(Error::RevisionChanged)?;
             let valid = match &evidence {
+                SessionEvidence::Adopted {path,pane_pid,runtime_pid} => {
+                    let payload:String=transaction.query_row("SELECT payload FROM unit_session_state WHERE unit=?1",[&unit],|row|row.get(0))?;
+                    let saved:super::session_ops::State=serde_json::from_str(&payload)?;
+                    expected.is_none() && !path.is_empty() && path.len()<=4096 && saved.adoption.is_some_and(|adoption|adoption.runtime.pid==*runtime_pid && adoption.pane_root.pid==*pane_pid && adoption.pane==pane)
+                },
                 SessionEvidence::StartingTranscript {path,..} => expected.is_none() && !path.is_empty() && path.len()<=4096,
                 SessionEvidence::ClearingHook => {
                     super::move_hooks::require_available(&transaction, &unit)?;

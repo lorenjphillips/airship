@@ -1784,22 +1784,15 @@ pub(super) async fn host_status(
     let mut data = super::host_status(status, brief);
     super::placement::publish(service, &mut data).await?;
     data["events"] = super::session_cmds::notification_status(service).await?;
-    if let Some(unit) = units::snapshot(service)
-        .await?
-        .units
-        .iter()
-        .find(|unit| unit.closed.is_none())
-    {
-        let mut extras = super::session_cmds::framework_status(service, unit).await?;
-        let host = extras["host"].clone();
-        extras["chips"] = host["chips"].clone();
-        extras["data"] = host["data"].clone();
-        if let Some(object) = extras.as_object_mut() {
-            object.remove("units");
-            object.remove("host");
-        }
-        data["framework"] = extras;
+    let mut extras = super::session_cmds::framework_host_status(service).await?;
+    let host = extras["host"].clone();
+    extras["chips"] = host["chips"].clone();
+    extras["data"] = host["data"].clone();
+    if let Some(object) = extras.as_object_mut() {
+        object.remove("units");
+        object.remove("host");
     }
+    data["framework"] = extras;
     if !brief {
         let mut attention = Vec::new();
         for decision in &status.decisions {

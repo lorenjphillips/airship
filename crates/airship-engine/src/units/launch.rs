@@ -479,8 +479,11 @@ impl Launcher {
             .and_then(|launch| launch.root.as_ref())
             .ok_or(storage::Error::RevisionChanged)?
             .managed()?;
-        let pane = self
-            .server
+        let server = match self.adoption(unit)? {
+            Some(adoption) => self.server.for_adoption(adoption).map_err(failure)?,
+            None => self.server.clone(),
+        };
+        let pane = server
             .own(
                 unit.pane
                     .as_deref()
@@ -490,12 +493,10 @@ impl Launcher {
                 root.process,
             )
             .map_err(failure)?;
-        self.server
+        server
             .send_literal(&pane, text, || Ok(()))
             .map_err(failure)?;
-        self.server
-            .send_key(&pane, "Enter", || Ok(()))
-            .map_err(failure)
+        server.send_key(&pane, "Enter", || Ok(())).map_err(failure)
     }
     pub fn receipt(&self, unit: &Unit, launch: &Launch, release: bool) -> storage::Result<()> {
         if self.server.launch_receipt(&unit.name).map_err(failure)? != unit.launch_id {

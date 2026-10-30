@@ -615,6 +615,19 @@ async fn connection(mut stream: UnixStream, service: Arc<Service>) -> io::Result
             secret_input,
         } => {
             let command = invocation.command.wire();
+            if invocation.command == CommandId::Status
+                && invocation.options.get("dry_run") != Some(&Value::Bool(true))
+                && !service
+                    .maintenance
+                    .load(std::sync::atomic::Ordering::Acquire)
+            {
+                let worker = service.clone();
+                let mut jobs = service.jobs.lock().await;
+                while jobs.try_join_next().is_some() {}
+                jobs.spawn(async move {
+                    let _ = session_cmds::collect_status(&worker).await;
+                });
+            }
             if timeout_ms > 0
                 && timeout_ms <= 30000
                 && generation == service.generation

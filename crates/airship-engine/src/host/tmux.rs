@@ -544,6 +544,21 @@ impl ManagedServer {
         }
         Ok(())
     }
+    pub fn rename_adoption(&self, unit: &str, launch: &str, name: &str) -> Result<()> {
+        token(name)?;
+        let adoption = self.4.as_ref().ok_or(Error::IdentityChanged)?;
+        let owned = self.own(&adoption.pane, unit, launch, adoption.runtime.clone())?;
+        self.verify(&owned)?;
+        self.0.invoke(vec![
+            "set-option".into(),
+            "-p".into(),
+            "-t".into(),
+            adoption.pane.clone(),
+            "@airship_unit".into(),
+            name.into(),
+        ])?;
+        Ok(())
+    }
     pub fn release_adoption(&self, unit: &str, launch: &str) -> Result<()> {
         let adoption = self.4.as_ref().ok_or(Error::IdentityChanged)?;
         let row = self

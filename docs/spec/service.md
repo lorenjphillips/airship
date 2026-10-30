@@ -730,3 +730,25 @@ For approval deployments, the writer rechecks the exact open proposal revision a
 in the transaction that persists copy/enrollment intent. A later successful inventory removal or
 replacement invalidates the proposal's original host-add ownership proof, even if the new entry
 reuses the same SSH alias. SSH routing is reread after discovery before accepting that intent.
+
+### Adopted-pane service ownership
+
+An in-place adoption saves the foreign socket, pane id, pane-root native identity and exact
+runtime native identity. The runtime may be a verified descendant of the pane root. Every
+observation, input claim, terminal read and stop checks both identities and their ancestry;
+the runtime identity is the managed caller principal. The enclosing shell gains no unit authority.
+Adoption registration reserves ordinary unit capacity and records external-effect intent before
+pane tags change. Exact session binding requires matching adoption evidence. Release clears only
+that pane's saved tags and the unit's authority, preserving the runtime and shell.
+
+Adoption executes as a service-owned durable session job. Acceptance precedes waiting or pane
+mutation. Clients follow that operation with bounded read requests and emit progress while it
+runs; loss of the original request stream does not repeat adoption. An intended job is never
+claimed twice. Reparent prepares the ordinary replacement launch before stopping the runtime,
+archives the old binding, then launches on the managed server. Source tags are removed after
+replacement; an uncertain outcome remains inspectable through the accepted operation.
+
+Notification projections and dedupe conditions commit with their owning state transitions.
+The notification sequence survives projection pruning. External notification channels claim each
+event durably before spawning; an interrupted or failed claim is retained as unknown and is not
+retried automatically. The durable control event log is independent of projection retention.

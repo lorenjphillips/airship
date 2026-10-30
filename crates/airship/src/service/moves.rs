@@ -436,7 +436,7 @@ async fn native(
             .and_then(|launch| launch.root)
             .ok_or_else(|| error("preflight_failed", "move requires a verified launch root"))?,
     };
-    let server = context.launcher.server.clone();
+    let server = super::session_cmds::server(service, unit).await?;
     let unit = unit.clone();
     tokio::task::spawn_blocking(move || {
         let managed = root.managed().map_err(storage_error)?;
@@ -459,6 +459,9 @@ async fn native(
                     && !pane.dead
             })
             .ok_or_else(|| error("preflight_failed", "move pane is unavailable"))?;
+        if !server.process_matches(pane, &managed.process) {
+            return Err(error("preflight_failed", "move pane ownership changed"));
+        }
         let processes = airship_engine::observations::process::descendants(&managed.process)
             .map_err(|failure| error("preflight_failed", failure.to_string()))?;
         for member in &processes {
@@ -623,7 +626,7 @@ async fn effect(
                         .ok_or_else(|| {
                             error("preflight_failed", "interrupt launch proof missing")
                         })?;
-                    let server = context.launcher.server.clone();
+                    let server = super::session_cmds::server(service, &saved).await?;
                     let saved = saved.clone();
                     tokio::task::spawn_blocking(move || {
                         let pane = server

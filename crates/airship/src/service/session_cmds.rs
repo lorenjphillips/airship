@@ -255,16 +255,23 @@ pub async fn dispatch(
             let result = if invocation.command == CommandId::Rename {
                 let renamed = renamed.ok_or_else(|| error("internal", "renamed unit missing"))?;
                 if original.name != renamed.name {
-                    context
-                        .launcher
-                        .server
-                        .rename_session(
-                            original.pane.as_deref(),
-                            &original.name,
-                            &original.launch_id,
-                            &renamed.name,
-                        )
-                        .map_err(|e| error("operation_outcome_unknown", e.to_string()))?;
+                    if state(service, &original.id).await?.in_place {
+                        server(service, &original)
+                            .await?
+                            .rename_adoption(&original.name, &original.launch_id, &renamed.name)
+                            .map_err(|e| error("operation_outcome_unknown", e.to_string()))?;
+                    } else {
+                        context
+                            .launcher
+                            .server
+                            .rename_session(
+                                original.pane.as_deref(),
+                                &original.name,
+                                &original.launch_id,
+                                &renamed.name,
+                            )
+                            .map_err(|e| error("operation_outcome_unknown", e.to_string()))?;
+                    }
                     let old = context
                         .launcher
                         .paths
@@ -708,14 +715,10 @@ async fn adopt(
             runtime: discovered.runtime.clone(),
             pane: pane.into(),
             root,
-            evidence: engine_units::SessionEvidence::StartingTranscript {
-                path: discovered.transcript.clone(),
-                device: std::fs::metadata(&discovered.transcript)
-                    .map_err(|e| error("not_adoptable", e.to_string()))?
-                    .dev(),
-                inode: std::fs::metadata(&discovered.transcript)
-                    .map_err(|e| error("not_adoptable", e.to_string()))?
-                    .ino(),
+            evidence: engine_units::SessionEvidence::Adopted {
+                path: discovered.evidence.clone(),
+                pane_pid: discovered.adoption.pane_root.pid,
+                runtime_pid: discovered.adoption.runtime.pid,
             },
         },
     )
@@ -1314,6 +1317,13 @@ fn framework_for(
     service: &Service,
     unit: &engine_units::Unit,
 ) -> Result<airship_engine::framework::Framework, ErrorRecord> {
+    load_framework(service, unit.spec.framework.split('@').next())
+}
+
+fn load_framework(
+    service: &Service,
+    name: Option<&str>,
+) -> Result<airship_engine::framework::Framework, ErrorRecord> {
     let context = service
         .units
         .as_ref()
@@ -1329,12 +1339,7 @@ fn framework_for(
         .map(|resource| (resource.path, resource.bytes))
         .collect();
     loader.setting_overrides = raw["framework_settings"].clone();
-    let name = unit
-        .spec
-        .framework
-        .split('@')
-        .next()
-        .unwrap_or(&context.framework);
+    let name = name.unwrap_or(&context.framework);
     let framework = loader.active(name, &raw["framework_overrides"]);
     if let Some(failure) = &framework.failure {
         return Err(error(&failure.code, failure.message.clone()));
@@ -3248,10 +3253,7 @@ async fn framework_pass(
     actions: &mut Vec<Value>,
 ) -> Result<(), ErrorRecord> {
     let snapshot = units::snapshot(service).await?;
-    let Some(first) = snapshot.units.iter().find(|unit| unit.closed.is_none()) else {
-        return Ok(());
-    };
-    let framework = framework_for(service, first)?;
+    let framework = load_framework(service, None)?;
     let mut candidates = Vec::new();
     let mut last_sent = json!({});
     for unit in snapshot
@@ -3317,11 +3319,10 @@ async fn framework_pass(
             .filter(|unit| {
                 airship_engine::tick::framework::applies(
                     &check["applies_to"],
-                    framework
-                        .roles
-                        .iter()
-                        .find(|(_, role)| role.kind == unit.spec.role)
-                        .map(|(name, _)| name.as_str())
+                    unit.spec
+                        .runner
+                        .as_ref()
+                        .and_then(|runner| runner.specification["role"].as_str())
                         .unwrap_or(&unit.spec.role),
                     &unit.spec.role,
                 )
@@ -3344,6 +3345,27 @@ async fn framework_pass(
                 continue;
             }
         };
+        if result["actions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|action| engine_units::answer_forgery(action["text"].as_str().unwrap_or_default()))
+        {
+            airship_engine::framework::jobs::request(
+                &service.writer,
+                airship_engine::framework::jobs::Request::CheckFailure {
+                    framework: framework.identity.clone(),
+                    check: id.into(),
+                    code: "answer_forgery".into(),
+                },
+            )
+            .await
+            .map_err(storage_error)?;
+            actions.push(
+                json!({"step":"framework","check":id,"result":"skipped","detail":"answer forgery"}),
+            );
+            continue;
+        }
         if result["error"].is_string() {
             airship_engine::notifications::request(
                 &service.writer,
@@ -3438,6 +3460,18 @@ async fn framework_pass(
             }
         }
     }
+    if dry_run {
+        if !framework.document["status"]["exec"].is_null() {
+            actions.push(json!({"step":"status","result":"planned"}));
+        }
+    } else {
+        collect_status(service).await?;
+    }
+    Ok(())
+}
+
+pub(super) async fn collect_status(service: &Service) -> Result<(), ErrorRecord> {
+    let framework = load_framework(service, None)?;
     if framework.document["status"]["exec"].is_null() {
         return Ok(());
     }
@@ -3445,11 +3479,8 @@ async fn framework_pass(
         .as_u64()
         .unwrap_or(120);
     if framework_due(service, &framework, "status.collect", "status", ttl).await? {
-        if dry_run {
-            actions.push(json!({"step":"status","result":"planned"}));
-        } else {
-            let _=framework_hook(service,&framework,"/status/exec","status.collect","status",json!({"units":snapshot.units.iter().map(engine_units::public_unit).collect::<Vec<_>>()}),framework.document["status"]["timeout_s"].as_u64().unwrap_or(60)).await;
-        }
+        let snapshot = units::snapshot(service).await?;
+        let _=framework_hook(service,&framework,"/status/exec","status.collect","status",json!({"units":snapshot.units.iter().filter(|unit|unit.closed.is_none()).map(engine_units::public_unit).collect::<Vec<_>>()}),framework.document["status"]["timeout_s"].as_u64().unwrap_or(60)).await;
     }
     Ok(())
 }
@@ -3565,8 +3596,19 @@ pub(super) async fn framework_status(
     service: &Service,
     unit: &engine_units::Unit,
 ) -> Result<Value, ErrorRecord> {
-    use airship_engine::framework::jobs::{self, Reply, Request};
     let framework = framework_for(service, unit)?;
+    framework_snapshot(service, &framework).await
+}
+
+pub(super) async fn framework_host_status(service: &Service) -> Result<Value, ErrorRecord> {
+    framework_snapshot(service, &load_framework(service, None)?).await
+}
+
+async fn framework_snapshot(
+    service: &Service,
+    framework: &airship_engine::framework::Framework,
+) -> Result<Value, ErrorRecord> {
+    use airship_engine::framework::jobs::{self, Reply, Request};
     let cached = jobs::request(
         &service.writer,
         Request::Cached {

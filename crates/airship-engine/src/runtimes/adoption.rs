@@ -13,6 +13,7 @@ pub struct Discovered {
     pub cwd: PathBuf,
     pub observed: Value,
     pub transcript: String,
+    pub evidence: String,
     pub frame: String,
 }
 
@@ -56,10 +57,15 @@ impl ReadAdapter {
                             }
                             let session = record["sessionId"].as_str()?.to_owned();
                             let transcript =
-                                claude::session::transcript(&config, &session, &cwd, None)?
-                                    .display()
-                                    .to_string();
-                            Some((session, transcript))
+                                claude::session::transcript(&config, &session, &cwd, None)
+                                    .map(|path| path.display().to_string())
+                                    .unwrap_or_default();
+                            let evidence = config
+                                .join("sessions")
+                                .join(format!("{}.json", process.pid))
+                                .display()
+                                .to_string();
+                            Some((session, transcript, evidence))
                         }),
                     Self::Codex => {
                         let binding = codex::session::Binding {
@@ -77,14 +83,16 @@ impl ReadAdapter {
                             })
                             .collect::<Vec<_>>();
                         match codex::session::select(&config, &binding, &opened) {
-                            codex::session::Discovery::Selected(selected) => {
-                                Some((selected.session_id, selected.path.display().to_string()))
-                            }
+                            codex::session::Discovery::Selected(selected) => Some((
+                                selected.session_id,
+                                selected.path.display().to_string(),
+                                selected.path.display().to_string(),
+                            )),
                             _ => None,
                         }
                     }
                 };
-                let Some((session, transcript)) = found else {
+                let Some((session, transcript, evidence)) = found else {
                     continue;
                 };
                 let observed = self.observed_launch(&argv);
@@ -100,6 +108,7 @@ impl ReadAdapter {
                     cwd,
                     observed,
                     transcript,
+                    evidence,
                     frame: server
                         .capture(pane, 120, false)
                         .map_err(std::io::Error::other)?,

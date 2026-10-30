@@ -120,6 +120,11 @@ pub struct Job {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum SessionEvidence {
+    Adopted {
+        path: String,
+        pane_pid: u32,
+        runtime_pid: u32,
+    },
     StartingTranscript {
         path: String,
         device: u64,
