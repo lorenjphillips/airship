@@ -104,3 +104,77 @@ fn adopted_runtime_is_fenced_by_both_pane_and_runtime_identity() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn extra_path_reloads_for_managed_commands_and_worker_publication() -> Result<()> {
+    struct Home(PathBuf);
+    impl Drop for Home {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let home = Home(std::env::temp_dir().join(format!(
+        "airship-path-{}",
+        crate::operations::random_hex(12).map_err(io::Error::other)?
+    )));
+    std::fs::create_dir(&home.0)?;
+    let config = home.0.join("config.json");
+    let interpreter_dir = home.0.join("interpreter bin");
+    std::fs::create_dir(&interpreter_dir)?;
+    let interpreter = interpreter_dir.join("synthetic-interpreter");
+    std::fs::write(&interpreter, b"")?;
+    std::fs::set_permissions(
+        &interpreter,
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )?;
+    let interpreter_dir = interpreter_dir.to_string_lossy();
+    let client = Client::new(
+        PathBuf::from("/fixture/tmux"),
+        Socket::Path(home.0.join("tmux.sock")),
+        BTreeMap::from([
+            ("AIRSHIP_HOME".into(), home.0.as_os_str().into()),
+            ("PATH".into(), "/usr/bin:/bin".into()),
+        ]),
+    )?;
+    for dirs in [
+        vec![interpreter_dir.as_ref(), "/fixture/tools with spaces"],
+        vec!["/fixture/replacement"],
+        vec![],
+    ] {
+        let raw = serde_json::json!({"self":"box-a","hosts":{"box-a":{"extra_path":dirs},"box-b":{"extra_path":["/fixture/other"]}}});
+        std::fs::write(&config, serde_json::to_vec(&raw).map_err(io::Error::other)?)?;
+        let expected = dirs
+            .iter()
+            .copied()
+            .chain(["/usr/bin", "/bin"])
+            .collect::<Vec<_>>()
+            .join(":");
+        let command = client.command()?;
+        let path = command
+            .get_envs()
+            .find(|(key, _)| *key == "PATH")
+            .and_then(|(_, value)| value);
+        assert_eq!(path, Some(std::ffi::OsStr::new(&expected)));
+        let resolved = crate::units::plain::resolve_command(
+            &["synthetic-interpreter".into()],
+            &home.0,
+            std::ffi::OsStr::new(&expected),
+        );
+        assert_eq!(resolved.is_ok(), dirs.contains(&interpreter_dir.as_ref()));
+        if let Ok(argv) = resolved {
+            assert_eq!(Path::new(&argv[0]), interpreter);
+        }
+        let document = crate::config::document::Document::load(&home.0)
+            .map_err(|failure| io::Error::other(failure.message))?;
+        let worker = document
+            .host_document("box-a", 1, "fixture", &home.0)
+            .map_err(|failure| io::Error::other(failure.message))?;
+        std::fs::write(
+            home.0.join("host.json"),
+            serde_json::to_vec(&worker).map_err(io::Error::other)?,
+        )?;
+        std::fs::remove_file(&config)?;
+        assert_eq!(client.configured_path()?, Some(expected.into()));
+    }
+    Ok(())
+}

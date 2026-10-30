@@ -141,6 +141,13 @@ pub fn stage(
         return Err(storage::Error::Refused);
     }
     launcher.paths.validate()?;
+    let path = crate::config::command_path(
+        launcher.paths.home(),
+        &std::env::var_os("PATH").unwrap_or_default(),
+    )
+    .map_err(|failure| io::Error::other(failure.message))?;
+    plan.env
+        .insert("PATH".into(), path.to_string_lossy().into_owned());
     let id = super::new_launch_id()?;
     if let Some(binding) = crate::runtimes::providers::wrap_launch(&mut plan, Some(&step.key))? {
         match launcher

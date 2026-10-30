@@ -103,7 +103,10 @@ fn resolve_input(
     } else {
         &argv
     };
-    let path = std::env::var_os("PATH").unwrap_or_default();
+    let path = airship_engine::config::command_path(
+        paths.home(),
+        &std::env::var_os("PATH").unwrap_or_default(),
+    )?;
     let mut argv = plain::resolve_command(argv, &cwd, &path).map_err(failure)?;
     let workspace = if worktree {
         let git = plain::resolve_command(&["git".into()], &cwd, &path).map_err(failure)?;

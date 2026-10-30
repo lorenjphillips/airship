@@ -185,15 +185,21 @@ fn local_files(home: &Path, host: &str, uid: u32, runner: &dyn Runner) -> Vec<Ch
 }
 
 async fn shell_probe(
+    service: &Service,
     adapter: ReadAdapter,
     kind: &str,
 ) -> Result<airship_engine::host::probe::Output, ErrorRecord> {
     let argv = roster::native_argv(adapter, kind);
+    let path = airship_engine::config::command_path(
+        &service.home,
+        &std::env::var_os("PATH").unwrap_or_default(),
+    )?;
     tokio::task::spawn_blocking(move || {
         let mut arguments = vec![
             "-c".into(),
-            "exec \"$@\" 2>&1".into(),
+            "PATH=$1; export PATH; shift; exec \"$@\" 2>&1".into(),
             "airship-probe".into(),
+            path.to_string_lossy().into_owned(),
         ];
         arguments.extend(argv);
         NativeRunner
@@ -218,7 +224,7 @@ async fn runtime_rows(
     let mut rows = Vec::new();
     let version = match managed {
         Some(true) => super::runtime_cmds::native_probe(service, adapter, "version", None).await,
-        Some(false) => shell_probe(adapter, "version").await,
+        Some(false) => shell_probe(service, adapter, "version").await,
         None => Err(error(
             "not_ready",
             "managed tmux context could not be inspected",
@@ -247,7 +253,7 @@ async fn runtime_rows(
     let status = if installed {
         match managed {
             Some(true) => super::runtime_cmds::native_probe(service, adapter, "status", None).await,
-            Some(false) => shell_probe(adapter, "status").await,
+            Some(false) => shell_probe(service, adapter, "status").await,
             None => Err(error("not_ready", "managed context unavailable")),
         }
         .ok()
@@ -264,7 +270,7 @@ async fn runtime_rows(
         && managed == Some(true)
         && signin::compare_shell_context(adapter)
     {
-        let shell = shell_probe(adapter, "status")
+        let shell = shell_probe(service, adapter, "status")
             .await
             .ok()
             .and_then(|output| {

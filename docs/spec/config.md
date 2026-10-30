@@ -192,6 +192,11 @@ Env overrides config for a fixed list of variables. There is no generic mapping.
 | `python` | nullable path | legacy-reference metadata | Preserved for import compatibility; null/ignored by native deployment, never an interpreter requirement. |
 | `models`, `context`, `tiers`, `notify`, `moves`, `providers` | objects | none | **Host overlays.** They are deep-merged over the global key for units that run on this host. |
 
+Native managed launches and runtime diagnostic probes read the current host `extra_path` in list
+order before the service PATH. The managed tmux global PATH is refreshed on configuration
+publication and before launch or probe. Changes apply without service reinstallation or restart;
+already running unit processes retain their launch environment.
+
 Native placement reads authoritative live and pending reservations, including unexpired move
 reservations, and the destination's current metrics. Unknown memory or disk readings refuse
 placement. Free disk must be at least 5 decimal GB even when the configured minimum is lower.

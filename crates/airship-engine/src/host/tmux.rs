@@ -131,6 +131,19 @@ impl Client {
             supervisors: None,
         })
     }
+    fn configured_path(&self) -> Result<Option<OsString>> {
+        let Some(home) = self.environment.get(std::ffi::OsStr::new("AIRSHIP_HOME")) else {
+            return Ok(None);
+        };
+        let base = self
+            .environment
+            .get(std::ffi::OsStr::new("PATH"))
+            .cloned()
+            .unwrap_or_default();
+        crate::config::command_path(Path::new(home), &base)
+            .map(Some)
+            .map_err(|failure| Error::Io(io::Error::other(failure.message)))
+    }
     fn command(&self) -> Result<Command> {
         let mut command = Command::new(&self.executable);
         command
@@ -138,6 +151,9 @@ impl Client {
             .env_clear()
             .envs(&self.environment)
             .stdin(Stdio::null());
+        if let Some(path) = self.configured_path()? {
+            command.env("PATH", path);
+        }
         Ok(command)
     }
     fn invoke(&self, args: Vec<String>) -> Result<String> {
@@ -694,9 +710,21 @@ impl ManagedServer {
             .map(|value| *value)
             .map_err(|_| Error::Invalid("hosting record poisoned"))
     }
+    pub fn refresh_path(&self) -> Result<()> {
+        if let Some(path) = self.0.configured_path()? {
+            self.0.invoke(vec![
+                "-N".into(),
+                "set-environment".into(),
+                "-g".into(),
+                "PATH".into(),
+                path.to_string_lossy().into_owned(),
+            ])?;
+        }
+        Ok(())
+    }
     pub fn ensure(&self) -> Result<()> {
         if self.read().running()? {
-            return Ok(());
+            return self.refresh_path();
         }
         let hosted_by = if let Some(owner) = self.2.ensure_override(&self.0.socket)? {
             owner
@@ -737,7 +765,7 @@ impl ManagedServer {
                     .3
                     .lock()
                     .map_err(|_| Error::Invalid("hosting record poisoned"))? = Some(hosted_by);
-                return Ok(());
+                return self.refresh_path();
             }
             if Instant::now() >= until {
                 return Err(Error::Deadline);
@@ -756,6 +784,7 @@ impl ManagedServer {
         if name.len() > 40 || argv.is_empty() {
             return Err(Error::Invalid("invalid helper launch"));
         }
+        self.refresh_path()?;
         let mut args = vec![
             "-N".into(),
             "new-session".into(),

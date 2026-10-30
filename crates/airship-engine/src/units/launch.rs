@@ -156,6 +156,7 @@ impl Prepared {
         directory(&root, uid)?;
         super::plain::prepare(paths, spec)?;
         Self::stage(
+            paths,
             &root,
             &spec.cwd,
             launch,
@@ -188,6 +189,7 @@ impl Prepared {
         if super::plain::is_plain(spec) {
             super::plain::prepare(paths, spec)?;
             return Self::stage(
+                paths,
                 &root,
                 &spec.cwd,
                 launch,
@@ -246,6 +248,7 @@ impl Prepared {
                 runner.argv.clone()
             };
             return Self::stage(
+                paths,
                 &root,
                 &spec.cwd,
                 launch,
@@ -272,9 +275,24 @@ impl Prepared {
             runtime.launch(&launch_spec)
         }
         .map_err(failure)?;
-        Self::stage(&root, &spec.cwd, launch, plan)
+        Self::stage(paths, &root, &spec.cwd, launch, plan)
     }
-    fn stage(root: &Path, cwd: &str, launch: &str, mut plan: LaunchPlan) -> storage::Result<Self> {
+    fn stage(
+        paths: &Paths,
+        root: &Path,
+        cwd: &str,
+        launch: &str,
+        mut plan: LaunchPlan,
+    ) -> storage::Result<Self> {
+        let base = plan
+            .env
+            .get("PATH")
+            .map(std::ffi::OsString::from)
+            .unwrap_or_else(|| std::env::var_os("PATH").unwrap_or_default());
+        let path = crate::config::command_path(paths.home(), &base)
+            .map_err(|failure| io::Error::other(failure.message))?;
+        plan.env
+            .insert("PATH".into(), path.to_string_lossy().into_owned());
         let provider = crate::runtimes::providers::wrap_launch(&mut plan, None)?;
         if let Some(binding) = &provider {
             durable(

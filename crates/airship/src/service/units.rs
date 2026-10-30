@@ -779,7 +779,11 @@ fn resolve(
         let executable =
             std::env::current_exe().map_err(|failure| error("internal", failure.to_string()))?;
         let runner_path = std::env::join_paths(
-            std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).map(|path| {
+            std::env::split_paths(&airship_engine::config::command_path(
+                home,
+                &std::env::var_os("PATH").unwrap_or_default(),
+            )?)
+            .map(|path| {
                 if path.is_absolute() {
                     path
                 } else {

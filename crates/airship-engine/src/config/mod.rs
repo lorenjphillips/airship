@@ -28,6 +28,22 @@ pub fn home() -> PathBuf {
     )
 }
 
+pub fn command_path(
+    home: &Path,
+    base: &std::ffi::OsStr,
+) -> Result<std::ffi::OsString, ErrorRecord> {
+    let document = document::Document::load(home)?;
+    let host = document.raw["self"].as_str().unwrap_or("local");
+    let extra = document.raw["hosts"][host]["extra_path"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(PathBuf::from);
+    std::env::join_paths(extra.chain(std::env::split_paths(base)))
+        .map_err(|failure| document::error("config_invalid", failure.to_string()))
+}
+
 fn invalid(message: String, path: &Path, key: Option<&str>, code: &str) -> ErrorRecord {
     let mut error =
         ErrorRecord::registered(code, &message).unwrap_or_else(|| ErrorRecord::usage(message));
