@@ -72,13 +72,13 @@ pub struct Operation {
     pub policy_revision: u64,
 }
 
-pub(crate) fn random_hex(bytes: usize) -> Result<String> {
+pub fn random_hex(bytes: usize) -> Result<String> {
     let mut buffer = vec![0; bytes];
     getrandom::fill(&mut buffer).map_err(|_| Error::Random)?;
     Ok(buffer.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
-pub(crate) fn hash(payload: &[u8]) -> String {
+pub fn hash(payload: &[u8]) -> String {
     Sha256::digest(payload)
         .iter()
         .map(|byte| format!("{byte:02x}"))
