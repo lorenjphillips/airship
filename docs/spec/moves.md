@@ -740,6 +740,18 @@ Each host's tick ([tmux-and-decisions.md](tmux-and-decisions.md) §4) does the f
 
 If that host later reports `verified` or `live` for the move, two copies exist. airship kills neither. It files a decision with the core asker `{"kind": "core", "label": "moves"}`: "planner runs on both box-a (forced rollback) and box-b. Keep which?", with options "Keep box-a" and "Keep box-b". When the operator answers, the tick stops the losing copy after taking a salvage snapshot of its workspace.
 
+The source commits the forced-down host and the destination losing-copy fence before restarting
+from retained source state. This authority does not require a destination abort receipt and
+survives service restart. It cannot apply after source release or to a different destination.
+On the next authenticated move contact the destination persists quarantine and a unit lease
+before accepting further work: no launch, input, runner step or unresolved move effect may replay.
+An existing live process is preserved pending the decision above. A prepared copy remains
+quarantined without starting. No workspace or transcript is deleted or silently merged.
+The reconciliation answer is durable; the losing host takes a salvage snapshot before stopping
+its verified launch. The destination can be kept only after receipt of the source's salvage and
+confirmed stop. Losing workspaces, transcripts and salvage are retained; ordinary retained-bundle
+GC does not remove them. Repeated contact and tick recovery reuse the same decision and outcome.
+
 ### 15.4 Durable driver and process protection
 
 - The driver is a durable service job, not a unit process or an independently killable driver PID. `move` runs independently of the following CLI; logs are redacted and bounded at moves/<id>.drive.log. CLI disconnect never owns or cancels unit processes.

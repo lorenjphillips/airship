@@ -4,6 +4,7 @@ pub mod deps;
 pub mod options;
 pub mod recovery;
 pub mod retention;
+pub mod rollback;
 pub mod session;
 pub(crate) mod store;
 pub mod transfer;
@@ -336,6 +337,15 @@ pub enum Request {
         decisions: Vec<Value>,
     },
     Peer(Box<Record>),
+    Reconcile {
+        id: String,
+    },
+    Reconciled {
+        id: String,
+        role: Role,
+        salvage: Option<String>,
+        stopped: bool,
+    },
     UnitLaunch {
         id: String,
         driver: Driver,

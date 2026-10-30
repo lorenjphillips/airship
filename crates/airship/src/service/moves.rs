@@ -1299,6 +1299,29 @@ async fn launch_unit(
         spec.launch.env.remove("HOME");
         spec.launch.env.remove("AIRSHIP_HOME");
     }
+    if rollback {
+        let raw = airship_engine::config::document::Document::load(&service.home)?.resolved(
+            Some(&service.host),
+            "",
+            &service.home,
+        )?;
+        let host = &raw["hosts"][&service.host]["permissions"];
+        let host_mode = host["mode"]
+            .as_str()
+            .or_else(|| host.as_str())
+            .unwrap_or("ask");
+        let requested = spec.permission_override.as_deref().unwrap_or(host_mode);
+        let mode = if units::rank(requested)
+            .zip(units::rank(host_mode))
+            .is_some_and(|(unit, host)| unit <= host)
+        {
+            requested
+        } else {
+            host_mode
+        };
+        spec.permissions = mode.into();
+        spec.launch.permission = mode.into();
+    }
     if !rollback {
         let raw = airship_engine::config::document::Document::load(&service.home)?.resolved(
             Some(&service.host),
@@ -1373,12 +1396,14 @@ async fn launch_unit(
     };
     spec.launch.resume_id = exact_resume.then(|| session.clone()).flatten();
     spec.launch.session_id = session;
-    let destination = record(service, &source.binding.id, Role::Destination).await?;
     let name = if rollback {
-        &source.name
+        source.name.clone()
     } else {
-        &destination.name
+        record(service, &source.binding.id, Role::Destination)
+            .await?
+            .name
     };
+    let name = &name;
     spec.launch.unit = name.clone();
     spec.socket = context_socket(service)?;
     for (key, value) in [
@@ -1633,6 +1658,23 @@ async fn advance(service: &Service, id: &str) -> Result<(), ErrorRecord> {
     let source = view
         .source
         .ok_or_else(|| error("move_not_found", "source move record missing"))?;
+    let source = if source.binding.source == service.host {
+        recover_rollback_transition(service, source, &view.attempts).await?
+    } else {
+        source
+    };
+    if moves::rollback::forced(&source) {
+        if source.binding.source == service.host {
+            if source.state == State::RollingBack {
+                return rollback_launch(service, &source).await;
+            }
+            if source.state == State::RolledBack {
+                return reconcile_rollback(service, &source).await;
+            }
+        } else {
+            return Ok(());
+        }
+    }
     if source.binding.source == service.host
         && source.failed_phase == Some(Phase::Quiesce)
         && matches!(
@@ -2160,6 +2202,7 @@ pub(super) async fn poll(service: &Service) -> Result<(), ErrorRecord> {
             .await;
         }
         if !record.state.terminal()
+            || moves::rollback::pending(&record)
             || record.role == Role::Source
                 && record.state == State::Cancelled
                 && record.failed_phase == Some(moves::Phase::Quiesce)
@@ -3515,10 +3558,8 @@ async fn mutate(
                 .and_then(Value::as_str)
                 .is_some_and(|host| !host.is_empty()) =>
         {
-            return Err(error(
-                "not_implemented",
-                "forced destination-down rollback requires losing-copy reconciliation; ordinary rollback remains available",
-            ));
+            let host = text(invocation, "dest_down");
+            rollback_destination_down(service, &source, host).await?;
         }
         CommandId::MoveRollback => rollback(service, &source).await?,
         _ => return Err(error("not_implemented", "move command is unavailable")),
@@ -3605,6 +3646,227 @@ async fn cancel_destination(service: &Service, destination: &Record) -> Result<(
     } else {
         abort_local(service, destination).await
     }
+}
+
+async fn recover_rollback_transition(
+    service: &Service,
+    mut source: Record,
+    attempts: &[moves::Attempt],
+) -> Result<Record, ErrorRecord> {
+    for attempt in attempts.iter().filter(|attempt| {
+        attempt.step.key.role == Role::Source
+            && matches!(
+                attempt.outcome,
+                moves::Outcome::Intended | moves::Outcome::Unknown
+            )
+            && matches!(
+                (&attempt.step.to, &attempt.step.evidence),
+                (
+                    State::RollingBack,
+                    moves::Evidence::ForcedDestinationDown { .. }
+                ) | (State::RolledBack, moves::Evidence::Restored { .. })
+            )
+    }) {
+        moves::request(
+            &service.writer,
+            Request::Resolve {
+                key: attempt.step.key.clone(),
+                driver: source.driver.clone(),
+                outcome: moves::Outcome::Completed,
+                failure: None,
+                evidence: attempt.step.evidence.clone(),
+            },
+        )
+        .await
+        .map_err(failure)?;
+        source = record(service, &source.binding.id, Role::Source).await?;
+    }
+    Ok(source)
+}
+
+async fn rollback_destination_down(
+    service: &Service,
+    source: &Record,
+    host: &str,
+) -> Result<(), ErrorRecord> {
+    if host != source.binding.destination || host == source.binding.source {
+        return Err(error(
+            "preflight_failed",
+            "destination-down host must match the remote move destination",
+        ));
+    }
+    if source.binding.source != service.host {
+        return Err(error(
+            "preflight_failed",
+            "forced rollback must run on the source service",
+        ));
+    }
+    let recovered = recover_rollback_transition(
+        service,
+        source.clone(),
+        &view(service, &source.binding.id).await?.attempts,
+    )
+    .await?;
+    let source = &recovered;
+    if source.state == State::RolledBack {
+        return if moves::rollback::forced(source) {
+            Ok(())
+        } else {
+            Err(error(
+                "preflight_failed",
+                "move already rolled back without a destination-down fence",
+            ))
+        };
+    }
+    if source.state == State::RollingBack && moves::rollback::forced(source) {
+        return rollback_launch(service, source).await;
+    }
+    if !matches!(
+        source.state,
+        State::Frozen | State::Snapshotted | State::Committing
+    ) {
+        return Err(error(
+            "preflight_failed",
+            "source retained state is unavailable for forced rollback",
+        ));
+    }
+    if view(service, &source.binding.id)
+        .await?
+        .attempts
+        .iter()
+        .any(|attempt| {
+            attempt.step.key.role == Role::Source
+                && matches!(
+                    attempt.outcome,
+                    moves::Outcome::Intended | moves::Outcome::Unknown
+                )
+        })
+    {
+        return Err(error(
+            "move_frozen",
+            "unknown source effects require reconciliation before forced rollback",
+        ));
+    }
+    pure_transition(
+        service,
+        source,
+        moves::Phase::Freeze,
+        State::RollingBack,
+        moves::Evidence::ForcedDestinationDown { host: host.into() },
+    )
+    .await?;
+    rollback_launch(
+        service,
+        &record(service, &source.binding.id, Role::Source).await?,
+    )
+    .await
+}
+
+async fn reconcile_rollback(service: &Service, source: &Record) -> Result<(), ErrorRecord> {
+    if !moves::rollback::pending(source) {
+        return Ok(());
+    }
+    let Reply::Record(source) = moves::request(
+        &service.writer,
+        Request::Reconcile {
+            id: source.binding.id.clone(),
+        },
+    )
+    .await
+    .map_err(failure)?
+    else {
+        return Err(error("internal", "rollback reconciliation record missing"));
+    };
+    if source.report["reconciliation"]["winner"] == source.binding.destination {
+        reconcile_copy(service, &source).await?;
+    }
+    let source = record(service, &source.binding.id, Role::Source).await?;
+    remote(
+        service,
+        &source,
+        CommandId::InternalMoveReserve,
+        json!({"reconcile":true}),
+        None,
+    )
+    .await?;
+    if source.report["reconciliation"]["winner"].is_string() {
+        let salvage = source.report["reconciliation"]["salvage"]
+            .as_str()
+            .map(String::from);
+        moves::request(
+            &service.writer,
+            Request::Reconciled {
+                id: source.binding.id.clone(),
+                role: Role::Source,
+                salvage,
+                stopped: source.report["reconciliation"]["stopped"] == true,
+            },
+        )
+        .await
+        .map_err(failure)?;
+    }
+    Ok(())
+}
+
+async fn reconcile_copy(service: &Service, copy: &Record) -> Result<(), ErrorRecord> {
+    if copy.report["reconciliation"]["status"] == "complete"
+        || copy.report["reconciliation"]["stopped"] == true
+    {
+        return Ok(());
+    }
+    let source = record(service, &copy.binding.id, Role::Source).await?;
+    let Some(winner) = source.report["reconciliation"]["winner"].as_str() else {
+        return Ok(());
+    };
+    let losing = winner != service.host;
+    let salvage = if losing {
+        if !moves::rollback::quarantined(copy) {
+            return Err(error("move_frozen", "losing copy is not fenced"));
+        }
+        let saved = unit(service, &copy.binding.unit).await?;
+        let path = move_directory(
+            service,
+            &copy.binding.id,
+            &format!(
+                "salvage-{}",
+                airship_engine::operations::random_hex(8).map_err(storage_error)?
+            ),
+        )?;
+        let workspace = PathBuf::from(&saved.spec.cwd);
+        let target = path.clone();
+        tokio::task::spawn_blocking(move || {
+            moves::workspace::snapshot(&workspace, &target).map_err(adapter_error)?;
+            moves::workspace::load(&target).map_err(adapter_error)?;
+            Ok::<_, ErrorRecord>(())
+        })
+        .await
+        .map_err(|e| error("internal", e.to_string()))??;
+        let launcher = service
+            .units
+            .as_ref()
+            .ok_or_else(|| error("internal", "unit context unavailable"))?
+            .launcher
+            .clone();
+        tokio::task::spawn_blocking(move || launcher.stop(&saved))
+            .await
+            .map_err(|e| error("internal", e.to_string()))?
+            .map_err(storage_error)?;
+        Some(path.display().to_string())
+    } else {
+        None
+    };
+    moves::request(
+        &service.writer,
+        Request::Reconciled {
+            id: copy.binding.id.clone(),
+            role: copy.role,
+            salvage,
+            stopped: losing,
+        },
+    )
+    .await
+    .map_err(failure)?;
+    Ok(())
 }
 
 async fn rollback(service: &Service, source: &Record) -> Result<(), ErrorRecord> {
@@ -4165,9 +4427,24 @@ pub(super) async fn host_operation(
             .map_err(failure)?;
         }
     }
+    let forced_rollback = moves::rollback::forced(&source);
     moves::request(&service.writer, Request::Peer(Box::new(source)))
         .await
         .map_err(failure)?;
+    if forced_rollback {
+        if invocation.command != CommandId::InternalMoveReserve || body.chunk.is_some() {
+            return Err(error(
+                "move_frozen",
+                "forced rollback fenced the destination copy",
+            ));
+        }
+        let destination = record(service, &scope.move_id, Role::Destination).await?;
+        if body.payload["reconcile"] == true {
+            reconcile_copy(service, &destination).await?;
+        }
+        let destination = record(service, &scope.move_id, Role::Destination).await?;
+        return Ok((json!({"record":destination}), None));
+    }
     let mut missing = None;
     if invocation.command == CommandId::InternalMoveReserve && body.payload["precopy"] == true {
         let source = record(service, &scope.move_id, Role::Source).await?;

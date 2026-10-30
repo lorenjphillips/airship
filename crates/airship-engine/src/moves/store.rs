@@ -126,7 +126,7 @@ fn event(
     Ok(())
 }
 
-fn persist(
+pub(super) fn persist(
     transaction: &Transaction<'_>,
     record: &Record,
     phase: Option<Phase>,
@@ -355,7 +355,7 @@ pub(crate) fn authoritative(connection: &Connection, id: &str, role: Role) -> Re
     }
 }
 
-fn peer(transaction: &Transaction<'_>, incoming: Record) -> Result<Record> {
+fn peer(transaction: &Transaction<'_>, incoming: Record, now: u64) -> Result<Record> {
     let local_role = if incoming.role == Role::Source {
         Role::Destination
     } else {
@@ -419,6 +419,7 @@ fn peer(transaction: &Transaction<'_>, incoming: Record) -> Result<Record> {
             payload
         ],
     )?;
+    super::rollback::observe(transaction, local, &incoming, now)?;
     Ok(incoming)
 }
 
@@ -627,7 +628,16 @@ fn transition(transaction: &Transaction<'_>, record: &mut Record, step: &Step) -
             destination_proof(transaction, record, proof, true)?;
         }
         (State::RollingBack, Evidence::ForcedDestinationDown { host })
-            if record.state == State::Committing && host == &record.binding.destination => {}
+            if matches!(
+                record.state,
+                State::Frozen | State::Snapshotted | State::Committing
+            ) && host == &record.binding.destination
+                && record.binding.source != record.binding.destination =>
+        {
+            record.report["forced_dest_down"] = Value::String(host.clone());
+            record.report["losing_copy"] = Value::String(host.clone());
+            record.report["reconciliation"] = serde_json::json!({"status":"pending"});
+        }
         (State::RollingBack, Evidence::None)
             if matches!(record.state, State::Frozen | State::Snapshotted) => {}
         (State::RolledBack, Evidence::Restored { launch, receipt })
@@ -681,7 +691,7 @@ pub(crate) fn apply(connection: &mut Connection, request: Request, wall: u64) ->
             )?)));
         }
         Request::List { active_only } => {
-            let mut statement = connection.prepare("SELECT payload FROM move_records WHERE (?1=0 OR terminal=0) ORDER BY updated_at DESC,id,role LIMIT 1001")?;
+            let mut statement = connection.prepare("SELECT payload FROM move_records WHERE (?1=0 OR terminal=0 OR json_extract(payload,'$.report.quarantined')=1) ORDER BY updated_at DESC,id,role LIMIT 1001")?;
             let mut records = Vec::new();
             let mut bytes = 0;
             for payload in statement.query_map([active_only], |row| row.get::<_, String>(0))? {
@@ -802,7 +812,25 @@ pub(crate) fn apply(connection: &mut Connection, request: Request, wall: u64) ->
                 Reply::Active(true)
             }
         }
-        Request::Peer(record) => Reply::Record(Box::new(peer(&transaction, *record)?)),
+        Request::Peer(record) => Reply::Record(Box::new(peer(&transaction, *record, now)?)),
+        Request::Reconcile { id } => Reply::Record(Box::new(super::rollback::reconcile(
+            &transaction,
+            &id,
+            now,
+        )?)),
+        Request::Reconciled {
+            id,
+            role,
+            salvage,
+            stopped,
+        } => Reply::Record(Box::new(super::rollback::complete(
+            &transaction,
+            &id,
+            role,
+            salvage,
+            stopped,
+            now,
+        )?)),
         Request::Create(request) => Reply::Record(Box::new(create(&transaction, *request, now)?)),
         Request::UnitLaunch {
             id,
@@ -813,18 +841,27 @@ pub(crate) fn apply(connection: &mut Connection, request: Request, wall: u64) ->
         } => {
             let source = authoritative(&transaction, &id, Role::Source)?;
             check_owner(&source, &driver)?;
-            let destination = authoritative(&transaction, &id, Role::Destination)?;
+            let destination = match authoritative(&transaction, &id, Role::Destination) {
+                Ok(destination) => Some(destination),
+                Err(Error::NotFound) if rollback && super::rollback::forced(&source) => None,
+                Err(failure) => return Err(failure),
+            };
             let (name, allowed) = if rollback {
                 (
                     &source.name,
                     source.state == State::RollingBack
                         && (source.fence.is_none()
-                            || matches!(destination.state, State::Aborted | State::Expired)),
+                            || super::rollback::forced(&source)
+                            || destination.as_ref().is_some_and(|destination| {
+                                matches!(destination.state, State::Aborted | State::Expired)
+                            })),
                 )
             } else {
+                let destination = destination.as_ref().ok_or(Error::NotFound)?;
                 (
                     &destination.name,
-                    source.state == State::Committing
+                    !super::rollback::quarantined(destination)
+                        && source.state == State::Committing
                         && destination.destination_launch.as_deref() == Some(&launch)
                         && (matches!(destination.state, State::Prepared | State::Starting)
                             || destination.state == State::Verified
@@ -848,7 +885,12 @@ pub(crate) fn apply(connection: &mut Connection, request: Request, wall: u64) ->
                 return Err(Error::Refused);
             }
             if !rollback && source.binding.source != source.binding.destination {
-                crate::units::move_hooks::import_move(&transaction, &source, &destination, now)?;
+                crate::units::move_hooks::import_move(
+                    &transaction,
+                    &source,
+                    destination.as_ref().ok_or(Error::NotFound)?,
+                    now,
+                )?;
             }
             let (unit, launch) = crate::units::move_hooks::move_launch(
                 &transaction,
@@ -958,6 +1000,9 @@ pub(crate) fn apply(connection: &mut Connection, request: Request, wall: u64) ->
             }
             let mut record = read(&transaction, &step.key.move_id, step.key.role)?;
             check_owner(&record, &step.driver)?;
+            if super::rollback::quarantined(&record) {
+                return Err(Error::Refused);
+            }
             if let Some(existing) = attempt(&transaction, &step.key)? {
                 if existing.step != step {
                     return Err(Error::IdempotencyConflict("move_step"));
@@ -1032,6 +1077,9 @@ pub(crate) fn apply(connection: &mut Connection, request: Request, wall: u64) ->
         } => {
             let mut record = read(&transaction, &key.move_id, key.role)?;
             check_owner(&record, &driver)?;
+            if super::rollback::quarantined(&record) {
+                return Err(Error::Refused);
+            }
             if failure.as_ref().is_some_and(|failure| failure.len() > 4096)
                 || outcome == Outcome::Intended
             {

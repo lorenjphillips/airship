@@ -1841,3 +1841,341 @@ fn separate_host_databases_recover_every_phase_with_authenticated_peer_receipts(
     std::fs::remove_dir_all(root)?;
     Ok(())
 }
+
+fn rollback_hosts(through: usize) -> Result<(Connection, Connection)> {
+    let mut source = database()?;
+    let mut destination = database()?;
+    destination.execute(
+        "UPDATE meta SET host_identity='host-peer',generation='generation-peer'",
+        [],
+    )?;
+    let mut request = create(Role::Source);
+    request.binding.destination = "host-peer".into();
+    request.binding.destination_generation = "generation-peer".into();
+    store::apply(
+        &mut source,
+        Request::Create(Box::new(request.clone())),
+        1000,
+    )?;
+    request.role = Role::Destination;
+    store::apply(&mut destination, Request::Create(Box::new(request)), 1000)?;
+    for index in 0..through {
+        exchange_rollback_hosts(&mut source, &mut destination)?;
+        let connection = if matches!(index, 0 | 1 | 2 | 5 | 9) {
+            &mut source
+        } else {
+            &mut destination
+        };
+        let next = cutover_step(connection, index)?;
+        intent(connection, &next)?;
+        resolve(connection, &next, Outcome::Completed, next.evidence.clone())?;
+    }
+    Ok((source, destination))
+}
+
+fn exchange_rollback_hosts(source: &mut Connection, destination: &mut Connection) -> Result<()> {
+    let controller = record(source, Role::Source)?;
+    store::apply(destination, Request::Peer(Box::new(controller)), 1003)?;
+    let peer = record(destination, Role::Destination)?;
+    store::apply(source, Request::Peer(Box::new(peer)), 1003)?;
+    Ok(())
+}
+
+fn force_rollback(source: &mut Connection) -> Result<Record> {
+    advance(
+        source,
+        Role::Source,
+        Phase::Freeze,
+        State::RollingBack,
+        Evidence::ForcedDestinationDown {
+            host: "host-peer".into(),
+        },
+    )?;
+    advance(
+        source,
+        Role::Source,
+        Phase::Finalize,
+        State::RolledBack,
+        Evidence::Restored {
+            launch: "launch-restored".into(),
+            receipt: "restored-receipt".into(),
+        },
+    )
+}
+
+#[test]
+fn destination_down_rollback_persists_fence_without_destination_contact() -> TestResult {
+    let (mut source, _) = rollback_hosts(6)?;
+    let before = record(&source, Role::Source)?;
+    let wrong = step(
+        &source,
+        Role::Source,
+        Phase::Freeze,
+        State::RollingBack,
+        Evidence::ForcedDestinationDown {
+            host: "wrong-host".into(),
+        },
+    )?;
+    assert!(intent(&mut source, &wrong).is_err());
+    assert_eq!(record(&source, Role::Source)?, before);
+    let restored = force_rollback(&mut source)?;
+    assert_eq!(restored.state, State::RolledBack);
+    assert_eq!(restored.report["forced_dest_down"], "host-peer");
+    assert_eq!(restored.report["losing_copy"], "host-peer");
+    assert_eq!(restored.report["reconciliation"]["status"], "pending");
+    assert!(crate::units::move_hooks::lease(&source, "u-sample")?.is_none());
+    let saved: Record = serde_json::from_str(&source.query_row(
+        "SELECT payload FROM move_records WHERE role='source'",
+        [],
+        |row| row.get::<_, String>(0),
+    )?)?;
+    assert_eq!(saved, restored);
+    Ok(())
+}
+
+#[test]
+fn returning_prepared_copy_is_quarantined_and_cannot_start_or_mutate() -> TestResult {
+    let (mut source, mut destination) = rollback_hosts(6)?;
+    exchange_rollback_hosts(&mut source, &mut destination)?;
+    let late_start = cutover_step(&destination, 6)?;
+    force_rollback(&mut source)?;
+    exchange_rollback_hosts(&mut source, &mut destination)?;
+    let peer = record(&destination, Role::Destination)?;
+    assert!(rollback::quarantined(&peer));
+    assert_eq!(peer.state, State::Prepared);
+    assert!(intent(&mut destination, &late_start).is_err());
+    assert!(crate::units::move_hooks::require_input_available(&destination, "u-sample").is_err());
+    assert!(crate::units::move_hooks::require_available(&destination, "u-sample").is_err());
+    assert_eq!(
+        record(&source, Role::Source)?.report["reconciliation"]["status"],
+        "complete"
+    );
+    let decisions: i64 =
+        source.query_row("SELECT count(*) FROM decisions", [], |row| row.get(0))?;
+    assert_eq!(decisions, 0);
+    Ok(())
+}
+
+#[test]
+fn live_destination_reconciliation_preserves_both_copies_until_salvaged_choice() -> TestResult {
+    for winner in ["host-test", "host-peer"] {
+        let (mut source, mut destination) = rollback_hosts(9)?;
+        force_rollback(&mut source)?;
+        exchange_rollback_hosts(&mut source, &mut destination)?;
+        let peer = record(&destination, Role::Destination)?;
+        assert_eq!(peer.state, State::Live);
+        assert!(rollback::quarantined(&peer));
+        assert!(
+            crate::units::move_hooks::require_runner_available(&destination, "u-sample").is_err()
+        );
+        let controller = record(&source, Role::Source)?;
+        let decision = controller.report["reconciliation"]["decision"]
+            .as_str()
+            .ok_or("decision missing")?;
+        let count: i64 =
+            source.query_row("SELECT count(*) FROM decisions", [], |row| row.get(0))?;
+        exchange_rollback_hosts(&mut source, &mut destination)?;
+        assert_eq!(
+            source.query_row("SELECT count(*) FROM decisions", [], |row| row
+                .get::<_, i64>(0))?,
+            count
+        );
+        assert_eq!(count, 1);
+        let asker: String = source.query_row(
+            "SELECT asker FROM decisions WHERE id=?1",
+            [decision],
+            |row| row.get(0),
+        )?;
+        assert_eq!(
+            serde_json::from_str::<Value>(&asker)?,
+            json!({"kind":"core","label":"moves"})
+        );
+        source.execute(
+            "UPDATE decisions SET status='answered',answer=?2,answered_at=1004 WHERE id=?1",
+            params![decision, format!("Keep {winner}")],
+        )?;
+        store::apply(
+            &mut source,
+            Request::Reconcile {
+                id: controller.binding.id.clone(),
+            },
+            1005,
+        )?;
+        let controller = record(&source, Role::Source)?;
+        let loser_role = if winner == "host-test" {
+            Role::Destination
+        } else {
+            Role::Source
+        };
+        exchange_rollback_hosts(&mut source, &mut destination)?;
+        let loser = if loser_role == Role::Source {
+            &mut source
+        } else {
+            &mut destination
+        };
+        assert!(
+            store::apply(
+                loser,
+                Request::Reconciled {
+                    id: controller.binding.id.clone(),
+                    role: loser_role,
+                    salvage: None,
+                    stopped: true,
+                },
+                1006
+            )
+            .is_err()
+        );
+        store::apply(
+            loser,
+            Request::Reconciled {
+                id: controller.binding.id.clone(),
+                role: loser_role,
+                salvage: Some("synthetic-salvage-receipt".into()),
+                stopped: true,
+            },
+            1007,
+        )?;
+        exchange_rollback_hosts(&mut source, &mut destination)?;
+        let winner_role = if winner == "host-test" {
+            Role::Source
+        } else {
+            Role::Destination
+        };
+        let connection = if winner_role == Role::Source {
+            &mut source
+        } else {
+            &mut destination
+        };
+        store::apply(
+            connection,
+            Request::Reconciled {
+                id: controller.binding.id.clone(),
+                role: winner_role,
+                salvage: None,
+                stopped: false,
+            },
+            1008,
+        )?;
+        exchange_rollback_hosts(&mut source, &mut destination)?;
+        if loser_role == Role::Source {
+            store::apply(
+                &mut source,
+                Request::Reconciled {
+                    id: controller.binding.id.clone(),
+                    role: Role::Source,
+                    salvage: Some("synthetic-salvage-receipt".into()),
+                    stopped: true,
+                },
+                1009,
+            )?;
+        }
+        assert_eq!(
+            record(&source, Role::Source)?.report["reconciliation"]["status"],
+            "complete"
+        );
+        let loser = if loser_role == Role::Source {
+            &source
+        } else {
+            &destination
+        };
+        assert!(rollback::quarantined(&record(loser, loser_role)?));
+        assert!(crate::units::move_hooks::require_input_available(loser, "u-sample").is_err());
+        let winner = if winner_role == Role::Source {
+            &source
+        } else {
+            &destination
+        };
+        assert!(!rollback::quarantined(&record(winner, winner_role)?));
+        assert!(crate::units::move_hooks::lease(winner, "u-sample")?.is_none());
+    }
+    Ok(())
+}
+
+#[test]
+fn destination_down_rollback_restores_source_launch_without_abort_receipt() -> TestResult {
+    let (mut source, _) = rollback_hosts(6)?;
+    let restored = advance(
+        &mut source,
+        Role::Source,
+        Phase::Freeze,
+        State::RollingBack,
+        Evidence::ForcedDestinationDown {
+            host: "host-peer".into(),
+        },
+    )?;
+    let spec: crate::units::Spec = serde_json::from_value(json!({
+        "role":"sample","runtime":"synthetic","cwd":"/fixture/work","permissions":"ask",
+        "framework":"none","tags":{},"capabilities":[],"oneshot":false,
+        "launch":{"unit":"sample","cwd":"/fixture/work","unit_dir":"/fixture/unit",
+            "mode":"interactive","permission":"ask","allow":[],"session_id":"session-test",
+            "resume_id":"session-test","extra_dirs":[],"env":{}}
+    }))?;
+    source.execute(
+        "UPDATE units SET phase='stopped',spec=?1",
+        [serde_json::to_string(&spec)?],
+    )?;
+    source.execute("INSERT INTO operations(generation,id,request_key,issued_at,principal_key,payload_hash,kind,phase,outcome,revision,result,created_at,updated_at,policy_revision) VALUES('generation-test','op-sample','sample',1,'external:fixture','hash','start','succeeded','confirmed',1,'{}',1,1,1)",[])?;
+    source.execute("INSERT INTO unit_launches(id,operation_id,unit_id,phase,created_at) VALUES('launch-source','op-sample','u-sample','released',1)",[])?;
+    source.execute("DELETE FROM move_steps WHERE phase='peer'", [])?;
+    let Reply::Launch { unit, launch } = store::apply(
+        &mut source,
+        Request::UnitLaunch {
+            id: restored.binding.id.clone(),
+            driver: restored.driver.clone(),
+            launch: "a123456789abcdef0123456789abcdef".into(),
+            rollback: true,
+            spec: Box::new(spec),
+        },
+        1004,
+    )?
+    else {
+        return Err("missing source restore intent".into());
+    };
+    assert_eq!(unit.host, "host-test");
+    assert_eq!(unit.session_id.as_deref(), Some("session-test"));
+    assert_eq!(unit.spec.permissions, "ask");
+    assert_eq!(launch.phase, "intent");
+    assert_eq!(record(&source, Role::Source)?.state, State::RollingBack);
+    Ok(())
+}
+
+#[test]
+fn destination_contact_fences_unknown_continuation_without_replaying_it() -> TestResult {
+    let (mut source, mut destination) = rollback_hosts(8)?;
+    let go = cutover_step(&destination, 8)?;
+    intent(&mut destination, &go)?;
+    resolve(&mut destination, &go, Outcome::Unknown, Evidence::None)?;
+    force_rollback(&mut source)?;
+    exchange_rollback_hosts(&mut source, &mut destination)?;
+    assert!(
+        resolve(
+            &mut destination,
+            &go,
+            Outcome::Completed,
+            go.evidence.clone()
+        )
+        .is_err()
+    );
+    assert!(intent(&mut destination, &go).is_err());
+    let Reply::View(view) = store::apply(
+        &mut destination,
+        Request::Inspect {
+            id: go.key.move_id.clone(),
+        },
+        1005,
+    )?
+    else {
+        return Err("missing view".into());
+    };
+    assert!(
+        view.attempts
+            .iter()
+            .any(|attempt| attempt.step.key == go.key && attempt.outcome == Outcome::Unknown)
+    );
+    assert_eq!(
+        record(&destination, Role::Destination)?.state,
+        State::Verified
+    );
+    Ok(())
+}

@@ -189,8 +189,8 @@ pub fn reconciliation_held(writer: &crate::storage::Writer, unit: &str) -> Resul
     };
     Ok(records.iter().any(|record| {
         record.binding.unit == unit
-            && record.role == crate::moves::Role::Source
-            && !record.state.terminal()
+            && (record.role == crate::moves::Role::Source && !record.state.terminal()
+                || crate::moves::rollback::quarantined(record))
     }))
 }
 
@@ -250,8 +250,8 @@ pub async fn moving(writer: &crate::storage::Writer, unit: &str) -> Result<bool>
     };
     Ok(records.iter().any(|record| {
         record.binding.unit == unit
-            && record.role == crate::moves::Role::Source
-            && !record.state.terminal()
+            && (record.role == crate::moves::Role::Source && !record.state.terminal()
+                || crate::moves::rollback::quarantined(record))
     }))
 }
 
@@ -388,7 +388,7 @@ pub(crate) fn import_carry(
 
 pub fn require_runner_available(connection: &Connection, unit: &str) -> Result<()> {
     if let Some(id) = lease(connection, unit)? {
-        let live:bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM move_records WHERE id=?1 AND role='destination' AND json_extract(payload,'$.state') IN ('live','committed'))",[id],|row|row.get(0))?;
+        let live:bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM move_records WHERE id=?1 AND role='destination' AND json_extract(payload,'$.state') IN ('live','committed') AND coalesce(json_extract(payload,'$.report.quarantined'),0)=0)",[id],|row|row.get(0))?;
         if !live {
             return Err(Error::InvalidRequest("unit_moving"));
         }
