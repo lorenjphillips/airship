@@ -318,6 +318,7 @@ pub enum DbRequest {
     RegisterLaunchRoot(LaunchRoot),
     LoadLaunchRoots,
     CreateDecision(CreateDecision),
+    ValidateDecision(CreateDecision),
     LookupOperation {
         authorization: Authorization,
         operation_id: String,
@@ -336,6 +337,7 @@ pub enum DbReply {
     LaunchRoots(Vec<LaunchRoot>),
     LaunchRootRegistered,
     Committed(Box<CommitReceipt>),
+    DecisionValidated,
     Operation(Operation),
     Subscription(Subscription),
     Maintained,
@@ -418,7 +420,7 @@ impl RequestCharge {
         };
         let bytes = 1024
             + match request {
-                DbRequest::CreateDecision(request) => {
+                DbRequest::CreateDecision(request) | DbRequest::ValidateDecision(request) => {
                     let payload = serde_json::to_vec(&request.input)?;
                     if payload.len() > 1024 * 1024 {
                         return Err(Error::InvalidRequest("payload"));
@@ -963,6 +965,12 @@ impl Database {
                     .map(|receipt| DbReply::Committed(Box::new(receipt)));
                 reply.send(result);
             }
+            DbRequest::ValidateDecision(request) => {
+                reply.send(
+                    self.prepare_decision(request, true)
+                        .map(|_| DbReply::DecisionValidated),
+                );
+            }
             DbRequest::Maintain => {
                 let result = self.maintain().map(|()| DbReply::Maintained);
                 reply.send(result);
@@ -1044,6 +1052,15 @@ impl Database {
     }
 
     fn create_decision(&mut self, request: CreateDecision) -> Result<CommitReceipt> {
+        self.prepare_decision(request, false)?
+            .ok_or(Error::SchemaMismatch)
+    }
+
+    fn prepare_decision(
+        &mut self,
+        request: CreateDecision,
+        dry_run: bool,
+    ) -> Result<Option<CommitReceipt>> {
         self._owner.validate()?;
         self.reconcile_commit()?;
         request.input.validate()?;
@@ -1081,8 +1098,10 @@ impl Database {
             }
             let receipt = result.ok_or(Error::IdempotencyConflict("key_expired"))?;
             let receipt = serde_json::from_str(&receipt)?;
-            transaction.commit()?;
-            return Ok(receipt);
+            if !dry_run {
+                transaction.commit()?;
+            }
+            return Ok(Some(receipt));
         }
         request.key.validate(now)?;
         if request.expected_policy_revision != policy
@@ -1116,6 +1135,9 @@ impl Database {
             if external >= u64::from(self.limits.max_open_external) {
                 return Err(Error::AskCapHost);
             }
+        }
+        if dry_run {
+            return Ok(None);
         }
         let id = format!("d-{}", random_hex(6)?);
         let operation_id = format!("op-{}", random_hex(16)?);
@@ -1186,7 +1208,7 @@ impl Database {
             }
         });
         self.uncertain_commit = None;
-        Ok(receipt)
+        Ok(Some(receipt))
     }
 
     fn reconcile_commit(&mut self) -> Result<()> {

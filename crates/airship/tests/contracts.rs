@@ -1,6 +1,8 @@
 use airship::cli::{command_parser, execute_with_home};
 
 fn execute(args: &[String], test_runtime: bool) -> Envelope {
+    assert!(!args.starts_with(&["service".into(), "run".into()]));
+    assert!(!args.iter().any(|arg| arg == "--watch"));
     execute_with_home(
         args,
         test_runtime,
@@ -224,7 +226,14 @@ fn schema_bytes_match_reference() -> Result<(), Box<dyn std::error::Error>> {
             .flatten()
             .any(|v| v == name)
         {
-            assert_eq!(source.as_bytes(), std::fs::read(path)?, "{name}");
+            if additions["schema_fields"].get(*name).is_some() {
+                let mut native: Value = serde_json::from_str(source)?;
+                let reference: Value = serde_json::from_slice(&std::fs::read(path)?)?;
+                remove_schema_fields(name, &mut native, &reference)?;
+                assert_eq!(native, reference, "{name}");
+            } else {
+                assert_eq!(source.as_bytes(), std::fs::read(path)?, "{name}");
+            }
         } else {
             assert!(
                 !path.exists(),
@@ -256,16 +265,31 @@ fn parsing_and_dispatch_fail_closed() {
     for spec in catalog::COMMANDS.iter().filter(|s| {
         !matches!(
             s.id,
-            CommandId::Version | CommandId::Help | CommandId::Commands | CommandId::Schema
+            CommandId::Version
+                | CommandId::Help
+                | CommandId::Commands
+                | CommandId::Schema
+                | CommandId::ServiceRun
+                | CommandId::ServiceStatus
         )
     }) {
         let mut argv: Vec<String> = spec.path.iter().map(|s| (*s).into()).collect();
         argv.extend(minimal(spec, None));
         let result = execute(&argv, false);
-        assert_eq!(result.exit_code(), 1, "{}: {result:?}", spec.id.wire());
+        let expected = if spec.id == CommandId::Guide {
+            "not_implemented"
+        } else {
+            "service_unavailable"
+        };
+        assert_eq!(
+            result.exit_code(),
+            if spec.id == CommandId::Guide { 1 } else { 7 },
+            "{}: {result:?}",
+            spec.id.wire()
+        );
         assert_eq!(
             result.error.map(|e| e.code),
-            Some("not_implemented".into()),
+            Some(expected.into()),
             "{}",
             spec.id.wire()
         );
@@ -431,7 +455,7 @@ fn offline_output_modes() -> Result<(), Box<dyn std::error::Error>> {
     ] {
         assert_eq!(
             execute(&args(&input), false).error.map(|e| e.code),
-            Some("not_implemented".into())
+            Some("service_unavailable".into())
         );
     }
     Ok(())
@@ -489,6 +513,9 @@ fn remove_native_additions(
     reference: &Value,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let additions: Value = serde_json::from_str(include_str!("fixtures/native-additions.json"))?;
+    if native["command"] == "schema" && native["data"]["$id"] == "airship/v1/whoami" {
+        remove_schema_fields("whoami", &mut native["data"], &reference["data"])?;
+    }
     for key in ["commands", "schemas"] {
         let Some(values) = native
             .get_mut("data")
@@ -555,7 +582,9 @@ fn native_service_operation_catalog() -> Result<(), Box<dyn std::error::Error>> 
         let mut invocation: Vec<String> = spec.path.iter().map(|v| (*v).into()).collect();
         invocation.extend(minimal(spec, None));
         invocation.extend(args(&["--host", "all"]));
-        assert_eq!(execute(&invocation, false).exit_code(), 2);
+        if spec.id != CommandId::ServiceRun {
+            assert_eq!(execute(&invocation, false).exit_code(), 2);
+        }
     }
     let list = catalog::find("operation ls").ok_or("missing list")?;
     let parsed = command_parser(list).try_get_matches_from(Vec::<String>::new())?;
@@ -579,6 +608,44 @@ fn native_service_operation_catalog() -> Result<(), Box<dyn std::error::Error>> 
         assert!(!spec.agent_safe);
         assert!(spec.dry_run);
         assert!(spec.operator_only);
+    }
+    Ok(())
+}
+
+fn remove_schema_fields(
+    name: &str,
+    native: &mut Value,
+    reference: &Value,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let additions: Value = serde_json::from_str(include_str!("fixtures/native-additions.json"))?;
+    for (pointer, expected) in additions["schema_fields"][name]
+        .as_object()
+        .ok_or("missing schema additions")?
+    {
+        if let Some(field) = expected.as_str() {
+            let values = native
+                .pointer_mut(pointer)
+                .and_then(Value::as_array_mut)
+                .ok_or("missing required fields")?;
+            assert_eq!(values.iter().filter(|value| *value == field).count(), 1);
+            assert!(
+                !reference
+                    .pointer(pointer)
+                    .and_then(Value::as_array)
+                    .ok_or("missing reference required")?
+                    .contains(expected)
+            );
+            values.retain(|value| value != field);
+        } else {
+            assert_eq!(native.pointer(pointer), Some(expected));
+            assert!(reference.pointer(pointer).is_none());
+            let (parent, field) = pointer.rsplit_once('/').ok_or("bad pointer")?;
+            native
+                .pointer_mut(parent)
+                .and_then(Value::as_object_mut)
+                .ok_or("missing parent")?
+                .remove(field);
+        }
     }
     Ok(())
 }

@@ -607,21 +607,30 @@ async fn dispatch(
                     })
                     .unwrap_or_default(),
             };
+            let request = CreateDecision {
+                authorization,
+                generation: service.generation.clone(),
+                key: RequestKey {
+                    random: key.random,
+                    issued_at: key.issued_at,
+                },
+                expected_policy_revision: 0,
+                input,
+            };
             if invocation.options.get("dry_run") == Some(&Value::Bool(true)) {
-                return Err(error("not_implemented", "ask dry-run is not implemented"));
+                service
+                    .writer
+                    .submit(DbRequest::ValidateDecision(request))
+                    .await
+                    .map_err(storage_error)?;
+                return Ok((
+                    json!({"dry_run": true, "validated": true, "command": "ask"}),
+                    None,
+                ));
             }
             let reply = service
                 .writer
-                .submit(DbRequest::CreateDecision(CreateDecision {
-                    authorization,
-                    generation: service.generation.clone(),
-                    key: RequestKey {
-                        random: key.random,
-                        issued_at: key.issued_at,
-                    },
-                    expected_policy_revision: 0,
-                    input,
-                }))
+                .submit(DbRequest::CreateDecision(request))
                 .await
                 .map_err(storage_error)?;
             let DbReply::Committed(receipt) = reply else {

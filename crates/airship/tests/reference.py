@@ -28,6 +28,21 @@ for value in ["1e3", "-1", ""]:
 additions = json.loads((Path(sys.argv[1]) / "crates/airship/tests/fixtures/native-additions.json").read_text())
 
 def remove_native_additions(native, reference):
+    if native.get("command") == "schema" and (native.get("data") or {}).get("$id") == "airship/v1/whoami":
+        for pointer, expected in additions["schema_fields"]["whoami"].items():
+            parts = pointer.split("/")[1:]
+            left, right = native["data"], reference["data"]
+            for part in parts[:-1]:
+                left, right = left[part], right[part]
+            field = parts[-1]
+            if isinstance(expected, str):
+                if left[field].count(expected) != 1 or expected in right[field]:
+                    raise RuntimeError(("required field differs", pointer))
+                left[field].remove(expected)
+            else:
+                if left[field] != expected or field in right:
+                    raise RuntimeError(("schema field differs", pointer))
+                del left[field]
     for key in ["commands", "schemas"]:
         if not isinstance(native.get("data"), dict) or key not in native["data"]:
             continue

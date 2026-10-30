@@ -12,5 +12,13 @@
     "service-stop",
     "operation-show",
     "operation-ls"
-  ]
+  ],
+  "schema_fields": {
+    "whoami": {
+      "/$defs/caller/properties/verified": {
+        "type": "boolean"
+      },
+      "/$defs/caller/required": "verified"
+    }
+  }
 }

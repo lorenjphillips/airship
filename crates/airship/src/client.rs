@@ -155,7 +155,65 @@ fn emit(host: &str, kind: &str, data: Option<&Value>) -> io::Result<()> {
     output.flush()
 }
 
+#[derive(Default)]
+struct ResyncBudget(u8);
+
+impl ResyncBudget {
+    fn retry(&mut self) -> Result<(), ErrorRecord> {
+        self.0 += 1;
+        if self.0 >= 3 {
+            let mut failure = error(
+                "store_busy",
+                "status snapshot bounds exceeded after three attempts",
+            );
+            failure.hint = Some("airship status --brief".into());
+            return Err(failure);
+        }
+        Ok(())
+    }
+
+    fn completed(&mut self) {
+        self.0 = 0;
+    }
+}
+
 pub async fn watch(home: &Path, interval: Duration) -> Result<(), ErrorRecord> {
+    let (refresh_tx, mut refresh) = tokio::sync::mpsc::channel(1);
+    std::thread::Builder::new()
+        .name("watch-input".into())
+        .spawn(move || {
+            let mut line = Vec::new();
+            for byte in io::stdin().lock().bytes() {
+                let Ok(byte) = byte else {
+                    break;
+                };
+                if byte == b'\n' {
+                    if line == b"refresh" {
+                        let _ = refresh_tx.try_send(());
+                    }
+                    line.clear();
+                } else if line.len() < 64 {
+                    line.push(byte);
+                }
+            }
+        })
+        .map_err(|e| error("internal", e.to_string()))?;
+    let mut refresh_open = true;
+    let mut budget = ResyncBudget::default();
+    loop {
+        if !watch_once(home, interval, &mut budget, &mut refresh, &mut refresh_open).await? {
+            return Ok(());
+        }
+    }
+}
+
+async fn watch_once(
+    home: &Path,
+    interval: Duration,
+    budget: &mut ResyncBudget,
+    refresh: &mut tokio::sync::mpsc::Receiver<()>,
+    refresh_open: &mut bool,
+) -> Result<bool, ErrorRecord> {
     let (mut stream, _, host) = connect(home).await?;
     wire::send(
         &mut stream,
@@ -179,34 +237,13 @@ pub async fn watch(home: &Path, interval: Duration) -> Result<(), ErrorRecord> {
             }
         }
     });
-    let (refresh_tx, mut refresh) = tokio::sync::mpsc::channel(1);
-    std::thread::Builder::new()
-        .name("watch-input".into())
-        .spawn(move || {
-            let mut line = Vec::new();
-            for byte in io::stdin().lock().bytes() {
-                let Ok(byte) = byte else {
-                    break;
-                };
-                if byte == b'\n' {
-                    if line == b"refresh" {
-                        let _ = refresh_tx.try_send(());
-                    }
-                    line.clear();
-                } else if line.len() < 64 {
-                    line.push(byte);
-                }
-            }
-        })
-        .map_err(|e| error("internal", e.to_string()))?;
-    let mut refresh_open = true;
     let mut heartbeat = tokio::time::interval(interval.max(Duration::from_secs(2)));
     heartbeat.tick().await;
     let mut decisions = Vec::new();
     let mut last = Value::Null;
     loop {
         let refreshed = async {
-            if !refresh_open {
+            if !*refresh_open {
                 std::future::pending::<()>().await;
             }
             refresh.recv().await
@@ -229,6 +266,7 @@ pub async fn watch(home: &Path, interval: Duration) -> Result<(), ErrorRecord> {
                         continue;
                     }
                     Message::SnapshotEnd { .. } => {
+                        budget.completed();
                         service::empty_host(&host, std::mem::take(&mut decisions), false)
                     }
                     Message::Event {
@@ -240,16 +278,14 @@ pub async fn watch(home: &Path, interval: Duration) -> Result<(), ErrorRecord> {
                         data
                     }
                     Message::ResyncRequired { .. } => {
-                        return Err(error(
-                            "store_busy",
-                            "status subscription requires resync; use status --brief",
-                        ));
+                        budget.retry()?;
+                        return Ok(true);
                     }
                     _ => continue,
                 };
                 if let Err(failure) = emit(&host, "host", Some(&data)) {
                     if failure.kind() == io::ErrorKind::BrokenPipe {
-                        return Ok(());
+                        return Ok(false);
                     }
                     return Err(error("internal", failure.to_string()));
                 }
@@ -267,13 +303,13 @@ pub async fn watch(home: &Path, interval: Duration) -> Result<(), ErrorRecord> {
                 .await
                 .map_err(|_| unavailable())?;
             }
-            Right(Left(None)) => refresh_open = false,
+            Right(Left(None)) => *refresh_open = false,
             Right(Right(_)) => {
                 if last != Value::Null
                     && let Err(failure) = emit(&host, "host_beat", None)
                 {
                     if failure.kind() == io::ErrorKind::BrokenPipe {
-                        return Ok(());
+                        return Ok(false);
                     }
                     return Err(error("internal", failure.to_string()));
                 }
@@ -303,5 +339,23 @@ pub fn run(
             Ok(Value::Null)
         }
         _ => runtime.block_on(request(home, invocation)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ResyncBudget;
+
+    #[test]
+    fn resync_stops_after_three_consecutive_attempts_and_resets_after_snapshot() {
+        let mut budget = ResyncBudget::default();
+        assert!(budget.retry().is_ok());
+        assert!(budget.retry().is_ok());
+        budget.completed();
+        assert!(budget.retry().is_ok());
+        assert!(budget.retry().is_ok());
+        let failure = budget.retry().err();
+        assert!(failure.is_some_and(|failure| failure.code == "store_busy"
+            && failure.hint.as_deref() == Some("airship status --brief")));
     }
 }

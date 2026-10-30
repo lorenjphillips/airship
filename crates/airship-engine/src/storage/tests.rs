@@ -1613,3 +1613,40 @@ fn launch_roots_survive_restart_and_v1_migration() -> TestResult {
     assert_eq!(load_launch_roots(&database.connection)?.len(), 1);
     Ok(())
 }
+
+#[test]
+fn dry_run_checks_readiness_without_consuming_key_or_advancing_state() -> TestResult {
+    let fixture = Fixture::new()?;
+    let writer = fixture.writer()?;
+    let before = status(&writer)?;
+    let mut request = request(&before.cursor.generation, fixture.clock.now())?;
+    assert!(matches!(
+        run(writer.submit(DbRequest::ValidateDecision(request.clone())))??,
+        DbReply::DecisionValidated
+    ));
+    let after = status(&writer)?;
+    assert_eq!(after.cursor, before.cursor);
+    assert!(after.decisions.is_empty());
+    assert!(matches!(
+        run(writer.submit(DbRequest::ListOperations {
+            authorization: authorization(),
+            state: OperationState::All,
+            unit: None,
+        }))??,
+        DbReply::Operations(rows) if rows.is_empty()
+    ));
+    request.input.question = "A different deliberate question?".into();
+    let receipt = committed(&writer, request.clone())?;
+    assert_eq!(receipt.cursor.seq, before.cursor.seq + 1);
+    for _ in 1..DecisionLimits::default().max_open {
+        request.key = RequestKey::generate(fixture.clock.now())?;
+        committed(&writer, request.clone())?;
+    }
+    request.key = RequestKey::generate(fixture.clock.now())?;
+    assert!(matches!(
+        run(writer.submit(DbRequest::ValidateDecision(request)))?,
+        Err(Error::AskCap)
+    ));
+    drop(writer);
+    Ok(())
+}
