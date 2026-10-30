@@ -18,8 +18,7 @@ resolution, permission config), `tmux-and-decisions.md` (servers, tags, inbox, o
 ## 0. Rules
 
 1. **Core never branches on a runtime name.** Every runtime-specific behaviour sits behind the
-   `Runtime` protocol (§2). A lint fails on `"claude"` or `"codex"` literals outside `airship/runtimes/`,
-   `config.py` defaults and tests.
+   `Runtime` protocol (§2). A lint fails on `"claude"` or `"codex"` literals outside engine runtime adapters and synthetic tests.
 2. **Never edit the user's global agent config.** Airship never writes to `~/.claude/settings.json`,
    `~/.codex/config.toml`, Codex `notify`, or a user-scope hook. Everything is set per session through
    flags, `--settings <file>` and `-c key=value`. The one exception is the Claude folder-trust entry
@@ -37,25 +36,23 @@ resolution, permission config), `tmux-and-decisions.md` (servers, tags, inbox, o
 7. **Library code only.** Adapters return values or raise `AirshipError`, and never print. The `hook`
    command is the only place that writes native runtime JSON to stdout.
 
-## 1. Files
+## 1. Adapter ownership
 
-```
-airship/runtimes/
-  __init__.py      registry: get(name), names(include_stub=False), detect(argv) -> name|None
-  base.py          Runtime protocol, dataclasses (§2), shared helpers
-  screen.py        pure screen parsing: undimmed, input_draft, last_line, busy_hint, question_tail
-  caps.py          per-CLI-version capability probe, cached in $AIRSHIP_HOME/state/caps.json
-  claude/  adapter.py  dialogs.py  roster.py  session.py    (session.py: settings file, hook payload mapping,
-                                                            transcripts, session records, folder trust)
-  codex/   adapter.py  dialogs.py  roster.py  session.py    (session.py: rollout id selection, turn, tokens)
-  stub/    adapter.py  tui.py                               (tui.py = `airship _stub-tui [--emulate claude|codex]`)
-tests/fixtures/screens/<runtime>/<cli-version>/*.txt       (captured with -e: escapes kept)
-tests/fixtures/sessions/{claude,codex}/…                   (transcripts, rollouts incl. .jsonl.zst)
-```
+Native runtime adapters live in `airship-engine::runtimes`, divided by supported runtime,
+with shared capability/observation/receipt records. Screen/session fixtures remain language-neutral
+synthetic data. Mutable capabilities/roster/observation caches are SQLite projections; native
+transcripts remain files. No other engine domain branches on runtime names. Service.md §§1–2
+owns crate/module and request boundaries.
 
-## 2. Interface (`runtimes/base.py`)
+## 2. Adapter contract shapes
 
-```python
+The following frozen legacy-reference notation enumerates adapter fields and behavior, not
+Rust signatures, file ownership or an implementation prescription. Preserve observable contracts;
+implement only consumer-used typed records/methods in engine runtime adapters. Production I/O,
+state/event transactions, process identity and operation ownership follow service.md. Legacy
+function signatures and Python-specific helpers do not constrain Rust API design.
+
+```text
 @dataclass(slots=True, frozen=True)
 class RuntimeCaps:
     hooks: bool               # native hooks drive state         claude T  codex F  stub T
@@ -463,21 +460,19 @@ keep running alongside it.
   answer relay exact.
 
 **Hook handling rules:**
-- `airship hook <runtime> <event>` reads the JSON payload on stdin. It does nothing unless `AIRSHIP_UNIT`
-  is set **and** names a unit on this host whose state records this `session_id`, or whose state is
-  `starting`. A stray copy of the settings, or a user's `claude --resume` of the same id outside airship,
+- `airship hook <runtime> <event>` reads the JSON payload on stdin. It does nothing unless verified peer ancestry and launch identity name the current unit/session, or an explicit starting session-bind transition permits it. AIRSHIP_UNIT is only a narrowing hint. A stray copy of the settings, or a user's `claude --resume` of the same id outside airship,
   is therefore inert.
 - It always exits 0. A hook error is logged to `logs/airship.log` and prints nothing. A broken airship
   never breaks the user's session.
 - The output is the runtime's native JSON (the `hook_response()` shapes below), never the
   `airship/v1` envelope.
-- All state writes use `store.update_json` under the unit lock (`00-architecture.md`).
+- All state writes are service transactions with launch/session/revision fencing (service.md §§3, 6).
 
 ### 5.2 Event mapping
 
-| Native event | Normalized | Core action (`core/hooks.py`) | Native response |
+| Native event | Normalized | Service action | Native response |
 |---|---|---|---|
-| SessionStart | `session_start` | `state=idle, phase=""` (unless `phase=clearing`, see §9), record `session_id`, `transcript`, `pane`, `source` (`startup\|resume\|clear\|compact`). Build context: identity, handoff (on `clear`, `compact` or `resume`), units summary, open decisions, undelivered answers (marked delivered). Inject nothing while a move lease is held (`moves.md`). | `{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"…"}}` |
+| SessionStart | `session_start` | `state=idle, phase=""` (unless `phase=clearing`, see §9), record `session_id`, `transcript`, `pane`, `source` (`startup\|resume\|clear\|compact`). Build context: identity, handoff (on `clear`, `compact` or `resume`), units summary, open decisions, undelivered answers (response attempt committed before stdout; uncertain until exact receipt). Inject nothing while a move lease is held (`moves.md`). | `{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"…"}}` |
 | UserPromptSubmit | `prompt_submit` | `state=working, notify_type="", blocked=null`; sets `submitted_at` (used by §10) | none |
 | Stop | `stop` | (1) relay undelivered answers; (2) refresh check (§9); else `state=idle`, `last_message` from payload `last_assistant_message` (fallback: transcript tail) | block: `{"decision":"block","reason":"…"}`; else none |
 | StopFailure | `stop_failure` | `state=idle`, `last_error`; notification "turn failed: <error>" | none |
@@ -502,7 +497,7 @@ is the first channel in that order.
 ### 5.4 Verification spike (blocks merging the claude adapter)
 
 On the tested CLI version, assert all of the following:
-- `--settings` hooks fire, and the state file updates, while the user's global hooks also fire;
+- `--settings` hooks fire, and the service observation updates, while the user's global hooks also fire;
 - `--session-id` is honoured;
 - a `Stop` block re-prompts;
 - `SessionStart.source == "clear"` after `/clear`.
@@ -536,7 +531,7 @@ Core layers on the unit-level states (`stopped`, `done`, `failed`, `refreshing`,
 "N decisions waiting") as described in `00-architecture.md`. A hook `stopped` on a live pane falls back to
 the screen.
 
-**Caches** live in `Poll.cache`, saved to `state/activity.json`:
+**Caches** are service-owned observation projections in SQLite:
 - Codex rollout per pane, keyed by `(pane_id, pid)` and re-checked after 10 min or if the file vanishes.
 - Question tails keyed by `(transcript, size)`.
 - Entries are dropped for panes and files that no longer exist.
@@ -620,7 +615,7 @@ State fields on the unit: `phase ∈ {"", "handoff", "clearing"}`, `handoff_at`,
 Stop hook:
   answers pending            → block with the answers (always first)
   phase == "handoff":
-     handoff.md mtime ≥ handoff_at → phase=clearing, state=idle; spawn detached `airship _clear <unit>`
+     handoff.md mtime ≥ handoff_at → phase=clearing, state=idle; schedule a durable clear job for the unit
      else tries += 1; tries ≤ max_asks (2) → block with the request again
      else give up: phase="", cooldown_until = now + giveup_cooldown_s (1800)
   over = ctx_tokens ≥ ctx_limit and now ≥ cooldown_until and now − cleared_at > cooldown_s (600)
@@ -628,7 +623,7 @@ Stop hook:
                              → phase=handoff, handoff_at=now, tries=0; block with the request
   else state=idle
 
-_clear <unit> (detached, setsid, logs/clear-<unit>.log), up to clear_timeout_s (900):
+clear job (durable service phase, redacted log), up to clear_timeout_s (900):
   loop every 3 s: re-read state under the lock; move lease → phase="" and exit
                   wait for ready_for_input == "" and framework busy probe == not busy
   send clear_text() ("/clear") via send()
@@ -695,7 +690,7 @@ A unit with no session id starts fresh. That is reported, never hidden.
 - This is the only transport for typed text: single- and multi-line text both go through
   `load-buffer` + `paste-buffer -p`. Hook channels carry answer text as JSON strings instead.
 
-## 11. Roster (`roster.py`, cached in `state/roster.json`, max age 10 min)
+## 11. Roster (service-owned cache, max age 10 min)
 
 **codex**
 1. `codex debug models` (5 s, stdin closed). On error, fall back to `$CODEX_HOME/models_cache.json`.
@@ -788,7 +783,7 @@ the native browser opener so Airship's app controls opening the returned URL. Co
 remotely. A CLI without this support refuses with terminal guidance, without fallback to
 an account/key flow that Airship would need to manage.
 
-`setup.py` owns the shared attempt lifecycle and detached `_sign-in` helper. One attempt per
+The runtime setup adapter and durable service job own the shared sign-in attempt lifecycle and bounded owned helper. One attempt per
 runtime per host is recorded through `store` at `paths.sign_in_file(runtime)`. Each helper
 claims its attempt once, checks its generation before updates, and ends within 10 minutes.
 Cancellation terminates the native process group; expiry/failure/cancellation clears browser
@@ -801,7 +796,7 @@ native text is discarded. The FIFO is removed on completion. The helper log cont
 its Airship result. `stub` supplies a synthetic device flow and a boolean completion marker,
 with no credentials, runtime executable, service or tmux server.
 
-- **`probe()`** parses `--help` (and `exec --help`) once per CLI version into `state/caps.json`:
+- **`probe()`** parses `--help` (and `exec --help`) once per CLI version into the service capabilities cache:
 
 | Flag | Meaning | Used by |
 |---|---|---|
@@ -914,10 +909,10 @@ quota utilization.
 Every newly launched managed Claude session's per-unit `settings.json` also sets `statusLine`
 to `airship hook claude StatusLine [--statusline-command COMMAND]`. The existing seven lifecycle
 hooks remain separate. The collector reads the native stdin JSON in memory, then records only
-allowlisted plan data into `state/<unit>.json.usage_snapshot`: `plan`, receipt `observed_at`, and
+allowlisted plan data into the service unit usage projection: `plan`, receipt `observed_at`, and
 `windows[]` containing `id`, `used_percent`, `window_minutes`, `resets_at`, `observed_at`. It never
 persists the original payload, token counters, credentials, account identifiers or transcript
-paths. Writes use `store.py` under the unit lock and require the current runtime, session ID
+paths. Writes use service revision-checked transactions and require the current runtime, session ID
 and launch ID; missing, adopted in place, replaced or moving units are inert. Missing data does not
 zero or refresh an older snapshot.
 
@@ -1064,3 +1059,38 @@ Transcript sources include in-place adopted units. Adapters use exact observed t
 when the stored session still matches, then locate files using the stored working directory and
 the runtime configuration home. Missing files preserve known session IDs. Ambiguous live
 ownership remains unknown rather than selecting an unrelated conversation.
+
+## Native service boundary for launches, hooks and refresh
+
+The service owns all mutable runtime observations, launch/session mappings, refresh phases,
+provider/sign-in state and receipts. Legacy mutable JSON paths and Python interface notation
+above are importer/fixture references, not native write locations. Unit launch artifacts,
+per-session settings and native transcripts remain files; service.md §6 owns file publication.
+
+Before any spawn persist immutable launch ID intent and stamp the managed pane. Reconciliation
+matches launch ID plus native process start identity and exact session ID; inconclusive spawn
+is unknown and must not blindly respawn. The independent tmux owner preserves units on host
+service stop/restart/upgrade. Reattach in the original authentication bootstrap context; managed
+credential probes cannot fall back to a different shell. Idle policy apply without resumable
+session proof leaves existing process and pending change intact.
+
+Hooks require verified descendant identity plus current launch/runtime/session generation.
+Starting/clearing may bind a session only through an explicit checked transition. Stale hooks
+are inert; moving source SessionEnd records freeze without restart; destination pre-go hooks
+cannot inject handoff or bypass exec hold. Native lifecycle hooks exit 0, empty/inert if service
+is unavailable. No mutable-file fallback. Hook request key identifies one exact invocation;
+commit response-attempt intent before native stdout, then preserve DeliveryUnknown on CLI death,
+partial write or disconnect. Neither repeated hook RPC nor another terminal channel may replay
+uncertain response text. This intentionally tightens legacy hook delivery's loss window.
+A completed write is not native receipt; exact bound native evidence may confirm later.
+
+StatusLine is independent of collection success: chain original user command with byte-identical
+stdin and preserve stdout, stderr and exit status on malformed input, unavailable service or
+collector failure. No added timeout applies to that user command. Collect only sanitized usage.
+Service reply deadlines bound collection without corrupting this separate chaining contract.
+
+Refresh/answer ordering, ready gate, exact answer bytes and launch/session fencing remain
+required. Never hold a DB transaction or unit claim while awaiting external framework hooks.
+Runtime hooks/transcript/filesystem notifications are observations; rotation/truncation/partial
+records or watcher overflow trigger bounded reconciliation rather than invented state.
+Acceptance scenarios and platform process-identity evidence are owned by testing.md §11.

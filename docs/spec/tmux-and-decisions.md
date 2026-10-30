@@ -17,7 +17,7 @@ Related specs:
 - [app.md](app.md): TmuxHost, the inbox UI and the notifier;
 - [testing.md](testing.md).
 
-All code is Python 3.12+ and stdlib only. Library modules raise `AirshipError` and never print. Exit codes and `error.code` strings follow cli.md §3 (the registry there is authoritative). The ones used here are:
+Native libraries return errors and never print; service ownership follows [service.md](service.md). Exit codes and `error.code` strings follow cli.md §3 (the registry there is authoritative). The ones used here are:
 
 | Exit | Meaning |
 |---|---|
@@ -33,35 +33,22 @@ All code is Python 3.12+ and stdlib only. Library modules raise `AirshipError` a
 
 ## 1. Caller identity and operator-only commands
 
-Every command resolves its caller once, in `core/policy.py`, and caches the result on `Ctx.caller`. The rules are the ones in cli.md §4.1, restated here with the mechanics. The first rule that matches wins:
+Caller verification and per-request authorization are owned by [service.md](service.md) §§3–4
+and cli.md §4. Kernel peer UID/PID, native start identity, managed/adopted ancestry and current
+launch generation establish identity; pane/environment hints and forwarded JSON cannot grant
+operator authority. Cleared hints and direct sockets preserve managed restrictions. Incomplete
+provenance returns caller_unverified; `whoami` exposes additive verified:false and denies operator
+capabilities. Parent always identifies the verified initiating unit, including forwarded starts.
 
-1. **Pane option.** This rule applies when `$TMUX` and `$TMUX_PANE` are both set. Take `socket = $TMUX.split(",")[0]`, then run `tmux -S <socket> show-options -pqv -t $TMUX_PANE @airship_unit`. A non-empty value means the caller is that unit. The rule covers managed units and units adopted in place.
-2. **Ancestry.** Walk the ppid chain of the CLI process using one `proc_table()`. If any ancestor equals the `pane_pid` of a unit pane, on the airship server or an adopted foreign pane, the caller is that unit. This defeats `env -u TMUX -u AIRSHIP_UNIT airship …`.
-3. **Launch hint.** `AIRSHIP_UNIT`, which airship sets in every pane it launches. It is only used when rules 1 and 2 find nothing and the named unit's pane is alive. If it disagrees with rule 1 or 2, those rules win and the mismatch goes to `logs/airship.log`.
-4. **Forwarded.** A command forwarded over ssh carries `AIRSHIP_CALLER=<json>`, which the originating CLI resolved. The remote side takes the stricter of that value and its own resolution.
-5. Otherwise the caller is **external**: a plain shell, cron, an agent outside any airship pane, or the app.
+Every privileged mutation revalidates process evidence; a stale connection never promotes a
+unit to external. Remote service identity uses pinned per-host mTLS inside SSH stdio; raw bridge
+invocation cannot assert a caller. Adopted-pane descendants remain managed. This application
+boundary is not a sandbox against arbitrary same-account key/state/descriptor/process/tmux access.
 
-```json
-"caller": {"kind": "unit|external", "unit": "planner", "role": "orchestrator", "caps": {"inbox": true},
-           "server": "airship", "pane": "%3", "source": "pane|ancestry|env|forwarded|none",
-           "tty": "/dev/ttys004", "ssh_client": null, "client": "cli|app"}
-```
-
-`airship whoami` prints this object along with what the caller may do (cli.md §7.4). `client` comes from `AIRSHIP_CLIENT`.
-
-**Operator-only commands** (the list in cli.md §4.2)
-- `answer`
-- `dialog --choose`
-- permission changes (config.md §6; loosening takes the typed confirmation phrase instead of `--operator`)
-- `move rollback --dest-down`, `evacuate --when now`, `repo trust`, `uninstall`
-
-They are `agent_safe: false` in `commands --json`. When the caller is a unit they are refused with exit 6 and code `operator_only`. An external caller must also pass `--operator` (except `uninstall`, which has no such flag and is refused only from units); the app always passes it where it exists. Without that flag the command exits 2 with `operator_flag_required`. Every operator action, successful or refused, is appended to `$AIRSHIP_HOME/audit.jsonl`:
-
-```json
-{"ts": 1792000000, "command": "answer", "args": {"id": "d-7f3a2c91be04"}, "caller": {...}, "host": "box-a", "result": "ok"}
-```
-
-`docs/security.md` states the limit plainly. This guard stops well-meaning agents; it is not a sandbox. An agent running with Full Access runs as you and can reach ssh directly. Ask mode is the real boundary.
+Operator-only commands, explicit flags/permission confirmation phrases, lane/inbox caps and
+answer-forgery protections remain exactly as cli.md §4. Every operator attempt commits a redacted
+service audit record; no mutable audit file is a second authority. Framework callbacks have
+restricted helper authority rather than operator authority from cleared environment.
 
 ---
 
@@ -108,11 +95,9 @@ On macOS, privacy (TCC) checks made inside a pane are charged to the process tha
 
 `init` and `server rehost <app|launchd|systemd|cli>` write the service file but never reload a running service, because a reload would orphan the server. The service wrapper waits out a server that was started by something else. Until then, status reports `rehost_pending: true`.
 
-Legacy service-label migration and scheduler backend changes also wait while the managed
-server is running. Tick schedule changes apply under `state/tick.lock`, after any tick
-in flight finishes; they never reload the tmux service. `tmux.server.services_pending: true` means rerun `airship init`
-on that host after the server stops naturally. Fast/full ticks never apply these
-service updates or restart units because an installation changed.
+Service-definition changes preserve the live tmux owner/bootstrap and are deferred if replacing
+the owner could affect units. Tick periods are service scheduling configuration, not native tick
+entries or a tick file lock. Native service stop/restart must preserve unit process/session identity.
 
 ### 2.3 Layout and tags
 
@@ -121,7 +106,7 @@ service updates or restart units because an installation changed.
   - It holds one window, named after the runtime, with `remain-on-exit on` and `automatic-rename off`.
   - Attach, stop, rename and move each address that one session.
 - **Tags are pane options** (`set-option -p`) on the unit's pane. A pane the user splits off inside a unit's window has no tags, so it lists as an `other` row with `server: "airship"`.
-- **State lives in `state/<unit>.json`** (locked; see 00-architecture.md §5). Tags are a recoverable index, and `doctor --repair` rebuilds missing state files from them.
+- **State lives in SQLite** (service.md §6). Tags are a recoverable index. Repair takes exclusive ownership and reconciles verified evidence; tags never silently replace lost authoritative state or prove caller authority.
 
 | Tag | Value |
 |---|---|
@@ -214,7 +199,7 @@ airship release <unit>          # undo an in-place adopt; nothing is killed
   - tick restarts and permission `--apply` restarts.
 
   Status shows these gaps as `caps: {refresh: false, restart: false}` with `caps_reason: "adopted in place: reparent to enable"`.
-- **`release`** removes the three pane options and the state file. Nothing is killed.
+- **`release`** removes the pane options and native unit row. Nothing is killed.
 
 **Reparent.** The unit restarts on the airship server under the same session.
 1. **Wait for the ready gate** (§3.6). `--wait S` polls every 10 s for up to S seconds (cap 4 h). Without `--wait`, a busy pane exits 5 `busy`. `--force` skips the wait, and the in-flight turn is lost.
@@ -259,7 +244,7 @@ Every unit gains:
 
 ### 3.1 Record
 
-Each decision is one file, `$AIRSHIP_HOME/decisions/<id>.json`, on the host where it was asked. Writes go through `store.update_json` under `decisions/.lock`.
+Each decision is one authoritative SQLite row on its host; service transactions commit state/revision/event together. Legacy decision JSON files are importer inputs.
 
 ```json
 {"id": "d-7f3a2c91be04", "host": "box-a",
@@ -276,7 +261,7 @@ Each decision is one file, `$AIRSHIP_HOME/decisions/<id>.json`, on the host wher
 The full field list (including `asker_live`, `age_s` and the `core` asker kind) is the `decision` shape in cli.md §9.1.
 
 - The id is `d-<12 hex>` (random), unique across hosts. Ids are not host-qualified, so commands that take an id also accept `--host`.
-- The `asker` is fixed at creation. `rename` rewrites `asker.unit` under the lock.
+- The `asker` is fixed at creation. `rename` rewrites `asker.unit` in one revision-checked transaction.
 
 ### 3.2 Who may ask
 
@@ -323,7 +308,7 @@ airship answer --accept-all [--ids ID,…] [--asker A] [--host H|all] [--operato
 - **Errors:**
   - an answered decision exits 6 with `already_answered`, and its delivery state is shown. Follow up with `send`.
   - a `moving` decision exits 5 with `decision_moving`. The app queues the answer and retries it after the move (moves.md).
-- **Routing.** Without `--host`, the decision is looked up locally first, then across hosts. An id found on more than one host exits 9. A remote answer is forwarded with `AIRSHIP_CALLER` set (§1).
+- **Routing.** Without `--host`, the decision is looked up locally first, then across hosts. An id found on more than one host exits 9. A remote answer carries authenticated origin-service delegation (§1).
 - **Delivery.** After the record is written, delivery is attempted once right away (§3.5). The result reports `delivery: "sent"|"queued"|"poll"` with `reason` when queued (cli.md §6.8).
 
 ### 3.5 Verbatim relay
@@ -341,10 +326,10 @@ airship answer --accept-all [--ids ID,…] [--asker A] [--host H|all] [--operato
 | 3 | **SessionStart** | the unit was down, or is resuming. The answers are injected under "Answers received while you were away". | hooks (Claude) |
 | 4 | **Tick** | every fast tick (60 s) and every full tick, through the ready gate | any. For Codex this is the main path. |
 
-**Exactly once.** `delivery.claim(unit)` runs under `decisions/.lock`.
-1. It selects answered, undelivered decisions under the unit input claim and decisions lock. Native sends persist `delivery_unknown` and `delivered:false` with attempt channel/time **before** emitting.
+**Internal claims and uncertain external delivery.** Service transactions serialize decision and unit claims; idempotent acceptance is not exactly-once native input. See service.md §7.
+1. It selects answered, undelivered decisions under the durable unit input claim and revision checks. Native sends persist `delivery_unknown` and `delivered:false` with attempt channel/time **before** emitting.
 2. Confirmed submission becomes `answered`, `delivered:true`. Any error after attempted input, or process death, leaves uncertainty fenced from every later input channel. Only a failure before input may restore pending delivery. No Return or answer is retried after uncertainty. Before input, a host-local attempt receipt records the exact native text (including a whole batch), timestamp, input token, runtime, pane/socket/process, launch/start and session identity, plus a transcript offset when available.
-3. Hooks still mark delivered before writing stdout and cannot claim uncertain records.
+3. Hooks commit attempt intent before writing native stdout. CLI death, partial write or disconnect leaves DeliveryUnknown; neither hook nor terminal may replay it. Stdout completion alone does not confirm native receipt. This intentionally tightens the legacy loss window. Hooks cannot claim uncertain records.
 4. The answer command observes late confirmation within a total 10-second grace from attempted input, including the adapter's own wait. While grace is open, public `delivery_pending:true` suppresses the Check Terminal hint and clients show “Confirming answer…” with answers disabled. If still unconfirmed at return, `answer` succeeds with `delivery:"unconfirmed"`; this acknowledges the saved operator answer without falsely reporting failure or confirmed delivery. Unknown answers remain visible in default `decisions ls` and status with the Check Terminal hint after grace. Re-answer and waited get exit 5 `decision_delivery_unknown`. Operator-only `decisions resolve <id> --operator` closes the record as `resolved` without typing or asserting delivery. Accept-all excludes unknown records.
 5. Both ticks, status, decision reads and submit hooks reconcile uncertainty without input. The original unit and session identity must still match. A submit hook with exact native text, a native transcript user event with exact whole text and a timestamp at or after the attempt (allowing one second for native timestamp precision), or the adapter's existing submit signal confirms delivery. The generic adapter signal is eligible only until another native input attempt supersedes the saved token; an unrelated hook prompt cannot confirm an old answer. Exact transcript evidence remains eligible after later input. Partial, stale, assistant, different-text and different-session events do not confirm. Resolved records stay closed. Confirmation clears the hint/error and removes the decision from status attention items, so app cards clear on the next frame. Legacy unknown records without a saved attempt remain fenced for explicit resolution.
 
@@ -425,11 +410,11 @@ airship decisions get <id> [--host H] [--wait S] [--json]                       
 
 ### 4.1 Schedule
 
-`init` installs two scheduler entries (config.md owns the scheduler):
-- `airship tick --fast` every **60 s**;
-- `airship tick` every `tick.every_minutes` (default **10**).
-
-Both take `state/tick.lock` with a non-blocking flock. If a run already holds it, the new one exits 0 with `skipped: "locked"`.
+The service schedules fast reconciliation at tick.fast_seconds (default 60 s) and full
+passes at tick.every_minutes (default 10). Native tick/scheduler entries are not installed.
+Explicit `tick`/`tick --fast` ask the service for a bounded pass, preserving output and skipped
+semantics. Non-overlap is enforced by service admission/DB claims rather than a file flock.
+Service startup/shutdown and offline migration are defined in service.md §§5, 8.
 
 ### 4.2 Per-unit order
 
@@ -456,7 +441,7 @@ does not initiate refresh. Dry runs do not persist reconciliation.
 - **Move GC:** the moves.md §15.2 duties (auto-resume, self-heal, reservation TTL, retention).
 - **Status extras:** `status.collect` refresh when its TTL has expired (frameworks.md).
 - **Watched servers:** `blocked()` on `other` rows that have a runtime. This runs on both ticks.
-- **Pruning:** decisions (§3.8) and `events.jsonl` (§5.4).
+- **Pruning:** decisions (§3.8) and notification projections (§5.4).
 
 `airship auto <unit> off` disables steps 2 and 7 but keeps steps 3–6.
 
@@ -488,7 +473,7 @@ does not initiate refresh. Dry runs do not persist reconciliation.
 
 ### 5.1 Events
 
-The host where something happens appends one line to `$AIRSHIP_HOME/events.jsonl`:
+The service commits a notification event with its state transition in SQLite:
 
 ```json
 {"seq": 1042, "ts": 1792000123, "host": "box-a", "type": "blocked", "level": "urgent",
@@ -496,8 +481,8 @@ The host where something happens appends one line to `$AIRSHIP_HOME/events.jsonl
  "key": "blocked:planner:9f2c…", "data": {"kind": "permission", "options": ["Yes", "No"], "fingerprint": "9f2c…"}}
 ```
 
-- `seq` increases monotonically per host and is assigned under the events lock.
-- **Dedupe:** an event is written only if its `key` isn't already in `state/notified.json`, checked under the same lock. That means whichever path sees a condition first (the hook, the fast tick, `status` or `wait`) is the one that fires it.
+- Public notification seq remains monotonic per host; private DB generation/cursor is separate. Allocate the event sequence in the state/event transaction; publish only after commit.
+- **Dedupe:** an event is written only if its `key` isn't already in the notification-dedupe table, checked in the same state/event transaction. That means whichever path sees a condition first (the hook, the fast tick, `status` or `wait`) is the one that fires it.
 - A key is cleared when its condition clears. For example, a `blocked` key clears when the dialog's fingerprint disappears, so the same dialog showing up again later notifies again.
 
 | type | level | Key | Emitted by |
@@ -526,7 +511,7 @@ The host where something happens appends one line to `$AIRSHIP_HOME/events.jsonl
 | **Desktop** | macOS, after a GUI session check (`launchctl managername` = `Aqua`): when the Airship app is installed (`~/Applications` or `/Applications`), start it hidden (`open -g -j -b party.airship.app`) so it posts the event under its own name; otherwise `osascript display notification`. Linux: `notify-send` when a display is available | `notify.desktop: "auto"` (default): only when no app has read this host's status in the last 60 s. `true` always fires; `false` never does. |
 | **Command** | `notify.command` argv, spawned detached with the event JSON on stdin and a 10 s timeout. Failures go to `logs/airship.log`. | each event at or above `notify.command_level` (default `normal`). Pushed to every host through `host.json`, for phone push from headless hosts. |
 
-- **App seen.** Every app spawn sets `AIRSHIP_CLIENT=app`, which the CLI forwards to remote hosts. When a `status` call (including `status --watch` frames) comes from an `app` client, each host it reads records `state/app_seen.json` with the timestamp, and that is how `"auto"` suppresses duplicate desktop popups.
+- **App seen.** Every app spawn sets `AIRSHIP_CLIENT=app`, which the CLI forwards to remote hosts. When a `status` call (including `status --watch` frames) comes from an `app` client, each host it reads records the app-seen table with the timestamp, and that is how `"auto"` suppresses duplicate desktop popups.
 - **Quiet** events never use the desktop or command channels; the app shows them without sound.
 
 ### 5.3 Answering a dialog without a terminal
@@ -543,12 +528,12 @@ airship dialog <target> --choose N --fingerprint F --operator             # oper
    mismatch is `dialog_changed`; unsupported menu is `dialog_unanswerable`; uncertain submission
    is `dialog_unconfirmed` (all exit 5, each with a recovery hint). Never resend an uncertain Enter.
 4. On a foreign pane it requires an in-place adopt first; otherwise it exits 6 `not_managed`.
-5. The action is written to `audit.jsonl`. Clearing notification dedupe does not clear app cards:
+5. The action is committed as a service audit record. Clearing notification dedupe does not clear app cards:
    clients reconcile cards with current `blocked`, and clear a successful answer immediately.
 
 ### 5.4 Retention
 
-The full tick trims `events.jsonl` to the last 2,000 lines or 7 days, whichever is fewer. `notified.json` entries are dropped when their condition clears, or after 7 days.
+The service notification read projection retains the last 2,000 entries or 7 days, whichever is fewer. Notification-dedupe rows expire when their condition clears or after 7 days. The internal durable control event log has independent retention/cursor rules in service.md §6; projection retention must not silently drop committed control events for subscribers.
 
 ---
 
@@ -565,19 +550,15 @@ All keys are optional. config.md owns the schema.
 
 Field-length limits for `ask` are fixed, not config (cli.md §4.2).
 
-## 7. Code layout
+## 7. Implementation ownership
 
-```
-airship/host/tmux.py       Server (airship socket), ForeignServer (read-only), AdoptedPane, socket resolution, argv recorder seam
-airship/host/server.py     ensure / rehost / status; launchd, systemd and cli hosting
-airship/core/policy.py     caller resolution (§1), operator guard, audit.jsonl, forbid_forgery, asker rules
-airship/core/others.py     other-row discovery and capture budget
-airship/core/adopt.py      in-place, reparent, release
-airship/core/decisions.py  record, ask, answer, ls/get/wait, caps, park hooks for moves
-airship/core/delivery.py   ready gate, claim/revert, send, outbox, deliver_answers
-airship/core/tick.py       fast and full tick, per-unit steps, framework check runner
-airship/core/notify.py     events.jsonl, dedupe, channels, app_seen
-```
+Engine host/tmux owns socket-specific server operations; identity owns caller evidence; decisions,
+delivery, observations and notifications own their state machines. Storage owns their SQL and
+transactional events; executable service owns scheduling. No domain module writes shared JSON
+or runs a native manager during tests. The crate/module graph is service.md §1. Mutable record
+paths mentioned in legacy fixtures are importer inputs, never native parallel authorities.
+
+---
 
 ## 8. Tests (part of the e2e gate; stdin closed; assertions on JSON and exit codes)
 

@@ -70,7 +70,7 @@ These core primitives are part of the contract.
   (`"roles": "roles.json"`).
 - **Provenance rule.** A relative path resolves against the directory of the framework that
   declared that entry, not the leaf. A child overriding only `tiers` still runs its parent's
-  `bin/build.py`. In a child, `"$base/<path>"` names a file in the parent explicitly.
+  `bin/build`. In a child, `"$base/<path>"` names a file in the parent explicitly.
 
 ### 3.2 Name resolution
 
@@ -80,7 +80,7 @@ These core primitives are part of the contract.
 2. `$AIRSHIP_HOME/frameworks/<name>/`: user frameworks. `framework new` and `framework eject`
    write here.
 3. `$AIRSHIP_HOME/lib/frameworks/<name>/`: built-ins (`default`, `none`). Core extracts them from
-   the zipapp on `init`, `host deploy`, and the first run after a core version change, because
+   the native executable resources on `init`, `host deploy`, and the first run after a core version change, because
    executables must be real files. Core owns this directory; `validate` warns when a built-in's
    digest differs from the shipped manifest (remedy: `airship framework new <name> --extends
    default`).
@@ -161,8 +161,8 @@ Unknown keys warn (forward compatibility); `validate --strict` makes them errors
   "weight": "heavy",
   "needs": {"host_tags": []},
   "cwd": {"strategy": "worktree", "base": "@default", "branch": "airship/build-{{ref}}", "reuse": "branch"},
-  "resolve": "bin/roles.py",
-  "run": "bin/build.py",
+  "resolve": "bin/roles",
+  "run": "bin/build",
   "prompt": "prompts/build.md",
   "kickoff": null,
   "on_move": null,
@@ -250,7 +250,7 @@ See [the authoring guide](../framework-example.md) for those inputs and the JSON
   "resume": "prompts/refresh-resume.md",
   "session_start": ["identity", "handoff", "units", "decisions", "answers"],
   "max_asks": 2, "cooldown_s": 600, "giveup_cooldown_s": 1800, "clear_timeout_s": 900,
-  "busy_probe": {"exec": "bin/probe.py", "timeout_s": 5}
+  "busy_probe": {"exec": "bin/probe", "timeout_s": 5}
 }
 ```
 
@@ -269,8 +269,8 @@ keep running."
 
 ```json
 "ticks": {"min_gap_minutes": 20, "checks": [
-  {"id": "lane-done", "exec": "bin/ticks.py", "every_minutes": 10, "applies_to": "orchestrator"},
-  {"id": "stall",     "exec": "bin/ticks.py", "every_minutes": 10, "applies_to": "orchestrator", "enabled": true}
+  {"id": "lane-done", "exec": "bin/ticks", "every_minutes": 10, "applies_to": "orchestrator"},
+  {"id": "stall",     "exec": "bin/ticks", "every_minutes": 10, "applies_to": "orchestrator", "enabled": true}
 ]}
 ```
 
@@ -293,7 +293,7 @@ unit. `kind: "notify"` becomes a `framework` notification event instead (`tmux-a
 ### 4.7 `status`
 
 ```json
-"status": {"exec": "bin/status.py", "ttl_s": 120, "timeout_s": 60}
+"status": {"exec": "bin/status", "ttl_s": 120, "timeout_s": 60}
 ```
 
 Runs in each host's tick and when a status read finds the cache older than `ttl_s` (refreshed in
@@ -312,7 +312,7 @@ repo-side `.airship/move.json` are in `moves.md`; precedence is repo > framework
   "blockers": [
     {"label": "merge in progress", "argv": "\\bgh pr merge\\b", "status": "wait", "remedy": "wait for the merge"}
   ],
-  "preflight": {"exec": "bin/move.py", "timeout_s": 10},
+  "preflight": {"exec": "bin/move", "timeout_s": 10},
   "carry": [], "skip": [], "max_carry_mb": null,
   "rehydrate": {"mode": "extend", "jobs": [], "exec": null, "timeout_s": 900},
   "resume_note": "prompts/moved-note.md"
@@ -384,7 +384,7 @@ Every resolved entry carries provenance (`"$from": "default@1.0.0"`), shown by
 | Retune one effort | `airship config set framework_overrides.tiers.levels.balanced.effort.codex low` |
 | Change a setting | `airship framework settings merge.mode ask` |
 | Swap one brief section | `airship framework new mine --extends default --block brief.pipeline`, edit `~/.airship/frameworks/mine/brief/20-pipeline.md`, `airship framework use mine` |
-| Replace the build runner | `airship framework new mine --extends default --block roles.build` (copies the role, `bin/build.py`, `bin/_lib.py`, its prompt) |
+| Replace the build runner | `airship framework new mine --extends default --block roles.build` (copies the role, its native entrypoint/sh launcher and its prompt) |
 | Turn off one tick check | override `{"ticks": {"checks": [{"id": "stall", "enabled": false}]}}` |
 | Own everything | `airship framework eject --use` |
 | Drop the framework | `airship framework use none` |
@@ -395,16 +395,14 @@ Every resolved entry carries provenance (`"$from": "default@1.0.0"`), shown by
 
 ### 6.1 Invocation
 
-- argv is `[exe, <hook>]`. A file ending `.py` runs as `[sys.executable, exe, hook]` with core's
-  own Python 3.12+, so PATH and shebangs never matter over non-login ssh. Anything else must be
-  executable with a shebang.
+- Executable hooks of any language run as `[exe, hook]`. A non-executable `.py` hook runs as `[python3, exe, hook]`, resolving python3 from the hook environment PATH. Airship ships no interpreter. If absent, return registered refused `hook_interpreter_missing` with a hint to install Python on that PATH or make the hook an executable entrypoint; apply normal per-hook failure isolation (§6.5). This intentionally replaces the legacy embedded-interpreter guarantee. Other non-executable files are refused.
 - cwd is the declaring framework's directory, except `move.rehydrate` (workspace root).
 - stdin: one JSON request, then EOF. No TTY. Started with `start_new_session=True`; on timeout core
   kills the process group.
 - Environment: `AIRSHIP_API=1`, `AIRSHIP_HOME`, `AIRSHIP_BIN`, `AIRSHIP_HOST`,
   `AIRSHIP_FRAMEWORK_DIR` (declaring dir), `AIRSHIP_FRAMEWORK` (identity), `AIRSHIP_HOOK`, plus
   core's PATH augmentation. `AIRSHIP_UNIT` and `TMUX`/`TMUX_PANE` are removed, so a hook calling
-  back into the CLI is an external caller and cannot act as a unit.
+  back into the CLI has restricted helper/job authority, cannot impersonate a unit and cannot gain operator authority. The service records helper process roots; cleared identity environment is not authority. No DB transaction or unit claim is held while awaiting hooks, so synchronous read/ask callbacks cannot deadlock the original request. Callback ask identity follows external-label rules within its declared helper scope.
 - stdout: exactly one JSON object, ≤ 1 MB. stderr is appended to
   `$AIRSHIP_HOME/logs/framework.log`; its last 20 lines go into error details.
 - Success is exit 0 with `"ok": true`. Anything else is failure (§6.5).
@@ -426,8 +424,8 @@ Response:
 {"api": 1, "ok": false, "error": {"code": "gh_not_authed", "message": "gh is not logged in on box-a", "hint": "run: gh auth login"}}
 ```
 
-`state` (≤ 64 KB) is persisted per hook and id at
-`$AIRSHIP_HOME/state/framework/<name>/<hook>.<id>.json` under a file lock and passed back on the
+`state` (≤ 64 KB) is persisted per hook and id in
+the service framework-state table keyed by framework/hook/id, committed with its event and passed back on the
 next call. Ticks and status use it for "last nudged at" and similar.
 
 ### 6.3 Hook catalogue (API 1; stable names)
@@ -718,32 +716,19 @@ warning instead of failing (§10).
 The default framework ships orchestrator → build → review → resolve → gate as one opinionated
 pipeline on GitHub. Every part is a block from §4 and can be replaced on its own.
 
-### 13.1 Layout
+### 13.1 Layout and executables
 
-```
-lib/frameworks/default/
-  framework.json  README.md
-  brief/10-role.md 15-lane-rules.md 20-pipeline.md 30-lanes.md 40-tiers.md
-        50-judgment.md 60-decisions.md 70-context.md 80-loop.md 90-safety.md 95-restricted.md
-  prompts/orchestrator-kickoff.md build.md review.md resolve.md
-          refresh-request.md refresh-resume.md moved-note.md
-          tick-idle.md tick-stall.md tick-lane-done.md tick-gate-due.md
-  bin/_lib.py      spec/result I/O, step checkpoints, BLOCKED/ASSUMED parsing, exec helper
-  bin/forge.py     the only file that knows GitHub (gh)
-  bin/roles.py     role.resolve for build|review|resolve|gate
-  bin/build.py bin/review.py bin/resolve.py bin/gate.py     runners
-  bin/ticks.py bin/status.py bin/probe.py bin/move.py       hooks
-  skills/handoff/SKILL.md
-```
+Built-in framework data retains framework.json, brief sections, prompts and skills under
+lib/frameworks/default/. Native modes of the single executable implement default runners,
+role resolution, forge helper, ticks, status, probes and move hooks through API 1. Engine never
+imports this working method. Ejected frameworks use executable POSIX sh entrypoints invoking
+those native modes or user replacements; no first-party required Python path.
 
-- Python 3.12 stdlib only, run with core's interpreter.
-- `gh` is a dependency of this framework only: `requires.commands.gh` with `for_roles`
-  `["build", "review", "resolve"]` (the `stall` tick and `status` degrade to no chips without it).
-- `bin/forge.py` is a JSON-contract helper (`forge.py <op>`, JSON stdin/stdout) with ops
-  `issue-get`, `pr-get`, `pr-create`, `pr-comment`, `pr-review`, `pr-list`, `pr-merged-since`,
-  `pr-fetch-refspec`. Replacing this one file adapts the framework to another forge: `framework
-  eject` the default framework and edit `bin/forge.py` (the runners import it from their own
-  `bin/`). It is a file inside this framework, not a core block.
+`gh` remains a dependency of this framework only, with existing per-role requirements.
+The forge JSON helper retains issue-get/pr-get/pr-create/pr-comment/pr-review/pr-list/
+pr-merged-since/pr-fetch-refspec operations, replaceable inside an ejected framework. Role names,
+tier policy, forge behavior and runner checkpoints stay outside the engine. Historical .py
+entrypoint names in frozen reference fixtures do not prescribe shipped native files.
 
 ### 13.2 Settings
 
@@ -768,12 +753,12 @@ lib/frameworks/default/
 | Role | kind | ref | runtime | tier | weight | cwd | runner |
 |---|---|---|---|---|---|---|---|
 | `orchestrator` | orchestrator | none (`start NAME --role orchestrator [--prompt GOAL]`) | user default for orchestrators | balanced | n/a | worktree, `detach: true`, base `@default` | none: interactive session with brief and kickoff |
-| `build` | lane | `issue` (number) or free text | user default for lanes | balanced | heavy, light if the issue has `labels.light` | worktree, branch `airship/build-{{slug}}` from `@default`, `reuse: branch` | `bin/build.py` |
-| `review` | lane | `pr` | user default for lanes | best | light | worktree detached at the PR head (`fetch` from `forge pr-fetch-refspec`) | `bin/review.py` |
-| `resolve` | lane | `pr` | user default for lanes | balanced | heavy, or light per the linked issue | worktree on the PR head branch, `reuse: branch`, `affinity.worktree_branch` | `bin/resolve.py` |
-| `gate` | lane | none; flag `--prs <n>,<n>` | `none` | n/a | heavy | worktree detached at `@default`; `needs.host_tags` from `gate.host_tags` | `bin/gate.py` |
+| `build` | lane | `issue` (number) or free text | user default for lanes | balanced | heavy, light if the issue has `labels.light` | worktree, branch `airship/build-{{slug}}` from `@default`, `reuse: branch` | `bin/build` |
+| `review` | lane | `pr` | user default for lanes | best | light | worktree detached at the PR head (`fetch` from `forge pr-fetch-refspec`) | `bin/review` |
+| `resolve` | lane | `pr` | user default for lanes | balanced | heavy, or light per the linked issue | worktree on the PR head branch, `reuse: branch`, `affinity.worktree_branch` | `bin/resolve` |
+| `gate` | lane | none; flag `--prs <n>,<n>` | `none` | n/a | heavy | worktree detached at `@default`; `needs.host_tags` from `gate.host_tags` | `bin/gate` |
 
-`role.resolve` (`bin/roles.py`):
+`role.resolve` (`bin/roles`):
 
 - **build:** a numeric ref → `forge issue-get` gives `vars.title` and the weight (from
   `labels.light`). A text ref skips the forge; name `build-{{slug}}`.
@@ -796,7 +781,7 @@ with `allow.bash` = `airship`, `gh pr`, `gh issue`, `gh run view`, `git fetch`, 
 3. **finalize:** if the tree is dirty, `git add -A && git commit -m "<title> (#<ref>)"`. Nothing
    ahead of base → `failed: no changes`, or `blocked` if BLOCKED lines exist.
 4. **parse:** `BLOCKED: <q> — recommend: <a>` lines (em dash or `--`) from the last message;
-   `ASSUMED(` additions in `git diff <base>...HEAD`; denials from `exec.json`.
+   decision entries in the owning specification/report; denials from exec state.
 5. **push:** `git push -u origin HEAD:refs/heads/<branch>`. The runner pushes (outside the agent
    sandbox), so this works in every mode. Refuses if the branch is the default branch.
 6. **pr:** skip if a PR exists for the branch. Else `forge pr-create`: title
@@ -860,7 +845,7 @@ rebuild the report from it, retaining any label warning without another forge wr
   Don't launch, review, resolve or merge another orchestrator's work; sequence shared files,
   never race them. Serialize hotspots such as migration numbers and generated snapshots.
 - **15 lane-rules (lanes):** You are a lane: one task, no questions, no operator. Fill gaps with
-  `ASSUMED(...)` and keep going. If a fork truly blocks you, finish what you can and end with
+  a real decision in the owning specification/report and keep going. If a fork truly blocks you, finish what you can and end with
   `BLOCKED: <question> — recommend: <answer>`. Stay in your worktree and scope. Don't push or open
   PRs; your runner does. End with `SUMMARY:` (3–6 bullets).
 - **20 pipeline:** per slice:
@@ -883,9 +868,8 @@ rebuild the report from it, retaining any label warning without another forge wr
   only when stuck (`airship peek <lane> --lines 40`). A lane shown `moving → <host>` is left alone.
 - **40 tiers:** table rendered from `tiers` with the live resolved model. Escalate one tier when a
   lane stalls or the work is harder than advertised. Model choice never settles a product question.
-- **50 judgment:** decide by default. Fill gaps with `ASSUMED(<one line>)` at the code site, list
-  them in the PR's `## Notes`. Always ASSUMED, never asked: defaults, limits, display details,
-  copy, internal mechanisms, tightening a rule, anything reversible. Merge-blocking ASSUMEDs
+- **50 judgment:** decide by default. Record real decisions in the owning specification or report. Decide reversible details by default: defaults, limits, display details,
+  copy, internal mechanisms, tightening a rule, anything reversible. Merge-blocking decisions
   (security, data deletion, billing, permission defaults) are built, then ratified in one decision
   per wave. Ask on its own only for irreversible or production actions, spending beyond an
   approved cap, new product direction, pricing or legal terms, or reversing an operator ruling.
@@ -899,7 +883,7 @@ rebuild the report from it, retaining any label warning without another forge wr
   `{{/if}}` `{{#if runtime.codex}}` You compact at the limit and this brief survives; keep
   `{{unit.handoff_path}}` current at every wave boundary. `{{/if}}` Never restart yourself; use
   `airship refresh {{unit.name}}`.
-- **80 loop:** the tick is your scheduler: it delivers answers, nudges you when idle or stalled,
+- **80 loop:** the service schedules tick checks: it delivers answers, nudges you when idle or stalled,
   reports finished lanes, and restarts you if you exit. No cron jobs, watchdogs or headless copies
   of yourself. End your turn while you wait.
 - **90 safety:** never `rm`/`find -delete` on an unguarded variable path (`"${D:?}"`). Never kill a
@@ -911,7 +895,7 @@ rebuild the report from it, retaining any label warning without another forge wr
 Kickoff: "Goal: {{goal}}. Read {{unit.handoff_path}} if it exists. Check `airship lane ls` and
 `gh pr list --label {{settings.labels.owner_prefix}}{{unit.name}}`. Plan the next wave and start."
 
-### 13.6 Ticks (`bin/ticks.py`, one executable, four check ids)
+### 13.6 Ticks (native framework mode, four check ids)
 
 | Id | Fires when | Sends |
 |---|---|---|
@@ -920,7 +904,7 @@ Kickoff: "Goal: {{goal}}. Read {{unit.handoff_path}} if it exists. Check `airshi
 | `stall` | owned PRs open and none merged for `tick.stall_hours` (`forge pr-merged-since`) | `tick-stall.md` |
 | `gate-due` | ≥ `gate.every_merges` owned merges, or ≥ `gate.every_hours` hours with at least one merge, since the last gate lane | `tick-gate-due.md` |
 
-### 13.7 Status (`bin/status.py`)
+### 13.7 Status (`bin/status`)
 
 - **Lanes:** one `forge pr-list` per repo, matched by branch → chips `PR #<n>` (with url), checks
   `✓`/`✗`/`…`, review `approved`/`changes`; plus `result.json` chips.
@@ -930,7 +914,7 @@ Kickoff: "Goal: {{goal}}. Read {{unit.handoff_path}} if it exists. Check `airshi
 ### 13.8 Move
 
 - `blockers`: `gh pr merge` in the unit's tree → `wait` ("merge in progress").
-- `preflight` (`bin/move.py`): src → `info` when the lane's PR has checks running ("checks
+- `preflight` (`bin/move`): src → `info` when the lane's PR has checks running ("checks
   continue on the forge; unaffected"); dst → covered by `requires.commands.gh` (`dest.tools`).
 - `rehydrate`: `extend`, no jobs.
 - `moved-note.md`: "Your branch, pushed commits and PR are unaffected. Don't relaunch lanes shown
@@ -997,11 +981,13 @@ no orchestrator.
 }
 ```
 
+The quickfix example uses fixed `make test`; changing its check also updates this launcher and prompt. It requires no Python.
+
 `bin/fix.sh` (re-entrant: `exec --key` resumes the recorded session; the commit is idempotent):
 ```sh
 #!/bin/sh
 set -eu
-check=$(python3 -c 'import json,os;print(json.load(open(os.environ["AIRSHIP_SPEC"]))["settings"]["check"])')
+check='make test'
 "$AIRSHIP_BIN" exec --key agent --access write --prompt-file "$AIRSHIP_UNIT_DIR/prompts/fix.md"
 git add -A && git commit -qm "fix: $(basename "$PWD")" || true
 if sh -c "$check"; then s=done; else s=failed; fi
@@ -1025,7 +1011,7 @@ changes four things.
  "ticks": {"checks": [{"id": "stall", "enabled": false}]},
  "settings": {"merge.mode": {"default": "ask"}}}
 ```
-`brief/20-pipeline.md` resolves inside `mine/`; `bin/build.py` still resolves inside `default/`
+`brief/20-pipeline.md` resolves inside `mine/`; `bin/build` still resolves inside `default/`
 (provenance rule).
 
 ---
@@ -1059,3 +1045,14 @@ changes four things.
 - **Scrub:** shipped framework files contain no model ids and no company or person names.
 
 Custom role records may set `provider` and `model` together. These become the UnitSpec defaults; explicit `--provider` and `--model` flags override them. Provider metadata and host-local credentials follow config.md §9. A role never supplies a credential or runtime-specific config override.
+
+## Native callback and interpreter acceptance
+
+Executable hooks remain unchanged across languages. Non-executable .py uses python3 from the
+hook PATH; no PATH match returns hook_interpreter_missing with normal role/tick/status/move
+failure isolation. A Python interpreter outside that PATH is not discovered implicitly. Native
+shipped default/quickfix examples run on a Python-free host. User Python projects keep existing
+dependency detection. Synchronous callbacks use recorded restricted helper authority, never
+service/operator identity, and no caller waits on a hook with a unit claim or DB transaction.
+Hung hooks retain existing deadlines and cannot block status or core delivery; status.collect
+uses a nonblocking cache. Acceptance scenarios are testing.md §11, external-hooks row.

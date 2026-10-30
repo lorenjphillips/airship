@@ -12,15 +12,15 @@ Related specs: `00-architecture.md` (layout, controller and hosts), `cli.md` (th
 |---|---|---|---|
 | `$AIRSHIP_HOME/config.json` | the controller (one per install) | `init`, `config set\|unset`, `host add\|set\|rm`, `models use\|ctx`, or a text editor | the controller |
 | `$AIRSHIP_HOME/host.json` | every host, including the controller | the controller's push (§5) | that host |
-| `$AIRSHIP_HOME/state/hosts.json` | the controller | pushes | `doctor`, `status` (push bookkeeping: `pushed_at`, `digest`, `stale`) |
-| `$AIRSHIP_HOME/audit.jsonl` | every host | operator-only commands (§6.6) | `host show`, `doctor` |
-| `$AIRSHIP_HOME/install.json` | every host | `init`, `skill install`, units that pre-trust folders | `uninstall`, `doctor` (§8) |
+| SQLite host-push bookkeeping | controller service | push transactions | doctor/status: pushed_at, digest, stale |
+| SQLite audit records | every host | service authorization transactions | host show, doctor |
+| SQLite install records (`install.json` compatibility import/export) | every host | service tracked filesystem effects | uninstall, doctor (§8) |
 
 - `AIRSHIP_HOME` defaults to `~/.airship`.
 - The **controller** is the machine that holds `config.json`. It is usually the operator's laptop or desktop. A host that has only `host.json` is a **worker**. A single-machine install is a controller with an inventory of one, and it never uses ssh.
 - **Effective config** on any machine: `config.json` if it exists, otherwise the `settings` block of `host.json`, otherwise built-in defaults. Commands that change config are refused on a worker with exit 6 `not_controller`, and the hint names the controller.
 - Format: JSON, UTF-8, a single top-level object. Every key is optional. Unknown keys load with a warning in the envelope; `config set` on an unknown key exits 2. The JSON Schema ships as `airship schema config` (`airship/data/schemas/config.json`).
-- Writes are atomic (write tmp, fsync, rename) and serialized under `config.json.lock`. Hand edits are allowed. A file that fails to parse or validate makes every command exit 2 `config_invalid`, with the path, line and key in `error.details`. Only `config get --raw`, `config validate` and `doctor` still run.
+- Service writes use durable filesystem intents (temp/file fsync/rename/directory fsync) plus DB revision/digest reconciliation, per service.md §6. No database transaction spans file I/O. Hand edits are allowed. An invalid hand edit produces config_invalid diagnostics with path/line/key; service keeps the last valid applied config. Config-dependent mutations refuse rather than silently applying invalid policy. Raw/config validation and offline doctor remain available.
 
 ---
 
@@ -164,7 +164,7 @@ Env overrides config for a fixed list of variables. There is no generic mapping.
 | `repos` | object | `{}` | Remote URL to checkout path on this host (`~` allowed). This is optional: moves and roles find repos without it (`moves.md` §8.2). |
 | `worktree_root` | path | `$AIRSHIP_HOME/worktrees` | Where airship creates worktrees. |
 | `extra_path` | list of paths | `[]` | Prepended to PATH for every airship command on this host, including non-login ssh calls, and for pane commands. |
-| `python` | path | set by `host deploy` | The absolute path of the Python ≥3.12 interpreter used by `~/.airship/bin/airship` on that host. |
+| `python` | nullable path | legacy-reference metadata | Preserved for import compatibility; null/ignored by native deployment, never an interpreter requirement. |
 | `models`, `context`, `tiers`, `notify`, `moves`, `providers` | objects | none | **Host overlays.** They are deep-merged over the global key for units that run on this host. |
 
 Commands (full flags in `cli.md`):
@@ -203,7 +203,7 @@ The controller generates one `host.json` per inventory host. It holds the effect
            "accepts": ["orchestrator", "lane", "agent"], "tags": ["docker"], "evacuate_target": true,
            "permissions": {"mode": "unattended", "changed_at": 1792000000, "changed_by": "operator (cli)", "previous": "ask"},
            "repos": {"git@github.com:you/app.git": "~/src/app"},
-           "worktree_root": "~/.airship/worktrees", "extra_path": [], "python": "/usr/local/bin/python3.12"},
+           "worktree_root": "~/.airship/worktrees", "extra_path": [], "python": null},
   "inventory": {
     "studio": {"ssh": "studio", "label": "Studio", "accepts": ["agent", "lane"], "tags": [], "slots": 3,
                "heavy_slots": 1, "evacuate_target": false, "permission_mode": "ask"},
@@ -224,26 +224,26 @@ The controller generates one `host.json` per inventory host. It holds the effect
 
 | Trigger | Hosts pushed |
 |---|---|
-| `host add`, `host deploy <id>\|all` | that host (deploy also installs the zipapp, see `cli.md`) |
+| `host add`, `host deploy <id>\|all` | that host (deploy also installs the native artifact, see `cli.md`) |
 | `host set …` | that host, plus every other host (their `inventory` copy changes) |
 | `config set\|unset` | every host whose effective `settings` changed; with `--host H`, that host only |
 | `models use\|ctx` | same as `config set` |
 | `config push [--host H\|all]` | as named. **This is how a hand edit to config.json takes effect.** |
 | `framework use … [--host H\|all]` | as named (the framework chain syncs too; see `frameworks.md` §3.3) |
 
-Mechanism: `ssh <alias> .airship/bin/airship _host apply --json`, with the document on stdin. On the host:
+Mechanism: authenticated origin-service `_host apply` delegation, with the document on stdin. On the host:
 1. Validate `schema`, `self` (it must equal the host's own id, or the host must be uninitialized) and `digest`.
 2. Write the file atomically.
 3. Apply side effects:
-   - reinstall the scheduler if `tick` intervals changed;
-   - on a permission-mode change, append the change to the local `audit.jsonl` and send the notification (§6.6).
+   - update service scheduling if tick intervals changed;
+   - on a permission-mode change, commit the change to the local audit table and send the notification (§6.6).
 4. Return `{applied: true, digest, previous_digest}`.
 
-A local target is applied in process.
+A local target is applied by its service through the same validated operation interface.
 
 **Unreachable hosts.**
 - The change still lands in `config.json`.
-- `state/hosts.json` marks that host `stale: true` with the pending digest. The command exits 8 `partial` and lists `stale: ["box-b"]`.
+- the service host-push table marks that host `stale: true` with the pending digest. The command exits 8 `partial` and lists `stale: ["box-b"]`.
 - The stale host keeps enforcing its last pushed `host.json`. That includes its last-known permission mode.
 - `status` shows `config_stale: true` on the host. `doctor` and the next `config push` or `host deploy` retry the push. The tick on the controller also retries stale hosts.
 
@@ -332,7 +332,7 @@ A caller inside a managed or adopted pane is refused with exit 6 `operator_only`
 | Apply | Effect |
 |---|---|
 | `next-restart` | Running units keep their mode until they next restart, resume or move. |
-| `idle` | Each affected unit restarts at its next ready point (idle, no dialog, no draft), on the same session id, with the new flags. The tick carries this out. Until then the unit shows `permissions.pending`. |
+| `idle` | Each affected unit restarts at its next ready point (idle, no dialog, no draft), on the same session id, with the new flags. The service schedules this apply. Until then the unit shows `permissions.pending`. |
 | `now` | Interrupt, then restart on the same session. The in-flight turn re-runs. |
 
 - Explicit **stricter** permission changes default to `idle`. `next-restart` may be chosen to preserve running work.
@@ -349,7 +349,7 @@ A caller inside a managed or adopted pane is refused with exit 6 `operator_only`
 A successful change does four things:
 1. writes `hosts.<id>.permissions = {mode, changed_at, changed_by, previous}`;
 2. pushes `host.json` (§5.2);
-3. appends to `audit.jsonl`;
+3. commits an audit record;
 4. returns `{host, from, to, apply, will_restart: [...], unchanged: [...], skipped: [...], undo, policy_stale}` (`cli.md` §6.2). `--dry-run` returns the same plan plus `affected_units` without the phrase and without changing anything.
 
 If the host is unreachable: exit 8, `policy_stale: true`, and the host keeps its old mode until the next push succeeds.
@@ -387,9 +387,9 @@ Permission mode on box-a: ASKS FIRST
 
 ### 6.6 Audit, notifications, hand edits
 
-- `audit.jsonl` lines: `{ts, command, args, caller: {kind: unit|external, unit?, client, tty?, ssh_client?}, host, from, to, result}` (the `cli.md` §4.2 shape; `from`/`to` only for permission changes). They are appended on the controller and, through `_host apply`, on the target host. `changed_by` in the permission record is a display string: `operator (cli)`, `operator (app)` or `file-edit`.
+- SQLite audit records: `{ts, command, args, caller: {kind: unit|external, unit?, client, tty?, ssh_client?}, host, from, to, result}` (the `cli.md` §4.2 shape; `from`/`to` only for permission changes). They are committed on the controller and, through authenticated _host apply delegation, on the target host. `changed_by` in the permission record is a display string: `operator (cli)`, `operator (app)` or `file-edit`.
 - Every mode change notifies on the app and on the desktop notifier: "box-a permission mode changed to Full Access (by operator via cli)".
-- **Hand edits.** `config push` and `host deploy` compare each host's mode with the last pushed mode in `state/hosts.json`.
+- **Hand edits.** `config push` and `host deploy` compare each host's mode with the last pushed mode in the service host-push table.
   - A change without a matching audit record is pushed with `changed_by: "file-edit"`, recorded in the audit log, and announced: "box-a permission mode changed to Full Access by a config file edit".
   - A hand edit does nothing until it is pushed. Until then `status` shows `config_stale: true` for that host.
 - `docs/security.md` states the boundary plainly. The operator-only guard stops well-meaning agents; it is not a sandbox. An `unattended` agent runs as you, and `ask` is the real boundary.
@@ -486,7 +486,7 @@ ctx_limit --ctx-limit > AIRSHIP_CTX_LIMIT > unit state (restart/resume)
   - models observed in recent transcripts;
   - `models.claude.extra`.
 - **Claude roster windows:** `models.claude.windows[id]`, else 1,000,000 for ids ending in `[1m]` (`window_source: "id"`), else 200,000 (`assumed`). Per-unit observations take precedence without changing other sessions' roster windows.
-- The roster is cached in `state/roster.json` for 10 minutes. `--refresh` forces a fetch.
+- The roster is cached in the service roster cache for 10 minutes. `--refresh` forces a fetch.
 
 ### 7.4 Commands
 
@@ -524,40 +524,31 @@ airship set <unit> [--model M] [--effort E] [--ctx-limit N] [--apply next-restar
 
 Reverse-DNS service labels use `party.airship.*`; the Mac app bundle id is
 `party.airship.app` and its tmux helper label is `party.airship.app.tmux`.
-Changed tick schedules apply even while units run. Reinstall holds `state/tick.lock`
-before the install-manifest lock, waits for an in-flight tick to finish all state writes,
-and excludes new ticks during replacement. LaunchAgent replacement may signal its process
-group; the managed tmux server has a separate owner. Systemd reloads definitions and restarts
-only timers, never the tick service; cron replacement leaves existing invocations running.
-Unchanged LaunchAgents remain registered. While the managed tmux server is running,
-legacy-label migration and scheduler backend changes remain deferred. Reinstall never
-renames legacy tick jobs while the server is live; changed schedules reload their existing labels. It never
-unloads a live tmux service to migrate its label. `status` reports `tmux.server.services_pending`;
-run `airship init` again on that host after the server has stopped naturally to
-finish service updates. Neither tick applies these pending service changes.
-With no running server, the scheduler retires recorded and recognizable legacy
-LaunchAgents before writing replacements. An edited
-recorded definition is preserved and blocks reinstall with a remedy; unrelated
-services are untouched. `init --no-scheduler` skips service registration and migration,
-preserving any already recorded pending service updates. A bare rerun or host deploy
-keeps that choice until `init --scheduler` explicitly changes it. Test mode
-refuses native service mutation regardless of HOME; deploy in test mode always
-passes `--no-scheduler`.
+The tracked host service owns tick scheduling; init does not install periodic CLI tick jobs.
+Host service and independent tmux ownership are separate. Service-manager definitions must not
+kill tmux or units during service stop/restart/upgrade. Rehosting a running tmux server remains
+deferred with rehost_pending/services_pending diagnostics; preserve authentication bootstrap.
+Edited owned definitions block replacement with a remedy; unrelated services remain untouched.
+`init --no-scheduler` suppresses native registration/start/removal and is preserved by bare init
+or deploy until explicit --scheduler. Foreground service run installs nothing. Test mode refuses
+all native manager mutation before effects, even with temporary HOME; managers are injected.
+Offline migration additionally refuses existing legacy scheduler entries, helpers, live runtimes,
+active moves and uncertain deliveries; service.md §8 owns cutover and the enabling rollback barrier.
 
 The shell installer detects an existing worker (`host.json` without `config.json`) and
 uses `init --host-mode` to upgrade its local files and services. That mode requires pushed
 settings and preserves framework and permission policy. A plain `init` or an attempt to
 change these settings on a worker still requires the controller.
 
-Everything airship owns lives under `AIRSHIP_HOME`, with the exceptions below. Each one is recorded in `$AIRSHIP_HOME/install.json` when it is written. `init` and `host deploy` print the list, `doctor` verifies it, and `uninstall` reverses it.
+Everything airship owns lives under `AIRSHIP_HOME`, with the exceptions below. Each one has a durable effect intent and authoritative SQLite install record; `install.json` is the compatibility manifest for import/export. `init` and `host deploy` print the list, `doctor` verifies it, and `uninstall` reverses it.
 
 ### 8.1 What is written outside, and why
 
 | Path | When | Why | Uninstall action |
 |---|---|---|---|
-| macOS: `~/Library/LaunchAgents/party.airship.tick.plist` and `party.airship.tick-fast.plist` | `init`, `host deploy` | Runs `airship tick` every `tick.every_minutes` and `tick --fast` every `tick.fast_seconds` | `launchctl bootout`, then delete |
-| Linux: `~/.config/systemd/user/airship-tick.{service,timer}` and `airship-tick-fast.{service,timer}` | same | same | `systemctl --user disable --now`, then delete, then `daemon-reload` |
-| Fallback: lines in the user's crontab tagged `# airship:<host-id>` | same, when there is neither launchd nor systemd | same | remove only the tagged lines |
+| macOS: `~/Library/LaunchAgents/party.airship.service.plist` | init unless --no-scheduler | Host service; independent of tmux owner | stop verified service, remove unchanged owned definition |
+| Linux: `~/.config/systemd/user/airship.service` | same | Host service with unit-preserving stop policy | disable verified service, remove unchanged owned definition |
+| Platforms without a supported user service manager | explicit service run | Foreground service; no cron daemon emulation | stop verified service only |
 | macOS, CLI only: `~/Library/LaunchAgents/party.airship.tmux.plist` | `init` (unless `--no-scheduler`) | Keeps `tmux -L airship -D` owned by a stable parent, so privacy grants stick (`tmux-and-decisions.md`) | bootout, delete |
 | Linux: `~/.config/systemd/user/airship-tmux.service` | `init` | same, for hosts without a GUI | disable, delete |
 | macOS with the app: `~/Library/LaunchAgents/<AIRSHIP_BUNDLE_ID>.tmux.plist` | the app's first run (`server rehost app`) | the app hosts the tmux server | bootout, delete (the CLI removes it if it is listed in `install.json`) |
@@ -583,10 +574,10 @@ The compiler runs in a temporary directory, then airship publishes and records i
 compiled files in the platform’s character or hexadecimal directory under `~/.terminfo`.
 Pre-existing unowned entries, symlinks and edited owned entries are preserved.
 
-`install.json`:
+Compatibility `install.json` export shape (SQLite is authoritative):
 ```json
 {"version": 1, "host": "box-a", "outside": [
-  {"kind": "launchd", "path": "~/Library/LaunchAgents/party.airship.tick.plist", "label": "party.airship.tick", "written_at": 1792000000},
+  {"kind": "launchd", "path": "~/Library/LaunchAgents/party.airship.service.plist", "label": "party.airship.service", "written_at": 1792000000},
   {"kind": "claude_trust", "path": "~/.claude.json", "key": "/path/to/project", "previous": null},
   {"kind": "skill", "path": "~/.claude/skills/airship", "digest": "sha256:…"},
   {"kind": "symlink", "path": "~/.local/bin/airship", "target": "~/.airship/bin/airship"}]}
@@ -603,8 +594,8 @@ Operator only (`agent_safe: false`): exit 6 `operator_only` when the caller reso
 Steps on each host, in order:
 1. **Live units.** If any exist and `--stop-units` is absent → exit 6 `units_running`, listing them. With `--stop-units`, each unit is stopped and archived to history (session ids kept).
 2. **Moves.** If any move is not terminal → exit 13 `move_in_progress`, with the move ids and `airship move resume|rollback` hints. This is never overridden.
-3. **tmux.** Kill the airship tmux server (the airship socket only).
-4. **Services.** Remove the scheduler entries and the tmux service.
+3. **tmux.** Stop only the verified owned server through its explicit socket after unit/move checks; never a foreign server.
+4. **Services.** Stop the verified host service, preserve ownership through final uninstall maintenance, and remove unchanged tracked host/tmux definitions. Legacy scheduler entries are removed only when recorded and unchanged; never mutate unrelated services.
 5. **Other recorded files.** Reverse every remaining `install.json` entry per the table in §8.1. An entry whose current state no longer matches what airship wrote is kept and reported, never forced.
 6. **Worktrees under `worktree_root`.**
    - Removed with `git worktree remove` only if clean, with no commits missing from every remote branch, and not checked out by a non-airship pane.
@@ -615,7 +606,7 @@ Steps on each host, in order:
    - Anything else is kept and reported.
 8. **AIRSHIP_HOME.**
    - Without `--keep-data`: delete `AIRSHIP_HOME` (kept worktrees are first moved to `~/airship-kept-<host>-<ts>/` and listed).
-   - With `--keep-data`: remove only `bin/`, `lib/` and `run/`. Config, decisions, history, worktrees and audit stay.
+   - With `--keep-data`: remove only `bin/`, `lib/` and `run/`. Config, SQLite DB/WAL, decisions, history, worktrees and audit stay. Retain the stable ownership lock until teardown closes all writers.
 
 **Hosts.**
 - `--host all` uninstalls each worker over ssh first, then the controller.
@@ -625,7 +616,7 @@ Steps on each host, in order:
 
 Result:
 ```json
-{"hosts": {"box-a": {"removed": ["~/Library/LaunchAgents/party.airship.tick.plist", "…"],
+{"hosts": {"box-a": {"removed": ["~/Library/LaunchAgents/party.airship.service.plist", "…"],
                      "kept": [{"path": "~/.airship/worktrees/app/fix-login", "reason": "dirty",
                                "moved_to": "~/airship-kept-box-a-1792000900/fix-login"}],
                      "stopped_units": ["planner"]}},
@@ -707,7 +698,7 @@ Known keys are redacted in shared text/JSON writes, Airship logs and envelopes.
 
 `providers ls` reads metadata, model sources and `key_present` on its target host.
 `providers models ID` lists manual and cached fetched models. Only `--refresh`
-fetches `GET <base_url>/models` and updates `state/provider-models.json`; manual
+fetches `GET <base_url>/models` and updates the service provider-model cache; manual
 entries survive refreshes. Cached models are ignored if the endpoint URL changes.
 `providers test ID` makes exactly one GET of the same endpoint, without updating
 the model cache or generating tokens. Both use a ten-second timeout, a 2 MiB
@@ -740,3 +731,13 @@ hosts can be removed explicitly with `providers key ID --remove --host H`.
 Linux credential reads open the private secrets directory, then the key relative to that descriptor with `O_NOFOLLOW | O_NONBLOCK`. `fstat` requires a regular file owned by this user with exactly 0600, before a bounded read. Shared redaction covers decoded JSON values and common JSON-escaped, URL-encoded, HTML-escaped, base64 and hexadecimal forms before exec output or diagnostics reach disk. The execution helper accepts only the exact unit/provider/runtime launch saved by Airship, with a matching launch generation; runner steps must be unfinished.
 
 Unit launchers clear inherited transport forwarding identity before invoking the local provider executor, including starts requested through a remote host. The saved launch generation remains authoritative.
+
+## 11. Service-owned configuration and offline upgrade
+
+Commands in this document are clients of the single service writer. Mutable JSON/cache paths
+in frozen legacy fixtures are importer inputs; they are not native storage authorities.
+Filesystem effects and SQLite commits use durable intents/receipts, not an assumed atomic
+cross-filesystem transaction. Exported installation records retain the documented compatibility
+shape and digest-based ownership protections. Service.md §§5–8 owns lifecycle, transactions,
+migration prerequisites and downgrade refusal. After offline Rust acceptance, restart stopped
+units only on their same native session IDs. No unknown legacy delivery is imported as pending.

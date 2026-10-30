@@ -19,7 +19,7 @@ Related specs:
 - [app.md](app.md): the macOS app.
 - [testing.md](testing.md): the gate.
 
-Everything here is Python 3.12+ stdlib: `tarfile` with `filter="data"`, `hashlib.file_digest`, `fcntl`, `subprocess`.
+Native engine moves uses maintained archive/hash/process interfaces with the same path/type/size and digest protections; service.md owns transaction/effect boundaries.
 
 ---
 
@@ -56,27 +56,22 @@ Each guarantee is a test assertion (§24).
 
 - **S** is the source host and **D** is the destination host.
 - **The driver** is whichever host runs `airship move`. It must hold the inventory, so it is normally the controller (see [00-architecture.md](00-architecture.md)). It may also be S or D.
-- Hosts never talk to each other. The driver relays everything over its ssh ControlMaster, calling `.airship/bin/airship _move …` on the remote host. The path is relative because ssh starts in `$HOME` and a quoted `~` does not expand.
+- Hosts never talk to each other. The driver relays everything over its ssh ControlMaster, using authenticated service host operations through the byte bridge on the remote host. The path is relative because ssh starts in `$HOME` and a quoted `~` does not expand.
 - With only one host in the inventory, `move` refuses with exit 6 `single_host`, hint `airship host add`.
 
-### 2.3 Identifiers and files
+### 2.3 Identifiers and authority
 
-The move id is `mv-<UTC yyyymmddThhmmss>-<unit[:32]>-<4 hex>`.
+The public move id remains `mv-<UTC yyyymmddThhmmss>-<unit[:32]>-<4 hex>`.
+SQLite source/destination records are authoritative on their respective hosts; driver progress is
+derived and reconstructable. Legacy `.src.json`, `.dst.json`, `.drive.json` and `.events.jsonl`
+are importer inputs, not native concurrent writers. Files remain under moves/<id>/ for bundles,
+partial transfer staging, retained bundles and redacted operation logs. Mode is owner-only.
 
-Each host keeps these under `$AIRSHIP_HOME/moves/` (mode 0700):
-
-| File | Host | Purpose |
-|---|---|---|
-| `<id>.src.json` | S | Authoritative source record (§5.2). |
-| `<id>.dst.json` | D | Authoritative destination record (§5.3). |
-| `<id>.drive.json` | driver | Cache only: `{id, src, dst, pid, log, started, opts}`. If it is lost, `move resume` rebuilds it from the two records. |
-| `<id>.events.jsonl` | every party | Append-only, one line per step: `{ts, host, phase, status, msg}`. `move show` and the app read it. |
-| `<id>/` | S, D | The bundle on S and the staged copy on D. `<id>.partial/` is used while receiving. |
-| `<id>.lock` | every party | Per-host `flock` that serializes every op on this move. |
-| `<id>.<op>.log` | every party | Log of a detached job. |
-| `retained/<id>/` | S | The bundle, kept after release (§14). |
-
----
+Storage mapping: source phase/spec/stop proof/digest/decision-parking/driver epoch are source
+rows; destination phase/reservation/created-artifact provenance/session import/exec hold/go
+attempt are destination rows. Placement reservations and move lease commit with unit revisions;
+state transition and event commit together. Internal host calls carry authenticated job scope,
+move ID, source/destination database generations, manifest digest and phase epoch.
 
 ## 3. CLI
 
@@ -133,13 +128,13 @@ PREPARE: fully reversible; S files untouched; D runs no process
  5 snapshot   S bundle + manifest (manifest written last)                               [packing]
  6 transfer   S → driver → D tar stream; D verifies every sha256 → `staged`             [copying]
  7 prepare    D repo, worktree, commits, staged/unstaged patches, files, digest and index-tree
-              verify, session import, unit dir, decisions written as `moving`, deps → `prepared`
+              verify, session import, unit dir, decisions committed as `moving`, deps → `prepared`
                                                                                          [rebuilding]
 COMMIT
  8 fence      S CAS snapshotted → committing (refused if rolled_back or cancelled)
  9 start      D CAS prepared → starting; start the unit idle, with no prompt             [starting]
 10 verify     D: alive, same session id, ready for input, no login/trust/picker screen
-              → `verified`   ← COMMIT POINT (fsync'd on D)                               [verifying]
+              → `verified`   ← COMMIT POINT (durably committed on D)                               [verifying]
 11 go         D activates decisions, delivers the resume prompt once through the ready gate
               → `live`                                                                   [handing over]
 12 release    S archives "moved → D", kills the frozen pane, removes the owned worktree if unchanged,
@@ -149,17 +144,19 @@ COMMIT
 
 ### 4.2 Jobs and autonomy
 
-- Steps 3–5 run as one detached job on S (`_move export`). Step 7 is a detached job on D (`_move prepare`). Steps 9–11 are one detached job on D (`_move commit`).
-- Each job runs under `setsid`, with stdin `/dev/null` and its log at `moves/<id>.<op>.log`. The driver polls `_move show <id>` every 2 s.
-- **D is autonomous once `commit` starts.** It either reaches `live` on its own, or it aborts itself (kill confirmed, created paths removed) and records `aborted` with the reason. A controller that sleeps through this loses nothing.
-- **A unit with no session yet**, meaning it never received a first prompt, has no transcript. Its `session.strategy` is `fresh`: it starts on D from its launch spec with its original prompt (INFO).
+Export, prepare and commit are durable source/destination service jobs, with persisted intent,
+phase/epoch and effect receipts. Driver follows committed events/host reads rather than owning
+mutable record files. Destination remains autonomous after commit acceptance: reach verified/live
+or abort with confirmed process death before verified. It can never abort after verified.
+A unit with no session yet uses fresh strategy with its original prompt; every established
+session retains its exact session ID. Service restart does not lose a job or spawn a second unit.
 
 ### 4.3 Idle resume and the exec hold
 
 The two-phase commit depends on D doing no work before verify:
 
 - **TUI units** (every interactive Claude or Codex session) resume with no prompt and sit at the input box (§11).
-- **Runner and command units** (framework lanes whose runner calls `airship exec`; `lane run -- argv`) are restarted, not resumed (§11.4). D starts the runner with `AIRSHIP_RESUME=1`. While the unit's D record is `starting` or `verified`, `airship exec` blocks at the **exec hold**: it records `exec.json.held_at`, then polls until the record is `live` (it continues) or `aborted` (it exits 75, and the runner treats that as interrupted). Command units with no `airship exec` call are not started until `go`.
+- **Runner and command units** (framework lanes whose runner calls `airship exec`; `lane run -- argv`) are restarted, not resumed (§11.4). D starts the runner with `AIRSHIP_RESUME=1`. While the unit's D record is `starting` or `verified`, `airship exec` blocks at the **exec hold**: it records the exec held_at state in SQLite and waits until the destination record is `live` (it continues) or `aborted` (it exits 75, and the runner treats that as interrupted). Command units with no `airship exec` call are not started until `go`.
 
 So no unit runs an agent turn before the commit point.
 
@@ -169,11 +166,12 @@ So no unit runs an agent turn before the commit point.
 
 ### 5.1 Durability and legality
 
-- Every record write is write-tmp → fsync(file) → rename → fsync(dir).
-- Records change only through `transition(rec, to)`. It raises on any edge not listed below.
-- Every `_move` op takes the per-move lock, loads the record, checks idempotency (the op's target state is already reached → return the stored result), acts, then transitions.
-
-### 5.2 Source record `<id>.src.json`
+Every legal transition is a short SQLite transaction: verify authorization/job epoch, expected
+record revision and unit lease; commit state/effect intent/event together. External filesystem,
+Git, process and native-input work occurs outside the transaction and is reconciled by durable
+receipts. See service.md §§6–7. Repeated `(move_id, role, phase, epoch)` returns/resumes the same
+operation. No process or prompt is repeated merely because its reply was lost. Illegal edges
+are refused, including verified-to-aborted and source rollback after fence without abort proof.
 
 ```
 leased → quiescing → frozen → snapshotted → committing → released
@@ -197,7 +195,7 @@ Fields:
 | `phases[[name, ts]]`, `failed_phase`, `error`, `hint`, `notes[]` | Progress and outcome. |
 | `dest_abort_confirmed`, `forced_dest_down` | Rollback authority after the fence. |
 
-### 5.3 Destination record `<id>.dst.json`
+### 5.3 Destination record
 
 ```
 reserved → staged → prepared → starting → verified → live → committed
@@ -213,10 +211,10 @@ Fields:
 
 ### 5.4 Driver lease
 
-- The driver loop refreshes `src.driver.beat` every 20 s.
-- `move resume <id>` refuses with exit 13, code `move_lease_held`, while the beat is younger than 120 s and the owning pid is alive. The hint offers `move wait <id>`.
+- The durable driver job refreshes source driver beat every 20 s with its lease epoch and verified owner identity.
+- `move resume <id>` refuses with exit 13, code `move_lease_held`, while the beat is younger than 120 s and the owning process start identity is verified alive. The hint offers `move wait <id>`.
 - `--take-over` overrides the lease when the owner is unreachable or its beat is stale.
-- Two concurrent drivers are safe anyway, because of the host-side CAS and idempotent ops. The lease only keeps logs and progress readable.
+- Two concurrent drivers are safe anyway, because of host-side revision/epoch CAS and idempotent phase ops. The lease only keeps logs and progress readable.
 
 ---
 
@@ -224,9 +222,9 @@ Fields:
 
 ### 6.1 Transfer
 
-- `_move send <id>` on S writes a stdlib `tarfile` stream of the bundle dir to stdout. The driver pipes it into `_move recv <id>` on D.
+- `_move send <id>` on S writes a bounded validated tar stream of the bundle dir to stdout. The driver pipes it into `_move recv <id>` on D.
 - `recv` extracts with `filter="data"` into `<id>.partial/`, checks every sha256 and the manifest sha the driver passes, then renames the dir to `<id>/` and transitions to `staged`.
-- If either end is the driver itself, that end runs in process. There is no rsync, nothing is written to the driver's disk, and it is stdlib only.
+- If either end is the driver itself, that end runs in process. There is no rsync, nothing is written to the driver's disk, and the native stream implementation enforces the same archive/path/hash limits.
 - On a sha mismatch or a broken pipe, transfer retries up to 3 times. If it still fails, the move rolls back with exit 10, cause `transient`. This is always safe because D has never started anything.
 
 ### 6.2 Classifying remote results
@@ -599,7 +597,7 @@ Failures before the stop keep the original source process and state. Failures af
 
 ### 12.3 The lease
 
-`lease` writes `move = {id, role, phase}` into `state/<unit>.json` under the unit lock, and mirrors it to the pane option `@airship_move=<id>` (tag names: [tmux-and-decisions.md](tmux-and-decisions.md) §2.3).
+`lease` writes `move = {id, role, phase}` into the SQLite unit record in the unit lease transaction, and mirrors it to the pane option `@airship_move=<id>` (tag names: [tmux-and-decisions.md](tmux-and-decisions.md) §2.3).
 
 | Actor | While the unit is leased |
 |---|---|
@@ -691,7 +689,7 @@ The rollback prompt reads: "A move to box-b failed at <phase> (<reason>); you're
 6. Never delete the session transcript on S.
 
 **Abort (D)**
-1. CAS to `aborted`, which wins against a late `start` (both take the per-move lock).
+1. CAS to `aborted`, which wins against a late `start` (both take the per-move revision/epoch CAS).
 2. If a pane exists, kill it and confirm it is dead.
 3. Re-hash the worktree against `ws_digest_prepared`. If it differs, rename it to `…-salvage-<id>` and report it.
 4. Remove everything in `created[]`: worktree, branch, mirror (only if this move created it), session files, trust entries, and the unit dir.
@@ -728,9 +726,9 @@ The rollback prompt reads: "A move to box-b failed at <phase> (<reason>); you're
 
 Each host's tick ([tmux-and-decisions.md](tmux-and-decisions.md) §4) does the following for moves:
 
-1. **Driver host.** For each local `drive.json` that is not terminal, whose driver pid is dead and whose lock is free, it spawns `move resume <id>` detached. This is controlled by `moves.auto_resume` (default on). The app triggers a tick when it sees the laptop wake.
+1. **Driver host.** For each nonterminal durable driver job whose verified owner is gone and lease epoch can be acquired, it schedules the existing move resume operation. This is controlled by `moves.auto_resume` (default on). The app triggers a tick when it sees the laptop wake.
 2. **Source host.**
-   - A record frozen **before the fence** (`frozen` or `snapshotted`) whose driver beat is older than `moves.self_heal_min` (30) **rolls itself back** under the S lock and notifies. This is safe because the fence CAS takes the same lock: a late driver gets "refused: rolled back" and aborts D.
+   - A record frozen **before the fence** (`frozen` or `snapshotted`) whose driver beat is older than `moves.self_heal_min` (30) **rolls itself back** under the source transaction and notifies. This is safe because the fence CAS takes the same revision/epoch CAS: a late driver gets "refused: rolled back" and aborts D.
    - A `committing` record with a stale beat only notifies, giving the exact command `airship move resume <id> --take-over`. If the inventory lets it reach D, it also attempts that resume itself.
 3. **Destination host.** It expires `reserved`, `staged` and `prepared` records older than `moves.reservation_ttl_s` (7200), applying the salvage rule.
 4. **Retention.** It removes retained bundles and backup refs older than `moves.retain_days`.
@@ -743,8 +741,8 @@ If that host later reports `verified` or `live` for the move, two copies exist. 
 
 ### 15.4 The driver never kills itself
 
-- `move` always runs the driver detached: double-fork, `setsid`, `chdir($AIRSHIP_HOME)`, stdin `/dev/null`, log `moves/<id>.drive.log`.
-- The foreground command only follows `events.jsonl`. Ctrl-C detaches it with the message: "move continues; `airship move cancel <id>` stops it before freeze".
+- `move` always runs as a durable service job independent of the following CLI; logs are redacted and bounded at moves/<id>.drive.log. CLI disconnect never owns or cancels unit processes.
+- The foreground command only follows committed service move events. Ctrl-C detaches it with the message: "move continues; `airship move cancel <id>` stops it before freeze".
 - When `AIRSHIP_UNIT` equals the target (an orchestrator moving itself), `--detach` is forced (INFO `unit.self`).
 - The app holds an idle-sleep assertion during `freeze`, `snapshot` and `transfer`.
 
@@ -803,7 +801,7 @@ Failure:
 
 Success `data`: `{move_id, unit, from, to, outcome: "moved"|"finished", target, session_id, seconds, phases[{name, ms}], report, notes[], left_behind[]}`.
 
-Streaming: in `--json` mode without `--detach`, each `events.jsonl` line is emitted as a JSONL event envelope, and the final envelope comes last (see [cli.md](cli.md)).
+Streaming: in `--json` mode without `--detach`, each committed move event is emitted as a JSONL event envelope, and the final envelope comes last (see [cli.md](cli.md)).
 
 ### 17.3 Status additions
 
@@ -1019,32 +1017,30 @@ Per-host keys under `hosts.<id>`: `accepts`, `evacuate_target`, `repos`, and a `
 
 ---
 
-## 22. Code layout
+## 22. Module and recovery ownership
 
-```
-airship/moves/
-  records.py    state machines + transition tables, fsync'd writes, per-move flock, driver lease, events.jsonl
-  checks.py     pure check functions over facts dicts, CHECKS catalogue, verdict, human render
-  facts.py      source_facts / dest_facts (cached logins and tools), have tips
-  workspace.py  classify, snapshot (staged/unstaged/files, digests with mode, index bits, sparse), land,
-                branch rules, verify, release/abort hashing + salvage, map_path
-  carry.py      ignored selection, SKIP, caps, tarfile build/extract, symlink remap, case-collision probe
-  deps.py       DETECTORS, mirror rule, toolchain/direnv, login-shell runner (also backs `_rehydrate`)
-  freeze.py     process classification, IRREVERSIBLE, blockers, strays, containers, ports, kill + confirm
-  hostops.py    `_move` ops: lock → load → idempotency → act → transition; detached job runner; exec hold
-  driver.py     stateless loop over the §15.1 table, result classification and retry, lease, detach
-  stream.py     send/recv tar stream, local vs ssh hop (faked in tests); not to be confused with airship/transport.py
-  prompt.py     resume and rollback prompts
-  evacuate.py   plan (pure) + reserve + parallel run + exit rollup
-  gc.py         tick hooks: auto-resume, self-heal, reservation TTL, retention
-airship/repo/{git,identity,checkout,worktree}.py   identity, URL normalization, repos.json index, object-store
-                                                     resolution, mirrors, ls-remote cache, branch_holder (shared with core)
-airship/host/procs.py      + proc_cwds, open_files, listening_ports (macOS lsof, Linux /proc)
-airship/host/platform.py   + disk_free_gb, mem_free_pct, case_insensitive(path)
-airship/runtimes/{claude,codex,stub}/   + §11.1 methods and blocking_screens fixtures
-```
+Engine moves owns transition legality/checks/facts/workspace/carry/dependency/freeze/host jobs,
+controller driver, stream, prompts, evacuation and retention. It reuses unit launch/delivery,
+placement, decision parking, repo and host adapters. Storage owns move SQL; transport owns
+verified channels. Unit core does not import moves; it checks shared lease fields. See service.md
+§§1, 7 for module edges, epoch fences and process/input claims.
 
-Moves reuse core rather than duplicating it: `core.units.start` for every resume, `core.placement` for reservations and `--to auto`, `core.decisions.park/unpark`, `core.delivery.ready` for `go`, and `transport.call/stream/pipe` for remote ops.
+For each phase, record intent and created-artifact provenance before effects and receipt after
+verified completion: snapshot/transfer stage by manifest hash; prepare by created paths/refs,
+workspace/index/session digest and trust metadata; freeze by separate process-start-bound stop
+proof and session quiescence; start by immutable launch ID/pane stamp/process start; go by input
+attempt and exact native receipt; release/abort by digest and salvage/backup-ref receipt.
+Crash recovery inspects those receipts and native facts; a generic successful RPC is not proof
+of a filesystem or process effect. Revalidate content immediately before removal; retain/salvage
+changed work and preserve unique commits. An incomplete delete must resume only the recorded
+owned artifact, never broaden cleanup.
+
+Fence/self-heal share source revision CAS; abort/start share destination revision CAS. Source
+committing and destination verified are never reversed because of timeout. Decision parking,
+restoration, runner exec hold and reservation TTL stay as §§12–15 specify. Unknown go stays
+fenced; it is never retyped or used as rollback authority. Test every side-effect/transaction seam,
+not only the final phases. Forced destination-down is the existing explicit operator exception;
+if a live destination later returns, preserve both and file reconciliation with salvage.
 
 ---
 
@@ -1077,10 +1073,10 @@ These are part of the gate before the repo goes public (see [testing.md](testing
 | **Adapters** | Claude slug fixtures (`/tmp` symlink, long path). Codex id selection ignores sub-agent rollouts and refuses when ambiguous. `.jsonl` and `.jsonl.zst` carried to the same relative path, plus the index line and child rollouts. The TUI argv has `tui.resume_cwd` and no prompt. **D's mode wins**: Full Access S → ask D emits no bypass flag; ask S → Full Access D adds it. `requires_unattended` fail. Explicit model missing from the roster → warn and launch unchanged; tier re-resolve warn; default info. Blocking screens per CLI version. |
 | **Runner units** | A runner lane moved mid-agent-step: the unit dir travels, it is held at `airship exec` until `go`, completed steps are skipped, the exec key resumes the same session, and the PR step runs once. A unit that finishes during quiesce → exit 0 `finished`. |
 | **Prompt** | Paths only when different; services; deps notes; branch rename; interrupted turn; model change; orchestrator line; `resume_note`. |
-| **Crash matrix** (generated) | A simulated set of hosts: a fake transport plus a ledger of live processes per host. For each of the 13 steps × each fault {refuse, fail, short unknown, unknown beyond the window, driver crash before/after a record write, S reboot, D reboot, concurrent forced rollback, second driver / take-over, controller sleep}: run, then `resume` until terminal. Assert G1 (never more than one live copy, at any instant), G2 (S's digest unchanged unless released), G6, a terminal code in the expected set, that a second `resume` is a no-op with the same code, and that losing `drive.json` doesn't change the outcome. |
+| **Crash matrix** (generated) | A simulated set of hosts: a fake transport plus a ledger of live processes per host. For each of the 13 steps × each fault {refuse, fail, short unknown, unknown beyond the window, driver crash before/after a record write, S reboot, D reboot, concurrent forced rollback, second driver / take-over, controller sleep}: run, then `resume` until terminal. Assert G1 (never more than one live copy, at any instant), G2 (S's digest unchanged unless released), G6, a terminal code in the expected set, that a second `resume` is a no-op with the same code, and that losing derived driver progress doesn't change the outcome. |
 | **Concurrency** | The tick, Stop hook, clear watcher and `send` all hammer a unit during quiesce and freeze: no `/clear` after the lease, no restart, `send` → 5. A SessionEnd from the freeze records `frozen`. An answer during the move → 5, then delivered exactly once after `go`. Two moves plus an evacuate onto one host never exceed its slots (reservations). |
 | **Evacuate plan** | Caps, heavy first, `accepts`, `evacuate_target`, an unhealthy host skipped, the docker tag, per-destination concurrency, exit rollup. |
-| **E2E** (3 fake hosts: separate `AIRSHIP_HOME`s, `tmux -L` sockets, an ssh shim, the installed zipapp, stdin closed; one host with a macOS-style home root) | A lane, an agent and an orchestrator (with an open decision) keep their session id and a byte-exact workspace. `--when now`. `AIRSHIP_MOVE_FAULT=<step>:<kind>` (honoured only with `AIRSHIP_TEST=1`) produces every exit code: 0, 3, 5, 6, 7, 8, 10, 11, 12, 13. `kill -9` of the driver at each phase, then `airship tick` finishes the move. S self-heals before the fence. A pnpm and a uv fixture rehydrate. D's permission mode applies. `move check --to all` validates against its schema. All of this under framework `default`, `none` and a deleted framework. |
+| **E2E** (3 fake hosts: separate `AIRSHIP_HOME`s, `tmux -L` sockets, an ssh shim, the installed native executable, stdin closed; one host with a macOS-style home root) | A lane, an agent and an orchestrator (with an open decision) keep their session id and a byte-exact workspace. `--when now`. `AIRSHIP_MOVE_FAULT=<step>:<kind>` (honoured only with `AIRSHIP_TEST=1`) produces every exit code: 0, 3, 5, 6, 7, 8, 10, 11, 12, 13. `kill -9` of the driver at each phase, then `airship tick` finishes the move. S self-heals before the fence. A pnpm and a uv fixture rehydrate. D's permission mode applies. `move check --to all` validates against its schema. All of this under framework `default`, `none` and a deleted framework. |
 | **App** | Decoding `move{}` with missing fields; the sheet state builder (leave toggles and waits → argv); fixture renders of every progress and terminal state; the permission-change path from the drop sheet. |
 | **Manual, recorded in the PR** | One real Claude move and one real Codex move between two machines (one with a `.zst` rollout, one onto an Asks-first host); one injected rollback; one move to a host that has never seen the repo (mirror), and one with no remote access (full bundle). All in a throwaway `AIRSHIP_HOME` and tmux socket. |
 

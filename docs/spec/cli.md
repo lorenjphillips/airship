@@ -2,7 +2,7 @@
 
 This is the complete `airship` command surface: the command tree, every flag, the JSON envelope, exit codes, the output shape of each read command, and the rules that decide who may call what.
 
-The command table in `airship/cli/catalog.py` is the single source. argparse, `help`, `commands --json`, `guide` and the generated `docs/cli.md` are all built from it, and `tests/test_catalog_drift.py` fails if any of them disagree with this spec.
+The native command table in `airship-protocol::catalog` is the single source for clap parsing, `help`, `commands --json`, `guide` and generated `docs/cli.md`. The frozen legacy catalog and drift tests remain temporary reference checks until replaced; they do not authorize new Python features.
 
 Related specs: `00-architecture.md` (processes, transport), `config.md` (keys that commands read and write, permission modes), `runtimes.md` (adapter behaviour behind `start`/`send`/`hook`), `frameworks.md` (roles, `lane <role>`, `exec`), `moves.md` (move protocol, check catalogue), `tmux-and-decisions.md` (servers, adopt, inbox delivery, tick, notifications), `app.md` (which commands the app calls), `testing.md`.
 
@@ -15,8 +15,8 @@ This doc and `00-architecture.md` are the authorities for command names, flags, 
 ### 1.1 Invocation
 
 - `airship --version` is an alias for `airship version`; both accept `--json`.
-- One binary: `~/.airship/bin/airship` (a sh wrapper that runs `dist/airship.pyz` with an absolute Python ≥ 3.12). `python -m airship` is equivalent.
-- Remote calls run `ssh -o BatchMode=yes <alias> .airship/bin/airship <args> --json` over a shared ControlMaster, with `AIRSHIP_FORWARDED=1`. The path is relative because ssh starts in `$HOME` and a quoted `~` does not expand. A forwarded call never forwards or fans out again, except for the terminal read-only `doctor` peer probe described in §6. Option values retain their text, including a leading `-`; those values travel as `--flag=value` so they cannot become command flags.
+- One native executable: `~/.airship/bin/airship`; service, bridge, built-in framework and later supervisor are modes of that executable. The legacy Python invocation is a temporary isolated reference removed at final cutover.
+- Local operations use the host service; remote operations use origin-service verified delegation through existing SSH aliases/ControlMaster and TLS inside stdio. See [service.md](service.md) §§3–5. A forwarded call never forwards/fans out again except the scoped plain doctor peer probe. Raw SSH privileged invocations are unverified, with no legacy environment-authority fallback. Argument values retain their exact text.
 - **Nothing prompts.** No command reads stdin unless a flag asks it to (`--stdin`, `--file -`, `--follow`, `hook`, `_move recv`, `_upload`). `attach` is the only interactive command. Every place that would need a human is either an exit code with a hint, or a decision in the inbox.
 
 ### 1.2 Names and targets
@@ -56,9 +56,9 @@ Accepted by every command (the catalog marks the few where one is meaningless; p
 | `AIRSHIP_HOME` | State root (default `~/.airship`). |
 | `AIRSHIP_JSON=1` | JSON mode by default. |
 | `AIRSHIP_UNIT` | Set by airship in every pane it launches. A launch hint for caller identity (§4.1); never trusted alone for operator checks. |
-| `AIRSHIP_FORWARDED=1` | Set on forwarded calls. Disables forwarding and fan-out except for a plain read-only `doctor` peer probe (§6). |
-| `AIRSHIP_CALLER` | Set by the invoking host on forwarded calls: the caller object it resolved (JSON). Used for policy, audit and asker identity on the receiving host (§4.4). |
-| `AIRSHIP_CLIENT` | `app` when the macOS app or mobile bridge spawned the call (default `cli`). Forwarded to remote hosts. Recorded in audit and `answered_by`; an `app` client reading `status` updates `state/app_seen.json` (desktop-notification rule, `tmux-and-decisions.md` §5.2). |
+| `AIRSHIP_FORWARDED=1` | Compatibility routing hint only; cannot authenticate delegation or caller authority. Forwarding limits are enforced by service scope. |
+| `AIRSHIP_CALLER` | Legacy caller hint only; ignored for granting authority. Verified service delegation owns policy, audit and asker identity (§4.4). |
+| `AIRSHIP_CLIENT` | `app` when the macOS app or mobile bridge spawned the call (default `cli`). Forwarded to remote hosts. Recorded in audit and `answered_by`; an `app` client reading `status` submits a service app-seen observation (desktop-notification rule, `tmux-and-decisions.md` §5.2). |
 | `AIRSHIP_TMUX_SOCKET` | Override the managed socket name (test harnesses, or a second install on one machine). |
 | `AIRSHIP_TEST_NO_SERVICES=1` | Refuses scheduler/service registration and removal; deploy initializes with `--no-scheduler`. The harness preserves this even when runtime-test flags are cleared. |
 | `AIRSHIP_TEST=1` | Enables the `stub` runtime and the test seams (`AIRSHIP_MOVE_FAULT`, `AIRSHIP_TICK_NOW`); disables native service registration. Never set in production. |
@@ -117,7 +117,7 @@ Every field in `data` is optional to readers: clients (the app, `Model.swift`) m
   - `{"type":"host_beat","host":"box-a","ts":…}` when nothing changed;
   - `{"type":"host_error","host":"box-a","ts":…,"error":{"code","message","hint"}}` for an unreachable or failing host.
 
-  On the controller it keeps one long-lived `ssh … .airship/bin/airship status --watch` stream per remote host instead of starting Python per interval. A line `refresh` on its stdin forces an immediate frame from every host; EOF on stdin is ignored.
+  On the controller it keeps one long-lived authenticated service-bridge stream per remote host. A line `refresh` on its stdin forces an immediate frame from every host; EOF on stdin is ignored.
 - Event `type` values: `phase`, `log`, `check`, `host`, `host_beat`, `host_error`, `unit` (evacuate per-unit result), `waiting`, `transcript`, `transcript_reset`.
 
 ### 2.5 Version skew
@@ -157,11 +157,11 @@ Each code belongs to exactly one kind. Tests assert the mapping.
 | Kind | Codes |
 |---|---|
 | `usage` | `bad_args`, `confirmation_required`, `operator_flag_required`, `as_required`, `invalid_effort`, `invalid_ctx_limit`, `invalid_name`, `invalid_ref`, `reserved_name`, `field_too_long`, `no_tty`, `unknown_key`, `invalid_value`, `role_requires_reparent`, `stub_disabled`, `config_invalid`, `config_version`, `upload_source_missing`, `invalid_provider`, `attachment_source_missing`, `attachment_type_unsupported`, `attachment_range_invalid`, `attachment_changed` |
-| `not_found` | `unit_not_found`, `host_not_found`, `pane_not_found`, `decision_not_found`, `move_not_found`, `history_not_found`, `role_not_found`, `tier_not_found`, `runtime_not_installed`, `provider_not_found`, `queue_message_not_found` |
-| `not_ready` | `busy`, `dialog_open`, `draft_in_input`, `not_running`, `not_submitted`, `starting`, `refreshing`, `unit_moving`, `decision_moving`, `idle_timeout`, `blocked_wait`, `move_cancelled`, `dialog_changed`, `dialog_closed`, `dialog_unconfirmed`, `dialog_unanswerable`, `timeout`, `not_answered`, `sign_in_changed`, `queue_changed`, `queue_delivering`, `interrupt_timeout`, `decision_delivery_unknown`, `decision_not_unknown` |
-| `refused` | `operator_only`, `lane_cannot_ask`, `ask_cap`, `ask_cap_host`, `answer_forgery`, `outbox_full`, `not_managed`, `not_adoptable`, `permissions_exceed_host`, `needs_unattended`, `requirement_missing`, `role_refused`, `role_not_accepted`, `preflight_failed`, `single_host`, `past_freeze`, `nested_attach`, `protected_key`, `not_controller`, `version_skew`, `runtime_logged_out`, `exec_outside_runner`, `already_exists`, `worktree_in_use`, `already_answered`, `no_refresh_cap`, `host_has_units`, `units_running`, `upload_too_large`, `sign_in_unsupported`, `provider_unsupported`, `provider_key_missing`, `provider_secret_unavailable`, `provider_in_use`, `provider_request_failed`, `provider_unavailable`, `interrupt_unsupported`, `attachment_too_large`, `attachment_upload_failed`, `attachments_unsupported`, `attachment_images_unsupported`, `mobile_unauthorized`, `mobile_request_refused`, `mobile_token_invalid` |
+| `not_found` | `operation_not_found`, `unit_not_found`, `host_not_found`, `pane_not_found`, `decision_not_found`, `move_not_found`, `history_not_found`, `role_not_found`, `tier_not_found`, `runtime_not_installed`, `provider_not_found`, `queue_message_not_found` |
+| `not_ready` | `busy`, `dialog_open`, `draft_in_input`, `not_running`, `not_submitted`, `starting`, `refreshing`, `unit_moving`, `decision_moving`, `idle_timeout`, `blocked_wait`, `move_cancelled`, `dialog_changed`, `dialog_closed`, `dialog_unconfirmed`, `dialog_unanswerable`, `timeout`, `not_answered`, `sign_in_changed`, `queue_changed`, `queue_delivering`, `interrupt_timeout`, `decision_delivery_unknown`, `decision_not_unknown`, `service_stopping`, `queue_full`, `cursor_expired`, `resync_required`, `store_busy` |
+| `refused` | `operator_only`, `lane_cannot_ask`, `ask_cap`, `ask_cap_host`, `answer_forgery`, `outbox_full`, `not_managed`, `not_adoptable`, `permissions_exceed_host`, `needs_unattended`, `requirement_missing`, `role_refused`, `role_not_accepted`, `preflight_failed`, `single_host`, `past_freeze`, `nested_attach`, `protected_key`, `not_controller`, `version_skew`, `runtime_logged_out`, `exec_outside_runner`, `already_exists`, `worktree_in_use`, `already_answered`, `no_refresh_cap`, `host_has_units`, `units_running`, `upload_too_large`, `sign_in_unsupported`, `provider_unsupported`, `provider_key_missing`, `provider_secret_unavailable`, `provider_in_use`, `provider_request_failed`, `provider_unavailable`, `interrupt_unsupported`, `attachment_too_large`, `attachment_upload_failed`, `attachments_unsupported`, `attachment_images_unsupported`, `mobile_unauthorized`, `mobile_request_refused`, `mobile_token_invalid`, `caller_unverified`, `delegation_invalid`, `idempotency_conflict`, `migration_required`, `migration_blocked`, `store_version`, `hook_interpreter_missing` |
 | `no_capacity` | `no_capacity` |
-| `unreachable` | `unreachable`, `mobile_outcome_unknown` |
+| `unreachable` | `unreachable`, `mobile_outcome_unknown`, `service_unavailable`, `operation_outcome_unknown` |
 | `partial` | `partial`, `stale_hosts` |
 | `ambiguous` | `ambiguous` |
 | `rolled_back` | `move_rolled_back` |
@@ -209,21 +209,16 @@ Move failure envelope:
 
 ### 4.1 Who is calling
 
-Every command resolves the caller once, before it runs (`core/policy.caller`). The first rule that matches wins; the caller is **managed** if any of them matches:
+Every service command verifies OS peer UID/PID, native process start identity and managed/adopted process ancestry. Managed roots and launch generations come from authoritative service records and verified tmux panes. Revalidate before each mutation; a stale connection never becomes external. Complete local login/session ancestry with no managed root may establish a verified external caller within the application boundary. Incomplete proof fails closed with `caller_unverified` for operator/unit-specific/internal actions. The full evidence algorithm, macOS/Linux differences, descriptor limits and same-account limitations are owned by [service.md](service.md) §3.
 
-1. **Pane.** `$TMUX` and `$TMUX_PANE` are set and the pane carries `@airship_unit` (checked with an explicit `-S <socket>` taken from `$TMUX`). This covers launched units and units adopted in place.
-2. **Ancestry.** Some ancestor process (ppid walk over one process table) is the `pane_pid` of a managed pane on the airship server, or of an adopted pane. This defeats `env -u AIRSHIP_UNIT` and `TMUX=` tricks.
-3. **Launch hint.** `AIRSHIP_UNIT` names a unit on this host whose pane is alive. If rule 1 or 2 resolved a different unit, they win and the mismatch is logged.
-4. **Forwarded.** On a forwarded call, `AIRSHIP_CALLER` carries the caller the invoking host resolved; the receiving host takes the stricter of that and its own resolution.
+Environment pane/unit/launch hints may narrow identity but cannot grant authority. Client JSON/PIDs/capabilities/operator claims are not proof; `--operator` is still an explicit intent flag. A managed caller remains managed with cleared hints or direct socket access. Only authenticated origin-service delegation carries remote caller identity (§4.4). Service-spawned framework/helper callbacks have restricted job authority and do not become operator by clearing environment.
 
-Otherwise the caller is **external**: a plain shell, cron, the app, or an agent running outside any airship pane. Framework hook executables run with `AIRSHIP_UNIT`, `TMUX` and `TMUX_PANE` unset, and are external when they call back.
-
-`whoami` (§7.4) prints the result.
+`whoami` reports additive `verified:true|false`. Unverified callers may use bounded public reads but report `may.answer:false` and `may.change_permissions:false`; they do not receive ordinary external operator privileges. Public kind can remain `external` for compatibility with `verified:false`.
 
 ### 4.2 Rules
 
-Every new unit launched by `start`, `lane <role>` or `lane run` records the calling
-unit name (`ctx.caller.unit`) as `parent`, regardless of caller role. External operator
+Every new unit launched by `start`, `lane <role>` or `lane run` records the verified initiating
+unit as `parent`, regardless of caller role. External operator
 launches record `parent: null`. Forwarding preserves the invoking caller identity;
 state, `show` and status JSON expose the same parent. Framework resolvers cannot
 override launch ancestry. `exec` runs inside an existing runner and creates no unit.
@@ -252,10 +247,10 @@ More rules:
   changes by managed callers with `operator_only`, including forwarded callers. Units may push
   other settings while retaining the current permission policy. Controller pushes preserve the
   operator's confirmed policy.
-- **Audit.** Every operator-only command, successful or refused, appends `{ts, command, args, caller:{kind, unit?, client, tty?, ssh_client?}, host, result}` to `$AIRSHIP_HOME/audit.jsonl`; permission changes add `from` and `to` (`config.md` §6.6).
+- **Audit.** Every operator-only command, successful or refused, commits `{ts, command, args, caller:{kind, unit?, client, tty?, ssh_client?}, host, result}` to the service audit table; permission changes add `from` and `to` (`config.md` §6.6).
 - **`uninstall`** is operator-only without the flag: it is refused (6 `operator_only`) from any caller that resolves to a unit, and an external caller runs it as is. It has no `--operator` flag.
 - **`agent_safe`** in the catalog is guidance: `false` means an agent should not call it unless the operator told it to. **Operator-only** is enforcement. Every operator-only command is also `agent_safe: false`.
-- This guard stops well-meaning agents. It is not a sandbox: a Full Access agent runs as the user. Ask mode is the real boundary (`config.md` §6, `docs/security.md`).
+- This guard stops well-meaning agents. It is not a sandbox: a Full Access agent runs as the user. OS/runtime isolation is a separate boundary (`config.md` §6, `docs/security.md`); see service.md §3 for same-UID key/state/tmux and ancestry limitations.
 
 ### 4.3 Unmanaged panes
 
@@ -263,8 +258,8 @@ More rules:
 
 ### 4.4 Forwarded calls
 
-- Policy runs on the **invoking** host first: an operator-only command from a managed caller is refused before any ssh.
-- The invoking host passes `AIRSHIP_CALLER` and `AIRSHIP_CLIENT`. The receiving host refuses operator-only commands when `AIRSHIP_CALLER` names a unit (defense in depth) and uses it as the asker identity for `ask` and for audit.
+- Origin service verifies and authorizes the actual requesting process before opening or multiplexing a delegated operation. Destination validates enrolled host identity, channel binding, sequence/replay scope and principal restrictions, then applies its own policy. The stricter restrictions win.
+- TLS 1.3 inside SSH stdio authenticates services with pinned per-host anchors; `_service-bridge` only relays bytes. Neither bridge ancestry, environment JSON nor SSH account authentication grants operator authority. Original caller and parent survive delegation. See service.md §4.
 
 ---
 
@@ -418,6 +413,27 @@ Internal (hidden from help; listed by `commands --all`)
 
 ---
 
+### Service, operation and offline maintenance commands
+
+These additive catalog rows are native contracts; the frozen legacy reference need not implement them. All retain global JSON/quiet/verbose options; only writes accept dry-run. Service/maintenance are local-only, operation show routes to the selected host. `service run` is foreground and noninteractive; it never installs a manager.
+
+| Command | Effect / authority | Output / exits |
+|---|---|---|
+| `service run` | write; verified external operator context, agent_safe false | foreground service; final envelope on stop; 0,1,2,5,6 |
+| `service status` | agent_safe offline read | `{running,host,generation?,socket?,schema_version?}`; 0,1,2 |
+| `service stop --operator` | operator-only write | `{stopped:true,units_preserved:true}`; 0,1,2,5,6,7 |
+| `operation show <operation_id>` | principal-scoped agent_safe read | `{operation:{id,command,phase,outcome,result?,created_at,updated_at}}`; 0,1,2,4,6,7 |
+| `migrate check` | agent_safe offline read | `{eligible,blockers:[],plan}`; 0,1,2,6 |
+| `migrate status` | agent_safe offline read | `{phase,engine,generation?,rollback_allowed}`; 0,1,2 |
+| `migrate apply --operator` | operator-only offline write | `{phase,generation,rollback_allowed:false}`; 0,1,2,5,6 |
+| `migrate abort --operator` | operator-only offline write, pre-acceptance only | `{phase,engine}`; 0,1,2,5,6 |
+
+Internal `_service-bridge` is a scoped byte relay outside the envelope; it accepts no command/caller authority from JSON. Protected helper admission remains enforced even when invoked directly. Service run requires verified external authority; explicit operator flag is required only on rows that show it.
+
+Every ordinary mutation gets one CLI-generated 128-bit request key per invocation. A new deliberate invocation is distinct; unknown mutations never auto-retry with a fresh key. `operation_outcome_unknown` details identify operation ID/request key and `airship operation show <operation_id>`; inspection does not resend input. Key reuse with different principal/payload refuses. Dry-run creates no operation intent, event, upload or reservation. Internal cursor replay stays private; existing full-host JSONL and final envelope rules are unchanged. See service.md §§5–7.
+
+Unavailable ordinary reads return exit 7 `service_unavailable`, hint `airship service run`, without implicit installation/start. Maintenance refusal `migration_blocked` includes offline writer/delivery blockers. Unknown operation IDs use `operation_not_found` (not_found); out-of-scope lookup refuses without exposing stored payload. Lookup scope is current verified unit ID, helper job, or verified external operator scope for the owner UID, home identity and origin host, as service.md §7 defines. No changed exit meanings.
+
 ## 6. Command reference
 
 Each entry gives flags, what it does, and `data` on success. Shared object shapes (`unit`, `other`, `decision`, `history`, `check`, …) are in §9.
@@ -450,18 +466,18 @@ use registered-host `host check H` after deployment to check the managed context
 
 ### 6.1 Setup
 
-**`init`** — create `$AIRSHIP_HOME`, extract the built-in frameworks, install the scheduler entry (`tick` every 10 min and `tick --fast` every 60 s) and the tmux server service, write `config.json` if absent.
+**`init`** — create `$AIRSHIP_HOME`, publish built-in frameworks, register/start the tracked host service and independent tmux service, and write `config.json` if absent. Service owns tick scheduling; no periodic CLI tick entries are installed.
 - `--framework` default `default`. `--permissions` default `ask`; a looser mode needs `--confirm "<mode> <host-id>"` (§6.2 rules). `--unattended` = `--permissions unattended`.
 - `init` also installs the bundled `xterm-ghostty` terminfo in `~/.terminfo` using `tic -x` when available, recording owned files for uninstall. Missing or failing `tic` skips this optional step; existing user entries are preserved.
-- `--no-scheduler` skips the scheduler and service (CI, containers). A bare rerun preserves that choice; `--scheduler` explicitly enables them again. The two flags exclude each other. `--host-mode` is used by `host deploy` and the installer on existing worker hosts: requires pushed settings, preserves framework and permission mode, creates no controller config. Plain worker `init` remains controller-only.
+- `--no-scheduler` skips native service-manager registration/start (CI, containers); explicit foreground service run remains available. A bare rerun preserves that choice; `--scheduler` explicitly enables them again. The two flags exclude each other. `--host-mode` is used by `host deploy` and the installer on existing worker hosts: requires pushed settings, preserves framework and permission mode, creates no controller config. Plain worker `init` remains controller-only.
 - `init`, `host add` and `host deploy` migrate a persisted controller id `local` to a saved machine-derived name; `host deploy all` sends the new controller identity and inventory to every worker. See `config.md` §2.
 - Controller renaming waits for any moves to finish (exit 13 `move_in_progress`); running units stay live.
-- `--dry-run` lists the planned service files (or crontab) in `files_outside_home` before anything is written. Test mode refuses native service registration and uses `--no-scheduler` for local and remote deploys (§1.5).
+- `--dry-run` lists the planned service files in `files_outside_home` before anything is written. Test mode refuses native service registration and uses `--no-scheduler` for local and remote deploys (§1.5).
 - Never prompts. Prints `no default models set: claude and codex will use their own defaults (airship models use …)` when none are configured.
-- Until `init` has run on a host, `doctor` reports fail `init.missing` (the app's "Set up this Mac" state). With no `config.json`, every other command still works as the implicit single host `local`.
-- `data`: `{home, framework, permissions:{mode,label}, files_outside_home:[path], scheduler:{backend, installed}, server:{hosted_by, service}}`. Every file written outside `$AIRSHIP_HOME` is listed; `uninstall` reverses exactly these.
+- Until `init` has run, `doctor` reports fail `init.missing`. Without config the host identity is implicit `local`; service-dependent operations still require an explicitly running service.
+- `data`: `{home, framework, permissions:{mode,label}, files_outside_home:[path], scheduler:{backend, installed}, server:{hosted_by, service}}`. The existing scheduler field describes the host-service manager backend/installed state for compatibility; it does not imply periodic CLI jobs. Every file written outside `$AIRSHIP_HOME` is listed; uninstall reverses exactly these.
 
-**`uninstall`** — operator-only: refused with 6 `operator_only` when the caller resolves to a unit (from inside a managed or adopted pane, §4.1); a plain shell runs it directly, with no `--operator` flag. Reverse every entry recorded in `install.json` (scheduler, tmux service, Claude folder-trust entries, skill, symlink, owned worktrees and refs that are unchanged), kill the airship tmux server, then remove `$AIRSHIP_HOME`. Full steps: `config.md` §8.2.
+**`uninstall`** — operator-only: refused with 6 `operator_only` when the caller resolves to a unit (from inside a managed or adopted pane, §4.1); a plain shell runs it directly, with no `--operator` flag. Reverse every authoritative install record (host/tmux services, legacy entries if present, folder trust, skills, symlink, unchanged owned worktrees/refs), stop only the verified owned tmux server, then remove AIRSHIP_HOME. Compatibility install.json is import/export, never a second writer. Full steps: `config.md` §8.2.
 - Live units: exit 6 `units_running` with `details.units`, unless `--stop-units` (each is stopped and archived; session ids kept). A non-terminal move: exit 13 `move_in_progress` (never overridden). `--keep-data` keeps config, decisions, history, worktrees and audit. `--host all` uninstalls workers first, then the controller. `--dry-run` returns the plan.
 - `data`: `{hosts:{<id>:{removed:[path], kept:[{path, reason, moved_to?}], stopped_units:[name]}}, unreachable:[host]}`. Exit 8 if a host was unreachable.
 
@@ -500,10 +516,11 @@ such as Not now declines without adding a machine. Dry-run performs no deploymen
 
 **`host show <id>`** — `data`: `{host:<config>, permissions:<host permissions §9.8>, affected_units:[target], audit_tail:[audit entry], version, reachable}`.
 
-**`host check <id>|--all`** — reachability, Python, tmux ≥ 3.2, runtimes installed and logged in, scheduler, version skew. `data`: `{hosts:{<id>:{verdict, checks:[check]}}}`. With `--ssh ALIAS` (exclusive with id/`--all`), checks an unregistered target without installing Airship: strict host-key verification, BatchMode SSH, Python, tmux, runtime versions and sign-in, Homebrew or Linux user services/lingering. Authentication output is classified on the target and never returned. Exit 0 even with failed checks (read). A named host without a report retains its original command error (for example exit 6 `version_skew`); exit 7 denotes a transport failure only. With `--all`, missing reports become fail checks with the original error retained in the host's optional `error` field.
+**`host check <id>|--all`** — reachability, native platform/service compatibility, tmux ≥ 3.2, runtimes installed/logged in and version skew. `data`: `{hosts:{<id>:{verdict, checks:[check]}}}`. With `--ssh ALIAS` (exclusive with id/`--all`), checks an unregistered target without installing Airship: strict host-key verification, BatchMode SSH, supported native platform, tmux, runtime versions and sign-in, Homebrew or Linux user services/lingering. Authentication output is classified on the target and never returned. Exit 0 even with failed checks (read). A named host without a report retains its original command error (for example exit 6 `version_skew`); exit 7 denotes a transport failure only. With `--all`, missing reports become fail checks with the original error retained in the host's optional `error` field.
 
-**`host deploy <id>|all`** — find Python ≥ 3.12 on the host, copy the zipapp over ssh, write the wrapper with the absolute interpreter, push `host.json` and the active framework chain, run `init --host-mode`. `data`: `{hosts:{<id>:{ok, version, python, framework_digest}}}`. Exit 8 if some hosts failed.
-- Source invocations build the current checkout; installed invocations copy their running zipapp. Redeploy preserves the host’s earlier `init --no-scheduler` choice. Use `init --scheduler` on that host to enable services.
+**`host deploy <id>|all`** — select the matching checksummed native platform artifact, copy over existing SSH routing, enroll the service host anchor through the authorized deployment route, push host settings/framework chain and run `init --host-mode`. Preserve `{hosts:{<id>:{ok,version,python,framework_digest}}}` with `python:null` in native responses; it is not a dependency probe. Exit 8 if some hosts failed. Native bytes never use the legacy artifact extension.
+- Source invocations use the authorized native build artifact; installed invocations use the matching native artifact. Redeploy preserves `init --no-scheduler`; explicit `init --scheduler` enables registration. No live upgrade/migration without the offline preconditions in service.md §8.
+
 
 
 Running units retain their processes and conversations, including adopted/reparented units. Pushed permission
@@ -808,8 +825,7 @@ The top-level data object is `{results, complete, before, cursor, warnings}` (sc
 
 Snippet maps are built over bounded overlapping chunks, and query/context payloads are prepared one at a time; a result page can stop early at its deadline and provide a continuation.
 
-The host maintains a private, derived SQLite index through `store.sqlite_index`, under
-`paths.search_index()`. Each index pass targets 8 MiB of complete JSONL records and two seconds; one record, capped at 4 MiB, may cross the remaining byte budget. Parsing stays in runtime
+The host service maintains a private derived SQLite transcript index through its bounded storage context; it is not a second authoritative state writer. Each index pass targets 8 MiB of complete JSONL records and two seconds; one record, capped at 4 MiB, may cross the remaining byte budget. Parsing stays in runtime
 adapters. A partial index pass returns `complete:false`, empty results and a non-null `before`;
 continue with the same query and cursor. Results are withheld until the index is complete so unseen
 sessions cannot upset newest-first ordering. Substring queries and indexed context reads have their own
@@ -850,7 +866,7 @@ keep it behind a collapsed terminal-output disclosure.
 
 **`start [name]`** — start a managed unit in its own tmux session on the airship server.
 
-Omitting the name uses the role's framework template (with a suffix for repeated names) or `<role>-N` under core-only policy. A locked sequence in `state/start-counter.json` allocates unnamed starts; dry runs do not advance it. The success envelope already returns the chosen name, host, directory and resolved settings. Explicit names keep their existing collision refusal.
+Omitting the name uses the role's framework template (with a suffix for repeated names) or `<role>-N` under core-only policy. A transactional SQLite counter allocates unnamed starts; dry runs do not advance it. The success envelope already returns the chosen name, host, directory and resolved settings. Explicit names keep their existing collision refusal.
 
 | Flag | Meaning |
 |---|---|
@@ -1020,7 +1036,7 @@ Protocol, check catalogue and app flow: `moves.md`. All targets accept `other` r
 | `--detach` | Return at once with `{move_id, log}`, exit 0. Forced when a unit moves itself. |
 
 - Runs the same preflight as `move check`; any fail → exit 6 with `error.details.report`, nothing touched.
-- The driver always runs detached; the foreground command follows events. Ctrl-C detaches (the move continues).
+- The driver is a durable service job; the foreground command follows committed events. Ctrl-C detaches (the move continues).
 - `data` on success: `{move_id, unit, from, to, outcome:"moved", target, session_id, seconds, phases:[{name, ms}], report, notes:[string], left_behind:[{path, why}]}`.
 - Failure exits per §3.3.
 
@@ -1107,8 +1123,8 @@ Names: `envelope`, `event`, `error-codes`, `status`, `host`, `unit`, `other`, `d
  "guide":"airship guide --for orchestrator"}
 ```
 
-- External callers: `caller` = `{kind:"external", host, client, tty, ssh_client, source:"none"}`; `may.ask` false, `may.ask_as` true, `may.answer` "with --operator".
-- `source` ∈ `pane ancestry env forwarded none` (§4.1). `client` ∈ `cli app` (`AIRSHIP_CLIENT`).
+- Verified external callers: `caller` = `{kind:"external", host, client, tty, ssh_client, source:"none"}`; `may.ask` false, `may.ask_as` true, `may.answer` "with --operator".
+- `verified` is additive and records provenance verification; unverified external kind has no operator authority. `source` ∈ `pane ancestry env forwarded none` (§4.1), with hints never granting authority. `client` ∈ `cli app` (`AIRSHIP_CLIENT`).
 
 ---
 
@@ -1394,8 +1410,8 @@ Single destination:
 
 ## 10. Catalog invariants (tested)
 
-1. Every command in this spec has exactly one `CommandSpec` and one handler; `test_contract.py` imports every handler.
-2. `help`, `commands --json`, `guide`, argparse and `docs/cli.md` are generated from the catalog; `test_catalog_drift.py` diffs them.
+1. Every command in this spec has exactly one `CommandSpec` and one handler; an exhaustive native dispatcher and contract check verify every handler.
+2. `help`, `commands --json`, `guide`, clap and `docs/cli.md` are generated from the catalog; `test_catalog_drift.py` diffs them.
 3. Every read command's output validates against its `output_schema`, in the e2e harness, under frameworks `default`, `none` and a deleted `default`.
 4. Every exit a command returns in tests is in its `exits` list; every `error.code` seen is in §3.2 under the kind matching its exit.
 5. With stdin closed and no TTY, no command blocks waiting for input.

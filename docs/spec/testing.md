@@ -2,82 +2,69 @@
 
 This doc covers how airship is tested: unit tests, the stub runtime, the multi-host harness, the end-to-end scenarios and their assertions, the scrub test, CI, manual live checks, and the checklist that must pass before the repo goes public. It describes the test side only. The behaviour under test is specified in `00-architecture.md`, `cli.md`, `config.md`, `runtimes.md`, `frameworks.md`, `moves.md`, `tmux-and-decisions.md` and `app.md`.
 
-These rules apply to every test:
-- **Stdlib only.** Tests use `unittest` on Python 3.12+, with no third-party packages. The app's tests are the one exception: they use `swift test`.
-- **Nothing may prompt.** Every CLI call in a test runs with stdin at `/dev/null`, with no controlling terminal (`start_new_session=True`), and with a timeout. A prompt therefore shows up as a timeout and fails the test.
-- **Assert on JSON.** Tests check the `--json` envelope, exit codes and files on disk. Human-readable output is only checked by snapshot tests of the renderers.
-- **The real environment is never touched.** Tests never use the user's real tmux servers, real `~/.claude`, real `~/.codex` or a real network remote. §3.6 lists the guards that enforce this.
+These rules apply before the first native executable integration test lands:
 
-`tests/bootstrap.py` runs before application imports under both discovery entry points. It
-isolates the login home, runtime config, XDG directories and tmux sockets, cleans disposable
-servers before fixture teardown, and gives each test a 30-second watchdog with a traceback.
-The bootstrap preserves `AIRSHIP_TEST_NO_SERVICES=1` in child processes and cleared test environments. Native scheduler installation/removal and tmux service hosting refuse before writing definitions in this mode; deploy passes `--no-scheduler` locally and remotely. Service unit tests inject a simulated `util` runner. A regression also runs the CLI with `python -I` to prove the application guard works without `sitecustomize`. Changing HOME alone never isolates a launchd/systemd user domain.
+- Native harness runner enforces a spawn allowlist before execution. Check both absolute-path
+  executables and PATH resolution against canonical fixture roots. Reject symlink escapes and
+  out-of-root fixture writes, inherited real sockets and native runtime/manager access before effects.
+  Inject recorders for denial tests; never probe a real service target to prove a guard.
+- Propagate AIRSHIP_TEST_NO_SERVICES=1 through every child, cleared environment and remote test
+  route. Every native service-manager mutation checks it before writing definitions or making an
+  API call. Service-manager operations use injected recorders. Temp HOME does not isolate launchd/systemd.
+- Isolate HOME, AIRSHIP_HOME, runtime/XDG config and explicit disposable tmux/service sockets.
+  Closed stdin, no controlling terminal and a per-command/group deadline are mandatory except
+  explicit attach/stdin behavior tests. Never use real agent accounts, credentials or installed apps.
+- Teardown signals only recorded owned PIDs with verified native start identity and fixture ownership.
+  No broad process/server cleanup or name-only kill. Fixture-root canonicalization covers directory
+  handles and symlink replacement. Preserve logs/receipts on failure.
+- Linux containment uses disposable Docker containers on a provisioned Linux runner. macOS uses
+  the enforced allowlist runner with injected process/file/manager boundaries; this is not a sandbox
+  claim for arbitrary untrusted native programs. An unavailable platform guard is pending evidence,
+  never passed. No executable integration case runs before its required guard exists.
+- Assert public JSON/exits, durable state and effect receipts. Keep all required legacy assertions;
+  a compiling fixture or parser/schema check is not behavior coverage.
 
-Python audit guards reject access to real sockets, runtime execution and real runtime writes;
-macOS also protects native subprocess writes with its file sandbox. The final guard compares
-the airship integration paths' listings and metadata. Runtime journals, caches, SQLite
-sidecars and the global runtime config may change independently while tests run. The
-global config and `~/.claude/settings.json` are never read by this guard and remain
-protected by Python audit and native write guards; their metadata is not evidence of a
-test write. Airship never writes that settings file, but live runtime processes do.
-Airship skill/plugin paths and real airship sockets remain in the final snapshot check.
-Sockets in the original socket directory are compared only by existence, file type and
-inode to detect creation, removal or replacement. tmux changes their permissions and
-timestamps as clients attach or detach, so mode bits, size and mtime are ignored.
-Sockets named `airship-test-*` are excluded from that snapshot because independent
-test runs can create or remove them concurrently. The entire original socket directory,
-including those test sockets, remains protected against test access and native writes.
-Python mutation checks resolve directory-fd-relative paths against that directory,
-so disposable cleanup works even when the checkout is inside a protected tree.
+The frozen Python reference uses tests/bootstrap.py audit/native guards in isolated comparison
+runs until removal in Wave 5. Its unittest/signature/Makefile entrypoints are legacy reference
+checks only. They are not the native harness architecture or production dependencies.
 
----
+## 1. Native layout and entry points
 
-## 1. Layout and entry points
+Root workspace crates and xtask follow architecture §7 and service.md §1. Native test fixtures
+retain synthetic screens, sessions, help, repos, SSH/process/runtime/manager recorders and the
+copy ledger. Native tools replace first-party Python test/build/scrub/release/client wrappers
+before final gate; user Python projects/frameworks remain supported. Native command catalog
+and typed schema contract replace Python handler signatures as the compatibility authority.
 
+Frozen native check names (implement before claiming evidence):
+
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo xtask contract --check
+cargo xtask lint-boundary
+cargo xtask test-safety
+cargo xtask test-service
+cargo xtask test-identity --native
+cargo xtask test-transport
+cargo xtask test-migration
+cargo xtask test-moves
+cargo xtask scrub
+cargo xtask dependencies --check
+cargo xtask bench-service
 ```
-tests/
-  fakes/            FakeServer, FakeRuntime, FakeTransport, FakeClock, fake_ps   (unit layer)
-  unit/             test_<package>_<module>.py
-  fixtures/
-    screens/<runtime>/<cli-version>/*.txt     captured frames: idle, working, dialogs, login, trust, picker
-    sessions/claude/…  sessions/codex/…       transcripts, rollouts (incl. one .jsonl.zst), session records
-    help/<runtime>/<cli-version>.txt          `--help` text for capability probing
-    repos/                                    scripted git fixture builders (pnpm, uv, submodule, lfs, sparse…)
-  e2e/
-    harness.py      Cluster, Host, Envelope, CopyLedger, ArgvRecorder
-    bin/            ssh shim, fake claude / codex / gh / pnpm / uv / npm, notify sink
-    test_s01_install.py … test_s16_uninstall.py
-  docker/           Dockerfile.box, compose.yml, ssh_config.tmpl, entrypoints
-  scrub/            scan.py, denylist.json, patterns.json, allow.json, identity.json, binaries.json
-  manual/           checklist.md (the template for recording live checks)
-  contract_signatures.json
-  test_contract.py  test_catalog_drift.py  test_boundary.py  test_scrub.py
+
+Reserve one build/test group at a time on a provisioned native build runner; use
+CARGO_BUILD_JOBS=2 and RUST_TEST_THREADS=2, with a separate target directory per worktree.
+Cross-compilation is not native macOS/Linux API evidence. Existing temporary reference checks:
+
+```sh
+AIRSHIP_TEST_NO_SERVICES=1 python3.12 -m unittest tests.test_catalog_drift tests.test_scrub < /dev/null
+AIRSHIP_TEST_NO_SERVICES=1 make lint-boundary PYTHON=python3.12 < /dev/null
 ```
 
-| Make target | Runs | Typical time |
-|---|---|---|
-| `make test` | `python3 -m unittest discover -s tests -t .`, which covers unit, contract, drift, lint and scrub on the working tree | < 2 min |
-| `make e2e` | `tests/e2e` on the local harness (fake hosts with the ssh shim) | < 15 min |
-| `make e2e-docker` | `tests/e2e` against `tests/docker/compose.yml` (Linux only) | < 25 min |
-| `make scrub` | `python3 tests/scrub/scan.py --tree --history` | < 1 min |
-| `make gate` | `zipapp`, then `test`, `e2e`, the framework matrix (§5), `scrub --history --all-objects`, `swift build` and `swift test` | the pre-public run |
-| `make hooks` | `git config core.hooksPath .githooks`, which installs the pre-commit and commit-msg scrub hooks | |
-
-E2E tests read `AIRSHIP_E2E_FRAMEWORK` (`default`, `none`, `quickfix` or `deleted`) and `AIRSHIP_E2E_TRANSPORT` (`shim` or `docker`). CI sets both from its matrix.
-
-`make e2e` reads two optional environment variables. `AIRSHIP_E2E_TIMEOUT` is the per-framework
-budget in whole seconds (default 850; non-positive or non-integer values exit 2). A framework that
-exceeds it is killed and reported as failed with the budget it hit. `AIRSHIP_E2E_JOBS` is the number
-of frameworks run in parallel (integer >= 1, default one per framework); lower it on small runners.
-The CI `e2e` job sets `AIRSHIP_E2E_TIMEOUT=1500` on macOS cells only, inside its 30-minute job timeout.
-
-Each `make e2e` invocation retains its framework logs, CLI envelopes, receipts and ssh log
-in a unique UTC-timestamped directory under `tests/e2e/out/`. `out/latest` points to the
-most recently started run. Failures print the test names and retained log path. Concurrent
-invocations have separate artifacts as well as disposable homes and sockets; no run deletes
-another run's evidence. The entire output directory is gitignored.
-
----
+Generated public docs remain untouched until their single native catalog owner updates them;
+reference catalog drift must continue passing during the spec-only transition.
 
 ## 2. Unit tests
 
@@ -85,13 +72,13 @@ Unit tests use the fakes. They never use real tmux, ssh or agent CLIs, with two 
 
 | Area | Required cases |
 |---|---|
-| **Contract** (`test_contract.py`) | Every catalog handler string resolves to a callable. Every public signature matches `contract_signatures.json`. `FakeServer` satisfies the `Server` API and `FakeRuntime` satisfies `Runtime`. Every `AirshipError` kind maps to a value in `errors.EXIT`. |
+| **Contract** (`test_contract.py`) | Every catalog handler string resolves to a callable. Frozen legacy reference signatures remain checked until removal; native compatibility tests validate observable behavior and typed schemas. `FakeServer` satisfies the `Server` API and `FakeRuntime` satisfies `Runtime`. Every `AirshipError` kind maps to a value in `errors.EXIT`. |
 | **Catalog drift** | argparse, `commands --json`, `guide` and the committed `docs/cli.md` are all generated from `cli/catalog.py`. Regenerating them produces no diff. Every command declares `agent_safe` and `effects`. Every operator-only command (`answer`, `dialog --choose`, the permission setters, `move rollback --dest-down`, `evacuate --when now`, `repo trust`, `uninstall`; `cli.md` §4.2) has `agent_safe:false`. |
 | **Boundary lint** | Identifiers and string literals (not prose or comments) in `airship/core`, `airship/runtimes` and `airship/moves` must not contain the default framework's role or tier names, `gh`, `ASSUMED` or `BLOCKED`. Core must never branch on a runtime name outside `runtimes/`. |
 | **errors / envelope** | Each kind maps to its exit code, and every `error.code` belongs to exactly one kind per the `cli.md` §3.2 registry. Envelopes validate against `schemas/envelope.json`. `hook`, `attach`, `_stub-tui` and `_move send` are exempt from the envelope and write their native output (`cli.md` §8). |
 | **store** | `update_json` under 8 processes × 500 writes never produces torn JSON or lost keys. Writes are atomic: a kill between the tmp write and the rename leaves the old file intact. |
 | **config / models** | The resolution chain for model, effort and ctx_limit is table-driven, covering every precedence row in `config.md`. An empty config produces no model or effort flag. `350k`, `350000`, `70%` and `0.7` all parse. ctx_limit is checked against its range. An invalid effort gives exit 2. A model missing from the roster gives a warning and is never substituted. Codex window sizing matches the ported predecessor `codex_window` math (`runtimes.md` §3.3). |
-| **policy / identity** | Caller resolution covers pane option, then process ancestry, then `AIRSHIP_UNIT`, then forwarded `AIRSHIP_CALLER`, then external (`cli.md` §4.1), including the cases where they disagree. Operator-only commands are refused from a managed pane even when `env -u TMUX -u AIRSHIP_UNIT` is used. External callers without `--operator` get 2 `operator_flag_required`. Confirmation phrases must contain the host id. The forgery pattern `(?i)\[\s*answer\b` is detected anywhere in the text. Lanes can never ask, even with `--as`. The open-ask cap counts `--as` askers, and the per-host external cap holds. |
+| **policy / identity** | Caller verification covers kernel peer/start identity, managed/adopted ancestry and authenticated delegation; contradictory hints never grant authority (cli.md §4.1). Operator-only commands are refused from a managed pane even when `env -u TMUX -u AIRSHIP_UNIT` is used. External callers without `--operator` get 2 `operator_flag_required`. Confirmation phrases must contain the host id. The forgery pattern `(?i)\[\s*answer\b` is detected anywhere in the text. Lanes can never ask, even with `--as`. The open-ask cap counts `--as` askers, and the per-host external cap holds. |
 | **permissions** | The three modes produce the right argv per runtime. The mode flag is always explicit. An unsupported `auto` degrades to `ask` and never to bypass. A unit override can only be stricter than the host. The apply planner chooses stricter → `idle` and looser → `next-restart`. An adopted unit is reported as `skipped`. |
 | **runtimes** | Screen parsing is tested against every fixture under `fixtures/screens/<rt>/<ver>/`: idle, working, draft (dim vs. undimmed), each dialog kind, login, trust and resume picker. Option lines parse into `options[]`. Fingerprints are stable. Claude project slug fixtures cover the `/tmp` → `/private/tmp` symlink and long paths. Codex session-id selection ignores sub-agent rollouts and refuses when ambiguous. `.jsonl.zst` gives `ctx_tokens=None` and never raises. Capability probing from `fixtures/help` is covered. Launch, resume and exec argv are golden-file tested per mode. |
 | **activity** | The ported predecessor `test_activity` cases with neutral fixtures. A hook-state `stopped` on a live pane falls back to the screen. A dialog gives `needs_you`; open asks give `asked`; nothing readable gives `unknown`. A dead pane with the exit line gives `stopped`/`done`/`failed`. |
@@ -135,7 +122,7 @@ Each host process runs with an environment built from scratch (`env -i`). Nothin
 | `CLAUDE_CONFIG_DIR`, `CODEX_HOME` | unset. The fake CLIs use `$HOME/.claude` and `$HOME/.codex` |
 | `TMUX`, `TMUX_PANE`, `AIRSHIP_UNIT` | unset. A few tests set them on purpose to simulate a managed pane |
 
-Every host gets the release zipapp, installed by running `install.sh` against a local `http.server` that serves `dist/airship.pyz` and `SHA256SUMS`, with stdin closed. Then it runs `airship init --no-scheduler`. Tests run the tick by calling `airship tick` and `airship tick --fast` directly. The scheduler backends are covered by the docker leg (§3.3) and the uninstall scenario.
+Every native fixture host gets a matching checksummed native executable through a fixture HTTPS installer with closed stdin, then `init --no-scheduler`. Explicit foreground services use private sockets and injected managers. Tick commands request service passes; no real scheduler is installed. Legacy packaging installers are isolated reference tests until their replacement is complete.
 
 `Host.run(argv, *, timeout=60, env=None) -> Envelope` runs `$HOME/.airship/bin/airship <argv> --json`. It parses either the single envelope or the JSONL events followed by the final envelope, and it records the exit code. `Host.pane(unit)` reads the pane through the harness's own tmux client, which is used only for assertions.
 
@@ -143,7 +130,7 @@ Every host gets the release zipapp, installed by running `install.sh` against a 
 
 ### 3.2 ssh shim (`tests/e2e/bin/ssh`)
 
-The shim is a Python 3.12 script. It parses the subset of OpenSSH arguments that airship emits: `-o k=v`, `-T`, `-t`, `-S`, `-O check|exit`, `-p`, `-l`, `user@`, the alias, and the command. Then it:
+The native xtask SSH fixture replaces the frozen Python shim and implements the same transport behaviors with authenticated service bytes. It parses the subset of OpenSSH arguments that airship emits: `-o k=v`, `-T`, `-t`, `-S`, `-O check|exit`, `-p`, `-l`, `user@`, the alias, and the command. Then it:
 1. Maps the alias to a fake host using `cluster.json`. An unknown alias exits 255 with `ssh: Could not resolve hostname`.
 2. Runs the command the way a non-login sshd would: `env -i HOME=<host home> PATH=/usr/bin:/bin LANG=C.UTF-8 /bin/sh -c '<command>'`, with cwd set to the host's home. The command string is passed to `sh -c` **unexpanded**, so a quoted `~` stays literal. That catches the remote-path rule (`.airship/bin/airship`, never `~/.airship/…`).
 3. Streams stdin and stdout as raw bytes, which the move transfer needs. `-t` sets `AIRSHIP_SHIM_TTY=1` and nothing else.
@@ -167,7 +154,7 @@ These fault switches are files under `/tmp/at-<6hex>/faults/`:
 |---|---|---|
 | `box-a` | Ubuntu with **systemd as PID 1** (cgroup mounted) | systemd user timer and `airship-tmux.service`, the lingering warning in `doctor`, `/proc` paths |
 | `box-b` | Ubuntu, sshd only | a plain Linux worker. The fake `codex` lives in `~/.local/bin`, which is not on the non-login PATH, so `platform.base_path` has to find it |
-| `box-c` | the oldest supported distro image with **tmux 3.2** | the minimum tmux version. Its user's HOME sits under a macOS-style home root to mimic macOS paths. Python 3.12 is installed only under `/usr/local/bin`, so `host deploy` must discover it and write an absolute interpreter into the wrapper |
+| `box-c` | the oldest supported distro image with **tmux 3.2** | the minimum tmux version. Its user's HOME sits under a macOS-style home root to mimic macOS paths. Python is absent, so host deploy must install a native artifact without an interpreter probe |
 
 The **GitHub runner is the controller.** The harness creates an ed25519 key per run and writes `~/.ssh/config` entries (`Host box-a`, `HostName 127.0.0.1`, `Port 220N`, `IdentityFile`, `StrictHostKeyChecking accept-new`). It then runs the same `tests/e2e` scenarios through `DockerCluster`, which has the same API as `Cluster`. The difference is that `Host.run` for b and c goes through real ssh and the controller's `airship`. Requirements: sshd has `PermitUserEnvironment no`, and the containers have no network egress (`internal: true` network). Git remotes are bare repos inside a shared volume, mapped with the same `insteadOf` trick.
 
@@ -199,7 +186,7 @@ The **GitHub runner is the controller.** The harness creates an ed25519 key per 
 
 - **ArgvRecorder.** A `tmux` wrapper first on PATH logs each argv along with its `-L`/`-S` target, then execs the real tmux. Assertions run over the log. For example: no `send-keys`, `kill-*`, `set-option`, `rename-*`, `respawn-*`, `new-*` or `resize-*` against the disposable foreign socket before `adopt`.
 - **CopyLedger** (G1, never two live copies). During every move scenario a background thread samples every host every 200 ms. It counts live panes whose `@airship_sid` equals the moving session id, plus live fake-CLI processes whose argv carries that id. After the move, the test asserts the count was never greater than 1 at any sample. A sample that can't read a host counts as unknown, not as zero.
-- **TornReader.** In the concurrency scenario, this thread parses every `state/*.json` and `decisions/*.json` in a tight loop and fails on any JSON error.
+- **TornReader.** In the concurrency scenario, native readers verify SQLite snapshots and matching committed events under concurrent writes; frozen reference tests retain their JSON torn-read assertion until removal.
 
 ### 3.6 Safety guards (the harness refuses to run otherwise)
 
@@ -231,7 +218,7 @@ The **GitHub runner is the controller.** The harness creates an ed25519 key per 
 |---|---|---|
 | OS | macOS (lsof, launchd), Ubuntu (`/proc`, systemd) | all E2E |
 | Transport | shim (both OSes), docker sshd (Ubuntu) | all E2E |
-| Python | 3.12 and the latest stable release | unit on both OSes; E2E on 3.12 |
+| Native toolchain | pinned Rust on macOS/Linux arm64/x86_64 | native API execution separate from cross-compilation |
 | Framework | `default`, `none`, `quickfix` (the example in `frameworks.md` §14), `deleted` (`lib/frameworks/default` removed after install, with `framework: default` still configured) | S1–S13 under `default` and `none`. The full suite once under `deleted`. S14 under all four |
 | Runtime | `stub`, emulated `claude`, emulated `codex` | per scenario, as listed in §6 |
 
@@ -291,7 +278,7 @@ Each scenario is one file in `tests/e2e/`. Hosts are `box-a` (the controller), `
    - So does `env -u AIRSHIP_UNIT airship answer …`, because the pane identity still resolves.
    - Externally, without `--operator`, the call exits 2 `operator_flag_required` and the decision stays `open`.
 8. The open-ask cap applies to `--as`: ask number `max_open + 1` gives exit 6.
-9. `audit.jsonl` has a record for every operator action and every refused attempt.
+9. the service audit table has a record for every operator action and every refused attempt.
 
 ### S5 tmux model, other rows, adopt (emulated claude and codex; airship runs its own server and still lists and adopts the user's own panes)
 1. Start emulated claude and codex by hand on the disposable **foreign** server (`-L <cluster-host-foreign>`, with a temporary `TMUX_TMPDIR` and an explicit watch entry).
@@ -344,7 +331,7 @@ Each scenario is one file in `tests/e2e/`. Hosts are `box-a` (the controller), `
 
 ### S8 Multi-host and placement (stub)
 1. `host add` and `host deploy` for box-b and box-c through the shim (or docker).
-   - The remote wrapper has an absolute Python 3.12+ path.
+   - The remote executable is the matching native checksummed artifact and needs no Python.
    - Every `ssh.log` command uses `.airship/bin/airship`, and none contains `~/`.
 2. Heavy and light placement follows `slots`, `heavy_slots`, `accepts` and tags. A full cluster gives exit 3 `no_capacity`, with a reason per host.
 3. With `down-box-c`, `status --host all` exits 8: box-a and box-b data is present, and box-c is `reachable:false`.
@@ -411,7 +398,7 @@ For 120 s, against one orchestrator, run in parallel: `tick` in a loop, Stop and
 5. A SessionEnd caused by the freeze records `frozen` and triggers no restart.
 
 ### S13 Version skew (stub)
-Build `dist/airship-prev-minor.pyz` and `dist/airship-prev-major.pyz` with `packaging/build_zipapp.py --version-override` (allowed only with `AIRSHIP_TEST=1`), and deploy them by hand to box-b and box-c.
+Prepare previous-minor/major synthetic native executable/protocol fixtures through xtask in disposable hosts; version override is test-only. Never deploy to real hosts.
 1. `doctor --mesh` warns on the minor skew and fails on the major skew, each with remedy `airship host deploy <host>`.
 2. `move check --to box-c` fails `dest.version`.
 3. A framework whose `requires_core` excludes the running version gives `framework_incompatible` warnings on every envelope, and `none` semantics.
@@ -477,7 +464,7 @@ The repo will be public, and every commit in its history will be public with it.
 | `make test` | `test_scrub.py` (working tree) | tracked files plus generated `docs/cli.md` |
 | CI, every push and PR (job `scrub`, runs first) | `scan.py --commits <base>..<head>` | **each commit** in the range: its tree, message and identity. Not just the tip |
 | CI on main and `gate.yml` | `scan.py --history --all-objects` | every reachable blob, commit, tag and ref |
-| `release.yml` | `scan.py --paths dist/ app/build/` | the built zipapp, the formula and the app bundle's `Info.plist` and resources |
+| `release.yml` | `scan.py --paths dist/ app/build/` | the native executable, the formula and the app bundle's `Info.plist` and resources |
 
 **If a hit is found before the repo is public:** fix the file, then rewrite the history with `git filter-repo` and force-push to the private repo. After the repo is public, a hit means rotating whatever leaked and recording the incident. History is never rewritten after it is public.
 
@@ -491,9 +478,9 @@ and reusable workflow calls, with `permissions: contents: read`. Actions are pin
 | Job | Runner | Steps |
 |---|---|---|
 | `scrub` | Ubuntu 24.04 | Scan incoming commits, or history/all objects when no base exists. Other jobs depend on this. |
-| `unit` | Ubuntu 24.04 and macOS 15 × Python 3.12, 3.13, 3.14 | Install tmux; `make test`. |
-| `e2e` | Ubuntu 24.04 and macOS 15 × `default`, `none`, `deleted` | Install tmux; `make e2e`; retain logs and receipts even on failure. |
-| `install` | Ubuntu 24.04 and macOS 15 | Check version; `make release-artifacts`; HTTPS installer tests against local self-signed TLS, tampered checksums, curl-less fallback; no-prompt local install; reject Python 3.11. Plain HTTP is refused. |
+| `unit` | Ubuntu 24.04 and macOS 15 × pinned Rust toolchain | Install tmux; native unit/contract checks. |
+| `e2e` | Ubuntu 24.04 and macOS 15 × `default`, `none`, `deleted` | Install tmux; native integration harness; retain logs and receipts even on failure. |
+| `install` | Ubuntu 24.04 and macOS 15 | Check version; `make release-artifacts`; HTTPS installer tests against local self-signed TLS, tampered checksums, curl-less fallback; no-prompt local install; verify Python-free native install. Plain HTTP is refused. |
 | `app` | macOS 15 | Release Swift build; `swift test --skip TerminalClipboardTests`. |
 
 **`.github/workflows/app-dist.yml`** runs on app, CLI, installer, packaging and workflow
@@ -507,11 +494,11 @@ and `third` call `ci.yml` sequentially; `history` then scans history and all obj
 
 **`.github/workflows/release.yml`** runs on a `v*` tag or an unsigned dry-run dispatch.
 Its `gate` calls CI. `cli` runs `make check-version TAG=…` on tags, then
-`make release-artifacts` and renders the CLI formula. `mac-app` stages the same zipapp,
+`make release-artifacts` and renders the CLI formula. `mac-app` stages the same native executable,
 signs, notarizes, staples and verifies a universal DMG, and renders the app cask.
-Tagged builds require all six signing/notarization secrets. `publish` checks the zipapp
+Tagged builds require all six signing/notarization secrets. `publish` checks the native executable
 checksum, computes sums for every asset, and creates or updates a **draft** release with
-`airship.pyz`, `install.sh`, `SHA256SUMS`, the DMG, formula and cask; published releases
+platform-native CLI assets, `install.sh`, `SHA256SUMS`, the DMG, formula and cask; published releases
 are never overwritten. A dispatch produces only unsigned workflow artifacts. See
 [releasing](../releasing.md) for secrets, review and publication.
 
@@ -544,7 +531,7 @@ These need real Claude Code and Codex logins, real machines, or a GUI. Run them 
 |---|---|---|
 | L1 | `tour --runtime claude` in ask mode | A real permission prompt makes the unit `needs_you`. It appears in the app and on `notify.command` once. `dialog --choose` clears it. |
 | L2 | `tour --runtime codex` in ask mode | Approval and trust prompts surface as `needs_you`. The screen matches the fixtures (`doctor --canary --live` passes). |
-| L3 | Claude hooks | The per-session `--settings` hooks fire (the state file updates), and `--session-id` is honoured. One full refresh cycle completes at `--ctx-limit 50k`. All of this with an existing **global** user hook present that logs to a file: both hooks run and neither breaks the other. |
+| L3 | Claude hooks | The per-session `--settings` hooks fire (the service observation updates), and `--session-id` is honoured. One full refresh cycle completes at `--ctx-limit 50k`. All of this with an existing **global** user hook present that logs to a file: both hooks run and neither breaks the other. |
 | L4 | Claude with `allowManagedHooksOnly` | `doctor` reports that refresh is unavailable, with a remedy. Nothing hangs. |
 | L5 | Codex compaction | The unit compacts at the sized limit and the brief survives (it is still answerable from `developer_instructions`). |
 | L6 | Full Access | `skipDangerousModePermissionPrompt` passed through `--settings` suppresses the bypass dialog. The Codex bypass flag runs without prompts. Switching back to ask with `--apply idle` restarts on the same conversation. |
@@ -564,10 +551,10 @@ These need real Claude Code and Codex logins, real machines, or a GUI. Run them 
 
 | # | Check | Pass when |
 |---|---|---|
-| I1 | Stranger test: a fresh macOS user account **without Command Line Tools** | `install.sh` detects the CLT Python stub and prints a remedy, without triggering the CLT install dialog. After Python 3.12 is installed: `init`, `tour`, then `app/build.sh` all work from the README alone |
+| I1 | Stranger test: a fresh macOS user account **without Command Line Tools** | `install.sh` selects a native checksummed artifact without Python discovery or a CLT install dialog. Native install, init, tour and supported app build all work without Python from the README |
 | I2 | A real Linux host over real ssh | `host add`, `host deploy`, the systemd user timer, the lingering warning, and `doctor --mesh` all pass |
 | I3 | Install from the real Homebrew tap (`brew install <owner>/tap/agentairship`) | It installs, and `airship version` matches the tag |
-| I4 | Claude plugin via `/plugin marketplace add` | The skill loads, and the `bin/` shim works both with and without the zipapp installed |
+| I4 | Claude plugin via `/plugin marketplace add` | The skill loads, and the `bin/` shim works both with and without the native executable installed |
 | I5 | App-hosted tmux server (TCC) | Privacy grants survive quitting and rebuilding the app. A missing tmux shows the empty state with no spin |
 | I6 | App GUI tests and the permissions sheet | `make app-gui-test` passes. Typing the host id enables Confirm. Undo works |
 
@@ -607,8 +594,43 @@ The repo flips from private to public only when every box below is checked on **
 
 **Distribution**
 - [ ] The `agentairship` name is reserved on PyPI and the Homebrew tap repo exists. I3 and I4 pass against the real tap and marketplace.
-- [ ] The `release.yml` artifacts (`airship.pyz` and `SHA256SUMS`) are built from that commit, and `install.sh` verifies them.
+- [ ] The `release.yml` artifacts (platform-native executables and `SHA256SUMS`) are built from that commit, and `install.sh` verifies them.
 
 **Repository settings**
 - [ ] Branch protection on main requires the `ci.yml` jobs. Actions have read-only default permissions. Secret scanning and push protection are on. No secrets are stored in the repo; CI needs none.
 - [ ] The operator's go is recorded. Then: flip to public, push the `v1.0.0` tag, and publish the formula to the tap.
+
+## 11. Native permission, recovery and compatibility matrix
+
+These are required acceptance scenarios, not passing results. Owners are lane responsibilities
+from the migration plan; the coordinator ledger records scenario IDs, implementation commit,
+exact command, result and receipt. The reference scenarios S1–S16 above remain intact in
+behavior and must be driven through the native executable; historical Python file/tool names
+in reference maps do not prescribe native modules. No baseline success replaces native evidence.
+
+| Scenario / owner / gate | Required assertions |
+|---|---|
+| caller-provenance / host-transport / first slice and host parity | Actual synthetic processes connect directly to private socket; clear identity env; forge caller/operator/PID/unit/caps/forwarded JSON; operator/config/provider/uninstall/mobile/protected helpers deny before effects. Managed/adopted descendant start records original parent. Valid verified external requests work. Revalidate each mutation: PID reuse, root disappearance, PPID change, inaccessible proc, absent peer PID and stale launch/connection fail closed. Privileged local connections are single-request; reuse, dead original peer or changed ancestry/launch refuse. Pre-request deliberate FD passing with a live connector is the explicit same-account limitation, not a test that claims sender detection unavailable from the kernel. Explicitly document same-account escape limits; do not claim complete historical lineage tracking or sandboxing. |
+| caller-platform / host-transport / authorization merge | Native macOS tests verify UID plus peer PID and libproc native start precision; UID-only getpeereid cannot authorize. Native Linux verifies SO_PEERCRED plus boot/start ticks. Service restart restores managed/adopted roots without promotion. Missing safe API is blocking evidence, not permission for first-party unsafe. |
+| delegated-identity / host-transport / host parity | Simultaneous callers multiplex only through verified origin service; exact caller/parent/restrictions preserved. Raw bridge invocation and raw SSH operator call denied; forged environment/JSON ignored. Wrong/unpinned/revoked certificate, SAN host/home, channel ID, generation, replay sequence and cross-origin claim rejected. Reconnect uses same request key for accepted work; dropped post-commit reply inspected without repeat effect. Saturated bulk stream cannot starve control. |
+| offline-cutover / service-storage and install / migration gate | Refuse live managed runtimes, legacy ticks/scheduler entries, helpers, active moves and unknown terminal/hook deliveries. Pause synthetic legacy writer between read/write: apply refuses until it cannot resume. Stop units without deleting; verify backup/import IDs, revisions, exact decision text/status, attachment refs, pending policy, install ownership, queue order and history. Crash before/after snapshot/import/validation/selection/enabling: exactly one generation writable, no partial DB selected. Late hooks inert with no replay. After enabling or saved Rust answer, old-backup downgrade refuses preserving DB/WAL. Restart units on same session IDs only. Live-preserving cutover is unsupported. |
+| hook-response / runtime-adapters and delivery / runtime parity | Crash after hook claim/intent/commit, before/after native stdout, partial write and each RPC disconnect; DeliveryUnknown remains fenced across hook and terminal paths. Repeat exact request never re-emits uncertain answer. Verify exact native/batch text, refresh precedence, clearing/move suppression, late unrelated receipt rejection and original session binding. Lifecycle outage always exit 0/empty. StatusLine malformed payload/collector failure/outage still chains byte-identical stdin/stdout/stderr/exit with no added user-command timeout. |
+| spawn-ownership / units and host-transport / first slice and parity | Persist immutable launch ID before spawn; stamp pane. Crash before/after child creation/receipt; reconcile ID plus native process start and session, at most one matching live child, unknown never blind respawn. Injected service-manager stop/restart/upgrade preserves tmux/runner/unit processes, session IDs and queued work; units are not service children. Preserve authentication bootstrap. Unreadable transcript at idle apply preserves old process/pending change. Native manager checks only on authorized disposable runners. |
+| move-effects / moves-repositories / migration gate | Full existing thirteen-phase × fault/recovery table plus side-effect/transaction seams. Race source self-heal/fence, destination abort/start and stale driver epoch. Separate process-death/session-quiescence proofs, decision parking/restoration, exec hold and reservation TTL. Verified destination never aborts. Unknown go never retypes. Post-fence unknown yields frozen 11; committed cleanup pending yields 12. Release/abort after changed workspace keep/salvage files and unique-commit refs; process claim instrumentation at each transition catches brief live-copy overlap. Forced-dead exception retains operator proof and reconciliation. |
+| native-safety / contracts-harness / before executable tests | Inject malicious synthetic helper requesting absolute native executable, PATH escape, real socket, symlinked out-of-root write and service registration/removal. Deny before effect in CLI/service/helper/bridge/deploy and later supervisor routes, including cleared child env. Verify mandatory NO_SERVICES, fixture canonicalization, explicit sockets, deadlines/closed stdin and owned-start-identity teardown on abrupt failure. Use injected denial recorders; no real target as fixture. Unavailable containment stays pending. |
+| public-adapter / contracts-harness and clients / first slice and parity | Existing client fixtures decode all envelopes/events; status watch sends full host frames, ignores stdin EOF and honors refresh; transcript EOF/broken output exits cleanly. Internal generation/cursor never replaces public JSONL. Expired/future/other-generation cursor resyncs; commit/snapshot/replay/live/publication races lose no state. Slow client bounded without healthy-client delay. Dry-run writes no operation/event/upload/reservation. Two stale queue editors: one winner, loser queue_changed. Fan-out retains answered failure and success data. Unknown input never retried with fresh key; operation show principal scope enforced. |
+| external-hooks / frameworks-tools / framework parity | Executable hooks of any language run on Python-free host. Non-executable .py resolves python3 only from hook PATH; outside-PATH/missing interpreter returns hook_interpreter_missing with normal isolation/hint. User Python project detection stays supported. Built-in/quickfix tools require no Python. Synchronous ask/read callbacks complete with restricted helper identity and no DB transaction/unit claim held; no operator/unit impersonation. Hung hooks do not stall core delivery or cached status.collect. |
+| storage-atomicity / service-storage / first slice | Concurrent startup canonical-home race has one owner; loser cannot delete live socket. Real CLI→service→SQLite ask/status/watch. Crash before/after intent/commit/event publish/reply; same key returns one decision/event/result. Different principal/payload conflicts. Disk-full/lock contention/corrupt frames reject without fabricated success. Commit uncertainty is reconciled. Ownership required for offline repair. |
+
+Resource/retention limits are frozen in service.md §9. Benchmarks use
+`cargo xtask bench --profile gate0 --case offline --binary <release-airship> --samples 100 --warmup 10`
+and cases status-100, observation, remote, idle, slow-subscriber, soak (--seconds 28800 for soak).
+Offline profile uses no service, closed stdin and 2 s per command/300 s group deadlines; warm/cold
+cache observations are separate, with no global cache purge. Ten warmups and 100 samples report
+p50/p95/p99 wall/CPU/RSS/FD/process data. Service profile uses 100 fixed synthetic idle unit records,
+bounded metadata, synthetic rotation/reconnect/restart activity, one stalled subscriber and
+separate service/supervisor/client footprints. Ten-minute idle CPU and eight-hour soak are required.
+Freeze benchmark fixture content/digests in the coordinator ledger before comparisons. Bounds or
+budgets may change only by coordinator rationale/review; no faster-stale-data equivalence claims.
+Native four-platform execution, libc baseline, client SDK and release artifact/Python-free process
+traces are required release evidence; unavailable checks remain pending.

@@ -1,55 +1,55 @@
 # airship: contributor guide
 
 Read `docs/spec/00-architecture.md` and `docs/spec/cli.md` first; they are the authorities.
-The other specs in `docs/spec/` go deeper on one area each. The wire contract for clients is
-`docs/protocol.md`.
+`docs/spec/service.md` owns private IPC, verified identity, service lifecycle, SQLite/events,
+operation recovery and offline cutover. `docs/protocol.md` is the public client contract.
 
-## Rules (full list: 00-architecture.md §10)
+## Rules
 
-- **Python 3.12+, stdlib only.** No third-party imports in `airship/`.
-- **Layers.** A module imports only from its own layer or lower ones (00-architecture.md §7);
-  `tests/test_boundary.py` enforces this.
-- **Library code never prints or exits.** Raise `airship.errors.AirshipError`; only
-  `airship/cli/main.py` writes envelopes and exit codes. Reuse an exit kind; add a new
-  `error.code` to the registry in `errors.py` and `cli.md` §3.2.
-- **One catalog.** Every command and flag lives in `airship/cli/catalog.py`.
-- **Never prompt.** `attach` is the only interactive command.
-- **Core is policy-free.** No default-framework role or tier names, `gh`, `ASSUMED` or
-  `BLOCKED` in `core/`, `runtimes/`, `moves/`, `repo/`; no runtime-name branching outside
-  `runtimes/`. No concrete model ids anywhere outside test fixtures.
-- **Paths** come from `airship/paths.py`; shared files are written with `airship/store.py`.
-- **Frozen signatures.** Public signatures are recorded in `tests/contract_signatures.json`.
-  Change one deliberately, then run `python3.12 -m tests.test_contract --update`.
-- **Scrub.** No personal names, private hosts, home paths, company product details or dated
-  history in code, docs, fixtures or commit metadata.
+- Rust 1.99.1, edition 2024, root Cargo workspace: `crates/airship-protocol`,
+  `crates/airship-engine`, `crates/airship`, `crates/airship-framework-default`, `xtask/`.
+  Coordinator owns shared manifests, protocol and committed Cargo.lock.
+- The Python tree `airship/` and its tests are a frozen temporary reference, removed in Wave 5;
+  no new features or production fallback. Native supported paths require no Python.
+  User Python projects and framework executables remain supported.
+- Enforce crate/module boundaries mechanically. Engine is policy-free: no default-framework
+  roles/tiers or working-method keys, no concrete model IDs outside synthetic fixtures,
+  and no runtime-name branching outside runtime adapters.
+- Libraries return errors, never print envelopes or exit. Reuse an exit kind and register
+  new error codes in the protocol registry and `docs/spec/cli.md` together.
+- One protocol command catalog owns every command/flag, parsing/help/discovery/docs,
+  safety metadata, routing and output schemas. Public `airship/v1` remains compatible.
+- Never prompt; attach is the only interactive command. JSON/environment are not caller proof.
+- Paths come from engine paths. Service is the only normal mutable-state writer; offline
+  migration/repair takes the same exclusive lock. State and event commit atomically in SQLite.
+  Persist external-effect intent; uncertain terminal/hook delivery must never replay automatically.
+- No first-party unsafe, production unwrap/expect, TODOs, stubs, broad lint suppressions or
+  added source/doc comments. Record decisions in owning specs; preserve legal notices.
+- Write original code from Airship contracts/general patterns. Do not consult/copy other
+  products' repositories, code or fixtures, imitate their architecture names or name them in artifacts.
+- Scrub code/docs/fixtures/commit metadata: no private names/hosts/home paths/product details
+  or dated handoffs. Use configured identity from `tests/scrub/identity.json`.
 
-## Commands
+## Validation and safety
 
-The marketing website is maintained in a separate private project. Do not add website
-source or Cloudflare configuration here, or deploy `airship.party` from this repository.
-The product's installer and release links remain stable public interfaces.
+Native checks are specified in `docs/spec/testing.md`; new targets must be implemented before
+being claimed passed. Preserve existing reference checks until their replacements are complete:
 
 ```sh
-make test            # all tests (python3.12+)
-make lint-boundary   # layering and policy-free core
-make scrub           # scrub scan of the tree and history
-make zipapp          # dist/airship.pyz
-make release-artifacts # zipapp, installer and checksums
-make e2e             # disposable multi-host runtime matrix
+AIRSHIP_TEST_NO_SERVICES=1 python3.12 -m unittest tests.test_catalog_drift tests.test_scrub < /dev/null
+AIRSHIP_TEST_NO_SERVICES=1 make lint-boundary PYTHON=python3.12 < /dev/null
 ```
 
-Tests run with stdin closed, timeouts, throwaway `HOME` and `AIRSHIP_HOME`, fake
-runtimes and explicit disposable tmux sockets. Never touch real `~/.claude`, `~/.codex`,
-`~/.claude.json`, `~/.airship`, `~/Applications`, `~/Library/LaunchAgents`, launchd,
-systemd's real user domain or existing tmux sockets. Smoke-test setup with
-`init --no-scheduler`. The bootstrap preserves `AIRSHIP_TEST_NO_SERVICES=1` in child
-processes; scheduler unit tests must inject a simulated `util` runner. A temporary
-HOME does not isolate a native service domain.
+Tests require synthetic runtimes, disposable HOME/AIRSHIP_HOME/runtime config, explicit private
+sockets, closed stdin and timeouts. The runner checks absolute and PATH executable resolution,
+fixture-root symlink boundaries and owned PID teardown. Propagate AIRSHIP_TEST_NO_SERVICES=1
+through every child and refuse native service mutations before effects; inject manager operations.
+Temporary HOME is not isolation from launchd/systemd. Use init --no-scheduler and explicitly
+started foreground fixture services. Never touch real runtime homes, existing sockets, installed
+apps or live services. Native containment unavailable means pending evidence, never passed.
 
-For the Mac app, read `app/AGENTS.md` and the binding `docs/design/system.md`.
-Use `app/build.sh --no-open` with a temporary `AIRSHIP_APP_DEST`. Use synthetic mock
-previews; never start real runtimes or change login services to test UI.
-
-Keep `docs/cli.md` generated from the catalog, and update docs and schemas alongside
-behavior changes. Release procedures and signing secrets are in `docs/releasing.md`.
-See `CONTRIBUTING.md` for checks and `SECURITY.md` for private vulnerability reporting.
+For the Mac app read `app/AGENTS.md` and `docs/design/system.md`; build with --no-open and temporary
+AIRSHIP_APP_DEST, use synthetic previews. Preserve Swift clients/native terminal. Keep docs/cli.md
+generated; update owning specs/schemas with behavior. Marketing website and Cloudflare remain
+outside this repository. Installer/release links are stable interfaces. See CONTRIBUTING.md,
+SECURITY.md and docs/releasing.md for contribution, vulnerability and release procedures.

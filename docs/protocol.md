@@ -20,8 +20,7 @@ where the two differ, `cli.md` wins and this file is fixed.
 
 ## 1. Calling the CLI
 
-- One binary, `airship` (`~/.airship/bin/airship`, a wrapper around `airship.pyz`), or
-  `python3 airship.pyz`. Python 3.12+.
+- One native executable `airship` (`~/.airship/bin/airship`), with local host service and authenticated SSH delegation. Legacy Python packaging is a frozen temporary reference, removed at final cutover.
 - `--json`, or `AIRSHIP_JSON=1` in the environment, selects JSON mode.
 - **Nothing prompts.** No command reads stdin unless a flag says so (`send --stdin`,
   `send --file -`, `transcript --follow`). `attach` is the only interactive command.
@@ -124,7 +123,7 @@ Schema: `airship schema event`.
 | 4 | `not_found` | unit, host, pane, decision, move, history id, role or tier does not exist | no |
 | 5 | `not_ready` | busy, dialog, draft, not running, not submitted, leased by a move, decision moving, wait timeout; unconfirmed dialog input requires inspection | **yes** |
 | 6 | `refused` | policy said no (operator-only, lane asking, ask cap, answer forgery, unmanaged pane, permissions, preflight fail, version skew) | after the remedy |
-| 7 | `unreachable` | a host could not be reached, before any change | yes |
+| 7 | `unreachable` | service/host unavailable, or accepted operation outcome unknown | inspect accepted operation; never blindly retry input |
 | 8 | `partial` | fan-out or multi-target with mixed results; `data` holds what succeeded | the failed part |
 | 9 | `ambiguous` | a target matched several units or hosts; `details.matches` | qualify it |
 | 10 | `rolled_back` | move failed before commit; unit runs on the source, work intact | per `details.cause` |
@@ -179,9 +178,9 @@ rejection also includes `host`. Dry-run slot preflight `detail` includes `host` 
  "guide":"airship guide --for orchestrator"}
 ```
 
-- `caller.kind` is `unit` (inside a managed or adopted pane, or a process descended from one) or
-  `external` (a plain shell, cron, the app, an agent outside airship).
-- `source` ∈ `pane ancestry env forwarded none`; `client` ∈ `cli app`.
+- `caller.kind` remains `unit|external`; additive `verified:true|false` records service provenance. A unit is identified by kernel peer/process/start evidence and managed/adopted ancestry; hints are not authority. Unverified external-kind callers have `may.answer:false` and cannot change permissions.
+- `source` remains `pane ancestry env forwarded none`; `client` remains `cli app`. Local/remote process evidence is revalidated per mutation. Verified origin-service delegation preserves original caller/parent and destination restrictions, never environment JSON. Raw SSH privileged calls are unverified.
+- This is an application permission boundary, not an OS sandbox against same-UID key/state access, descriptor transfer, deliberate provenance escape or tmux control. Private framing, lifecycle and limitations are owned by [service.md](spec/service.md).
 - **Operator-only** commands are refused with 6 `operator_only` for unit callers. External
   callers pass `--operator` (else 2 `operator_flag_required`) for `answer`, `dialog --choose`,
   `move rollback --dest-down`, `evacuate --when now` and `repo trust`. Loosening a host's
@@ -667,3 +666,33 @@ connection or `mobile_outcome_unknown` (kind `unreachable`, details
 `{"outcome":"unknown","retry":false}`) can follow an applied send or answer. Inspect current
 status/decisions before a new deliberate operator action. The CLI exit-code retry guidance
 elsewhere in this document does not authorize automatic mobile write retries.
+
+## Native service and operation compatibility
+
+Public envelopes/JSONL stay `airship/v1`, including full-host status frames, stdin refresh,
+status EOF ignored, transcript follow clean EOF/broken-output exit and fan-out partial data.
+Internal cursor/snapshot/request framing is never substituted for public event lines.
+Every new mutation invocation generates a new 128-bit request key; automatic recovery of an
+accepted operation retains its key and principal. Never automatically retry uncertain input.
+`operation show <operation_id>` is an agent-safe principal-scoped read of phase/outcome/stored
+result, not a resend. `operation_outcome_unknown` includes operation ID, request key and that
+inspection hint. A broken channel can follow committed effects; exit 7 does not prove no change.
+
+Additive registry entries (exit meanings unchanged): not_found `operation_not_found`;
+unreachable `service_unavailable`, `operation_outcome_unknown`; refused `caller_unverified`,
+`delegation_invalid`, `idempotency_conflict`, `migration_required`, `migration_blocked`,
+`store_version`, `hook_interpreter_missing`; not_ready `service_stopping`, `queue_full`,
+`cursor_expired`, `resync_required`, `store_busy`. The complete registry remains cli.md §3.2.
+`service run|status|stop` and `migrate check|status|apply|abort` are catalogued in cli.md §5;
+ordinary reads never install/start a service. `init --no-scheduler` prevents native registration.
+
+Hook response delivery intentionally tightens the legacy loss window: persist attempt intent
+before native stdout; CLI death, partial write or disconnect leaves DeliveryUnknown fenced
+against hook and terminal replay. Lifecycle hooks still exit 0 with native empty response on
+service outage. StatusLine always chains user-command byte-identical stdin/stdout/stderr/exit,
+without an added user-command timeout, regardless of collection failure or malformed input.
+
+Migration is offline only: no live legacy runtime/writer, tick entry/helper, active move or
+uncertain delivery. Stop units without deleting them; restart after Rust acceptance on the same
+native session IDs. Backup restore is allowed only before the enabling transaction; afterward
+preserve the new DB/WAL and repair forward. No production legacy fallback or live-preserving cutover.
