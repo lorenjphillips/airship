@@ -5,6 +5,63 @@ use serde_json::json;
 
 type TestResult = std::result::Result<(), Box<dyn std::error::Error>>;
 
+#[test]
+fn move_readiness_uses_bound_native_idle_and_retains_busy_draft_and_dialog_gates() -> TestResult {
+    use crate::host::process::{NativeStartIdentity, ProcessIdentity};
+    use crate::runtimes::{ReadAdapter, ReadInput};
+    use std::path::Path;
+
+    let root = std::env::temp_dir().join(format!(
+        "airship-move-readiness-{}",
+        crate::operations::random_hex(8)?
+    ));
+    std::fs::create_dir(&root)?;
+    std::fs::create_dir(root.join("sessions"))?;
+    let processes = [ProcessIdentity {
+        boot_id: "synthetic-boot".into(),
+        pid: 77,
+        start: NativeStartIdentity::LinuxTicks(1),
+        uid: 1000,
+    }];
+    let session = "87654321-4321-4321-8321-123456789abc";
+    let path = root.join("sessions/77.json");
+    let mut record = json!({"pid":77,"sessionId":session,"status":"idle","tmux":{"pane":"%1"}});
+    let ready = |frame: &str| {
+        ReadAdapter::Claude.move_ready(&ReadInput {
+            config: &root,
+            cwd: Path::new("synthetic-workspace"),
+            launch: "synthetic-launch",
+            pane: "%1",
+            pane_pid: 77,
+            processes: &processes,
+            opened: &[],
+            expected_session: Some(session),
+            frame,
+            running: true,
+            recent: true,
+            now: 1000,
+            state: &Value::Null,
+        })
+    };
+    let frame =
+        "❯ earlier input\n• Working (esc to interrupt)\n❯ \x1b[2mTry a synthetic prompt\x1b[0m";
+    assert!(!ready(frame)?);
+    std::fs::write(&path, serde_json::to_vec(&record)?)?;
+    assert!(ready(frame)?);
+    assert!(!ready("❯ unsent draft")?);
+    assert!(ready("Do you want to proceed?\n❯ 1. Yes, proceed\n  2. No, cancel\nEnter to confirm · Esc to cancel").is_err());
+    record["status"] = json!("busy");
+    std::fs::write(&path, serde_json::to_vec(&record)?)?;
+    assert!(!ready(frame)?);
+    assert!(!ready("❯")?);
+    record["status"] = json!("idle");
+    record["sessionId"] = json!("12345678-1234-4234-8234-123456789abc");
+    std::fs::write(&path, serde_json::to_vec(&record)?)?;
+    assert!(!ready(frame)?);
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
 fn database() -> Result<Connection> {
     let connection = Connection::open_in_memory()?;
     connection.execute_batch("PRAGMA foreign_keys=ON")?;

@@ -1341,7 +1341,7 @@ async fn dispatch_inner(
                 &scope(&service.host, service.uid, &[]),
             )
             .map_err(|e| error(e.code(), e.to_string()))?;
-        return moves::host_operation(service, caller, invocation, input).await;
+        return Box::pin(moves::host_operation(service, caller, invocation, input)).await;
     }
     let delegated = matches!(
         caller.verification_evidence(),
@@ -1720,7 +1720,7 @@ async fn dispatch_inner(
             | CommandId::InternalMoveShow
             | CommandId::InternalMoveUnits
     ) {
-        return moves::dispatch(service, caller, invocation, key, input).await;
+        return Box::pin(moves::dispatch(service, caller, invocation, key, input)).await;
     }
     if invocation.command == CommandId::Doctor {
         return doctor::dispatch(service, caller, invocation).await;

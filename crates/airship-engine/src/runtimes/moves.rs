@@ -14,6 +14,46 @@ impl ReadAdapter {
         if blocked.is_some() {
             return Err(error("move waits for the runtime dialog to close"));
         }
+        if matches!(self, Self::Claude) {
+            let mut budget = super::ReadBudget::default();
+            let records: Vec<_> = input
+                .processes
+                .iter()
+                .filter_map(|process| {
+                    super::claude::session::pid_session_with_budget(
+                        input.config,
+                        process.pid,
+                        input.pane,
+                        &mut budget,
+                    )
+                })
+                .collect();
+            if !budget.available() {
+                return Ok(false);
+            }
+            if !records.is_empty() {
+                if input.expected_session.is_none()
+                    || records.iter().any(|record| {
+                        record["sessionId"].as_str() != input.expected_session
+                            || record["status"] != "idle"
+                    })
+                {
+                    return Ok(false);
+                }
+                let observation = super::claude::screen::observe(
+                    &super::claude::screen::PaneEvidence {
+                        frame: input.frame,
+                        running: input.running,
+                        record: records.first(),
+                        records: &[],
+                        recent: input.recent,
+                        now: input.now,
+                    },
+                    input.state,
+                );
+                return Ok(self.ready(&observation, input.state));
+            }
+        }
         Ok(self.interrupt_complete(input.frame))
     }
     pub fn session_ref(self, input: &ReadInput<'_>) -> Result<SessionRef> {

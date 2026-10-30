@@ -147,7 +147,7 @@ pub(super) async fn dispatch(
     input: Option<&str>,
 ) -> DispatchResult {
     if invocation.command == CommandId::Evacuate {
-        return evacuate(service, caller, invocation, key, input).await;
+        return Box::pin(evacuate(service, caller, invocation, key, input)).await;
     }
     if invocation.command == CommandId::InternalMoveUnits {
         caller
@@ -175,7 +175,7 @@ pub(super) async fn dispatch(
             super::placement::move_target(service, caller, invocation).await?;
         let mut resolved = invocation.clone();
         resolved.arguments.insert("to".into(), json!(destination));
-        return mutate(service, caller, &resolved, key)
+        return Box::pin(mutate(service, caller, &resolved, key))
             .await
             .map_err(|mut failure| {
                 if !failure.details.is_object() {
@@ -216,7 +216,7 @@ pub(super) async fn dispatch(
         invocation.command,
         CommandId::MoveLs | CommandId::MoveShow | CommandId::InternalMoveShow
     ) {
-        return mutate(service, caller, invocation, key).await;
+        return Box::pin(mutate(service, caller, invocation, key)).await;
     }
     let request = if invocation.command == CommandId::MoveLs {
         Request::List { active_only: false }
@@ -510,7 +510,7 @@ async fn native(
         }
         let frame = server
             .read()
-            .capture(&pane.id, 100, false)
+            .capture_with_escapes(&pane.id, 100, false, true)
             .map_err(|failure| error("preflight_failed", failure.to_string()))?;
         let adapter = runtime.read_adapter();
         let config = adapter.config_home(&unit.spec.launch.env);
@@ -848,7 +848,17 @@ async fn effect(
                 .cloned();
             let config = runtime
                 .as_ref()
-                .map(|runtime| runtime.read_adapter().config_home(&BTreeMap::new()))
+                .map(|runtime| {
+                    let mut environment: BTreeMap<_, _> = std::env::vars().collect();
+                    if source.binding.source == source.binding.destination {
+                        environment.extend(saved.spec.launch.env.clone());
+                    }
+                    runtime.configure_environment(
+                        &service.home.join("units").join(&destination.name),
+                        &mut environment,
+                    );
+                    runtime.read_adapter().config_home(&environment)
+                })
                 .unwrap_or_else(|| service.home.clone());
             let workspace_copy = workspace.clone();
             tokio::task::spawn_blocking(move || {
@@ -1391,7 +1401,14 @@ async fn resolve_effect(
     }
     let source = record(service, &attempt.step.key.move_id, Role::Source).await?;
     let destination = record(service, &attempt.step.key.move_id, Role::Destination).await?;
-    let result = effect(service, &source, &destination, &attempt.step, replay).await;
+    let result = Box::pin(effect(
+        service,
+        &source,
+        &destination,
+        &attempt.step,
+        replay,
+    ))
+    .await;
     let (outcome, evidence, message) = match &result {
         Ok(evidence) => (moves::Outcome::Completed, evidence.clone(), None),
         Err(failure) => (
@@ -1995,7 +2012,7 @@ pub(super) async fn poll(service: &Service) -> Result<(), ErrorRecord> {
                 continue;
             }
         }
-        let _ = advance(service, &id).await;
+        let _ = Box::pin(advance(service, &id)).await;
     }
     Ok(())
 }
@@ -2469,7 +2486,7 @@ async fn mutate(
                 }
             }
         }
-        advance(service, id).await?;
+        Box::pin(advance(service, id)).await?;
         return wait_move(service, id, Duration::from_secs(120)).await;
     }
     let context = service
