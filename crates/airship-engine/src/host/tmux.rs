@@ -388,6 +388,9 @@ pub enum HostedBy {
     Registered(RegisteredOwner),
 }
 pub trait HostingManager: Send + Sync {
+    fn current_pid(&self, _owner: RegisteredOwner, _socket: &Socket) -> Result<Option<u32>> {
+        Err(Error::HostingUnavailable)
+    }
     fn ensure_override(&self, _: &Socket) -> Result<Option<HostedBy>> {
         Ok(None)
     }

@@ -310,7 +310,11 @@ pub fn complete(paths: &Paths, manager: &dyn manager::ServiceManager) -> storage
             },
         };
         definition.validate()?;
-        manager.request(definition, manager::Action::Quiesce)?;
+        let observed = manager.inspect(&definition)?;
+        verify_registration(&definition, &observed, plan.tmux.as_ref())?;
+        if observed.loaded || observed.enabled {
+            manager.request(definition, manager::Action::Quiesce)?;
+        }
     }
     if let Some(tmux) = &plan.tmux {
         tmux.finish().map_err(|_| storage::Error::RevisionChanged)?;
@@ -336,9 +340,17 @@ pub fn complete(paths: &Paths, manager: &dyn manager::ServiceManager) -> storage
                         manager::Backend::Systemd
                     },
                 };
-                manager.request(definition.clone(), manager::Action::Unregister)?;
-                if definition.backend == manager::Backend::Systemd {
-                    manager.request(definition, manager::Action::Stop)?;
+                let observed = manager.inspect(&definition)?;
+                verify_registration(&definition, &observed, plan.tmux.as_ref())?;
+                if observed.loaded || observed.enabled {
+                    manager.request(definition.clone(), manager::Action::Unregister)?;
+                    if definition.backend == manager::Backend::Systemd && observed.active {
+                        manager.request(definition.clone(), manager::Action::Stop)?;
+                    }
+                }
+                let completed = manager.inspect(&definition)?;
+                if completed.active || completed.enabled {
+                    return Err(storage::Error::RevisionChanged);
                 }
             }
             fs::remove_file(&registration.path)?;
@@ -362,6 +374,27 @@ pub fn complete(paths: &Paths, manager: &dyn manager::ServiceManager) -> storage
     Ok(
         json!({"completed":true,"keep_data":plan.keep_data,"files_outside_home":plan.removed,"kept":plan.kept,"preserved_work":plan.preserved_work}),
     )
+}
+
+fn verify_registration(
+    definition: &manager::OwnedDefinition,
+    observed: &manager::Inspection,
+    tmux: Option<&crate::host::tmux::Teardown>,
+) -> storage::Result<()> {
+    if observed.loaded
+        && (!observed.definition_current
+            || observed.loaded_path.as_ref() != Some(&definition.path)
+            || observed.owner_uid != Some(definition.uid))
+    {
+        return Err(storage::Error::RevisionChanged);
+    }
+    if definition.label.contains("tmux")
+        && observed.pid.is_some()
+        && observed.pid != tmux.map(|record| record.server_pid())
+    {
+        return Err(storage::Error::RevisionChanged);
+    }
+    Ok(())
 }
 
 pub fn preview(

@@ -25,13 +25,16 @@ impl ManagedServer {
             return Err(Error::IdentityChanged);
         }
         let sessions = sessions(&self.read())?;
-        if sessions.is_empty()
-            && self.hosted_by()?.is_none()
-            && !matches!(self.1, Hosting::Registered(_))
-        {
-            return Err(Error::Invalid(
-                "empty server has no recorded managed ownership",
-            ));
+        if sessions.is_empty() && self.hosted_by()?.is_none() {
+            match self.1 {
+                Hosting::Registered(owner)
+                    if self.2.current_pid(owner, self.socket())? == Some(pid) => {}
+                _ => {
+                    return Err(Error::Invalid(
+                        "empty server has no recorded managed ownership",
+                    ));
+                }
+            }
         }
         let panes = if sessions.is_empty() {
             Vec::new()
@@ -74,6 +77,9 @@ fn sessions(server: &ForeignServer) -> Result<Vec<Session>> {
 }
 
 impl Teardown {
+    pub fn server_pid(&self) -> u32 {
+        self.identity.pid
+    }
     fn server(&self) -> Result<ForeignServer> {
         let environment = [
             "HOME",

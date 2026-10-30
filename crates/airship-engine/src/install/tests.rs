@@ -449,3 +449,79 @@ fn uninstall_fences_writer_jobs_and_releases_owner_without_dropping_handle() -> 
     assert_eq!(result["completed"], true);
     Ok(())
 }
+
+#[test]
+fn registered_uninstall_quiesces_and_verifies_injected_manager_before_completion() -> TestResult {
+    struct MaintenanceManager(std::sync::Mutex<Vec<(String, manager::Action)>>);
+    impl manager::ServiceManager for MaintenanceManager {
+        fn preflight(&self) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn inspect(
+            &self,
+            definition: &manager::OwnedDefinition,
+        ) -> std::io::Result<manager::Inspection> {
+            let calls = self
+                .0
+                .lock()
+                .map_err(|_| std::io::Error::other("fixture manager lock"))?;
+            if calls.iter().any(|(label, action)| {
+                label == &definition.label && *action == manager::Action::Unregister
+            }) {
+                return Ok(manager::Inspection::default());
+            }
+            Ok(manager::Inspection {
+                loaded: true,
+                enabled: true,
+                active: false,
+                pid: None,
+                definition_current: true,
+                loaded_path: Some(definition.path.clone()),
+                owner_uid: Some(definition.uid),
+            })
+        }
+        fn request(
+            &self,
+            definition: manager::OwnedDefinition,
+            action: manager::Action,
+        ) -> std::io::Result<()> {
+            self.0
+                .lock()
+                .map_err(|_| std::io::Error::other("fixture manager lock"))?
+                .push((definition.label, action));
+            Ok(())
+        }
+    }
+    let fixture = Fixture::new()?;
+    let writer = fixture.writer()?;
+    let manager = Arc::new(MaintenanceManager(std::sync::Mutex::new(Vec::new())));
+    let mut request = fixture.request();
+    request.options.scheduler = Some(true);
+    request.tmux_executable = Some(PathBuf::from("/fixture/bin/tmux"));
+    request.manager = manager.clone();
+    apply(&writer, request)?;
+    remove(&writer, true, false)?;
+    drop(writer);
+    let completed = uninstall::complete(&fixture.paths, manager.as_ref())?;
+    assert_eq!(completed["completed"], true);
+    let calls = manager.0.lock().map_err(|_| "fixture manager lock")?;
+    let quiesce = calls
+        .iter()
+        .position(|(label, action)| label.contains("tmux") && *action == manager::Action::Quiesce)
+        .ok_or("quiesce missing")?;
+    let unregister = calls
+        .iter()
+        .position(|(label, action)| {
+            label.contains("tmux") && *action == manager::Action::Unregister
+        })
+        .ok_or("unregister missing")?;
+    assert!(quiesce < unregister);
+    assert!(
+        calls.iter().any(
+            |(label, action)| !label.contains("tmux") && *action == manager::Action::Unregister
+        )
+    );
+    assert!(fixture.paths.home().join("config.json").exists());
+    assert!(!fixture.paths.home().join("run").exists());
+    Ok(())
+}

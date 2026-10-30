@@ -477,6 +477,18 @@ pub fn offline_uninstall(home: &Path, invocation: &Invocation) -> Result<Value, 
     if install::uninstall::pending(home).map_err(storage_error)? {
         return finish_uninstall(home);
     }
+    if install::state(home)
+        .map_err(storage_error)?
+        .is_some_and(|state| {
+            state
+                .outside
+                .iter()
+                .any(|record| record.label != "terminfo")
+        })
+    {
+        install::manager::refuse_test_services()
+            .map_err(|e| error("invalid_value", e.to_string()))?;
+    }
     let paths =
         Paths::resolve(home, own.identity.uid).map_err(|e| error("internal", e.to_string()))?;
     let writer = Arc::new(

@@ -320,6 +320,22 @@ pub struct NativeHostingManager {
 }
 
 impl HostingManager for NativeHostingManager {
+    fn current_pid(&self, owner: RegisteredOwner, socket: &Socket) -> tmux::Result<Option<u32>> {
+        if owner != self.owner || socket != &self.socket {
+            return Err(tmux::Error::HostingUnavailable);
+        }
+        let observed = self.manager.inspect().map_err(tmux::Error::Io)?;
+        if !observed.loaded
+            || !observed.active
+            || !observed.definition_current
+            || observed.loaded_path.as_ref() != Some(&self.manager.definition.path)
+            || observed.owner_uid != Some(self.manager.definition.uid)
+        {
+            return Err(tmux::Error::HostingUnavailable);
+        }
+        Ok(observed.pid)
+    }
+
     fn request_start(&self, owner: RegisteredOwner, socket: &Socket) -> tmux::Result<()> {
         refuse_test_services().map_err(tmux::Error::Io)?;
         let expected_backend = match owner {
