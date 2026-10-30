@@ -1,6 +1,7 @@
 pub mod catalog;
 mod command_id;
 pub mod errors;
+pub mod ipc;
 pub mod public;
 pub mod schema;
 pub use command_id::CommandId;
