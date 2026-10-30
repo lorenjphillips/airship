@@ -374,7 +374,6 @@ A "Moves" strip appears above the hosts only while a terminal-state move exists:
   - For a remote host the CLI itself execs `ssh -t … .airship/bin/airship attach <id>` (`cli.md`), so the app holds no ssh code.
   - When the exit file appears, a banner at the top of the surface says "Attach ended · the unit keeps running" with one Reconnect; ⌘R re-attaches.
 - **No raw shell.** The app never opens one. That way it can never become the starter of the user's default tmux server.
-- **Submit:** unmodified Return and keypad Enter emit CR, including under enhanced keyboard reporting. Shift Return and Shift keypad Enter emit ESC-CR for a newline. Other keys retain Ghostty encoding. `TerminalInputHarness.swift` checks the pinned engine with legacy, kitty and modifyOtherKeys modes using an in-memory backend.
 - **Env** for the attach process: `TERM=xterm-ghostty`, `AIRSHIP_CLIENT=app`, and `TMUX` unset.
 
 ### 11.2 tmux server hosting (TmuxHost.swift)

@@ -87,14 +87,9 @@ enum AirshipTerminal {
             $0.withCustom("clipboard-write", "allow")
             $0.withCustom("copy-on-select", "clipboard")
             $0.withCustom("mouse-shift-capture", "never")
-            // Keep submit stable if an attached program enables enhanced keyboard reporting.
-            // tmux does not normalize every kitty Enter form (including keypad Enter).
-            $0.withCustom("keybind", "enter=text:\\r")
-            $0.withCustom("keybind", "numpad_enter=text:\\r")
             // tmux runs with extended-keys off, so a bare ⇧⏎ reaches the pane as plain ⏎ (submit).
             // ESC-CR is the newline Claude Code / Codex accept everywhere (what /terminal-setup binds).
             $0.withCustom("keybind", "shift+enter=text:\\x1b\\r")
-            $0.withCustom("keybind", "shift+numpad_enter=text:\\x1b\\r")
         }
     }
 }
