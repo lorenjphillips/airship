@@ -124,14 +124,14 @@ fn tree(root: &Path) -> Result<BTreeMap<String, File>, Failure> {
     Ok(files)
 }
 pub fn chain(loader: &Loader<'_>, framework: &Framework) -> Result<Vec<ChainEntry>, Failure> {
+    let builtin_root = loader.home.join("lib/frameworks");
+    let builtin_root = builtin_root.canonicalize().unwrap_or(builtin_root);
     framework
         .chain
         .iter()
         .map(|origin| {
             let name = origin.identity.split('@').next().unwrap_or("").to_owned();
-            let builtin = origin
-                .directory
-                .starts_with(loader.home.join("lib/frameworks"));
+            let builtin = origin.directory.starts_with(&builtin_root);
             let files = if origin.directory.is_dir() {
                 tree(&origin.directory)?
             } else {
@@ -860,17 +860,79 @@ pub(super) fn synchronized(home: &Path, name: &str) -> Result<Option<PathBuf>, F
     let Some(path) = index.get(name) else {
         return Ok(None);
     };
-    if !relative(path)
-        || !(path.starts_with("frameworks/.synced") || path.starts_with("lib/frameworks"))
+    if path.components().any(|part| part == Component::ParentDir)
+        || !path.is_absolute() && !relative(path)
     {
         return Err(Failure::invalid("invalid synchronized framework index"));
     }
-    Ok(Some(home.join(path)))
+    let home = home
+        .canonicalize()
+        .map_err(|failure| Failure::invalid(failure.to_string()))?;
+    let target = home.join(path).canonicalize().map_err(|failure| {
+        Failure::new(
+            "framework_missing",
+            format!("synchronized framework '{name}' is missing: {failure}"),
+        )
+    })?;
+    let relative = target
+        .strip_prefix(&home)
+        .map_err(|_| Failure::invalid("invalid synchronized framework index"))?;
+    if !(relative.starts_with("frameworks/.synced") || relative.starts_with("lib/frameworks")) {
+        return Err(Failure::invalid("invalid synchronized framework index"));
+    }
+    Ok(Some(target))
 }
 
 #[cfg(test)]
 mod sync_tests {
     use super::*;
+    #[test]
+    fn synchronized_index_confines_canonical_and_relative_targets()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = std::env::temp_dir().join(format!(
+            "airship-framework-index-{}",
+            crate::operations::random_hex(16)?
+        ));
+        fs::create_dir(&root)?;
+        let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+            let home = root.join("home");
+            let target = home.join("frameworks/.synced/fixture");
+            fs::create_dir_all(&target)?;
+            fs::write(home.join("host.json"), b"{}")?;
+            let alias = root.join("alias");
+            std::os::unix::fs::symlink(&home, &alias)?;
+            let index = home.join("frameworks/.synced/index.json");
+            for path in [
+                PathBuf::from("frameworks/.synced/fixture"),
+                target.canonicalize()?,
+                alias.join("frameworks/.synced/fixture"),
+            ] {
+                fs::write(&index, serde_json::to_vec(&json!({"fixture":path}))?)?;
+                assert_eq!(
+                    synchronized(&alias, "fixture")?
+                        .ok_or("missing target")?
+                        .canonicalize()?,
+                    target.canonicalize()?
+                );
+            }
+            let outside = root.join("outside");
+            fs::create_dir(&outside)?;
+            std::os::unix::fs::symlink(&outside, home.join("frameworks/.synced/escape"))?;
+            for path in [
+                outside,
+                home.join("frameworks/.synced/escape"),
+                PathBuf::from("frameworks/.synced/escape"),
+                PathBuf::from("frameworks/.synced/../escape"),
+                PathBuf::from("units/fixture"),
+            ] {
+                fs::write(&index, serde_json::to_vec(&json!({"fixture":path}))?)?;
+                assert!(synchronized(&alias, "fixture").is_err());
+            }
+            Ok(())
+        })();
+        fs::remove_dir_all(&root)?;
+        result
+    }
     #[test]
     fn synchronized_chain_retains_inherited_assets_and_source_aliases()
     -> Result<(), Box<dyn std::error::Error>> {

@@ -36,6 +36,90 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn native_entrypoints_keep_inherited_trust_through_home_aliases()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    let fixture = Fixture::new()?;
+    let alias = fixture.0.join("alias");
+    std::os::unix::fs::symlink(&fixture.0, &alias)?;
+    let manifest = br#"{"api":1,"name":"builtin","version":"1.0.0","summary":"fixture","requires_core":">=1.0,<2","roles":{"work":{"kind":"lane","run":{"builtin":"fixture.runner"}}}}"#;
+    fixture.layer(
+        "child",
+        json!({"extends":"builtin","roles":{"work":{"$merge":true,"summary":"Inherited runner"}}}),
+    )?;
+    let mut loader = Loader::new(&alias);
+    loader.native_modes.insert("fixture.runner");
+    loader.bundled.insert("builtin/framework.json", manifest);
+    let inherited = loader.load("child", &Value::Null)?;
+    assert_eq!(
+        inherited
+            .entry_point("/roles/work/run")?
+            .ok_or("runner")?
+            .builtin
+            .as_deref(),
+        Some("fixture.runner")
+    );
+    assert!(inherited.warnings.is_empty());
+    let builtin = fixture.0.join("lib/frameworks/builtin");
+    fs::create_dir_all(&builtin)?;
+    fs::write(builtin.join("framework.json"), manifest)?;
+    let inherited = loader.load("child", &Value::Null)?;
+    assert_eq!(
+        inherited
+            .entry_point("/roles/work/run")?
+            .ok_or("runner")?
+            .directory,
+        builtin
+    );
+    let chain = publish::chain(&loader, &inherited)?;
+    assert!(chain[0].builtin);
+    assert!(!chain[1].builtin);
+    let destination = fixture.0.join("destination");
+    fs::create_dir(&destination)?;
+    fs::write(destination.join("host.json"), b"{}")?;
+    use std::os::unix::fs::MetadataExt;
+    let paths = crate::paths::Paths::resolve(&destination, fs::metadata(&destination)?.uid())?;
+    let owner = paths.acquire_owner()?;
+    publish::publish_sync(
+        &paths,
+        &owner,
+        "synthetic-native-sync",
+        &publish::Sync {
+            active: "child".into(),
+            entries: chain,
+        },
+    )?;
+    let mut destination_loader = Loader::new(paths.home());
+    destination_loader.native_modes.insert("fixture.runner");
+    let synchronized = destination_loader.load("child", &Value::Null)?;
+    assert!(synchronized.warnings.is_empty());
+    assert_eq!(
+        synchronized
+            .entry_point("/roles/work/run")?
+            .ok_or("synchronized runner")?
+            .directory,
+        destination.join("lib/frameworks/builtin")
+    );
+    fixture.layer("forged", json!({"extends":"builtin","roles":{"work":{"$merge":true,"run":{"builtin":"fixture.runner"}}}}))?;
+    assert_eq!(
+        loader
+            .load("forged", &Value::Null)
+            .err()
+            .ok_or("forged mode accepted")?
+            .code,
+        "framework_invalid"
+    );
+    loader.native_modes.clear();
+    assert_eq!(
+        loader
+            .load("child", &Value::Null)
+            .err()
+            .ok_or("unknown mode accepted")?
+            .code,
+        "framework_invalid"
+    );
+    Ok(())
+}
+#[test]
 fn inheritance_and_field_provenance() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let fixture = Fixture::new()?;
     let parent = fixture.layer("parent", json!({"roles":{"work":{"kind":"lane","run":"bin/worker","tier":"normal"},"other":{"kind":"lane"}},"tiers":{"default":"normal","levels":{"normal":{"effort":{"*":"low"}}}},"settings":{"limit":{"type":"int","default":4}},"brief":{"sections":[{"id":"a","file":"a.md"},{"id":"b","file":"b.md"}]},"ticks":{"checks":[{"id":"one","exec":"bin/tick","every_minutes":10},{"id":"two","exec":"bin/tick","every_minutes":10}]},"move":{"carry":["a"]}}))?;
