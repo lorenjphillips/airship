@@ -1,0 +1,327 @@
+use super::*;
+use airship_engine::{
+    observations::policy::{self, Pending},
+    units,
+};
+
+pub async fn pending(service: &Service, unit: &str) -> Result<Option<Box<Pending>>, ErrorRecord> {
+    match observations::request(
+        &service.writer,
+        Request::Policy(policy::Request::Read(unit.into())),
+    )
+    .await
+    .map_err(storage_error)?
+    {
+        Reply::Policy(policy::Reply::Pending(pending)) => Ok(pending),
+        _ => Err(error("internal", "unexpected pending policy reply")),
+    }
+}
+pub async fn queue(
+    service: &Service,
+    caller: &mut VerifiedCaller,
+    invocation: &Invocation,
+    key: Option<airship_protocol::ipc::RequestKey>,
+) -> DispatchResult {
+    if caller.restrictions().read_only {
+        return Err(error(
+            "operator_only",
+            "read-only callers cannot change unit policy",
+        ));
+    }
+    let context = service
+        .units
+        .as_ref()
+        .ok_or_else(|| error("internal", "unit context unavailable"))?;
+    let _guard = context.gate.lock().await;
+    let name = text(invocation, "target")
+        .strip_prefix(&format!("{}:", service.host))
+        .unwrap_or(text(invocation, "target"));
+    let snapshot = super::super::units::snapshot(service).await?;
+    let unit = snapshot
+        .units
+        .iter()
+        .find(|unit| unit.name == name && unit.closed.is_none())
+        .ok_or_else(|| error("unit_not_found", "unit was not found"))?;
+    if invocation.arguments.contains_key("provider") {
+        return Err(error(
+            "provider_unsupported",
+            "provider policy changes are unavailable",
+        ));
+    }
+    let mut spec = pending(service, &unit.id)
+        .await?
+        .map(|pending| pending.spec)
+        .unwrap_or_else(|| unit.spec.clone());
+    spec.launch.prompt = None;
+    if let Some(model) = invocation.arguments.get("model").and_then(Value::as_str) {
+        spec.model = Some(model.into());
+        spec.launch.model = Some(model.into());
+    }
+    if let Some(effort) = invocation.arguments.get("effort").and_then(Value::as_str) {
+        spec.effort = Some(effort.into());
+        spec.launch.effort = Some(effort.into());
+    }
+    let projection = projection(service, unit).await?;
+    let mut limits = json!({"ctx_window":projection.data["ctx_window"]});
+    if let Some(limit) = invocation
+        .arguments
+        .get("ctx_limit")
+        .and_then(Value::as_str)
+    {
+        let parsed = airship_engine::config::models::Limit::parse(limit)?;
+        let tokens = match parsed {
+            airship_engine::config::models::Limit::Tokens(tokens) => tokens,
+            airship_engine::config::models::Limit::Percent(percent) => {
+                projection.data["ctx_window"]
+                    .as_u64()
+                    .map(|window| (window as f64 * percent / 100.0) as u64)
+                    .ok_or_else(|| {
+                        error(
+                            "invalid_ctx_limit",
+                            "a percentage requires a known context window",
+                        )
+                    })?
+            }
+        };
+        if tokens < 50000
+            || projection.data["ctx_window"]
+                .as_u64()
+                .is_some_and(|window| tokens > window)
+        {
+            return Err(error(
+                "invalid_ctx_limit",
+                "context limit is outside the known window",
+            ));
+        }
+        limits["ctx_limit"] = json!(tokens);
+        limits["ctx_limit_source"] = json!("unit");
+    }
+    if !["model", "effort", "ctx_limit"]
+        .iter()
+        .any(|field| invocation.arguments.contains_key(*field))
+    {
+        return Err(error(
+            "invalid_value",
+            "a model, effort or context limit is required",
+        ));
+    }
+    super::super::units::validate_policy(service, unit, &spec, &limits).await?;
+    let key = key.ok_or_else(|| error("bad_args", "policy change requires a request key"))?;
+    let key = RequestKey {
+        random: key.random,
+        issued_at: key.issued_at,
+    };
+    caller
+        .revalidate(
+            &NativeProcessInspector,
+            &scope(&service.host, service.uid, &service.current_roots().await?),
+        )
+        .map_err(|failure| error(failure.code(), failure.to_string()))?;
+    let change = policy::Change {
+        fence: projection.fence.clone(),
+        authorization: Authorization::for_caller(caller, false, None).map_err(storage_error)?,
+        generation: service.generation.clone(),
+        key: key.clone(),
+        spec,
+        limits,
+        apply: text(invocation, "apply").into(),
+        payload: serde_json::to_value(invocation)
+            .map_err(|_| error("internal", "policy serialization failed"))?,
+        dry_run: invocation.options.get("dry_run") == Some(&Value::Bool(true)),
+    };
+    let reply = observations::request(
+        &service.writer,
+        Request::Policy(policy::Request::Queue(Box::new(change))),
+    )
+    .await
+    .map_err(storage_error)?;
+    match reply {
+        Reply::Policy(policy::Reply::Queued { operation, result }) => {
+            let mut receipt = super::super::units::receipt(service, operation).await?;
+            receipt.policy = Some((unit.id.clone(), key.random));
+            Ok((result, Some(receipt)))
+        }
+        Reply::Policy(policy::Reply::Validated) => {
+            Ok((json!({"dry_run":true,"validated":true}), None))
+        }
+        _ => Err(error("internal", "unexpected policy admission reply")),
+    }
+}
+
+pub async fn apply(service: &Service, unit: &Unit) -> Result<(), ErrorRecord> {
+    let Some(pending) = pending(service, &unit.id)
+        .await?
+        .filter(|pending| !pending.applied && pending.armed)
+    else {
+        return Ok(());
+    };
+    if unit.launch_id == pending.replacement_launch && unit.phase == "live" {
+        observations::request(
+            &service.writer,
+            Request::Policy(policy::Request::Applied {
+                unit: unit.id.clone(),
+                key: pending.key.random.clone(),
+                launch: unit.launch_id.clone(),
+            }),
+        )
+        .await
+        .map_err(storage_error)?;
+        return Ok(());
+    }
+    if pending.spec.model == unit.spec.model
+        && pending.spec.effort == unit.spec.effort
+        && service
+            .units
+            .as_ref()
+            .and_then(|context| context.runtimes.get(&unit.spec.runtime))
+            .is_some_and(|runtime| runtime.read_adapter().live_context_limit())
+    {
+        observations::request(
+            &service.writer,
+            Request::Policy(policy::Request::Applied {
+                unit: unit.id.clone(),
+                key: pending.key.random.clone(),
+                launch: unit.launch_id.clone(),
+            }),
+        )
+        .await
+        .map_err(storage_error)?;
+        return Ok(());
+    }
+    if pending.apply == "next-restart" {
+        return Ok(());
+    }
+    let context = service
+        .units
+        .as_ref()
+        .ok_or_else(|| error("internal", "unit context unavailable"))?;
+    let replay = units::request(
+        &service.writer,
+        units::Request::Replay {
+            authorization: pending.authorization(),
+            generation: pending.generation.clone(),
+            key: pending.restart_key.clone(),
+            command: "restart".into(),
+            payload: pending.payload(),
+        },
+    )
+    .await
+    .map_err(storage_error)?;
+    let accepted = match replay {
+        units::Reply::Missing => {
+            let projection = projection(service, unit).await?;
+            let saved = unit.clone();
+            let adapter = context
+                .runtimes
+                .get(&unit.spec.runtime)
+                .map(|runtime| runtime.read_adapter());
+            let home = service.home.clone();
+            let Some(raw) = tokio::task::spawn_blocking(move || {
+                if resumable(&projection, &saved, adapter) {
+                    super::super::units::raw_config(&home).map(Some)
+                } else {
+                    Ok(None)
+                }
+            })
+            .await
+            .map_err(|_| error("internal", "policy proof failed"))??
+            else {
+                return Ok(());
+            };
+            let mut begin = pending
+                .admission(
+                    unit,
+                    raw["hosts"][&service.host]["slots"].as_u64().unwrap_or(2),
+                    raw["hosts"][&service.host]["heavy_slots"]
+                        .as_u64()
+                        .unwrap_or(1),
+                )
+                .map_err(storage_error)?;
+            let host_mode = raw["hosts"][&service.host]["permissions"]["mode"]
+                .as_str()
+                .unwrap_or("ask");
+            if let Some(spec) = begin.spec.as_mut() {
+                let requested = spec.permission_override.as_deref().unwrap_or(host_mode);
+                let mode = if super::super::units::rank(requested)
+                    .zip(super::super::units::rank(host_mode))
+                    .is_some_and(|(unit, host)| unit <= host)
+                {
+                    requested
+                } else {
+                    host_mode
+                };
+                spec.permissions = mode.into();
+                spec.launch.permission = mode.into();
+            }
+            units::request(&service.writer, units::Request::Begin(Box::new(begin)))
+                .await
+                .map_err(storage_error)?
+        }
+        reply => reply,
+    };
+    let operation = match accepted {
+        units::Reply::Accepted { unit, .. } => unit.operation_id,
+        units::Reply::Complete { operation_id, .. } => operation_id,
+        _ => return Err(error("internal", "unexpected policy restart reply")),
+    };
+    observations::request(
+        &service.writer,
+        Request::Policy(policy::Request::Operation {
+            unit: unit.id.clone(),
+            key: pending.key.random.clone(),
+            operation: operation.clone(),
+        }),
+    )
+    .await
+    .map_err(storage_error)?;
+    let snapshot = super::super::units::snapshot(service).await?;
+    if snapshot
+        .jobs
+        .iter()
+        .any(|job| job.operation == operation && job.phase == "accepted")
+    {
+        units::request(
+            &service.writer,
+            units::Request::JobPhase {
+                operation: operation.clone(),
+                from: "accepted".into(),
+                phase: "ready".into(),
+            },
+        )
+        .await
+        .map_err(storage_error)?;
+    }
+    super::super::units::execute_job(service, &operation).await?;
+    Ok(())
+}
+fn resumable(
+    projection: &Projection,
+    unit: &Unit,
+    adapter: Option<airship_engine::runtimes::ReadAdapter>,
+) -> bool {
+    use std::io::Read;
+    if unit.phase != "live" || unit.session_id.is_none() || projection.data["complete"] != true {
+        return false;
+    }
+    let Ok(observation) = serde_json::from_value::<airship_engine::runtimes::Observation>(
+        projection.data["observation"].clone(),
+    ) else {
+        return false;
+    };
+    if observation.session_id != unit.session_id
+        || !adapter.is_some_and(|adapter| adapter.ready(&observation, &projection.data))
+    {
+        return false;
+    }
+    let Some(path) = observation.transcript.as_deref().map(Path::new) else {
+        return false;
+    };
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let Ok(metadata) = file.metadata() else {
+        return false;
+    };
+    let mut byte = [0];
+    metadata.is_file() && metadata.len() > 0 && file.read_exact(&mut byte).is_ok()
+}

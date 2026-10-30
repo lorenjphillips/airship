@@ -17,10 +17,12 @@ use std::{
 };
 
 pub struct Context {
+    pub observers: super::observations::Observers,
     pub launcher: Launcher,
     pub framework: String,
     pub gate: tokio::sync::Mutex<()>,
     pub runtimes: BTreeMap<String, Arc<dyn Runtime + Send + Sync>>,
+    pub read_adapters: BTreeMap<String, airship_engine::runtimes::ReadAdapter>,
 }
 fn unit_error(failure: storage::Error) -> ErrorRecord {
     match failure {
@@ -46,7 +48,7 @@ fn unit_error(failure: storage::Error) -> ErrorRecord {
         failure => storage_error(failure),
     }
 }
-fn raw_config(home: &Path) -> Result<Value, ErrorRecord> {
+pub(super) fn raw_config(home: &Path) -> Result<Value, ErrorRecord> {
     let path = if home.join("config.json").exists() {
         home.join("config.json")
     } else {
@@ -154,10 +156,17 @@ pub fn initialize(
         ],
         statusline_settings: Value::Null,
     };
-    let runtimes: BTreeMap<String, Arc<dyn Runtime + Send + Sync>> = BTreeMap::from([(
-        "claude".into(),
-        Arc::new(adapter) as Arc<dyn Runtime + Send + Sync>,
-    )]);
+    let runtimes: BTreeMap<String, Arc<dyn Runtime + Send + Sync>> = BTreeMap::from([
+        (
+            "claude".into(),
+            Arc::new(adapter.clone()) as Arc<dyn Runtime + Send + Sync>,
+        ),
+        (
+            "codex".into(),
+            Arc::new(airship_engine::runtimes::codex::Codex::default())
+                as Arc<dyn Runtime + Send + Sync>,
+        ),
+    ]);
     Ok(Context {
         launcher: Launcher {
             writer,
@@ -166,8 +175,17 @@ pub fn initialize(
             roots,
         },
         framework,
+        observers: Default::default(),
         gate: tokio::sync::Mutex::new(()),
         runtimes,
+        read_adapters: BTreeMap::from([
+            (
+                "claude".into(),
+                airship_engine::runtimes::ReadAdapter::Claude,
+            ),
+            ("stub".into(), airship_engine::runtimes::ReadAdapter::Claude),
+            ("codex".into(), airship_engine::runtimes::ReadAdapter::Codex),
+        ]),
     })
 }
 pub(super) async fn snapshot(service: &Service) -> Result<Snapshot, ErrorRecord> {
@@ -199,7 +217,7 @@ fn option(invocation: &Invocation, key: &str) -> Option<String> {
         .and_then(Value::as_str)
         .map(String::from)
 }
-fn rank(mode: &str) -> Option<u8> {
+pub(super) fn rank(mode: &str) -> Option<u8> {
     match mode {
         "ask" => Some(0),
         "auto" => Some(1),
@@ -293,7 +311,7 @@ fn resolve(
                 .as_str()
                 .map(String::from)
         })
-        .or_else(|| runtimes.keys().next().cloned())
+        .or_else(|| Some("claude".into()))
         .ok_or_else(|| error("runtime_not_installed", "runtime is unavailable"))?;
     if !runtimes.contains_key(&runtime) {
         return Err(error(
@@ -565,6 +583,8 @@ fn resolve(
         "TERM",
         "TMPDIR",
         "AIRSHIP_TEST_NO_SERVICES",
+        "CLAUDE_CONFIG_DIR",
+        "CODEX_HOME",
         "XDG_CONFIG_HOME",
         "XDG_CACHE_HOME",
         "XDG_DATA_HOME",
@@ -664,9 +684,16 @@ pub async fn dispatch(
             .iter()
             .filter(|unit| unit.closed.is_none())
             .collect();
+        let mut observed = BTreeMap::new();
+        for unit in &active {
+            observed.insert(
+                unit.id.clone(),
+                super::observations::public_unit(service, unit).await?,
+            );
+        }
         let data = match invocation.command {
             CommandId::Ls => {
-                json!({"units":active.into_iter().filter(|unit|{let role=text(invocation,"role");(role.is_empty()||unit.spec.role==role)&&(!flag(invocation,"dead")||unit.phase=="stopped")}).map(units::public_unit).collect::<Vec<_>>(),"other":[]})
+                json!({"units":active.into_iter().filter(|unit|{let role=text(invocation,"role");(role.is_empty()||unit.spec.role==role)&&(!flag(invocation,"dead")||unit.phase=="stopped")}).map(|unit|observed.get(&unit.id).cloned().unwrap_or(Value::Null)).collect::<Vec<_>>(),"other":[]})
             }
             CommandId::Show => {
                 let name = target(service, text(invocation, "target"))?;
@@ -682,10 +709,12 @@ pub async fn dispatch(
                 spec["tags"] = json!(unit.spec.tags);
                 spec["owns_worktree"] = json!(false);
                 spec["branch"] = Value::Null;
-                spec["ctx_limit_source"] = Value::Null;
+                spec["ctx_limit_source"] = observed[&unit.id]["ctx_limit_source"].clone();
+                spec["model"] = observed[&unit.id]["model"].clone();
+                spec["effort"] = observed[&unit.id]["effort"].clone();
                 let status = service.status().await?;
                 let decisions:Vec<_>=status.decisions.iter().filter(|decision|matches!(&decision.input.asker,Asker::Unit {unit:asker} if asker==&unit.id || asker==&unit.name)).map(public_decision).collect();
-                json!({"unit":units::public_unit(unit),"exit":null,"finished":null,"spec":spec,"decisions":decisions,"exec":{},"result":null,"paths":{"unit_dir":dir,"state":context.launcher.paths.database(),"handoff":dir.join("handoff.md"),"log":dir.join("log")},"history":snapshot.history.iter().filter(|row|row.record["name"]==name).take(5).map(|row|&row.record).collect::<Vec<_>>()})
+                json!({"unit":observed[&unit.id],"exit":observed[&unit.id]["exit"],"finished":observed[&unit.id]["finished"],"spec":spec,"decisions":decisions,"exec":{},"result":null,"paths":{"unit_dir":dir,"state":context.launcher.paths.database(),"handoff":dir.join("handoff.md"),"log":dir.join("log")},"history":snapshot.history.iter().filter(|row|row.record["name"]==name).take(5).map(|row|&row.record).collect::<Vec<_>>()})
             }
             CommandId::HistoryLs => {
                 let name = text(invocation, "name");
@@ -865,12 +894,16 @@ pub async fn dispatch(
             .runtimes
             .get(&spec.runtime)
             .ok_or_else(|| error("runtime_not_installed", "runtime adapter is unavailable"))?;
+        let runtime = ConfiguredRuntime {
+            runtime: runtime.clone(),
+            limits: json!({}),
+        };
         let session_id = Prepared::validate(
             &context.launcher.paths,
             &name,
             &launch,
             spec,
-            runtime.as_ref(),
+            &runtime,
             spec.launch.resume_id.is_some(),
         )
         .map_err(|failure| error(&failure.code, failure.message))?;
@@ -887,6 +920,21 @@ pub async fn dispatch(
             .find(|unit| unit.name == name && unit.closed.is_none())
             .ok_or_else(|| error("unit_not_found", "unit was not found"))?
             .spec;
+        if let Some(pending) = super::observations::policy::pending(
+            service,
+            &snapshot(service)
+                .await?
+                .units
+                .into_iter()
+                .find(|unit| unit.name == name && unit.closed.is_none())
+                .ok_or_else(|| error("unit_not_found", "unit was not found"))?
+                .id,
+        )
+        .await?
+        .filter(|pending| pending.armed)
+        {
+            saved = pending.spec;
+        }
         let host_mode = host["permissions"]["mode"].as_str().unwrap_or("ask");
         let requested = saved.permission_override.as_deref().unwrap_or(host_mode);
         let mode = if rank(requested)
@@ -979,7 +1027,7 @@ pub async fn run_job(service: &Service, operation: &str) -> Result<Value, ErrorR
     })
 }
 
-async fn execute_job(service: &Service, operation: &str) -> Result<Value, ErrorRecord> {
+pub(super) async fn execute_job(service: &Service, operation: &str) -> Result<Value, ErrorRecord> {
     let context = service
         .units
         .as_ref()
@@ -1020,6 +1068,11 @@ async fn execute_job(service: &Service, operation: &str) -> Result<Value, ErrorR
                 .get(&job.spec.runtime)
                 .ok_or_else(|| error("runtime_not_installed", "runtime adapter is unavailable"))?
                 .clone();
+            let limits = super::observations::policy::pending(service, &unit.id)
+                .await?
+                .map(|pending| pending.limits)
+                .unwrap_or_else(|| json!({}));
+            let runtime = ConfiguredRuntime { runtime, limits };
             let paths = context.launcher.paths.clone();
             let name = unit.name.clone();
             let saved = job.clone();
@@ -1029,7 +1082,7 @@ async fn execute_job(service: &Service, operation: &str) -> Result<Value, ErrorR
                     &name,
                     &saved.launch,
                     &saved.spec,
-                    runtime.as_ref(),
+                    &runtime,
                     saved.command == "restart" || saved.spec.launch.resume_id.is_some(),
                 )
             })
@@ -1125,6 +1178,30 @@ async fn execute_job(service: &Service, operation: &str) -> Result<Value, ErrorR
         .iter()
         .find(|unit| unit.id == job.unit)
         .ok_or_else(|| error("internal", "unit missing"))?;
+    if job.command == "restart"
+        && unit.phase == "live"
+        && unit.launch_id == job.launch
+        && let Some(pending) = super::observations::policy::pending(service, &unit.id)
+            .await?
+            .filter(|pending| {
+                pending.armed
+                    && pending.spec.model == job.spec.model
+                    && pending.spec.effort == job.spec.effort
+            })
+    {
+        airship_engine::observations::request(
+            &service.writer,
+            airship_engine::observations::Request::Policy(
+                airship_engine::observations::policy::Request::Applied {
+                    unit: unit.id.clone(),
+                    key: pending.key.random,
+                    launch: unit.launch_id.clone(),
+                },
+            ),
+        )
+        .await
+        .map_err(storage_error)?;
+    }
     let result = match job.command.as_str() {
         "start" if unit.phase == "live" => units::start_result(unit),
         "restart" if unit.phase == "live" && unit.launch_id == job.launch => {
@@ -1189,7 +1266,7 @@ pub async fn reconcile(service: &Service) -> Result<(), ErrorRecord> {
     Ok(())
 }
 
-async fn receipt(service: &Service, id: String) -> Result<Receipt, ErrorRecord> {
+pub(super) async fn receipt(service: &Service, id: String) -> Result<Receipt, ErrorRecord> {
     let status = service.status().await?;
     Ok(Receipt {
         operation: OperationId::try_from(id)
@@ -1197,5 +1274,75 @@ async fn receipt(service: &Service, id: String) -> Result<Receipt, ErrorRecord> 
         cursor: cursor(status.cursor),
         shutdown: false,
         job: None,
+        policy: None,
     })
+}
+
+struct ConfiguredRuntime {
+    runtime: Arc<dyn Runtime + Send + Sync>,
+    limits: Value,
+}
+impl airship_engine::runtimes::RuntimeRead for ConfiguredRuntime {
+    fn read_adapter(&self) -> airship_engine::runtimes::ReadAdapter {
+        self.runtime.read_adapter()
+    }
+}
+impl Runtime for ConfiguredRuntime {
+    fn launch(
+        &self,
+        spec: &LaunchSpec,
+    ) -> Result<airship_engine::runtimes::LaunchPlan, airship_engine::runtimes::AdapterError> {
+        self.runtime
+            .read_adapter()
+            .launch_adapter(self.runtime.as_ref(), spec, &self.limits)
+    }
+    fn resume(
+        &self,
+        spec: &LaunchSpec,
+    ) -> Result<airship_engine::runtimes::LaunchPlan, airship_engine::runtimes::AdapterError> {
+        self.runtime
+            .read_adapter()
+            .launch_adapter(self.runtime.as_ref(), spec, &self.limits)
+    }
+    fn parse_exec_line(&self, line: &str) -> Option<airship_engine::runtimes::ExecEvent> {
+        self.runtime.parse_exec_line(line)
+    }
+}
+
+pub(super) async fn validate_policy(
+    service: &Service,
+    unit: &units::Unit,
+    spec: &Spec,
+    limits: &Value,
+) -> Result<(), ErrorRecord> {
+    let context = service
+        .units
+        .as_ref()
+        .ok_or_else(|| error("internal", "unit context unavailable"))?;
+    let runtime = context
+        .runtimes
+        .get(&spec.runtime)
+        .ok_or_else(|| error("runtime_not_installed", "runtime adapter unavailable"))?
+        .clone();
+    let runtime = ConfiguredRuntime {
+        runtime,
+        limits: limits.clone(),
+    };
+    let paths = context.launcher.paths.clone();
+    let unit = unit.clone();
+    let spec = spec.clone();
+    tokio::task::spawn_blocking(move || {
+        Prepared::validate(
+            &paths,
+            &unit.name,
+            &unit.launch_id,
+            &spec,
+            &runtime,
+            unit.session_id.is_some(),
+        )
+    })
+    .await
+    .map_err(|_| error("internal", "policy validation failed"))?
+    .map_err(|failure| error(&failure.code, failure.message))?;
+    Ok(())
 }

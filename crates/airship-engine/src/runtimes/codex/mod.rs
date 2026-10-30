@@ -267,3 +267,9 @@ fn timestamp_opt(value: &Value) -> Option<f64> {
         era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + (153 * m + 2) / 5 + day - 1 - 719468;
     Some((days * 86400 + hour * 3600 + minute * 60 - offset) as f64 + second)
 }
+
+impl super::RuntimeRead for Codex {
+    fn read_adapter(&self) -> super::ReadAdapter {
+        super::ReadAdapter::Codex
+    }
+}

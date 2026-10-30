@@ -148,6 +148,9 @@ fn check_exists(check: &str, root: &Path) -> io::Result<bool> {
             Ok(root.join("xtask/src/scenarios/transport.rs").is_file())
         }
         ["cargo", "xtask", "test-safety"] => Ok(root.join("xtask/src/safety.rs").is_file()),
+        ["cargo", "xtask", "test-observations"] => {
+            Ok(root.join("xtask/src/scenarios/observations.rs").is_file())
+        }
         [
             "cargo",
             "xtask",

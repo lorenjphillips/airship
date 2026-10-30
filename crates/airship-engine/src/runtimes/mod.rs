@@ -62,7 +62,7 @@ pub struct Blocked {
     pub source: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Observation {
     pub activity: String,
     pub reason: String,
@@ -85,7 +85,7 @@ pub struct ExecEvent {
     pub tokens: Option<u64>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TranscriptEvent {
     pub id: String,
     pub ts: f64,
@@ -98,8 +98,570 @@ pub struct TranscriptEvent {
     pub tool: Option<Value>,
 }
 
-pub trait Runtime {
+pub trait Runtime: RuntimeRead {
     fn launch(&self, spec: &LaunchSpec) -> Result<LaunchPlan, AdapterError>;
     fn resume(&self, spec: &LaunchSpec) -> Result<LaunchPlan, AdapterError>;
     fn parse_exec_line(&self, line: &str) -> Option<ExecEvent>;
+}
+
+pub trait RuntimeRead {
+    fn read_adapter(&self) -> ReadAdapter;
+}
+
+#[derive(Clone, Copy)]
+pub enum ReadAdapter {
+    Claude,
+    Codex,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenFile {
+    pub process: crate::host::process::ProcessIdentity,
+    pub path: std::path::PathBuf,
+    pub device: u64,
+    pub inode: u64,
+}
+
+pub struct ReadInput<'a> {
+    pub config: &'a std::path::Path,
+    pub cwd: &'a std::path::Path,
+    pub launch: &'a str,
+    pub pane: &'a str,
+    pub pane_pid: u32,
+    pub processes: &'a [crate::host::process::ProcessIdentity],
+    pub opened: &'a [OpenFile],
+    pub expected_session: Option<&'a str>,
+    pub frame: &'a str,
+    pub running: bool,
+    pub recent: bool,
+    pub now: i64,
+    pub state: &'a Value,
+}
+
+pub struct ReadTurn {
+    pub observation: Observation,
+    pub events: Vec<TranscriptEvent>,
+    pub retained: Option<Vec<String>>,
+    pub continuation: bool,
+    pub complete: bool,
+    pub reconciliation: bool,
+    pub reset: bool,
+    pub diagnostic: Option<String>,
+    pub window: Option<u64>,
+    pub tokens: Option<u64>,
+    pub offset: u64,
+}
+
+pub enum Reader {
+    Claude {
+        reader: Box<claude::transcript::Reader>,
+        path: Option<std::path::PathBuf>,
+        context: Option<u64>,
+        context_due: bool,
+    },
+    Codex {
+        reader: Box<codex::transcript::Reader>,
+        path: Option<std::path::PathBuf>,
+    },
+}
+
+impl ReadAdapter {
+    pub fn live_context_limit(self) -> bool {
+        matches!(self, Self::Claude)
+    }
+    pub fn ready(self, observation: &Observation, state: &Value) -> bool {
+        match self {
+            Self::Claude => claude::screen::ready_reason(observation, true).is_empty(),
+            Self::Codex => codex::screen::ready_reason(observation, true, state, false).is_empty(),
+        }
+    }
+    pub fn requires_open_files(self) -> bool {
+        matches!(self, Self::Codex)
+    }
+    pub fn config_home(self, env: &BTreeMap<String, String>) -> std::path::PathBuf {
+        let (variable, directory) = match self {
+            Self::Claude => ("CLAUDE_CONFIG_DIR", ".claude"),
+            Self::Codex => ("CODEX_HOME", ".codex"),
+        };
+        env.get(variable)
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| {
+                std::path::Path::new(env.get("HOME").map(String::as_str).unwrap_or_default())
+                    .join(directory)
+            })
+    }
+
+    pub fn reader(self, session: Option<&str>) -> Reader {
+        match self {
+            Self::Claude => Reader::Claude {
+                reader: Box::new(claude::transcript::Reader::new(session.unwrap_or_default())),
+                path: None,
+                context: None,
+                context_due: false,
+            },
+            Self::Codex => Reader::Codex {
+                reader: Box::new(codex::transcript::Reader::new(session.unwrap_or_default())),
+                path: None,
+            },
+        }
+    }
+
+    pub fn hook(self, event: &str, payload: &Value, expected: &str, now: i64) -> Option<Value> {
+        match self {
+            Self::Codex => None,
+            Self::Claude => {
+                if payload["session_id"].as_str() != Some(expected) || expected.is_empty() {
+                    return None;
+                }
+                if event == "StatusLine" {
+                    let observed = claude::usage::statusline(
+                        &serde_json::to_vec(payload).ok()?,
+                        expected,
+                        now,
+                    );
+                    let mut data = serde_json::json!({});
+                    if let Some(usage) = observed.usage_snapshot {
+                        data["usage"] = serde_json::to_value(usage).ok()?;
+                    }
+                    if let Some(context) = observed.context_snapshot {
+                        data["ctx_window"] = serde_json::json!(context.window);
+                        data["window_source"] = serde_json::json!("observed");
+                        data["context_snapshot"] = serde_json::to_value(context).ok()?;
+                    }
+                    return Some(data);
+                }
+                let state = match event {
+                    "SessionStart" | "Stop" | "StopFailure" => "idle",
+                    "UserPromptSubmit" => "working",
+                    "Notification"
+                        if ["idle_prompt", "auth_success"].contains(
+                            &payload["notification_type"].as_str().unwrap_or_default(),
+                        ) =>
+                    {
+                        "idle"
+                    }
+                    "Notification" => "waiting",
+                    "PreCompact" => "compacting",
+                    "SessionEnd" => "ended",
+                    _ => return None,
+                };
+                let mut data =
+                    serde_json::json!({"state":state,"updated":now,"session_id":expected});
+                if let Some(path) = payload["transcript_path"]
+                    .as_str()
+                    .filter(|path| path.len() <= 4096)
+                {
+                    data["transcript"] = serde_json::json!(path);
+                }
+                if let Some(notification) = payload["notification_type"]
+                    .as_str()
+                    .filter(|value| value.len() <= 128)
+                {
+                    data["notify_type"] = serde_json::json!(notification);
+                }
+                if event == "UserPromptSubmit" {
+                    data["notify_type"] = serde_json::json!("");
+                    data["blocked"] = Value::Null;
+                    data["submitted_at"] = serde_json::json!(now);
+                }
+                for field in ["last_assistant_message", "message"] {
+                    if let Some(message) = payload[field]
+                        .as_str()
+                        .filter(|message| message.len() <= 16384)
+                    {
+                        data["last_message"] = serde_json::json!(message);
+                        break;
+                    }
+                }
+                Some(data)
+            }
+        }
+    }
+
+    pub fn launch_adapter(
+        self,
+        runtime: &dyn Runtime,
+        spec: &LaunchSpec,
+        limits: &Value,
+    ) -> Result<LaunchPlan, AdapterError> {
+        match self {
+            Self::Claude => {
+                let mut plan = if spec.resume_id.is_some() {
+                    runtime.resume(spec)?
+                } else {
+                    runtime.launch(spec)?
+                };
+                let settings = claude::statusline_settings(
+                    &self.config_home(&spec.env),
+                    std::path::Path::new(&spec.cwd),
+                    &[],
+                );
+                if settings["command"].is_string() {
+                    for body in plan.files.values_mut() {
+                        if let Ok(mut value) = serde_json::from_str::<Value>(body)
+                            && value.get("hooks").is_some()
+                            && let Some(command) = value["statusLine"]["command"].as_str()
+                        {
+                            value["statusLine"]["command"] = serde_json::json!(format!(
+                                "{} {}",
+                                command,
+                                format!(
+                                    "'--statusline-command={}'",
+                                    settings["command"]
+                                        .as_str()
+                                        .unwrap_or_default()
+                                        .replace('\'', "'\"'\"'")
+                                )
+                            ));
+                            if let Some(display) = settings.as_object() {
+                                for (key, option) in display {
+                                    if key != "command" {
+                                        value["statusLine"][key] = option.clone();
+                                    }
+                                }
+                            }
+                            *body = serde_json::to_string(&value).map_err(|_| AdapterError {
+                                code: "internal".into(),
+                                message: "launch settings serialization failed".into(),
+                            })?;
+                        }
+                    }
+                }
+                Ok(plan)
+            }
+            Self::Codex => {
+                let adapter = codex::Codex {
+                    context: codex::launch::Context {
+                        limit: limits["ctx_limit"].as_u64(),
+                        window: limits["ctx_window"].as_u64(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                };
+                if spec.resume_id.is_some() {
+                    adapter.resume(spec)
+                } else {
+                    adapter.launch(spec)
+                }
+            }
+        }
+    }
+}
+
+impl Reader {
+    pub fn poll(&mut self, input: &ReadInput<'_>) -> ReadTurn {
+        match self {
+            Self::Claude {
+                reader,
+                path,
+                context,
+                context_due,
+            } => {
+                let pids: Vec<_> = input.processes.iter().map(|process| process.pid).collect();
+                let discovered = claude::session::discover_session(
+                    input.config,
+                    &pids,
+                    input.pane,
+                    input.expected_session,
+                );
+                let exact = discovered.as_deref() == input.expected_session
+                    && input.expected_session.is_some();
+                let records: Vec<_> = if exact {
+                    pids.iter()
+                        .filter_map(|pid| {
+                            claude::session::pid_session(input.config, *pid, input.pane)
+                        })
+                        .filter(|row| row["sessionId"].as_str() == input.expected_session)
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                let observed = input.state["transcript"].as_str().map(std::path::Path::new);
+                let selected = if exact {
+                    input.expected_session.and_then(|session| {
+                        claude::session::transcript(input.config, session, input.cwd, observed)
+                    })
+                } else {
+                    None
+                };
+                if path.as_ref() != selected.as_ref() {
+                    **reader =
+                        claude::transcript::Reader::new(input.expected_session.unwrap_or_default());
+                    *path = selected.clone();
+                    *context = None;
+                    *context_due = false;
+                }
+                let context_turn = *context_due;
+                if context_turn {
+                    *context = selected.as_deref().and_then(context_tail);
+                }
+                let batch = if context_turn {
+                    None
+                } else {
+                    selected.as_ref().map(|path| reader.read(path))
+                };
+                let complete = (context_turn
+                    && selected.as_ref().is_some_and(|path| {
+                        path.metadata()
+                            .is_ok_and(|metadata| metadata.len() == reader.offset)
+                    })
+                    && !reader.parser.reconciliation_required)
+                    || batch.as_ref().is_some_and(|batch| {
+                        !batch.continuation
+                            && !reader.parser.reconciliation_required
+                            && batch.reason.as_deref() != Some("transcript unavailable")
+                    });
+                let mut observation = claude::screen::observe(
+                    &claude::screen::PaneEvidence {
+                        frame: input.frame,
+                        running: input.running,
+                        record: records.first(),
+                        records: &[],
+                        recent: input.recent,
+                        now: input.now,
+                    },
+                    input.state,
+                );
+                if !exact {
+                    observation.activity = "unknown".into();
+                    observation.reason = "waiting for exact session".into();
+                    observation.session_id = None;
+                }
+                observation.transcript = selected.as_ref().map(|path| path.display().to_string());
+                observation.ctx_tokens = complete.then_some(*context).flatten();
+                *context_due = complete && !context_turn;
+                {
+                    observation.last_message = reader
+                        .parser
+                        .events
+                        .iter()
+                        .rev()
+                        .find(|event| event.kind == "assistant")
+                        .map(|event| event.text.clone())
+                        .unwrap_or(observation.last_message);
+                    observation.model_seen = reader
+                        .parser
+                        .events
+                        .iter()
+                        .rev()
+                        .find_map(|event| event.model.clone());
+                }
+                let reset = batch.as_ref().is_some_and(|batch| batch.reset);
+                let (events, continuation, reconciliation, diagnostic) = batch
+                    .map(|batch| {
+                        (
+                            batch.events,
+                            batch.continuation,
+                            batch.reconciliation_required,
+                            batch.reason,
+                        )
+                    })
+                    .unwrap_or((
+                        Vec::new(),
+                        false,
+                        !context_turn,
+                        if context_turn {
+                            None
+                        } else {
+                            Some("transcript unavailable".into())
+                        },
+                    ));
+                ReadTurn {
+                    observation,
+                    events,
+                    retained: (complete && !context_turn).then(|| {
+                        reader
+                            .parser
+                            .events
+                            .iter()
+                            .map(|event| event.id.clone())
+                            .collect()
+                    }),
+                    continuation,
+                    complete,
+                    reconciliation,
+                    reset,
+                    diagnostic,
+                    window: None,
+                    tokens: complete.then(|| reader.parser.usage.tokens()).flatten(),
+                    offset: reader.offset,
+                }
+            }
+            Self::Codex { reader, path } => {
+                let mut selections = Vec::new();
+                for process in input.processes {
+                    let binding = codex::session::Binding {
+                        launch_id: input.launch.into(),
+                        pane_id: input.pane.into(),
+                        pane_pid: input.pane_pid,
+                        runtime: process.clone(),
+                        cwd: input.cwd.into(),
+                    };
+                    let opened: Vec<_> = input
+                        .opened
+                        .iter()
+                        .filter(|opened| {
+                            &opened.process == process
+                                && codex::session::FileIdentity::at(&opened.path).is_ok_and(
+                                    |identity| {
+                                        identity.device == opened.device
+                                            && identity.inode == opened.inode
+                                    },
+                                )
+                        })
+                        .map(|opened| codex::session::OpenRollout {
+                            binding: binding.clone(),
+                            path: opened.path.clone(),
+                        })
+                        .collect();
+                    if let codex::session::Discovery::Selected(selection) =
+                        codex::session::select(input.config, &binding, &opened)
+                        && input
+                            .expected_session
+                            .is_none_or(|session| session == selection.session_id)
+                    {
+                        selections.push(selection);
+                    }
+                }
+                let selected = if selections.len() == 1 {
+                    selections.pop()
+                } else {
+                    None
+                };
+                let selected_path = selected.as_ref().map(|selection| selection.path.clone());
+                if selected_path.as_ref() != path.as_ref() {
+                    **reader = codex::transcript::Reader::new(
+                        selected
+                            .as_ref()
+                            .map(|selection| selection.session_id.as_str())
+                            .unwrap_or_default(),
+                    );
+                    *path = selected_path;
+                }
+                let batch = selected
+                    .as_ref()
+                    .map(|selection| reader.read(&selection.path));
+                let offset = batch.as_ref().map_or(0, |batch| batch.offset);
+                let bound = selected.as_ref().and_then(|selection| {
+                    codex::session::BoundRollout::new(selection, &selection.binding, reader)
+                });
+                let mut observation = codex::screen::observe(
+                    &codex::screen::PaneEvidence {
+                        frame: input.frame,
+                        running: input.running,
+                        binding: selected.as_ref().map(|selection| &selection.binding),
+                        rollout: bound.as_ref(),
+                        recent: input.recent,
+                        now: input.now,
+                    },
+                    input.state,
+                );
+                if bound.is_none() && input.expected_session.is_some() {
+                    observation.activity = "unknown".into();
+                    observation.reason = "waiting for exact rollout".into();
+                }
+                let complete = bound.is_some();
+                let reset = batch.as_ref().is_some_and(|batch| batch.reset);
+                let (events, continuation, reconciliation, diagnostic) = batch
+                    .map(|batch| {
+                        (
+                            batch.events,
+                            batch.pending,
+                            batch.reconcile,
+                            batch.diagnostics.first().cloned(),
+                        )
+                    })
+                    .unwrap_or((
+                        Vec::new(),
+                        false,
+                        true,
+                        Some("verified open rollout unavailable".into()),
+                    ));
+                let compressed = selected
+                    .as_ref()
+                    .is_some_and(|selection| selection.compressed);
+                let diagnostic = if selected
+                    .as_ref()
+                    .is_some_and(|selection| selection.compressed)
+                {
+                    Some(
+                        "Compressed history unavailable: install zstd to read this session.".into(),
+                    )
+                } else {
+                    diagnostic
+                };
+                ReadTurn {
+                    observation,
+                    events,
+                    retained: complete.then(|| {
+                        reader
+                            .parser
+                            .snapshot()
+                            .into_iter()
+                            .map(|event| event.id)
+                            .collect()
+                    }),
+                    continuation,
+                    complete,
+                    reconciliation: reconciliation || compressed,
+                    reset,
+                    diagnostic,
+                    window: complete.then_some(reader.parser.state.window).flatten(),
+                    tokens: complete.then_some(reader.parser.usage.tokens).flatten(),
+                    offset,
+                }
+            }
+        }
+    }
+}
+
+fn context_tail(path: &std::path::Path) -> Option<u64> {
+    use std::{
+        fs::File,
+        io::{Read, Seek, SeekFrom},
+        time::{Duration, Instant},
+    };
+    let started = Instant::now();
+    let mut file = File::open(path).ok()?;
+    let before = file.metadata().ok()?;
+    let offset = before.len().saturating_sub(512 * 1024);
+    file.seek(SeekFrom::Start(offset)).ok()?;
+    let mut bytes = Vec::new();
+    (&mut file).take(512 * 1024).read_to_end(&mut bytes).ok()?;
+    let after = file.metadata().ok()?;
+    use std::os::unix::fs::MetadataExt;
+    if (
+        before.dev(),
+        before.ino(),
+        before.len(),
+        before.mtime(),
+        before.mtime_nsec(),
+    ) != (
+        after.dev(),
+        after.ino(),
+        after.len(),
+        after.mtime(),
+        after.mtime_nsec(),
+    ) {
+        return None;
+    }
+    let mut lines: Vec<_> = bytes
+        .split(|byte| *byte == b'\n')
+        .skip(usize::from(offset > 0))
+        .collect();
+    if bytes.last() != Some(&b'\n') {
+        lines.pop();
+    }
+    for line in lines.into_iter().rev() {
+        if started.elapsed() >= Duration::from_millis(10) {
+            return None;
+        }
+        if let Ok(record) = serde_json::from_slice::<Value>(line)
+            && record["type"] == "assistant"
+            && record["isSidechain"] != true
+        {
+            return claude::session::usage_tokens(&record["message"]["usage"], false);
+        }
+    }
+    None
 }

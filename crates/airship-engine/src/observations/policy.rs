@@ -1,0 +1,286 @@
+use super::Fence;
+use crate::{
+    operations::{Authorization, InspectionScope, RequestKey, hash, random_hex},
+    storage::{Error, Result, db, unsigned},
+    units::{Begin, Spec, Unit},
+};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+pub struct Change {
+    pub fence: Fence,
+    pub authorization: Authorization,
+    pub generation: String,
+    pub key: RequestKey,
+    pub spec: Spec,
+    pub limits: Value,
+    pub apply: String,
+    pub payload: Value,
+    pub dry_run: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Pending {
+    pub fence: Fence,
+    pub generation: String,
+    pub key: RequestKey,
+    pub restart_key: RequestKey,
+    pub replacement_launch: String,
+    pub spec: Spec,
+    pub limits: Value,
+    pub apply: String,
+    pub operation: Option<String>,
+    pub applied: bool,
+    pub applied_launch: Option<String>,
+    pub armed: bool,
+    revision: u64,
+    principal: String,
+    asker: String,
+    scope: String,
+    scope_unit: Option<String>,
+    policy_revision: u64,
+}
+impl Pending {
+    pub fn authorization(&self) -> Authorization {
+        Authorization {
+            principal_key: self.principal.clone(),
+            asker_key: self.asker.clone(),
+            policy_revision: self.policy_revision,
+            inspect: match self.scope.as_str() {
+                "unit" => InspectionScope::Unit(self.scope_unit.clone().unwrap_or_default()),
+                "operator" => InspectionScope::Operator,
+                _ => InspectionScope::External,
+            },
+        }
+    }
+    pub fn payload(&self) -> Value {
+        json!({"pending_policy":self.key.random})
+    }
+    pub fn admission(&self, unit: &Unit, slots: u64, heavy_slots: u64) -> Result<Begin> {
+        if unit.id != self.fence.unit
+            || unit.launch_id != self.fence.launch
+            || unit.session_id != self.fence.session
+            || unit.revision != self.fence.unit_revision
+            || unit.phase != "live"
+            || unit.session_id.is_none()
+        {
+            return Err(Error::RevisionChanged);
+        }
+        Ok(Begin {
+            authorization: self.authorization(),
+            generation: self.generation.clone(),
+            key: self.restart_key.clone(),
+            command: "restart".into(),
+            payload: self.payload(),
+            name: unit.name.clone(),
+            spec: Some(Box::new(self.spec.clone())),
+            launch_id: self.replacement_launch.clone(),
+            slots,
+            heavy_slots,
+            dry_run: false,
+        })
+    }
+}
+
+pub enum Request {
+    Read(String),
+    Queue(Box<Change>),
+    Operation {
+        unit: String,
+        key: String,
+        operation: String,
+    },
+    Applied {
+        unit: String,
+        key: String,
+        launch: String,
+    },
+    Arm {
+        unit: String,
+        key: String,
+    },
+}
+#[derive(Clone, Debug)]
+pub enum Reply {
+    Pending(Option<Box<Pending>>),
+    Queued { operation: String, result: Value },
+    Updated,
+    Validated,
+}
+impl Request {
+    pub(crate) fn bytes(&self) -> Result<usize> {
+        Ok(match self {
+            Self::Read(unit) => unit.len(),
+            Self::Queue(change) => {
+                serde_json::to_vec(&change.spec)?.len()
+                    + serde_json::to_vec(&change.payload)?.len()
+                    + 4096
+            }
+            Self::Operation {
+                unit,
+                key,
+                operation,
+            } => unit.len() + key.len() + operation.len(),
+            Self::Applied { unit, key, launch } => unit.len() + key.len() + launch.len(),
+            Self::Arm { unit, key } => unit.len() + key.len(),
+        })
+    }
+}
+fn read(connection: &Connection, unit: &str) -> Result<Option<Pending>> {
+    connection
+        .query_row(
+            "SELECT payload FROM runtime_pending_policy WHERE unit=?1",
+            [unit],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?
+        .map(|payload| serde_json::from_str(&payload).map_err(Error::from))
+        .transpose()
+}
+pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<Reply> {
+    match request {
+        Request::Read(unit) => Ok(Reply::Pending(read(connection, &unit)?.map(Box::new))),
+        Request::Queue(change) => queue(connection, *change, now),
+        request => {
+            let transaction =
+                connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let applied_launch = if let Request::Applied { launch, .. } = &request {
+                Some(launch.clone())
+            } else {
+                None
+            };
+            let (unit, key, operation) = match request {
+                Request::Operation {
+                    unit,
+                    key,
+                    operation,
+                } => (unit, key, Some(operation)),
+                Request::Applied { unit, key, .. } => (unit, key, None),
+                Request::Arm { unit, key } => (unit, key, Some(String::new())),
+                _ => return Err(Error::InvalidRequest("pending policy request")),
+            };
+            let mut pending = read(&transaction, &unit)?.ok_or(Error::NotFound)?;
+            if pending.key.random != key {
+                return Ok(Reply::Updated);
+            }
+            if let Some(operation) = operation {
+                if operation.is_empty() {
+                    if pending.armed {
+                        return Ok(Reply::Updated);
+                    }
+                    pending.armed = true;
+                } else {
+                    if pending.operation.as_ref() == Some(&operation) {
+                        return Ok(Reply::Updated);
+                    }
+                    pending.operation = Some(operation);
+                }
+            } else {
+                if pending.applied && pending.applied_launch == applied_launch {
+                    return Ok(Reply::Updated);
+                }
+                pending.applied = true;
+                pending.applied_launch = applied_launch;
+            }
+            pending.revision = pending.revision.checked_add(1).ok_or(Error::StoreBusy)?;
+            transaction.execute(
+                "UPDATE runtime_pending_policy SET payload=?1 WHERE unit=?2",
+                params![serde_json::to_string(&pending)?, unit],
+            )?;
+            transaction.execute("INSERT INTO events(transaction_id,kind,entity_id,revision,visibility,payload,created_at) VALUES(?1,'runtime.policy_changed',?2,?3,'public',?4,?5)",params![random_hex(16)?,unit,db(pending.revision)?,json!({"armed":pending.armed,"applied":pending.applied}).to_string(),db(now)?])?;
+            transaction.execute(
+                "UPDATE meta SET clock_floor=max(clock_floor,?1) WHERE singleton=1",
+                [db(now)?],
+            )?;
+            transaction.commit()?;
+            Ok(Reply::Updated)
+        }
+    }
+}
+fn queue(connection: &mut Connection, change: Change, now: u64) -> Result<Reply> {
+    if !["idle", "now", "next-restart"].contains(&change.apply.as_str())
+        || serde_json::to_vec(&change.spec)?.len() > 512 * 1024
+    {
+        return Err(Error::InvalidRequest("pending policy"));
+    }
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let (generation, policy): (String, u64) = transaction.query_row(
+        "SELECT generation,policy_revision FROM meta WHERE singleton=1",
+        [],
+        |row| Ok((row.get(0)?, unsigned(row, 1)?)),
+    )?;
+    if change.generation != generation || change.authorization.policy_revision != policy {
+        return Err(Error::RevisionChanged);
+    }
+    let digest = hash(&serde_json::to_vec(&(
+        "set",
+        &change.payload,
+        change.key.issued_at,
+    ))?);
+    let existing:Option<(String,String,String,String)>=transaction.query_row("SELECT id,principal_key,payload_hash,result FROM operations WHERE generation=?1 AND request_key=?2",params![generation,change.key.random],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?))).optional()?;
+    if let Some((operation, principal, stored, result)) = existing {
+        if principal != change.authorization.principal_key || stored != digest {
+            return Err(Error::IdempotencyConflict("payload_or_principal"));
+        }
+        let result: Value = serde_json::from_str(&result)?;
+        return Ok(Reply::Queued {
+            operation,
+            result: result["result"].clone(),
+        });
+    }
+    change.key.validate(now)?;
+    let valid:bool=transaction.query_row("SELECT EXISTS(SELECT 1 FROM units WHERE id=?1 AND launch_id=?2 AND session_id IS ?3 AND revision=?4 AND phase='live' AND closed IS NULL)",params![change.fence.unit,change.fence.launch,change.fence.session,db(change.fence.unit_revision)?],|row|row.get(0))?;
+    if !valid {
+        return Err(Error::RevisionChanged);
+    }
+    if read(&transaction, &change.fence.unit)?.is_some_and(|pending| !pending.applied) {
+        return Err(Error::StoreBusy);
+    }
+    if change.dry_run {
+        return Ok(Reply::Validated);
+    }
+    let count: u64 = transaction.query_row("SELECT count(*) FROM operations", [], |row| {
+        unsigned(row, 0)
+    })?;
+    if count >= 180000 {
+        return Err(Error::StoreBusy);
+    }
+    let (scope, scope_unit) = match &change.authorization.inspect {
+        InspectionScope::Unit(unit) => ("unit", Some(unit.clone())),
+        InspectionScope::Operator => ("operator", None),
+        InspectionScope::External => ("external", None),
+        InspectionScope::Unverified => return Err(Error::Refused),
+    };
+    let pending = Pending {
+        fence: change.fence,
+        generation: generation.clone(),
+        key: change.key.clone(),
+        restart_key: RequestKey::generate(now)?,
+        replacement_launch: random_hex(16)?,
+        spec: change.spec,
+        limits: change.limits,
+        apply: change.apply,
+        operation: None,
+        applied: false,
+        applied_launch: None,
+        armed: false,
+        revision: 1,
+        principal: change.authorization.principal_key.clone(),
+        asker: change.authorization.asker_key,
+        scope: scope.into(),
+        scope_unit,
+        policy_revision: policy,
+    };
+    let operation = format!("op-{}", random_hex(16)?);
+    let result = json!({"pending":true,"apply":pending.apply,"unit":pending.spec.launch.unit});
+    transaction.execute("INSERT INTO runtime_pending_policy(unit,payload) VALUES(?1,?2) ON CONFLICT(unit) DO UPDATE SET payload=excluded.payload",params![pending.fence.unit,serde_json::to_string(&pending)?])?;
+    transaction.execute("INSERT INTO operations(generation,id,request_key,issued_at,principal_key,payload_hash,payload,kind,phase,outcome,revision,result,created_at,updated_at,policy_revision) VALUES(?1,?2,?3,?4,?5,?6,?7,'set','succeeded','confirmed',1,?8,?9,?9,?10)",params![generation,operation,change.key.random,db(change.key.issued_at)?,change.authorization.principal_key,digest,serde_json::to_vec(&change.payload)?,json!({"command":"set","result":result}).to_string(),db(now)?,db(policy)?])?;
+    transaction.execute("INSERT INTO events(transaction_id,kind,entity_id,revision,visibility,payload,created_at) VALUES(?1,'runtime.policy_pending',?2,?3,'public',?4,?5)",params![random_hex(16)?,pending.fence.unit,db(pending.fence.unit_revision)?,json!({"apply":pending.apply}).to_string(),db(now)?])?;
+    transaction.execute(
+        "UPDATE meta SET clock_floor=max(clock_floor,?1) WHERE singleton=1",
+        [db(now)?],
+    )?;
+    transaction.commit()?;
+    Ok(Reply::Queued { operation, result })
+}

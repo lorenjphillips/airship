@@ -130,6 +130,10 @@ fn run(args: &[String]) -> std::io::Result<()> {
         Some("test-units") if args.len() == 1 => xtask::scenarios::units::run_suite(),
         #[cfg(target_os = "macos")]
         Some("units-scenario") => xtask::scenarios::units::scenario(&args[1..]),
+        #[cfg(target_os = "macos")]
+        Some("test-observations") if args.len() == 1 => xtask::scenarios::observations::run_suite(),
+        #[cfg(target_os = "macos")]
+        Some("observations-scenario") => xtask::scenarios::observations::scenario(&args[1..]),
         Some("test-safety") if args.len() == 1 => xtask::safety::run_suite(),
         Some("test-identity") if args.len() == 1 => xtask::identity::run_suite(),
         Some("identity-parent") if args.len() == 2 => xtask::identity::parent(&args[1]),

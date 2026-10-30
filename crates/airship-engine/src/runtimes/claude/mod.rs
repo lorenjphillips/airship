@@ -75,3 +75,9 @@ fn json_spaced(value: &Value) -> String {
         _ => value.to_string(),
     }
 }
+
+impl super::RuntimeRead for Claude {
+    fn read_adapter(&self) -> super::ReadAdapter {
+        super::ReadAdapter::Claude
+    }
+}

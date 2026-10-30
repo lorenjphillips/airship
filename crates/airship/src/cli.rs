@@ -172,7 +172,7 @@ fn validate_globals(spec: &CommandSpec, matches: &ArgMatches) -> Result<(), Erro
     }
     Ok(())
 }
-fn resolve(args: &[String]) -> Result<(&'static CommandSpec, Vec<String>), ErrorRecord> {
+pub(crate) fn resolve(args: &[String]) -> Result<(&'static CommandSpec, Vec<String>), ErrorRecord> {
     let mut index = 0;
     let mut leading = Vec::new();
     while let Some(token) = args.get(index) {
@@ -829,7 +829,14 @@ pub fn validate_invocation(
         }
     }
     for key in invocation.options.keys() {
-        if !["dry_run", "host"].contains(&key.as_str()) {
+        if !["dry_run", "host"].contains(&key.as_str())
+            && !(invocation.command == CommandId::Hook
+                && ((key == "stdin" && invocation.options[key].is_object())
+                    || (["unit_hint", "launch_hint"].contains(&key.as_str())
+                        && invocation.options[key]
+                            .as_str()
+                            .is_some_and(|value| value.len() <= 128))))
+        {
             return Err(ErrorRecord::usage("unknown invocation option"));
         }
     }
@@ -887,5 +894,13 @@ pub fn validate_invocation(
         .try_get_matches_from(tokens)
         .map_err(|e| ErrorRecord::usage(e.to_string()))?;
     validate_globals(spec, &matches)?;
-    Ok(self::invocation(spec, &matches))
+    let mut checked = self::invocation(spec, &matches);
+    if invocation.command == CommandId::Hook {
+        for key in ["stdin", "unit_hint", "launch_hint"] {
+            if let Some(value) = invocation.options.get(key) {
+                checked.options.insert(key.into(), value.clone());
+            }
+        }
+    }
+    Ok(checked)
 }

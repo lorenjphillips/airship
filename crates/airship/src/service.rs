@@ -1,4 +1,5 @@
 mod framework;
+mod observations;
 mod units;
 use crate::async_util::{
     Either::{Left, Right},
@@ -253,6 +254,12 @@ pub async fn run(home: &Path, config: &Config, dry_run: bool) -> Result<Value, E
                 Left(_) => break,
                 Right(_) => {
                     let _ = units::reconcile(&periodic_service).await;
+                    if let Err(failure) = observations::poll(&periodic_service).await {
+                        crate::redacted::record(
+                            crate::redacted::RuntimeFailure::Observation,
+                            &failure,
+                        );
+                    }
                 }
             }
         }
@@ -427,6 +434,19 @@ async fn connection(mut stream: UnixStream, service: Arc<Service>) -> io::Result
                                 service.stop.send_replace(true);
                             }
                             sent?;
+                            if let Some((unit, key)) = &receipt.policy {
+                                airship_engine::observations::request(
+                                    &service.writer,
+                                    airship_engine::observations::Request::Policy(
+                                        airship_engine::observations::policy::Request::Arm {
+                                            unit: unit.clone(),
+                                            key: key.clone(),
+                                        },
+                                    ),
+                                )
+                                .await
+                                .map_err(io::Error::other)?;
+                            }
                             if let Some(operation) = &receipt.job {
                                 let current = units::snapshot(&service)
                                     .await
@@ -708,6 +728,7 @@ struct Receipt {
     cursor: Cursor,
     shutdown: bool,
     job: Option<String>,
+    policy: Option<(String, String)>,
 }
 
 type DispatchResult = Result<(Value, Option<Receipt>), ErrorRecord>;
@@ -806,6 +827,8 @@ async fn dispatch(
             | CommandId::Stop
             | CommandId::Restart
             | CommandId::Close
+            | CommandId::Hook
+            | CommandId::Set
     );
     if mutation {
         caller
@@ -827,6 +850,16 @@ async fn dispatch(
             | CommandId::HistoryLs
     ) {
         return units::dispatch(service, caller, invocation, key).await;
+    }
+    if invocation.command == CommandId::Set {
+        return observations::policy::queue(service, caller, invocation, key).await;
+    }
+    if invocation.command == CommandId::Hook {
+        return observations::hook(service, caller, invocation)
+            .await
+            .inspect_err(|failure| {
+                crate::redacted::record(crate::redacted::RuntimeFailure::Hook, failure);
+            });
     }
     let result = match invocation.command {
         CommandId::ConfigGet | CommandId::ConfigValidate | CommandId::HostLs => {
@@ -989,6 +1022,7 @@ async fn dispatch(
                     cursor: cursor(receipt.cursor),
                     shutdown: false,
                     job: None,
+                    policy: None,
                 }),
             ));
         }
@@ -1029,6 +1063,7 @@ async fn dispatch(
                     cursor: cursor(receipt.cursor),
                     shutdown,
                     job: None,
+                    policy: None,
                 }),
             ));
         }

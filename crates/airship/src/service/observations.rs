@@ -1,0 +1,403 @@
+pub(super) mod policy;
+use super::*;
+use airship_engine::{
+    observations::{self, Fence, Projection, Reply, Request},
+    runtimes::{ReadInput, Reader},
+    units::Unit,
+};
+use std::collections::BTreeMap;
+
+pub struct Observers {
+    readers: tokio::sync::Mutex<BTreeMap<String, Reader>>,
+    next: std::sync::atomic::AtomicUsize,
+}
+impl Default for Observers {
+    fn default() -> Self {
+        Self {
+            readers: tokio::sync::Mutex::new(BTreeMap::new()),
+            next: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+}
+
+pub async fn projection(service: &Service, unit: &Unit) -> Result<Projection, ErrorRecord> {
+    match observations::request(&service.writer, Request::Read(unit.id.clone()))
+        .await
+        .map_err(storage_error)?
+    {
+        Reply::Projection(Some(mut projection))
+            if projection.fence.launch == unit.launch_id
+                && projection.fence.session == unit.session_id =>
+        {
+            projection.fence.unit_revision = unit.revision;
+            Ok(projection)
+        }
+        Reply::Projection(_) => Ok(Projection {
+            fence: Fence {
+                unit: unit.id.clone(),
+                launch: unit.launch_id.clone(),
+                session: unit.session_id.clone(),
+                unit_revision: unit.revision,
+                revision: 0,
+            },
+            runtime: unit.spec.runtime.clone(),
+            data: json!({}),
+        }),
+        _ => Err(error("internal", "unexpected observation reply")),
+    }
+}
+
+pub async fn hook(
+    service: &Service,
+    caller: &mut VerifiedCaller,
+    invocation: &Invocation,
+) -> DispatchResult {
+    let Principal::Unit {
+        unit_id, launch_id, ..
+    } = caller.principal()
+    else {
+        return Ok((Value::Null, None));
+    };
+    let Some(context) = &service.units else {
+        return Ok((Value::Null, None));
+    };
+    let _guard = context.gate.lock().await;
+    let snapshot = units::snapshot(service).await?;
+    let Some(unit) = snapshot.units.iter().find(|unit| {
+        &unit.id == unit_id
+            && &unit.launch_id == launch_id
+            && unit.closed.is_none()
+            && matches!(
+                unit.phase.as_str(),
+                "live" | "stop_intent" | "restart_intent"
+            )
+    }) else {
+        return Ok((Value::Null, None));
+    };
+    if invocation
+        .options
+        .get("unit_hint")
+        .and_then(Value::as_str)
+        .is_some_and(|hint| {
+            hint != unit.name && hint != unit.id && hint != format!("{}:{}", unit.host, unit.name)
+        })
+        || invocation
+            .options
+            .get("launch_hint")
+            .and_then(Value::as_str)
+            .is_some_and(|hint| hint != unit.launch_id)
+    {
+        return Ok((Value::Null, None));
+    }
+    if unit.spec.runtime != text(invocation, "runtime") {
+        return Ok((Value::Null, None));
+    }
+    let Some(session) = unit.session_id.as_deref() else {
+        return Ok((Value::Null, None));
+    };
+    let Some(adapter) = context.read_adapters.get(&unit.spec.runtime) else {
+        return Ok((Value::Null, None));
+    };
+    let payload = invocation.options.get("stdin").unwrap_or(&Value::Null);
+    let event = text(invocation, "event");
+    let Some(patch) = adapter.hook(event, payload, session, now() as i64) else {
+        return Ok((Value::Null, None));
+    };
+    if invocation.options.get("dry_run") == Some(&Value::Bool(true)) {
+        return Ok((Value::Null, None));
+    }
+    let mut projection = projection(service, unit).await?;
+    if let Some(patch) = patch.as_object() {
+        for (key, value) in patch {
+            projection.data[key] = value.clone();
+        }
+    }
+    if event != "StatusLine" {
+        let state = projection.data["state"].as_str().unwrap_or_default();
+        let activity = match state {
+            "working" => "working",
+            "waiting" if projection.data["notify_type"] != "idle_prompt" => "needs_you",
+            "compacting" => "working",
+            "ended" => "stopped",
+            _ => "idle",
+        };
+        projection.data["observation"] = json!({"activity":activity,"reason":"","session_id":session,"since":now(),"turn_active":activity=="working","transcript":projection.data["transcript"],"ctx_tokens":projection.data["ctx_tokens"],"last_message":projection.data["last_message"],"blocked":null});
+    }
+    caller
+        .revalidate(
+            &NativeProcessInspector,
+            &scope(&service.host, service.uid, &service.current_roots().await?),
+        )
+        .map_err(|failure| error(failure.code(), failure.to_string()))?;
+    observations::request(
+        &service.writer,
+        Request::Commit {
+            projection: Box::new(projection),
+            events: vec![],
+            retain: None,
+        },
+    )
+    .await
+    .map_err(storage_error)?;
+    Ok((Value::Null, None))
+}
+
+pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
+    let Some(context) = &service.units else {
+        return Ok(());
+    };
+    let Ok(_guard) = context.gate.try_lock() else {
+        return Ok(());
+    };
+    let snapshot = units::snapshot(service).await?;
+    let live: Vec<_> = snapshot
+        .units
+        .iter()
+        .filter(|unit| {
+            unit.closed.is_none()
+                && matches!(unit.phase.as_str(), "live" | "stopped" | "restart_intent")
+        })
+        .collect();
+    let mut readers = context.observers.readers.lock().await;
+    readers.retain(|launch, _| live.iter().any(|unit| &unit.launch_id == launch));
+    if live.is_empty() {
+        return Ok(());
+    }
+    let index = context
+        .observers
+        .next
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        % live.len();
+    let unit = live[index].clone();
+    let mut projection = projection(service, &unit).await?;
+    let Some(adapter) = context.read_adapters.get(&unit.spec.runtime) else {
+        return Ok(());
+    };
+    let adapter = *adapter;
+    let mut reader = readers
+        .remove(&unit.launch_id)
+        .unwrap_or_else(|| adapter.reader(unit.session_id.as_deref()));
+    if readers.len() >= 1024 {
+        return Err(error("store_busy", "runtime observation bound reached"));
+    }
+    let root = snapshot
+        .launches
+        .iter()
+        .find(|launch| launch.id == unit.launch_id)
+        .and_then(|launch| launch.root.as_ref())
+        .map(|root| root.managed())
+        .transpose()
+        .map_err(storage_error)?;
+    let server = context.launcher.server.read();
+    let saved = unit.clone();
+    let mut previous = projection.data.clone();
+    previous["started"] = json!(unit.started);
+    previous["session_id"] = json!(unit.session_id);
+    let result = tokio::task::spawn_blocking(move || -> Result<_, ErrorRecord> {
+        let panes = server
+            .panes()
+            .map_err(|_| error("not_running", "runtime pane unavailable"))?;
+        let pane = panes
+            .iter()
+            .find(|pane| {
+                Some(&pane.id) == saved.pane.as_ref()
+                    && pane.launch == saved.launch_id
+                    && pane.unit == saved.name
+            })
+            .ok_or_else(|| error("not_running", "runtime pane unavailable"))?;
+        let running = !pane.dead
+            && root.as_ref().is_some_and(|root| {
+                root.process.pid == pane.pid
+                    && NativeProcessInspector
+                        .inspect(pane.pid)
+                        .is_ok_and(|current| current.identity == root.process)
+            });
+        let processes = if running {
+            observations::process::descendants(
+                &root
+                    .as_ref()
+                    .ok_or_else(|| error("not_running", "launch root unavailable"))?
+                    .process,
+            )
+            .map_err(|_| error("caller_unverified", "runtime ancestry unavailable"))?
+        } else {
+            Vec::new()
+        };
+        let mut opened = Vec::new();
+        let config = adapter.config_home(&saved.spec.launch.env);
+        if adapter.requires_open_files() {
+            let deadline = std::time::Instant::now() + Duration::from_secs(2);
+            for process in &processes {
+                if std::time::Instant::now() >= deadline {
+                    return Err(error(
+                        "caller_unverified",
+                        "runtime file observation budget reached",
+                    ));
+                }
+                if let Ok(paths) = observations::process::open_files(process) {
+                    opened.extend(
+                        paths
+                            .into_iter()
+                            .filter(|opened| opened.path.starts_with(&config)),
+                    );
+                    if opened.len() > 1024 {
+                        return Err(error(
+                            "caller_unverified",
+                            "runtime file observation bound reached",
+                        ));
+                    }
+                }
+            }
+        }
+        let frame = server
+            .capture(&pane.id, 120, false)
+            .map_err(|_| error("not_running", "runtime screen unavailable"))?;
+        let turn = reader.poll(&ReadInput {
+            config: &config,
+            cwd: Path::new(&saved.spec.cwd),
+            launch: &saved.launch_id,
+            pane: &pane.id,
+            pane_pid: pane.pid,
+            processes: &processes,
+            opened: &opened,
+            expected_session: saved.session_id.as_deref(),
+            frame: &frame,
+            running,
+            recent: false,
+            now: now() as i64,
+            state: &previous,
+        });
+        if adapter.requires_open_files()
+            && let Some(path) = turn.observation.transcript.as_deref()
+        {
+            let matching: Vec<_> = opened
+                .iter()
+                .filter(|opened| opened.path == Path::new(path))
+                .collect();
+            if matching.is_empty()
+                || matching.iter().any(|entry| *entry != matching[0])
+                || !observations::process::open_files(&matching[0].process)
+                    .is_ok_and(|current| current.contains(matching[0]))
+            {
+                return Err(error(
+                    "caller_unverified",
+                    "runtime open file evidence changed",
+                ));
+            }
+        }
+        if running
+            && !processes.iter().all(|process| {
+                NativeProcessInspector
+                    .inspect(process.pid)
+                    .is_ok_and(|current| current.identity == *process)
+            })
+        {
+            return Err(error("caller_unverified", "runtime observation changed"));
+        }
+        Ok((reader, turn, pane.exit_status, pane.dead))
+    })
+    .await
+    .map_err(|_| error("internal", "runtime observer failed"))
+    .and_then(|result| result);
+    let (reader, mut turn, exit, dead) = match result {
+        Ok(result) => result,
+        Err(failure) => {
+            projection.data["complete"] = json!(false);
+            projection.data["diagnostic"] = json!("runtime observation unavailable");
+            if projection.data["observation"].is_object() {
+                projection.data["observation"]["activity"] = json!("unknown");
+                projection.data["observation"]["reason"] = json!("runtime observation unavailable");
+            }
+            observations::request(
+                &service.writer,
+                Request::Commit {
+                    projection: Box::new(projection),
+                    events: vec![],
+                    retain: None,
+                },
+            )
+            .await
+            .map_err(storage_error)?;
+            return Err(failure);
+        }
+    };
+    let mut message_end = turn.observation.last_message.len().min(16384);
+    while !turn.observation.last_message.is_char_boundary(message_end) {
+        message_end = message_end.saturating_sub(1);
+    }
+    turn.observation.last_message.truncate(message_end);
+    if unit.session_id.is_none() && turn.observation.session_id.is_some() {
+        turn.complete = false;
+        turn.diagnostic = Some("runtime session binding transition unavailable".into());
+        turn.observation.session_id = None;
+        turn.observation.activity = "unknown".into();
+    }
+    if turn.reset {
+        projection.data["degraded"] = Value::Null;
+    }
+    if let Some(diagnostic) = turn.diagnostic.as_ref().filter(|diagnostic| {
+        diagnostic.contains("oversized") || diagnostic.contains("bound reached")
+    }) {
+        projection.data["degraded"] = json!(diagnostic);
+    }
+    if let Some(diagnostic) = projection.data["degraded"].as_str() {
+        turn.complete = false;
+        turn.reconciliation = true;
+        turn.diagnostic = Some(diagnostic.into());
+    }
+    if !turn.complete {
+        turn.observation.ctx_tokens = None;
+    }
+    if dead {
+        turn.observation.activity = "stopped".into();
+        turn.observation.turn_active = Some(false);
+    }
+    let observation = serde_json::to_value(&turn.observation)
+        .map_err(|_| error("internal", "observation serialization failed"))?;
+    projection.data["observation"] = observation;
+    projection.data["complete"] = json!(turn.complete);
+    projection.data["continuation"] = json!(turn.continuation);
+    projection.data["reconciliation"] = json!(turn.reconciliation);
+    projection.data["diagnostic"] = json!(turn.diagnostic);
+    projection.data["offset"] = json!(turn.offset);
+    projection.data["tokens"] = json!(turn.tokens);
+    projection.data["exit"] = json!(exit);
+    if dead && projection.data["finished"].is_null() {
+        projection.data["finished"] = json!(now());
+    }
+    if let Some(window) = turn.window {
+        projection.data["ctx_window"] = json!(window);
+        projection.data["window_source"] = json!("observed");
+    }
+    observations::request(
+        &service.writer,
+        Request::Commit {
+            projection: Box::new(projection),
+            events: turn.events,
+            retain: turn.retained,
+        },
+    )
+    .await
+    .map_err(storage_error)?;
+    readers.insert(unit.launch_id.clone(), reader);
+    drop(readers);
+    policy::apply(service, &unit).await?;
+    Ok(())
+}
+
+pub async fn public_unit(service: &Service, unit: &Unit) -> Result<Value, ErrorRecord> {
+    let projection = projection(service, unit).await?;
+    let mut value = observations::public_unit(unit, Some(&projection));
+    if let Some(pending) = policy::pending(service, &unit.id).await? {
+        value["ctx_limit"] = pending.limits["ctx_limit"].clone();
+        value["ctx_limit_source"] = pending.limits["ctx_limit_source"].clone();
+        if pending.applied_launch.as_deref() == Some(unit.launch_id.as_str()) {
+            value["model"] = json!(pending.spec.model);
+            value["effort"] = json!(pending.spec.effort);
+        }
+        if !pending.applied {
+            value["pending"] = json!({"model":pending.spec.model,"effort":pending.spec.effort,"apply":pending.apply});
+        }
+    }
+    Ok(value)
+}

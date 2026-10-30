@@ -35,7 +35,7 @@ fn unavailable() -> ErrorRecord {
     failure
 }
 
-async fn connect(home: &Path) -> Result<(UnixStream, String, String), ErrorRecord> {
+pub(crate) async fn connect(home: &Path) -> Result<(UnixStream, String, String), ErrorRecord> {
     let mut stream = tokio::time::timeout(
         Duration::from_secs(2),
         UnixStream::connect(home.join("run/service.sock")),

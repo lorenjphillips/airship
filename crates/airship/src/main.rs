@@ -4,6 +4,9 @@ fn main() -> std::process::ExitCode {
     if args.first().is_some_and(|arg| arg == "--framework-builtin") {
         return builtin(&args[1..]);
     }
+    if let Some(status) = airship::hooks::execute(&args) {
+        return status;
+    }
     let json = std::env::var("AIRSHIP_JSON").is_ok_and(|v| v == "1")
         || args
             .iter()

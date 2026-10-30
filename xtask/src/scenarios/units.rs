@@ -28,10 +28,10 @@ fn error(value: impl std::fmt::Display) -> io::Error {
 fn require(value: bool, message: &str) -> io::Result<()> {
     if value { Ok(()) } else { Err(error(message)) }
 }
-fn quote(path: &Path) -> String {
+pub(super) fn quote(path: &Path) -> String {
     format!("'{}'", path.display().to_string().replace('\'', "'\"'\"'"))
 }
-fn wait<T>(mut check: impl FnMut() -> io::Result<Option<T>>) -> io::Result<T> {
+pub(super) fn wait<T>(mut check: impl FnMut() -> io::Result<Option<T>>) -> io::Result<T> {
     let until = Instant::now() + Duration::from_secs(10);
     loop {
         if let Some(value) = check()? {
@@ -353,13 +353,13 @@ fn cli_envelope(executable: &Path, args: &[&str]) -> io::Result<Value> {
     )?;
     Ok(envelope)
 }
-fn cli(executable: &Path, args: &[&str]) -> io::Result<Value> {
+pub(super) fn cli(executable: &Path, args: &[&str]) -> io::Result<Value> {
     let envelope = cli_envelope(executable, args)?;
     require(envelope["ok"] == true, &format!("CLI failed: {envelope}"))?;
     Ok(envelope["data"].clone())
 }
 
-fn service(executable: &Path, root: &Path) -> io::Result<OwnedChild> {
+pub(super) fn service(executable: &Path, root: &Path) -> io::Result<OwnedChild> {
     let mut command = Command::new(executable);
     command
         .args(["service", "run"])

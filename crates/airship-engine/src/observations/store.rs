@@ -1,0 +1,334 @@
+use super::{Fence, Projection, Reply, Request};
+use crate::{
+    operations::random_hex,
+    storage::{Error, Result, db, unsigned},
+};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use serde_json::{Value, json};
+
+pub const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS runtime_pending_policy(unit TEXT PRIMARY KEY REFERENCES units(id),payload TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS runtime_observations(unit TEXT PRIMARY KEY REFERENCES units(id),launch TEXT NOT NULL REFERENCES unit_launches(id),session TEXT,runtime TEXT NOT NULL,unit_revision INTEGER NOT NULL,revision INTEGER NOT NULL,data TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS runtime_transcript_events(unit TEXT NOT NULL REFERENCES units(id),launch TEXT NOT NULL REFERENCES unit_launches(id),id TEXT NOT NULL,payload TEXT NOT NULL,position INTEGER NOT NULL,PRIMARY KEY(unit,launch,id));
+CREATE INDEX IF NOT EXISTS runtime_transcript_order ON runtime_transcript_events(unit,launch,position,id);
+";
+
+fn read(connection: &Connection, unit: &str) -> Result<Option<Projection>> {
+    let row = connection.query_row("SELECT launch,session,runtime,unit_revision,revision,data FROM runtime_observations WHERE unit=?1", [unit], |row| {
+        Ok((row.get::<_,String>(0)?,row.get::<_,Option<String>>(1)?,row.get::<_,String>(2)?,unsigned(row,3)?,unsigned(row,4)?,row.get::<_,String>(5)?))
+    }).optional()?;
+    row.map(
+        |(launch, session, runtime, unit_revision, revision, data)| {
+            Ok(Projection {
+                fence: Fence {
+                    unit: unit.into(),
+                    launch,
+                    session,
+                    unit_revision,
+                    revision,
+                },
+                runtime,
+                data: serde_json::from_str(&data)?,
+            })
+        },
+    )
+    .transpose()
+}
+
+pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<Reply> {
+    match request {
+        Request::Policy(request) => {
+            super::policy::apply(connection, request, now).map(Reply::Policy)
+        }
+        Request::Read(unit) => Ok(Reply::Projection(read(connection, &unit)?)),
+        Request::Events { unit, launch } => {
+            let mut statement = connection.prepare("SELECT payload FROM runtime_transcript_events WHERE unit=?1 AND launch=?2 ORDER BY position,id LIMIT 1025")?;
+            let mut events = Vec::new();
+            let mut bytes = 0;
+            for row in statement.query_map(params![unit, launch], |row| row.get::<_, String>(0))? {
+                let payload = row?;
+                bytes += payload.len();
+                if bytes > 4 * 1024 * 1024 || events.len() >= 1024 {
+                    return Err(Error::StoreBusy);
+                }
+                events.push(serde_json::from_str::<Value>(&payload)?);
+            }
+            Ok(Reply::Events(events))
+        }
+        Request::Commit {
+            projection,
+            events,
+            retain,
+        } => {
+            let fence = &projection.fence;
+            if !projection.data.is_object()
+                || serde_json::to_vec(&projection.data)?.len() > 512 * 1024
+                || events.len() > 1024
+                || retain.as_ref().is_some_and(|ids| ids.len() > 1024)
+            {
+                return Err(Error::StoreBusy);
+            }
+            let transaction =
+                connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let valid: bool = transaction.query_row("SELECT EXISTS(SELECT 1 FROM units WHERE id=?1 AND launch_id=?2 AND session_id IS ?3 AND revision=?4 AND closed IS NULL AND phase IN ('live','stop_intent','restart_intent','stopped'))",params![fence.unit,fence.launch,fence.session,db(fence.unit_revision)?],|row|row.get(0))?;
+            if !valid {
+                return Err(Error::RevisionChanged);
+            }
+            let saved = read(&transaction, &fence.unit)?;
+            let current = saved.as_ref().filter(|saved| {
+                saved.fence.launch == fence.launch && saved.fence.session == fence.session
+            });
+            if current.map_or(0, |saved| saved.fence.revision) != fence.revision {
+                return Err(Error::RevisionChanged);
+            }
+            let mut changed = current.is_none_or(|saved| {
+                saved.data != projection.data || saved.runtime != projection.runtime
+            });
+            for event in events {
+                let payload = serde_json::to_string(&event)?;
+                changed |= transaction.execute("INSERT INTO runtime_transcript_events(unit,launch,id,payload,position) VALUES(?1,?2,?3,?4,(SELECT coalesce(max(position)+1,0) FROM runtime_transcript_events WHERE unit=?1 AND launch=?2)) ON CONFLICT(unit,launch,id) DO UPDATE SET payload=excluded.payload WHERE payload<>excluded.payload",params![fence.unit,fence.launch,event.id,payload])? > 0;
+            }
+            if let Some(retain) = retain {
+                for (position, id) in retain.iter().enumerate() {
+                    changed |= transaction.execute("UPDATE runtime_transcript_events SET position=?1 WHERE unit=?2 AND launch=?3 AND id=?4 AND position<>?1",params![i64::try_from(position).map_err(|_|Error::StoreBusy)?,fence.unit,fence.launch,id])? > 0;
+                }
+                let ids = serde_json::to_string(&retain)?;
+                changed |= transaction.execute("DELETE FROM runtime_transcript_events WHERE unit=?1 AND launch=?2 AND id NOT IN (SELECT value FROM json_each(?3))",params![fence.unit,fence.launch,ids])? > 0;
+            }
+            let (count, bytes): (u64,u64) = transaction.query_row("SELECT count(*),coalesce(sum(length(CAST(payload AS BLOB))),0) FROM runtime_transcript_events WHERE unit=?1 AND launch=?2",params![fence.unit,fence.launch],|row|Ok((unsigned(row,0)?,unsigned(row,1)?)))?;
+            if count > 1024 || bytes > 4 * 1024 * 1024 {
+                return Err(Error::StoreBusy);
+            }
+            let revision = fence
+                .revision
+                .checked_add(u64::from(changed))
+                .ok_or(Error::StoreBusy)?;
+            if changed {
+                transaction.execute("INSERT INTO runtime_observations(unit,launch,session,runtime,unit_revision,revision,data) VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(unit) DO UPDATE SET launch=excluded.launch,session=excluded.session,runtime=excluded.runtime,unit_revision=excluded.unit_revision,revision=excluded.revision,data=excluded.data",params![fence.unit,fence.launch,fence.session,projection.runtime,db(fence.unit_revision)?,db(revision)?,serde_json::to_string(&projection.data)?])?;
+                transaction.execute("INSERT INTO events(transaction_id,kind,entity_id,revision,visibility,payload,created_at) VALUES(?1,'runtime.observed',?2,?3,'public',?4,?5)",params![random_hex(16)?,fence.unit,db(revision)?,json!({"launch":fence.launch,"session_id":fence.session,"complete":projection.data["complete"],"events":count}).to_string(),db(now)?])?;
+                transaction.execute(
+                    "UPDATE meta SET clock_floor=max(clock_floor,?1) WHERE singleton=1",
+                    [db(now)?],
+                )?;
+            }
+            transaction.commit()?;
+            Ok(Reply::Committed { revision, changed })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtimes::TranscriptEvent;
+    use crate::storage;
+    fn database() -> Result<Connection> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch(storage::SCHEMA)?;
+        db.execute_batch(crate::units::store::SCHEMA)?;
+        db.execute_batch(SCHEMA)?;
+        db.execute(
+            "INSERT INTO meta VALUES(1,2,'local','generation',0,0,0,1000,0)",
+            [],
+        )?;
+        db.execute("INSERT INTO operations(generation,id,request_key,issued_at,principal_key,payload_hash,payload,kind,phase,outcome,revision,created_at,updated_at,policy_revision) VALUES('generation','operation','request',1000,'external:fixture','hash',x'7b7d','start','succeeded','confirmed',1,1000,1000,0)",[])?;
+        db.execute("INSERT INTO units VALUES('unit','fixture','local','{}','launch','session','%1','live',NULL,2,1000,NULL,'operation')",[])?;
+        db.execute("INSERT INTO unit_launches(id,operation_id,unit_id,phase,created_at) VALUES('launch','operation','unit','released',1000)",[])?;
+        Ok(db)
+    }
+    fn commit(revision: u64, text: &str) -> Request {
+        Request::Commit {
+            projection: Box::new(Projection {
+                fence: Fence {
+                    unit: "unit".into(),
+                    launch: "launch".into(),
+                    session: Some("session".into()),
+                    unit_revision: 2,
+                    revision,
+                },
+                runtime: "fixture".into(),
+                data: json!({"complete":true}),
+            }),
+            events: vec![TranscriptEvent {
+                id: "event".into(),
+                ts: 1.0,
+                kind: "assistant".into(),
+                text: text.into(),
+                truncated: false,
+                model: None,
+                tool: None,
+            }],
+            retain: Some(vec!["event".into()]),
+        }
+    }
+    #[test]
+    fn replay_is_idempotent_and_rewrite_is_atomic() -> Result<()> {
+        let mut db = database()?;
+        assert!(matches!(
+            apply(&mut db, commit(0, "original"), 1000)?,
+            Reply::Committed {
+                revision: 1,
+                changed: true
+            }
+        ));
+        let count: i64 = db.query_row("SELECT count(*) FROM events", [], |row| row.get(0))?;
+        assert!(matches!(
+            apply(&mut db, commit(1, "original"), 1001)?,
+            Reply::Committed {
+                revision: 1,
+                changed: false
+            }
+        ));
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM events", [], |row| row
+                .get::<_, i64>(0))?,
+            count
+        );
+        assert!(matches!(
+            apply(&mut db, commit(1, "rewritten"), 1002)?,
+            Reply::Committed {
+                revision: 2,
+                changed: true
+            }
+        ));
+        let Reply::Events(events) = apply(
+            &mut db,
+            Request::Events {
+                unit: "unit".into(),
+                launch: "launch".into(),
+            },
+            1003,
+        )?
+        else {
+            return Err(Error::Closed);
+        };
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["text"], "rewritten");
+        Ok(())
+    }
+    #[test]
+    fn equal_timestamps_preserve_source_order_across_reconciliation() -> Result<()> {
+        let mut db = database()?;
+        let mut request = commit(0, "first");
+        if let Request::Commit { events, retain, .. } = &mut request {
+            events[0].id = "z-first".into();
+            let mut second = events[0].clone();
+            second.id = "a-second".into();
+            second.text = "second".into();
+            events.push(second);
+            *retain = Some(vec!["z-first".into(), "a-second".into()]);
+        }
+        apply(&mut db, request, 1000)?;
+        let read = || Request::Events {
+            unit: "unit".into(),
+            launch: "launch".into(),
+        };
+        let Reply::Events(events) = apply(&mut db, read(), 1001)? else {
+            return Err(Error::Closed);
+        };
+        assert_eq!(events[0]["id"], "z-first");
+        assert_eq!(events[1]["id"], "a-second");
+        let mut reordered = commit(1, "");
+        if let Request::Commit { events, retain, .. } = &mut reordered {
+            events.clear();
+            *retain = Some(vec!["a-second".into(), "z-first".into()]);
+        }
+        apply(&mut db, reordered, 1002)?;
+        let Reply::Events(events) = apply(&mut db, read(), 1003)? else {
+            return Err(Error::Closed);
+        };
+        assert_eq!(events[0]["id"], "a-second");
+        assert_eq!(events[1]["id"], "z-first");
+        Ok(())
+    }
+
+    #[test]
+    fn reopen_replay_then_append_keeps_exact_native_events() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("as-observation-{}", random_hex(16)?));
+        std::fs::create_dir(&root)?;
+        let result = (|| -> Result<()> {
+            let mut initial = database()?;
+            apply(&mut initial, commit(0, "before restart"), 1000)?;
+            let path = root.join("observations.sqlite3");
+            let mut destination = Connection::open(&path)?;
+            {
+                let backup = rusqlite::backup::Backup::new(&initial, &mut destination)?;
+                backup.run_to_completion(100, std::time::Duration::from_millis(1), None)?;
+            }
+            drop(destination);
+            drop(initial);
+            let mut reopened = Connection::open(path)?;
+            assert!(matches!(
+                apply(&mut reopened, commit(1, "before restart"), 1001)?,
+                Reply::Committed { changed: false, .. }
+            ));
+            let mut next = commit(1, "before restart");
+            if let Request::Commit { events, retain, .. } = &mut next {
+                events.push(TranscriptEvent {
+                    id: "later".into(),
+                    ts: 2.0,
+                    kind: "assistant".into(),
+                    text: "after restart".into(),
+                    truncated: false,
+                    model: None,
+                    tool: None,
+                });
+                *retain = Some(vec!["event".into(), "later".into()]);
+            }
+            apply(&mut reopened, next, 1002)?;
+            let Reply::Events(events) = apply(
+                &mut reopened,
+                Request::Events {
+                    unit: "unit".into(),
+                    launch: "launch".into(),
+                },
+                1003,
+            )?
+            else {
+                return Err(Error::Closed);
+            };
+            assert_eq!(events.len(), 2);
+            assert_eq!(events[0]["text"], "before restart");
+            assert_eq!(events[1]["text"], "after restart");
+            Ok(())
+        })();
+        std::fs::remove_dir_all(root)?;
+        result
+    }
+
+    #[test]
+    fn launch_session_and_both_revisions_fence_every_write() -> Result<()> {
+        let mut db = database()?;
+        apply(&mut db, commit(0, "original"), 1000)?;
+        for field in ["launch", "session", "unit", "revision", "unit_revision"] {
+            let mut request = commit(1, "must not commit");
+            let Request::Commit { projection, .. } = &mut request else {
+                return Err(Error::Closed);
+            };
+            match field {
+                "launch" => projection.fence.launch = "other".into(),
+                "session" => projection.fence.session = Some("other".into()),
+                "unit" => projection.fence.unit = "other".into(),
+                "revision" => projection.fence.revision = 0,
+                _ => projection.fence.unit_revision = 1,
+            }
+            assert!(matches!(
+                apply(&mut db, request, 1001),
+                Err(Error::RevisionChanged)
+            ));
+        }
+        let Reply::Events(events) = apply(
+            &mut db,
+            Request::Events {
+                unit: "unit".into(),
+                launch: "launch".into(),
+            },
+            1002,
+        )?
+        else {
+            return Err(Error::Closed);
+        };
+        assert_eq!(events[0]["text"], "original");
+        Ok(())
+    }
+}
