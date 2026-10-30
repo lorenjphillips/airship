@@ -7,6 +7,8 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use storage::{Error, Result, db, optional_unsigned, unsigned};
 
 pub const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS unit_session_state(unit TEXT PRIMARY KEY REFERENCES units(id),payload TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS unit_session_intents(operation TEXT PRIMARY KEY REFERENCES operations(id),unit TEXT NOT NULL,revision INTEGER NOT NULL,action TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS unit_job_origins(operation TEXT PRIMARY KEY REFERENCES operations(id),phase TEXT NOT NULL,prior_operation TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS unit_session_bindings(launch TEXT PRIMARY KEY REFERENCES unit_launches(id),session TEXT NOT NULL,evidence TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS unit_launch_specs(launch TEXT PRIMARY KEY REFERENCES unit_launches(id),spec TEXT NOT NULL);
@@ -524,6 +526,9 @@ fn begin(connection: &mut Connection, request: Begin, now: u64) -> Result<Reply>
 }
 
 pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<Reply> {
+    if let Request::Session(request) = request {
+        return super::session_ops::apply(connection, *request, now).map(Reply::Session);
+    }
     if let Request::Runner(request) = request {
         return super::steps::apply(connection, *request, now).map(Reply::Runner);
     }
@@ -817,7 +822,7 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
             transaction.execute("UPDATE unit_jobs SET phase='finished' WHERE operation=?1",[&operation])?;
             event(&transaction, &unit, &saved.phase, now)?;
         }
-        Request::Runner(_) | Request::Begin(_) | Request::VerificationRoots | Request::ReadStopEvidence {..} | Request::Replay { .. } | Request::JobResult { .. } | Request::Read => return Err(Error::InvalidRequest("request")),
+        Request::Session(_) | Request::Runner(_) | Request::Begin(_) | Request::VerificationRoots | Request::ReadStopEvidence {..} | Request::Replay { .. } | Request::JobResult { .. } | Request::Read => return Err(Error::InvalidRequest("request")),
     }
     transaction.commit()?;
     Ok(Reply::Updated)

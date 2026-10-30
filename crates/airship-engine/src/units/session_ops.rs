@@ -1,0 +1,299 @@
+use super::*;
+use crate::operations::{hash, random_hex};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use storage::{Error, Result, db, unsigned};
+
+pub const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS unit_session_state(unit TEXT PRIMARY KEY REFERENCES units(id),payload TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS unit_session_intents(operation TEXT PRIMARY KEY REFERENCES operations(id),unit TEXT NOT NULL,revision INTEGER NOT NULL,action TEXT NOT NULL);
+";
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct State {
+    pub disabled: bool,
+    pub in_place: bool,
+    pub origin: Option<String>,
+    pub refresh: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum Action {
+    Rename { name: String, spec: Box<Spec> },
+    Auto(bool),
+    Release,
+    Forget(String),
+}
+
+#[derive(Clone, Debug)]
+pub struct Mutation {
+    pub authorization: Authorization,
+    pub generation: String,
+    pub key: RequestKey,
+    pub command: String,
+    pub payload: Value,
+    pub unit: Option<String>,
+    pub revision: u64,
+    pub action: Action,
+    pub dry_run: bool,
+}
+
+#[derive(Clone, Debug)]
+pub enum Request {
+    Read(String),
+    Mutate(Box<Mutation>),
+    Finish { operation: String, result: Value },
+}
+
+#[derive(Clone, Debug)]
+pub enum Reply {
+    State(State),
+    Intent(String),
+    Complete { operation: String, result: Value },
+    Validated,
+}
+
+impl Request {
+    pub(super) fn changes_state(&self) -> bool {
+        match self {
+            Self::Read(_) => false,
+            Self::Mutate(mutation) => !mutation.dry_run,
+            Self::Finish { .. } => true,
+        }
+    }
+    pub(super) fn bytes(&self) -> Result<usize> {
+        Ok(match self {
+            Self::Read(unit) => unit.len(),
+            Self::Mutate(mutation) => {
+                serde_json::to_vec(&mutation.payload)?.len()
+                    + serde_json::to_vec(&mutation.action)?.len()
+                    + 4096
+            }
+            Self::Finish { operation, result } => {
+                operation.len() + serde_json::to_vec(result)?.len()
+            }
+        })
+    }
+}
+
+pub async fn request(writer: &storage::Writer, request: Request) -> Result<Reply> {
+    match super::request(writer, super::Request::Session(Box::new(request))).await? {
+        super::Reply::Session(reply) => Ok(reply),
+        _ => Err(Error::Closed),
+    }
+}
+
+fn state(connection: &Connection, unit: &str) -> Result<State> {
+    connection
+        .query_row(
+            "SELECT payload FROM unit_session_state WHERE unit=?1",
+            [unit],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?
+        .map(|payload| serde_json::from_str(&payload).map_err(Error::from))
+        .transpose()
+        .map(Option::unwrap_or_default)
+}
+
+fn changed(transaction: &rusqlite::Transaction<'_>, unit: &str, now: u64) -> Result<()> {
+    transaction.execute("UPDATE units SET revision=revision+1 WHERE id=?1", [unit])?;
+    transaction.execute("INSERT INTO events(transaction_id,kind,entity_id,revision,visibility,payload,created_at) SELECT ?1,'unit.changed',id,revision,'public','{}',?2 FROM units WHERE id=?3", params![random_hex(16)?, db(now)?, unit])?;
+    Ok(())
+}
+
+fn apply_action(
+    transaction: &rusqlite::Transaction<'_>,
+    unit: Option<&str>,
+    action: Action,
+    now: u64,
+) -> Result<()> {
+    match action {
+        Action::Forget(id) => {
+            if transaction.execute("DELETE FROM unit_history WHERE id=?1", [&id])? != 1 {
+                return Err(Error::NotFound);
+            }
+            transaction.execute("INSERT INTO events(transaction_id,kind,entity_id,revision,visibility,payload,created_at) VALUES(?1,'history.forgotten',?2,1,'public','{}',?3)", params![random_hex(16)?, id, db(now)?])?;
+        }
+        action => {
+            let unit = unit.ok_or(Error::InvalidRequest("unit"))?;
+            match action {
+                Action::Auto(enabled) => {
+                    let mut saved = state(transaction, unit)?;
+                    saved.disabled = !enabled;
+                    transaction.execute("INSERT INTO unit_session_state VALUES(?1,?2) ON CONFLICT(unit) DO UPDATE SET payload=excluded.payload", params![unit, serde_json::to_string(&saved)?])?;
+                }
+                Action::Rename { name, spec } => {
+                    transaction.execute(
+                        "UPDATE units SET name=?1,spec=?2 WHERE id=?3",
+                        params![name, serde_json::to_string(&spec)?, unit],
+                    )?;
+                    transaction.execute("UPDATE unit_launch_specs SET spec=?1 WHERE launch=(SELECT launch_id FROM units WHERE id=?2)", params![serde_json::to_string(&spec)?, unit])?;
+                    transaction.execute(
+                        "UPDATE unit_jobs SET spec=?1 WHERE unit=?2 AND phase='finished'",
+                        params![serde_json::to_string(&spec)?, unit],
+                    )?;
+                }
+                Action::Release => {
+                    transaction.execute(
+                        "UPDATE units SET phase='closed',closed=?1 WHERE id=?2",
+                        params![db(now)?, unit],
+                    )?;
+                    transaction
+                        .execute("DELETE FROM unit_reservations WHERE unit_id=?1", [unit])?;
+                    transaction.execute("DELETE FROM launch_roots WHERE launch_id=(SELECT launch_id FROM units WHERE id=?1)", [unit])?;
+                }
+                Action::Forget(_) => return Err(Error::InvalidRequest("action")),
+            }
+            changed(transaction, unit, now)?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<Reply> {
+    if let Request::Read(unit) = request {
+        return Ok(Reply::State(state(connection, &unit)?));
+    }
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let reply = match request {
+        Request::Mutate(mutation) => {
+            let payload = serde_json::to_vec(&(
+                &mutation.command,
+                &mutation.payload,
+                mutation.key.issued_at,
+            ))?;
+            let (generation, policy): (String, u64) = transaction.query_row(
+                "SELECT generation,policy_revision FROM meta WHERE singleton=1",
+                [],
+                |row| Ok((row.get(0)?, unsigned(row, 1)?)),
+            )?;
+            if generation != mutation.generation {
+                return Err(Error::IdempotencyConflict("generation"));
+            }
+            if policy != mutation.authorization.policy_revision {
+                return Err(Error::RevisionChanged);
+            }
+            let saved: Option<(String,String,String,String,Option<String>)> = transaction.query_row("SELECT id,principal_key,payload_hash,phase,result FROM operations WHERE generation=?1 AND request_key=?2", params![generation,mutation.key.random], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?))).optional()?;
+            if let Some((operation, principal, digest, phase, result)) = saved {
+                if principal != mutation.authorization.principal_key || digest != hash(&payload) {
+                    return Err(Error::IdempotencyConflict("payload_or_principal"));
+                }
+                if phase != "succeeded" {
+                    return Err(Error::InvalidRequest("session_outcome_unknown"));
+                }
+                let result: Value = serde_json::from_str(&result.ok_or(Error::Closed)?)?;
+                return Ok(Reply::Complete {
+                    operation,
+                    result: result["result"].clone(),
+                });
+            }
+            mutation.key.validate(now)?;
+            if payload.len() > 1024 * 1024 {
+                return Err(Error::StoreBusy);
+            }
+            if let Some(id) = &mutation.unit {
+                let unit = super::store::snapshot(&transaction)?
+                    .units
+                    .into_iter()
+                    .find(|unit| &unit.id == id && unit.closed.is_none())
+                    .ok_or(Error::NotFound)?;
+                super::move_hooks::require_available(&transaction, id)?;
+                if unit.revision != mutation.revision
+                    || !matches!(unit.phase.as_str(), "live" | "stopped")
+                {
+                    return Err(Error::RevisionChanged);
+                }
+                let pending: bool = transaction.query_row("SELECT EXISTS(SELECT 1 FROM unit_session_intents i JOIN operations o ON o.id=i.operation WHERE i.unit=?1 AND o.phase<>'succeeded')", [id], |row| row.get(0))?;
+                if pending {
+                    return Err(Error::InvalidRequest("session_outcome_unknown"));
+                }
+            }
+            match &mutation.action {
+                Action::Rename { name, .. } => {
+                    if !valid_name(name) {
+                        return Err(Error::InvalidRequest("unit"));
+                    }
+                    let exists: bool = transaction.query_row("SELECT EXISTS(SELECT 1 FROM units WHERE name=?1 AND closed IS NULL AND id<>?2)", params![name,mutation.unit], |row| row.get(0))?;
+                    if exists {
+                        return Err(Error::InvalidRequest("unit_exists"));
+                    }
+                }
+                Action::Release => {
+                    if !state(
+                        &transaction,
+                        mutation.unit.as_deref().ok_or(Error::NotFound)?,
+                    )?
+                    .in_place
+                    {
+                        return Err(Error::InvalidRequest("not_adoptable"));
+                    }
+                }
+                Action::Forget(id) => {
+                    let exists: bool = transaction.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM unit_history WHERE id=?1)",
+                        [id],
+                        |row| row.get(0),
+                    )?;
+                    if !exists {
+                        return Err(Error::NotFound);
+                    }
+                }
+                Action::Auto(_) => {}
+            }
+            if mutation.dry_run {
+                return Ok(Reply::Validated);
+            }
+            let operation = format!("op-{}", random_hex(16)?);
+            transaction.execute("INSERT INTO operations(generation,id,request_key,issued_at,principal_key,payload_hash,payload,kind,phase,outcome,revision,result,created_at,updated_at,policy_revision) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,'running','unknown',1,NULL,?9,?9,?10)", params![generation,operation,mutation.key.random,db(mutation.key.issued_at)?,mutation.authorization.principal_key,hash(&payload),payload,mutation.command,db(now)?,db(policy)?])?;
+            transaction.execute(
+                "UPDATE meta SET clock_floor=max(clock_floor,?1) WHERE singleton=1",
+                [db(now)?],
+            )?;
+            if matches!(mutation.action, Action::Auto(_) | Action::Forget(_)) {
+                let result = match &mutation.action {
+                    Action::Auto(enabled) => {
+                        serde_json::json!({"unit":mutation.payload["arguments"]["target"],"auto":enabled})
+                    }
+                    Action::Forget(id) => serde_json::json!({"forgotten":id}),
+                    _ => return Err(Error::Closed),
+                };
+                apply_action(&transaction, mutation.unit.as_deref(), mutation.action, now)?;
+                transaction.execute("UPDATE operations SET phase='succeeded',outcome='succeeded',result=?1 WHERE id=?2", params![serde_json::json!({"command":mutation.command,"result":result}).to_string(),operation])?;
+                Reply::Complete { operation, result }
+            } else {
+                transaction.execute(
+                    "INSERT INTO unit_session_intents VALUES(?1,?2,?3,?4)",
+                    params![
+                        operation,
+                        mutation.unit,
+                        db(mutation.revision)?,
+                        serde_json::to_string(&mutation.action)?
+                    ],
+                )?;
+                Reply::Intent(operation)
+            }
+        }
+        Request::Finish { operation, result } => {
+            let (unit,revision,action,command):(String,u64,String,String) = transaction.query_row("SELECT i.unit,i.revision,i.action,o.kind FROM unit_session_intents i JOIN operations o ON o.id=i.operation WHERE operation=?1 AND o.phase='running'", [&operation], |row| Ok((row.get(0)?,unsigned(row,1)?,row.get(2)?,row.get(3)?)))?;
+            let current: u64 = transaction.query_row(
+                "SELECT revision FROM units WHERE id=?1",
+                [&unit],
+                |row| unsigned(row, 0),
+            )?;
+            if revision != current {
+                return Err(Error::RevisionChanged);
+            }
+            apply_action(
+                &transaction,
+                Some(&unit),
+                serde_json::from_str(&action)?,
+                now,
+            )?;
+            transaction.execute("UPDATE operations SET phase='succeeded',outcome='succeeded',result=?1,updated_at=?2,revision=revision+1 WHERE id=?3", params![serde_json::json!({"command":command,"result":result}).to_string(),db(now)?,operation])?;
+            Reply::Complete { operation, result }
+        }
+        Request::Read(_) => return Err(Error::Closed),
+    };
+    transaction.commit()?;
+    Ok(reply)
+}

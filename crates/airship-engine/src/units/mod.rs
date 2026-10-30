@@ -1,5 +1,6 @@
 mod launch;
 pub mod move_hooks;
+pub mod session_ops;
 pub mod step_exec;
 pub mod steps;
 pub(crate) mod store;
@@ -127,6 +128,7 @@ pub enum SessionEvidence {
 
 #[derive(Clone, Debug)]
 pub enum Request {
+    Session(Box<session_ops::Request>),
     Runner(Box<steps::Request>),
     Replay {
         authorization: Authorization,
@@ -226,6 +228,7 @@ pub struct History {
 
 #[derive(Clone, Debug)]
 pub enum Reply {
+    Session(session_ops::Reply),
     Runner(Option<steps::Step>),
     Missing,
     StopEvidence(Value),
@@ -293,6 +296,7 @@ pub async fn request(writer: &storage::Writer, request: Request) -> storage::Res
 impl Request {
     pub(crate) fn changes_state(&self) -> bool {
         match self {
+            Self::Session(request) => request.changes_state(),
             Self::Runner(request) => request.changes_state(),
             Self::Read
             | Self::ReadStopEvidence { .. }
@@ -305,6 +309,7 @@ impl Request {
     }
     pub(crate) fn bytes(&self) -> storage::Result<usize> {
         Ok(match self {
+            Self::Session(request) => request.bytes()?,
             Self::Runner(request) => request.bytes()?,
             Self::Begin(request) => {
                 serde_json::to_vec(&request.payload)?.len()

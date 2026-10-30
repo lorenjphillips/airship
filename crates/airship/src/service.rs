@@ -12,6 +12,7 @@ mod observations;
 mod repo_cmds;
 mod runtime_cmds;
 mod server_cmds;
+mod session_cmds;
 mod terminal;
 mod units;
 use crate::async_util::{
@@ -1148,6 +1149,10 @@ async fn dispatch_secret(
             | CommandId::Stop
             | CommandId::Restart
             | CommandId::Close
+            | CommandId::Rename
+            | CommandId::Auto
+            | CommandId::Release
+            | CommandId::HistoryForget
             | CommandId::Hook
             | CommandId::Set
             | CommandId::ProvidersAdd
@@ -1226,6 +1231,12 @@ async fn dispatch_secret(
     }
     if invocation.command == CommandId::Init {
         return install::dispatch(service, caller, invocation).await;
+    }
+    if matches!(
+        invocation.command,
+        CommandId::Rename | CommandId::Auto | CommandId::Release | CommandId::HistoryForget
+    ) {
+        return session_cmds::dispatch(service, caller, invocation, key).await;
     }
     if matches!(
         invocation.command,
