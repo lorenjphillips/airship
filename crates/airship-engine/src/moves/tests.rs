@@ -2184,3 +2184,38 @@ fn destination_contact_fences_unknown_continuation_without_replaying_it() -> Tes
     );
     Ok(())
 }
+
+#[test]
+fn returning_unknown_start_requires_reconciliation_before_any_launch_recovery() -> TestResult {
+    let (mut source, mut destination) = rollback_hosts(6)?;
+    exchange_rollback_hosts(&mut source, &mut destination)?;
+    let start = cutover_step(&destination, 6)?;
+    intent(&mut destination, &start)?;
+    assert_eq!(
+        record(&destination, Role::Destination)?.state,
+        State::Prepared
+    );
+    assert!(
+        record(&destination, Role::Destination)?
+            .destination_launch
+            .is_some()
+    );
+    force_rollback(&mut source)?;
+    exchange_rollback_hosts(&mut source, &mut destination)?;
+    assert!(rollback::quarantined(&record(
+        &destination,
+        Role::Destination
+    )?));
+    assert!(record(&source, Role::Source)?.report["reconciliation"]["decision"].is_string());
+    assert!(
+        resolve(
+            &mut destination,
+            &start,
+            Outcome::Completed,
+            start.evidence.clone()
+        )
+        .is_err()
+    );
+    assert!(intent(&mut destination, &start).is_err());
+    Ok(())
+}

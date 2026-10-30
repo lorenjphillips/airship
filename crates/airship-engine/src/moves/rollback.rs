@@ -68,7 +68,9 @@ pub(super) fn observe(
         if matches!(
             incoming.state,
             State::Starting | State::Verified | State::Live | State::Committed
-        ) {
+        ) || incoming.destination_launch.is_some()
+            && !matches!(incoming.state, State::Aborted | State::Expired)
+        {
             let id = format!("d-{}", crate::operations::random_hex(6)?);
             let question = format!(
                 "{} runs on both {} (forced rollback) and {}. Keep which?",
