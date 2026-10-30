@@ -1,9 +1,9 @@
 #[path = "callbacks.rs"]
 mod callbacks;
-#[path = "runners.rs"]
-mod runners;
 #[path = "unit_recovery.rs"]
 mod recovery;
+#[path = "runners.rs"]
+mod runners;
 #[path = "unit_sessions.rs"]
 mod sessions;
 use crate::safety::{Fixture, OwnedChild};
