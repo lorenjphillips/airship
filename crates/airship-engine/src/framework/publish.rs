@@ -186,7 +186,18 @@ fn copy_entries(
                 let entry = framework
                     .entry_point(&child)?
                     .ok_or_else(|| Failure::invalid("skill directory is missing"))?;
-                let destination = format!("assets/{}", crate::operations::hash(child.as_bytes()));
+                let destination = if framework.chain.len() == 1 {
+                    entry
+                        .path
+                        .strip_prefix(&entry.directory)
+                        .ok()
+                        .and_then(Path::to_str)
+                        .filter(|path| relative(Path::new(path)))
+                        .map(String::from)
+                        .ok_or_else(|| Failure::invalid("skill directory escapes framework"))?
+                } else {
+                    format!("assets/{}", crate::operations::hash(child.as_bytes()))
+                };
                 let assets = if entry.path.is_dir() {
                     tree(&entry.path)?
                 } else {
@@ -247,16 +258,36 @@ fn copy_entries(
                             .path
                             .parent()
                             .ok_or_else(|| Failure::invalid("framework asset has no parent"))?;
-                        let prefix = format!(
-                            "assets/{}",
-                            crate::operations::hash(parent.as_os_str().as_encoded_bytes())
-                        );
+                        let prefix = if framework.chain.len() == 1 {
+                            parent
+                                .strip_prefix(&entry.directory)
+                                .ok()
+                                .and_then(Path::to_str)
+                                .map(String::from)
+                                .ok_or_else(|| {
+                                    Failure::invalid("framework asset escapes declaring directory")
+                                })?
+                        } else {
+                            let namespace = format!(
+                                "assets/{}",
+                                crate::operations::hash(parent.as_os_str().as_encoded_bytes())
+                            );
+                            if parent.file_name().is_some_and(|name| name == "bin") {
+                                format!("{namespace}/bin")
+                            } else {
+                                namespace
+                            }
+                        };
                         let basename = entry
                             .path
                             .file_name()
                             .and_then(|name| name.to_str())
                             .ok_or_else(|| Failure::invalid("framework asset has no filename"))?;
-                        destination = format!("{prefix}/{basename}");
+                        destination = if prefix.is_empty() {
+                            basename.to_owned()
+                        } else {
+                            format!("{prefix}/{basename}")
+                        };
                         let bytes = framework
                             .repo_assets
                             .get(&entry.path)
@@ -333,6 +364,7 @@ pub fn scaffold(
             .filter(|path| used.contains(path.as_str()))
             .filter_map(|path| {
                 path.rsplit_once('/')
+                    .filter(|(parent, _)| *parent == "bin" || parent.ends_with("/bin"))
                     .map(|(parent, _)| format!("{parent}/"))
             })
             .collect();
@@ -344,7 +376,7 @@ pub fn scaffold(
                     .skip(1)
                     .filter(|parent| parent.components().count() >= 2)
                     .filter_map(Path::to_str)
-                    .any(|parent| used.contains(parent))
+                    .any(|parent| used.contains(&format!("\"{parent}\"")))
         });
     }
     files.insert(

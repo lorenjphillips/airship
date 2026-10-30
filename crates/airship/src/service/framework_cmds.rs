@@ -531,6 +531,9 @@ mod tests {
         assert_eq!(manifest["extends"], "default");
         assert!(manifest["roles"]["build"]["run"].is_string());
         assert!(!directory.path.exists());
+        assert!(directory.files.contains_key("brief/20-pipeline.md"));
+        assert!(directory.files.contains_key("prompts/build.md"));
+        assert!(!directory.files.contains_key("prompts/review.md"));
         assert!(
             directory
                 .files
