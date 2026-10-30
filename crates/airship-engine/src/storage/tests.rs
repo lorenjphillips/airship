@@ -860,3 +860,28 @@ fn configured_decision_caps_reject_before_any_rows_change() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn writer_admission_byte_pressure_rejects_then_recovers() -> TestResult {
+    let fixture = Fixture::new()?;
+    let writer = fixture.writer()?;
+    writer
+        .pending_bytes
+        .store(8 * 1024 * 1024, Ordering::Relaxed);
+    assert!(matches!(
+        run(writer.submit(DbRequest::ReadStatus))?,
+        Err(Error::StoreBusy)
+    ));
+    writer.pending_bytes.store(0, Ordering::Relaxed);
+    assert_eq!(status(&writer)?.cursor.seq, 0);
+    let mut oversized = request(&status(&writer)?.cursor.generation, fixture.clock.now())?;
+    if let Asker::External { caller_host, .. } = &mut oversized.input.asker {
+        *caller_host = "x".repeat(1024 * 1024);
+    }
+    assert!(matches!(
+        run(writer.submit(DbRequest::CreateDecision(oversized)))?,
+        Err(Error::InvalidRequest("payload"))
+    ));
+    assert_eq!(status(&writer)?.cursor.seq, 0);
+    Ok(())
+}

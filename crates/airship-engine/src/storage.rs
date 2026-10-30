@@ -5,7 +5,7 @@ use crate::paths::{OwnerLock, Paths};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use std::fmt;
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Weak, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -123,11 +123,72 @@ type Reply = oneshot::Sender<Result<DbReply>>;
 struct Envelope {
     request: DbRequest,
     reply: Reply,
+    charge: RequestCharge,
+}
+
+struct RequestCharge {
+    bytes: usize,
+    pending: Arc<AtomicUsize>,
+}
+
+impl RequestCharge {
+    fn reserve(request: &DbRequest, pending: &Arc<AtomicUsize>) -> Result<Self> {
+        let authorization_bytes = |authorization: &Authorization| {
+            authorization.principal_key.len()
+                + authorization.asker_key.len()
+                + match &authorization.inspect {
+                    crate::operations::InspectionScope::Unit(unit) => unit.len(),
+                    _ => 0,
+                }
+        };
+        let bytes = 1024
+            + match request {
+                DbRequest::CreateDecision(request) => {
+                    let payload = serde_json::to_vec(&request.input)?;
+                    if payload.len() > 1024 * 1024 {
+                        return Err(Error::InvalidRequest("payload"));
+                    }
+                    payload.len()
+                        + authorization_bytes(&request.authorization)
+                        + request.generation.len()
+                        + request.key.random.len()
+                }
+                DbRequest::LookupOperation {
+                    authorization,
+                    operation_id,
+                } => authorization_bytes(authorization) + operation_id.len(),
+                DbRequest::SnapshotAndSubscribe {
+                    authorization,
+                    cursor,
+                } => {
+                    authorization_bytes(authorization)
+                        + cursor.as_ref().map_or(0, |cursor| cursor.generation.len())
+                }
+                DbRequest::ReadStatus | DbRequest::Maintain | DbRequest::RotateGeneration => 0,
+            };
+        pending
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+                current
+                    .checked_add(bytes)
+                    .filter(|total| *total <= 8 * 1024 * 1024)
+            })
+            .map_err(|_| Error::StoreBusy)?;
+        Ok(Self {
+            bytes,
+            pending: pending.clone(),
+        })
+    }
+}
+impl Drop for RequestCharge {
+    fn drop(&mut self) {
+        self.pending.fetch_sub(self.bytes, Ordering::Relaxed);
+    }
 }
 
 pub struct Writer {
     sender: Option<mpsc::SyncSender<Envelope>>,
     thread: Option<JoinHandle<()>>,
+    pending_bytes: Arc<AtomicUsize>,
 }
 
 impl Writer {
@@ -161,6 +222,7 @@ impl Writer {
             Ok(()) => Ok(Self {
                 sender: Some(sender),
                 thread: Some(thread),
+                pending_bytes: Arc::new(AtomicUsize::new(0)),
             }),
             Err(error) => {
                 let _ = thread.join();
@@ -170,11 +232,16 @@ impl Writer {
     }
 
     pub async fn submit(&self, request: DbRequest) -> Result<DbReply> {
+        let charge = RequestCharge::reserve(&request, &self.pending_bytes)?;
         let (reply, receiver) = oneshot::channel();
         self.sender
             .as_ref()
             .ok_or(Error::Closed)?
-            .try_send(Envelope { request, reply })
+            .try_send(Envelope {
+                request,
+                reply,
+                charge,
+            })
             .map_err(|error| match error {
                 mpsc::TrySendError::Full(_) => Error::StoreBusy,
                 mpsc::TrySendError::Disconnected(_) => Error::Closed,
@@ -441,7 +508,12 @@ impl Database {
     }
 
     fn handle(&mut self, envelope: Envelope) {
-        let Envelope { request, reply } = envelope;
+        let Envelope {
+            request,
+            reply,
+            charge,
+        } = envelope;
+        drop(charge);
         let reader = &self.readers[self.reader_index];
         self.reader_index = (self.reader_index + 1) % self.readers.len();
         match request {
@@ -547,6 +619,9 @@ impl Database {
             request.expected_policy_revision,
             request.key.issued_at,
         ))?;
+        if canonical.len() > 1024 * 1024 {
+            return Err(Error::InvalidRequest("payload"));
+        }
         let payload_hash = hash(&canonical);
         let transaction = self
             .connection
