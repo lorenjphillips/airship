@@ -4,6 +4,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use storage::{Error, Result, db, optional_unsigned, unsigned};
 
 pub const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS unit_job_origins(operation TEXT PRIMARY KEY REFERENCES operations(id),phase TEXT NOT NULL,prior_operation TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS unit_session_bindings(launch TEXT PRIMARY KEY REFERENCES unit_launches(id),session TEXT NOT NULL,evidence TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS unit_launch_specs(launch TEXT PRIMARY KEY REFERENCES unit_launches(id),spec TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS runner_steps(unit TEXT NOT NULL REFERENCES units(id),key TEXT NOT NULL,revision INTEGER NOT NULL,launch TEXT NOT NULL REFERENCES unit_launches(id),unfinished INTEGER NOT NULL,payload TEXT NOT NULL,created_at INTEGER NOT NULL,PRIMARY KEY(unit,key,revision));
@@ -245,6 +246,12 @@ fn replay(
         if principal != authorization.principal_key || digest != hash(payload) {
             return Err(Error::IdempotencyConflict("payload_or_principal"));
         }
+        if phase == "failed" {
+            return Err(Error::IdempotencyConflict("not_attempted"));
+        }
+        if phase == "cancelled" {
+            return Err(Error::IdempotencyConflict("key_expired"));
+        }
         if let Some(result) = result.filter(|_| phase == "succeeded") {
             let stored: Value = serde_json::from_str(&result)?;
             return Ok(Reply::Complete {
@@ -315,6 +322,10 @@ fn begin(connection: &mut Connection, request: Begin, now: u64) -> Result<Reply>
         return Err(Error::StoreBusy);
     }
     let mut rows = units(&transaction)?;
+    let prior = rows
+        .iter()
+        .find(|unit| unit.name == request.name && unit.closed.is_none())
+        .map(|unit| (unit.phase.clone(), unit.operation_id.clone()));
     let operation_id = format!("op-{}", random_hex(16)?);
     let unit = if request.command == "start" {
         if rows
@@ -383,7 +394,7 @@ fn begin(connection: &mut Connection, request: Begin, now: u64) -> Result<Reply>
         return Ok(Reply::Validated);
     }
     transaction.execute(
-        "UPDATE meta SET clock_floor=?1 WHERE singleton=1",
+        "UPDATE meta SET clock_floor=max(clock_floor,?1) WHERE singleton=1",
         [db(now)?],
     )?;
     transaction.execute("INSERT INTO operations(generation,id,request_key,issued_at,principal_key,payload_hash,payload,kind,phase,outcome,revision,result,created_at,updated_at,policy_revision) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,'accepted','unknown',1,NULL,?9,?9,?10)", params![generation,operation_id,request.key.random,db(request.key.issued_at)?,request.authorization.principal_key,hash(&payload),payload,request.command,db(now)?,db(policy)?])?;
@@ -401,6 +412,10 @@ fn begin(connection: &mut Connection, request: Begin, now: u64) -> Result<Reply>
             job_spec = *spec.clone();
         }
     }
+    if request.command == "restart" {
+        job_spec.launch.resume_id = unit.pane.as_ref().and(unit.session_id.clone());
+        job_spec.launch.session_id = unit.session_id.clone();
+    }
     transaction.execute(
         "INSERT INTO unit_jobs VALUES(?1,?2,?3,?4,?5,'accepted')",
         params![
@@ -411,6 +426,12 @@ fn begin(connection: &mut Connection, request: Begin, now: u64) -> Result<Reply>
             serde_json::to_string(&job_spec)?
         ],
     )?;
+    if let Some((phase, prior_operation)) = prior {
+        transaction.execute(
+            "INSERT INTO unit_job_origins VALUES(?1,?2,?3)",
+            params![operation_id, phase, prior_operation],
+        )?;
+    }
     if request.command == "start" {
         transaction.execute(
             "INSERT INTO units VALUES(?1,?2,?3,?4,?5,?6,NULL,?7,NULL,1,?8,NULL,?9)",
@@ -533,10 +554,44 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
     }
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     transaction.execute(
-        "UPDATE meta SET clock_floor=?1 WHERE singleton=1",
+        "UPDATE meta SET clock_floor=max(clock_floor,?1) WHERE singleton=1",
         [db(now)?],
     )?;
     match request {
+        Request::NotAttempted {unit,launch,revision,client} => {
+            let saved=units(&transaction)?.into_iter().find(|row|row.id==unit && row.launch_id==launch && row.revision==revision && row.pane.is_none() && row.closed.is_none() && matches!(row.phase.as_str(),"launch_intent"|"launch_unknown")).ok_or(Error::RevisionChanged)?;
+            let valid:bool=transaction.query_row("SELECT EXISTS(SELECT 1 FROM unit_launches WHERE id=?1 AND unit_id=?2 AND client_pid=?3 AND client_start=?4 AND client_boot=?5 AND client_uid=?6 AND root_launch IS NULL AND phase='client')",params![launch,unit,client.pid,client.native_start,client.boot_id,client.uid],|row|row.get(0))?;
+            if !valid || client.unit_id!=unit || client.launch_id!=launch {return Err(Error::RevisionChanged);}
+            transaction.execute("UPDATE unit_launches SET phase='not_attempted' WHERE id=?1",[&launch])?;
+            transaction.execute("UPDATE units SET phase='stopped',revision=revision+1,diagnostic='Launch was not attempted' WHERE id=?1",[&unit])?;
+            transaction.execute("DELETE FROM unit_reservations WHERE unit_id=?1",[&unit])?;
+            transaction.execute("UPDATE unit_jobs SET phase='finished' WHERE operation=?1",[&saved.operation_id])?;
+            transaction.execute("UPDATE operations SET phase='failed',outcome='not_attempted',revision=revision+1,updated_at=?1 WHERE id=?2",params![db(now)?,saved.operation_id])?;
+            event(&transaction,&unit,"not_attempted",now)?;
+        }
+        Request::ExpireAccepted => {
+            let floor:u64=transaction.query_row("SELECT clock_floor FROM meta WHERE singleton=1",[],|row|unsigned(row,0))?;
+            let effective=now.max(floor);
+            let mut statement=transaction.prepare("SELECT j.operation,j.unit,j.command,j.launch FROM unit_jobs j JOIN operations o ON o.id=j.operation WHERE j.phase='accepted' AND o.phase='accepted' AND o.issued_at<?1 LIMIT 1024")?;
+            let candidates=statement.query_map([db(effective.saturating_sub(86400))?],|row|Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,String>(2)?,row.get::<_,String>(3)?)))?.collect::<std::result::Result<Vec<_>,_>>()?;
+            drop(statement);
+            for (operation,unit,command,launch) in candidates {
+                let safe: bool=transaction.query_row("SELECT NOT EXISTS(SELECT 1 FROM unit_launches WHERE id=?1 AND (client_pid IS NOT NULL OR root_launch IS NOT NULL OR phase<>'intent'))",[&launch],|row|row.get(0))?;
+                if !safe {continue;}
+                if command=="start" {
+                    if transaction.execute("UPDATE units SET phase='closed',closed=?1,revision=revision+1,diagnostic='Acceptance expired before effects' WHERE id=?2 AND operation_id=?3 AND phase='launch_intent'",params![db(effective)?,unit,operation])?!=1 {continue;}
+                    transaction.execute("DELETE FROM unit_reservations WHERE unit_id=?1",[&unit])?;
+                } else {
+                    let prior:Option<(String,String)>=transaction.query_row("SELECT phase,prior_operation FROM unit_job_origins WHERE operation=?1",[&operation],|row|Ok((row.get(0)?,row.get(1)?))).optional()?;
+                    let Some((phase,prior_operation))=prior else {continue;};
+                    if transaction.execute("UPDATE units SET phase=?1,operation_id=?2,revision=revision+1,diagnostic=NULL WHERE id=?3 AND operation_id=?4 AND phase IN ('stop_intent','restart_intent')",params![phase,prior_operation,unit,operation])?!=1 {continue;}
+                    if phase=="stopped" {transaction.execute("DELETE FROM unit_reservations WHERE unit_id=?1",[&unit])?;}
+                }
+                transaction.execute("UPDATE unit_jobs SET phase='cancelled' WHERE operation=?1 AND phase='accepted'",[&operation])?;
+                transaction.execute("UPDATE operations SET phase='cancelled',outcome='not_attempted',revision=revision+1,updated_at=?1 WHERE id=?2",params![db(effective)?,operation])?;
+                event(&transaction,&unit,"acceptance_expired",effective)?;
+            }
+        }
         Request::BindSession {unit,launch,revision,expected,session,runtime,pane,root,evidence} => {
             let saved=units(&transaction)?.into_iter().find(|row|row.id==unit && row.launch_id==launch && row.revision==revision && row.session_id==expected && row.spec.runtime==runtime && row.pane.as_deref()==Some(pane.as_str()) && row.phase=="live" && row.closed.is_none()).ok_or(Error::RevisionChanged)?;
             let valid = match &evidence {
@@ -609,7 +664,7 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
                         && row.closed.is_none()
                 })
                 .ok_or(Error::RevisionChanged)?;
-            transaction.execute("INSERT INTO unit_launches(id,unit_id,previous,phase,created_at,operation_id) VALUES(?1,?2,?3,'intent',?4,?5)",params![launch,unit,saved.launch_id,db(now)?,operation])?;
+            transaction.execute("INSERT INTO unit_launches(id,unit_id,previous,phase,created_at,operation_id) VALUES(?1,?2,?3,'intent',?4,?5)",params![launch,unit,if saved.pane.is_none(){None}else{Some(&saved.launch_id)},db(now)?,operation])?;
             transaction.execute(
                 "INSERT OR IGNORE INTO unit_reservations VALUES(?1,?2,?3)",
                 params![unit, saved.spec.weight, db(now)?],

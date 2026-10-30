@@ -131,6 +131,13 @@ pub enum Request {
         command: String,
         payload: Value,
     },
+    NotAttempted {
+        unit: String,
+        launch: String,
+        revision: u64,
+        client: LaunchRoot,
+    },
+    ExpireAccepted,
     BindSession {
         unit: String,
         launch: String,
@@ -300,13 +307,19 @@ impl Request {
                     + serde_json::to_vec(&request.spec)?.len()
                     + 4096
             }
-            Self::Read | Self::VerificationRoots => 0,
+            Self::Read | Self::VerificationRoots | Self::ExpireAccepted => 0,
             Self::ReadStopEvidence { launch } => launch.len(),
             Self::StopEvidence { launch, evidence } => {
                 launch.len() + serde_json::to_vec(evidence)?.len()
             }
             Self::Replay { payload, .. } => serde_json::to_vec(payload)?.len() + 4096,
             Self::JobResult { operation } => operation.len(),
+            Self::NotAttempted {
+                unit,
+                launch,
+                client,
+                ..
+            } => unit.len() + launch.len() + serde_json::to_vec(client)?.len(),
             Self::BindSession {
                 unit,
                 launch,

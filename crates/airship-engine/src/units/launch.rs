@@ -543,7 +543,23 @@ impl Launcher {
         Ok(())
     }
 
+    fn unattempted(&self, unit: &Unit) -> storage::Result<bool> {
+        let Reply::Snapshot(snapshot) = self.request(Request::Read)? else {
+            return Err(storage::Error::Closed);
+        };
+        Ok(matches!(
+            unit.phase.as_str(),
+            "stopped" | "stop_intent" | "restart_intent"
+        ) && unit.pane.is_none()
+            && snapshot
+                .launches
+                .iter()
+                .any(|launch| launch.id == unit.launch_id && launch.phase == "not_attempted"))
+    }
     pub fn stop(&self, unit: &Unit) -> storage::Result<()> {
+        if self.unattempted(unit)? {
+            return self.mark(unit, "stopped", None);
+        }
         let outcome = (|| {
             let pane_id = unit
                 .pane
@@ -609,6 +625,9 @@ impl Launcher {
         outcome
     }
     pub fn close(&self, unit: &Unit) -> storage::Result<()> {
+        if self.unattempted(unit)? {
+            return self.mark(unit, "closed", None);
+        }
         let panes = self.server.read().panes().map_err(failure)?;
         let sessions = self.server.read().sessions().map_err(failure)?;
         if !panes
@@ -658,6 +677,40 @@ impl Launcher {
             .map_err(failure)?;
         self.mark(unit, "closed", None)
     }
+    fn prove_not_attempted(&self, unit: &Unit, launch: &Launch) -> storage::Result<bool> {
+        if unit.pane.is_some() || launch.root.is_some() || launch.phase != "client" {
+            return Ok(false);
+        }
+        let Some(client) = &launch.client else {
+            return Ok(false);
+        };
+        let identity = client.managed()?.process;
+        let absent = || -> storage::Result<bool> {
+            let panes = self.server.read().panes().map_err(failure)?;
+            let sessions = self.server.read().sessions().map_err(failure)?;
+            Ok(!panes
+                .iter()
+                .any(|pane| pane.session == unit.name || pane.launch == unit.launch_id)
+                && !sessions.iter().any(|session| session.name == unit.name))
+        };
+        if !absent()? {
+            return Ok(false);
+        }
+        let dead = match NativeProcessInspector.inspect(identity.pid) {
+            Ok(current) => current.identity != identity,
+            Err(error) => error.kind() == io::ErrorKind::NotFound,
+        };
+        if !dead || !absent()? {
+            return Ok(false);
+        }
+        self.request(Request::NotAttempted {
+            unit: unit.id.clone(),
+            launch: unit.launch_id.clone(),
+            revision: unit.revision,
+            client: client.clone(),
+        })?;
+        Ok(true)
+    }
     pub fn reconcile(&self) -> storage::Result<()> {
         let Reply::Snapshot(snapshot) = self.request(Request::Read)? else {
             return Err(storage::Error::Closed);
@@ -680,6 +733,9 @@ impl Launcher {
                 job.operation == unit.operation_id
                     && !["dispatching", "unknown", "finished"].contains(&job.phase.as_str())
             }) {
+                continue;
+            }
+            if self.prove_not_attempted(unit, launch).unwrap_or(false) {
                 continue;
             }
             let result = (|| {

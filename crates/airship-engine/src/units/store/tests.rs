@@ -637,3 +637,216 @@ fn runner_steps_preserve_session_and_fence_launch_key_and_completion() -> Result
     std::fs::remove_file(path)?;
     Ok(())
 }
+
+#[test]
+fn expired_inert_jobs_release_capacity_and_cannot_be_armed_or_replayed() -> Result<()> {
+    let mut connection = database()?;
+    let request = begin_request("inert")?;
+    apply(
+        &mut connection,
+        Request::Begin(Box::new(request.clone())),
+        1000,
+    )?;
+    apply(&mut connection, Request::ExpireAccepted, 87400)?;
+    assert_eq!(snapshot(&connection)?.jobs[0].phase, "accepted");
+    apply(&mut connection, Request::ExpireAccepted, 87401)?;
+    let saved = snapshot(&connection)?;
+    assert_eq!(saved.jobs[0].phase, "cancelled");
+    assert_eq!(saved.units[0].phase, "closed");
+    let count: u64 = connection.query_row("SELECT count(*) FROM unit_reservations", [], |row| {
+        unsigned(row, 0)
+    })?;
+    assert_eq!(count, 0);
+    assert!(matches!(
+        apply(
+            &mut connection,
+            Request::JobPhase {
+                operation: saved.jobs[0].operation.clone(),
+                from: "accepted".into(),
+                phase: "ready".into()
+            },
+            87402
+        ),
+        Err(Error::RevisionChanged)
+    ));
+    assert!(matches!(
+        apply(&mut connection, Request::Begin(Box::new(request)), 87403),
+        Err(Error::IdempotencyConflict("key_expired"))
+    ));
+    apply(&mut connection, Request::ExpireAccepted, 1001)?;
+    let floor: u64 = connection.query_row(
+        "SELECT clock_floor FROM meta WHERE singleton=1",
+        [],
+        |row| unsigned(row, 0),
+    )?;
+    assert_eq!(floor, 87401);
+    Ok(())
+}
+
+#[test]
+fn accepted_lifecycle_expiry_restores_live_or_stopped_and_never_cancels_ready() -> Result<()> {
+    for initial in ["live", "stopped"] {
+        for command in ["stop", "close", "restart"] {
+            let mut connection = database()?;
+            let unit = live(&mut connection, "lifecycle")?;
+            if initial == "stopped" {
+                apply(
+                    &mut connection,
+                    Request::Transition {
+                        unit: unit.id.clone(),
+                        operation: unit.operation_id.clone(),
+                        phase: "stopped".into(),
+                        diagnostic: None,
+                    },
+                    1001,
+                )?;
+            }
+            let mut request = begin_request("lifecycle")?;
+            request.command = command.into();
+            let Reply::Accepted { unit: admitted, .. } =
+                apply(&mut connection, Request::Begin(Box::new(request)), 1002)?
+            else {
+                return Err(Error::Closed);
+            };
+            apply(&mut connection, Request::ExpireAccepted, 87401)?;
+            let saved = snapshot(&connection)?;
+            assert_eq!(saved.units[0].phase, initial, "{initial} {command}");
+            assert_eq!(saved.units[0].operation_id, unit.operation_id);
+            let count: u64 =
+                connection.query_row("SELECT count(*) FROM unit_reservations", [], |row| {
+                    unsigned(row, 0)
+                })?;
+            assert_eq!(count, u64::from(initial == "live"));
+            let mut request = begin_request("lifecycle")?;
+            request.command = command.into();
+            request.key = RequestKey::generate(87401)?;
+            let Reply::Accepted { unit: next, .. } =
+                apply(&mut connection, Request::Begin(Box::new(request)), 87401)?
+            else {
+                return Err(Error::Closed);
+            };
+            apply(
+                &mut connection,
+                Request::JobPhase {
+                    operation: next.operation_id.clone(),
+                    from: "accepted".into(),
+                    phase: "ready".into(),
+                },
+                87401,
+            )?;
+            apply(&mut connection, Request::ExpireAccepted, 173802)?;
+            let saved = snapshot(&connection)?;
+            assert_eq!(
+                saved
+                    .jobs
+                    .iter()
+                    .find(|job| job.operation == next.operation_id)
+                    .ok_or(Error::NotFound)?
+                    .phase,
+                "ready"
+            );
+            assert_eq!(
+                saved
+                    .jobs
+                    .iter()
+                    .find(|job| job.operation == admitted.operation_id)
+                    .ok_or(Error::NotFound)?
+                    .phase,
+                "cancelled"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn not_attempted_requires_recorded_client_and_fences_stale_proofs() -> Result<()> {
+    let mut connection = database()?;
+    let Reply::Accepted { unit, .. } = apply(
+        &mut connection,
+        Request::Begin(Box::new(begin_request("unattempted")?)),
+        1000,
+    )?
+    else {
+        return Err(Error::Closed);
+    };
+    let client = LaunchRoot {
+        unit_id: unit.id.clone(),
+        launch_id: unit.launch_id.clone(),
+        pid: 42,
+        native_start: "ticks:100".into(),
+        boot_id: "fixture-boot".into(),
+        uid: 1000,
+        gid: 1000,
+        capabilities: None,
+        oneshot: false,
+        read_only: false,
+        created_at: 1000,
+    };
+    let proof = Request::NotAttempted {
+        unit: unit.id.clone(),
+        launch: unit.launch_id.clone(),
+        revision: unit.revision,
+        client: client.clone(),
+    };
+    assert!(matches!(
+        apply(&mut connection, proof.clone(), 1001),
+        Err(Error::RevisionChanged)
+    ));
+    apply(
+        &mut connection,
+        Request::Client {
+            launch: unit.launch_id.clone(),
+            root: client,
+        },
+        1001,
+    )?;
+    apply(&mut connection, proof.clone(), 1002)?;
+    assert!(matches!(
+        apply(&mut connection, proof, 1003),
+        Err(Error::RevisionChanged)
+    ));
+    let saved = snapshot(&connection)?;
+    assert_eq!(saved.units[0].phase, "stopped");
+    assert_eq!(saved.launches[0].phase, "not_attempted");
+    let mut restart = begin_request("unattempted")?;
+    restart.command = "restart".into();
+    let Reply::Accepted { unit: next, .. } =
+        apply(&mut connection, Request::Begin(Box::new(restart)), 1003)?
+    else {
+        return Err(Error::Closed);
+    };
+    apply(
+        &mut connection,
+        Request::Transition {
+            unit: unit.id.clone(),
+            operation: next.operation_id.clone(),
+            phase: "stopped".into(),
+            diagnostic: None,
+        },
+        1004,
+    )?;
+    let job = snapshot(&connection)?
+        .jobs
+        .into_iter()
+        .find(|job| job.operation == next.operation_id)
+        .ok_or(Error::NotFound)?;
+    assert!(job.spec.launch.resume_id.is_none());
+    apply(
+        &mut connection,
+        Request::Replace {
+            unit: unit.id,
+            operation: next.operation_id,
+            launch: job.launch,
+            permissions: job.spec.permissions,
+        },
+        1005,
+    )?;
+    assert!(
+        snapshot(&connection)?
+            .launches
+            .iter()
+            .any(|launch| launch.id != unit.launch_id && launch.previous.is_none())
+    );
+    Ok(())
+}

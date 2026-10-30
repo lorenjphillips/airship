@@ -2,6 +2,10 @@
 mod callbacks;
 #[path = "runners.rs"]
 mod runners;
+#[path = "unit_recovery.rs"]
+mod recovery;
+#[path = "unit_sessions.rs"]
+mod sessions;
 use crate::safety::{Fixture, OwnedChild};
 use airship_engine::host::{
     process::{NativeProcessInspector, ProcessInspector},
@@ -207,6 +211,7 @@ pub fn run_suite() -> io::Result<()> {
         "/bin/mv".into(),
         "/usr/bin/false".into(),
         "/usr/bin/sqlite3".into(),
+        "/usr/sbin/lsof".into(),
     ])?;
     callbacks::prepare(fixture.root(), &fixture.root().join("home/.airship"), &exe)?;
     runners::prepare(fixture.root(), &fixture.root().join("home/.airship"))?;
@@ -226,11 +231,26 @@ pub fn run_suite() -> io::Result<()> {
                 .join(name),
         )?;
     }
+    let codex = fixture.root().join("bin/codex");
+    fs::write(
+        &codex,
+        format!(
+            "#!/bin/sh\nexec {} units-scenario --session-runtime {}\n",
+            quote(&exe),
+            quote(fixture.root())
+        ),
+    )?;
+    fs::set_permissions(&codex, fs::Permissions::from_mode(0o700))?;
+    fixture.allow_fixture_executable(&codex)?;
     let shim = fixture.root().join("bin/claude");
     fs::write(
         &shim,
         format!(
-            "#!/bin/sh\nif [ -f {} ]; then exec {} units-scenario --helper-parent-ask {}; fi\nif [ -f {} ]; then exec {} units-scenario --orphan-runtime {}; fi\nif [ -f {} ]; then AIRSHIP_TEST_CLIENT={} exec {} units-scenario --authority-probe {}; fi\nexec {} --scenario {} \"$@\"\n",
+            "#!/bin/sh\nif [ -f {} ]; then exec {} units-scenario --session-runtime {} {}; fi\nif [ -f {} ]; then exec {} units-scenario --helper-parent-ask {}; fi\nif [ -f {} ]; then exec {} units-scenario --orphan-runtime {}; fi\nif [ -f {} ]; then AIRSHIP_TEST_CLIENT={} exec {} units-scenario --authority-probe {}; fi\nexec {} --scenario {} \"$@\"\n",
+            quote(&fixture.root().join("binding-runtime")),
+            quote(&exe),
+            quote(fixture.root()),
+            quote(&airship),
             quote(&fixture.root().join("helper-ask-runtime")),
             quote(&exe),
             quote(fixture.root()),
@@ -252,6 +272,7 @@ pub fn run_suite() -> io::Result<()> {
         &wrapper,
         format!(
             r#"#!/bin/sh
+{cutpoints}
 for argument do
  if [ "$argument" = set-option ] && [ -f {} ]; then
   printf '%s\n' "$$" > {}
@@ -278,7 +299,8 @@ exec {} -N "$@"
             quote(&fixture.root().join("pause-spawn")),
             quote(&fixture.root().join("spawn-client")),
             quote(&fixture.root().join("release-spawn")),
-            quote(&tmux)
+            quote(&tmux),
+            cutpoints = recovery::wrapper(fixture.root(), &tmux)
         ),
     )?;
     fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700))?;
@@ -320,7 +342,7 @@ exec {} -N "$@"
         .stdin(Stdio::null())
         .stdout(fs::File::create(&stdout)?)
         .stderr(fs::File::create(&stderr)?);
-    let status = OwnedChild::spawn(&mut command)?.wait(Duration::from_secs(200))?;
+    let status = OwnedChild::spawn(&mut command)?.wait(Duration::from_secs(300))?;
     require(
         status.success(),
         &format!(
@@ -390,6 +412,12 @@ pub(super) fn service(executable: &Path, root: &Path) -> io::Result<OwnedChild> 
     Ok(child)
 }
 pub fn scenario(args: &[String]) -> io::Result<()> {
+    if args.first().map(String::as_str) == Some("--session-runtime") {
+        return sessions::runtime(
+            Path::new(args.get(1).ok_or_else(|| error("session root"))?),
+            args.get(2).map(Path::new),
+        );
+    }
     if args.first().map(String::as_str) == Some("--helper-parent-ask") {
         return callbacks::parent_ask(Path::new(
             args.get(1).ok_or_else(|| error("helper parent root"))?,
@@ -612,7 +640,10 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
         .id;
     let shown = cli(&airship, &["show", "fixture"])?;
     require(
-        shown["unit"]["session_id"] == session && shown["unit"]["activity"] == "starting",
+        shown["unit"]["session_id"] == session
+            && ["starting", "working", "idle"]
+                .iter()
+                .any(|activity| shown["unit"]["activity"] == *activity),
         "show lost session",
     )?;
     require(
@@ -745,6 +776,8 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
         "history rows were lost",
     )?;
     runners::exercise(&airship, root, &mut daemon, &server)?;
+    daemon = recovery::run(root, &airship, &server, daemon, &args[1], session)?;
+    daemon = recovery::managers(root, &airship, &server, daemon, session)?;
     callbacks::lifecycle_policy(&airship_home)?;
     callbacks::policy_change(root, &airship_home)?;
     callbacks::inbox(&airship, root, &airship_home)?;
@@ -776,7 +809,7 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
     fs::write(root.join("release-spawn"), "release")?;
     wait(|| {
         Ok(
-            (cli(&airship, &["show", "receipt-cut"])?["unit"]["activity"] == "starting")
+            (cli(&airship, &["show", "receipt-cut"])?["unit"]["activity"] != "unknown")
                 .then_some(()),
         )
     })?;
@@ -799,7 +832,7 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
     fs::write(root.join("open-receipt-fifo"), "open")?;
     wait(|| {
         Ok(
-            (cli(&airship, &["show", "receipt-cut"])?["unit"]["activity"] == "starting")
+            (cli(&airship, &["show", "receipt-cut"])?["unit"]["activity"] != "unknown")
                 .then_some(()),
         )
     })?;
@@ -852,7 +885,7 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
     })?;
     let recovered = wait(|| {
         let unit = cli(&airship, &["show", "crash"])?;
-        Ok((unit["unit"]["activity"] == "starting").then_some(unit))
+        Ok(unit["unit"]["pane_id"].is_string().then_some(unit))
     })?;
     require(
         recovered["unit"]["launch_id"] == crash_launch
@@ -1113,6 +1146,7 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
     })?;
     cli(&airship, &["close", "orphan-unit"])?;
     fs::remove_file(root.join("orphan-runtime"))?;
+    sessions::run(root, &airship)?;
     let before = fs::read(root.join("runtime-receipt.json"))?;
     let script = airship_home
         .join("units/fixture")

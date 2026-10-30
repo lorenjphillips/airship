@@ -1195,7 +1195,7 @@ pub(super) async fn execute_job(service: &Service, operation: &str) -> Result<Va
                     &saved.launch,
                     &saved.spec,
                     &runtime,
-                    saved.command == "restart" || saved.spec.launch.resume_id.is_some(),
+                    saved.spec.launch.resume_id.is_some(),
                 )
             })
             .await
@@ -1362,6 +1362,9 @@ pub async fn reconcile(service: &Service) -> Result<(), ErrorRecord> {
     let Ok(guard) = context.gate.try_lock() else {
         return Ok(());
     };
+    units::request(&service.writer, Request::ExpireAccepted)
+        .await
+        .map_err(unit_error)?;
     let launcher = context.launcher.clone();
     tokio::task::spawn_blocking(move || launcher.reconcile())
         .await
@@ -1370,7 +1373,7 @@ pub async fn reconcile(service: &Service) -> Result<(), ErrorRecord> {
     let jobs = snapshot(service).await?.jobs;
     for job in jobs
         .iter()
-        .filter(|job| !["accepted", "finished"].contains(&job.phase.as_str()))
+        .filter(|job| !["accepted", "finished", "cancelled"].contains(&job.phase.as_str()))
     {
         let _ = execute_job(service, &job.operation).await;
     }
