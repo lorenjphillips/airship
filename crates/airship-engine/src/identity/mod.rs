@@ -1,0 +1,396 @@
+use std::{collections::BTreeSet, fmt, io};
+
+pub use crate::host::process::{
+    NativeStartIdentity, ProcessIdentity, ProcessInspector, ProcessSnapshot,
+};
+
+pub const AUTHORITY_FIELDS: &[&str] = &[
+    "caller",
+    "operator_identity",
+    "pid",
+    "unit",
+    "caps",
+    "forwarded",
+];
+pub const MAX_ANCESTRY_DEPTH: usize = 64;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PeerCredentials {
+    pub uid: u32,
+    pub gid: u32,
+    pub pid: Option<u32>,
+}
+
+impl PeerCredentials {
+    pub fn from_stream(stream: &tokio::net::UnixStream) -> io::Result<Self> {
+        let credentials = stream.peer_cred()?;
+        Ok(Self {
+            uid: credentials.uid(),
+            gid: credentials.gid(),
+            pid: credentials
+                .pid()
+                .and_then(|pid| u32::try_from(pid).ok())
+                .filter(|pid| *pid > 0),
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Coverage {
+    Complete,
+    Incomplete,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PeerEvidence {
+    pub peer: PeerCredentials,
+    pub ancestry: Vec<ProcessSnapshot>,
+    pub coverage: Coverage,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Restrictions {
+    pub capabilities: Option<BTreeSet<String>>,
+    pub oneshot: bool,
+    pub read_only: bool,
+}
+
+impl Restrictions {
+    pub fn intersect(&self, other: &Self) -> Self {
+        Self {
+            capabilities: match (&self.capabilities, &other.capabilities) {
+                (Some(left), Some(right)) => Some(left.intersection(right).cloned().collect()),
+                (Some(value), None) | (None, Some(value)) => Some(value.clone()),
+                (None, None) => None,
+            },
+            oneshot: self.oneshot || other.oneshot,
+            read_only: self.read_only || other.read_only,
+        }
+    }
+
+    fn unverified() -> Self {
+        Self {
+            capabilities: Some(BTreeSet::new()),
+            oneshot: true,
+            read_only: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ManagedRoot {
+    pub process: ProcessIdentity,
+    pub unit_id: String,
+    pub launch_id: String,
+    pub restrictions: Restrictions,
+    pub known_descendants: Vec<ProcessIdentity>,
+}
+
+pub struct ManagedRoots<'a> {
+    pub origin_host: &'a str,
+    pub owner_uid: u32,
+    pub roots: &'a [ManagedRoot],
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Principal {
+    Unit {
+        origin_host: String,
+        unit_id: String,
+        launch_id: String,
+    },
+    External {
+        origin_host: String,
+        process: ProcessIdentity,
+    },
+    Unverified {
+        origin_host: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RootBinding {
+    process: ProcessIdentity,
+    unit_id: String,
+    launch_id: String,
+}
+
+#[derive(Default)]
+pub struct CallerHints {
+    pub unit_id: Option<String>,
+    pub launch_id: Option<String>,
+    pub restrictions: Restrictions,
+}
+
+#[derive(Debug)]
+pub struct VerifiedCaller {
+    principal: Principal,
+    restrictions: Restrictions,
+    evidence: PeerEvidence,
+    roots: Vec<RootBinding>,
+    privileged_used: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CallerUnverified;
+
+impl CallerUnverified {
+    pub fn code(self) -> &'static str {
+        "caller_unverified"
+    }
+}
+
+impl fmt::Display for CallerUnverified {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("caller provenance could not be verified")
+    }
+}
+
+impl std::error::Error for CallerUnverified {}
+
+fn started_before(parent: &NativeStartIdentity, child: &NativeStartIdentity) -> bool {
+    match (parent, child) {
+        (NativeStartIdentity::LinuxTicks(parent), NativeStartIdentity::LinuxTicks(child)) => {
+            parent <= child
+        }
+        (
+            NativeStartIdentity::MacOs {
+                seconds: ps,
+                microseconds: pu,
+            },
+            NativeStartIdentity::MacOs {
+                seconds: cs,
+                microseconds: cu,
+            },
+        ) => (ps, pu) <= (cs, cu),
+        _ => false,
+    }
+}
+
+pub fn inspect_ancestry(peer: PeerCredentials, inspector: &impl ProcessInspector) -> PeerEvidence {
+    let mut evidence = PeerEvidence {
+        peer,
+        ancestry: Vec::new(),
+        coverage: Coverage::Incomplete,
+    };
+    let Some(mut pid) = peer.pid.filter(|pid| *pid > 0) else {
+        return evidence;
+    };
+    let mut seen = BTreeSet::new();
+    for _ in 0..MAX_ANCESTRY_DEPTH {
+        if !seen.insert(pid) {
+            break;
+        }
+        let Ok(snapshot) = inspector.inspect(pid) else {
+            break;
+        };
+        if snapshot.identity.pid != pid || snapshot.identity.boot_id.is_empty() {
+            break;
+        }
+        if let Some(child) = evidence.ancestry.last() {
+            if child.identity.boot_id != snapshot.identity.boot_id
+                || !started_before(&snapshot.identity.start, &child.identity.start)
+            {
+                break;
+            }
+        } else if snapshot.identity.uid != peer.uid || snapshot.gid != peer.gid {
+            break;
+        }
+        let parent = snapshot.parent_pid;
+        evidence.ancestry.push(snapshot);
+        if pid == 1 && parent == 0 {
+            evidence.coverage = Coverage::Complete;
+            break;
+        }
+        if parent == 0 {
+            break;
+        }
+        pid = parent;
+    }
+    for snapshot in &evidence.ancestry {
+        match inspector.inspect(snapshot.identity.pid) {
+            Ok(current) if current == *snapshot => {}
+            _ => evidence.coverage = Coverage::Incomplete,
+        }
+    }
+    evidence
+}
+
+pub fn verify_local(
+    peer: PeerCredentials,
+    inspector: &impl ProcessInspector,
+    managed: &ManagedRoots<'_>,
+) -> Result<VerifiedCaller, CallerUnverified> {
+    if peer.uid != managed.owner_uid {
+        return Err(CallerUnverified);
+    }
+    let evidence = inspect_ancestry(peer, inspector);
+    let mut caller = VerifiedCaller {
+        principal: Principal::Unverified {
+            origin_host: managed.origin_host.into(),
+        },
+        restrictions: Restrictions::unverified(),
+        evidence,
+        roots: Vec::new(),
+        privileged_used: false,
+    };
+    if caller.evidence.coverage != Coverage::Complete {
+        return Ok(caller);
+    }
+    let mut restrictions = Restrictions::default();
+    for snapshot in &caller.evidence.ancestry {
+        let mut at_depth = Vec::new();
+        for root in managed.roots {
+            let direct = root.process.pid == snapshot.identity.pid;
+            let detached = root
+                .known_descendants
+                .iter()
+                .any(|known| known == &snapshot.identity);
+            if !direct && !detached {
+                continue;
+            }
+            if direct && root.process != snapshot.identity {
+                return Ok(caller);
+            }
+            if root.process.uid != managed.owner_uid
+                || root.unit_id.is_empty()
+                || root.launch_id.is_empty()
+            {
+                return Ok(caller);
+            }
+            let Ok(first) = inspector.inspect(root.process.pid) else {
+                return Ok(caller);
+            };
+            if first.identity != root.process
+                || (direct && first != *snapshot)
+                || inspector.inspect(root.process.pid).ok().as_ref() != Some(&first)
+            {
+                return Ok(caller);
+            }
+            at_depth.push(root);
+        }
+        if let Some(first) = at_depth.first()
+            && at_depth
+                .iter()
+                .any(|root| root.unit_id != first.unit_id || root.launch_id != first.launch_id)
+        {
+            return Ok(caller);
+        }
+        for root in at_depth {
+            restrictions = restrictions.intersect(&root.restrictions);
+            caller.roots.push(RootBinding {
+                process: root.process.clone(),
+                unit_id: root.unit_id.clone(),
+                launch_id: root.launch_id.clone(),
+            });
+        }
+    }
+    caller.principal = if let Some(root) = caller.roots.first() {
+        Principal::Unit {
+            origin_host: managed.origin_host.into(),
+            unit_id: root.unit_id.clone(),
+            launch_id: root.launch_id.clone(),
+        }
+    } else if let Some(peer) = caller.evidence.ancestry.first() {
+        Principal::External {
+            origin_host: managed.origin_host.into(),
+            process: peer.identity.clone(),
+        }
+    } else {
+        return Ok(caller);
+    };
+    caller.restrictions = restrictions;
+    Ok(caller)
+}
+
+impl VerifiedCaller {
+    pub fn principal(&self) -> &Principal {
+        &self.principal
+    }
+    pub fn restrictions(&self) -> &Restrictions {
+        &self.restrictions
+    }
+    pub fn evidence(&self) -> &PeerEvidence {
+        &self.evidence
+    }
+    pub fn verified(&self) -> bool {
+        !matches!(self.principal, Principal::Unverified { .. })
+    }
+
+    pub fn require_verified(&self) -> Result<(), CallerUnverified> {
+        if self.verified() {
+            Ok(())
+        } else {
+            Err(CallerUnverified)
+        }
+    }
+
+    pub fn narrow(&mut self, hints: &CallerHints) {
+        let matches = match &self.principal {
+            Principal::Unit {
+                unit_id, launch_id, ..
+            } => {
+                hints.unit_id.as_ref().is_none_or(|hint| hint == unit_id)
+                    && hints
+                        .launch_id
+                        .as_ref()
+                        .is_none_or(|hint| hint == launch_id)
+            }
+            _ => hints.unit_id.is_none() && hints.launch_id.is_none(),
+        };
+        self.restrictions = self.restrictions.intersect(&hints.restrictions);
+        if !matches {
+            self.invalidate();
+        }
+    }
+
+    fn invalidate(&mut self) {
+        let origin_host = match &self.principal {
+            Principal::Unit { origin_host, .. }
+            | Principal::External { origin_host, .. }
+            | Principal::Unverified { origin_host } => origin_host.clone(),
+        };
+        self.principal = Principal::Unverified { origin_host };
+        self.restrictions = Restrictions::unverified();
+    }
+
+    pub fn revalidate(
+        &mut self,
+        inspector: &impl ProcessInspector,
+        managed: &ManagedRoots<'_>,
+    ) -> Result<(), CallerUnverified> {
+        self.require_verified()?;
+        let current = verify_local(self.evidence.peer, inspector, managed);
+        match current {
+            Ok(current)
+                if current.verified()
+                    && self.principal == current.principal
+                    && self.evidence == current.evidence
+                    && self.roots == current.roots =>
+            {
+                self.restrictions = self.restrictions.intersect(&current.restrictions);
+                Ok(())
+            }
+            _ => {
+                self.invalidate();
+                Err(CallerUnverified)
+            }
+        }
+    }
+
+    pub fn admit_privileged_mutation(
+        &mut self,
+        inspector: &impl ProcessInspector,
+        managed: &ManagedRoots<'_>,
+    ) -> Result<(), CallerUnverified> {
+        if self.privileged_used {
+            self.invalidate();
+            return Err(CallerUnverified);
+        }
+        self.privileged_used = true;
+        self.revalidate(inspector, managed)
+    }
+}
+
+#[cfg(test)]
+mod tests;
