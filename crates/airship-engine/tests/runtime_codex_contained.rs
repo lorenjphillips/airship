@@ -1,19 +1,10 @@
-mod host {
-    pub use airship_engine::host::*;
-}
-mod runtimes {
-    pub use airship_engine::runtimes::*;
-}
-#[path = "../src/runtimes/codex/mod.rs"]
-pub mod codex;
-
 #[cfg(target_os = "macos")]
 mod macos {
-    use super::{codex, runtimes};
     use airship_engine::host::{
         process::{NativeProcessInspector, ProcessInspector},
         tmux::{Client, Hosting, Socket},
     };
+    use airship_engine::runtimes::{self, codex};
     use codex::{Codex, screen, session, transcript};
     use runtimes::{LaunchSpec, Runtime};
     use serde_json::{Value, json};

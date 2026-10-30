@@ -1,11 +1,4 @@
-mod host {
-    pub use airship_engine::host::*;
-}
-mod runtimes {
-    pub use airship_engine::runtimes::*;
-}
-#[path = "../src/runtimes/codex/mod.rs"]
-pub mod codex;
+use airship_engine::runtimes::{self, codex};
 
 use codex::{Codex, EffortSource, launch, screen, transcript};
 use runtimes::{LaunchSpec, Runtime};

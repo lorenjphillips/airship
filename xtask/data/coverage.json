@@ -31479,6 +31479,116 @@
           "expected": "Derived effort and usage/context-window extraction without provider requests."
         }
       ]
+    },
+    {
+      "id": "runtime-adapter:codex:launch",
+      "kind": "behavior",
+      "owner": "runtime-adapters",
+      "wave": 2,
+      "scenario": "RUNTIME-CODEX-LAUNCH",
+      "expected": "Explicit permissions, exact resume, provider overrides and model/effort omission match the sealed launch fixtures.",
+      "status": "implemented",
+      "evidence": [
+        {
+          "commit": "b46d02a9804d",
+          "check": "cargo test -p airship-engine --test runtime_codex codex_launch_fixture_parity"
+        }
+      ],
+      "scenarios": [
+        {
+          "id": "RUNTIME-CODEX-LAUNCH",
+          "action": "Run codex_launch_fixture_parity against synthetic fixtures only.",
+          "expected": "Explicit permissions, exact resume, provider overrides and model/effort omission match the sealed launch fixtures."
+        }
+      ]
+    },
+    {
+      "id": "runtime-adapter:codex:dialogs",
+      "kind": "behavior",
+      "owner": "runtime-adapters",
+      "wave": 2,
+      "scenario": "RUNTIME-CODEX-DIALOGS",
+      "expected": "Screen classifications, dialog fingerprints and navigation match every Codex screen fixture.",
+      "status": "implemented",
+      "evidence": [
+        {
+          "commit": "b46d02a9804d",
+          "check": "cargo test -p airship-engine --test runtime_codex codex_screen_fixture_parity"
+        }
+      ],
+      "scenarios": [
+        {
+          "id": "RUNTIME-CODEX-DIALOGS",
+          "action": "Run codex_screen_fixture_parity against synthetic fixtures only.",
+          "expected": "Screen classifications, dialog fingerprints and navigation match every Codex screen fixture."
+        }
+      ]
+    },
+    {
+      "id": "runtime-adapter:codex:transcript",
+      "kind": "behavior",
+      "owner": "runtime-adapters",
+      "wave": 2,
+      "scenario": "RUNTIME-CODEX-TRANSCRIPT",
+      "expected": "Incremental transcript events match reference fixtures and bounded reads signal reconciliation.",
+      "status": "implemented",
+      "evidence": [
+        {
+          "commit": "b46d02a9804d",
+          "check": "cargo test -p airship-engine --test runtime_codex codex_transcript_fixture_parity"
+        }
+      ],
+      "scenarios": [
+        {
+          "id": "RUNTIME-CODEX-TRANSCRIPT",
+          "action": "Run codex_transcript_fixture_parity against synthetic fixtures only.",
+          "expected": "Incremental transcript events match reference fixtures and bounded reads signal reconciliation."
+        }
+      ]
+    },
+    {
+      "id": "runtime-adapter:codex:session",
+      "kind": "behavior",
+      "owner": "runtime-adapters",
+      "wave": 2,
+      "scenario": "RUNTIME-CODEX-SESSION",
+      "expected": "Only one exact coherent process/pane/launch/cwd binding selects a session; mixed or ambiguous evidence refuses.",
+      "status": "implemented",
+      "evidence": [
+        {
+          "commit": "b46d02a9804d",
+          "check": "cargo test -p airship-engine --test runtime_codex codex_exact_binding_and_ambiguous_discovery"
+        }
+      ],
+      "scenarios": [
+        {
+          "id": "RUNTIME-CODEX-SESSION",
+          "action": "Run codex_exact_binding_and_ambiguous_discovery against synthetic fixtures only.",
+          "expected": "Only one exact coherent process/pane/launch/cwd binding selects a session; mixed or ambiguous evidence refuses."
+        }
+      ]
+    },
+    {
+      "id": "runtime-adapter:codex:usage",
+      "kind": "behavior",
+      "owner": "runtime-adapters",
+      "wave": 2,
+      "scenario": "RUNTIME-CODEX-USAGE",
+      "expected": "Usage tails retain exact session totals and independently dated local quota windows without credentials.",
+      "status": "implemented",
+      "evidence": [
+        {
+          "commit": "b46d02a9804d",
+          "check": "cargo test -p airship-engine --test runtime_codex codex_usage_tail_uses_exact_session_and_ignores_partial_record"
+        }
+      ],
+      "scenarios": [
+        {
+          "id": "RUNTIME-CODEX-USAGE",
+          "action": "Run codex_usage_tail_uses_exact_session_and_ignores_partial_record against synthetic fixtures only.",
+          "expected": "Usage tails retain exact session totals and independently dated local quota windows without credentials."
+        }
+      ]
     }
   ]
 }
