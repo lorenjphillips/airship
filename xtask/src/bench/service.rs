@@ -112,6 +112,12 @@ pub(super) fn run(options: &Options, binary: &Path, workspace: &Path) -> io::Res
         "/usr/sbin/sysctl".into(),
         "/usr/bin/memory_pressure".into(),
     ])?;
+    let pinned = fixture.root().join("airship-release");
+    fs::copy(binary, &pinned)?;
+    fs::set_permissions(&pinned, fs::Permissions::from_mode(0o700))?;
+    fixture.allow_fixture_executable(&pinned)?;
+    let binary_digest = airship_engine::operations::hash(&fs::read(&pinned)?);
+    let binary = pinned.as_path();
     let wrapper = fixture.root().join("bin/tmux");
     fs::write(
         &wrapper,
@@ -145,7 +151,7 @@ pub(super) fn run(options: &Options, binary: &Path, workspace: &Path) -> io::Res
     fs::write(
         &profile,
         format!(
-            "{}\n(allow file-write* (literal \"/dev/null\"))\n(allow signal (target same-sandbox))\n",
+            "{}\n(allow file-write* (literal \"/dev/null\"))\n(allow signal (target same-sandbox))\n(allow mach-lookup (global-name \"com.apple.FSEvents\"))\n",
             fs::read_to_string(&profiles[0])?
         ),
     )?;
@@ -232,6 +238,7 @@ pub(super) fn run(options: &Options, binary: &Path, workspace: &Path) -> io::Res
         "benchmark worktree status unavailable",
     )?;
     report["workspace_dirty"] = json!(!dirty.stdout.is_empty());
+    report["binary_sha256"] = json!(binary_digest);
     report["binary_origin"] = json!(if options.binary.is_some() {
         "provided-build-profile-unverified"
     } else {
@@ -514,6 +521,9 @@ impl Bench {
     }
 
     fn subscribe(&self, host: usize) -> io::Result<UnixStream> {
+        self.subscribe_snapshot(host).map(|(stream, _)| stream)
+    }
+    fn subscribe_snapshot(&self, host: usize) -> io::Result<(UnixStream, Value)> {
         let mut stream = UnixStream::connect(self.hosts[host].home.join("run/service.sock"))?;
         stream.set_read_timeout(Some(Duration::from_secs(30)))?;
         stream.set_write_timeout(Some(Duration::from_secs(2)))?;
@@ -539,8 +549,10 @@ impl Bench {
                 cursor: None,
             },
         )?;
+        let mut snapshot = Value::Null;
         loop {
             match receive(&mut stream)? {
+                Message::SnapshotChunk { data, .. } => snapshot = data,
                 Message::CaughtUp { .. } | Message::SnapshotEnd { .. } => break,
                 Message::ResyncRequired { reason, .. } => {
                     return Err(io::Error::other(format!("subscription resync: {reason}")));
@@ -548,7 +560,7 @@ impl Bench {
                 _ => {}
             }
         }
-        Ok(stream)
+        Ok((stream, snapshot))
     }
 }
 
@@ -773,7 +785,6 @@ pub(super) fn worker(args: &[String]) -> io::Result<()> {
 }
 
 fn observation(bench: &mut Bench, samples: usize, warmup: usize) -> io::Result<Value> {
-    let mut stream = bench.subscribe(0)?;
     let shown = bench.cli(0, &["show", "bench-000"])?.0;
     let cwd = shown["unit"]["dir"]
         .as_str()
@@ -791,6 +802,8 @@ fn observation(bench: &mut Bench, samples: usize, warmup: usize) -> io::Result<V
         .join(slug)
         .join(format!("{session}.jsonl"));
     let database = bench.database(0)?;
+    let mut stream = bench.subscribe(0)?;
+    let mut reconnects = 0;
     let mut timings = Vec::new();
     let mut heartbeat = Instant::now();
     for index in 0..(3 + warmup + samples) {
@@ -809,8 +822,13 @@ fn observation(bench: &mut Bench, samples: usize, warmup: usize) -> io::Result<V
                 Message::Event { data, .. } => data["units"]
                     .as_array()
                     .is_some_and(|units| units.iter().any(|unit| unit["last_message"] == text)),
-                Message::ResyncRequired { reason, .. } => {
-                    return Err(io::Error::other(format!("observation resync: {reason}")));
+                Message::ResyncRequired { .. } => {
+                    let (replacement, data) = bench.subscribe_snapshot(0)?;
+                    stream = replacement;
+                    reconnects += 1;
+                    data["units"]
+                        .as_array()
+                        .is_some_and(|units| units.iter().any(|unit| unit["last_message"] == text))
                 }
                 _ => false,
             };
@@ -823,11 +841,17 @@ fn observation(bench: &mut Bench, samples: usize, warmup: usize) -> io::Result<V
                 "observation publication deadline",
             )?;
         }
+        eprintln!(
+            "bench observation {index}: {:.3} ms",
+            began.elapsed().as_secs_f64() * 1000.0
+        );
         if index >= 3 + warmup {
             timings.push(began.elapsed().as_secs_f64() * 1000.0);
         }
     }
-    Ok(stats(&timings, Some(50.0)))
+    let mut result = stats(&timings, Some(50.0));
+    result["resync_reconnects"] = json!(reconnects);
+    Ok(result)
 }
 
 fn idle(bench: &mut Bench, seconds: u64) -> io::Result<Value> {
@@ -871,11 +895,12 @@ fn slow(bench: &mut Bench, seconds: u64) -> io::Result<Value> {
     let mut timings = Vec::new();
     let mut publications = Vec::new();
     let mut events = 0;
+    let mut reconnects = 0;
     let mut heartbeat = Instant::now();
     while began.elapsed() < Duration::from_secs(seconds) {
         if heartbeat.elapsed() > Duration::from_secs(10) {
             keepalive(&mut healthy)?;
-            keepalive(&mut stalled)?;
+            let _ = keepalive(&mut stalled);
             heartbeat = Instant::now();
         }
         let limit = (100000 + events % 1000).to_string();
@@ -895,10 +920,17 @@ fn slow(bench: &mut Bench, seconds: u64) -> io::Result<Value> {
                 {
                     break;
                 }
-                Message::ResyncRequired { reason, .. } => {
-                    return Err(io::Error::other(format!(
-                        "healthy subscriber resync: {reason}"
-                    )));
+                Message::ResyncRequired { .. } => {
+                    let (replacement, data) = bench.subscribe_snapshot(0)?;
+                    healthy = replacement;
+                    reconnects += 1;
+                    if data["units"].as_array().is_some_and(|units| {
+                        units
+                            .iter()
+                            .any(|unit| unit["ctx_limit"].as_u64() == limit.parse::<u64>().ok())
+                    }) {
+                        break;
+                    }
                 }
                 _ => {}
             }
@@ -931,7 +963,8 @@ fn slow(bench: &mut Bench, seconds: u64) -> io::Result<Value> {
     Ok(
         json!({"seconds":began.elapsed().as_secs_f64(),"events":events,
         "healthy_control_ms":stats(&timings,None),"healthy_publication_ms":stats(&publications,None),
-        "stalled_resync_received":resync,"stalled_disconnected":closed,"stalled_frames_drained":drained,
+        "healthy_resync_reconnects":reconnects,"stalled_resync_received":resync,"stalled_disconnected":closed,"stalled_frames_drained":drained,
+        "limitation":"policy updates can force resync before retention overflow; reports that outcome explicitly",
         "production_bounds":{"queued_events":256,"retained_bytes":1048576,"max_lag_seconds":30,"aggregate_bytes":8388608},
         "components_before":before,"components_after":bench.footprint()?}),
     )
