@@ -192,6 +192,8 @@ async fn make(home: &Path, host: &str) -> TestResult<Arc<Service>> {
         stop,
         ingress: Arc::new(Semaphore::new(8 * 1024 * 1024)),
         jobs: tokio::sync::Mutex::new(JoinSet::new()),
+        maintenance: std::sync::atomic::AtomicBool::new(false),
+        uninstall: std::sync::Mutex::new(None),
     }))
 }
 fn serve(service: Arc<Service>, tasks: &mut JoinSet<()>) -> TestResult<Listener> {
