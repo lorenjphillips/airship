@@ -1,0 +1,475 @@
+use super::*;
+use crate::operations::{hash, random_hex};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use storage::{Error, Result, db, optional_unsigned, unsigned};
+
+pub const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS units(id TEXT PRIMARY KEY,name TEXT NOT NULL,host TEXT NOT NULL,spec TEXT NOT NULL,launch_id TEXT NOT NULL,session_id TEXT,pane TEXT,phase TEXT NOT NULL,diagnostic TEXT,revision INTEGER NOT NULL,started INTEGER NOT NULL,closed INTEGER,operation_id TEXT NOT NULL);
+CREATE UNIQUE INDEX IF NOT EXISTS units_active_name ON units(name) WHERE closed IS NULL;
+CREATE TABLE IF NOT EXISTS unit_launches(id TEXT PRIMARY KEY,operation_id TEXT NOT NULL REFERENCES operations(id),unit_id TEXT NOT NULL REFERENCES units(id),previous TEXT,phase TEXT NOT NULL,client_pid INTEGER,client_start TEXT,client_boot TEXT,client_uid INTEGER,root_launch TEXT REFERENCES launch_roots(launch_id),created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS unit_history(id TEXT PRIMARY KEY,unit_id TEXT NOT NULL REFERENCES units(id),launch_id TEXT NOT NULL REFERENCES unit_launches(id),name TEXT NOT NULL,host TEXT NOT NULL,role TEXT NOT NULL,runtime TEXT NOT NULL,cwd TEXT NOT NULL,session_id TEXT,started INTEGER NOT NULL,closed INTEGER NOT NULL,model TEXT,tags TEXT NOT NULL,UNIQUE(unit_id,launch_id));
+CREATE TABLE IF NOT EXISTS unit_reservations(unit_id TEXT PRIMARY KEY REFERENCES units(id),weight TEXT,created_at INTEGER NOT NULL);
+";
+
+fn units(connection: &Connection) -> Result<Vec<Unit>> {
+    let mut statement = connection.prepare("SELECT id,name,host,spec,launch_id,session_id,pane,phase,diagnostic,revision,started,closed,operation_id FROM units ORDER BY name,id LIMIT 10001")?;
+    let rows = statement.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, String>(3)?,
+            row.get::<_, String>(4)?,
+            row.get::<_, Option<String>>(5)?,
+            row.get::<_, Option<String>>(6)?,
+            row.get::<_, String>(7)?,
+            row.get::<_, Option<String>>(8)?,
+            unsigned(row, 9)?,
+            unsigned(row, 10)?,
+            optional_unsigned(row, 11)?,
+            row.get::<_, String>(12)?,
+        ))
+    })?;
+    let mut result = Vec::new();
+    let mut bytes = 0;
+    for row in rows {
+        let (
+            id,
+            name,
+            host,
+            spec,
+            launch_id,
+            session_id,
+            pane,
+            phase,
+            diagnostic,
+            revision,
+            started,
+            closed,
+            operation_id,
+        ) = row?;
+        bytes += spec.len();
+        if result.len() >= 10000 || bytes > 8 * 1024 * 1024 {
+            return Err(Error::StoreBusy);
+        }
+        result.push(Unit {
+            id,
+            name,
+            host,
+            spec: serde_json::from_str(&spec)?,
+            launch_id,
+            session_id,
+            pane,
+            phase,
+            diagnostic,
+            revision,
+            started,
+            closed,
+            operation_id,
+        });
+    }
+    Ok(result)
+}
+
+pub fn snapshot(connection: &Connection) -> Result<Snapshot> {
+    let roots = storage::load_launch_roots(connection)?;
+    let mut statement = connection.prepare("SELECT id,unit_id,previous,phase,client_pid,client_start,client_boot,client_uid,root_launch,operation_id FROM unit_launches ORDER BY created_at,id LIMIT 10001")?;
+    let mut launches = Vec::new();
+    for row in statement.query_map([], |row| {
+        let id: String = row.get(0)?;
+        let unit_id: String = row.get(1)?;
+        let client_pid: Option<u32> = row.get(4)?;
+        let client = if let Some(pid) = client_pid {
+            Some(LaunchRoot {
+                launch_id: id.clone(),
+                unit_id: unit_id.clone(),
+                pid,
+                native_start: row.get(5)?,
+                boot_id: row.get(6)?,
+                uid: row.get(7)?,
+                gid: 0,
+                capabilities: None,
+                oneshot: false,
+                read_only: false,
+                created_at: 0,
+            })
+        } else {
+            None
+        };
+        let root_launch: Option<String> = row.get(8)?;
+        Ok(Launch {
+            id,
+            operation_id: row.get(9)?,
+            unit_id,
+            previous: row.get(2)?,
+            phase: row.get(3)?,
+            client,
+            root: root_launch
+                .and_then(|id| roots.iter().find(|root| root.launch_id == id).cloned()),
+        })
+    })? {
+        if launches.len() >= 10000 {
+            return Err(Error::StoreBusy);
+        }
+        launches.push(row?);
+    }
+    let mut statement = connection.prepare("SELECT id,host,name,role,runtime,cwd,session_id,started,closed,model,tags,unit_id,launch_id FROM unit_history ORDER BY closed DESC,id DESC LIMIT 1000")?;
+    let mut history = Vec::new();
+    let mut history_bytes = 0;
+    for row in statement.query_map([], |row| Ok(History {unit_id:row.get(11)?,launch_id:row.get(12)?,record:serde_json::json!({"id":row.get::<_,String>(0)?,"host":row.get::<_,String>(1)?,"name":row.get::<_,String>(2)?,"role":row.get::<_,String>(3)?,"runtime":row.get::<_,String>(4)?,"cwd":row.get::<_,String>(5)?,"session_id":row.get::<_,Option<String>>(6)?,"started":unsigned(row,7)?,"closed":unsigned(row,8)?,"model":row.get::<_,Option<String>>(9)?,"tags":serde_json::from_str::<Value>(&row.get::<_,String>(10)?).map_err(|error| rusqlite::Error::FromSqlConversionFailure(10,rusqlite::types::Type::Text,Box::new(error)))?,"exit":null,"last_line":"","origin":"launched","moved_to":null,"move_id":null,"adopted_as":null,"resumable":true})}))? { let row=row?;history_bytes+=serde_json::to_vec(&row)?.len();if history_bytes>8*1024*1024 {return Err(Error::StoreBusy);} history.push(row); }
+    if serde_json::to_vec(&history)?.len() > 8 * 1024 * 1024 {
+        return Err(Error::StoreBusy);
+    }
+    Ok(Snapshot {
+        units: units(connection)?,
+        launches,
+        history,
+    })
+}
+
+fn event(transaction: &Transaction<'_>, unit: &str, phase: &str, now: u64) -> Result<()> {
+    transaction.execute("INSERT INTO events(transaction_id,kind,entity_id,revision,visibility,payload,created_at) SELECT ?1,'unit.changed',id,revision,'public',?2,?3 FROM units WHERE id=?4", params![random_hex(16)?,serde_json::json!({"phase":phase}).to_string(),db(now)?,unit])?;
+    Ok(())
+}
+
+fn archive(transaction: &Transaction<'_>, unit: &Unit, now: u64) -> Result<()> {
+    transaction.execute("INSERT OR IGNORE INTO unit_history(id,unit_id,launch_id,name,host,role,runtime,cwd,session_id,started,closed,model,tags) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",params![format!("h-{}",random_hex(6)?),unit.id,unit.launch_id,unit.name,unit.host,unit.spec.role,unit.spec.runtime,unit.spec.cwd,unit.session_id,db(unit.started)?,db(now)?,unit.spec.model,serde_json::to_string(&unit.spec.tags)?])?;
+    Ok(())
+}
+
+fn begin(connection: &mut Connection, request: Begin, now: u64) -> Result<Reply> {
+    let payload = serde_json::to_vec(&(&request.command, &request.payload, request.key.issued_at))?;
+    if payload.len() > 1024 * 1024 || !valid_name(&request.name) {
+        return Err(Error::InvalidRequest("unit"));
+    }
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let (generation, policy, host): (String, u64, String) = transaction.query_row(
+        "SELECT generation,policy_revision,host_identity FROM meta WHERE singleton=1",
+        [],
+        |row| Ok((row.get(0)?, unsigned(row, 1)?, row.get(2)?)),
+    )?;
+    if generation != request.generation {
+        return Err(Error::IdempotencyConflict("generation"));
+    }
+    let existing: Option<(String,String,String,Option<String>,String)> = transaction.query_row("SELECT id,principal_key,payload_hash,result,phase FROM operations WHERE generation=?1 AND request_key=?2",params![generation,request.key.random],|row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?))).optional()?;
+    if let Some((id, principal, digest, result, phase)) = existing {
+        if principal != request.authorization.principal_key || digest != hash(&payload) {
+            return Err(Error::IdempotencyConflict("payload_or_principal"));
+        }
+        if let Some(result) = result.filter(|_| phase == "succeeded") {
+            let stored: Value = serde_json::from_str(&result)?;
+            return Ok(Reply::Complete {
+                operation_id: id,
+                result: stored["result"].clone(),
+            });
+        }
+        let snapshot = snapshot(&transaction)?;
+        let unit = snapshot
+            .units
+            .into_iter()
+            .find(|unit| unit.operation_id == id)
+            .ok_or(Error::NotFound)?;
+        let launch = snapshot
+            .launches
+            .into_iter()
+            .find(|launch| launch.id == unit.launch_id)
+            .ok_or(Error::NotFound)?;
+        return Ok(Reply::Accepted {
+            unit: Box::new(unit),
+            launch: Box::new(launch),
+            replay: true,
+        });
+    }
+    request.key.validate(now)?;
+    if request.authorization.policy_revision != policy {
+        return Err(Error::RevisionChanged);
+    }
+    let launches: u32 =
+        transaction.query_row("SELECT count(*) FROM unit_launches", [], |row| row.get(0))?;
+    if launches >= 10000 && matches!(request.command.as_str(), "start" | "restart") {
+        return Err(Error::StoreBusy);
+    }
+    let count: u64 = transaction.query_row("SELECT count(*) FROM operations", [], |row| {
+        unsigned(row, 0)
+    })?;
+    let pending:u64 = transaction.query_row("SELECT count(*) FROM operations WHERE phase NOT IN ('succeeded','failed','cancelled') OR outcome='unknown'",[],|row|unsigned(row,0))?;
+    if count >= 180000 || pending >= 1024 {
+        return Err(Error::StoreBusy);
+    }
+    let mut rows = units(&transaction)?;
+    let operation_id = format!("op-{}", random_hex(16)?);
+    let unit = if request.command == "start" {
+        if rows
+            .iter()
+            .any(|unit| unit.name == request.name && unit.closed.is_none())
+        {
+            return Err(Error::InvalidRequest("unit_exists"));
+        }
+        let spec = *request.spec.ok_or(Error::InvalidRequest("spec"))?;
+        let (used, heavy): (u64, u64) = transaction.query_row(
+            "SELECT count(*),coalesce(sum(weight='heavy'),0) FROM unit_reservations",
+            [],
+            |row| Ok((unsigned(row, 0)?, unsigned(row, 1)?)),
+        )?;
+        if used >= request.slots
+            || (spec.weight.as_deref() == Some("heavy") && heavy >= request.heavy_slots)
+        {
+            return Err(Error::InvalidRequest("no_capacity"));
+        }
+        Unit {
+            id: format!("u-{}", random_hex(16)?),
+            name: request.name,
+            host,
+            spec,
+            launch_id: request.launch_id.clone(),
+            session_id: None,
+            pane: None,
+            phase: "launch_intent".into(),
+            diagnostic: None,
+            revision: 1,
+            started: now,
+            closed: None,
+            operation_id: operation_id.clone(),
+        }
+    } else {
+        let mut unit = rows
+            .drain(..)
+            .find(|unit| unit.name == request.name && unit.closed.is_none())
+            .ok_or(Error::NotFound)?;
+        if !matches!(unit.phase.as_str(), "live" | "stopped") {
+            return Err(Error::RevisionChanged);
+        }
+        if request.command == "restart" && unit.phase == "stopped" {
+            let (used, heavy): (u64, u64) = transaction.query_row(
+                "SELECT count(*),coalesce(sum(weight='heavy'),0) FROM unit_reservations",
+                [],
+                |row| Ok((unsigned(row, 0)?, unsigned(row, 1)?)),
+            )?;
+            if used >= request.slots
+                || (unit.spec.weight.as_deref() == Some("heavy") && heavy >= request.heavy_slots)
+            {
+                return Err(Error::InvalidRequest("no_capacity"));
+            }
+        }
+        unit.operation_id = operation_id.clone();
+        unit.revision += 1;
+        unit.phase = if request.command == "restart" {
+            "restart_intent"
+        } else {
+            "stop_intent"
+        }
+        .into();
+        unit
+    };
+    if request.dry_run {
+        return Ok(Reply::Validated);
+    }
+    transaction.execute(
+        "UPDATE meta SET clock_floor=?1 WHERE singleton=1",
+        [db(now)?],
+    )?;
+    transaction.execute("INSERT INTO operations(generation,id,request_key,issued_at,principal_key,payload_hash,payload,kind,phase,outcome,revision,result,created_at,updated_at,policy_revision) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,'running','unknown',1,NULL,?9,?9,?10)", params![generation,operation_id,request.key.random,db(request.key.issued_at)?,request.authorization.principal_key,hash(&payload),payload,request.command,db(now)?,db(policy)?])?;
+    transaction.execute(
+        "UPDATE operations SET result=?1 WHERE id=?2",
+        params![
+            serde_json::json!({"command":request.command,"result":null}).to_string(),
+            operation_id
+        ],
+    )?;
+    if request.command == "start" {
+        transaction.execute(
+            "INSERT INTO units VALUES(?1,?2,?3,?4,?5,?6,NULL,?7,NULL,1,?8,NULL,?9)",
+            params![
+                unit.id,
+                unit.name,
+                unit.host,
+                serde_json::to_string(&unit.spec)?,
+                unit.launch_id,
+                unit.spec.launch.session_id,
+                unit.phase,
+                db(now)?,
+                operation_id
+            ],
+        )?;
+        transaction.execute(
+            "INSERT INTO unit_reservations VALUES(?1,?2,?3)",
+            params![unit.id, unit.spec.weight, db(now)?],
+        )?;
+        transaction.execute(
+            "INSERT INTO unit_launches(id,unit_id,phase,created_at,operation_id) VALUES(?1,?2,'intent',?3,?4)",
+            params![unit.launch_id, unit.id, db(now)?,operation_id],
+        )?;
+    } else {
+        transaction.execute(
+            "UPDATE units SET phase=?1,revision=?2,operation_id=?3,diagnostic=NULL WHERE id=?4",
+            params![unit.phase, db(unit.revision)?, operation_id, unit.id],
+        )?;
+    }
+    event(&transaction, &unit.id, &unit.phase, now)?;
+    let snapshot = snapshot(&transaction)?;
+    let launch = snapshot
+        .launches
+        .into_iter()
+        .find(|launch| launch.id == unit.launch_id)
+        .ok_or(Error::NotFound)?;
+    let saved = snapshot
+        .units
+        .into_iter()
+        .find(|row| row.id == unit.id)
+        .ok_or(Error::NotFound)?;
+    transaction.commit()?;
+    Ok(Reply::Accepted {
+        unit: Box::new(saved),
+        launch: Box::new(launch),
+        replay: false,
+    })
+}
+
+pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<Reply> {
+    if let Request::Begin(request) = request {
+        return begin(connection, *request, now);
+    }
+    if matches!(request, Request::Read) {
+        return Ok(Reply::Snapshot(snapshot(connection)?));
+    }
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    transaction.execute(
+        "UPDATE meta SET clock_floor=?1 WHERE singleton=1",
+        [db(now)?],
+    )?;
+    match request {
+        Request::Released {launch} => {
+            if transaction.execute("UPDATE unit_launches SET phase='released' WHERE id=?1 AND phase IN ('receipt','released')",[launch])?!=1 {return Err(Error::RevisionChanged);}
+        }
+        Request::Replace {
+            unit,
+            operation,
+            launch,permissions,
+        } => {
+            let saved = units(&transaction)?
+                .into_iter()
+                .find(|row| {
+                    row.id == unit
+                        && row.operation_id == operation
+                        && row.phase == "stopped"
+                        && row.closed.is_none()
+                })
+                .ok_or(Error::RevisionChanged)?;
+            transaction.execute("INSERT INTO unit_launches(id,unit_id,previous,phase,created_at,operation_id) VALUES(?1,?2,?3,'intent',?4,?5)",params![launch,unit,saved.launch_id,db(now)?,operation])?;
+            transaction.execute(
+                "INSERT INTO unit_reservations VALUES(?1,?2,?3)",
+                params![unit, saved.spec.weight, db(now)?],
+            )?;
+            let mut spec=saved.spec.clone();spec.permissions=permissions.clone();spec.launch.permission=permissions;spec.launch.prompt=None;
+            transaction.execute("UPDATE units SET launch_id=?1,phase='launch_intent',revision=revision+1,spec=?3 WHERE id=?2",params![launch,unit,serde_json::to_string(&spec)?])?;
+            event(&transaction, &saved.id, "launch_intent", now)?;
+        }
+        Request::Client { launch, root } => {
+            root.managed()?;
+            if transaction.execute("UPDATE unit_launches SET client_pid=?1,client_start=?2,client_boot=?3,client_uid=?4,phase='client' WHERE id=?5 AND phase='intent'",params![root.pid,root.native_start,root.boot_id,root.uid,launch])? != 1 {return Err(Error::RevisionChanged);}
+        }
+        Request::Receipt { launch, pane, root } => {
+            let unit_id: String = transaction.query_row(
+                "SELECT unit_id FROM unit_launches WHERE id=?1",
+                [&launch],
+                |row| row.get(0),
+            )?;
+            if root.launch_id != launch || root.unit_id != unit_id {
+                return Err(Error::InvalidRequest("launch_root"));
+            }
+            root.managed()?;
+            let existing: Option<(u32, String, String)> = transaction
+                .query_row(
+                    "SELECT pid,native_start,boot_id FROM launch_roots WHERE launch_id=?1",
+                    [&launch],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .optional()?;
+            if let Some((pid, start, boot)) = existing {
+                if (pid, start, boot) != (root.pid, root.native_start.clone(), root.boot_id.clone())
+                {
+                    return Err(Error::RevisionChanged);
+                }
+            } else {
+                let restrictions =
+                    serde_json::to_string(&(&root.capabilities, root.oneshot, root.read_only))?;
+                transaction.execute(
+                    "INSERT INTO launch_roots VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+                    params![
+                        launch,
+                        unit_id,
+                        root.pid,
+                        root.native_start,
+                        root.boot_id,
+                        root.uid,
+                        root.gid,
+                        restrictions,
+                        db(now)?
+                    ],
+                )?;
+            }
+            transaction.execute(
+                "UPDATE unit_launches SET phase='receipt',root_launch=?1 WHERE id=?1",
+                [&launch],
+            )?;
+            transaction.execute("UPDATE units SET pane=?1,phase='live',diagnostic=NULL,revision=revision+1 WHERE id=?2 AND launch_id=?3 AND closed IS NULL",params![pane,unit_id,launch])?;
+            event(&transaction, &unit_id, "live", now)?;
+        }
+        Request::Transition {
+            unit,
+            operation,
+            phase,
+            diagnostic,
+        } => {
+            let saved = units(&transaction)?
+                .into_iter()
+                .find(|row| row.id == unit && row.operation_id == operation && row.closed.is_none())
+                .ok_or(Error::RevisionChanged)?;
+            if !["stopped", "launch_unknown", "closed"].contains(&phase.as_str()) {
+                return Err(Error::InvalidRequest("phase"));
+            }
+            if matches!(phase.as_str(), "stopped" | "closed") {
+                archive(&transaction, &saved, now)?;
+            }
+            if matches!(phase.as_str(), "stopped" | "closed") {
+                transaction.execute("DELETE FROM unit_reservations WHERE unit_id=?1", [&unit])?;
+            }
+            transaction.execute(
+                "UPDATE units SET phase=?1,diagnostic=?2,revision=revision+1,closed=?3 WHERE id=?4",
+                params![
+                    phase,
+                    diagnostic,
+                    if phase == "closed" {
+                        Some(db(now)?)
+                    } else {
+                        None
+                    },
+                    unit
+                ],
+            )?;
+            event(&transaction, &unit, &phase, now)?;
+        }
+        Request::Complete {
+            unit,
+            operation,
+            command,
+            result,
+        } => {
+            let saved = units(&transaction)?
+                .into_iter()
+                .find(|row| row.id == unit && row.operation_id == operation)
+                .ok_or(Error::RevisionChanged)?;
+            if !matches!(saved.phase.as_str(), "live" | "stopped" | "closed") {
+                return Err(Error::RevisionChanged);
+            }
+            transaction.execute("UPDATE operations SET phase='succeeded',outcome='confirmed',revision=revision+1,result=?1,updated_at=?2 WHERE id=?3",params![serde_json::json!({"command":command,"result":result}).to_string(),db(now)?,operation])?;
+            event(&transaction, &unit, &saved.phase, now)?;
+        }
+        Request::Begin(_) | Request::Read => return Err(Error::InvalidRequest("request")),
+    }
+    transaction.commit()?;
+    Ok(Reply::Updated)
+}
+
+#[cfg(test)]
+mod tests;

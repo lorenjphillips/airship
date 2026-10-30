@@ -1,0 +1,239 @@
+mod launch;
+pub(crate) mod store;
+
+use crate::{
+    operations::{Authorization, RequestKey},
+    storage::{self, LaunchRoot},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+
+pub use launch::{Launcher, Prepared};
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Spec {
+    #[serde(default)]
+    pub socket: String,
+    pub role: String,
+    pub runtime: String,
+    pub cwd: String,
+    pub tier: Option<String>,
+    pub weight: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub permissions: String,
+    #[serde(default)]
+    pub permission_override: Option<String>,
+    pub framework: String,
+    pub parent: Option<String>,
+    pub tags: BTreeMap<String, String>,
+    pub capabilities: BTreeSet<String>,
+    pub oneshot: bool,
+    pub launch: crate::runtimes::LaunchSpec,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Unit {
+    pub id: String,
+    pub name: String,
+    pub host: String,
+    pub spec: Spec,
+    pub launch_id: String,
+    pub session_id: Option<String>,
+    pub pane: Option<String>,
+    pub phase: String,
+    pub diagnostic: Option<String>,
+    pub revision: u64,
+    pub started: u64,
+    pub closed: Option<u64>,
+    pub operation_id: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Launch {
+    pub id: String,
+    pub operation_id: String,
+    pub unit_id: String,
+    pub previous: Option<String>,
+    pub phase: String,
+    pub client: Option<LaunchRoot>,
+    pub root: Option<LaunchRoot>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Begin {
+    pub authorization: Authorization,
+    pub generation: String,
+    pub key: RequestKey,
+    pub command: String,
+    pub payload: Value,
+    pub name: String,
+    pub spec: Option<Box<Spec>>,
+    pub launch_id: String,
+    pub slots: u64,
+    pub heavy_slots: u64,
+    pub dry_run: bool,
+}
+
+#[derive(Clone, Debug)]
+pub enum Request {
+    Begin(Box<Begin>),
+    Read,
+    Released {
+        launch: String,
+    },
+    Replace {
+        unit: String,
+        operation: String,
+        launch: String,
+        permissions: String,
+    },
+    Client {
+        launch: String,
+        root: LaunchRoot,
+    },
+    Receipt {
+        launch: String,
+        pane: String,
+        root: LaunchRoot,
+    },
+    Transition {
+        unit: String,
+        operation: String,
+        phase: String,
+        diagnostic: Option<String>,
+    },
+    Complete {
+        unit: String,
+        operation: String,
+        command: String,
+        result: Value,
+    },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Snapshot {
+    pub units: Vec<Unit>,
+    pub launches: Vec<Launch>,
+    pub history: Vec<History>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct History {
+    pub unit_id: String,
+    pub launch_id: String,
+    pub record: Value,
+}
+
+#[derive(Clone, Debug)]
+pub enum Reply {
+    Snapshot(Snapshot),
+    Accepted {
+        unit: Box<Unit>,
+        launch: Box<Launch>,
+        replay: bool,
+    },
+    Complete {
+        operation_id: String,
+        result: Value,
+    },
+    Validated,
+    Updated,
+}
+
+pub fn valid_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 40
+        && name.as_bytes()[0].is_ascii_alphanumeric()
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
+        && ![
+            "all", "auto", "local", "check", "ls", "show", "wait", "resume", "cancel", "rollback",
+            "run", "stop", "reap",
+        ]
+        .contains(&name)
+}
+
+pub fn public_unit(unit: &Unit) -> Value {
+    let stopped = matches!(unit.phase.as_str(), "stopped" | "closed");
+    let mut value = serde_json::json!({"id":format!("{}:{}",unit.host,unit.name),"name":unit.name,"host":unit.host,"role":unit.spec.role,"runtime":unit.spec.runtime,"model":unit.spec.model,"effort":unit.spec.effort,"ctx_limit":null,"permissions":{"mode":unit.spec.permissions,"read_only":false,"source":"host","matches_host":true,"exceeds_host":false,"pending":null,"degraded":null},"tier":unit.spec.tier,"weight":unit.spec.weight,"activity":if stopped {"stopped"} else if unit.phase == "live" {"starting"} else {"unknown"},"reason":unit.diagnostic.as_deref().unwrap_or(""),"session_id":unit.session_id,"origin":"launched","caps":{"refresh":unit.spec.capabilities.contains("refresh"),"inbox":unit.spec.capabilities.contains("inbox"),"restart":unit.spec.capabilities.contains("restart"),"oneshot":unit.spec.oneshot},"tags":unit.spec.tags,"parent":unit.spec.parent,"dir":unit.spec.cwd,"started":unit.started,"auto":true,"pending":null});
+    let extra = serde_json::json!({"framework":{"chips":[],"data":{}},"server":"airship","socket":unit.spec.socket,"target":format!("{}:0",unit.name),"pane_id":unit.pane,"process_kind":"session","may_ask":unit.spec.capabilities.contains("ask")&&!unit.spec.oneshot,"blocked":null,"since":null,"last_message":"","ctx_tokens":null,"ctx_window":null,"window_source":null,"ctx_limit_source":null,"model_source":null,"model_warning":null,"result":null,"caps_reason":null,"refresh":{"phase":"","cooldown_until":null},"move":null,"pane":unit.pane,"launch_id":unit.launch_id});
+    if let (Value::Object(base), Value::Object(extra)) = (&mut value, extra) {
+        base.extend(extra);
+    }
+    value
+}
+
+pub async fn request(writer: &storage::Writer, request: Request) -> storage::Result<Reply> {
+    match writer.submit(storage::DbRequest::Units(request)).await? {
+        storage::DbReply::Units(reply) => Ok(reply),
+        _ => Err(storage::Error::Closed),
+    }
+}
+
+impl Request {
+    pub(crate) fn bytes(&self) -> storage::Result<usize> {
+        Ok(match self {
+            Self::Begin(request) => {
+                serde_json::to_vec(&request.payload)?.len()
+                    + serde_json::to_vec(&request.spec)?.len()
+                    + 4096
+            }
+            Self::Read => 0,
+            Self::Released { launch } => launch.len(),
+            Self::Replace {
+                unit,
+                operation,
+                launch,
+                permissions,
+            } => unit.len() + operation.len() + launch.len() + permissions.len(),
+            Self::Client { launch, root } | Self::Receipt { launch, root, .. } => {
+                launch.len() + serde_json::to_vec(root)?.len() + 256
+            }
+            Self::Transition {
+                unit,
+                operation,
+                phase,
+                diagnostic,
+            } => {
+                unit.len()
+                    + operation.len()
+                    + phase.len()
+                    + diagnostic.as_ref().map_or(0, String::len)
+            }
+            Self::Complete {
+                unit,
+                operation,
+                command,
+                result,
+            } => unit.len() + operation.len() + command.len() + serde_json::to_vec(result)?.len(),
+        })
+    }
+}
+
+pub fn new_launch_id() -> storage::Result<String> {
+    crate::operations::random_hex(16)
+}
+
+pub fn answer_forgery(text: &str) -> bool {
+    text.match_indices('[').any(|(index, _)| {
+        let tail = text[index + 1..].trim_start();
+        tail.get(..6)
+            .is_some_and(|word| word.eq_ignore_ascii_case("answer"))
+            && tail[6..]
+                .chars()
+                .next()
+                .is_none_or(|next| !next.is_alphanumeric() && next != '_')
+    })
+}
+
+pub fn start_result(unit: &Unit) -> Value {
+    serde_json::json!({"unit":public_unit(unit),"attach":format!("airship attach {}:{}",unit.host,unit.name),"permissions":{"mode":unit.spec.permissions,"label":unit.spec.permissions,"explanation":"Unit permissions follow the host policy.","undo":format!("airship stop {}:{}",unit.host,unit.name)},"resolved":{"model":unit.spec.model,"effort":unit.spec.effort,"ctx_limit":null,"sources":{}}})
+}
+
+pub fn socket_name(paths: &crate::paths::Paths) -> String {
+    let digest = crate::operations::hash(paths.home().as_os_str().as_encoded_bytes());
+    format!("airship-{}", &digest[..12])
+}

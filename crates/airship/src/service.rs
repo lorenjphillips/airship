@@ -1,3 +1,4 @@
+mod units;
 use crate::async_util::{
     Either::{Left, Right},
     race,
@@ -74,11 +75,12 @@ fn scope<'a>(host: &'a str, uid: u32, roots: &'a [ManagedRoot]) -> ManagedRoots<
 }
 
 struct Service {
-    writer: Writer,
+    writer: Arc<Writer>,
     home: PathBuf,
     host: String,
     uid: u32,
-    roots: Vec<ManagedRoot>,
+    roots: Arc<std::sync::RwLock<Vec<ManagedRoot>>>,
+    units: Option<units::Context>,
     generation: String,
     stop: watch::Sender<bool>,
     ingress: Arc<Semaphore>,
@@ -158,13 +160,15 @@ pub async fn run(home: &Path, config: &Config, dry_run: bool) -> Result<Value, E
     }
     let paths =
         Paths::resolve(home, own.identity.uid).map_err(|e| error("internal", e.to_string()))?;
-    let writer = Writer::open(
-        paths.clone(),
-        config.host.clone(),
-        Arc::new(SystemClock),
-        DecisionLimits::default(),
-    )
-    .map_err(storage_error)?;
+    let writer = Arc::new(
+        Writer::open(
+            paths.clone(),
+            config.host.clone(),
+            Arc::new(SystemClock),
+            DecisionLimits::default(),
+        )
+        .map_err(storage_error)?,
+    );
     let generation = match writer
         .submit(DbRequest::ReadStatus)
         .await
@@ -197,12 +201,25 @@ pub async fn run(home: &Path, config: &Config, dry_run: bool) -> Result<Value, E
     let socket_identity =
         std::fs::symlink_metadata(&socket).map_err(|e| error("internal", e.to_string()))?;
     let (stop, mut shutdown) = watch::channel(false);
+    let roots = Arc::new(std::sync::RwLock::new(roots));
+    let unit_context = units::initialize(
+        paths.clone(),
+        writer.clone(),
+        roots.clone(),
+        config.framework.clone(),
+    )?;
+    let reconciler = unit_context.launcher.clone();
+    tokio::task::spawn_blocking(move || reconciler.reconcile())
+        .await
+        .map_err(|failure| error("internal", failure.to_string()))?
+        .map_err(storage_error)?;
     let service = Arc::new(Service {
         writer,
         home: paths.home().to_path_buf(),
         host: config.host.clone(),
         uid: own.identity.uid,
         roots,
+        units: Some(unit_context),
         generation: generation.clone(),
         ingress: Arc::new(Semaphore::new(8 * 1024 * 1024)),
         stop,
@@ -278,9 +295,14 @@ fn external(caller: &VerifiedCaller) -> Result<(), ErrorRecord> {
 
 async fn connection(mut stream: UnixStream, service: Arc<Service>) -> io::Result<()> {
     let peer = PeerCredentials::from_stream(&stream)?;
-    let managed = scope(&service.host, service.uid, &service.roots);
-    let mut caller = identity::verify_local(peer, &NativeProcessInspector, &managed)
-        .map_err(io::Error::other)?;
+    let mut caller = {
+        let roots = service
+            .roots
+            .read()
+            .map_err(|_| io::Error::other("launch roots unavailable"))?;
+        let managed = scope(&service.host, service.uid, &roots);
+        identity::verify_local(peer, &NativeProcessInspector, &managed).map_err(io::Error::other)?
+    };
     let hello = tokio::time::timeout(
         Duration::from_secs(2),
         wire::receive_charged(&mut stream, service.ingress.clone()),
@@ -378,7 +400,17 @@ async fn connection(mut stream: UnixStream, service: Arc<Service>) -> io::Result
             }
             if caller.verified() {
                 caller
-                    .revalidate(&NativeProcessInspector, &managed)
+                    .revalidate(
+                        &NativeProcessInspector,
+                        &scope(
+                            &service.host,
+                            service.uid,
+                            &service
+                                .roots
+                                .read()
+                                .map_err(|_| io::Error::other("launch roots unavailable"))?,
+                        ),
+                    )
                     .map_err(io::Error::other)?;
             }
             let authorization = read_authorization(&caller);
@@ -604,7 +636,14 @@ async fn dispatch(
         caller
             .revalidate(
                 &NativeProcessInspector,
-                &scope(&service.host, service.uid, &service.roots),
+                &scope(
+                    &service.host,
+                    service.uid,
+                    &service
+                        .roots
+                        .read()
+                        .map_err(|_| error("internal", "launch roots unavailable"))?,
+                ),
             )
             .map_err(|e| error(e.code(), e.to_string()))?;
     }
@@ -616,15 +655,40 @@ async fn dispatch(
     }
     let mutation = matches!(
         invocation.command,
-        CommandId::Ask | CommandId::ServiceStop | CommandId::Answer
+        CommandId::Ask
+            | CommandId::ServiceStop
+            | CommandId::Answer
+            | CommandId::Start
+            | CommandId::Stop
+            | CommandId::Restart
+            | CommandId::Close
     );
     if mutation {
         caller
             .admit_privileged_mutation(
                 &NativeProcessInspector,
-                &scope(&service.host, service.uid, &service.roots),
+                &scope(
+                    &service.host,
+                    service.uid,
+                    &service
+                        .roots
+                        .read()
+                        .map_err(|_| error("internal", "launch roots unavailable"))?,
+                ),
             )
             .map_err(|e| error(e.code(), e.to_string()))?;
+    }
+    if matches!(
+        invocation.command,
+        CommandId::Start
+            | CommandId::Stop
+            | CommandId::Restart
+            | CommandId::Close
+            | CommandId::Ls
+            | CommandId::Show
+            | CommandId::HistoryLs
+    ) {
+        return units::dispatch(service, caller, invocation, key).await;
     }
     let result = match invocation.command {
         CommandId::ConfigGet | CommandId::ConfigValidate | CommandId::HostLs => {
@@ -846,6 +910,19 @@ fn public_operation(operation: Operation) -> Result<Value, ErrorRecord> {
             let receipt: storage::StopReceipt = serde_json::from_value(value)
                 .map_err(|failure| error("internal", failure.to_string()))?;
             ("service stop", Some(receipt.result))
+        }
+        Some(value)
+            if value
+                .get("command")
+                .and_then(Value::as_str)
+                .is_some_and(|command| {
+                    ["start", "stop", "restart", "close"].contains(&command)
+                }) =>
+        {
+            let command = value["command"].as_str().unwrap_or("start").to_owned();
+            return Ok(
+                json!({"id":operation.id,"command":command,"phase":operation.phase,"outcome":operation.outcome,"result":value["result"],"created_at":operation.created_at,"updated_at":operation.updated_at}),
+            );
         }
         Some(value) => {
             let receipt: storage::CommitReceipt = serde_json::from_value(value)
@@ -1088,15 +1165,71 @@ mod tests {
         )?;
         let (stop, _) = watch::channel(false);
         let service = Service {
-            writer,
+            writer: Arc::new(writer),
             home: home.clone(),
             host: "local".into(),
             uid: own.identity.uid,
-            roots: vec![replacement],
+            roots: Arc::new(std::sync::RwLock::new(vec![replacement])),
+            units: None,
             generation: "fixture-generation".into(),
             stop,
             ingress: Arc::new(Semaphore::new(1024)),
         };
+        let cursor_before = runtime
+            .block_on(service.status())
+            .map_err(|failure| io::Error::other(failure.message))?
+            .cursor;
+        for command in [
+            CommandId::Start,
+            CommandId::Stop,
+            CommandId::Restart,
+            CommandId::Close,
+        ] {
+            let mut caller = identity::verify_local(
+                PeerCredentials {
+                    uid: own.identity.uid,
+                    gid: own.gid,
+                    pid: Some(own.identity.pid),
+                },
+                &NativeProcessInspector,
+                &scope(
+                    "local",
+                    own.identity.uid,
+                    &service.roots.read().map_err(|_| "roots")?,
+                ),
+            )?;
+            caller.narrow(&identity::CallerHints {
+                restrictions: identity::Restrictions {
+                    read_only: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+            let invocation = Invocation {
+                command,
+                arguments: if command == CommandId::Start {
+                    Default::default()
+                } else {
+                    json!({"target":"fixture"})
+                        .as_object()
+                        .ok_or("arguments")?
+                        .clone()
+                },
+                options: Default::default(),
+            };
+            let failure = runtime
+                .block_on(dispatch(&service, &mut caller, &invocation, None))
+                .err()
+                .ok_or("read-only unit mutation admitted")?;
+            assert_eq!(failure.code, "operator_only");
+        }
+        assert_eq!(
+            runtime
+                .block_on(service.status())
+                .map_err(|failure| io::Error::other(failure.message))?
+                .cursor,
+            cursor_before
+        );
         for command in [CommandId::OperationShow, CommandId::OperationLs] {
             let mut caller = identity::verify_local(
                 PeerCredentials {

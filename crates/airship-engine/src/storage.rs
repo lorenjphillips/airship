@@ -311,7 +311,7 @@ pub fn read_launch_roots(home: &std::path::Path, uid: u32) -> Result<Vec<LaunchR
     }
 }
 
-fn load_launch_roots(connection: &Connection) -> Result<Vec<LaunchRoot>> {
+pub(crate) fn load_launch_roots(connection: &Connection) -> Result<Vec<LaunchRoot>> {
     let mut statement = connection.prepare("SELECT launch_id,unit_id,pid,native_start,boot_id,uid,gid,restrictions,created_at FROM launch_roots ORDER BY launch_id LIMIT 10001")?;
     let mut rows = statement.query([])?;
     let mut roots = Vec::new();
@@ -387,6 +387,7 @@ fn list_operations(
 }
 
 pub enum DbRequest {
+    Units(crate::units::Request),
     ReadStatus,
     ListOperations {
         authorization: Authorization,
@@ -411,6 +412,7 @@ pub enum DbRequest {
 }
 
 pub enum DbReply {
+    Units(crate::units::Reply),
     Status(Status),
     Operations(Vec<Operation>),
     LaunchRoots(Vec<LaunchRoot>),
@@ -503,6 +505,7 @@ impl RequestCharge {
         };
         let bytes = 1024
             + match request {
+                DbRequest::Units(request) => request.bytes()?,
                 DbRequest::CreateDecision(request) | DbRequest::ValidateDecision(request) => {
                     let payload = serde_json::to_vec(&request.input)?;
                     if payload.len() > 1024 * 1024 {
@@ -601,6 +604,24 @@ impl Writer {
                 Err(error)
             }
         }
+    }
+
+    pub fn submit_blocking(&self, request: DbRequest) -> Result<DbReply> {
+        let charge = RequestCharge::reserve(&request, &self.pending_bytes)?;
+        let (reply, receiver) = oneshot::channel();
+        self.sender
+            .as_ref()
+            .ok_or(Error::Closed)?
+            .try_send(Envelope {
+                request,
+                reply: Reply(reply),
+                charge,
+            })
+            .map_err(|error| match error {
+                mpsc::TrySendError::Full(_) => Error::StoreBusy,
+                mpsc::TrySendError::Disconnected(_) => Error::Closed,
+            })?;
+        receiver.blocking_recv().map_err(|_| Error::Closed)?.result
     }
 
     pub async fn submit(&self, request: DbRequest) -> Result<DbReply> {
@@ -888,6 +909,7 @@ impl Database {
         configure(&connection, true)?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         transaction.execute_batch(SCHEMA)?;
+        transaction.execute_batch(crate::units::store::SCHEMA)?;
         let existing: Option<(u64, String)> = transaction
             .query_row(
                 "SELECT schema_version,host_identity FROM meta WHERE singleton=1",
@@ -983,6 +1005,32 @@ impl Database {
         let reader = &self.readers[self.reader_index];
         self.reader_index = (self.reader_index + 1) % self.readers.len();
         match request {
+            DbRequest::Units(request) => {
+                let changed = !matches!(request, crate::units::Request::Read)
+                    && !matches!(&request,crate::units::Request::Begin(begin) if begin.dry_run);
+                let result = (|| {
+                    self.reconcile_commit()?;
+                    self.checkpoint_if_due(4 * 1024 * 1024)?;
+                    if self.outstanding_wal_bytes.saturating_add(4 * 1024 * 1024) > 64 * 1024 * 1024
+                    {
+                        return Err(Error::StoreBusy);
+                    }
+                    let floor = self.connection.query_row(
+                        "SELECT clock_floor FROM meta WHERE singleton=1",
+                        [],
+                        |row| unsigned(row, 0),
+                    )?;
+                    let now = self.clock.now().max(floor);
+                    crate::units::store::apply(&mut self.connection, request, now)
+                        .map(DbReply::Units)
+                })();
+                if changed {
+                    for subscriber in self.subscribers.iter().filter_map(Weak::upgrade) {
+                        subscriber.invalidate();
+                    }
+                }
+                reply.send(result);
+            }
             DbRequest::ListOperations {
                 authorization,
                 state,
@@ -1757,16 +1805,19 @@ impl Drop for MaterializationGuard {
     }
 }
 
-fn db(value: u64) -> rusqlite::Result<i64> {
+pub(crate) fn db(value: u64) -> rusqlite::Result<i64> {
     i64::try_from(value).map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))
 }
 
-fn unsigned(row: &rusqlite::Row<'_>, column: usize) -> rusqlite::Result<u64> {
+pub(crate) fn unsigned(row: &rusqlite::Row<'_>, column: usize) -> rusqlite::Result<u64> {
     let value: i64 = row.get(column)?;
     u64::try_from(value).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(column, value))
 }
 
-fn optional_unsigned(row: &rusqlite::Row<'_>, column: usize) -> rusqlite::Result<Option<u64>> {
+pub(crate) fn optional_unsigned(
+    row: &rusqlite::Row<'_>,
+    column: usize,
+) -> rusqlite::Result<Option<u64>> {
     let value: Option<i64> = row.get(column)?;
     value
         .map(|value| {
@@ -1776,7 +1827,7 @@ fn optional_unsigned(row: &rusqlite::Row<'_>, column: usize) -> rusqlite::Result
         .transpose()
 }
 
-const SCHEMA: &str = "
+pub(crate) const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta(singleton INTEGER PRIMARY KEY CHECK(singleton=1),schema_version INTEGER NOT NULL,host_identity TEXT NOT NULL,generation TEXT NOT NULL,migration_epoch INTEGER NOT NULL,oldest_retained_seq INTEGER NOT NULL,rust_accepted INTEGER NOT NULL,clock_floor INTEGER NOT NULL,policy_revision INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS launch_roots(launch_id TEXT PRIMARY KEY,unit_id TEXT NOT NULL,pid INTEGER NOT NULL,native_start TEXT NOT NULL,boot_id TEXT NOT NULL,uid INTEGER NOT NULL,gid INTEGER NOT NULL,restrictions TEXT NOT NULL,created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS decisions(id TEXT PRIMARY KEY,host TEXT NOT NULL,asker_key TEXT NOT NULL,asker_kind TEXT NOT NULL,asker TEXT NOT NULL,question TEXT NOT NULL,recommendation TEXT NOT NULL,options TEXT NOT NULL,context TEXT NOT NULL,status TEXT NOT NULL,revision INTEGER NOT NULL,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,answer TEXT,answered_at INTEGER,answered_by TEXT,delivery TEXT NOT NULL,delivered INTEGER NOT NULL DEFAULT 0,delivered_at INTEGER,delivered_via TEXT,moving_from_status TEXT,moving_to TEXT);

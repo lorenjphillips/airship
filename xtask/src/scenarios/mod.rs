@@ -3,3 +3,5 @@ pub mod service;
 #[cfg(target_os = "macos")]
 pub mod tmux;
 pub mod transport;
+#[cfg(target_os = "macos")]
+pub mod units;
