@@ -73,6 +73,28 @@ pub fn reconcile(
             return Ok(Some(serde_json::from_value(value)?));
         };
         match next.effect {
+            HostingEffect::Retire { .. } => {
+                if running()? {
+                    return Err(storage::Error::RevisionChanged);
+                }
+                if next.phase == "pending" {
+                    request(
+                        writer,
+                        Request::HostingTransition {
+                            revision: saved.revision,
+                            change: HostingChange::Intent,
+                        },
+                    )?;
+                    continue;
+                }
+                request(
+                    writer,
+                    Request::HostingTransition {
+                        revision: saved.revision,
+                        change: HostingChange::Retire,
+                    },
+                )?;
+            }
             HostingEffect::Publish => {
                 if running()? {
                     return Err(storage::Error::RevisionChanged);
@@ -300,7 +322,7 @@ mod tests {
                 request(
                     &writer,
                     Request::Rehost {
-                        authorization,
+                        authorization: authorization.clone(),
                         plan: plan.clone(),
                         dry_run: false,
                     },
@@ -322,6 +344,38 @@ mod tests {
                     assert_eq!(
                         fixture.calls.lock().map_err(|_| "lock")?.as_slice(),
                         [Action::Register, Action::Start]
+                    );
+                    let mut cli = plan.clone();
+                    cli.owner = "cli".into();
+                    cli.path = None;
+                    cli.label = None;
+                    cli.content = None;
+                    request(
+                        &writer,
+                        Request::Rehost {
+                            authorization: authorization.clone(),
+                            plan: cli,
+                            dry_run: false,
+                        },
+                    )?;
+                    assert!(reconcile(&writer, &fixture, || Ok(true)).is_err());
+                    assert_eq!(fixture.calls.lock().map_err(|_| "lock")?.len(), 2);
+                    let path = plan.path.as_ref().ok_or("path")?;
+                    fs::write(path, "operator edit")?;
+                    assert!(reconcile(&writer, &fixture, || Ok(false)).is_err());
+                    assert_eq!(fs::read_to_string(path)?, "operator edit");
+                    fs::write(path, "fixture definition")?;
+                    assert!(
+                        !reconcile(&writer, &fixture, || Ok(false))?
+                            .ok_or("state")?
+                            .pending
+                    );
+                    assert!(!path.exists());
+                    assert!(
+                        crate::install::state(paths.home())?
+                            .ok_or("installation")?
+                            .outside
+                            .is_empty()
                     );
                 } else {
                     assert!(result.is_err());

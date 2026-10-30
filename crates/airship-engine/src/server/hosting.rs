@@ -39,6 +39,9 @@ pub enum HostingEffect {
         action: manager::Action,
     },
     Publish,
+    Retire {
+        definition: manager::OwnedDefinition,
+    },
 }
 #[derive(Clone, Copy)]
 pub enum HostingChange {
@@ -46,6 +49,7 @@ pub enum HostingChange {
     Intent,
     Applied,
     Publish,
+    Retire,
     Complete,
 }
 
@@ -340,6 +344,7 @@ pub(crate) fn transition(
         }
         state.actions = prepare_actions(paths, &state.plan, None)?;
     }
+    let mut retired_path = None;
     let next = state
         .actions
         .iter_mut()
@@ -349,7 +354,10 @@ pub(crate) fn transition(
         (HostingChange::Complete, None) => state.pending = false,
         (HostingChange::Intent, Some(action))
             if action.phase == "pending"
-                && matches!(&action.effect, HostingEffect::Manager { .. }) =>
+                && matches!(
+                    &action.effect,
+                    HostingEffect::Manager { .. } | HostingEffect::Retire { .. }
+                ) =>
         {
             action.phase = "intent".into()
         }
@@ -378,6 +386,17 @@ pub(crate) fn transition(
             }
             action.phase = "applied".into();
         }
+        (HostingChange::Retire, Some(action)) => {
+            let HostingEffect::Retire { definition } = &action.effect else {
+                return Err(storage::Error::RevisionChanged);
+            };
+            if action.phase != "intent" {
+                return Err(storage::Error::RevisionChanged);
+            }
+            retire_file(paths, owner, definition)?;
+            retired_path = Some(definition.path.clone());
+            action.phase = "applied".into();
+        }
         _ => return Err(storage::Error::RevisionChanged),
     }
     state.revision = state
@@ -385,6 +404,27 @@ pub(crate) fn transition(
         .checked_add(1)
         .ok_or(storage::Error::RevisionChanged)?;
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if let Some(path) = retired_path {
+        let record: Option<String> = transaction
+            .query_row(
+                "SELECT content FROM installation WHERE singleton=1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(record) = record {
+            let mut installation: crate::install::State = serde_json::from_str(&record)?;
+            installation.outside.retain(|record| record.path != path);
+            transaction.execute(
+                "UPDATE installation SET content=?1 WHERE singleton=1",
+                [serde_json::to_string(&installation)?],
+            )?;
+        }
+        transaction.execute(
+            "DELETE FROM surface_files WHERE path=?1",
+            [path.to_string_lossy().as_ref()],
+        )?;
+    }
     transaction.execute(
         "UPDATE server_hosting SET content=?1 WHERE singleton=1",
         [serde_json::to_string(&state)?],
@@ -443,6 +483,12 @@ fn prepare_actions(
                 phase: "pending".into(),
             });
         }
+        if plan.path.as_ref() != Some(&definition.path) {
+            actions.push(HostingAction {
+                effect: HostingEffect::Retire { definition },
+                phase: "pending".into(),
+            });
+        }
     }
     actions.push(HostingAction {
         effect: HostingEffect::Publish,
@@ -460,4 +506,50 @@ fn prepare_actions(
         }
     }
     Ok(actions)
+}
+
+fn retire_file(
+    paths: &Paths,
+    owner: &OwnerLock,
+    definition: &manager::OwnedDefinition,
+) -> storage::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    owner.validate()?;
+    crate::install::external_parents(&definition.path, false)?;
+    let current = crate::install::external_source(&definition.path, definition.uid)?;
+    if let Some(bytes) = current {
+        if manager::digest(&bytes) != definition.digest {
+            return Err(storage::Error::RevisionChanged);
+        }
+        let before = std::fs::symlink_metadata(&definition.path)?;
+        owner.validate()?;
+        if manager::digest(
+            &crate::install::external_source(&definition.path, definition.uid)?
+                .ok_or(storage::Error::RevisionChanged)?,
+        ) != definition.digest
+        {
+            return Err(storage::Error::RevisionChanged);
+        }
+        let after = std::fs::symlink_metadata(&definition.path)?;
+        if before.dev() != after.dev()
+            || before.ino() != after.ino()
+            || before.len() != after.len()
+            || before.mtime() != after.mtime()
+            || before.mtime_nsec() != after.mtime_nsec()
+            || before.ctime() != after.ctime()
+            || before.ctime_nsec() != after.ctime_nsec()
+        {
+            return Err(storage::Error::RevisionChanged);
+        }
+        std::fs::remove_file(&definition.path)?;
+        std::fs::File::open(
+            definition
+                .path
+                .parent()
+                .ok_or(storage::Error::InvalidRequest("hosting_path"))?,
+        )?
+        .sync_all()?;
+    }
+    paths.validate()?;
+    Ok(())
 }

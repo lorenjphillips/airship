@@ -38,6 +38,9 @@ pub struct OwnedDefinition {
 
 impl OwnedDefinition {
     pub(crate) fn validate(&self) -> io::Result<()> {
+        self.content().map(|_| ())
+    }
+    fn content(&self) -> io::Result<Vec<u8>> {
         let metadata = fs::symlink_metadata(&self.path)?;
         let label_valid = match self.backend {
             Backend::Launchd => {
@@ -75,7 +78,7 @@ impl OwnedDefinition {
         if bytes.len() > 1024 * 1024 || digest(&bytes) != self.digest {
             return Err(io::Error::other("service definition ownership changed"));
         }
-        Ok(())
+        Ok(bytes)
     }
 }
 
@@ -243,13 +246,16 @@ impl NativeManager {
 
     pub fn inspect(&self) -> io::Result<Inspection> {
         refuse_test_services()?;
-        self.definition.validate()?;
+        let content = self.definition.content()?;
         let definition = &self.definition;
         let (executable, arguments): (PathBuf, Vec<OsString>) = match definition.backend {
             Backend::Launchd => ("/bin/launchctl".into(), vec!["print".into(), format!("gui/{}/{}",definition.uid,definition.label).into()]),
-            Backend::Systemd => ("/usr/bin/systemctl".into(), vec!["--user".into(),"show".into(),"--property=LoadState,FragmentPath,ActiveState,MainPID,UnitFileState,NeedDaemonReload".into(),definition.label.clone().into()]),
+            Backend::Systemd => ("/usr/bin/systemctl".into(), vec!["--user".into(),"show".into(),"--property=LoadState,FragmentPath,ActiveState,MainPID,UnitFileState,NeedDaemonReload,DropInPaths,Transient".into(),definition.label.clone().into()]),
         };
         let output = self.runner.inspect(&executable, &arguments)?;
+        if definition.backend == Backend::Launchd && output.success {
+            verify_launchd_arguments(&content, &output.text)?;
+        }
         parse_inspection(definition, output)
     }
 
@@ -635,6 +641,8 @@ fn parse_inspection(definition: &OwnedDefinition, output: CommandOutput) -> io::
             }
             if properties.get("LoadState") != Some(&"loaded")
                 || properties.get("FragmentPath").copied() != definition.path.to_str()
+                || properties.get("DropInPaths") != Some(&"")
+                || properties.get("Transient") != Some(&"no")
             {
                 return Err(invalid());
             }
@@ -681,7 +689,7 @@ mod inspection_tests {
             uid: 1000,
             backend: Backend::Systemd,
         };
-        let text = "LoadState=loaded\nFragmentPath=/fixture/airship-tmux.service\nActiveState=active\nMainPID=1234\nUnitFileState=enabled\nNeedDaemonReload=no\n";
+        let text = "LoadState=loaded\nFragmentPath=/fixture/airship-tmux.service\nActiveState=active\nMainPID=1234\nUnitFileState=enabled\nNeedDaemonReload=no\nDropInPaths=\nTransient=no\n";
         let inspect = |value: &str| {
             parse_inspection(
                 &definition,
@@ -746,6 +754,99 @@ mod inspection_tests {
                 }
             )
             .is_err()
+        );
+        Ok(())
+    }
+}
+
+fn verify_launchd_arguments(content: &[u8], loaded: &str) -> io::Result<()> {
+    let invalid = || io::Error::other("loaded service arguments do not match the owned definition");
+    let content = std::str::from_utf8(content).map_err(|_| invalid())?;
+    let mut expected = content
+        .split_once("<key>ProgramArguments</key><array>")
+        .and_then(|(_, rest)| rest.split_once("</array>").map(|(args, _)| args))
+        .ok_or_else(invalid)?;
+    let mut arguments = Vec::new();
+    while !expected.trim().is_empty() {
+        let rest = expected
+            .trim_start()
+            .strip_prefix("<string>")
+            .ok_or_else(invalid)?;
+        let (argument, rest) = rest.split_once("</string>").ok_or_else(invalid)?;
+        arguments.push(
+            argument
+                .replace("&quot;", "\"")
+                .replace("&apos;", "'")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&amp;", "&"),
+        );
+        expected = rest;
+    }
+    let mut observed = Vec::new();
+    let mut inside = false;
+    let mut closed = false;
+    for line in loaded.lines().map(str::trim) {
+        if line == "arguments = {" {
+            if inside || closed {
+                return Err(invalid());
+            }
+            inside = true;
+        } else if inside && line == "}" {
+            inside = false;
+            closed = true;
+        } else if inside {
+            observed.push(line.to_owned());
+        }
+    }
+    if !closed || inside || arguments != observed {
+        return Err(invalid());
+    }
+    let program = loaded
+        .lines()
+        .filter_map(|line| line.trim().split_once(" = "))
+        .find_map(|(name, value)| (name == "program").then_some(value));
+    if program.is_some_and(|program| arguments.first().is_none_or(|argument| argument != program)) {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod loaded_argument_tests {
+    use super::*;
+    #[test]
+    fn loaded_launchd_arguments_cannot_change_the_executable_or_socket() -> io::Result<()> {
+        let body = definition(
+            Backend::Launchd,
+            "party.airship.tmux",
+            &[
+                "/fixture/tmux".into(),
+                "-S".into(),
+                "/fixture/private.sock".into(),
+                "-D".into(),
+            ],
+            Path::new("/fixture/home"),
+        )?;
+        let loaded = "program = /fixture/tmux\narguments = {\n /fixture/tmux\n -S\n /fixture/private.sock\n -D\n}\n";
+        verify_launchd_arguments(body.as_bytes(), loaded)?;
+        assert!(
+            verify_launchd_arguments(
+                body.as_bytes(),
+                &loaded.replace("private.sock", "other.sock")
+            )
+            .is_err()
+        );
+        assert!(
+            verify_launchd_arguments(
+                body.as_bytes(),
+                &loaded.replace("program = /fixture/tmux", "program = /fixture/other")
+            )
+            .is_err()
+        );
+        assert!(
+            verify_launchd_arguments(body.as_bytes(), "arguments = {\n /fixture/tmux\n}\n")
+                .is_err()
         );
         Ok(())
     }

@@ -254,7 +254,10 @@ Tmux rehosting persists the desired definition and an ordered action journal bef
 changes. A running server defers retirement and activation. On its next start, both explicit
 `server ensure` and implicit unit launch reconcile the journal: inspect the loaded service in
 the owning user domain, retire recorded tmux registrations, publish the owned replacement,
-register it and start it. Publication uses the existing file-intent recovery path. Definition
+remove unchanged retired definitions, register the replacement and start it. File retirement
+has its own committed intent and compares the owned digest before unlinking; ownership records,
+action completion and its event commit together. Publication uses the existing file-intent
+recovery path. Definition
 publication is deferred alongside retirement so a replacement cannot invalidate the old
 registration's ownership proof. Setup reports deferred paths separately from written paths.
 Each manager action has a committed intent and a verified completion. Reconciliation advances
