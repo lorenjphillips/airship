@@ -1,0 +1,21 @@
+[package]
+name = "airship-engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+airship-protocol = { path = "../airship-protocol" }
+serde.workspace = true
+serde_json.workspace = true
+rusqlite = { version = "=0.41.1", features = ["bundled", "backup"] }
+getrandom = "=0.4.3"
+sha2 = "=0.11.1"
+tokio = { version = "=1.54.1", default-features = false, features = ["sync", "rt"] }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+rusqlite = { version = "=0.41.1", features = ["hooks"] }
+tokio = { version = "=1.54.1", default-features = false, features = ["time"] }
