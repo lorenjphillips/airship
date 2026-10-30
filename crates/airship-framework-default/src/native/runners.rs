@@ -179,7 +179,7 @@ impl<H: Host> Runner<'_, H> {
                 })
                 .collect::<Vec<_>>();
             if matching.len() == 1 && matching[0]["number"].as_u64().is_some() {
-                return self.checkpoint("pr", matching[0].clone());
+                return self.checkpoint_pr(matching[0].clone());
             }
             if !matching.is_empty() || marker.is_empty() || rows(&found).len() >= 300 {
                 return Err(
@@ -189,7 +189,7 @@ impl<H: Host> Runner<'_, H> {
         } else {
             let existing = self.forge("pr-list", json!({"head":branch}))?;
             if let Some(pr) = rows(&existing).first() {
-                return self.checkpoint("pr", pr.clone());
+                return self.checkpoint_pr(pr.clone());
             }
         }
         if truth(&self.spec["parent"]) {
@@ -209,7 +209,9 @@ impl<H: Host> Runner<'_, H> {
                 return Err("label intent destination changed; inspect before recovery".into());
             }
             self.step("owner-label", |r| {
-                r.forge("label-create", json!({"label":label}))
+                Ok(r.forge("label-create", json!({"label":label})).unwrap_or_else(|_| {
+                    json!({"warnings":[format!("PR opened without owner label {label}: label creation failed.")]})
+                }))
             })?;
             if self.state["pending_delivery"]["step"] == "owner-label" {
                 if let Some(state) = self.state.as_object_mut() {
@@ -238,7 +240,7 @@ impl<H: Host> Runner<'_, H> {
         } else {
             String::new()
         };
-        let body = format!(
+        let mut body = format!(
             "{summary}{closes}\n\n## Notes\n{}\n\n{}\n\n{marker}",
             if notes.is_empty() { "None." } else { notes },
             self.footer()
@@ -251,7 +253,11 @@ impl<H: Host> Runner<'_, H> {
                 String::new()
             }
         );
-        let labels = if truth(&self.spec["parent"]) {
+        let warnings = rows(&self.state["steps"]["owner-label"]["warnings"]);
+        for warning in warnings {
+            body.push_str(&format!("\n\n## Label warning\n{}", string(warning)));
+        }
+        let labels = if warnings.is_empty() && truth(&self.spec["parent"]) {
             vec![format!(
                 "{}{}",
                 text(&self.spec["settings"], "labels.owner_prefix", "airship:"),
@@ -260,9 +266,35 @@ impl<H: Host> Runner<'_, H> {
         } else {
             vec![]
         };
-        let record = self.forge("pr-create",json!({"title":title,"body":body,"head":branch,"base":base,"draft":truth(&self.spec["flags"]["draft"]) || draft,"labels":labels}))?;
+        let mut request = json!({"title":title,"body":body,"head":branch,"base":base,"draft":truth(&self.spec["flags"]["draft"]) || draft,"labels":labels});
+        let record = match self.forge("pr-create", request.clone()) {
+            Err(error)
+                if labels.iter().any(|label| {
+                    ["'", "\""]
+                        .iter()
+                        .any(|quote| error.contains(&format!("{quote}{label}{quote} not found")))
+                }) =>
+            {
+                let warning = format!(
+                    "PR opened without owner label {}: label creation failed.",
+                    labels[0]
+                );
+                self.checkpoint("owner-label", json!({"warnings":[warning]}))?;
+                request["labels"] = json!([]);
+                request["body"] = json!(format!("{body}\n\n## Label warning\n{warning}"));
+                self.forge("pr-create", request)?
+            }
+            result => result?,
+        };
         if record["number"].as_u64().is_none() {
             return Err("PR creation returned no accepted number; inspect recorded attempt".into());
+        }
+        self.checkpoint_pr(record)
+    }
+    fn checkpoint_pr(&mut self, mut record: Value) -> Result<Value> {
+        let warnings = rows(&self.state["steps"]["owner-label"]["warnings"]);
+        if !warnings.is_empty() {
+            record["warnings"] = json!(warnings);
         }
         self.checkpoint("pr", record)
     }

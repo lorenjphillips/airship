@@ -52,6 +52,9 @@ case "$1 $2" in
   'pr create')
     if [ -f "$AIRSHIP_UNIT_DIR/runner.json" ]; then /bin/cat "$AIRSHIP_UNIT_DIR/runner.json" > "$FIXTURE_ROOT/observed-intent"; fi
     (shift 2; while [ "$#" -gt 0 ]; do if [ "$1" = --body ]; then shift; printf '%s' "$1" > "$FIXTURE_ROOT/accepted-body"; break; fi; shift; done)
+    if [ "${LABEL_APPLY_FAIL:-0}" = 1 ]; then
+      for arg in "$@"; do if [ "$arg" = --label ]; then printf "'airship:owner' not found" >&2; exit 1; fi; done
+    fi
     if [ "${PR_ACCEPT_ERROR:-0}" = 1 ]; then printf 'connection lost' >&2; exit 1; fi
     if [ "${PR_FAIL:-0}" = 1 ]; then printf 'forge unavailable' >&2; exit 1; fi
     if [ "${LABEL_MISSING:-0}" = 1 ] && [ ! -f "$FIXTURE_ROOT/label-tried" ]; then
@@ -230,23 +233,26 @@ esac
             transcripts.append(previous_calls.replace(str(directory),'<unit>'))
             checkpoints.append(json.loads((directory/'runner.json').read_text()) if (directory/'runner.json').exists() else {})
             assert prompt.read_text().count('Task context:') == (0 if role == 'gate' else 1)
-        label_difference = modifiers and modifiers.get('LABEL_FAIL') == '1'
-        if label_difference:
-            assert results[1][1]['status'] == 'failed', results
-        else:
-            assert results[0] == results[1], (role,modifiers,results)
-            for checkpoint in checkpoints:
-                checkpoint.pop('push_intent', None)
-                checkpoint.pop('pr_intent', None)
-                checkpoint.pop('label_intent', None)
-                checkpoint.get('steps', {}).pop('owner-label', None)
-            assert checkpoints[0] == checkpoints[1], (role,checkpoints)
-            def normalize(transcript):
-                import re
-                records = re.split(r'(?m)^(?=git\t|gh\t|airship\t)', transcript)
-                return [record.replace('base:refs/heads/', 'HEAD:refs/heads/').replace('gh\tpr\tlist\t--state\tall', 'gh\tpr\tlist\t--state\topen') for record in records
-                        if record and not record.startswith(('git\tls-remote', 'git\trev-parse\tHEAD', 'gh\tlabel\tcreate', 'gh\tpr\tcreate'))]
-            assert normalize(transcripts[0]) == normalize(transcripts[1]), (role,transcripts)
+        assert results[0] == results[1], (role,modifiers,results)
+        if modifiers and modifiers.get('LABEL_FAIL') == '1':
+            warning = 'PR opened without owner label airship:owner: label creation failed.'
+            assert results[1][1]['data']['warnings'] == [warning], results
+            assert checkpoints[1]['steps']['pr']['warnings'] == [warning], checkpoints
+            assert '\n\n## Label warning\n' + warning in (root/'accepted-body').read_text()
+            create = next(line for line in transcripts[1].splitlines() if line.startswith('gh\tpr\tcreate'))
+            assert '\t--label\t' not in transcripts[1] and create, transcripts[1]
+        for checkpoint in checkpoints:
+            checkpoint.pop('push_intent', None)
+            checkpoint.pop('pr_intent', None)
+            checkpoint.pop('label_intent', None)
+            checkpoint.get('steps', {}).pop('owner-label', None)
+        assert checkpoints[0] == checkpoints[1], (role,checkpoints)
+        def normalize(transcript):
+            import re
+            records = re.split(r'(?m)^(?=git\t|gh\t|airship\t)', transcript)
+            return [record.replace('base:refs/heads/', 'HEAD:refs/heads/').replace('gh\tpr\tlist\t--state\tall', 'gh\tpr\tlist\t--state\topen') for record in records
+                    if record and not record.startswith(('git\tls-remote', 'git\trev-parse\tHEAD', 'gh\tlabel\tcreate', 'gh\tpr\tcreate'))]
+        assert normalize(transcripts[0]) == normalize(transcripts[1]), (role,transcripts)
         count += 1
 
     for role in ['build','review','resolve','gate']:
@@ -296,7 +302,7 @@ esac
         assert 'delivery is uncertain' in json.loads((directory/'result.json').read_text())['summary']
 
     recovery_cases = 0
-    for effect in ['push-accepted-error', 'push-advanced', 'push-crash', 'push-advanced-resolve', 'pr-closed-error', 'pr-merged-crash', 'pr-absent', 'label-unknown', 'pr-open-error', 'pr-ambiguous', 'pr-truncated', 'label-existing']:
+    for effect in ['push-accepted-error', 'push-advanced', 'push-crash', 'push-advanced-resolve', 'pr-closed-error', 'pr-merged-crash', 'pr-absent', 'label-unknown', 'pr-open-error', 'pr-label-warning', 'pr-label-apply-warning', 'pr-ambiguous', 'pr-truncated', 'label-existing']:
         reset({'open':[]})
         directory = root / 'recovery-unit'
         if directory.exists():
@@ -306,7 +312,7 @@ esac
         prompt.write_text('Fixture prompt')
         spec = {'name':'lane','cwd':str(work),'base':'base','branch':'topic','ref':'3',
                 'repo':{'remote':'fixture/repo'},'prompt_file':str(prompt),'settings':{}}
-        if effect.startswith('label-'):
+        if effect.startswith('label-') or effect in ['pr-label-warning','pr-label-apply-warning']:
             spec['parent'] = 'owner'
         (directory/'spec.json').write_text(json.dumps(spec))
         runenv = {**env,'AIRSHIP_UNIT_DIR':str(directory),'AIRSHIP_SPEC':str(directory/'spec.json')}
@@ -316,6 +322,11 @@ esac
             runenv['PR_ACCEPT_ERROR'] = '1'
         elif effect.startswith('label-'):
             runenv['LABEL_FAIL'] = '1'
+            runenv['PR_FAIL'] = '1'
+        if effect == 'pr-label-warning':
+            runenv['LABEL_FAIL'] = '1'
+        if effect == 'pr-label-apply-warning':
+            runenv['LABEL_APPLY_FAIL'] = '1'
         argv = [binary,'--framework-builtin','default.resolve' if effect == 'push-advanced-resolve' else 'default.build']
         invoke(argv,runenv)
         state = json.loads((directory/'runner.json').read_text())
@@ -341,6 +352,7 @@ esac
             state.pop('pr_intent', None)
             state['pending_delivery'] = {'step':'owner-label'}
             runenv['LABEL_FAIL'] = '0'
+            runenv['PR_FAIL'] = '0'
             runenv['LABEL_EXISTS'] = '1' if effect == 'label-existing' else '0'
         if effect == 'pr-absent':
             runenv['PR_ACCEPT_ERROR'] = '0'
@@ -356,12 +368,19 @@ esac
             listings = [line for line in later.splitlines() if line.startswith('gh\tpr\tlist')]
             assert len(listings) == 1 and '\t--state\tall\t' in listings[0] and '\t--head\ttopic' in listings[0] and '--search' not in listings[0], listings
         after = json.loads((directory/'runner.json').read_text())
-        if effect in ['pr-closed-error','pr-merged-crash','pr-open-error','pr-absent'] or effect.startswith('label-'):
+        if effect in ['pr-closed-error','pr-merged-crash','pr-open-error','pr-absent','pr-label-warning','pr-label-apply-warning'] or effect.startswith('label-'):
             assert after['steps']['pr']['number'] == 17 and second.returncode == 0, (after,second)
         elif effect.startswith('push-') and not effect.startswith('push-advanced'):
             assert 'push' in after['steps'], after
         else:
             assert second.returncode == 1 and 'uncertain' in json.loads((directory/'result.json').read_text())['summary'], second
+        if effect in ['pr-label-warning','pr-label-apply-warning']:
+            warning = 'PR opened without owner label airship:owner: label creation failed.'
+            assert after['steps']['pr']['warnings'] == [warning], after
+            assert json.loads((directory/'result.json').read_text())['data']['warnings'] == [warning]
+            assert 'gh\tlabel\tcreate' not in later, later
+            assert (root/'calls').read_text().count('gh\tpr\tcreate') == (2 if effect == 'pr-label-apply-warning' else 1)
+            assert '\n\n## Label warning\n' + warning in (root/'accepted-body').read_text()
         if effect == 'pr-absent':
             assert after['pr_intent']['marker'] != intent['marker'], after
             assert json.loads((root/'observed-intent').read_text())['pr_intent'] == after['pr_intent'], after
@@ -371,4 +390,4 @@ esac
 
     unknown = invoke([binary,'--framework-builtin','default.unknown'],env,{})
     assert unknown.returncode == 1 and json.loads(unknown.stdout)['error']['code'] == 'framework_hook_failed'
-    print(json.dumps({'cases':count,'python_free_native_path':str(bins),'containment':'inherited','uncertain_delivery_cases':2,'recovery_cases':recovery_cases,'intended_differences':{'LABEL_FAIL':'persistent label creation failure fails the step; omission with warning remains unimplemented'}}))
+    print(json.dumps({'cases':count,'python_free_native_path':str(bins),'containment':'inherited','uncertain_delivery_cases':2,'recovery_cases':recovery_cases,'intended_differences':{}}))
