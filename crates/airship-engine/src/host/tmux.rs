@@ -11,6 +11,8 @@ use std::{
 
 mod command;
 mod format;
+#[path = "process/stop.rs"]
+mod process_stop;
 pub use format::{Pane, Session};
 
 #[derive(Debug)]
@@ -182,14 +184,23 @@ impl ForeignServer {
         Ok(panes)
     }
     fn pane_snapshot(&self) -> Result<Vec<Pane>> {
-        self.0
+        let result = self
+            .0
             .invoke(vec![
                 "list-panes".into(),
                 "-a".into(),
                 "-F".into(),
                 format::pane_format(),
             ])
-            .and_then(|s| format::panes(&s))
+            .and_then(|s| format::panes(&s));
+        match result {
+            Err(Error::CommandFailed(message))
+                if message == "no current target" || message == "no sessions" =>
+            {
+                Ok(Vec::new())
+            }
+            result => result,
+        }
     }
     pub fn sessions(&self) -> Result<Vec<Session>> {
         self.0
@@ -297,6 +308,9 @@ impl ManagedServer {
         .map_err(|_| Error::Invalid("tmux worker failed"))?
     }
 
+    pub fn socket(&self) -> &Socket {
+        &self.0.socket
+    }
     pub fn read(&self) -> ForeignServer {
         ForeignServer(self.0.clone())
     }
@@ -555,7 +569,7 @@ impl ManagedServer {
             "on".into(),
         ])?;
         self.verify(owned)?;
-        super::process::stop_tree(&owned.identity, Duration::from_millis(500))?;
+        process_stop::stop_tree(&owned.identity, Duration::from_millis(500))?;
         let until = Instant::now() + Duration::from_secs(2);
         loop {
             let rows = self.read().panes()?;

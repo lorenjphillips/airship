@@ -546,7 +546,7 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
         .close_stopped(&next.id, "active", "launch-next")
         .map_err(error)?;
     active["steps"] = json!([{"action":"ignore_sigterm","ms":10000},{"action":"screen","screen":{"kind":"ready"}},{"action":"hang"}]);
-    fs::write(&active_path,serde_json::to_vec(&active)?)?;
+    fs::write(&active_path, serde_json::to_vec(&active)?)?;
     let tree_argv = vec![
         std::env::current_exe()?.display().to_string(),
         "tmux-scenario".into(),
@@ -563,6 +563,22 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
         .map_err(error)?;
     let child_identity = NativeProcessInspector.inspect(child_pid)?.identity;
     let tree_handle = self::owned(&managed, "tree")?;
+    let tree_pane = managed
+        .read()
+        .panes()
+        .map_err(error)?
+        .into_iter()
+        .find(|pane| pane.session == "tree")
+        .ok_or_else(|| error("missing tree pane"))?;
+    wait(|| {
+        Ok(managed
+            .read()
+            .capture(&tree_pane.id, 40, false)
+            .map_err(error)?
+            .contains("synthetic session")
+            .then_some(()))
+    })?;
+
     managed.stop(&tree_handle).map_err(error)?;
     require(
         NativeProcessInspector
