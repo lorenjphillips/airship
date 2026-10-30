@@ -52,18 +52,22 @@ pub(crate) fn run_suite() -> io::Result<()> {
         std::env::var("AIRSHIP_TEST_NO_SERVICES").as_deref() == Ok("1"),
         "hook suite requires service guard",
     )?;
-    for tool in [
-        "/bin/sh",
-        "/bin/sleep",
-        "/bin/cat",
-        "/bin/kill",
-        "/usr/bin/mkfifo",
-    ] {
+    for tool in ["/bin/sh", "/bin/sleep", "/bin/cat", "/usr/bin/mkfifo"] {
         require(
             Path::new(tool).is_file(),
             &format!("PENDING: hook suite requires pinned image tool {tool}"),
         )?;
     }
+    #[cfg(target_os = "linux")]
+    require(
+        Path::new("/opt/offline/usr/bin/kill").is_file(),
+        "PENDING: hook suite requires offline tool /opt/offline/usr/bin/kill",
+    )?;
+    #[cfg(target_os = "macos")]
+    require(
+        Path::new("/bin/kill").is_file(),
+        "PENDING: hook suite requires /bin/kill",
+    )?;
     let mut token = [0u8; 16];
     use std::io::Read;
     fs::File::open("/dev/urandom")?.read_exact(&mut token)?;
@@ -114,7 +118,11 @@ pub(crate) fn run_suite() -> io::Result<()> {
             .stdout(fs::File::create(&stdout)?)
             .stderr(fs::File::create(&stderr)?);
         #[cfg(target_os = "linux")]
-        command.arg("--ignored").env(marker, &fixture);
+        command
+            .arg("--ignored")
+            .env(marker, &fixture)
+            .env("PATH", "/opt/offline/usr/bin:/usr/bin:/bin")
+            .env("LD_LIBRARY_PATH", "/opt/offline/usr/lib/aarch64-linux-gnu");
         #[cfg(target_os = "macos")]
         let _ = marker;
         let started = Instant::now();

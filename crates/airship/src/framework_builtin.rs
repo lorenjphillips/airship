@@ -240,7 +240,11 @@ impl Host for ProcessHost {
             .map_or(command_deadline, |deadline| deadline.min(command_deadline));
         let child_id = child.id();
         let stop_group = |signal: &str| {
-            let _ = Command::new("/bin/kill")
+            #[cfg(target_os = "linux")]
+            let kill = "kill";
+            #[cfg(not(target_os = "linux"))]
+            let kill = "/bin/kill";
+            let _ = Command::new(kill)
                 .args([signal, "--", &format!("-{child_id}")])
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())

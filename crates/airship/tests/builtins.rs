@@ -507,6 +507,8 @@ fn recovery_cases(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
     fs::create_dir(root)?;
+    #[cfg(target_os = "linux")]
+    std::os::unix::fs::symlink("/opt/offline/usr/bin/kill", root.join("kill"))?;
     let read = |path: &Path| -> Result<Value, Box<dyn std::error::Error>> {
         Ok(serde_json::from_slice(&fs::read(path)?)?)
     };
@@ -575,9 +577,12 @@ esac
                   recover: bool,
                   unit: &Path|
      -> Result<bool, Box<dyn std::error::Error>> {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_airship"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_airship"));
+        command.env_clear();
+        #[cfg(target_os = "linux")]
+        command.env("LD_LIBRARY_PATH", "/opt/offline/usr/lib/aarch64-linux-gnu");
+        let mut child = command
             .args(["--framework-builtin", &format!("default.{role}")])
-            .env_clear()
             .env("HOME", root)
             .env("AIRSHIP_HOME", root.join(".airship"))
             .env("TMPDIR", root)

@@ -112,6 +112,7 @@ pub(crate) fn run(scenario: &str, evidence: &Path) -> io::Result<()> {
         let path = std::path::PathBuf::from(path);
         require(
             path.is_dir()
+                && (scenario != "hooks" || path.join("usr/bin/kill").is_file())
                 && (scenario != "tmux"
                     || (path.join("usr/bin/tmux").is_file()
                         && path.join("usr/bin/zstd").is_file())),
