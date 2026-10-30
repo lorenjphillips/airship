@@ -1,14 +1,19 @@
 use crate::safety::Fixture;
 use airship_engine::host::{
     process::{NativeProcessInspector, ProcessInspector},
-    tmux::{Client, Error, Socket},
+    tmux::{
+        Client, Error, HostedBy, Hosting, HostingManager, ManagedServer, RegisteredOwner, Socket,
+    },
 };
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     ffi::OsString,
     fs, io,
+    io::{Read, Write},
+    os::unix::fs::PermissionsExt,
     path::PathBuf,
+    sync::{Arc, Mutex},
     thread,
     time::{Duration, Instant},
 };
@@ -37,27 +42,79 @@ pub fn run_suite() -> io::Result<()> {
         fake.is_file(),
         "build airship-fake-runtime before test-tmux",
     )?;
-    let fixture = Fixture::new(&[
+    let mut fixture = Fixture::new(&[
         tmux.clone(),
         fake.clone(),
         PathBuf::from("/bin/sh"),
         PathBuf::from("/bin/bash"),
+        PathBuf::from("/bin/stty"),
     ])?;
     let exe = std::env::current_exe()?;
-    let result = fixture.run_measured(
-        exe.as_os_str(),
-        &[
-            "tmux-scenario".into(),
-            tmux.into_os_string(),
-            fake.into_os_string(),
-        ],
-        Duration::from_secs(35),
+    let wrapper = fixture.root().join("tmux-helper");
+    fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" >> {}\nexec {} \"$@\"\n",
+            quote(&fixture.root().join("helper.argv")),
+            quote(&tmux)
+        ),
     )?;
-    if !result.status.success() {
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700))?;
+    fixture.allow_fixture_executable(&wrapper)?;
+    for name in ["single executable", "single ; : > sentinel"] {
+        let path = fixture.root().join(name);
+        fs::write(
+            &path,
+            format!(
+                "#!/bin/sh\n[ \"$#\" -eq 0 ] || exit 92\nexec {} tmux-scenario --composer {}\n",
+                quote(&exe),
+                quote(fixture.root())
+            ),
+        )?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700))?;
+        fixture.allow_fixture_executable(&path)?;
+    }
+    let probe = fixture.run_measured(
+        exe.as_os_str(),
+        &["tmux-scenario".into(), "--profile-probe".into()],
+        Duration::from_secs(10),
+    )?;
+    require(probe.status.success(), "fixture profile probe failed")?;
+    let environment: BTreeMap<String, String> = serde_json::from_slice(&probe.stdout)?;
+    let profiles = fs::read_dir(fixture.root())?
+        .map(|entry| entry.map(|entry| entry.path()))
+        .collect::<io::Result<Vec<_>>>()?;
+    let profiles: Vec<_> = profiles
+        .into_iter()
+        .filter(|path| path.extension().is_some_and(|extension| extension == "sb"))
+        .collect();
+    require(profiles.len() == 1, "ambiguous fixture containment profile")?;
+    let mut profile = fs::read_to_string(&profiles[0])?;
+    profile.push_str("(allow file-write* (literal \"/dev/null\"))\n");
+    let profile_path = fixture.root().join("tmux-sandbox.sb");
+    fs::write(&profile_path, profile)?;
+    let stdout = fixture.root().join("tmux.stdout");
+    let stderr = fixture.root().join("tmux.stderr");
+    let mut command = std::process::Command::new("/usr/bin/sandbox-exec");
+    command
+        .arg("-f")
+        .arg(profile_path)
+        .arg(exe)
+        .arg("tmux-scenario")
+        .arg(wrapper)
+        .arg(fake)
+        .env_clear()
+        .envs(environment)
+        .current_dir(fixture.root())
+        .stdin(std::process::Stdio::null())
+        .stdout(fs::File::create(&stdout)?)
+        .stderr(fs::File::create(&stderr)?);
+    let status = crate::safety::OwnedChild::spawn(&mut command)?.wait(Duration::from_secs(90))?;
+    if !status.success() {
         return Err(error(format!(
             "contained tmux scenario failed: {}; {}; evidence {}",
-            String::from_utf8_lossy(&result.stdout),
-            String::from_utf8_lossy(&result.stderr),
+            fs::read_to_string(stdout)?,
+            fs::read_to_string(stderr)?,
             fixture.root().display()
         )));
     }
@@ -76,6 +133,38 @@ fn wait<T>(mut check: impl FnMut() -> io::Result<Option<T>>) -> io::Result<T> {
     }
 }
 pub fn scenario(args: &[String]) -> io::Result<()> {
+    if args == ["--profile-probe"] {
+        println!(
+            "{}",
+            serde_json::to_string(&std::env::vars().collect::<BTreeMap<_, _>>())?
+        );
+        return Ok(());
+    }
+    if args.first().map(String::as_str) == Some("--composer") {
+        return composer(PathBuf::from(
+            args.get(1).ok_or_else(|| error("missing composer root"))?,
+        ));
+    }
+    if args.first().map(String::as_str) == Some("--fallback") {
+        let socket = PathBuf::from(
+            args.get(2)
+                .ok_or_else(|| error("missing fallback socket"))?,
+        );
+        let server = Client::new(
+            PathBuf::from(&args[1]),
+            Socket::Path(socket),
+            fixture_environment(),
+        )
+        .map_err(error)?
+        .managed(Hosting::Unregistered);
+        let was_running = server.read().running().map_err(error)?;
+        server.ensure().map_err(error)?;
+        require(
+            was_running || server.hosted_by().map_err(error)? == Some(HostedBy::Cli),
+            "fallback ownership not recorded",
+        )?;
+        return Ok(());
+    }
     require(args.len() == 2, "invalid tmux scenario args")?;
     let home = PathBuf::from(std::env::var_os("HOME").ok_or_else(|| error("missing HOME"))?)
         .canonicalize()?;
@@ -133,9 +222,14 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
         .stderr(std::process::Stdio::inherit());
     let _server = crate::safety::OwnedChild::spawn(&mut server_command)?;
     wait(|| Ok(socket.exists().then_some(())))?;
+    hosting_checks(&args[0], &socket, &environment)?;
+    require(
+        !fs::read_to_string(root.join("helper.argv"))?.contains("start-server"),
+        "registered hosting used direct fallback",
+    )?;
     let managed = Client::new(PathBuf::from(&args[0]), Socket::Path(socket), environment)
         .map_err(error)?
-        .managed();
+        .managed(Hosting::Unregistered);
     let scenario = json!({"fixture_root":root,"runtime":"claude","session_id":"session-fixture","receipt":"receipt.json","transcript":"sessions/session.jsonl","clock":["2026-01-01T00:00:00.000Z","2026-01-01T00:00:01.000Z"],"deadline_ms":10000,"steps":[{"action":"screen","screen":{"kind":"ready"}},{"action":"input"},{"action":"assistant","text":"received"},{"action":"exit","code":0,"delay_ms":100}]});
     let path = root.join("scenario.json");
     fs::write(&path, serde_json::to_vec(&scenario)?)?;
@@ -304,6 +398,370 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
         )
         .map_err(error)?;
     managed.kill(&replacement_owned).map_err(error)?;
+    regression_checks(&managed, root)?;
+    println!(
+        "Existing tmux checks, registered hosting, bracketed stdin paste, exec argv and post-gate identity regressions passed"
+    );
+    fallback_checks(&args[0], root)?;
+    println!("Detached fallback retains native identity across fixture service restart");
     fs::write(root.join("tmux-passed"), "passed")?;
     Ok(())
+}
+
+fn quote(path: &std::path::Path) -> String {
+    format!("'{}'", path.to_string_lossy().replace('\'', "'\"'\"'"))
+}
+fn fixture_environment() -> BTreeMap<OsString, OsString> {
+    [
+        "HOME",
+        "PATH",
+        "USER",
+        "LOGNAME",
+        "LANG",
+        "TMPDIR",
+        "TMUX_TMPDIR",
+        "AIRSHIP_HOME",
+        "AIRSHIP_TEST_NO_SERVICES",
+    ]
+    .into_iter()
+    .filter_map(|key| std::env::var_os(key).map(|value| (key.into(), value)))
+    .collect()
+}
+fn composer(root: PathBuf) -> io::Result<()> {
+    require(
+        root.join("home") == std::env::var_os("HOME").ok_or_else(|| error("missing HOME"))?,
+        "composer outside fixture",
+    )?;
+    let status = std::process::Command::new("/bin/stty")
+        .args(["raw", "-echo"])
+        .status()?;
+    require(status.success(), "composer terminal setup failed")?;
+    io::stdout().write_all(b"\x1b[?2004h")?;
+    io::stdout().flush()?;
+    fs::write(root.join("composer-ready"), b"ready")?;
+    let mut input = io::stdin().lock();
+    let mut body = Vec::new();
+    let mut pasted = false;
+    let mut submissions = 0;
+    loop {
+        let mut byte = [0];
+        input.read_exact(&mut byte)?;
+        match byte[0] {
+            27 => {
+                let mut sequence = [0; 5];
+                input.read_exact(&mut sequence)?;
+                match &sequence {
+                    b"[200~" => pasted = true,
+                    b"[201~" => {
+                        pasted = false;
+                        fs::write(root.join("composer.bin"), &body)?;
+                        fs::write(
+                            root.join("composer-state"),
+                            serde_json::to_vec(
+                                &json!({"bytes":body.len(), "submissions":submissions}),
+                            )?,
+                        )?;
+                    }
+                    _ => return Err(error("unexpected composer escape sequence")),
+                }
+            }
+            b'\r' | b'\n' if !pasted => {
+                submissions += 1;
+                fs::write(
+                    root.join("composer-state"),
+                    serde_json::to_vec(&json!({"bytes":body.len(), "submissions":submissions}))?,
+                )?;
+            }
+            value => body.push(value),
+        }
+    }
+}
+fn owned(server: &ManagedServer, name: &str) -> io::Result<airship_engine::host::tmux::OwnedPane> {
+    let pane = server
+        .read()
+        .panes()
+        .map_err(error)?
+        .into_iter()
+        .find(|pane| pane.session == name)
+        .ok_or_else(|| error("missing regression pane"))?;
+    server
+        .own(
+            &pane.id,
+            name,
+            "launch-regression",
+            NativeProcessInspector.inspect(pane.pid)?.identity,
+        )
+        .map_err(error)
+}
+fn state(root: &std::path::Path, bytes: usize, submissions: usize) -> io::Result<()> {
+    wait(|| {
+        let value = fs::read(root.join("composer-state"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+        Ok(value
+            .filter(|value| value["bytes"] == bytes && value["submissions"] == submissions)
+            .map(|_| ()))
+    })
+}
+fn regression_checks(server: &ManagedServer, root: &std::path::Path) -> io::Result<()> {
+    for (index, name) in ["single executable", "single ; : > sentinel"]
+        .into_iter()
+        .enumerate()
+    {
+        let unit = format!("regression-{index}");
+        let argv = vec![root.join(name).display().to_string()];
+        let _ = fs::remove_file(root.join("composer-ready"));
+        server
+            .new_session(&unit, "launch-regression", &argv)
+            .map_err(error)?;
+        wait(|| Ok(root.join("composer-ready").exists().then_some(())))?;
+        let handle = owned(server, &unit)?;
+        let text = "first\nsecond";
+        server
+            .send_literal(&handle, text, || Ok(()))
+            .map_err(error)?;
+        state(root, text.len(), 0)?;
+        require(
+            fs::read(root.join("composer.bin"))? == text.as_bytes(),
+            "multiline composer payload changed",
+        )?;
+        server
+            .send_key(&handle, "Enter", || Ok(()))
+            .map_err(error)?;
+        state(root, text.len(), 1)?;
+        let audit = fs::read_to_string(root.join("helper.argv"))?;
+        require(
+            !audit.contains("first") && !audit.contains("second"),
+            "body exposed in helper argv",
+        )?;
+        let _ = fs::remove_file(root.join("composer-ready"));
+        server.respawn(&handle, &argv).map_err(error)?;
+        wait(|| Ok(root.join("composer-ready").exists().then_some(())))?;
+        let replacement = owned(server, &unit)?;
+        require(
+            !root.join("sentinel").exists(),
+            "shell metacharacter side effect",
+        )?;
+        if index == 0 {
+            let large = "x".repeat(16 * 1024 * 1024);
+            server
+                .send_literal(&replacement, &large, || Ok(()))
+                .map_err(error)?;
+            state(root, large.len(), 0)?;
+            require(
+                fs::read(root.join("composer.bin"))? == large.as_bytes(),
+                "large stdin payload changed",
+            )?;
+            server
+                .send_key(&replacement, "Enter", || Ok(()))
+                .map_err(error)?;
+            state(root, large.len(), 1)?;
+            require(
+                !fs::read_to_string(root.join("helper.argv"))?.contains(&"x".repeat(1024)),
+                "large body exposed in helper argv",
+            )?;
+        }
+        for key in [false, true] {
+            let handle = owned(server, &unit)?;
+            let _ = fs::remove_file(root.join("composer-ready"));
+            let _ = fs::remove_file(root.join("composer-state"));
+            let _ = fs::remove_file(root.join("composer.bin"));
+            let replacement_server = server.clone();
+            let ready = || replacement_server.respawn(&handle, &argv);
+            let result = if key {
+                server.send_key(&handle, "Enter", ready)
+            } else {
+                server.send_literal(&handle, "forbidden", ready)
+            };
+            require(
+                matches!(result, Err(Error::IdentityChanged)),
+                "ready gate respawn accepted stale ownership",
+            )?;
+            wait(|| Ok(root.join("composer-ready").exists().then_some(())))?;
+            let current = owned(server, &unit)?;
+            server
+                .send_literal(&current, "probe", || Ok(()))
+                .map_err(error)?;
+            state(root, 5, 0)?;
+            require(
+                fs::read(root.join("composer.bin"))? == b"probe",
+                "replacement received stale input",
+            )?;
+        }
+        server.kill(&owned(server, &unit)?).map_err(error)?;
+    }
+    Ok(())
+}
+
+struct Recorder {
+    calls: Mutex<Vec<(RegisteredOwner, Socket)>>,
+    executable: PathBuf,
+    environment: BTreeMap<OsString, OsString>,
+    children: Mutex<Vec<crate::safety::OwnedChild>>,
+    start: bool,
+}
+impl HostingManager for Recorder {
+    fn request_start(
+        &self,
+        owner: RegisteredOwner,
+        socket: &Socket,
+    ) -> airship_engine::host::tmux::Result<()> {
+        self.calls
+            .lock()
+            .map_err(|_| Error::Invalid("recorder poisoned"))?
+            .push((owner, socket.clone()));
+        if !self.start {
+            return Ok(());
+        }
+        let Socket::Path(path) = socket else {
+            return Err(Error::Invalid("fixture socket must be a path"));
+        };
+        let mut command = std::process::Command::new(&self.executable);
+        command
+            .args([
+                "-S",
+                path.to_str().ok_or(Error::Invalid("socket encoding"))?,
+                "-D",
+                "-f",
+                "/dev/null",
+            ])
+            .env_clear()
+            .envs(&self.environment)
+            .stdin(std::process::Stdio::null());
+        self.children
+            .lock()
+            .map_err(|_| Error::Invalid("recorder poisoned"))?
+            .push(crate::safety::OwnedChild::spawn(&mut command)?);
+        Ok(())
+    }
+}
+fn hosting_checks(
+    executable: &str,
+    live_socket: &std::path::Path,
+    environment: &BTreeMap<OsString, OsString>,
+) -> io::Result<()> {
+    for owner in [
+        RegisteredOwner::App,
+        RegisteredOwner::LaunchAgent,
+        RegisteredOwner::Systemd,
+    ] {
+        let socket = Socket::Path(live_socket.with_file_name(format!("registered-{owner:?}.sock")));
+        let client =
+            Client::new(executable.into(), socket.clone(), environment.clone()).map_err(error)?;
+        let refused = client.clone().managed(Hosting::Registered(owner));
+        require(
+            matches!(refused.ensure(), Err(Error::HostingUnavailable)),
+            "registered owner bypassed refusing manager",
+        )?;
+        let recorder = Arc::new(Recorder {
+            calls: Mutex::new(Vec::new()),
+            executable: executable.into(),
+            environment: environment.clone(),
+            children: Mutex::new(Vec::new()),
+            start: true,
+        });
+        let server = client.managed_with_hosting(Hosting::Registered(owner), recorder.clone());
+        server.ensure().map_err(error)?;
+        require(
+            server.hosted_by().map_err(error)? == Some(HostedBy::Registered(owner)),
+            "registered host record missing",
+        )?;
+        require(
+            *recorder.calls.lock().map_err(error)? == vec![(owner, socket)],
+            "registered manager request mismatch",
+        )?;
+    }
+    let recorder = Arc::new(Recorder {
+        calls: Mutex::new(Vec::new()),
+        executable: executable.into(),
+        environment: environment.clone(),
+        children: Mutex::new(Vec::new()),
+        start: false,
+    });
+    let absent = Client::new(
+        executable.into(),
+        Socket::Path(live_socket.with_file_name("absent.sock")),
+        environment.clone(),
+    )
+    .map_err(error)?
+    .managed_with_hosting(Hosting::Registered(RegisteredOwner::App), recorder.clone());
+    let started = Instant::now();
+    require(
+        matches!(absent.ensure(), Err(Error::Deadline)),
+        "missing registered socket did not reach deadline",
+    )?;
+    require(
+        started.elapsed() < Duration::from_secs(5),
+        "registered socket deadline exceeded bound",
+    )?;
+    require(
+        recorder.calls.lock().map_err(error)?.len() == 1,
+        "registered owner request repeated",
+    )?;
+    Ok(())
+}
+fn fallback_checks(executable: &str, root: &std::path::Path) -> io::Result<()> {
+    let socket = root.join("run/fallback.sock");
+    let mut identity = None;
+    for _ in 0..2 {
+        let mut command = std::process::Command::new(std::env::current_exe()?);
+        command
+            .args([
+                "tmux-scenario",
+                "--fallback",
+                executable,
+                socket.to_str().ok_or_else(|| error("socket encoding"))?,
+            ])
+            .env_clear()
+            .envs(fixture_environment())
+            .stdin(std::process::Stdio::null());
+        let mut service = crate::safety::OwnedChild::spawn(&mut command)?;
+        require(
+            service.wait(Duration::from_secs(15))?.success(),
+            "fixture service failed",
+        )?;
+        let output = std::process::Command::new(executable)
+            .args([
+                "-S",
+                socket.to_str().ok_or_else(|| error("socket encoding"))?,
+                "display-message",
+                "-p",
+                "#{pid}",
+            ])
+            .env_clear()
+            .envs(fixture_environment())
+            .stdin(std::process::Stdio::null())
+            .output()?;
+        require(
+            output.status.success(),
+            "fallback server did not survive service exit",
+        )?;
+        let pid = String::from_utf8(output.stdout)
+            .map_err(error)?
+            .trim()
+            .parse()
+            .map_err(error)?;
+        let current = NativeProcessInspector.inspect(pid)?.identity;
+        if let Some(previous) = &identity {
+            require(
+                previous == &current,
+                "fallback server identity changed on service restart",
+            )?;
+        }
+        identity = Some(current);
+    }
+    let status = std::process::Command::new(executable)
+        .args([
+            "-S",
+            socket.to_str().ok_or_else(|| error("socket encoding"))?,
+            "set-option",
+            "-g",
+            "exit-empty",
+            "on",
+        ])
+        .env_clear()
+        .envs(fixture_environment())
+        .stdin(std::process::Stdio::null())
+        .status()?;
+    require(status.success(), "owned fallback teardown failed")
 }

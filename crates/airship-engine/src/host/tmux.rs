@@ -5,8 +5,8 @@ use std::{
     fmt, io,
     path::PathBuf,
     process::{Command, Stdio},
-    sync::Arc,
-    time::Duration,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
 
 mod command;
@@ -23,6 +23,7 @@ pub enum Error {
     OutputLimit,
     IdentityChanged,
     GateClosed,
+    HostingUnavailable,
 }
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -131,8 +132,15 @@ impl Client {
     pub fn foreign(self) -> ForeignServer {
         ForeignServer(self)
     }
-    pub fn managed(self) -> ManagedServer {
-        ManagedServer(self)
+    pub fn managed(self, hosting: Hosting) -> ManagedServer {
+        self.managed_with_hosting(hosting, Arc::new(RefusingHostingManager))
+    }
+    pub fn managed_with_hosting(
+        self,
+        hosting: Hosting,
+        manager: Arc<dyn HostingManager>,
+    ) -> ManagedServer {
+        ManagedServer(self, hosting, manager, Arc::new(Mutex::new(None)))
     }
 }
 
@@ -228,7 +236,38 @@ impl ForeignServer {
 }
 
 #[derive(Clone)]
-pub struct ManagedServer(Client);
+pub struct ManagedServer(
+    Client,
+    Hosting,
+    Arc<dyn HostingManager>,
+    Arc<Mutex<Option<HostedBy>>>,
+);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RegisteredOwner {
+    App,
+    LaunchAgent,
+    Systemd,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hosting {
+    Unregistered,
+    Registered(RegisteredOwner),
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HostedBy {
+    Cli,
+    Registered(RegisteredOwner),
+}
+pub trait HostingManager: Send + Sync {
+    fn request_start(&self, owner: RegisteredOwner, socket: &Socket) -> Result<()>;
+}
+pub struct RefusingHostingManager;
+impl HostingManager for RefusingHostingManager {
+    fn request_start(&self, _owner: RegisteredOwner, _socket: &Socket) -> Result<()> {
+        Err(Error::HostingUnavailable)
+    }
+}
 #[derive(Clone, Debug)]
 pub struct OwnedPane {
     pane: String,
@@ -261,24 +300,57 @@ impl ManagedServer {
     pub fn read(&self) -> ForeignServer {
         ForeignServer(self.0.clone())
     }
+    pub fn hosted_by(&self) -> Result<Option<HostedBy>> {
+        self.3
+            .lock()
+            .map(|value| *value)
+            .map_err(|_| Error::Invalid("hosting record poisoned"))
+    }
     pub fn ensure(&self) -> Result<()> {
         if self.read().running()? {
             return Ok(());
         }
-        self.0.invoke(vec![
-            "-f".into(),
-            "/dev/null".into(),
-            "start-server".into(),
-            ";".into(),
-            "set-option".into(),
-            "-g".into(),
-            "exit-empty".into(),
-            "off".into(),
-        ])?;
-        if self.read().running()? {
-            Ok(())
-        } else {
-            Err(Error::Deadline)
+        let hosted_by = match self.1 {
+            Hosting::Registered(owner) => {
+                self.2.request_start(owner, &self.0.socket)?;
+                HostedBy::Registered(owner)
+            }
+            Hosting::Unregistered => {
+                command::start_server(
+                    &self.0,
+                    &[
+                        "-f".into(),
+                        "/dev/null".into(),
+                        "start-server".into(),
+                        ";".into(),
+                        "set-option".into(),
+                        "-g".into(),
+                        "exit-empty".into(),
+                        "off".into(),
+                    ],
+                )?;
+                HostedBy::Cli
+            }
+        };
+        let until = Instant::now() + Duration::from_secs(3);
+        loop {
+            let remaining = until.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(Error::Deadline);
+            }
+            let mut probe = self.read();
+            probe.0.deadline = remaining;
+            if probe.running()? {
+                *self
+                    .3
+                    .lock()
+                    .map_err(|_| Error::Invalid("hosting record poisoned"))? = Some(hosted_by);
+                return Ok(());
+            }
+            if Instant::now() >= until {
+                return Err(Error::Deadline);
+            }
+            std::thread::sleep(Duration::from_millis(100));
         }
     }
     pub fn new_session(&self, name: &str, launch: &str, argv: &[String]) -> Result<()> {
@@ -316,7 +388,7 @@ impl ManagedServer {
             "-e".into(),
             format!("AIRSHIP_LAUNCH={launch}"),
         ];
-        args.extend(argv.iter().map(|arg| literal_arg(arg)));
+        args.extend(exec_args(argv));
         Ok(args)
     }
     pub fn launch_receipt(&self, name: &str) -> Result<String> {
@@ -400,18 +472,53 @@ impl ManagedServer {
         text: &str,
         ready: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
+        if text.len() > 16 * 1024 * 1024 {
+            return Err(Error::Invalid("tmux text exceeds public content cap"));
+        }
         self.verify(owned)?;
         ready()?;
-        self.0
-            .invoke(vec![
-                "send-keys".into(),
-                "-t".into(),
-                owned.pane.clone(),
-                "-l".into(),
-                "--".into(),
-                literal_arg(text),
-            ])
-            .map(|_| ())
+        let mut nonce = [0; 16];
+        getrandom::fill(&mut nonce)
+            .map_err(|_| Error::Invalid("buffer name entropy unavailable"))?;
+        let buffer = format!(
+            "airship-{}",
+            nonce
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>()
+        );
+        self.verify(owned)?;
+        let result = command::run_input(
+            &self.0,
+            &[
+                "load-buffer".into(),
+                "-b".into(),
+                buffer.clone(),
+                "-".into(),
+            ],
+            text.as_bytes(),
+        )
+        .and_then(|_| {
+            self.verify(owned)?;
+            self.0
+                .invoke(vec![
+                    "paste-buffer".into(),
+                    "-p".into(),
+                    "-r".into(),
+                    "-d".into(),
+                    "-b".into(),
+                    buffer.clone(),
+                    "-t".into(),
+                    owned.pane.clone(),
+                ])
+                .map(|_| ())
+        });
+        if result.is_err() {
+            let _ = self
+                .0
+                .invoke(vec!["delete-buffer".into(), "-b".into(), buffer]);
+        }
+        result
     }
     pub fn send_key(
         &self,
@@ -427,6 +534,7 @@ impl ManagedServer {
         }
         self.verify(owned)?;
         ready()?;
+        self.verify(owned)?;
         self.0
             .invoke(vec![
                 "send-keys".into(),
@@ -453,7 +561,7 @@ impl ManagedServer {
             "-t".into(),
             owned.pane.clone(),
         ];
-        args.extend(argv.iter().map(|arg| literal_arg(arg)));
+        args.extend(exec_args(argv));
         self.0.invoke(args).map(|_| ())
     }
 }
@@ -488,4 +596,12 @@ fn literal_arg(text: &str) -> String {
     } else {
         text.to_owned()
     }
+}
+
+fn exec_args(argv: &[String]) -> Vec<String> {
+    ["/bin/sh", "-c", "exec \"$0\" \"$@\""]
+        .into_iter()
+        .map(str::to_owned)
+        .chain(argv.iter().map(|arg| literal_arg(arg)))
+        .collect()
 }

@@ -45,7 +45,7 @@ fn async_entry_uses_blocking_worker() -> Result<()> {
         Socket::Name("airship".into()),
         BTreeMap::new(),
     )?
-    .managed();
+    .managed(Hosting::Unregistered);
     let runtime = tokio::runtime::Builder::new_current_thread().build()?;
     let caller = std::thread::current().id();
     let worker = runtime.block_on(server.on_blocking_pool(|_| Ok(std::thread::current().id())))?;

@@ -1,7 +1,7 @@
 use super::super::process::ProcessInspector;
 use super::{Client, Error, Result};
 use std::{
-    io::{ErrorKind, Read},
+    io::{ErrorKind, Read, Write},
     os::unix::process::ExitStatusExt,
     process::Stdio,
     sync::mpsc,
@@ -10,7 +10,32 @@ use std::{
 };
 
 pub(super) fn run(client: &Client, args: &[String]) -> Result<String> {
-    run_with(client, args, None)
+    run_with(client, args, None, None)
+}
+
+pub(super) fn start_server(client: &Client, args: &[String]) -> Result<()> {
+    let start = Instant::now();
+    let mut child = client
+        .command()?
+        .args(args)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return if status.success() {
+                Ok(())
+            } else {
+                Err(Error::CommandFailed("server bootstrap failed".into()))
+            };
+        }
+        if start.elapsed() >= client.deadline {
+            child.kill()?;
+            child.wait()?;
+            return Err(Error::Deadline);
+        }
+        thread::sleep(std::time::Duration::from_millis(2));
+    }
 }
 
 pub(super) fn run_recorded(
@@ -18,18 +43,28 @@ pub(super) fn run_recorded(
     args: &[String],
     record: impl FnOnce(super::ProcessIdentity) -> Result<()>,
 ) -> Result<String> {
-    run_with(client, args, Some(Box::new(record)))
+    run_with(client, args, Some(Box::new(record)), None)
+}
+
+pub(super) fn run_input(client: &Client, args: &[String], input: &[u8]) -> Result<String> {
+    run_with(client, args, None, Some(input))
 }
 
 fn run_with(
     client: &Client,
     args: &[String],
     record: Option<Box<dyn FnOnce(super::ProcessIdentity) -> Result<()> + '_>>,
+    input: Option<&[u8]>,
 ) -> Result<String> {
     let start = Instant::now();
     let mut child = client
         .command()?
         .args(args)
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
@@ -47,6 +82,22 @@ fn run_with(
             return Err(error);
         }
     }
+    let (input_tx, input_rx) = mpsc::sync_channel(1);
+    let mut input_result = if let Some(input) = input {
+        let mut pipe = child
+            .stdin
+            .take()
+            .ok_or(Error::Invalid("missing tmux input pipe"))?;
+        let input = input.to_vec();
+        thread::spawn(move || {
+            let result = pipe.write_all(&input);
+            drop(pipe);
+            let _ = input_tx.send(result);
+        });
+        None
+    } else {
+        Some(Ok(()))
+    };
     let (tx, rx) = mpsc::sync_channel(2);
     for (index, pipe) in [
         child
@@ -76,6 +127,9 @@ fn run_with(
     drop(tx);
     let mut outputs: [Option<Vec<u8>>; 2] = [None, None];
     let result = 'poll: loop {
+        if input_result.is_none() {
+            input_result = input_rx.try_recv().ok();
+        }
         while let Ok((index, bytes)) = rx.try_recv() {
             let bytes = match bytes {
                 Ok(bytes) => bytes,
@@ -86,7 +140,8 @@ fn run_with(
             }
             outputs[index] = Some(bytes);
         }
-        if outputs.iter().all(Option::is_some)
+        if input_result.is_some()
+            && outputs.iter().all(Option::is_some)
             && let Some(status) = child.try_wait()?
         {
             break Ok(status);
@@ -123,5 +178,6 @@ fn run_with(
         }
         return Err(Error::CommandFailed(message));
     }
+    input_result.ok_or(Error::Invalid("missing tmux input result"))??;
     String::from_utf8(stdout).map_err(|_| Error::Invalid("non-UTF-8 tmux output"))
 }
