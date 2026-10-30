@@ -1,6 +1,7 @@
 mod config;
 mod framework;
 mod framework_cmds;
+mod moves;
 mod observations;
 mod runtime_cmds;
 mod units;
@@ -903,6 +904,12 @@ async fn dispatch(
             | CommandId::FrameworkSettings
     ) {
         return framework_cmds::dispatch(service, caller, invocation, key).await;
+    }
+    if matches!(
+        invocation.command,
+        CommandId::MoveLs | CommandId::MoveShow | CommandId::InternalMoveShow
+    ) {
+        return moves::dispatch(service, invocation).await;
     }
     let result = match invocation.command {
         CommandId::ConfigGet | CommandId::ConfigValidate | CommandId::HostLs => {

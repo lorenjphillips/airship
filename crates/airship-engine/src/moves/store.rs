@@ -212,6 +212,15 @@ fn create(transaction: &Transaction<'_>, request: Create, now: u64) -> Result<Re
     }
     let mut driver = request.driver.clone();
     driver.beat = now;
+    let name = if request.role == Role::Source {
+        transaction.query_row(
+            "SELECT name FROM units WHERE id=?1",
+            [&binding.unit],
+            |row| row.get(0),
+        )?
+    } else {
+        request.destination_name.clone()
+    };
     let record = Record {
         binding: request.binding.clone(),
         role: request.role,
@@ -220,6 +229,8 @@ fn create(transaction: &Transaction<'_>, request: Create, now: u64) -> Result<Re
         } else {
             State::Reserved
         },
+        phase: Phase::Reserve,
+        name,
         revision: 1,
         driver,
         spec: request.spec.clone(),
@@ -268,6 +279,84 @@ fn save_attempt(transaction: &Transaction<'_>, attempt: &Attempt) -> Result<()> 
     transaction.execute("INSERT INTO move_steps VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(move_id,role,phase,phase_epoch) DO UPDATE SET payload=excluded.payload",
         params![key.move_id,key.role.key(),phase_key(key.phase)?,db(key.phase_epoch)?,hash(&serde_json::to_vec(&attempt.step)?),serde_json::to_string(attempt)?])?;
     Ok(())
+}
+
+pub(crate) fn active(connection: &Connection) -> Result<bool> {
+    Ok(connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM move_records WHERE terminal=0)",
+        [],
+        |row| row.get(0),
+    )?)
+}
+
+fn optional_record(connection: &Connection, id: &str, role: Role) -> Result<Option<Record>> {
+    match read(connection, id, role) {
+        Ok(record) => Ok(Some(record)),
+        Err(Error::NotFound) => Ok(None),
+        Err(failure) => Err(failure),
+    }
+}
+
+fn inspect(connection: &mut Connection, id: &str) -> Result<View> {
+    let transaction = connection.transaction()?;
+    let source = optional_record(&transaction, id, Role::Source)?;
+    let destination = optional_record(&transaction, id, Role::Destination)?;
+    if source.is_none() && destination.is_none() {
+        return Err(Error::NotFound);
+    }
+    let mut attempts = Vec::new();
+    let mut bytes = 0;
+    {
+        let mut statement = transaction.prepare("SELECT payload FROM move_steps WHERE move_id=?1 AND phase!='create' ORDER BY role,phase_epoch,phase LIMIT 1001")?;
+        for payload in statement.query_map([id], |row| row.get::<_, String>(0))? {
+            let payload = payload?;
+            bytes += payload.len();
+            if attempts.len() >= 1000 || bytes > 8 * 1024 * 1024 {
+                return Err(Error::StoreBusy);
+            }
+            attempts.push(serde_json::from_str(&payload)?);
+        }
+    }
+    let mut events = Vec::new();
+    {
+        let mut statement = transaction.prepare("SELECT payload,created_at,revision FROM (SELECT seq,payload,created_at,revision FROM events WHERE entity_id=?1 AND kind='move.changed' ORDER BY seq DESC LIMIT 1000) ORDER BY seq")?;
+        for row in statement.query_map([id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                unsigned(row, 1)?,
+                unsigned(row, 2)?,
+            ))
+        })? {
+            let (payload, ts, revision) = row?;
+            let payload: Value = serde_json::from_str(&payload)?;
+            let role: Role = serde_json::from_value(payload["role"].clone())?;
+            let record = if role == Role::Source {
+                source.as_ref()
+            } else {
+                destination.as_ref()
+            }
+            .ok_or(Error::NotFound)?;
+            events.push(MoveEvent {
+                ts,
+                revision,
+                host: if role == Role::Source {
+                    record.binding.source.clone()
+                } else {
+                    record.binding.destination.clone()
+                },
+                phase: serde_json::from_value(payload["phase"].clone())?,
+                status: "info".into(),
+                msg: payload["state"].as_str().unwrap_or_default().into(),
+            });
+        }
+    }
+    transaction.commit()?;
+    Ok(View {
+        source,
+        destination,
+        attempts,
+        events,
+    })
 }
 
 fn destination_proof(
@@ -424,6 +513,8 @@ fn transition(transaction: &Transaction<'_>, record: &mut Record, step: &Step) -
 pub(crate) fn apply(connection: &mut Connection, request: Request, wall: u64) -> Result<Reply> {
     request.bytes()?;
     match request {
+        Request::Active => return Ok(Reply::Active(active(connection)?)),
+        Request::Inspect { id } => return Ok(Reply::View(Box::new(inspect(connection, &id)?))),
         Request::Read { id, role } => {
             return Ok(Reply::Record(Box::new(read(connection, &id, role)?)));
         }
@@ -501,6 +592,7 @@ pub(crate) fn apply(connection: &mut Connection, request: Request, wall: u64) ->
                 return Err(Error::Refused);
             }
             record.wait_reason = reason;
+            record.phase = Phase::Quiesce;
             record.updated = now;
             record.revision += 1;
             record.driver.beat = now;
@@ -532,6 +624,12 @@ pub(crate) fn apply(connection: &mut Connection, request: Request, wall: u64) ->
                 if !record.state.permits(step.to) || step.to.role() != record.role {
                     return Err(Error::InvalidRequest("move_transition"));
                 }
+                if record.failed_phase.is_some()
+                    && matches!(record.state, State::Leased | State::Quiescing)
+                    && step.to != State::Cancelled
+                {
+                    return Err(Error::Refused);
+                }
                 if matches!(
                     step.to,
                     State::Starting | State::Released | State::RollingBack | State::Committing
@@ -545,6 +643,7 @@ pub(crate) fn apply(connection: &mut Connection, request: Request, wall: u64) ->
                     }
                 }
                 record.revision += 1;
+                record.phase = step.key.phase;
                 record.updated = now;
                 record.driver.beat = now;
                 persist(&transaction, &record, Some(step.key.phase), now)?;
@@ -590,6 +689,7 @@ pub(crate) fn apply(connection: &mut Connection, request: Request, wall: u64) ->
                     return Err(Error::RevisionChanged);
                 }
                 record.updated = now;
+                record.phase = key.phase;
                 if outcome == Outcome::Completed {
                     let mut completed = attempt.step.clone();
                     completed.evidence = evidence.clone();
@@ -632,7 +732,9 @@ pub(crate) fn apply(connection: &mut Connection, request: Request, wall: u64) ->
                 replay,
             }
         }
-        Request::Read { .. } | Request::List { .. } => return Err(Error::Closed),
+        Request::Read { .. } | Request::List { .. } | Request::Active | Request::Inspect { .. } => {
+            return Err(Error::Closed);
+        }
     };
     transaction.commit()?;
     Ok(reply)

@@ -199,6 +199,8 @@ pub struct Record {
     pub binding: Binding,
     pub role: Role,
     pub state: State,
+    pub phase: Phase,
+    pub name: String,
     pub revision: u64,
     pub driver: Driver,
     pub spec: Value,
@@ -269,7 +271,29 @@ pub struct Attempt {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct MoveEvent {
+    pub ts: u64,
+    pub host: String,
+    pub phase: Option<Phase>,
+    pub status: String,
+    pub msg: String,
+    pub revision: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct View {
+    pub source: Option<Record>,
+    pub destination: Option<Record>,
+    pub attempts: Vec<Attempt>,
+    pub events: Vec<MoveEvent>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Request {
+    Active,
+    Inspect {
+        id: String,
+    },
     Create(Box<Create>),
     Read {
         id: String,
@@ -303,6 +327,8 @@ pub enum Request {
 
 #[derive(Clone, Debug)]
 pub enum Reply {
+    Active(bool),
+    View(Box<View>),
     Record(Box<Record>),
     Records(Vec<Record>),
     Attempt { attempt: Box<Attempt>, replay: bool },
@@ -317,7 +343,10 @@ pub async fn request(writer: &storage::Writer, request: Request) -> Result<Reply
 
 impl Request {
     pub(crate) fn changes_state(&self) -> bool {
-        !matches!(self, Self::Read { .. } | Self::List { .. })
+        !matches!(
+            self,
+            Self::Read { .. } | Self::List { .. } | Self::Active | Self::Inspect { .. }
+        )
     }
 
     pub(crate) fn bytes(&self) -> Result<usize> {
