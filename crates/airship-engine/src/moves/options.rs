@@ -186,3 +186,44 @@ pub fn continuation(
     lines.push("Continue the previous task.".into());
     lines.join("\n")
 }
+
+pub fn remap(value: &mut Value, from: &str, to: &str) {
+    if from.is_empty() || from == to {
+        return;
+    }
+    match value {
+        Value::String(value) => {
+            if value == from
+                || value
+                    .strip_prefix(from)
+                    .is_some_and(|suffix| suffix.starts_with('/'))
+            {
+                *value = format!("{to}{}", &value[from.len()..]);
+            }
+        }
+        Value::Array(values) => {
+            for value in values {
+                remap(value, from, to);
+            }
+        }
+        Value::Object(values) => {
+            for value in values.values_mut() {
+                remap(value, from, to);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn path_mapping_respects_component_boundaries() {
+        let mut value = serde_json::json!({"argv":["/source/work/run","/source/workbench","--flag"],"cwd":"/source/work"});
+        remap(&mut value, "/source/work", "/destination/work");
+        assert_eq!(value["argv"][0], "/destination/work/run");
+        assert_eq!(value["argv"][1], "/source/workbench");
+        assert_eq!(value["cwd"], "/destination/work");
+    }
+}

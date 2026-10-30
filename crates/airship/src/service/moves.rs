@@ -392,18 +392,50 @@ async fn native(
         .units
         .as_ref()
         .ok_or_else(|| error("internal", "unit context unavailable"))?;
+    let mut carried = unit.clone();
+    let mut step_root = None;
+    if unit.spec.runner.is_some() {
+        let step = airship_engine::units::steps::request(
+            &service.writer,
+            airship_engine::units::steps::Request::Current {
+                unit: unit.id.clone(),
+            },
+        )
+        .await
+        .map_err(storage_error)?;
+        if let Some(step) = step.filter(|step| !step.session_id.is_empty()) {
+            carried.spec.runtime = step.runtime;
+            carried.session_id = Some(step.session_id);
+            if let Some(execution) = step.execution {
+                carried.pane = execution.pane;
+                step_root = execution.root;
+            }
+        } else {
+            return empty_session(service, unit).await;
+        }
+    }
+    let unit = &carried;
     let runtime = context
         .runtimes
         .get(&unit.spec.runtime)
+        .or_else(|| {
+            unit.spec
+                .runner
+                .as_ref()
+                .and_then(|_| context.runtimes.values().next())
+        })
         .ok_or_else(|| error("runtime_not_installed", "runtime adapter unavailable"))?
         .clone();
-    let root = units::snapshot(service)
-        .await?
-        .launches
-        .into_iter()
-        .find(|launch| launch.id == unit.launch_id)
-        .and_then(|launch| launch.root)
-        .ok_or_else(|| error("preflight_failed", "move requires a verified launch root"))?;
+    let root = match step_root {
+        Some(root) => root,
+        None => units::snapshot(service)
+            .await?
+            .launches
+            .into_iter()
+            .find(|launch| launch.id == unit.launch_id)
+            .and_then(|launch| launch.root)
+            .ok_or_else(|| error("preflight_failed", "move requires a verified launch root"))?,
+    };
     let server = context.launcher.server.clone();
     let unit = unit.clone();
     tokio::task::spawn_blocking(move || {
@@ -494,9 +526,13 @@ async fn native(
                 .map_err(adapter_error)?;
         }
         let reference = runtime.session_ref(&input).map_err(adapter_error)?;
-        let ready = adapter
-            .move_ready(&input)
-            .map_err(|failure| error("not_ready", failure.message))?;
+        let ready = if unit.spec.runner.is_some() {
+            false
+        } else {
+            adapter
+                .move_ready(&input)
+                .map_err(|failure| error("not_ready", failure.message))?
+        };
         let identity = format!(
             "{}-{}-{}",
             root.boot_id,
@@ -523,15 +559,36 @@ async fn effect(
         .as_ref()
         .ok_or_else(|| error("internal", "unit context unavailable"))?;
     match step.key.phase {
-        Phase::Quiesce | Phase::Fence | Phase::Finalize => Ok(step.evidence.clone()),
+        Phase::Quiesce => {
+            let saved = unit(service, &source.binding.unit).await?;
+            if saved.spec.runner.is_some() {
+                airship_engine::units::steps::hold(
+                    &service.writer,
+                    &saved.id,
+                    &saved.launch_id,
+                    id,
+                )
+                .await
+                .map_err(storage_error)?;
+            }
+            Ok(step.evidence.clone())
+        }
+        Phase::Fence | Phase::Finalize => Ok(step.evidence.clone()),
         Phase::Freeze => {
             let saved = unit(service, &source.binding.unit).await?;
-            if !replay && source.spec["request"]["arguments"]["when"] == "now" {
+            if !replay
+                && saved.spec.runner.is_none()
+                && source.spec["request"]["arguments"]["when"] == "now"
+            {
                 let (_, _, ready) = native(service, &saved, false).await?;
                 if !ready {
                     let runtime = context
                         .runtimes
-                        .get(&saved.spec.runtime)
+                        .get(
+                            source.spec["session_runtime"]
+                                .as_str()
+                                .unwrap_or(&saved.spec.runtime),
+                        )
                         .ok_or_else(|| {
                             error("runtime_not_installed", "runtime adapter unavailable")
                         })?
@@ -569,7 +626,11 @@ async fn effect(
                     .map_err(|failure| error("internal", failure.to_string()))?;
             let runtime = context
                 .runtimes
-                .get(&saved.spec.runtime)
+                .get(
+                    source.spec["session_runtime"]
+                        .as_str()
+                        .unwrap_or(&saved.spec.runtime),
+                )
                 .ok_or_else(|| error("runtime_not_installed", "runtime adapter unavailable"))?
                 .clone();
             let launcher = context.launcher.clone();
@@ -608,7 +669,11 @@ async fn effect(
             let saved = unit(service, &source.binding.unit).await?;
             let runtime = context
                 .runtimes
-                .get(&saved.spec.runtime)
+                .get(
+                    source.spec["session_runtime"]
+                        .as_str()
+                        .unwrap_or(&saved.spec.runtime),
+                )
                 .ok_or_else(|| error("runtime_not_installed", "runtime adapter unavailable"))?
                 .clone();
             let bundle = artifact(service, id, "bundle")?;
@@ -622,6 +687,14 @@ async fn effect(
                 .freeze
                 .clone()
                 .ok_or_else(|| error("preflight_failed", "freeze proof missing"))?;
+            let Reply::Carry { steps, decisions } =
+                moves::request(&service.writer, Request::Carry { id: id.clone() })
+                    .await
+                    .map_err(failure)?
+            else {
+                return Err(error("internal", "move carry data missing"));
+            };
+            let carry = json!({"steps":steps,"decisions":decisions});
             let digest = tokio::task::spawn_blocking(move || {
                 let relative = bundle
                     .strip_prefix(&home)
@@ -645,6 +718,12 @@ async fn effect(
                     Path::new("session.json"),
                     &serde_json::to_vec(&blob)
                         .map_err(|failure| error("internal", failure.to_string()))?,
+                )
+                .map_err(adapter_error)?;
+                moves::session::put(
+                    &bundle,
+                    Path::new("carry.json"),
+                    &serde_json::to_vec(&carry).map_err(|e| error("internal", e.to_string()))?,
                 )
                 .map_err(adapter_error)?;
                 let dependencies = moves::deps::plan(&source_path).map_err(adapter_error)?;
@@ -694,7 +773,11 @@ async fn effect(
                     .map_err(|failure| error("internal", failure.to_string()))?;
             let runtime = context
                 .runtimes
-                .get(&saved.spec.runtime)
+                .get(
+                    source.spec["session_runtime"]
+                        .as_str()
+                        .unwrap_or(&saved.spec.runtime),
+                )
                 .ok_or_else(|| error("runtime_not_installed", "runtime adapter unavailable"))?
                 .clone();
             let config = runtime.read_adapter().config_home(&BTreeMap::new());
@@ -740,6 +823,40 @@ async fn effect(
             })
             .await
             .map_err(|failure| error("internal", failure.to_string()))??;
+            let bundle = artifact(service, id, "bundle")?;
+            if bundle.join("carry.json").exists() {
+                let carry: Value = serde_json::from_slice(
+                    &moves::session::read(&bundle, Path::new("carry.json"))
+                        .map_err(adapter_error)?,
+                )
+                .map_err(|e| error("internal", e.to_string()))?;
+                moves::request(
+                    &service.writer,
+                    Request::ImportCarry {
+                        id: id.clone(),
+                        driver: source.driver.clone(),
+                        steps: serde_json::from_value(carry["steps"].clone())
+                            .map_err(|e| error("internal", e.to_string()))?,
+                        decisions: serde_json::from_value(carry["decisions"].clone())
+                            .map_err(|e| error("internal", e.to_string()))?,
+                    },
+                )
+                .await
+                .map_err(failure)?;
+            }
+            let saved: airship_engine::units::Unit =
+                serde_json::from_value(source.spec["unit"].clone())
+                    .map_err(|e| error("internal", e.to_string()))?;
+            if saved.spec.runner.is_some() && source.binding.source != source.binding.destination {
+                airship_engine::units::steps::hold(
+                    &service.writer,
+                    &saved.id,
+                    &saved.launch_id,
+                    id,
+                )
+                .await
+                .map_err(storage_error)?;
+            }
             rehydrate(service, source, &workspace).await?;
             Ok(Evidence::Prepared {
                 workspace_digest: destination
@@ -761,6 +878,9 @@ async fn effect(
             .await?;
             Ok(step.evidence.clone())
         }
+        Phase::Verify if source.spec["runner"] == true || source.spec["command"] == true => {
+            runner_verified(service, source, destination).await
+        }
         Phase::Verify => {
             let saved = unit(service, &source.binding.unit).await?;
             native(service, &saved, true).await?;
@@ -768,6 +888,38 @@ async fn effect(
                 launch: saved.launch_id.clone(),
                 session_id: saved.session_id,
                 receipt: format!("native-{}", saved.launch_id),
+            })
+        }
+        Phase::Go if matches!(step.evidence, Evidence::RunnerGoPrepared { .. }) => {
+            if source.spec["command"] == true {
+                launch_unit(
+                    service,
+                    source,
+                    step.launch_id
+                        .as_deref()
+                        .or(destination.destination_launch.as_deref())
+                        .ok_or_else(|| error("internal", "command launch missing"))?,
+                    false,
+                )
+                .await?;
+            } else {
+                airship_engine::units::steps::release(&service.writer, &source.binding.unit, id)
+                    .await
+                    .map_err(storage_error)?;
+            }
+            moves::request(
+                &service.writer,
+                Request::Decisions {
+                    id: id.clone(),
+                    driver: source.driver.clone(),
+                    restore: true,
+                },
+            )
+            .await
+            .map_err(failure)?;
+            Ok(Evidence::Delivered {
+                attempt: format!("go-{id}"),
+                receipt: format!("runner-go-{id}"),
             })
         }
         Phase::Go => {
@@ -786,7 +938,11 @@ async fn effect(
             }
             let runtime = context
                 .runtimes
-                .get(&saved.spec.runtime)
+                .get(
+                    source.spec["session_runtime"]
+                        .as_str()
+                        .unwrap_or(&saved.spec.runtime),
+                )
                 .ok_or_else(|| error("runtime_not_installed", "runtime adapter unavailable"))?
                 .clone();
             if !replay {
@@ -921,6 +1077,33 @@ async fn launch_unit(
             }
         }
     }
+    if !rollback && let Some(runner) = &mut spec.runner {
+        let mut value =
+            serde_json::to_value(&*runner).map_err(|e| error("internal", e.to_string()))?;
+        moves::options::remap(&mut value, &saved.spec.cwd, &spec.cwd);
+        if let Some(home) = source.spec["home"].as_str() {
+            moves::options::remap(&mut value, home, &service.home.display().to_string());
+        }
+        *runner = serde_json::from_value(value).map_err(|e| error("internal", e.to_string()))?;
+    }
+    if spec.runner.is_some() && !rollback {
+        spec.launch.env.insert(
+            "AIRSHIP_MOVE_EXEC_KEY".into(),
+            source.spec["held_step"]["key"]
+                .as_str()
+                .unwrap_or_default()
+                .into(),
+        );
+        spec.launch.env.insert(
+            "AIRSHIP_MOVE_CONTINUATION".into(),
+            moves::options::continuation(
+                source,
+                &spec.cwd,
+                spec.model.as_deref(),
+                &dependency_notes(service, &source.binding.id)?,
+            ),
+        );
+    }
     spec.launch.prompt = None;
     spec.launch.resume_id = saved.session_id.clone();
     spec.launch.session_id = saved.session_id.clone();
@@ -939,6 +1122,15 @@ async fn launch_unit(
     else {
         return Err(error("internal", "move launch response missing"));
     };
+    if source.spec["command"] == true
+        && !rollback
+        && record(service, &source.binding.id, Role::Destination)
+            .await?
+            .state
+            != State::Verified
+    {
+        return Ok(());
+    }
     let context = service
         .units
         .as_ref()
@@ -1301,6 +1493,26 @@ async fn advance(service: &Service, id: &str) -> Result<(), ErrorRecord> {
             .await
         }
         State::Verified if destination.binding.destination != service.host => Ok(()),
+        State::Verified if source.spec["runner"] == true || source.spec["command"] == true => {
+            let saved = unit(service, &source.binding.unit).await?;
+            transition(
+                service,
+                &destination,
+                Phase::Go,
+                State::Live,
+                Evidence::RunnerGoPrepared {
+                    launch: saved.launch_id.clone(),
+                    text: moves::options::continuation(
+                        &source,
+                        &saved.spec.cwd,
+                        saved.spec.model.as_deref(),
+                        &dependency_notes(service, id)?,
+                    ),
+                },
+                Some(saved.launch_id),
+            )
+            .await
+        }
         State::Verified => {
             use std::os::unix::fs::MetadataExt;
             let saved = unit(service, &source.binding.unit).await?;
@@ -1532,12 +1744,7 @@ async fn preflight(
     if saved.phase != "live" {
         return Err(error("not_running", "move requires a live unit"));
     }
-    if saved.spec.runner.is_some() || saved.spec.oneshot {
-        return Err(error(
-            "not_implemented",
-            "runner move holds and carried exec sessions are unavailable",
-        ));
-    }
+
     if let Some(name) = invocation
         .arguments
         .get("rename")
@@ -1570,7 +1777,12 @@ async fn preflight(
             }
         }
     }
-    let (reference, identity, ready) = native(service, &saved, false).await?;
+    let (reference, identity, ready) = if saved.session_id.is_none() && saved.spec.runner.is_none()
+    {
+        empty_session(service, &saved).await?
+    } else {
+        native(service, &saved, false).await?
+    };
     let context = service
         .units
         .as_ref()
@@ -1690,7 +1902,19 @@ async fn mutate(
                     destination_generation: generation,
                     source_launch: saved.launch_id.clone(),
                 };
-                let spec = json!({"unit":saved,"session_ref":reference,"process_identity":identity,"session_id":saved.session_id,"request":request,"principal":principal,"launch_id":key.random});
+                let held_step = if saved.spec.runner.is_some() {
+                    airship_engine::units::steps::request(
+                        &service.writer,
+                        airship_engine::units::steps::Request::Current {
+                            unit: saved.id.clone(),
+                        },
+                    )
+                    .await
+                    .map_err(storage_error)?
+                } else {
+                    None
+                };
+                let spec = json!({"unit":saved,"session_ref":reference,"process_identity":identity,"session_id":saved.session_id,"request":request,"principal":principal,"launch_id":key.random,"session_runtime":held_step.as_ref().map(|step|step.runtime.as_str()).unwrap_or(&saved.spec.runtime),"held_step":held_step,"home":service.home,"user_home":std::env::var("HOME").unwrap_or_default(),"orchestrator":saved.spec.role=="orchestrator","runner":saved.spec.runner.is_some(),"command":saved.spec.runner.is_none() && saved.spec.oneshot});
                 let mut create = moves::Create {
                     binding,
                     role: Role::Source,
@@ -1965,7 +2189,18 @@ async fn rollback_launch(service: &Service, source: &Record) -> Result<(), Error
         ^ (1u128 << 127);
     let launch = format!("{value:032x}");
     launch_unit(service, source, &launch, true).await?;
-    native(service, &unit(service, &source.binding.unit).await?, true).await?;
+    if source.spec["runner"] != true && source.spec["command"] != true {
+        native(service, &unit(service, &source.binding.unit).await?, true).await?;
+    }
+    if source.spec["runner"] == true {
+        airship_engine::units::steps::release(
+            &service.writer,
+            &source.binding.unit,
+            &source.binding.id,
+        )
+        .await
+        .map_err(storage_error)?;
+    }
     moves::request(
         &service.writer,
         Request::Decisions {
@@ -2464,4 +2699,141 @@ async fn rehydrate(
     )
     .map_err(adapter_error)?;
     Ok(())
+}
+
+async fn empty_session(
+    service: &Service,
+    saved: &airship_engine::units::Unit,
+) -> Result<(moves::session::SessionRef, String, bool), ErrorRecord> {
+    let context = service
+        .units
+        .as_ref()
+        .ok_or_else(|| error("internal", "unit context unavailable"))?;
+    let runtime = context
+        .runtimes
+        .get(&saved.spec.runtime)
+        .or_else(|| context.runtimes.values().next())
+        .ok_or_else(|| error("runtime_not_installed", "runtime adapter unavailable"))?;
+    let root = units::snapshot(service)
+        .await?
+        .launches
+        .into_iter()
+        .find(|launch| launch.id == saved.launch_id)
+        .and_then(|launch| launch.root)
+        .ok_or_else(|| error("preflight_failed", "move process root missing"))?;
+    let process = NativeProcessInspector
+        .inspect(root.pid)
+        .map_err(|e| error("preflight_failed", e.to_string()))?;
+    if root.managed().map_err(storage_error)?.process != process.identity {
+        return Err(error("preflight_failed", "move process identity changed"));
+    }
+    Ok((
+        moves::session::SessionRef {
+            id: None,
+            config: runtime.read_adapter().config_home(&saved.spec.launch.env),
+            files: Vec::new(),
+            locks: Vec::new(),
+            live_records: None,
+            bytes: 0,
+            warnings: Vec::new(),
+            runtime_version: None,
+        },
+        format!(
+            "{}-{}-{}",
+            root.boot_id,
+            root.pid,
+            root.native_start.replace([':', '.'], "-")
+        ),
+        true,
+    ))
+}
+
+pub(super) async fn runner_hold(
+    service: &Service,
+    saved: &airship_engine::units::Unit,
+) -> Result<(), ErrorRecord> {
+    let mut shutdown = service.stop.subscribe();
+    loop {
+        let reply = moves::request(
+            &service.writer,
+            Request::RunnerHold {
+                unit: saved.id.clone(),
+                launch: saved.launch_id.clone(),
+            },
+        )
+        .await
+        .map_err(failure)?;
+        if matches!(reply, Reply::Active(true)) {
+            return Ok(());
+        }
+        tokio::select! { _=tokio::time::sleep(Duration::from_millis(100))=>{},_=shutdown.changed()=>return Err(error("service_unavailable","runner move hold remains persisted")) }
+    }
+}
+
+async fn runner_verified(
+    service: &Service,
+    source: &Record,
+    destination: &Record,
+) -> Result<moves::Evidence, ErrorRecord> {
+    let saved = unit(service, &source.binding.unit).await?;
+    if source.spec["command"] != true {
+        if destination.report["runner_held_launch"] != saved.launch_id {
+            return Err(error(
+                "not_ready",
+                "runner has not reached its persisted exec hold",
+            ));
+        }
+        let context = service
+            .units
+            .as_ref()
+            .ok_or_else(|| error("internal", "unit context unavailable"))?;
+        let snapshot = units::snapshot(service).await?;
+        let root = snapshot
+            .launches
+            .iter()
+            .find(|launch| launch.id == saved.launch_id)
+            .and_then(|launch| launch.root.as_ref())
+            .ok_or_else(|| error("move_frozen", "runner launch root missing"))?;
+        if NativeProcessInspector
+            .inspect(root.pid)
+            .map_err(|e| error("move_frozen", e.to_string()))?
+            .identity
+            != root.managed().map_err(storage_error)?.process
+        {
+            return Err(error("move_frozen", "runner launch identity changed"));
+        }
+        airship_engine::units::steps::receipt(
+            &service.writer,
+            &saved.id,
+            &saved.launch_id,
+            &source.binding.id,
+        )
+        .await
+        .map_err(storage_error)?;
+        let bundle = artifact(service, &source.binding.id, "bundle")?;
+        let blob: moves::session::SessionBlob = serde_json::from_slice(
+            &moves::session::read(&bundle, Path::new("session.json")).map_err(adapter_error)?,
+        )
+        .map_err(|e| error("internal", e.to_string()))?;
+        let runtime = context
+            .runtimes
+            .get(
+                source.spec["session_runtime"]
+                    .as_str()
+                    .unwrap_or(&saved.spec.runtime),
+            )
+            .ok_or_else(|| error("runtime_not_installed", "runner runtime unavailable"))?;
+        runtime
+            .verify_session_files(
+                &blob,
+                &runtime.read_adapter().config_home(&BTreeMap::new()),
+                Path::new(&saved.spec.cwd),
+            )
+            .map_err(adapter_error)?;
+    }
+    Ok(moves::Evidence::Verified {
+        launch: saved.launch_id.clone(),
+        session_id: saved.session_id,
+        receipt: format!("runner-{}", saved.launch_id),
+    })
 }

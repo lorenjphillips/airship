@@ -268,7 +268,25 @@ fn launch_input(
         input.effort = Some(value.into());
     }
     if resumed {
-        input.prompt = Some("Continue from your last completed step.".into());
+        input.prompt = Some(
+            if unit
+                .spec
+                .launch
+                .env
+                .get("AIRSHIP_MOVE_EXEC_KEY")
+                .map(String::as_str)
+                == option(invocation, "key")
+            {
+                unit.spec
+                    .launch
+                    .env
+                    .get("AIRSHIP_MOVE_CONTINUATION")
+                    .cloned()
+                    .unwrap_or_else(|| "Continue from your last completed step.".into())
+            } else {
+                "Continue from your last completed step.".into()
+            },
+        );
         return Ok(input);
     }
     let supplied = if let Some(path) = option(invocation, "prompt_file") {
@@ -781,6 +799,7 @@ pub(super) async fn dispatch(
         return runtime_cmds::providers(service, caller, invocation, None, None).await;
     }
     let unit = unit(service, caller).await?;
+    super::moves::runner_hold(service, &unit).await?;
     if invocation.options["dry_run"] == true {
         return Ok((
             json!({"unit":unit.name,"dry_run":true,"command":invocation.command.wire()}),

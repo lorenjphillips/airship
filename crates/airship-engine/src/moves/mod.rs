@@ -183,6 +183,10 @@ pub enum Evidence {
         session_id: Option<String>,
         receipt: String,
     },
+    RunnerGoPrepared {
+        launch: String,
+        text: String,
+    },
     GoPrepared {
         launch: String,
         session: String,
@@ -304,6 +308,19 @@ pub struct View {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Request {
     Active,
+    RunnerHold {
+        unit: String,
+        launch: String,
+    },
+    Carry {
+        id: String,
+    },
+    ImportCarry {
+        id: String,
+        driver: Driver,
+        steps: Vec<crate::units::steps::Step>,
+        decisions: Vec<Value>,
+    },
     Peer(Box<Record>),
     UnitLaunch {
         id: String,
@@ -354,6 +371,10 @@ pub enum Request {
 #[derive(Clone, Debug)]
 pub enum Reply {
     Active(bool),
+    Carry {
+        steps: Vec<crate::units::steps::Step>,
+        decisions: Vec<Value>,
+    },
     Launch {
         unit: Box<crate::units::Unit>,
         launch: Box<crate::units::Launch>,
@@ -378,7 +399,11 @@ impl Request {
     pub(crate) fn changes_state(&self) -> bool {
         !matches!(
             self,
-            Self::Read { .. } | Self::List { .. } | Self::Active | Self::Inspect { .. }
+            Self::Read { .. }
+                | Self::List { .. }
+                | Self::Active
+                | Self::Inspect { .. }
+                | Self::Carry { .. }
         )
     }
 

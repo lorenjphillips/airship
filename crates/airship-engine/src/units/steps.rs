@@ -319,7 +319,7 @@ fn authorize(
     unit: &str,
     launch: &str,
 ) -> Result<()> {
-    super::move_hooks::require_available(connection, unit)?;
+    super::move_hooks::require_runner_available(connection, unit)?;
     let policy: u64 = connection.query_row(
         "SELECT policy_revision FROM meta WHERE singleton=1",
         [],
@@ -538,7 +538,7 @@ pub(super) fn apply(
                 prior.stopped && !execution.stopped || !prior.dispatching && execution.dispatching
             }) {
                 require_unheld(&transaction, &unit)?;
-                super::move_hooks::require_available(&transaction, &unit)?;
+                super::move_hooks::require_runner_available(&transaction, &unit)?;
                 let policy: u64 = transaction.query_row(
                     "SELECT policy_revision FROM meta WHERE singleton=1",
                     [],

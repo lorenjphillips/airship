@@ -313,3 +313,73 @@ pub(crate) fn release_source(
     )?;
     Ok(())
 }
+
+pub(crate) fn import_carry(
+    transaction: &rusqlite::Transaction<'_>,
+    source: &crate::moves::Record,
+    steps: &[super::steps::Step],
+    decisions: &[serde_json::Value],
+    now: u64,
+) -> Result<()> {
+    if steps.len() > 1000 || decisions.len() > 1000 {
+        return Err(Error::StoreBusy);
+    }
+    for step in steps {
+        if step.unit_id != source.binding.unit {
+            return Err(Error::Refused);
+        }
+        let mut step = step.clone();
+        step.launch_id = source.binding.source_launch.clone();
+        step.execution = None;
+        if step.phase != "finished" {
+            step.phase = "unfinished".into();
+        }
+        let exists: bool = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM runner_steps WHERE unit=?1 AND key=?2)",
+            params![step.unit_id, step.key],
+            |row| row.get(0),
+        )?;
+        if !exists {
+            transaction.execute(
+                "INSERT INTO runner_steps VALUES(?1,?2,?3,?4,?5,?6,?7)",
+                params![
+                    step.unit_id,
+                    step.key,
+                    db(step.revision)?,
+                    step.launch_id,
+                    step.phase != "finished",
+                    serde_json::to_string(&step)?,
+                    db(now)?
+                ],
+            )?;
+        }
+    }
+    for value in decisions {
+        let mut decision: crate::decisions::Decision = serde_json::from_value(value.clone())?;
+        if !matches!(&decision.input.asker,crate::decisions::Asker::Unit{unit} if unit == &source.binding.unit)
+            || decision.status != "moving"
+            || decision.delivered
+        {
+            return Err(Error::Refused);
+        }
+        decision.host = source.binding.destination.clone();
+        transaction.execute("INSERT OR IGNORE INTO decisions VALUES(?1,?2,?3,'unit',?4,?5,?6,?7,?8,'moving',?9,?10,?11,?12,?13,?14,?15,0,NULL,NULL,?16,?17)",params![decision.id,decision.host,format!("unit:{}",source.binding.unit),serde_json::to_string(&decision.input.asker)?,decision.input.question,decision.input.recommendation,serde_json::to_string(&decision.input.options)?,decision.input.context,db(decision.revision)?,db(decision.created_at)?,db(now)?,decision.answer,decision.answered_at.map(db).transpose()?,decision.answered_by,decision.delivery,decision.moving_from_status,source.binding.destination])?;
+        if let Some(action) = &decision.input.action {
+            transaction.execute(
+                "INSERT OR IGNORE INTO decision_actions VALUES(?1,?2)",
+                params![decision.id, serde_json::to_string(action)?],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+pub fn require_runner_available(connection: &Connection, unit: &str) -> Result<()> {
+    if let Some(id) = lease(connection, unit)? {
+        let live:bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM move_records WHERE id=?1 AND role='destination' AND json_extract(payload,'$.state') IN ('live','committed'))",[id],|row|row.get(0))?;
+        if !live {
+            return Err(Error::InvalidRequest("unit_moving"));
+        }
+    }
+    Ok(())
+}

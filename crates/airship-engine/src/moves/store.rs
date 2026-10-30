@@ -618,6 +618,19 @@ pub(crate) fn apply(connection: &mut Connection, request: Request, wall: u64) ->
     request.bytes()?;
     match request {
         Request::Active => return Ok(Reply::Active(active(connection)?)),
+        Request::Carry { id } => {
+            let source = read(connection, &id, Role::Source)?;
+            let mut statement = connection.prepare("SELECT payload FROM runner_steps s WHERE unit=?1 AND revision=(SELECT max(revision) FROM runner_steps WHERE unit=s.unit AND key=s.key) LIMIT 1001")?;
+            let steps = statement
+                .query_map([&source.binding.unit], |row| row.get::<_, String>(0))?
+                .map(|row| Ok(serde_json::from_str::<crate::units::steps::Step>(&row?)?))
+                .collect::<Result<Vec<_>>>()?;
+            if steps.len() > 1000 {
+                return Err(Error::StoreBusy);
+            }
+            let decisions = storage::read_decisions(connection,std::time::Instant::now(),1024*1024)?.into_iter().filter(|decision| decision.status == "moving" && matches!(&decision.input.asker,crate::decisions::Asker::Unit { unit } if unit == &source.binding.unit)).map(|decision|serde_json::to_value(decision).map_err(Error::from)).collect::<Result<Vec<_>>>()?;
+            return Ok(Reply::Carry { steps, decisions });
+        }
         Request::Inspect { id } => return Ok(Reply::View(Box::new(inspect(connection, &id)?))),
         Request::Read { id, role } => {
             return Ok(Reply::Record(Box::new(authoritative(
@@ -643,6 +656,51 @@ pub(crate) fn apply(connection: &mut Connection, request: Request, wall: u64) ->
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let now = storage::update_floor(&transaction, wall)?;
     let reply = match request {
+        Request::ImportCarry {
+            id,
+            driver,
+            steps,
+            decisions,
+        } => {
+            let source = authoritative(&transaction, &id, Role::Source)?;
+            let destination = read(&transaction, &id, Role::Destination)?;
+            check_owner(&destination, &driver)?;
+            if !matches!(destination.state, State::Staged | State::Prepared) {
+                return Err(Error::Refused);
+            }
+            if source.binding.source != source.binding.destination {
+                crate::units::move_hooks::import_move(&transaction, &source, &destination, now)?;
+                crate::units::move_hooks::import_carry(
+                    &transaction,
+                    &source,
+                    &steps,
+                    &decisions,
+                    now,
+                )?;
+            }
+            Reply::Record(Box::new(destination))
+        }
+        Request::RunnerHold { unit, launch } => {
+            let payload:Option<String> = transaction.query_row("SELECT payload FROM move_records WHERE role='destination' AND terminal=0 AND json_extract(payload,'$.binding.unit')=?1",[&unit],|row|row.get(0)).optional()?;
+            if let Some(payload) = payload {
+                let mut record: Record = serde_json::from_str(&payload)?;
+                if record.destination_launch.as_deref() != Some(&launch) {
+                    return Err(Error::RevisionChanged);
+                }
+                if matches!(record.state, State::Starting | State::Verified)
+                    && record.report["runner_held_launch"] != launch
+                {
+                    record.report["runner_held_launch"] = serde_json::json!(launch);
+                    record.report["runner_held_at"] = serde_json::json!(now);
+                    record.revision += 1;
+                    record.updated = now;
+                    persist(&transaction, &record, Some(Phase::Verify), now)?;
+                }
+                Reply::Active(matches!(record.state, State::Live | State::Committed))
+            } else {
+                Reply::Active(true)
+            }
+        }
         Request::Peer(record) => Reply::Record(Box::new(peer(&transaction, *record)?)),
         Request::Create(request) => Reply::Record(Box::new(create(&transaction, *request, now)?)),
         Request::UnitLaunch {
@@ -666,7 +724,9 @@ pub(crate) fn apply(connection: &mut Connection, request: Request, wall: u64) ->
                     &destination.name,
                     source.state == State::Committing
                         && destination.destination_launch.as_deref() == Some(&launch)
-                        && matches!(destination.state, State::Prepared | State::Starting),
+                        && (matches!(destination.state, State::Prepared | State::Starting)
+                            || destination.state == State::Verified
+                                && source.spec["command"] == true),
                 )
             };
             if !allowed
@@ -931,7 +991,11 @@ pub(crate) fn apply(connection: &mut Connection, request: Request, wall: u64) ->
                 replay,
             }
         }
-        Request::Read { .. } | Request::List { .. } | Request::Active | Request::Inspect { .. } => {
+        Request::Read { .. }
+        | Request::List { .. }
+        | Request::Active
+        | Request::Inspect { .. }
+        | Request::Carry { .. } => {
             return Err(Error::Closed);
         }
     };
