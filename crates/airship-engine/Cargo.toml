@@ -32,6 +32,7 @@ tokio = { version = "=1.54.1", default-features = false, features = ["time"] }
 libproc = "=0.14.11"
 sysctl = "=0.7.1"
 psutil = { version = "=5.4.0", default-features = false, features = ["process"] }
+sysinfo = { version = "=0.30.13", default-features = false }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { version = "=1.1.6", default-features = false, features = ["std", "process"] }

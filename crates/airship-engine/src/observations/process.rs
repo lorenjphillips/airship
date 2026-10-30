@@ -314,14 +314,29 @@ pub fn launch_details(identity: &ProcessIdentity) -> io::Result<(Vec<String>, Pa
 
 #[cfg(target_os = "macos")]
 fn native_launch_details(pid: u32) -> io::Result<(Vec<String>, PathBuf)> {
-    let process = psutil::process::Process::new(pid).map_err(io::Error::other)?;
-    Ok((
-        process
-            .cmdline_vec()
-            .map_err(io::Error::other)?
-            .ok_or_else(|| io::Error::other("runtime arguments unavailable"))?,
-        process.cwd().map_err(io::Error::other)?,
-    ))
+    use sysinfo::{Pid, ProcessRefreshKind, System, UpdateKind};
+    let mut system = System::new();
+    let pid = Pid::from_u32(pid);
+    system.refresh_process_specifics(
+        pid,
+        ProcessRefreshKind::new()
+            .with_cmd(UpdateKind::Always)
+            .with_cwd(UpdateKind::Always),
+    );
+    let process = system
+        .process(pid)
+        .ok_or_else(|| io::Error::other("runtime process unavailable"))?;
+    let argv = process.cmd().to_vec();
+    if argv.is_empty() || argv.len() > 4096 || argv.iter().map(String::len).sum::<usize>() > 65536 {
+        return Err(io::Error::other(
+            "runtime arguments unavailable or exceed bound",
+        ));
+    }
+    let cwd = process
+        .cwd()
+        .filter(|cwd| cwd.is_absolute())
+        .ok_or_else(|| io::Error::other("runtime working directory unavailable"))?;
+    Ok((argv, cwd.to_owned()))
 }
 
 #[cfg(target_os = "linux")]
