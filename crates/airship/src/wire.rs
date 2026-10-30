@@ -218,7 +218,9 @@ mod tests {
 
     #[test]
     fn small_records_keep_the_existing_bytes() -> io::Result<()> {
-        let _serial = SERIAL.lock().map_err(io::Error::other)?;
+        let _serial = SERIAL
+            .lock()
+            .map_err(|failure| io::Error::other(failure.to_string()))?;
         let message = Message::UploadReady {
             id: "fixture".into(),
         };
@@ -235,7 +237,9 @@ mod tests {
 
     #[test]
     fn large_request_and_reply_roundtrip_with_small_frame_budget() -> io::Result<()> {
-        let _serial = SERIAL.lock().map_err(io::Error::other)?;
+        let _serial = SERIAL
+            .lock()
+            .map_err(|failure| io::Error::other(failure.to_string()))?;
         runtime()?.block_on(async {
             let text = "λ\n".repeat(400_000);
             let invocation = ipc::Invocation {
@@ -281,7 +285,9 @@ mod tests {
 
     #[test]
     fn binary_parts_preserve_non_utf8_and_reject_truncation() -> io::Result<()> {
-        let _serial = SERIAL.lock().map_err(io::Error::other)?;
+        let _serial = SERIAL
+            .lock()
+            .map_err(|failure| io::Error::other(failure.to_string()))?;
         runtime()?.block_on(async {
             let bytes: Vec<u8> = (0..1024 * 1024).map(|i| (i % 256) as u8).collect();
             let content = bulk::Content::of(&bytes);
