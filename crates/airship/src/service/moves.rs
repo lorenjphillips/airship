@@ -594,19 +594,27 @@ async fn effect(
         }
         Phase::Quiesce => {
             let saved = unit(service, &source.binding.unit).await?;
-            let cache = artifact(service, id, "precopy")?;
-            moves::session::directory(
-                &service.home,
-                cache
-                    .strip_prefix(&service.home)
-                    .map_err(|e| error("internal", e.to_string()))?,
-            )
-            .map_err(adapter_error)?;
+            let cache = move_directory(service, id, "precopy")?;
             let cwd = PathBuf::from(&saved.spec.cwd);
-            tokio::task::spawn_blocking(move || moves::workspace::precopy(&cwd, &cache))
-                .await
-                .map_err(|e| error("internal", e.to_string()))?
-                .map_err(adapter_error)?;
+            let reference: moves::session::SessionRef =
+                serde_json::from_value(source.spec["session_ref"].clone())
+                    .map_err(|failure| error("internal", failure.to_string()))?;
+            let cache_copy = cache.clone();
+            tokio::task::spawn_blocking(move || {
+                moves::workspace::precopy(&cwd, &cache_copy).map_err(adapter_error)?;
+                for path in &reference.files {
+                    let bytes =
+                        moves::session::read(&reference.config, path).map_err(adapter_error)?;
+                    let digest = airship_engine::operations::hash(&bytes);
+                    moves::session::put(&cache_copy, Path::new(&digest), &bytes)
+                        .map_err(adapter_error)?;
+                }
+                moves::transfer::files(&cache_copy).map_err(adapter_error)?;
+                Ok::<_, ErrorRecord>(())
+            })
+            .await
+            .map_err(|e| error("internal", e.to_string()))??;
+            stage_precopy(service, source, &cache).await?;
             if saved.spec.runner.is_some() {
                 airship_engine::units::steps::hold(
                     &service.writer,
@@ -813,6 +821,19 @@ async fn effect(
         }
         Phase::Transfer => {
             let bundle = artifact(service, id, "bundle")?;
+            if source.binding.source == source.binding.destination {
+                let cache = move_directory(service, id, "precopy-destination")?;
+                let inventory = moves::transfer::inventory(&bundle).map_err(adapter_error)?;
+                if !moves::transfer::reconcile(&bundle, &cache, &inventory)
+                    .map_err(adapter_error)?
+                    .is_empty()
+                {
+                    return Err(error(
+                        "preflight_failed",
+                        "same-host bundle content is incomplete",
+                    ));
+                }
+            }
             let digest = moves::workspace::bundle_digest(&bundle).map_err(adapter_error)?;
             if source.manifest_sha256.as_deref() != Some(&digest) {
                 return Err(error(
@@ -2000,6 +2021,13 @@ pub(super) async fn poll(service: &Service) -> Result<(), ErrorRecord> {
             .await;
         }
         if !record.state.terminal()
+            || record.role == Role::Source
+                && record.state == State::Cancelled
+                && record.failed_phase == Some(moves::Phase::Quiesce)
+                && view(service, &record.binding.id)
+                    .await?
+                    .destination
+                    .is_some_and(|peer| !peer.state.terminal())
             || record.state == State::Released
                 && view(service, &record.binding.id)
                     .await?
@@ -2100,7 +2128,14 @@ async fn wait_move(service: &Service, id: &str, timeout: Duration) -> DispatchRe
         match data["outcome"].as_str() {
             Some("moved") => return Ok((data, None)),
             Some("cancelled") => {
-                let mut failure = error("move_cancelled", "move cancelled before freeze");
+                let source = view.source.as_ref();
+                let mut failure = error(
+                    "move_cancelled",
+                    source
+                        .and_then(|source| source.error.as_deref())
+                        .unwrap_or("move cancelled before freeze"),
+                );
+                failure.hint = source.and_then(|source| source.hint.clone());
                 failure.details = data;
                 return Err(failure);
             }
@@ -3214,17 +3249,75 @@ pub(super) async fn host_operation(
     moves::request(&service.writer, Request::Peer(Box::new(source)))
         .await
         .map_err(failure)?;
-    if invocation.command == CommandId::InternalMoveAbort && body.payload["abort"] == true {
+    let mut missing = None;
+    if invocation.command == CommandId::InternalMoveReserve
+        && let Some(digest) = body.payload["precopy"].as_str()
+    {
+        let source = record(service, &scope.move_id, Role::Source).await?;
+        let destination = record(service, &scope.move_id, Role::Destination).await?;
+        if !matches!(source.state, State::Leased | State::Quiescing)
+            || source.freeze.is_some()
+            || source.failed_phase.is_some()
+            || destination.state != State::Reserved
+            || scope.manifest_sha256.is_some()
+        {
+            return Err(error(
+                "delegation_invalid",
+                "pre-copy requires an unfrozen reserved move",
+            ));
+        }
+        let chunks: Vec<airship_engine::transport::move_scope::Chunk> =
+            serde_json::from_value(body.payload["chunks"].clone())
+                .map_err(|_| error("delegation_invalid", "invalid pre-copy chunks"))?;
+        if chunks.is_empty() || chunks.len() > 3 {
+            return Err(error("delegation_invalid", "pre-copy batch exceeds bound"));
+        }
+        let cache = move_directory(service, &scope.move_id, "precopy-destination")?;
+        for chunk in chunks {
+            moves::transfer::cache_chunk(&cache, digest, &chunk).map_err(adapter_error)?;
+        }
+    } else if invocation.command == CommandId::InternalMoveRecv
+        && let Some(inventory) = body.payload.get("inventory")
+    {
+        let source = record(service, &scope.move_id, Role::Source).await?;
+        let destination = record(service, &scope.move_id, Role::Destination).await?;
+        if source.state != State::Snapshotted
+            || source
+                .freeze
+                .as_ref()
+                .is_none_or(|proof| proof.source_stopped_at == 0)
+            || source.manifest_sha256.is_none()
+            || destination.state != State::Reserved
+        {
+            return Err(error(
+                "delegation_invalid",
+                "final transfer requires a stopped source",
+            ));
+        }
+        let inventory: Vec<moves::transfer::File> = serde_json::from_value(inventory.clone())
+            .map_err(|_| error("delegation_invalid", "invalid final inventory"))?;
+        let bundle = move_directory(service, &scope.move_id, "bundle")?;
+        let cache = move_directory(service, &scope.move_id, "precopy-destination")?;
+        missing =
+            Some(moves::transfer::reconcile(&bundle, &cache, &inventory).map_err(adapter_error)?);
+    } else if invocation.command == CommandId::InternalMoveAbort && body.payload["abort"] == true {
         let destination = record(service, &scope.move_id, Role::Destination).await?;
         abort_local(service, &destination).await?;
     } else if invocation.command == CommandId::InternalMoveRecv
         && let Some(chunk) = &body.chunk
     {
         let destination = record(service, &scope.move_id, Role::Destination).await?;
-        if destination.state != State::Reserved {
+        let source = record(service, &scope.move_id, Role::Source).await?;
+        if destination.state != State::Reserved
+            || source.state != State::Snapshotted
+            || source
+                .freeze
+                .as_ref()
+                .is_none_or(|proof| proof.source_stopped_at == 0)
+        {
             return Err(error(
                 "delegation_invalid",
-                "transfer requires a reserved destination",
+                "transfer requires a reserved destination and stopped source",
             ));
         }
         let bundle = artifact(service, &scope.move_id, "bundle")?;
@@ -3267,7 +3360,7 @@ pub(super) async fn host_operation(
         ));
     }
     let destination = record(service, &scope.move_id, Role::Destination).await?;
-    Ok((json!({"record":destination}), None))
+    Ok((json!({"record":destination,"missing":missing}), None))
 }
 
 fn phase_command(phase: moves::Phase, role: Role) -> CommandId {
@@ -3289,9 +3382,21 @@ async fn remote(
     service: &Service,
     source: &Record,
     command: CommandId,
-    mut payload: Value,
+    payload: Value,
     chunk: Option<airship_engine::transport::move_scope::Chunk>,
 ) -> Result<Record, ErrorRecord> {
+    remote_data(service, source, command, payload, chunk)
+        .await
+        .map(|(record, _)| record)
+}
+
+async fn remote_data(
+    service: &Service,
+    source: &Record,
+    command: CommandId,
+    mut payload: Value,
+    chunk: Option<airship_engine::transport::move_scope::Chunk>,
+) -> Result<(Record, Value), ErrorRecord> {
     use airship_engine::transport::move_scope::Body;
     let mut caller = identity::move_job(&service.writer, &source.binding.id, Role::Destination)
         .await
@@ -3359,13 +3464,104 @@ async fn remote(
     moves::request(&service.writer, Request::Peer(Box::new(peer.clone())))
         .await
         .map_err(failure)?;
-    Ok(peer)
+    Ok((peer, envelope.data))
+}
+
+fn move_directory(service: &Service, id: &str, name: &str) -> Result<PathBuf, ErrorRecord> {
+    let path = artifact(service, id, name)?;
+    moves::session::directory(
+        &service.home,
+        path.strip_prefix(&service.home)
+            .map_err(|_| error("internal", "move artifact path mismatch"))?,
+    )
+    .map_err(adapter_error)
+}
+
+async fn stage_precopy(
+    service: &Service,
+    source: &Record,
+    cache: &Path,
+) -> Result<(), ErrorRecord> {
+    use airship_engine::transport::move_scope::Chunk;
+    let local = if source.binding.destination == service.host {
+        Some(move_directory(
+            service,
+            &source.binding.id,
+            "precopy-destination",
+        )?)
+    } else {
+        None
+    };
+    for path in moves::transfer::files(cache).map_err(adapter_error)? {
+        let digest = path
+            .to_str()
+            .ok_or_else(|| error("internal", "invalid pre-copy cache path"))?;
+        let bytes = moves::session::read(cache, &path).map_err(adapter_error)?;
+        if airship_engine::operations::hash(&bytes) != digest {
+            return Err(error(
+                "preflight_failed",
+                "source pre-copy cache digest mismatch",
+            ));
+        }
+        let mut chunks: Vec<_> = bytes
+            .chunks(128 * 1024)
+            .enumerate()
+            .map(|(index, part)| Chunk {
+                offset: (index * 128 * 1024) as u64,
+                total: bytes.len() as u64,
+                sha256: airship_engine::operations::hash(part),
+                bytes: part.to_vec(),
+            })
+            .collect();
+        if chunks.is_empty() {
+            chunks.push(Chunk {
+                offset: 0,
+                total: 0,
+                sha256: digest.into(),
+                bytes: Vec::new(),
+            });
+        }
+        for batch in chunks.chunks(3) {
+            if let Some(local) = &local {
+                for chunk in batch {
+                    moves::transfer::cache_chunk(local, digest, chunk).map_err(adapter_error)?;
+                }
+            } else {
+                remote(
+                    service,
+                    source,
+                    CommandId::InternalMoveReserve,
+                    json!({"precopy":digest,"chunks":batch}),
+                    None,
+                )
+                .await?;
+            }
+        }
+    }
+    Ok(())
 }
 
 async fn transfer(service: &Service, source: &Record) -> Result<(), ErrorRecord> {
     use airship_engine::transport::move_scope::Chunk;
     let bundle = artifact(service, &source.binding.id, "bundle")?;
-    for path in moves::transfer::files(&bundle).map_err(adapter_error)? {
+    let inventory = moves::transfer::inventory(&bundle).map_err(adapter_error)?;
+    let (_, reply) = remote_data(
+        service,
+        source,
+        CommandId::InternalMoveRecv,
+        json!({"inventory":inventory}),
+        None,
+    )
+    .await?;
+    let missing: Vec<PathBuf> = serde_json::from_value(reply["missing"].clone())
+        .map_err(|_| error("delegation_invalid", "missing transfer inventory receipt"))?;
+    for path in missing {
+        if !inventory.iter().any(|entry| entry.path == path) {
+            return Err(error(
+                "delegation_invalid",
+                "destination requested an unlisted file",
+            ));
+        }
         let bytes = moves::session::read(&bundle, &path).map_err(adapter_error)?;
         if bytes.is_empty() {
             remote(

@@ -628,11 +628,10 @@ pub fn precopy(source: &Path, cache: &Path) -> Result<u64> {
                 && metadata.len() <= 10 * 1024 * 1024
                 && bytes.saturating_add(metadata.len()) <= 32 * 1024 * 1024
             {
-                if let Ok(data) = session::read(root, &relative) {
-                    let digest = crate::operations::hash(&data);
-                    session::put(cache, Path::new(&digest), &data)?;
-                    *bytes += data.len() as u64;
-                }
+                let data = session::read(root, &relative)?;
+                let digest = crate::operations::hash(&data);
+                session::put(cache, Path::new(&digest), &data)?;
+                *bytes += data.len() as u64;
             }
         }
         Ok(())

@@ -61,7 +61,7 @@ pub fn admit(request: &DelegatedRequest) -> Result<Body> {
         return Err(Error::Delegation);
     }
     let text = request.body.as_deref().ok_or(Error::Delegation)?;
-    if text.len() > 1024 * 1024 {
+    if text.len() > airship_protocol::ipc::bulk::TEXT_LIMIT {
         return Err(Error::Codec);
     }
     let body: Body = serde_json::from_str(text).map_err(|_| Error::Codec)?;
