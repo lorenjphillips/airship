@@ -638,6 +638,20 @@ mod tests {
 }
 
 fn prepare_input(invocation: &mut Invocation) -> Result<(), ErrorRecord> {
+    if invocation.command == CommandId::LaneRun {
+        let cwd = std::env::current_dir()
+            .map_err(|failure| error("invalid_value", failure.to_string()))?;
+        invocation.options.insert("caller_cwd".into(), json!(cwd));
+        if let Some(value) = invocation.arguments.get_mut("cwd")
+            && let Some(path) = value.as_str()
+        {
+            let path = Path::new(path);
+            if !path.is_absolute() {
+                *value = json!(cwd.join(path));
+            }
+        }
+    }
+
     if invocation.command == CommandId::Send {
         let path = invocation
             .arguments

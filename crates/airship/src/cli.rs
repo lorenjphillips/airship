@@ -951,6 +951,7 @@ pub fn validate_invocation(
         .find(|spec| spec.id == invocation.command)
         .ok_or_else(|| ErrorRecord::usage("unknown command"))?;
     let mut tokens = Vec::new();
+    let mut trailing = Vec::new();
     for key in invocation.arguments.keys() {
         if !spec.args.iter().any(|arg| arg.name == key) {
             return Err(ErrorRecord::usage("unknown command argument"));
@@ -959,6 +960,13 @@ pub fn validate_invocation(
     for key in invocation.options.keys() {
         if !["dry_run", "host"].contains(&key.as_str())
             && !(key == "client" && matches!(invocation.options[key].as_str(), Some("app" | "cli")))
+            && !(invocation.command == CommandId::LaneRun
+                && key == "caller_cwd"
+                && invocation.options[key].as_str().is_some_and(|path| {
+                    path.len() <= 4096
+                        && std::path::Path::new(path).is_absolute()
+                        && !path.contains('\0')
+                }))
             && !(invocation.command == CommandId::Hook
                 && ((key == "stdin" && invocation.options[key].is_object())
                     || (["unit_hint", "launch_hint"].contains(&key.as_str())
@@ -1007,6 +1015,10 @@ pub fn validate_invocation(
                 }
                 _ => return Err(ErrorRecord::usage("expected string argument")),
             };
+            if arg.kind == ArgType::Argv {
+                trailing.extend(values);
+                continue;
+            }
             for value in values {
                 if let Some(flag) = arg.flags.first() {
                     tokens.push(format!("{flag}={value}"));
@@ -1022,6 +1034,10 @@ pub fn validate_invocation(
     if let Some(host) = invocation.options.get("host").and_then(Value::as_str) {
         tokens.extend(["--host".into(), host.into()]);
     }
+    if !trailing.is_empty() {
+        tokens.push("--".into());
+        tokens.extend(trailing);
+    }
     let matches = command_parser(spec)
         .try_get_matches_from(tokens)
         .map_err(|e| ErrorRecord::usage(e.to_string()))?;
@@ -1030,6 +1046,11 @@ pub fn validate_invocation(
     checked.options.remove("client");
     if let Some(client) = invocation.options.get("client") {
         checked.options.insert("client".into(), client.clone());
+    }
+    if invocation.command == CommandId::LaneRun
+        && let Some(cwd) = invocation.options.get("caller_cwd")
+    {
+        checked.options.insert("caller_cwd".into(), cwd.clone());
     }
     if invocation.command == CommandId::Hook {
         for key in ["stdin", "unit_hint", "launch_hint"] {

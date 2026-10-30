@@ -441,7 +441,8 @@ async fn provider_metadata(
     if dry_run {
         return Ok((data, None));
     }
-    let (pushed, stale) = config::push_pending(service, caller, false).await?;
+    let (pushed, failed) = config::push_pending(service, caller, false).await?;
+    let stale = provider_publication_stale(&data, &pushed, failed);
     data["remote_pushed"] = json!(pushed);
     data["stale"] = json!(stale);
     if (secret_input.is_some() || remove) && !stale.iter().any(|host| host == &target) {
@@ -508,9 +509,46 @@ async fn provider_metadata(
     Ok((data, None))
 }
 
+fn provider_publication_stale(
+    saved: &Value,
+    pushed: &[String],
+    failed: Vec<String>,
+) -> Vec<String> {
+    let mut stale: std::collections::BTreeSet<String> = failed.into_iter().collect();
+    for host in saved["stale"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+    {
+        if !pushed.iter().any(|pushed| pushed == host) {
+            stale.insert(host.into());
+        }
+    }
+    stale.into_iter().collect()
+}
+
 #[cfg(test)]
 mod provider_metadata_tests {
     use super::*;
+
+    #[test]
+    fn remote_credentials_wait_for_metadata_publication_acknowledgment() {
+        let saved = json!({"stale":["box-a","box-b","box-c"]});
+        assert_eq!(
+            provider_publication_stale(&saved, &["box-a".into()], vec!["box-b".into()]),
+            vec!["box-b", "box-c"]
+        );
+        assert!(
+            provider_publication_stale(
+                &saved,
+                &["box-a".into(), "box-b".into(), "box-c".into()],
+                Vec::new()
+            )
+            .is_empty()
+        );
+    }
+
     #[test]
     fn metadata_never_accepts_credential_headers() -> Result<(), ErrorRecord> {
         let mut invocation = Invocation {command:CommandId::ProvidersAdd,

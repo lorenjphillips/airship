@@ -1023,7 +1023,7 @@ pub async fn dispatch(
     let mut resolved_name = None;
     let mut brief = None;
     let mut spec = if invocation.command == CommandId::LaneRun {
-        Some(super::lane_run::resolve(service, caller, invocation, &key)?)
+        Some(super::lane_run::resolve(service, caller, invocation, &key).await?)
     } else if command == "start" {
         let home = context.launcher.paths.home().to_owned();
         let framework = context.framework.clone();

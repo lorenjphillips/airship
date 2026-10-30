@@ -797,6 +797,7 @@ impl Launcher {
                 &unit.launch_id,
             )
             .map_err(failure)?;
+        super::plain::cleanup(&self.paths, &unit.spec)?;
         self.mark(unit, "closed", None)
     }
     fn prove_not_attempted(&self, unit: &Unit, launch: &Launch) -> storage::Result<bool> {

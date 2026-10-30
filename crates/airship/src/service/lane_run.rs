@@ -24,16 +24,38 @@ pub(super) async fn dispatch(
     units::dispatch(service, caller, invocation, key).await
 }
 
-pub(super) fn resolve(
+pub(super) async fn resolve(
     service: &Service,
     caller: &VerifiedCaller,
     invocation: &Invocation,
     key: &RequestKey,
 ) -> Result<Spec, ErrorRecord> {
-    let context = service
+    let paths = service
         .units
         .as_ref()
-        .ok_or_else(|| error("internal", "unit context unavailable"))?;
+        .ok_or_else(|| error("internal", "unit context unavailable"))?
+        .launcher
+        .paths
+        .clone();
+    let host = service.host.clone();
+    let parent = match caller.principal() {
+        Principal::Unit { unit_id, .. } => Some(unit_id.clone()),
+        _ => None,
+    };
+    let invocation = invocation.clone();
+    let key = key.clone();
+    tokio::task::spawn_blocking(move || resolve_input(&paths, &host, parent, &invocation, &key))
+        .await
+        .map_err(|failure| error("internal", failure.to_string()))?
+}
+
+fn resolve_input(
+    paths: &Paths,
+    host: &str,
+    parent: Option<String>,
+    invocation: &Invocation,
+    key: &RequestKey,
+) -> Result<Spec, ErrorRecord> {
     let name = text(invocation, "name");
     if !engine_units::valid_name(name) {
         return Err(error("invalid_value", "invalid unit name"));
@@ -51,6 +73,7 @@ pub(super) fn resolve(
         .arguments
         .get("cwd")
         .and_then(Value::as_str)
+        .or_else(|| invocation.options.get("caller_cwd").and_then(Value::as_str))
         .map(PathBuf::from)
         .map(Ok)
         .unwrap_or_else(std::env::current_dir)
@@ -81,7 +104,7 @@ pub(super) fn resolve(
     let workspace = if worktree {
         let git = plain::resolve_command(&["git".into()], &cwd, &path).map_err(failure)?;
         plain::workspace(
-            &context.launcher.paths,
+            paths,
             name,
             &key.random,
             &cwd,
@@ -103,8 +126,8 @@ pub(super) fn resolve(
     if worktree && let Ok(relative) = Path::new(&argv[0]).strip_prefix(&cwd) {
         argv[0] = destination.join(relative).display().to_string();
     }
-    let raw = units::raw_config(&service.home)?;
-    let permissions = raw["hosts"][&service.host]["permissions"]["mode"]
+    let raw = units::raw_config(paths.home())?;
+    let permissions = raw["hosts"][host]["permissions"]["mode"]
         .as_str()
         .unwrap_or("ask")
         .to_owned();
@@ -123,10 +146,6 @@ pub(super) fn resolve(
             .ok_or_else(|| error("invalid_value", "tag requires key=value"))?;
         tags.insert(key.into(), value.into());
     }
-    let parent = match caller.principal() {
-        Principal::Unit { unit_id, .. } => Some(unit_id.clone()),
-        _ => None,
-    };
     let env = [
         "HOME",
         "PATH",
@@ -141,9 +160,9 @@ pub(super) fn resolve(
     .iter()
     .filter_map(|key| std::env::var(key).ok().map(|value| ((*key).into(), value)))
     .chain([
-        ("AIRSHIP_HOME".into(), service.home.display().to_string()),
+        ("AIRSHIP_HOME".into(), paths.home().display().to_string()),
         ("AIRSHIP_UNIT".into(), name.into()),
-        ("AIRSHIP_HOST".into(), service.host.clone()),
+        ("AIRSHIP_HOST".into(), host.into()),
     ])
     .collect();
     let cwd = destination.display().to_string();

@@ -395,3 +395,56 @@ mod tests {
         Ok(())
     }
 }
+
+pub fn cleanup(paths: &Paths, spec: &Spec) -> storage::Result<()> {
+    if !is_plain(spec) {
+        return Ok(());
+    }
+    let workspace = &spec
+        .runner
+        .as_ref()
+        .ok_or(invalid("command_required"))?
+        .specification["worktree"];
+    if workspace.is_null() {
+        return Ok(());
+    }
+    let field = |key: &str| workspace[key].as_str().ok_or(invalid("worktree_spec"));
+    let path = Path::new(field("path")?);
+    if !path.exists() {
+        return Ok(());
+    }
+    prepare(paths, spec)?;
+    let executable = Path::new(field("git")?);
+    let source = Path::new(field("source")?);
+    if !git(
+        executable,
+        path,
+        &[
+            "status",
+            "--porcelain",
+            "--untracked-files=all",
+            "--ignored=matching",
+        ],
+    )?
+    .is_empty()
+        || git(
+            executable,
+            source,
+            &["merge-base", "--is-ancestor", field("branch")?, "HEAD"],
+        )
+        .is_err()
+    {
+        return Ok(());
+    }
+    git(
+        executable,
+        source,
+        &["worktree", "remove", "--", field("path")?],
+    )?;
+    git(
+        executable,
+        source,
+        &["branch", "-d", "--", field("branch")?],
+    )?;
+    Ok(())
+}

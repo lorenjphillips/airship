@@ -202,6 +202,20 @@ Bulk move/attachment streams and terminal sessions use separate SSH/TLS streams 
 
 ## 5. IPC and lifecycle
 
+Plain command lanes persist their resolved argv and optional worktree ownership in the launch
+specification before effects. Their runtime is null and process kind is command; they have no
+framework runner authority. The client supplies bounded absolute `caller_cwd` invocation metadata
+for lane launch directory resolution; it conveys a path, never identity or permission. Relative
+explicit cwd values are normalized at the client. Delegation retains this metadata. Git worktree
+creation runs on the blocking pool after job acceptance, using a unique unit/request branch and
+path with a pinned base commit. Recovery accepts only the matching branch and common repository.
+Closing removes an owned worktree only after terminal teardown, with no dirty, untracked or ignored
+files and no commits outside the source HEAD; otherwise it preserves the worktree and branch.
+Each launch writes its own exit/finished result artifact, bound to the launch ID. Observations expose
+that result after restart; terminal ownership reconciliation finishes the unit and releases capacity.
+Provider metadata publication through delegated host apply must be acknowledged before forwarding
+the corresponding bounded secret input. Hosts omitted from a bounded publication batch remain stale.
+
 Internal protocol `airship-service/1`, independently versioned from public `airship/v1`, framework/move APIs and future `airship-supervisor/1`. Four-byte unsigned big-endian payload length followed by UTF-8 JSON, maximum 1 MiB. Before allocation reject zero/oversized length, malformed UTF-8, excessive nesting (>64), duplicate object keys, unknown security-sensitive fields and unsupported kind/version. No shell command strings. Blob streams have separate bounded chunk frames and operation ownership; no base64 attachments in control JSON. Command text larger than 512 KiB uses the chunked text route below rather than exceeding a control frame.
 
 ```text
