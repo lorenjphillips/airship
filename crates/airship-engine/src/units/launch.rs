@@ -930,6 +930,7 @@ impl Launcher {
         let Reply::Snapshot(snapshot) = self.request(Request::Read)? else {
             return Err(storage::Error::Closed);
         };
+        let mut live_panes = None;
         for unit in snapshot.units.iter().filter(|unit| unit.closed.is_none()) {
             if super::move_hooks::reconciliation_held(&self.writer, &unit.id)? {
                 continue;
@@ -971,6 +972,34 @@ impl Launcher {
             }
             if self.prove_not_attempted(unit, launch).unwrap_or(false) {
                 continue;
+            }
+            if unit.phase == "live"
+                && launch.phase == "released"
+                && let Some(root) = launch.root.as_ref()
+            {
+                let panes = match &live_panes {
+                    Some(panes) => panes,
+                    None => live_panes.insert(self.server.read().panes().map_err(failure)?),
+                };
+                let process = root.managed()?.process;
+                if panes.iter().any(|pane| {
+                    Some(&pane.id) == unit.pane.as_ref()
+                        && pane.session == unit.name
+                        && pane.unit == unit.name
+                        && pane.launch == unit.launch_id
+                        && !pane.dead
+                        && self.server.process_matches(pane, &process)
+                }) {
+                    if let Some(step) = super::step_exec::current(self, &unit.id)?
+                        && step
+                            .execution
+                            .as_ref()
+                            .is_some_and(|execution| execution.dispatching && !execution.stopped)
+                    {
+                        let _ = super::step_exec::reconcile(self, unit, &step);
+                    }
+                    continue;
+                }
             }
             let result = (|| {
                 let stamp = self.server.launch_receipt(&unit.name).map_err(failure)?;

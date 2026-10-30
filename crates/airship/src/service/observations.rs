@@ -40,6 +40,7 @@ struct FileWatches {
     roots: BTreeSet<PathBuf>,
     checked: BTreeMap<String, tokio::time::Instant>,
     transcripts: BTreeMap<String, PathBuf>,
+    dirty: BTreeSet<String>,
 }
 impl FileWatches {
     fn new(changed: Arc<tokio::sync::Notify>) -> Self {
@@ -68,6 +69,7 @@ impl FileWatches {
             roots: BTreeSet::new(),
             checked: BTreeMap::new(),
             transcripts: BTreeMap::new(),
+            dirty: BTreeSet::new(),
         }
     }
 
@@ -75,6 +77,7 @@ impl FileWatches {
         let active: BTreeSet<_> = units.iter().map(|unit| unit.launch_id.clone()).collect();
         self.checked.retain(|launch, _| active.contains(launch));
         self.transcripts.retain(|launch, _| active.contains(launch));
+        self.dirty.retain(|launch| active.contains(launch));
         let transcripts = &self.transcripts;
         let wanted: BTreeSet<_> = transcripts
             .values()
@@ -104,36 +107,33 @@ impl FileWatches {
             self.checked.clear();
             changes.rescan = false;
         }
-        changes.paths.retain(|changed| {
-            transcripts
-                .values()
-                .any(|path| changed == path || path.starts_with(changed))
-        });
-        let index = (0..units.len())
-            .map(|offset| (start + offset) % units.len())
-            .find(|index| {
-                let unit = units[*index];
-                let transcript = transcripts.get(&unit.launch_id);
-                let watched = transcript
-                    .and_then(|path| path.parent())
-                    .is_some_and(|root| self.roots.contains(root));
-                let dirty = transcript.is_some_and(|path| {
-                    changes
-                        .paths
-                        .iter()
-                        .any(|changed| changed == path || path.starts_with(changed))
-                });
-                Some(&unit.launch_id) == pending
-                    || dirty
-                    || self.checked.get(&unit.launch_id).is_none_or(|last| {
+        for (launch, path) in transcripts {
+            if changes
+                .paths
+                .iter()
+                .any(|changed| path.starts_with(changed))
+            {
+                self.dirty.insert(launch.clone());
+            }
+        }
+        changes.paths.clear();
+        let order = || (0..units.len()).map(|offset| (start + offset) % units.len());
+        let index = pending
+            .and_then(|pending| units.iter().position(|unit| &unit.launch_id == pending))
+            .or_else(|| order().find(|index| self.dirty.contains(&units[*index].launch_id)))
+            .or_else(|| {
+                order().find(|index| {
+                    let unit = units[*index];
+                    let transcript = transcripts.get(&unit.launch_id);
+                    let watched = transcript
+                        .and_then(|path| path.parent())
+                        .is_some_and(|root| self.roots.contains(root));
+                    self.checked.get(&unit.launch_id).is_none_or(|last| {
                         last.elapsed() >= Duration::from_secs(if watched { 30 } else { 1 })
                     })
+                })
             })?;
-        if let Some(path) = transcripts.get(&units[index].launch_id) {
-            changes
-                .paths
-                .retain(|changed| changed != path && !path.starts_with(changed));
-        }
+        self.dirty.remove(&units[index].launch_id);
         self.checked
             .insert(units[index].launch_id.clone(), tokio::time::Instant::now());
         Some(index)
@@ -517,7 +517,7 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
     let start = context
         .observers
         .next
-        .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        .load(std::sync::atomic::Ordering::Relaxed)
         % live.len();
     let selected = context
         .observers
@@ -528,6 +528,10 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
     let Some(index) = selected else {
         return Ok(());
     };
+    context
+        .observers
+        .next
+        .store(index + 1, std::sync::atomic::Ordering::Relaxed);
     let mut unit = live[index].clone();
     let mut projection = projection(service, &unit).await?;
     let Some(adapter) = context.read_adapters.get(&unit.spec.runtime) else {
@@ -972,8 +976,8 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
         if let Ok(mut files) = context.observers.files.lock() {
             files.checked.remove(&unit.launch_id);
         }
-        context.observers.changed.notify_one();
     }
+    context.observers.changed.notify_one();
     policy::apply(service, &unit).await?;
     Ok(())
 }
@@ -1034,4 +1038,74 @@ async fn bind_session(
     .await
     .map_err(storage_error)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn units() -> Result<Vec<Unit>, Box<dyn std::error::Error>> {
+        (0..20)
+            .map(|index| {
+                let launch = json!({"unit":"fixture","cwd":"/fixture","unit_dir":"/fixture",
+                    "mode":"tui","model":null,"effort":null,"permission":"ask",
+                    "allow":[],"brief":null,"prompt":null,"session_id":null,
+                    "resume_id":null,"skills_dir":null,"extra_dirs":[],"env":{}});
+                Ok(serde_json::from_value(json!({
+                    "id":format!("unit-{index}"),"name":format!("unit-{index}"),
+                    "host":"fixture","launch_id":format!("launch-{index}"),
+                    "session_id":null,"pane":null,"phase":"live","diagnostic":null,
+                    "revision":1,"started":1,"closed":null,"operation_id":"fixture",
+                    "spec":{"role":"fixture","runtime":"stub","cwd":"/fixture",
+                        "tier":null,"weight":null,"model":null,"effort":null,
+                        "permissions":"ask","framework":"none","parent":null,
+                        "tags":{},"capabilities":[],"oneshot":false,
+                        "launch":launch}
+                }))?)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn directory_change_schedules_every_transcript() -> Result<(), Box<dyn std::error::Error>> {
+        let units = units()?;
+        let live: Vec<_> = units.iter().collect();
+        let mut files = FileWatches::new(Arc::new(tokio::sync::Notify::new()));
+        files.watcher = None;
+        for unit in &units {
+            files.transcripts.insert(
+                unit.launch_id.clone(),
+                PathBuf::from(format!("/fixture/{}.jsonl", unit.id)),
+            );
+            files
+                .checked
+                .insert(unit.launch_id.clone(), tokio::time::Instant::now());
+        }
+        files
+            .changes
+            .lock()
+            .map_err(|_| "changes lock")?
+            .paths
+            .insert("/fixture".into());
+        let mut selected = BTreeSet::new();
+        for index in 0..units.len() {
+            selected.insert(
+                files
+                    .select(&live, index, None)
+                    .ok_or("lost directory change")?,
+            );
+        }
+        assert_eq!(selected.len(), units.len());
+        assert_eq!(files.select(&live, 0, None), None);
+        Ok(())
+    }
+
+    #[test]
+    fn discovery_continuation_precedes_other_due_units() -> Result<(), Box<dyn std::error::Error>> {
+        let units = units()?;
+        let live: Vec<_> = units.iter().collect();
+        let mut files = FileWatches::new(Arc::new(tokio::sync::Notify::new()));
+        assert_eq!(files.select(&live, 0, Some(&units[19].launch_id)), Some(19));
+        Ok(())
+    }
 }
