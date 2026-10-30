@@ -315,9 +315,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AuthenticatedChannel<S> {
         };
         validate_scope(&delegated)?;
         delegated.request_hash = request_hash(&delegated)?;
-        ipc::encode_authenticated(&ChannelRecord::new(ChannelMessage::DelegatedRequest {
-            request: Box::new(delegated.clone()),
-        }))
+        ipc::bulk::Plan::new(
+            serde_json::to_value(ChannelRecord::new(ChannelMessage::DelegatedRequest {
+                request: Box::new(delegated.clone()),
+            }))
+            .map_err(|_| Error::Codec)?,
+        )
         .map_err(|_| Error::Codec)?;
         self.sequence = sequence;
         let expected_id = delegated.request_key.random.clone();
@@ -502,7 +505,7 @@ pub fn request_hash(request: &DelegatedRequest) -> Result<String> {
     if request
         .body
         .as_ref()
-        .is_some_and(|body| body.len() > ipc::MAX_FRAME_LEN)
+        .is_some_and(|body| body.len() > ipc::bulk::TEXT_LIMIT)
     {
         return Err(Error::Codec);
     }
@@ -531,7 +534,7 @@ pub fn request_hash(request: &DelegatedRequest) -> Result<String> {
         None => serde_json::to_vec(&payload),
     }
     .map_err(|_| Error::Codec)?;
-    if bytes.len() > ipc::MAX_FRAME_LEN {
+    if bytes.len() > ipc::bulk::TEXT_LIMIT + ipc::MAX_FRAME_LEN {
         return Err(Error::Codec);
     }
     Ok(Sha256::digest(bytes)
@@ -540,7 +543,7 @@ pub fn request_hash(request: &DelegatedRequest) -> Result<String> {
         .collect())
 }
 
-async fn receive(stream: &mut (impl AsyncRead + Unpin)) -> Result<ChannelMessage> {
+async fn receive_frame(stream: &mut (impl AsyncRead + Unpin)) -> Result<ChannelMessage> {
     let length = stream.read_u32().await? as usize;
     if length == 0 || length > ipc::MAX_FRAME_LEN {
         return Err(Error::Codec);
@@ -552,12 +555,73 @@ async fn receive(stream: &mut (impl AsyncRead + Unpin)) -> Result<ChannelMessage
         .map_err(|_| Error::Codec)
 }
 
-async fn send(stream: &mut (impl AsyncWrite + Unpin), message: ChannelMessage) -> Result<()> {
+async fn receive(stream: &mut (impl AsyncRead + Unpin)) -> Result<ChannelMessage> {
+    let message = receive_frame(stream).await?;
+    let ChannelMessage::Bulk { frame } = message else {
+        return Ok(message);
+    };
+    let mut assembly = ipc::bulk::Assembly::new(frame).map_err(|_| Error::Capacity)?;
+    loop {
+        let ChannelMessage::Bulk { frame } = receive_frame(stream).await? else {
+            return Err(Error::Codec);
+        };
+        if frame == ipc::bulk::Frame::End {
+            let (value, _reservation) = assembly.finish().map_err(|_| Error::Codec)?;
+            let message = ipc::decode_authenticated_value(value)
+                .map_err(|_| Error::Codec)?
+                .message;
+            if matches!(message, ChannelMessage::Bulk { .. }) {
+                return Err(Error::Codec);
+            }
+            return Ok(message);
+        }
+        assembly.push(frame).map_err(|_| Error::Codec)?;
+    }
+}
+
+async fn send_frame(stream: &mut (impl AsyncWrite + Unpin), message: ChannelMessage) -> Result<()> {
     let bytes =
         ipc::encode_authenticated(&ChannelRecord::new(message)).map_err(|_| Error::Codec)?;
     stream.write_all(&bytes).await?;
     stream.flush().await?;
     Ok(())
+}
+
+async fn send(stream: &mut (impl AsyncWrite + Unpin), message: ChannelMessage) -> Result<()> {
+    let value =
+        serde_json::to_value(ChannelRecord::new(message.clone())).map_err(|_| Error::Codec)?;
+    let Some(plan) = ipc::bulk::Plan::new(value).map_err(|_| Error::Codec)? else {
+        return send_frame(stream, message).await;
+    };
+    let _transfer = ipc::bulk::Transfer::new().map_err(|_| Error::Capacity)?;
+    let ipc::bulk::Frame::Begin { contents, .. } = &plan.begin else {
+        return Err(Error::Codec);
+    };
+    let contents = contents.clone();
+    send_frame(stream, ChannelMessage::Bulk { frame: plan.begin }).await?;
+    for (body, reference) in plan.bodies.iter().zip(contents) {
+        for (index, bytes) in body.chunks(ipc::bulk::CHUNK_LEN).enumerate() {
+            send_frame(
+                stream,
+                ChannelMessage::Bulk {
+                    frame: ipc::bulk::Frame::chunk(
+                        &reference.content,
+                        (index * ipc::bulk::CHUNK_LEN) as u64,
+                        bytes,
+                    ),
+                },
+            )
+            .await?;
+            tokio::task::yield_now().await;
+        }
+    }
+    send_frame(
+        stream,
+        ChannelMessage::Bulk {
+            frame: ipc::bulk::Frame::End,
+        },
+    )
+    .await
 }
 
 async fn guard<T>(

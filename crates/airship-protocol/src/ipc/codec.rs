@@ -59,15 +59,20 @@ pub fn decode_payload(payload: &[u8]) -> Result<Record, DecodeError> {
     check_length(payload.len() as u64)?;
     let text = std::str::from_utf8(payload).map_err(|_| DecodeError::InvalidUtf8)?;
     let value = json::parse(text)?;
+    decode_value(value)
+}
+
+pub fn decode_value(value: serde_json::Value) -> Result<Record, DecodeError> {
+    super::bulk::validate(&value).map_err(|_| DecodeError::NestingTooDeep)?;
     if value.get("protocol").and_then(|value| value.as_str()) != Some(PROTOCOL) {
         return Err(DecodeError::UnsupportedVersion);
     }
     let kind = value.get("kind").and_then(|value| value.as_str());
     match kind {
         Some(
-            "hello" | "request" | "provider_execution" | "accepted" | "reply" | "subscribe"
-            | "snapshot_begin" | "snapshot_chunk" | "snapshot_end" | "event" | "caught_up"
-            | "cancel" | "resync_required",
+            "bulk" | "hello" | "request" | "provider_execution" | "accepted" | "reply"
+            | "subscribe" | "snapshot_begin" | "snapshot_chunk" | "snapshot_end" | "event"
+            | "caught_up" | "cancel" | "resync_required",
         ) => {}
         _ => return Err(DecodeError::UnknownKind),
     }
@@ -333,11 +338,19 @@ pub fn decode_authenticated_payload(payload: &[u8]) -> Result<super::ChannelReco
     check_length(payload.len() as u64)?;
     let text = std::str::from_utf8(payload).map_err(|_| DecodeError::InvalidUtf8)?;
     let value = json::parse(text)?;
+    decode_authenticated_value(value)
+}
+
+pub fn decode_authenticated_value(
+    value: serde_json::Value,
+) -> Result<super::ChannelRecord, DecodeError> {
+    super::bulk::validate(&value).map_err(|_| DecodeError::NestingTooDeep)?;
     if value.get("protocol").and_then(|value| value.as_str()) != Some(PROTOCOL) {
         return Err(DecodeError::UnsupportedVersion);
     }
     let fields = value.as_object().ok_or(DecodeError::UnknownKind)?;
     let allowed: &[&str] = match value.get("kind").and_then(|value| value.as_str()) {
+        Some("bulk") => &["protocol", "kind", "frame"],
         Some("channel_hello") => &["protocol", "kind", "binding"],
         Some("delegated_request") => &["protocol", "kind", "request"],
         Some("delegated_reply") => &["protocol", "kind", "sequence", "response"],

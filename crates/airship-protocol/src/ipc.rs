@@ -1,3 +1,4 @@
+pub mod bulk;
 mod codec;
 mod delegation;
 mod json;
@@ -19,3 +20,5 @@ pub use delegation::{
     DelegatedRequest, DelegatedRestrictions, DelegatedServedUnit, Endpoint, HostHome, MoveJobScope,
     ProcessStart, TargetScope,
 };
+
+pub use codec::{decode_authenticated_value, decode_value};

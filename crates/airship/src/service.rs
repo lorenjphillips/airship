@@ -1134,6 +1134,9 @@ async fn dispatch_inner(
             "command does not accept delegated input",
         ));
     }
+    wire::validate_content(
+        &serde_json::to_value(invocation).map_err(|e| error("internal", e.to_string()))?,
+    )?;
     let invocation = &crate::cli::validate_invocation(invocation)?;
     if invocation
         .options

@@ -423,16 +423,6 @@ pub async fn dispatch(
                 result[key] = value.clone();
             }
         }
-        if serde_json::to_vec(&result)
-            .map_err(|_| error("internal", "transcript encoding failed"))?
-            .len()
-            > 900 * 1024
-        {
-            return Err(error(
-                "content_too_large",
-                "transcript response exceeds the private frame limit; reduce tail",
-            ));
-        }
         return Ok((result, None));
     }
     let unit = if matches!(

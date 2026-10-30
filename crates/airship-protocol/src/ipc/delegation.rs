@@ -150,6 +150,9 @@ impl std::fmt::Debug for DelegatedRequest {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ChannelMessage {
+    Bulk {
+        frame: super::bulk::Frame,
+    },
     ChannelHello {
         binding: ChannelBinding,
     },

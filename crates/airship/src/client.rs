@@ -108,6 +108,9 @@ async fn request_envelope(
     mut invocation: Invocation,
 ) -> Result<airship_protocol::public::Envelope, ErrorRecord> {
     prepare_input(&mut invocation)?;
+    wire::validate_content(
+        &serde_json::to_value(&invocation).map_err(|e| error("internal", e.to_string()))?,
+    )?;
     let secret_input = provider_input(&invocation, &mut io::stdin().lock())?;
     let waited_decision = invocation.command == CommandId::DecisionsGet;
     let asked_as = invocation.command == CommandId::Ask
