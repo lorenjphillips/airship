@@ -14,15 +14,21 @@ impl RuntimeRead for Stub {
     fn read_adapter(&self) -> ReadAdapter {
         ReadAdapter::Claude
     }
+    fn capabilities(&self) -> std::collections::BTreeSet<String> {
+        self.adapter().capabilities()
+    }
 }
 impl Stub {
-    fn plan(&self, spec: &LaunchSpec, resume: bool) -> Result<LaunchPlan, AdapterError> {
-        let adapter = Claude {
+    fn adapter(&self) -> Claude {
+        Claude {
             capabilities: Capabilities {
                 permission_modes: true,
                 permission_prompts: true,
             },
-            efforts: Vec::new(),
+            efforts: ["minimal", "low", "medium", "high", "xhigh", "max"]
+                .into_iter()
+                .map(String::from)
+                .collect(),
             effort_source: EffortSource::Explicit,
             hook_command: vec![
                 self.executable.display().to_string(),
@@ -30,7 +36,10 @@ impl Stub {
                 "stub".into(),
             ],
             statusline_settings: serde_json::Value::Null,
-        };
+        }
+    }
+    fn plan(&self, spec: &LaunchSpec, resume: bool) -> Result<LaunchPlan, AdapterError> {
+        let adapter = self.adapter();
         let mut input = spec.clone();
         input.env.remove("AIRSHIP_BIN");
         let mut plan = if resume {
@@ -38,6 +47,16 @@ impl Stub {
         } else {
             adapter.launch(&input)?
         };
+        for flag in ["--allowedTools", "--disallowedTools"] {
+            if let Some(index) = plan.argv.iter().position(|argument| argument == flag) {
+                let end = plan.argv[index + 1..]
+                    .iter()
+                    .position(|argument| argument.starts_with('-'))
+                    .map_or(plan.argv.len(), |offset| index + 1 + offset);
+                let tools = plan.argv[index + 1..end].join(",");
+                plan.argv.splice(index + 1..end, [tools]);
+            }
+        }
         plan.argv.splice(
             0..1,
             [
@@ -52,6 +71,17 @@ impl Stub {
 }
 impl Runtime for Stub {
     fn configure_environment(&self, directory: &Path, environment: &mut BTreeMap<String, String>) {
+        for (key, suffix) in [
+            ("HOME", "home"),
+            ("CODEX_HOME", "codex"),
+            ("XDG_CONFIG_HOME", "xdg/config"),
+            ("XDG_CACHE_HOME", "xdg/cache"),
+            ("XDG_DATA_HOME", "xdg/data"),
+            ("XDG_STATE_HOME", "xdg/state"),
+            ("XDG_RUNTIME_DIR", "xdg/run"),
+        ] {
+            environment.insert(key.into(), directory.join(suffix).display().to_string());
+        }
         environment.insert(
             "CLAUDE_CONFIG_DIR".into(),
             directory.join("runtime").display().to_string(),
@@ -63,8 +93,8 @@ impl Runtime for Stub {
     fn resume(&self, spec: &LaunchSpec) -> Result<LaunchPlan, AdapterError> {
         self.plan(spec, true)
     }
-    fn parse_exec_line(&self, _: &str) -> Option<ExecEvent> {
-        None
+    fn parse_exec_line(&self, line: &str) -> Option<ExecEvent> {
+        self.adapter().parse_exec_line(line)
     }
 }
 
@@ -81,6 +111,8 @@ mod tests {
             BTreeMap::from([("CLAUDE_CONFIG_DIR".into(), "/fixture/unrelated".into())]);
         adapter.configure_environment(Path::new("/fixture/unit"), &mut environment);
         assert_eq!(environment["CLAUDE_CONFIG_DIR"], "/fixture/unit/runtime");
+        assert_eq!(environment["HOME"], "/fixture/unit/home");
+        assert_eq!(environment["CODEX_HOME"], "/fixture/unit/codex");
         let spec: LaunchSpec = serde_json::from_value(
             serde_json::json!({"unit":"tour-fixture","cwd":"/fixture","unit_dir":"/fixture/unit","mode":"tui","model":null,"effort":null,"permission":"ask","allow":[],"brief":null,"prompt":null,"session_id":"12345678-1234-4234-8234-123456789abc","resume_id":null,"skills_dir":null,"extra_dirs":[],"env":environment}),
         )?;

@@ -6,6 +6,7 @@ pub mod providers;
 pub mod roster;
 pub mod sessions;
 pub mod signin;
+pub mod stub;
 
 use std::collections::BTreeMap;
 

@@ -157,7 +157,6 @@ pub fn initialize(
         Arc::new(airship_engine::server::ManagedHosting {
             base: server.clone(),
             writer: writer.clone(),
-            paths: paths.clone(),
             uid: std::fs::metadata(paths.home())
                 .map_err(|failure| error("internal", failure.to_string()))?
                 .uid(),
@@ -180,7 +179,7 @@ pub fn initialize(
     let runtimes: BTreeMap<String, Arc<dyn Runtime + Send + Sync>> = BTreeMap::from([
         (
             "stub".into(),
-            Arc::new(airship_engine::server::tour::Stub {
+            Arc::new(airship_engine::runtimes::stub::Stub {
                 executable: std::env::current_exe()
                     .map_err(|failure| error("internal", failure.to_string()))?,
             }) as Arc<dyn Runtime + Send + Sync>,

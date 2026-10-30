@@ -506,7 +506,7 @@ use registered-host `host check H` after deployment to check the managed context
 - Live units: exit 6 `units_running` with `details.units`, unless `--stop-units` (each is stopped and archived; session ids kept). A non-terminal move: exit 13 `move_in_progress` (never overridden). `--keep-data` keeps config, decisions, history, worktrees and audit. `--host all` uninstalls workers first, then the controller. `--dry-run` returns the plan.
 - `data`: `{hosts:{<id>:{removed:[path], kept:[{path, reason, moved_to?}], stopped_units:[name]}}, unreachable:[host]}`. Exit 8 if a host was unreachable.
 
-**`tour`** — throwaway walkthrough and live smoke test: starts an orchestrator, has it launch a lane and ask a decision, answers it, shows the byte-exact delivery, then cleans up (unless `--keep`). `--runtime` default `stub`. Uses a separate unit-name prefix `tour-` and never touches other units.
+**`tour`** — throwaway walkthrough and live smoke test: the verified external operator starts an isolated unit through public admission, streams send/wait/peek/list/stop steps and verifies the byte-exact native user event in the original session before cleanup. `--runtime` defaults to `stub`, whose adapter runs the native fake TUI with a private runtime root. `--keep` retains a successful tour unit. Failure and signals still attempt ownership-checked cleanup; uncertain operations preserve their inspection details and are never resent. Uses a separate unit-name prefix `tour-` and never touches other units.
 - `data`: `{steps:[{name, ok, ms, detail}], kept:[target]}`.
 
 **`host setup-prompt [TARGET] [--runtime claude|codex]`** — agent-safe, read-only brief.

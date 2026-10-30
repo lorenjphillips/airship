@@ -5,7 +5,6 @@ use crate::{
         Action, Backend, Inspection, NativeHostingManager, NativeManager, NativeServiceManager,
         ServiceManager,
     },
-    paths::Paths,
     storage::{self, DbReply, DbRequest, Writer},
 };
 use std::{
@@ -153,7 +152,6 @@ pub fn reconcile(
 pub struct ManagedHosting {
     pub base: ManagedServer,
     pub writer: Arc<Writer>,
-    pub paths: Paths,
     pub uid: u32,
 }
 impl HostingManager for ManagedHosting {
@@ -207,6 +205,7 @@ mod tests {
     use crate::{
         decisions::DecisionLimits,
         operations::{Authorization, InspectionScope, random_hex},
+        paths::Paths,
         storage::SystemClock,
     };
     use std::{collections::BTreeMap, fs, io, os::unix::fs::MetadataExt, sync::Mutex};

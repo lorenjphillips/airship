@@ -258,6 +258,20 @@ pub(super) async fn dispatch(
 mod tests {
     use super::*;
     #[test]
+    fn tour_receipts_require_the_exact_user_text_and_original_session() {
+        let message = "λ --literal\nquoted \"value\"";
+        let valid = json!({"session_id":"session-a","events":[{"kind":"user","text":message,"truncated":false}]});
+        assert!(tour_received(&valid, "session-a", message));
+        assert!(!tour_received(&valid, "session-b", message));
+        assert!(!tour_received(&valid, "session-a", "literal"));
+        let mut changed = valid.clone();
+        changed["events"][0]["kind"] = json!("assistant");
+        assert!(!tour_received(&changed, "session-a", message));
+        let mut changed = valid;
+        changed["events"][0]["truncated"] = json!(true);
+        assert!(!tour_received(&changed, "session-a", message));
+    }
+    #[test]
     fn generated_skill_and_agents_guidance_have_distinct_formats() {
         let skill = guide_text("skill", "- airship status");
         assert!(skill.starts_with("---\nname: airship\n"));
@@ -272,7 +286,7 @@ pub(crate) async fn live_tour(
     host: &str,
     invocation: &Invocation,
 ) -> Result<Value, ErrorRecord> {
-    use std::{io::Write, time::Instant};
+    use std::time::Instant;
     let random = airship_engine::operations::random_hex(12).map_err(storage_error)?;
     let name = format!("tour-{}", &random[..12]);
     let marker = format!("tour={random}");
@@ -282,6 +296,8 @@ pub(crate) async fn live_tour(
         || std::env::args().any(|arg| arg == "--json");
     let mut steps = Vec::new();
     let mut owned = false;
+    let mut expected_session = String::new();
+    let message = format!("Airship tour {random}\nVerbatim: λ --literal \"quoted\".");
     let mut kept = Vec::new();
     let mut interrupted = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
         .map_err(|_| error("internal", "cannot register tour shutdown"))?;
@@ -306,12 +322,17 @@ pub(crate) async fn live_tour(
         (
             "send",
             CommandId::Send,
-            json!({"target":name,"text":"Airship tour: hello from the operator."}),
+            json!({"target":name,"text":message}),
         ),
         (
             "wait",
             CommandId::Wait,
             json!({"target":name,"until":"ready"}),
+        ),
+        (
+            "receipt",
+            CommandId::Transcript,
+            json!({"target":name,"tail":"100"}),
         ),
         (
             "peek",
@@ -331,27 +352,28 @@ pub(crate) async fn live_tour(
                 let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
                 loop {
                     let data = crate::client::request(home, operation.clone()).await?;
-                    if command != CommandId::Wait || data["met"] == true {
-                        return Ok::<_, ErrorRecord>(data);
-                    }
+                    let ready=match command {
+                        CommandId::Wait=>data["met"]==true,
+                        CommandId::Transcript=>tour_received(&data,&expected_session,&message),
+                        _=>true,
+                    };
+                    if ready {return Ok::<_, ErrorRecord>(data);}
                     if *cancelled.borrow_and_update() {
                         return Err(error("busy", "tour interrupted"));
                     }
                     if tokio::time::Instant::now() >= deadline {
-                        return Err(error("timeout", "tour unit did not become ready"));
+                        return Err(error("timeout", "tour readiness or exact native receipt was not confirmed"));
                     }
                     tokio::time::sleep(Duration::from_millis(100)).await;
                 }
             }.await;
-            if command == CommandId::Start && response.is_ok() {
-                owned = true;
+            if command == CommandId::Start && let Ok(data)=&response {
+                owned=true;
+                expected_session=data["unit"]["session_id"].as_str().unwrap_or_default().to_owned();
             }
             let step = json!({"name":label,"ok":response.is_ok(),"ms":started.elapsed().as_millis(),"detail":response.as_ref().err().map(|failure|failure.message.as_str()).unwrap_or("completed through public service admission")});
             steps.push(step.clone());
-            if json_mode {
-                let progress = json!({"schema":"airship/v1","command":"tour","host":host,"event":{"ts":now(),"type":"step","step":step}});
-                writeln!(std::io::stdout().lock(), "{progress}").map_err(|_|error("busy", "tour output closed"))?;
-            }
+            tour_progress(json_mode,host,&step)?;
             response?;
         }
         Ok::<_, ErrorRecord>(())
@@ -384,7 +406,13 @@ pub(crate) async fn live_tour(
                     },
                 )
                 .await;
-                steps.push(json!({"name":label,"ok":response.is_ok(),"ms":started.elapsed().as_millis(),"detail":if response.is_ok(){"tour unit cleaned up"}else{"tour cleanup requires inspection"}}));
+                let step = json!({"name":label,"ok":response.is_ok(),"ms":started.elapsed().as_millis(),"detail":if response.is_ok(){"tour unit cleaned up"}else{"tour cleanup requires inspection"}});
+                steps.push(step.clone());
+                if let Err(error) = tour_progress(json_mode, host, &step)
+                    && failure.is_none()
+                {
+                    failure = Some(error);
+                }
                 if let Err(error) = response {
                     if failure.is_none() {
                         failure = Some(error);
@@ -402,7 +430,12 @@ pub(crate) async fn live_tour(
     signals.abort();
     let data = json!({"steps":steps,"kept":kept});
     if let Some(mut failure) = failure {
-        failure.details = json!({"data":data,"unit":format!("{host}:{name}"),"retry":false});
+        if !failure.details.is_object() {
+            failure.details = json!({});
+        }
+        failure.details["data"] = data;
+        failure.details["unit"] = json!(format!("{host}:{name}"));
+        failure.details["retry"] = json!(false);
         return Err(failure);
     }
     Ok(data)
@@ -424,4 +457,23 @@ fn plan_paths(home: &Path) -> Result<Vec<PathBuf>, ErrorRecord> {
         })
         .map(|record| record.path)
         .collect())
+}
+
+fn tour_received(data: &Value, session: &str, message: &str) -> bool {
+    !session.is_empty()
+        && data["session_id"] == session
+        && data["events"].as_array().is_some_and(|events| {
+            events.iter().any(|event| {
+                event["kind"] == "user" && event["text"] == message && event["truncated"] != true
+            })
+        })
+}
+fn tour_progress(json_mode: bool, host: &str, step: &Value) -> Result<(), ErrorRecord> {
+    use std::io::Write;
+    if json_mode {
+        let progress = json!({"schema":"airship/v1","command":"tour","host":host,"event":{"ts":now(),"type":"step","step":step}});
+        writeln!(std::io::stdout().lock(), "{progress}")
+            .map_err(|_| error("busy", "tour output closed"))?;
+    }
+    Ok(())
 }
