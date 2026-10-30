@@ -199,7 +199,17 @@ mod tests {
     use super::*;
 
     fn snapshot() -> Snapshot {
-        Snapshot { scope: "session-source".into(), events: (0..5).map(|index| json!({"id":index.to_string(),"text":"body","kind":"user","ts":0.0,"truncated":false})).collect() }
+        Snapshot {
+            scope: "session-source".into(),
+            events: (0..5).map(|index| json!({"id":index.to_string(),"text":"body","kind":"user","ts":0.0,"truncated":false})).collect(),
+            source: crate::delivery::Source {
+                path: "/fixture/transcript.jsonl".into(),
+                device: 0,
+                inode: 0,
+                offset: 0,
+            },
+            offsets: BTreeMap::new(),
+        }
     }
 
     #[test]

@@ -746,7 +746,7 @@ mod attempt_tests {
         };
         assert_eq!(expired.state, "expired");
         assert!(expired.progress.url.is_none());
-        let rows: u64 =
+        let rows: i64 =
             connection.query_row("SELECT count(*) FROM runtime_sign_in", [], |row| row.get(0))?;
         assert_eq!(rows, 4);
         Ok(())

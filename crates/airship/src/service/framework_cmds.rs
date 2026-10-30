@@ -30,7 +30,7 @@ fn loader<'a>(home: &'a Path, config: &Value, strict: bool) -> Loader<'a> {
 
 pub(super) async fn dispatch(
     service: &Service,
-    caller: &airship_engine::identity::VerifiedCaller,
+    caller: &mut airship_engine::identity::VerifiedCaller,
     invocation: &Invocation,
     key: Option<airship_protocol::ipc::RequestKey>,
 ) -> super::DispatchResult {
