@@ -38,8 +38,8 @@ fn command(args: &[&str]) -> io::Result<Value> {
     let output = root.join("cli.stdout");
     let errors = root.join("cli.stderr");
     let mut child = Command::new(env!("CARGO_BIN_EXE_airship"))
-        .args(args)
         .arg("--json")
+        .args(args)
         .stdin(Stdio::null())
         .stdout(fs::File::create(&output)?)
         .stderr(fs::File::create(&errors)?)
@@ -173,6 +173,111 @@ impl Drop for Cleanup {
     }
 }
 
+fn supervisor_step_windows(
+    registry: &Registry,
+    paths: &Paths,
+    receipt: &airship_engine::host::supervisor::Receipt,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let server = Client::new(
+        PathBuf::from("/fixture/unused-tmux"),
+        Socket::Name("fixture".into()),
+        Default::default(),
+    )?
+    .managed(Hosting::Unregistered)
+    .with_supervisors(paths.clone());
+    let parent = server.own(
+        &receipt.pane(),
+        "fixture",
+        &receipt.launch,
+        receipt.child.clone(),
+    )?;
+    let mut children = Vec::new();
+    for (id, text) in [
+        ("11111111111111111111111111111111", "first step"),
+        ("22222222222222222222222222222222", "second step"),
+    ] {
+        let window = format!("step-{id}");
+        let mut recorded = None;
+        server.new_step_window_recorded(
+            &parent,
+            &window,
+            &[
+                "/bin/bash".into(),
+                "-c".into(),
+                format!("printf '%s\\n' '{text}'; IFS= read -r line"),
+            ],
+            |identity| {
+                recorded = Some(identity);
+                Ok(())
+            },
+        )?;
+        let rows = server.read().panes()?;
+        let row = rows
+            .iter()
+            .find(|row| row.window == window)
+            .ok_or("missing step pane")?;
+        assert_eq!(row.unit, "fixture");
+        assert_eq!(row.session, "fixture");
+        assert_eq!(row.launch, receipt.launch);
+        assert_ne!(row.id, receipt.pane());
+        assert!(recorded.is_some());
+        let identity = NativeProcessInspector.inspect(row.pid)?.identity;
+        let owned = server.own(&row.id, "fixture", &receipt.launch, identity)?;
+        wait(|| {
+            Ok(server
+                .read()
+                .capture(&row.id, 24, false)
+                .is_ok_and(|capture| capture.contains(text)))
+        })?;
+        assert!(
+            server
+                .close_step_window(&row.id, "fixture", &receipt.launch, &window)
+                .is_err()
+        );
+        assert!(
+            server
+                .new_step_window_recorded(&parent, &window, &["/bin/bash".into()], |_| Ok(()))
+                .is_err()
+        );
+        children.push((owned, row.id.clone(), window));
+    }
+    assert_eq!(
+        registry.for_unit("fixture")?.ok_or("missing parent")?.child,
+        receipt.child
+    );
+    assert_eq!(server.read().sessions()?.len(), 1);
+    for (owned, pane, window) in children {
+        server.stop(&owned)?;
+        wait(|| {
+            Ok(server
+                .read()
+                .panes()
+                .map_err(io::Error::other)?
+                .iter()
+                .any(|row| row.id == pane && row.dead))
+        })?;
+        assert!(
+            server
+                .close_step_window(&pane, "fixture", &"f".repeat(32), &window)
+                .is_err()
+        );
+        server.close_step_window(&pane, "fixture", &receipt.launch, &window)?;
+        wait(|| {
+            Ok(!server
+                .read()
+                .panes()
+                .map_err(io::Error::other)?
+                .iter()
+                .any(|row| row.id == pane))
+        })?;
+    }
+    assert_eq!(
+        NativeProcessInspector.inspect(receipt.child.pid)?.identity,
+        receipt.child
+    );
+    Ok(())
+}
+
 fn scenario(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
     command(&["init", "--no-scheduler", "--framework", "none"])?;
     let home = airship_engine::config::home();
@@ -187,7 +292,8 @@ fn scenario(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
         .to_owned();
     config["hosts"][&host]["min_free_pct"] = json!(0);
     config["hosts"][&host]["min_disk_gb"] = json!(0);
-    config["terminal"] = json!({"backend":"tmux","units":{"fixture":"supervisor"}});
+    config["terminal"] =
+        json!({"backend":"tmux","units":{"fixture":"supervisor","runner":"supervisor"}});
     config["tmux"] = json!({"socket":root.join("unused.sock"),"watch":[]});
     fs::write(&config_path, serde_json::to_vec(&config)?)?;
     assert!(registry.selected("fixture")?);
@@ -250,6 +356,27 @@ fn scenario(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
     assert!(!replay.reset);
     assert!(!replay.bytes.is_empty());
     attached_terminal(root)?;
+    supervisor_step_windows(&registry, &paths, &receipt)?;
+    command(&[
+        "lane",
+        "run",
+        "runner",
+        "--cwd",
+        root.to_str().ok_or("invalid fixture root")?,
+        "--",
+        "/bin/bash",
+        "-c",
+        "IFS= read -r line",
+    ])?;
+    let runner = registry
+        .for_unit("runner")?
+        .ok_or("missing supervised runner")?;
+    assert_eq!(
+        command(&["attach", "runner", "--dry-run"])?["argv"][1],
+        "_terminal-attach"
+    );
+    command(&["close", "runner"])?;
+    wait(|| Ok(registry.receipt(&runner.launch).is_err()))?;
     registry.request(
         &receipt.launch,
         Request::Resize {
@@ -310,23 +437,99 @@ fn scenario(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
             .to_string()
             .contains("after reconnect"))
     })?;
-    command(&["stop", "fixture"])?;
+    let step_id = "33333333333333333333333333333333";
+    let step_window = format!("step-{step_id}");
+    registry.start_step(
+        "fixture",
+        &receipt.launch,
+        &step_window,
+        &["/bin/bash".into(), "-c".into(), "IFS= read -r line".into()],
+        |_| Ok(()),
+    )?;
+    let step_before = registry.receipt(step_id)?;
+    let session_before = command(&["show", "fixture"])?;
+    assert!(session_before["unit"]["session_id"].is_string());
+    let rename = command(&["rename", "fixture", "renamed", "--dry-run"])?;
+    assert_eq!(rename["dry_run"], true);
+    assert!(registry.for_unit("fixture")?.is_some());
+    assert!(registry.for_unit("renamed")?.is_none());
+    command(&["rename", "fixture", "renamed"])?;
+    let renamed = registry
+        .for_unit("renamed")?
+        .ok_or("missing renamed supervisor")?;
+    assert!(registry.for_unit("fixture")?.is_none());
+    assert_eq!(renamed.child, receipt.child);
+    assert_eq!(renamed.owner, receipt.owner);
+    assert_eq!(renamed.launch, receipt.launch);
+    assert_eq!(renamed.pane(), receipt.pane());
+    let step_after = registry.receipt(step_id)?;
+    assert_eq!(step_after.unit, "renamed");
+    assert_eq!(step_after.child, step_before.child);
+    assert_eq!(step_after.owner, step_before.owner);
+    assert_eq!(step_after.pane(), step_before.pane());
+    let server = Client::new(
+        PathBuf::from("/fixture/unused-tmux"),
+        Socket::Name("fixture".into()),
+        Default::default(),
+    )?
+    .managed(Hosting::Unregistered)
+    .with_supervisors(paths.clone());
+    assert!(
+        server
+            .own(
+                &step_after.pane(),
+                "fixture",
+                &receipt.launch,
+                step_after.child.clone()
+            )
+            .is_err()
+    );
+    let owned = server.own(
+        &step_after.pane(),
+        "renamed",
+        &receipt.launch,
+        step_after.child.clone(),
+    )?;
+    server.stop(&owned)?;
+    wait(|| Ok(registry.request(step_id, Request::Status)?.dead))?;
+    server.close_step_window(&step_after.pane(), "renamed", &receipt.launch, &step_window)?;
+    wait(|| Ok(registry.receipt(step_id).is_err()))?;
+    assert!(
+        home.join(format!("run/pty-{}.sock", receipt.launch))
+            .exists()
+    );
+    assert_eq!(
+        command(&["show", "renamed"])?["unit"]["session_id"],
+        session_before["unit"]["session_id"]
+    );
+    assert_eq!(
+        command(&["attach", "renamed", "--dry-run"])?["argv"][1],
+        "_terminal-attach"
+    );
+    command(&["wait", "renamed", "--until", "ready", "--timeout", "5s"])?;
+    command(&["send", "renamed", "--text", "@reply after rename"])?;
+    wait(|| {
+        Ok(command(&["peek", "renamed"])?
+            .to_string()
+            .contains("after rename"))
+    })?;
+    command(&["stop", "renamed"])?;
     wait(|| Ok(registry.request(&receipt.launch, Request::Status)?.dead))?;
-    command(&["restart", "fixture"])?;
+    command(&["restart", "renamed"])?;
     let restarted = registry
-        .for_unit("fixture")?
+        .for_unit("renamed")?
         .ok_or("missing restarted supervisor")?;
     assert_ne!(restarted.launch, receipt.launch);
     assert_ne!(restarted.child, receipt.child);
     assert_eq!(
-        command(&["attach", "fixture", "--dry-run"])?["argv"][1],
+        command(&["attach", "renamed", "--dry-run"])?["argv"][1],
         "_terminal-attach"
     );
-    command(&["wait", "fixture", "--until", "ready", "--timeout", "5s"])?;
-    command(&["stop", "fixture"])?;
+    command(&["wait", "renamed", "--until", "ready", "--timeout", "5s"])?;
+    command(&["stop", "renamed"])?;
     wait(|| Ok(registry.request(&restarted.launch, Request::Status)?.dead))?;
     registry.request(&restarted.launch, Request::Close)?;
-    wait(|| Ok(registry.for_unit("fixture")?.is_none()))?;
+    wait(|| Ok(registry.for_unit("renamed")?.is_none()))?;
     Ok(())
 }
 

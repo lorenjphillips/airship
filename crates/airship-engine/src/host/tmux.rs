@@ -373,10 +373,16 @@ impl ForeignServer {
                 Err(Error::Io(error)) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
                 Err(error) => return Err(error),
             };
-            rows.extend(registry.receipts()?.into_iter().map(|receipt| Session {
-                id: format!("pty-{}", receipt.unit),
-                name: receipt.unit,
-            }));
+            rows.extend(
+                registry
+                    .receipts()?
+                    .into_iter()
+                    .filter(|receipt| receipt.primary())
+                    .map(|receipt| Session {
+                        id: receipt.pane(),
+                        name: receipt.unit,
+                    }),
+            );
             return Ok(rows);
         }
         result
@@ -421,9 +427,9 @@ impl ForeignServer {
         escapes: bool,
     ) -> Result<String> {
         pane_id(pane)?;
-        if let Some(unit) = super::supervisor::pane_unit(pane) {
+        if super::supervisor::pane_unit(pane).is_some() {
             let registry = self.0.supervisors.as_ref().ok_or(Error::IdentityChanged)?;
-            let receipt = registry.for_unit(unit)?.ok_or(Error::IdentityChanged)?;
+            let receipt = registry.for_pane(pane)?.ok_or(Error::IdentityChanged)?;
             let reply = registry.request(
                 &receipt.launch,
                 super::supervisor::Request::Capture { lines, escapes },
@@ -535,11 +541,11 @@ impl ManagedServer {
         self
     }
     fn supervisor(&self, pane: &str) -> Result<Option<(super::supervisor::Registry, String)>> {
-        let Some(unit) = super::supervisor::pane_unit(pane) else {
+        if super::supervisor::pane_unit(pane).is_none() {
             return Ok(None);
-        };
+        }
         let registry = self.0.supervisors.as_ref().ok_or(Error::IdentityChanged)?;
-        let receipt = registry.for_unit(unit)?.ok_or(Error::IdentityChanged)?;
+        let receipt = registry.for_pane(pane)?.ok_or(Error::IdentityChanged)?;
         Ok(Some((registry.clone(), receipt.launch)))
     }
     pub async fn on_blocking_pool<T: Send + 'static>(
@@ -875,6 +881,16 @@ impl ManagedServer {
         {
             return Err(Error::IdentityChanged);
         }
+        if let Some((registry, launch)) = self.supervisor(&parent.pane)? {
+            if launch != parent.launch {
+                return Err(Error::IdentityChanged);
+            }
+            return registry
+                .start_step(&parent.unit, &parent.launch, window, argv, |identity| {
+                    record(identity).map_err(io::Error::other)
+                })
+                .map_err(Error::Io);
+        }
         let mut args = vec![
             "-N".into(),
             "new-window".into(),
@@ -914,6 +930,10 @@ impl ManagedServer {
             || self.launch_receipt(unit)? != launch
         {
             return Err(Error::IdentityChanged);
+        }
+        if let Some((registry, id)) = self.supervisor(pane)? {
+            registry.request(&id, super::supervisor::Request::Close)?;
+            return Ok(());
         }
         self.0
             .invoke(vec!["kill-window".into(), "-t".into(), pane.into()])
@@ -967,6 +987,12 @@ impl ManagedServer {
             return Err(Error::Invalid("invalid unit name"));
         }
         if let Some(pane) = pane {
+            if let Some((registry, current)) = self.supervisor(pane)? {
+                if current != launch {
+                    return Err(Error::IdentityChanged);
+                }
+                return registry.rename(unit, launch, name).map_err(Error::Io);
+            }
             pane_id(pane)?;
             let row = self
                 .read()
@@ -1317,7 +1343,7 @@ impl ManagedServer {
                 std::thread::sleep(Duration::from_millis(10));
             }
             return registry
-                .start(unit, launch, argv, |identity| {
+                .start_in_pane(unit, launch, pane, argv, |identity| {
                     record(identity).map_err(io::Error::other)
                 })
                 .map_err(Error::Io);

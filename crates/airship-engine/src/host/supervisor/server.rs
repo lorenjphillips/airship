@@ -16,12 +16,28 @@ pub fn serve(paths: Paths, unit: &str, launch: &str, argv: &[String]) -> io::Res
     }
     nix::unistd::setsid().map_err(invalid)?;
     let registry = Registry::new(paths);
-    let lock = OpenOptions::new()
+    let mut lock = OpenOptions::new()
         .read(true)
         .write(true)
         .custom_flags(nix::fcntl::OFlag::O_NOFOLLOW.bits())
         .open(registry.path(launch, "intent")?)?;
     lock.try_lock().map_err(invalid)?;
+    let mut registration = Vec::new();
+    (&mut lock).take(16 * 1024).read_to_end(&mut registration)?;
+    let registration: Registration = if registration.is_empty() {
+        Registration::default()
+    } else {
+        serde_json::from_slice(&registration)?
+    };
+    if let Some(parent) = &registration.parent {
+        let receipt = registry.receipt(parent)?;
+        if receipt.unit != unit
+            || !receipt.primary()
+            || registration.window.as_deref() != Some(format!("step-{launch}").as_str())
+        {
+            return Err(invalid("supervisor parent ownership changed"));
+        }
+    }
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -42,7 +58,10 @@ pub fn serve(paths: Paths, unit: &str, launch: &str, argv: &[String]) -> io::Res
     command.env_remove("TMUX");
     command.env_remove("TMUX_PANE");
     command.env("TERM", "xterm-256color");
-    command.env("AIRSHIP_LAUNCH", launch);
+    command.env(
+        "AIRSHIP_LAUNCH",
+        registration.parent.as_deref().unwrap_or(launch),
+    );
     let mut reader = pair.master.try_clone_reader().map_err(invalid)?;
     let writer = Arc::new(Mutex::new(pair.master.take_writer().map_err(invalid)?));
     let mut child = pair.slave.spawn_command(command).map_err(invalid)?;
@@ -69,6 +88,7 @@ pub fn serve(paths: Paths, unit: &str, launch: &str, argv: &[String]) -> io::Res
         owner: NativeProcessInspector.inspect(std::process::id())?.identity,
         child: child_identity,
         token: crate::operations::random_hex(32).map_err(invalid)?,
+        registration,
     };
     let state = Arc::new(Mutex::new(state::State::new()));
     let draining = state.clone();
@@ -99,6 +119,7 @@ pub fn serve(paths: Paths, unit: &str, launch: &str, argv: &[String]) -> io::Res
     file.write_all(&serde_json::to_vec(&receipt)?)?;
     file.sync_all()?;
     fs::File::open(registry.paths.home().join("run"))?.sync_all()?;
+    let receipt = Arc::new(Mutex::new(receipt));
     let master = Arc::new(Mutex::new(pair.master));
     let closed = Arc::new(AtomicBool::new(false));
     let slots = Arc::new(tokio::sync::Semaphore::new(8));
@@ -113,7 +134,7 @@ pub fn serve(paths: Paths, unit: &str, launch: &str, argv: &[String]) -> io::Res
             let Ok(accepted) = accepted else { continue };
             let (stream, _) = accepted?;
             let credentials = crate::identity::PeerCredentials::from_stream(&stream)?;
-            if credentials.uid != receipt.owner.uid {
+            if credentials.uid != receipt.lock().map_err(invalid)?.owner.uid {
                 continue;
             }
             let Ok(permit) = slots.clone().try_acquire_owned() else {
@@ -126,15 +147,29 @@ pub fn serve(paths: Paths, unit: &str, launch: &str, argv: &[String]) -> io::Res
             let state = state.clone();
             let writer = writer.clone();
             let master = master.clone();
-            let token = receipt.token.clone();
+            let receipt = receipt.clone();
+            let registry = registry.clone();
             let closed = closed.clone();
             std::thread::spawn(move || {
                 let _permit = permit;
                 let response = (|| {
                     let envelope: Envelope = receive(&mut stream)?;
-                    if envelope.version != 1 || envelope.token != token {
+                    let mut receipt = receipt.lock().map_err(invalid)?;
+                    if envelope.version != 1 || envelope.token != receipt.token {
                         return Err(invalid("supervisor authentication failed"));
                     }
+                    if let Request::Rename { unit, name } = &envelope.request {
+                        if receipt.unit != *unit || !crate::units::valid_name(name) {
+                            return Err(invalid("supervisor rename ownership changed"));
+                        }
+                        let mut renamed = receipt.clone();
+                        renamed.registration.pane = Some(receipt.pane());
+                        renamed.unit = name.clone();
+                        registry.save_receipt(&renamed)?;
+                        *receipt = renamed;
+                        return Ok(Reply::default());
+                    }
+                    drop(receipt);
                     handle(envelope.request, &state, &writer, &master, &closed)
                 })()
                 .unwrap_or_else(|error: io::Error| Reply {
@@ -216,6 +251,7 @@ fn handle(
                 .set_size(rows, cols);
             Ok(Reply::default())
         }
+        Request::Rename { .. } => Err(invalid("supervisor rename was not authenticated")),
         Request::Close => {
             let state = state.lock().map_err(invalid)?;
             if !state.dead || !state.drained {

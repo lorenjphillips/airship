@@ -624,8 +624,15 @@ bracketed paste; interrupt sends the configured key through the PTY. Explicit st
 existing verified process-tree termination and retains the final terminal until close/restart.
 
 Native supervision remains opt-in while the full cross-platform terminal gate is pending.
-Runner step windows and live unit renaming return `not_implemented` before launch or rename
-effects; select tmux for those workflows.
+Runner steps use additional supervised PTYs with distinct execution identities and the parent
+unit's launch ownership. Each step records its supervisor identity before spawn and its PTY child
+identity before release, and retains the same stop, output and completion gates as tmux windows.
+Step PTYs do not create additional unit sessions or replace the runner's primary terminal.
+Live rename updates authenticated supervisor registrations for the primary terminal and its steps.
+Pane identities and launch-keyed sockets remain stable, preserving attached viewers, native session
+identity and running processes. Legacy receipts without separate pane registration retain their
+original pane identity. The ordinary persisted rename intent fences uncertainty; an incomplete
+external rename is never replayed automatically.
 The terminal parser uses the vt100-compatible vt100-ctt 0.17.1 library with optional UI features
 disabled. It preserves dim placeholder attributes required by the ready gate while remaining
 compatible with the native process-inspection dependency's memchr constraint. No existing tmux
