@@ -233,11 +233,8 @@ mod delegation_tests {
             request_hash: String::new(),
         };
         request.request_hash = crate::transport::request_hash(&request)?;
-        let original = DelegatedCaller::for_test(
-            request,
-            authority,
-            Instant::now() + Duration::from_secs(5),
-        );
+        let original =
+            DelegatedCaller::for_test(request, authority, Instant::now() + Duration::from_secs(5));
         let caller = identity::verify_delegate(&original, &Restrictions::default())?;
         let channel = ChannelBinding {
             origin: b.endpoint().clone(),
