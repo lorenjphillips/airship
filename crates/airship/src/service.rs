@@ -323,7 +323,10 @@ pub(super) async fn run_inner(
         loop {
             match race(
                 periodic_stop.changed(),
-                tokio::time::sleep(Duration::from_millis(250)),
+                race(
+                    tokio::time::sleep(Duration::from_millis(250)),
+                    observations::changed(&periodic_service),
+                ),
             )
             .await
             {

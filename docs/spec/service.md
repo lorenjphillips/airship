@@ -836,3 +836,9 @@ source. The source revalidates every unit, lease, move policy and destination ag
 own state before creating independent durable source jobs. Destination reservations still
 apply local policy and capacity atomically. This does not delegate onward forwarding or
 allow a local CLI body to establish caller authority.
+
+Runtime transcript directory notifications wake the shared incremental observation readers.
+The dirty-path set is bounded to 1024 paths; watcher errors and rescan hints invalidate
+observation timing and request reconciliation. Watched transcripts reconcile every 30 seconds;
+unavailable watchers and unresolved transcript paths fall back to one-second observation.
+Notifications never establish session ownership or replace native process/file evidence.

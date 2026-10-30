@@ -5,20 +5,146 @@ use airship_engine::{
     runtimes::{ReadInput, Reader},
     units::Unit,
 };
-use std::collections::BTreeMap;
+use notify::Watcher;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub struct Observers {
     readers: tokio::sync::Mutex<BTreeMap<String, Reader>>,
     next: std::sync::atomic::AtomicUsize,
     discovery: Arc<std::sync::Mutex<Option<Discovery>>>,
+    files: std::sync::Mutex<FileWatches>,
+    changed: Arc<tokio::sync::Notify>,
 }
 impl Default for Observers {
     fn default() -> Self {
+        let changed = Arc::new(tokio::sync::Notify::new());
         Self {
+            files: std::sync::Mutex::new(FileWatches::new(changed.clone())),
+            changed,
             readers: tokio::sync::Mutex::new(BTreeMap::new()),
             next: std::sync::atomic::AtomicUsize::new(0),
             discovery: Arc::new(std::sync::Mutex::new(None)),
         }
+    }
+}
+
+#[derive(Default)]
+struct FileChanges {
+    paths: BTreeSet<PathBuf>,
+    rescan: bool,
+}
+
+struct FileWatches {
+    watcher: Option<notify::RecommendedWatcher>,
+    changes: Arc<std::sync::Mutex<FileChanges>>,
+    roots: BTreeSet<PathBuf>,
+    checked: BTreeMap<String, tokio::time::Instant>,
+    transcripts: BTreeMap<String, PathBuf>,
+}
+impl FileWatches {
+    fn new(changed: Arc<tokio::sync::Notify>) -> Self {
+        let changes = Arc::new(std::sync::Mutex::new(FileChanges::default()));
+        let received = changes.clone();
+        let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+            if let Ok(mut changes) = received.lock() {
+                match event {
+                    Ok(event) => {
+                        if event.need_rescan() || changes.paths.len() + event.paths.len() > 1024 {
+                            changes.paths.clear();
+                            changes.rescan = true;
+                        } else {
+                            changes.paths.extend(event.paths);
+                        }
+                    }
+                    Err(_) => changes.rescan = true,
+                }
+            }
+            changed.notify_one();
+        })
+        .ok();
+        Self {
+            watcher,
+            changes,
+            roots: BTreeSet::new(),
+            checked: BTreeMap::new(),
+            transcripts: BTreeMap::new(),
+        }
+    }
+
+    fn select(&mut self, units: &[&Unit], start: usize, pending: Option<&String>) -> Option<usize> {
+        let active: BTreeSet<_> = units.iter().map(|unit| unit.launch_id.clone()).collect();
+        self.checked.retain(|launch, _| active.contains(launch));
+        self.transcripts.retain(|launch, _| active.contains(launch));
+        let transcripts = &self.transcripts;
+        let wanted: BTreeSet<_> = transcripts
+            .values()
+            .filter_map(|path| path.parent().map(Path::to_path_buf))
+            .collect();
+        if let Some(watcher) = self.watcher.as_mut() {
+            for root in self.roots.difference(&wanted) {
+                let _ = watcher.unwatch(root);
+            }
+            self.roots.retain(|root| wanted.contains(root));
+            for root in wanted
+                .difference(&self.roots)
+                .take(1024usize.saturating_sub(self.roots.len()))
+                .cloned()
+                .collect::<Vec<_>>()
+            {
+                if watcher
+                    .watch(&root, notify::RecursiveMode::NonRecursive)
+                    .is_ok()
+                {
+                    self.roots.insert(root);
+                }
+            }
+        }
+        let mut changes = self.changes.lock().ok()?;
+        if changes.rescan {
+            self.checked.clear();
+            changes.rescan = false;
+        }
+        changes.paths.retain(|changed| {
+            transcripts
+                .values()
+                .any(|path| changed == path || path.starts_with(changed))
+        });
+        let index = (0..units.len())
+            .map(|offset| (start + offset) % units.len())
+            .find(|index| {
+                let unit = units[*index];
+                let transcript = transcripts.get(&unit.launch_id);
+                let watched = transcript
+                    .and_then(|path| path.parent())
+                    .is_some_and(|root| self.roots.contains(root));
+                let dirty = transcript.is_some_and(|path| {
+                    changes
+                        .paths
+                        .iter()
+                        .any(|changed| changed == path || path.starts_with(changed))
+                });
+                Some(&unit.launch_id) == pending
+                    || dirty
+                    || self.checked.get(&unit.launch_id).is_none_or(|last| {
+                        last.elapsed() >= Duration::from_secs(if watched { 30 } else { 1 })
+                    })
+            })?;
+        if let Some(path) = transcripts.get(&units[index].launch_id) {
+            changes
+                .paths
+                .retain(|changed| changed != path && !path.starts_with(changed));
+        }
+        self.checked
+            .insert(units[index].launch_id.clone(), tokio::time::Instant::now());
+        Some(index)
+    }
+}
+
+pub async fn changed(service: &Service) {
+    if let Some(context) = service.units.as_ref() {
+        context.observers.changed.notified().await;
+    } else {
+        std::future::pending::<()>().await;
     }
 }
 
@@ -378,19 +504,21 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
         .map_err(|_| error("internal", "discovery state unavailable"))?
         .as_ref()
         .map(|pending| pending.launch.clone());
-    let mut unit = if let Some(unit) = live
-        .iter()
-        .find(|unit| Some(&unit.launch_id) == pending.as_ref())
-    {
-        (*unit).clone()
-    } else {
-        let index = context
-            .observers
-            .next
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-            % live.len();
-        live[index].clone()
+    let start = context
+        .observers
+        .next
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        % live.len();
+    let selected = context
+        .observers
+        .files
+        .lock()
+        .map_err(|_| error("internal", "file watcher state unavailable"))?
+        .select(&live, start, pending.as_ref());
+    let Some(index) = selected else {
+        return Ok(());
     };
+    let mut unit = live[index].clone();
     let mut projection = projection(service, &unit).await?;
     let Some(adapter) = context.read_adapters.get(&unit.spec.runtime) else {
         return Ok(());
@@ -710,6 +838,25 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
             return Err(failure);
         }
     };
+    {
+        let mut files = context
+            .observers
+            .files
+            .lock()
+            .map_err(|_| error("internal", "file watcher state unavailable"))?;
+        if let Some(path) = turn.observation.transcript.as_ref() {
+            files
+                .transcripts
+                .insert(unit.launch_id.clone(), PathBuf::from(path));
+        }
+        if files
+            .changes
+            .lock()
+            .is_ok_and(|changes| !changes.paths.is_empty())
+        {
+            context.observers.changed.notify_one();
+        }
+    }
     let mut message_end = turn.observation.last_message.len().min(16384);
     while !turn.observation.last_message.is_char_boundary(message_end) {
         message_end = message_end.saturating_sub(1);
@@ -799,6 +946,12 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
         return Err(storage_error(failure));
     }
     drop(readers);
+    if turn.continuation || turn.reconciliation {
+        if let Ok(mut files) = context.observers.files.lock() {
+            files.checked.remove(&unit.launch_id);
+        }
+        context.observers.changed.notify_one();
+    }
     policy::apply(service, &unit).await?;
     Ok(())
 }
