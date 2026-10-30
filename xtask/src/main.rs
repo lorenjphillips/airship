@@ -9,6 +9,9 @@ mod bench;
 #[path = "safety/cargo_leg.rs"]
 mod cargo_leg;
 mod contract;
+#[cfg(target_os = "linux")]
+#[path = "scenarios/service.rs"]
+mod service;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -48,11 +51,20 @@ fn run(args: &[String]) -> std::io::Result<()> {
             Ok(())
         }
         #[cfg(target_os = "macos")]
-        Some("test-service") if args.len() == 1 => xtask::scenarios::service::run_suite(),
-        #[cfg(not(target_os = "macos"))]
-        Some("test-service") => Err(std::io::Error::other(
-            "test-service runs from the macOS host; its Linux cases run in the offline Cargo container leg",
-        )),
+        Some("test-service") if args.len() == 1 => {
+            xtask::scenarios::service::run_suite()?;
+            let evidence = xtask::safety::Fixture::new(&[])?;
+            cargo_leg::run("service", evidence.root())?;
+            evidence.cleanup()
+        }
+        #[cfg(target_os = "linux")]
+        Some("test-service" | "test-service-linux") if args.len() == 1 => service::run_suite(),
+        #[cfg(target_os = "linux")]
+        Some("service-scenario") => service::scenario(&args[1..]),
+        #[cfg(target_os = "linux")]
+        Some("service-lost") => service::lost(&args[1..]),
+        #[cfg(target_os = "linux")]
+        Some("service-managed") => service::managed(&args[1..]),
         #[cfg(target_os = "macos")]
         Some("service-scenario") => xtask::scenarios::service::scenario(&args[1..]),
         #[cfg(target_os = "macos")]

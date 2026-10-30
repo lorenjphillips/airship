@@ -92,7 +92,7 @@ pub(crate) fn run(scenario: &str, evidence: &Path) -> io::Result<()> {
             "cargo build --offline --frozen -p xtask; exec /tmp/target/debug/xtask contract --check"
         }
         "service" => {
-            "cargo build --offline --frozen -p xtask -p airship; exec /tmp/target/debug/xtask test-service"
+            "cargo build --offline --frozen -p xtask -p airship; cargo test --offline --frozen -p airship --lib --no-run; exec /tmp/target/debug/xtask test-service-linux"
         }
         _ => return Err(io::Error::other("unknown Linux Cargo scenario")),
     };

@@ -1,4 +1,8 @@
+#[cfg(target_os = "macos")]
 use crate::safety::Fixture;
+#[cfg(target_os = "linux")]
+#[path = "service_linux.rs"]
+mod linux;
 use airship_engine::{
     decisions::DecisionLimits,
     host::process::{NativeProcessInspector, ProcessIdentity, ProcessInspector},
@@ -11,6 +15,8 @@ use airship_protocol::{
     ipc::{self, Invocation, Message, Record},
     public::Envelope,
 };
+#[cfg(target_os = "linux")]
+use linux::Fixture;
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -394,6 +400,7 @@ pub fn run_suite() -> io::Result<()> {
     admission_suite(&executable)?;
     let fixture = Fixture::new(std::slice::from_ref(&binary))?;
     let receipt = fixture.root().join("service.receipt");
+    #[cfg(target_os = "macos")]
     let result = fixture.run_measured(
         executable.as_os_str(),
         &[
@@ -403,7 +410,20 @@ pub fn run_suite() -> io::Result<()> {
         ],
         Duration::from_secs(90),
     )?;
-    if !result.status.success() {
+    #[cfg(target_os = "macos")]
+    let status = result.status;
+    #[cfg(target_os = "linux")]
+    let status = fixture.run(
+        executable.as_os_str(),
+        &[
+            "service-scenario".into(),
+            binary.into_os_string(),
+            receipt.clone().into_os_string(),
+        ],
+        Duration::from_secs(90),
+    )?;
+    if !status.success() {
+        #[cfg(target_os = "macos")]
         eprint!("{}", String::from_utf8_lossy(&result.stderr));
         for entry in fs::read_dir(fixture.root())? {
             let entry = entry?;
@@ -422,10 +442,7 @@ pub fn run_suite() -> io::Result<()> {
     }
     println!("{}", fs::read_to_string(receipt)?);
     fixture.cleanup()?;
-    println!("macOS service scenarios passed");
-    println!(
-        "PENDING: Linux service scenarios must run inside the offline Cargo leg (cargo xtask test-service-linux); the scenario module is not yet portable to the container"
-    );
+    println!("{} service scenarios passed", std::env::consts::OS);
     Ok(())
 }
 
@@ -861,8 +878,10 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
     fs::write(
         receipt,
         format!(
-            "macOS contained service: offline discovery, ownership/symlink, crash retry, operation recovery, replay/live handoff, public watch refresh/EOF, managed startup denial, admission fingerprints, lifecycle dry-runs, dead connector protected reads, durable stop recovery passed; warm status --brief 100 samples p50={}us p95={}us (information only)",
-            samples[49], samples[94]
+            "{} contained service: offline discovery, ownership/symlink, crash retry, operation recovery, replay/live handoff, public watch refresh/EOF, managed startup denial, admission fingerprints, lifecycle dry-runs, dead connector protected reads, durable stop recovery passed; warm status --brief 100 samples p50={}us p95={}us (information only)",
+            std::env::consts::OS,
+            samples[49],
+            samples[94]
         ),
     )
 }
