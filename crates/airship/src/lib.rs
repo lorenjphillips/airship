@@ -1,3 +1,4 @@
+pub mod attach;
 pub mod cli;
 
 mod async_util;

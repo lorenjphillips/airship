@@ -1,0 +1,274 @@
+use crate::{client, service::error};
+use airship_protocol::{ipc::Invocation, public::ErrorRecord};
+use serde_json::{Value, json};
+use std::{
+    io::{self, IsTerminal, Write},
+    os::unix::process::CommandExt,
+    path::Path,
+    process::Command,
+    time::{Duration, Instant},
+};
+
+pub fn run(
+    home: &Path,
+    config: &airship_engine::config::Config,
+    invocation: Invocation,
+) -> Result<Value, ErrorRecord> {
+    let dry_run = invocation.options["dry_run"] == true;
+    if !dry_run && !io::stdin().is_terminal() {
+        return Err(error("no_tty", "attach needs a terminal"));
+    }
+    let nest = invocation.arguments["nest"] == true;
+    let target = invocation.arguments["target"].as_str().unwrap_or("");
+    let qualified = target.split_once(':').filter(|(host, rest)| {
+        !rest.starts_with('%') || config.hosts.iter().any(|known| known == host)
+    });
+    let host = invocation.options["host"]
+        .as_str()
+        .or_else(|| qualified.map(|(host, _)| host))
+        .unwrap_or(&config.host);
+    if host != config.host {
+        let document = airship_engine::config::document::Document::load(home)?;
+        let remote = remote_plan(
+            &document.raw["hosts"][host],
+            qualified.map_or(target, |(_, target)| target),
+            nest,
+            invocation.arguments["shell"] == true,
+        )?;
+        return if dry_run {
+            Ok(remote)
+        } else {
+            execute(&remote)
+        };
+    }
+    let metadata = client::runtime()?.block_on(client::request(home, invocation))?;
+    let plan = plan(
+        &metadata,
+        nest,
+        std::env::var("TMUX").ok().as_deref(),
+        std::env::var("SHELL").ok().as_deref(),
+    )?;
+    if dry_run {
+        return Ok(plan);
+    }
+    execute(&plan)
+}
+
+fn remote_plan(host: &Value, target: &str, nest: bool, shell: bool) -> Result<Value, ErrorRecord> {
+    let alias = host["ssh"]
+        .as_str()
+        .filter(|alias| {
+            !alias.is_empty()
+                && !alias.starts_with('-')
+                && !alias.chars().any(|c| c.is_whitespace() || c.is_control())
+        })
+        .ok_or_else(|| error("unreachable", "host has no valid SSH alias"))?;
+    let quote = |text: &str| format!("'{}'", text.replace('\'', "'\\''"));
+    let mut remote = format!(
+        "if ! infocmp \"$TERM\" >/dev/null 2>&1; then TERM=xterm-256color; fi; export TERM; exec .airship/bin/airship attach {}",
+        quote(target)
+    );
+    if nest {
+        remote.push_str(" --nest");
+    }
+    if shell {
+        remote.push_str(" --shell");
+    }
+    Ok(
+        json!({"argv":["ssh","-t","-o","BatchMode=yes","-o","ConnectTimeout=10","--",alias,remote],"env":{}}),
+    )
+}
+
+fn execute(plan: &Value) -> Result<Value, ErrorRecord> {
+    let argv: Vec<_> = plan["argv"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let first = argv
+        .first()
+        .ok_or_else(|| error("internal", "attach argv is empty"))?;
+    let mut command = Command::new(first);
+    command.args(&argv[1..]);
+    if let Some(cwd) = plan["cwd"].as_str() {
+        command.current_dir(cwd);
+    }
+    if let Some(environment) = plan["env"].as_object() {
+        for (key, value) in environment {
+            if let Some(value) = value.as_str() {
+                command.env(key, value);
+            } else if value.is_null() {
+                command.env_remove(key);
+            }
+        }
+    }
+    let failure = command.exec();
+    Err(error("unreachable", format!("cannot attach: {failure}")))
+}
+
+pub(crate) fn plan(
+    metadata: &Value,
+    nest: bool,
+    current_tmux: Option<&str>,
+    shell: Option<&str>,
+) -> Result<Value, ErrorRecord> {
+    if metadata["shell"] == true {
+        let shell = shell
+            .filter(|shell| Path::new(shell).is_absolute() && !shell.contains('\0'))
+            .unwrap_or("/bin/sh");
+        return Ok(
+            json!({"argv":[shell,"-l"],"cwd":metadata["cwd"],"env":{"TMUX":null,"TMUX_PANE":null,"AIRSHIP_UNIT":null,"AIRSHIP_CALLER":null,"AIRSHIP_FORWARDED":null,"AIRSHIP_JSON":null,"AIRSHIP_LAUNCH":null,"AIRSHIP_SPEC":null}}),
+        );
+    }
+    let target = metadata["target"]
+        .as_str()
+        .ok_or_else(|| error("internal", "attach target is missing"))?;
+    let (flag, socket) = if let Some(path) = metadata["socket"]["path"].as_str() {
+        ("-S", path)
+    } else {
+        (
+            "-L",
+            metadata["socket"]["name"]
+                .as_str()
+                .ok_or_else(|| error("internal", "attach socket is missing"))?,
+        )
+    };
+    let current = current_tmux
+        .and_then(|current| current.split(',').next())
+        .filter(|current| !current.is_empty());
+    let same = current.is_some_and(|current| {
+        if flag == "-S" {
+            current == socket
+                || Path::new(current)
+                    .canonicalize()
+                    .ok()
+                    .zip(Path::new(socket).canonicalize().ok())
+                    .is_some_and(|(a, b)| a == b)
+        } else {
+            Path::new(current)
+                .file_name()
+                .is_some_and(|name| name == socket)
+        }
+    });
+    if current.is_some() && !same && !nest {
+        let mut failure = error(
+            "nested_attach",
+            "attaching from another tmux server requires --nest",
+        );
+        failure.hint = Some("detach first, or pass --nest".into());
+        return Err(failure);
+    }
+    Ok(
+        json!({"argv":["tmux",flag,socket,if same {"switch-client"} else {"attach-session"},"-t",target],"env":{"TMUX":if nest {None}else{current_tmux}}}),
+    )
+}
+
+pub fn wait(home: &Path, invocation: Invocation) -> Result<Value, ErrorRecord> {
+    let timeout = duration(invocation.arguments["timeout"].as_str().unwrap_or("600"))?;
+    let runtime = client::runtime()?;
+    let started = Instant::now();
+    loop {
+        let mut data = runtime.block_on(client::request(home, invocation.clone()))?;
+        data["waited_s"] = json!(started.elapsed().as_secs_f64());
+        if data["met"] == true {
+            return Ok(data);
+        }
+        if started.elapsed() >= timeout {
+            let mut failure = error("timeout", "wait timed out");
+            failure.details = json!({"data":data});
+            return Err(failure);
+        }
+        let event = json!({"schema":airship_protocol::SCHEMA,"command":"wait","event":{"type":"waiting","unit":data["unit"],"until":data["until"],"met":false,"activity":data["activity"],"waited_s":data["waited_s"]}});
+        let mut output = io::stdout().lock();
+        serde_json::to_writer(&mut output, &event)
+            .map_err(|failure| error("internal", failure.to_string()))?;
+        output
+            .write_all(b"\n")
+            .and_then(|()| output.flush())
+            .map_err(|failure| error("internal", failure.to_string()))?;
+        drop(output);
+        std::thread::sleep(Duration::from_secs(2).min(timeout.saturating_sub(started.elapsed())));
+    }
+}
+
+fn duration(text: &str) -> Result<Duration, ErrorRecord> {
+    let (number, multiplier) = [
+        ("ms", 0.001),
+        ("s", 1.0),
+        ("m", 60.0),
+        ("h", 3600.0),
+        ("d", 86400.0),
+    ]
+    .into_iter()
+    .find_map(|(suffix, multiplier)| {
+        text.trim()
+            .strip_suffix(suffix)
+            .map(|number| (number, multiplier))
+    })
+    .unwrap_or((text.trim(), 1.0));
+    number
+        .trim()
+        .parse::<f64>()
+        .ok()
+        .and_then(|number| Duration::try_from_secs_f64(number * multiplier).ok())
+        .ok_or_else(|| error("invalid_value", "invalid wait timeout"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn attach_plans_switch_attach_nest_and_shell_without_execution() -> Result<(), ErrorRecord> {
+        let metadata = json!({"socket":{"path":"/fixture/tmux.sock"},"target":"%4"});
+        assert_eq!(
+            plan(&metadata, false, None, None)?["argv"],
+            json!([
+                "tmux",
+                "-S",
+                "/fixture/tmux.sock",
+                "attach-session",
+                "-t",
+                "%4"
+            ])
+        );
+        assert_eq!(
+            plan(&metadata, false, Some("/fixture/tmux.sock,42,0"), None)?["argv"][3],
+            "switch-client"
+        );
+        assert_eq!(
+            plan(&metadata, false, Some("/fixture/other.sock,42,0"), None)
+                .err()
+                .map(|error| error.code),
+            Some("nested_attach".into())
+        );
+        assert!(
+            plan(&metadata, true, Some("/fixture/other.sock,42,0"), None)?["env"]["TMUX"].is_null()
+        );
+        let shell = plan(
+            &json!({"shell":true,"cwd":"/fixture/work"}),
+            false,
+            None,
+            Some("/bin/zsh"),
+        )?;
+        assert_eq!(shell["argv"], json!(["/bin/zsh", "-l"]));
+        assert_eq!(shell["cwd"], "/fixture/work");
+        assert!(
+            shell["env"]
+                .as_object()
+                .is_some_and(|env| env.values().all(Value::is_null))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn wait_timeout_accepts_units_and_rejects_invalid_numbers() -> Result<(), ErrorRecord> {
+        assert_eq!(duration("250ms")?, Duration::from_millis(250));
+        assert_eq!(duration("1.5m")?, Duration::from_secs(90));
+        for text in ["-1", "NaN", "inf", "1e999", "bad"] {
+            assert!(duration(text).is_err());
+        }
+        Ok(())
+    }
+}

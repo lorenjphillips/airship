@@ -392,7 +392,11 @@ fn execute_at(
             let loaded = config
                 .as_ref()
                 .ok_or_else(|| usage("internal", "config unavailable".into(), None))?;
-            return crate::client::run(home, loaded, invocation(spec, &matches));
+            return match spec.id {
+                CommandId::Attach => crate::attach::run(home, loaded, invocation(spec, &matches)),
+                CommandId::Wait => crate::attach::wait(home, invocation(spec, &matches)),
+                _ => crate::client::run(home, loaded, invocation(spec, &matches)),
+            };
         }
         dispatch(
             spec.id,
@@ -407,6 +411,13 @@ fn execute_at(
         Ok(data) => Envelope::success(command, host, data),
         Err(error) => Envelope::failure(command, host, error),
     };
+    if command == "wait"
+        && let Some(error) = &envelope.error
+    {
+        if let Some(data) = error.details.get("data") {
+            envelope.data = data.clone();
+        }
+    }
     envelope.warnings = framework.warnings;
     if let Some(config) = config {
         envelope.warnings.extend(config.warnings);

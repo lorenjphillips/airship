@@ -5,6 +5,7 @@ mod framework_cmds;
 mod moves;
 mod observations;
 mod runtime_cmds;
+mod terminal;
 mod units;
 use crate::async_util::{
     Either::{Left, Right},
@@ -976,6 +977,12 @@ async fn dispatch_secret(
             | CommandId::InternalProviderExec
     ) {
         return runtime_cmds::providers(service, caller, invocation, key, secret_input).await;
+    }
+    if matches!(
+        invocation.command,
+        CommandId::Peek | CommandId::Wait | CommandId::Attach
+    ) {
+        return terminal::dispatch(service, invocation).await;
     }
     if invocation.command == CommandId::ModelsDefaults {
         return runtime_cmds::dispatch(service).await;
