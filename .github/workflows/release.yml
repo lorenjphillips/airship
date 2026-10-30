@@ -143,11 +143,16 @@ jobs:
           for platform in linux-x86_64 linux-aarch64 macos-arm64 macos-x86_64 macos-universal; do
             (cd "inputs/cli-$platform" && sha256sum -c SHA256SUMS)
             cp "inputs/cli-$platform/airship-$platform" dist/
-            cmp install.sh "inputs/cli-$platform/install.sh"
+            cmp packaging/install.sh "inputs/cli-$platform/install.sh"
           done
-          cp install.sh dist/
+          cp packaging/install.sh dist/
           cargo xtask release homebrew "$GITHUB_REPOSITORY" dist dist
           cargo xtask release checksums dist
+      - uses: actions/setup-python@42375524e23c412d93fb67b49958b491fce71c38
+        with:
+          python-version: '3.12'
+      - name: Preserve artifact scrub until the native scanner replaces it
+        run: python tests/scrub/scan.py --paths dist/
       - uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882
         with:
           name: airship-release

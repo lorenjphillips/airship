@@ -37,3 +37,15 @@ Plugin generation invokes the native guide --format skill command with closed st
 runner. Unavailable containment fails rather than running the candidate on the host.
 The checked-in skill is refreshed during native integration, before release. Brand packaging
 writes deterministic stored ZIP records and the favicon from the exported PNG sizes.
+
+The release installer source is packaging/install.sh. It selects a platform-native asset,
+checks exactly one SHA256 entry, installs atomically, and calls native init with closed stdin.
+Local app input directories may use the verified generic airship filename. The contained
+installer regression suite is `cargo xtask release test-install`; it covers exact native
+bytes and mode, duplicate/malformed/tampered checksums, HTTP refusal, and the service guard.
+
+CI's airship-contained macOS runner label requires sandbox-exec and the existing desktop-linux
+Docker context with the pinned fixture image already provisioned. Hosted runners perform
+formatting, linting, unit tests and local installer checks; the contained job also runs the
+Linux legs. Missing containment is a failed prerequisite. Scrub jobs retain the reference
+scanner until its native replacement is implemented, including the release artifact scan.

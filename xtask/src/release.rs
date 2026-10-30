@@ -157,7 +157,7 @@ fn build(platform: &str, out: &Path) -> io::Result<()> {
         checked(command.arg("-output").arg(&binary))?;
     }
     fs::set_permissions(&binary, fs::Permissions::from_mode(0o755))?;
-    fs::copy(root().join("install.sh"), out.join("install.sh"))?;
+    fs::copy(root().join("packaging/install.sh"), out.join("install.sh"))?;
     checksums(out)
 }
 
@@ -323,10 +323,124 @@ pub fn run(args: &[String]) -> io::Result<()> {
         ["plugin", binary] => plugin(Path::new(binary), false),
         ["plugin", "--check", binary] => plugin(Path::new(binary), true),
         ["brand"] => brand(),
+        ["test-install"] => test_install(),
         _ => Err(io::Error::other(
             "expected release version [--check TAG|--sync], build PLATFORM OUT, stage PLATFORM SOURCE OUT, checksums DIR, homebrew|cask REPO SOURCE OUT, plugin [--check] BINARY, or brand",
         )),
     }
+}
+
+fn test_install() -> io::Result<()> {
+    let hash_program = if cfg!(target_os = "macos") {
+        "/usr/bin/shasum"
+    } else {
+        "/usr/bin/sha256sum"
+    };
+    let mut executables = [
+        "/bin/sh",
+        "/usr/bin/uname",
+        "/usr/bin/mktemp",
+        "/bin/cp",
+        "/bin/chmod",
+        "/bin/mv",
+        "/bin/mkdir",
+        "/bin/rm",
+        "/usr/bin/awk",
+        hash_program,
+    ]
+    .into_iter()
+    .map(PathBuf::from)
+    .collect::<Vec<_>>();
+    if cfg!(target_os = "macos") {
+        executables.push(PathBuf::from("/usr/bin/perl"));
+    }
+    let fixture = xtask::safety::Fixture::new(&executables)?;
+    for executable in &executables {
+        let name = executable
+            .file_name()
+            .ok_or_else(|| io::Error::other("missing tool name"))?;
+        std::os::unix::fs::symlink(executable, fixture.root().join("bin").join(name))?;
+    }
+    let source = fixture.root().join("release");
+    fs::create_dir(&source)?;
+    let bytes = b"synthetic native artifact bytes\n";
+    fs::write(source.join("airship"), bytes)?;
+    checksums(&source)?;
+    let installer = fixture.root().join("install.sh");
+    fs::write(&installer, include_bytes!("../../packaging/install.sh"))?;
+    let arguments = [
+        installer.clone().into_os_string(),
+        "--from".into(),
+        source.clone().into_os_string(),
+        "--no-init".into(),
+    ];
+    if !fixture
+        .run(
+            Path::new("/bin/sh").as_os_str(),
+            &arguments,
+            Duration::from_secs(15),
+        )?
+        .success()
+    {
+        return Err(io::Error::other("contained native installer failed"));
+    }
+    let installed = fixture.root().join("home/.airship/bin/airship");
+    if fs::read(&installed)? != bytes
+        || fs::metadata(&installed)?.permissions().mode() & 0o777 != 0o755
+    {
+        return Err(io::Error::other(
+            "installer changed native bytes or executable mode",
+        ));
+    }
+    let valid = fs::read_to_string(source.join("SHA256SUMS"))?;
+    for invalid in [
+        format!("{valid}{valid}"),
+        format!("{}  airship\n", "0".repeat(64)),
+        "invalid  airship\n".into(),
+    ] {
+        fs::write(source.join("SHA256SUMS"), invalid)?;
+        if fixture
+            .run(
+                Path::new("/bin/sh").as_os_str(),
+                &arguments,
+                Duration::from_secs(15),
+            )?
+            .success()
+            || fs::read(&installed)? != bytes
+        {
+            return Err(io::Error::other(
+                "invalid checksum replaced the installed binary",
+            ));
+        }
+    }
+    for arguments in [
+        vec![
+            installer.clone().into_os_string(),
+            "--from".into(),
+            "http://example.invalid".into(),
+            "--no-init".into(),
+        ],
+        vec![
+            installer.into_os_string(),
+            "--from".into(),
+            source.into_os_string(),
+        ],
+    ] {
+        if fixture
+            .run(
+                Path::new("/bin/sh").as_os_str(),
+                &arguments,
+                Duration::from_secs(15),
+            )?
+            .success()
+            || fs::read(&installed)? != bytes
+        {
+            return Err(io::Error::other(
+                "HTTP or service-guard refusal changed installation",
+            ));
+        }
+    }
+    fixture.cleanup()
 }
 
 fn crc32(data: &[u8]) -> u32 {

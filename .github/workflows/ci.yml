@@ -64,19 +64,35 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked < /dev/null
       - run: cargo xtask contract --check < /dev/null
-      - run: cargo xtask test-safety < /dev/null
-        if: runner.os == 'macOS'
-      - run: cargo xtask test-identity < /dev/null
-        if: runner.os == 'macOS'
+        if: runner.os == 'Linux'
       - run: cargo build --workspace --locked < /dev/null
-      - name: Native contained integration suites
+      - name: Contained native installer regressions
         if: runner.os == 'macOS'
+        run: cargo xtask release test-install < /dev/null
+      - name: Check native release and plugin version
+        run: cargo xtask release version --check "v$(cargo xtask release version)"
+  integration:
+    needs: scrub
+    runs-on: [self-hosted, macOS, airship-contained]
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Require the contained Linux runner image
+        run: docker --context desktop-linux image inspect rust@sha256:b8e062b1c3a80183df83d9ba187cadd2b5ab84bc78d453dbfeb2fccd5f982247 > /dev/null
+      - run: cargo build --workspace --locked < /dev/null
+      - run: cargo test --workspace --no-run --locked < /dev/null
+      - run: cargo xtask contract --check < /dev/null
+      - run: cargo xtask test-safety < /dev/null
+      - run: cargo xtask test-identity < /dev/null
+      - name: Native contained integration suites
         run: |
           for suite in install config-mutations service tmux transport hooks units delivery observations; do
             cargo xtask "test-$suite" < /dev/null
           done
-      - name: Check native release and plugin version
-        run: cargo xtask release version --check "v$(cargo xtask release version)"
+      - name: Check generated Claude plugin skill
+        run: cargo xtask release plugin --check target/debug/airship < /dev/null
   app:
     runs-on: macos-15
     timeout-minutes: 20
