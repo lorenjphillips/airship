@@ -2505,7 +2505,7 @@ pub(crate) mod upload {
         let mut entries = 0usize;
         let mut total = 0u64;
         let mut seen = std::collections::BTreeSet::new();
-        let mut kinds = std::collections::BTreeMap::new();
+        let mut kinds = std::collections::BTreeMap::<PathBuf, bool>::new();
         let mut extended = None;
         loop {
             let mut block = [0; 512];
