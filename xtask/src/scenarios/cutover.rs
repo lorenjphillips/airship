@@ -269,7 +269,11 @@ impl Smoke {
                 ],
                 true,
             )?;
-            wait(|| Ok(self.cli(&["show", UNIT], true)?["unit"]["activity"] == "idle"))?;
+            wait(|| {
+                let shown = self.cli(&["show", UNIT], true)?;
+                Ok(shown["unit"]["activity"] == "idle"
+                    && shown["unit"]["observation_complete"] == true)
+            })?;
             self.cli(&["send", UNIT, "--text", MESSAGE], true)?;
             let before = self.cli(&["show", UNIT], true)?;
             let unit_dir = home.join("units").join(UNIT);

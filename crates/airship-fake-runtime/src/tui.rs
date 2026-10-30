@@ -234,6 +234,12 @@ impl Tui {
         if let Some(parent) = transcript.parent() {
             fs::create_dir_all(parent)?;
         }
+        if emulation != Emulation::Codex {
+            OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&transcript)?;
+        }
         fs::write(directory.join("stub-argv.json"), serde_json::to_vec(args)?)?;
         if emulation != Emulation::Stub {
             let receipts = home.join(".stub-cli");
