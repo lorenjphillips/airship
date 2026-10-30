@@ -1,6 +1,7 @@
 mod config;
 mod framework;
 mod observations;
+mod runtime_cmds;
 mod units;
 use crate::async_util::{
     Either::{Left, Right},
@@ -860,6 +861,9 @@ async fn dispatch(
             | CommandId::HistoryLs
     ) {
         return units::dispatch(service, caller, invocation, key).await;
+    }
+    if invocation.command == CommandId::ModelsDefaults {
+        return runtime_cmds::dispatch(service).await;
     }
     if invocation.command == CommandId::Set {
         return observations::policy::queue(service, caller, invocation, key).await;
