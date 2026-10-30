@@ -108,7 +108,7 @@ pub(crate) fn emit(transaction: &Transaction<'_>, event: &Event, now: u64) -> Re
         "INSERT INTO notification_projection VALUES(?1,?2,?3)",
         params![db(seq)?, db(now)?, value.to_string()],
     )?;
-    transaction.execute("INSERT INTO events(transaction_id,kind,entity_id,revision,visibility,payload,created_at) VALUES(?1,'notification.created',?2,?3,'public',?4,?5)", params![random_hex(16)?,event.unit.as_deref().unwrap_or(&host),db(seq)?,value.to_string(),db(now)?])?;
+    transaction.execute("INSERT INTO events(transaction_id,kind,entity_id,revision,visibility,payload,created_at) VALUES(?1,'notification.created',?2,?3,'public',?4,?5)", params![random_hex(16)?,event.unit.as_deref().unwrap_or(&host),db(seq)?,json!({"seq":seq,"type":event.kind,"level":event.level,"unit":event.unit}).to_string(),db(now)?])?;
     transaction.execute(
         "INSERT INTO notification_dispatch VALUES(?1,'pending')",
         [db(seq)?],
@@ -236,8 +236,11 @@ mod tests {
     #[test]
     fn blocked_dedupe_clears_and_sequence_survives_retention() -> Result<()> {
         let mut connection = Connection::open_in_memory()?;
-        connection.execute_batch("CREATE TABLE meta(host_identity TEXT);INSERT INTO meta VALUES('fixture');CREATE TABLE events(transaction_id TEXT,kind TEXT,entity_id TEXT,revision INTEGER,visibility TEXT,payload TEXT,created_at INTEGER);")?;
-        connection.execute_batch(SCHEMA)?;
+        storage::initialize_schema(&connection)?;
+        connection.execute(
+            "INSERT INTO meta VALUES(1,2,'fixture','generation',0,0,1,0,0)",
+            [],
+        )?;
         let transaction = connection.transaction()?;
         let dialog = json!({"fingerprint":"fixture-menu","text":"Continue?","kind":"permission","options":["Yes","No"]});
         blocked(&transaction, "fixture", &dialog, 1000000)?;
@@ -265,8 +268,11 @@ mod tests {
     #[test]
     fn claimed_channel_delivery_is_never_automatically_retried() -> Result<()> {
         let mut connection = Connection::open_in_memory()?;
-        connection.execute_batch("CREATE TABLE meta(host_identity TEXT);INSERT INTO meta VALUES('fixture');CREATE TABLE events(transaction_id TEXT,kind TEXT,entity_id TEXT,revision INTEGER,visibility TEXT,payload TEXT,created_at INTEGER);")?;
-        connection.execute_batch(SCHEMA)?;
+        storage::initialize_schema(&connection)?;
+        connection.execute(
+            "INSERT INTO meta VALUES(1,2,'fixture','generation',0,0,1,0,0)",
+            [],
+        )?;
         let event = Event {
             kind: "framework".into(),
             level: "normal".into(),

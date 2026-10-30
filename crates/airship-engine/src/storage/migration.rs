@@ -132,18 +132,7 @@ pub(crate) fn migration_create(
     )?;
     configure(&connection, true)?;
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    transaction.execute_batch(SCHEMA)?;
-    transaction.execute_batch(crate::units::store::SCHEMA)?;
-    transaction.execute_batch(crate::notifications::SCHEMA)?;
-    transaction.execute_batch(crate::config::write::SCHEMA)?;
-    transaction.execute_batch(crate::moves::store::SCHEMA)?;
-    transaction.execute_batch(crate::framework::jobs::SCHEMA)?;
-    transaction.execute_batch(crate::observations::store::SCHEMA)?;
-    transaction.execute_batch(crate::units::move_hooks::SCHEMA)?;
-    transaction.execute_batch(crate::runtimes::providers::SCHEMA)?;
-    transaction.execute_batch(crate::install::SCHEMA)?;
-    transaction.execute_batch(crate::delivery::store::SCHEMA)?;
-    transaction.execute_batch(crate::transport::inventory::SCHEMA)?;
+    initialize_schema(&transaction)?;
     transaction.execute(
         "INSERT INTO meta VALUES(1,2,?1,?2,?3,0,0,0,0)",
         params![host, generation, db(epoch)?],

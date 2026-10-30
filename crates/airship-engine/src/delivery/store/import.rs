@@ -97,9 +97,7 @@ mod tests {
     #[test]
     fn imported_pending_answers_and_queue_order_use_native_consumers() -> Result<()> {
         let mut connection = Connection::open_in_memory()?;
-        connection.execute_batch(storage::SCHEMA)?;
-        connection.execute_batch(crate::units::store::SCHEMA)?;
-        connection.execute_batch(SCHEMA)?;
+        storage::initialize_schema(&connection)?;
         connection.execute(
             "INSERT INTO meta VALUES(1,2,'box-a','generation',1,0,0,0,0)",
             [],

@@ -672,7 +672,7 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
     let _ = accepted(&mut racing)?;
     require(reply(&mut racing)?.ok, "replay racing ask failed")?;
     let mut sequences = Vec::new();
-    while sequences.len() < 3 {
+    while sequences.len() < 6 {
         match receive(&mut replay)? {
             Message::Event { cursor, .. } => sequences.push(cursor.seq),
             Message::CaughtUp { .. } => {}
@@ -680,7 +680,7 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
         }
     }
     require(
-        sequences == vec![1, 2, 3],
+        sequences == vec![1, 2, 3, 4, 5, 6],
         "replay/live handoff missing or duplicated a commit",
     )?;
     drop(subscription);

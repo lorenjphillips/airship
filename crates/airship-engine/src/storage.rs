@@ -978,6 +978,32 @@ fn configure(connection: &Connection, writable: bool) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn initialize_schema(connection: &Connection) -> Result<()> {
+    connection.execute_batch(SCHEMA)?;
+    connection.execute_batch(crate::units::store::SCHEMA)?;
+    connection.execute_batch(crate::notifications::SCHEMA)?;
+    connection.execute_batch(crate::units::move_hooks::SCHEMA)?;
+    connection.execute_batch(crate::config::write::SCHEMA)?;
+    connection.execute_batch(crate::config::host_apply::SCHEMA)?;
+    connection.execute_batch(crate::config::permissions::SCHEMA)?;
+    connection.execute_batch(crate::config::identity::SCHEMA)?;
+    connection.execute_batch(crate::runtimes::providers::SCHEMA)?;
+    connection.execute_batch(crate::runtimes::roster::CACHE_SCHEMA)?;
+    connection.execute_batch(crate::runtimes::signin::SCHEMA)?;
+    connection.execute_batch(crate::server::SCHEMA)?;
+    connection.execute_batch(crate::repos::SCHEMA)?;
+    connection.execute_batch(crate::install::SCHEMA)?;
+    connection.execute_batch(crate::install::uninstall::SCHEMA)?;
+    connection.execute_batch(crate::moves::store::SCHEMA)?;
+    connection.execute_batch(crate::framework::jobs::SCHEMA)?;
+    connection.execute_batch(crate::observations::store::SCHEMA)?;
+    connection.execute_batch(crate::sessions::SCHEMA)?;
+    connection.execute_batch(crate::delivery::store::SCHEMA)?;
+    connection.execute_batch(crate::transport::inventory::SCHEMA)?;
+    connection.execute_batch(crate::transport::rename::SCHEMA)?;
+    Ok(())
+}
+
 impl Database {
     fn open(
         paths: Paths,
@@ -1011,28 +1037,7 @@ impl Database {
         }
         configure(&connection, true)?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        transaction.execute_batch(SCHEMA)?;
-        transaction.execute_batch(crate::units::store::SCHEMA)?;
-        transaction.execute_batch(crate::notifications::SCHEMA)?;
-        transaction.execute_batch(crate::units::move_hooks::SCHEMA)?;
-        transaction.execute_batch(crate::config::write::SCHEMA)?;
-        transaction.execute_batch(crate::config::host_apply::SCHEMA)?;
-        transaction.execute_batch(crate::config::permissions::SCHEMA)?;
-        transaction.execute_batch(crate::config::identity::SCHEMA)?;
-        transaction.execute_batch(crate::runtimes::providers::SCHEMA)?;
-        transaction.execute_batch(crate::runtimes::roster::CACHE_SCHEMA)?;
-        transaction.execute_batch(crate::runtimes::signin::SCHEMA)?;
-        transaction.execute_batch(crate::server::SCHEMA)?;
-        transaction.execute_batch(crate::repos::SCHEMA)?;
-        transaction.execute_batch(crate::install::SCHEMA)?;
-        transaction.execute_batch(crate::install::uninstall::SCHEMA)?;
-        transaction.execute_batch(crate::moves::store::SCHEMA)?;
-        transaction.execute_batch(crate::framework::jobs::SCHEMA)?;
-        transaction.execute_batch(crate::observations::store::SCHEMA)?;
-        transaction.execute_batch(crate::sessions::SCHEMA)?;
-        transaction.execute_batch(crate::delivery::store::SCHEMA)?;
-        transaction.execute_batch(crate::transport::inventory::SCHEMA)?;
-        transaction.execute_batch(crate::transport::rename::SCHEMA)?;
+        initialize_schema(&transaction)?;
         let existing: Option<(u64, String)> = transaction
             .query_row(
                 "SELECT schema_version,host_identity FROM meta WHERE singleton=1",
@@ -1398,10 +1403,16 @@ impl Database {
                 reply.send(result);
             }
             DbRequest::Notifications(request) => {
+                let changed = matches!(
+                    &request,
+                    crate::notifications::Request::Emit(_)
+                        | crate::notifications::Request::Blocked { .. }
+                        | crate::notifications::Request::Maintain { .. }
+                );
                 let result =
                     crate::notifications::apply(&mut self.connection, request, self.clock.now())
                         .map(DbReply::Notifications);
-                if result.is_ok() {
+                if changed && result.is_ok() {
                     for subscriber in self.subscribers.iter().filter_map(Weak::upgrade) {
                         subscriber.invalidate();
                     }
@@ -1920,6 +1931,7 @@ impl Database {
                 params![id, action.to_string()],
             )?;
         }
+        let before = cursor(&transaction)?.0.seq;
         crate::notifications::emit(
             &transaction,
             &crate::notifications::Event {
@@ -1947,31 +1959,43 @@ impl Database {
             result: decision,
         };
         transaction.execute("INSERT INTO operations(generation,id,request_key,issued_at,principal_key,payload_hash,payload,kind,phase,outcome,revision,result,created_at,updated_at,policy_revision) VALUES(?10,?1,?2,?3,?4,?5,?6,'ask','succeeded','confirmed',1,?7,?8,?8,?9)", params![operation_id,request.key.random,db(request.key.issued_at)?,request.authorization.principal_key,payload_hash,canonical,serde_json::to_string(&receipt)?,db(now)?,db(policy)?,request.generation])?;
+        let events = {
+            let mut statement = transaction.prepare("SELECT seq,transaction_id,kind,entity_id,revision,visibility,payload,created_at FROM events WHERE seq>?1 ORDER BY seq")?;
+            statement
+                .query_map([db(before)?], |row| {
+                    Ok(Arc::new(Event {
+                        cursor: Cursor {
+                            generation: cursor.generation.clone(),
+                            seq: unsigned(row, 0)?,
+                        },
+                        transaction_id: row.get(1)?,
+                        kind: row.get(2)?,
+                        entity_id: row.get(3)?,
+                        revision: unsigned(row, 4)?,
+                        visibility: row.get(5)?,
+                        payload: row.get(6)?,
+                        created_at: unsigned(row, 7)?,
+                    }))
+                })?
+                .collect::<std::result::Result<Vec<_>, _>>()?
+        };
         self.uncertain_commit = Some((request.generation.clone(), request.key.random.clone()));
         transaction.commit()?;
         #[cfg(test)]
         if self.fault == Fault::DropPublish {
             return Err(Error::Closed);
         }
-        let event = Arc::new(Event {
-            cursor,
-            transaction_id,
-            kind: "decision.created".into(),
-            entity_id: id,
-            revision: 1,
-            visibility: "public".into(),
-            payload: payload.into(),
-            created_at: now,
-        });
-        let event_bytes = serde_json::to_vec(event.as_ref())?.len();
-        self.subscribers.retain(|subscriber| {
-            if let Some(subscriber) = subscriber.upgrade() {
-                subscriber.publish(event.clone(), event_bytes);
-                true
-            } else {
-                false
-            }
-        });
+        for event in events {
+            let event_bytes = serde_json::to_vec(event.as_ref())?.len();
+            self.subscribers.retain(|subscriber| {
+                if let Some(subscriber) = subscriber.upgrade() {
+                    subscriber.publish(event.clone(), event_bytes);
+                    true
+                } else {
+                    false
+                }
+            });
+        }
         self.uncertain_commit = None;
         Ok(Some(receipt))
     }

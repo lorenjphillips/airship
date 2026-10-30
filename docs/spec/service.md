@@ -344,6 +344,8 @@ reports no session name and no pane carrying the ID, the recorded tmux client is
 (absent or different start identity), and a further reconcile pass still finds no session. Only
 that complete proof permits NotAttempted. A missing tmux-client identity receipt is not proof
 of client death and keeps a new launch ID fenced. Otherwise retain launch_unknown; never blind respawn.
+NotAttempted discards a newly allocated runtime session ID while retaining any explicit resume
+session from the launch specification, so recovery cannot resume a session that was never created.
 `airship restart <unit>` remains an authorized explicit recovery action, subject to these same
 process/session proofs; it cannot bypass ambiguity by replacing the native session.
 
@@ -423,6 +425,10 @@ Initial schema:
 - `decisions`: existing decision identity/status/asker/question/recommendation/options/answer fields, revision and timestamps; unchanged verbatim text semantics.
 - `operations`: request key unique across host generation, principal key, normalized typed payload hash, canonical payload or private payload reference, kind, phase, outcome, revision, stored public result, timestamps, deadline and policy revision.
 - `events`: sequence `INTEGER PRIMARY KEY AUTOINCREMENT`, transaction ID, type, entity ID/revision, visibility class, bounded redacted payload and timestamp.
+
+Service startup and offline migration use the same ordered schema bootstrap. Base metadata,
+operations and events precede domain tables; unit records precede move leases, observations,
+sessions and delivery consumers. Metadata has exactly one row keyed by `singleton=1`.
 
 Framework jobs persist intent, native root, scope, policy revision, deadline and terminal phase.
 Framework state/cache is keyed by framework identity, hook and hook ID. Job completion, root
@@ -786,6 +792,10 @@ archives the old binding, then launches on the managed server. Source tags are r
 replacement; an uncertain outcome remains inspectable through the accepted operation.
 
 Notification projections and dedupe conditions commit with their owning state transitions.
+Decision creation commits a notification event and a decision event; live publication and replay
+carry both in sequence order. Notification control events contain sequence, type, level and unit,
+while notification text remains in the projection. Reading notifications or updating dispatch
+claims, delivery outcomes or app-seen time does not invalidate control subscriptions.
 The notification sequence survives projection pruning. External notification channels claim each
 event durably before spawning; an interrupted or failed claim is retained as unknown and is not
 retried automatically. The durable control event log is independent of projection retention.

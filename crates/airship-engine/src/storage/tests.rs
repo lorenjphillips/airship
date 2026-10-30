@@ -97,6 +97,25 @@ fn run<F: Future>(future: F) -> std::result::Result<F::Output, Box<dyn std::erro
         .build()?;
     Ok(runtime.block_on(async { tokio::time::timeout(Duration::from_secs(10), future).await })?)
 }
+fn decision_event(
+    subscription: &mut Subscription,
+) -> std::result::Result<Arc<Event>, Box<dyn std::error::Error>> {
+    let Some(Frame::Event(notification)) = run(subscription.next())? else {
+        return Err("missing notification event".into());
+    };
+    assert_eq!(notification.kind, "notification.created");
+    let Some(Frame::Event(decision)) = run(subscription.next())? else {
+        return Err("missing decision event".into());
+    };
+    assert_eq!(decision.kind, "decision.created");
+    assert_eq!(decision.cursor.seq, notification.cursor.seq + 1);
+    let payload: serde_json::Value = serde_json::from_str(&notification.payload)?;
+    assert_eq!(payload["seq"], notification.revision);
+    assert!(payload.get("body").is_none());
+    assert!(payload.get("data").is_none());
+    Ok(decision)
+}
+
 fn status(writer: &Writer) -> std::result::Result<Status, Box<dyn std::error::Error>> {
     match run(writer.submit(DbRequest::ReadStatus))?? {
         DbReply::Status(status) => Ok(status),
@@ -248,6 +267,39 @@ fn sqlite_identity_pragmas_and_private_modes() -> TestResult {
 }
 
 #[test]
+fn migration_and_service_bootstrap_have_identical_complete_schemas() -> TestResult {
+    let service = Fixture::new()?;
+    let database = service.database()?;
+    let migration = Fixture::new()?;
+    let owner = migration.paths.acquire_owner()?;
+    let generation = random_hex(16)?;
+    migration_create(&migration.paths, &owner, "host-test", &generation, 1)?;
+    let staged = Connection::open_with_flags(
+        migration
+            .paths
+            .home()
+            .join(format!("state/migration-{generation}.sqlite3")),
+        OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?;
+    let schema = |connection: &Connection| -> Result<Vec<(String, String, String)>> {
+        let mut statement = connection.prepare(
+            "SELECT type,name,sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY type,name",
+        )?;
+        Ok(statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .collect::<std::result::Result<Vec<_>, _>>()?)
+    };
+    assert_eq!(schema(&database.connection)?, schema(&staged)?);
+    let selected: (String, String, bool) = staged.query_row(
+        "SELECT host_identity,generation,rust_accepted FROM meta WHERE singleton=1",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?;
+    assert_eq!(selected, ("host-test".into(), generation, false));
+    Ok(())
+}
+
+#[test]
 fn same_key_is_one_decision_event_and_result_and_conflicts() -> TestResult {
     let fixture = Fixture::new()?;
     let writer = fixture.writer()?;
@@ -258,7 +310,7 @@ fn same_key_is_one_decision_event_and_result_and_conflicts() -> TestResult {
     assert_eq!(first, retry);
     assert_eq!(first.result.input, request.input);
     let status = status(&writer)?;
-    assert_eq!(status.cursor.seq, 1);
+    assert_eq!(status.cursor.seq, 2);
     assert_eq!(status.decisions.len(), 1);
     let mut changed = request.clone();
     changed.input.context.push('!');
@@ -295,11 +347,10 @@ fn committed_but_unpublished_reopens_and_replays_once() -> TestResult {
     drop(database);
     let writer = fixture.writer()?;
     let receipt = committed(&writer, request)?;
-    assert_eq!(receipt.cursor.seq, 1);
+    assert_eq!(receipt.cursor.seq, 2);
     let mut subscription = subscription(&writer, Some(before))?;
-    let frame = run(subscription.next())?.ok_or("missing replay")?;
-    assert!(matches!(frame,Frame::Event(event) if event.cursor.seq == 1));
-    assert!(matches!(run(subscription.next())?,Some(Frame::CaughtUp(cursor)) if cursor.seq == 1));
+    assert_eq!(decision_event(&mut subscription)?.cursor, receipt.cursor);
+    assert!(matches!(run(subscription.next())?,Some(Frame::CaughtUp(cursor)) if cursor.seq == 2));
     assert_eq!(status(&writer)?.decisions.len(), 1);
     Ok(())
 }
@@ -325,7 +376,7 @@ fn commit_rejection_rolls_back_without_event_or_acknowledgement() -> TestResult 
                 })?;
         assert_eq!(count, 0);
     }
-    assert_eq!(database.create_decision(request)?.cursor.seq, 1);
+    assert_eq!(database.create_decision(request)?.cursor.seq, 2);
     Ok(())
 }
 
@@ -595,13 +646,18 @@ fn snapshot_and_replay_merge_with_commits_without_gaps() -> TestResult {
         }
     }
     assert_eq!(snapshot_ids, vec![first.result.id]);
-    assert!(
-        matches!(run(snapshot.next())?,Some(Frame::Event(event)) if event.cursor == second.cursor)
-    );
+    for request in [
+        crate::notifications::Request::Read { after: 0 },
+        crate::notifications::Request::Claim,
+        crate::notifications::Request::AppSeen,
+    ] {
+        run(writer.submit(DbRequest::Notifications(request)))??;
+    }
+    assert_eq!(decision_event(&mut snapshot)?.cursor, second.cursor);
     let mut replay = subscription(&writer, Some(start.clone()))?;
     let third = committed(&writer, request(&start.generation, fixture.clock.now())?)?;
     let mut seqs = Vec::new();
-    while seqs.len() < 3 {
+    while seqs.len() < 6 {
         match run(replay.next())?.ok_or("replay ended")? {
             Frame::Event(event) => seqs.push(event.cursor.seq),
             Frame::CaughtUp(cursor) => assert_eq!(cursor.seq, second.cursor.seq),
@@ -610,7 +666,14 @@ fn snapshot_and_replay_merge_with_commits_without_gaps() -> TestResult {
     }
     assert_eq!(
         seqs,
-        vec![first.cursor.seq, second.cursor.seq, third.cursor.seq]
+        vec![
+            first.cursor.seq - 1,
+            first.cursor.seq,
+            second.cursor.seq - 1,
+            second.cursor.seq,
+            third.cursor.seq - 1,
+            third.cursor.seq
+        ]
     );
     Ok(())
 }
@@ -631,10 +694,8 @@ fn subscriber_overflow_is_local_and_producer_keeps_progressing() -> TestResult {
         database
             .connection
             .execute("UPDATE decisions SET status='answered'", [])?;
-        assert_eq!(receipt.cursor.seq, index);
-        assert!(
-            matches!(run(healthy.next())?,Some(Frame::Event(event)) if event.cursor.seq == index)
-        );
+        assert_eq!(receipt.cursor.seq, index * 2);
+        assert_eq!(decision_event(&mut healthy)?.cursor, receipt.cursor);
     }
     assert!(matches!(run(slow.next())?, Some(Frame::ResyncRequired)));
     assert_eq!(global.load(Ordering::Relaxed), 0);
@@ -707,6 +768,7 @@ fn every_snapshot_and_replay_seam_converges() -> TestResult {
             let third =
                 database.create_decision(request(&before.generation, fixture.clock.now())?)?;
             let mut seen = std::collections::BTreeSet::new();
+            let mut notified = std::collections::BTreeSet::new();
             loop {
                 match run(subscription.next())?.ok_or("missing seam event")? {
                     Frame::SnapshotChunk(decisions) => {
@@ -714,7 +776,12 @@ fn every_snapshot_and_replay_seam_converges() -> TestResult {
                             assert!(seen.insert(decision.id));
                         }
                     }
+                    Frame::Event(event) if event.kind == "notification.created" => {
+                        assert!(notified.insert(event.cursor.seq));
+                    }
                     Frame::Event(event) => {
+                        assert_eq!(event.kind, "decision.created");
+                        assert!(notified.contains(&(event.cursor.seq - 1)));
                         assert!(seen.insert(event.entity_id.clone()));
                         if event.cursor == third.cursor {
                             break;
@@ -725,6 +792,7 @@ fn every_snapshot_and_replay_seam_converges() -> TestResult {
                 }
             }
             assert_eq!(seen.len(), 3);
+            assert!(notified.contains(&(third.cursor.seq - 1)));
             assert!(seen.contains(&receipt.result.id));
             assert!(seen.contains(&third.result.id));
         }
@@ -850,13 +918,18 @@ fn configured_decision_caps_reject_before_any_rows_change() -> TestResult {
         database.create_decision(other),
         Err(Error::AskCapHost)
     ));
-    for table in ["decisions", "events", "operations"] {
+    for (table, expected) in [
+        ("decisions", 1),
+        ("events", 2),
+        ("operations", 1),
+        ("notification_projection", 1),
+    ] {
         assert_eq!(
             database
                 .connection
                 .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| row
                     .get::<_, i64>(0))?,
-            1
+            expected
         );
     }
     Ok(())
@@ -983,11 +1056,9 @@ fn checkpointed_large_wal_recovers_subscription_admission_repeatedly() -> TestRe
             }
         }
         let receipt = database.create_decision(request(&generation, fixture.clock.now())?)?;
-        assert_eq!(receipt.cursor.seq, seq);
+        assert_eq!(receipt.cursor.seq, seq * 2);
         for subscription in [&mut healthy, &mut subscriber] {
-            assert!(
-                matches!(run(subscription.next())?, Some(Frame::Event(event)) if event.cursor.seq == seq)
-            );
+            assert_eq!(decision_event(subscription)?.cursor, receipt.cursor);
         }
         drop(pinned);
         database.checkpoint()?;
@@ -1132,20 +1203,25 @@ fn live_publication_gap_forces_resync_before_later_mutation() -> TestResult {
             fixture.paths.database(),
             OpenFlags::SQLITE_OPEN_READ_ONLY,
         )?;
-        for table in ["decisions", "events", "operations"] {
+        for (table, expected) in [
+            ("decisions", 1),
+            ("events", 2),
+            ("operations", 1),
+            ("notification_projection", 1),
+        ] {
             assert_eq!(
                 observer.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| row
                     .get::<_, i64>(0))?,
-                1
+                expected
             );
         }
         let next = database.create_decision(request(&before.generation, fixture.clock.now())?)?;
-        assert_eq!(next.cursor.seq, 2);
+        assert_eq!(next.cursor.seq, 4);
         assert!(database.uncertain_commit.is_none());
         assert!(matches!(run(live.next())?, Some(Frame::ResyncRequired)));
         assert!(run(live.next())?.is_none());
         let reconciled = database.create_decision(uncertain)?;
-        assert_eq!(reconciled.cursor.seq, 1);
+        assert_eq!(reconciled.cursor.seq, 2);
         assert!(
             lookup_operation(
                 &database.connection,
@@ -1156,13 +1232,11 @@ fn live_publication_gap_forces_resync_before_later_mutation() -> TestResult {
             .is_some()
         );
         let mut replay = direct_subscription(&mut database, Some(before))?;
-        for seq in [1, 2] {
-            assert!(
-                matches!(run(replay.next())?, Some(Frame::Event(event)) if event.cursor.seq == seq)
-            );
+        for seq in [2, 4] {
+            assert!(decision_event(&mut replay)?.cursor.seq == seq);
         }
-        assert!(matches!(run(replay.next())?, Some(Frame::CaughtUp(cursor)) if cursor.seq == 2));
-        assert_eq!(cursor(&database.connection)?.0.seq, 2);
+        assert!(matches!(run(replay.next())?, Some(Frame::CaughtUp(cursor)) if cursor.seq == 4));
+        assert_eq!(cursor(&database.connection)?.0.seq, 4);
     }
     Ok(())
 }
@@ -1291,7 +1365,7 @@ fn sqlite_first_step_and_empty_read_are_interrupted_by_deadline_and_pressure() -
                 Ok(DbReply::Status(_))
             ));
             let committed = database.create_decision(request(&generation, fixture.clock.now())?)?;
-            assert_eq!(committed.cursor.seq, 1);
+            assert_eq!(committed.cursor.seq, 2);
             if pressure {
                 database
                     .connection
@@ -1445,7 +1519,7 @@ fn write_backpressure_checkpoints_before_refusing_reserved_growth() -> TestResul
     pinned.execute_batch("ROLLBACK")?;
     database.create_decision(request(&generation, fixture.clock.now())?)?;
     assert_eq!(database.checkpoint_count, 3);
-    assert_eq!(cursor(&database.connection)?.0.seq, before.seq + 1);
+    assert_eq!(cursor(&database.connection)?.0.seq, before.seq + 2);
     Ok(())
 }
 
@@ -1638,7 +1712,7 @@ fn dry_run_checks_readiness_without_consuming_key_or_advancing_state() -> TestRe
     ));
     request.input.question = "A different deliberate question?".into();
     let receipt = committed(&writer, request.clone())?;
-    assert_eq!(receipt.cursor.seq, before.cursor.seq + 1);
+    assert_eq!(receipt.cursor.seq, before.cursor.seq + 2);
     for _ in 1..DecisionLimits::default().max_open {
         request.key = RequestKey::generate(fixture.clock.now())?;
         committed(&writer, request.clone())?;
