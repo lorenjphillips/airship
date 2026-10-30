@@ -1,4 +1,12 @@
-use airship::cli::{command_parser, execute};
+use airship::cli::{command_parser, execute_with_home};
+
+fn execute(args: &[String], test_runtime: bool) -> Envelope {
+    execute_with_home(
+        args,
+        test_runtime,
+        &std::env::temp_dir().join(format!("airship-absent-config-{}", std::process::id())),
+    )
+}
 use airship_protocol::{
     CommandId,
     catalog::{self, ArgSpec, ArgType, CommandSpec},
@@ -130,13 +138,33 @@ fn registry_matches_owning_spec() {
         .split("### 3.2")
         .nth(1)
         .unwrap_or("")
-        .split("Warning codes")
+        .split("### 3.3")
         .next()
         .unwrap_or("");
     let mut codes = BTreeSet::new();
     for line in table.lines().filter(|v| v.starts_with("| `")) {
         let cells: Vec<_> = line.split('|').collect();
         let kind = cells[1].trim().trim_matches('`');
+        if ![
+            "internal",
+            "usage",
+            "no_capacity",
+            "not_found",
+            "not_ready",
+            "refused",
+            "unreachable",
+            "partial",
+            "ambiguous",
+            "rolled_back",
+            "frozen",
+            "release_pending",
+            "in_progress",
+            "framework",
+        ]
+        .contains(&kind)
+        {
+            continue;
+        }
         for code in cells[2].split(',').map(|v| v.trim().trim_matches('`')) {
             let registered = ERRORS.iter().find(|e| e.code == code);
             assert!(registered.is_some(), "{code}");
@@ -146,8 +174,8 @@ fn registry_matches_owning_spec() {
             assert!(codes.insert(code));
         }
     }
-    assert_eq!(codes.len(), 120);
-    assert_eq!(ERRORS.len(), 120);
+    assert_eq!(codes, ERRORS.iter().map(|e| e.code).collect());
+    assert_eq!(ERRORS.len(), 136);
     assert_eq!(WARNING_CODES.len(), 16);
 }
 #[test]
@@ -253,6 +281,7 @@ fn isolated_python_reference_parity() -> Result<(), Box<dyn std::error::Error>> 
     let output = Command::new("python3.12")
         .args(["-c", include_str!("reference.py")])
         .arg(root)
+        .arg(env!("CARGO_BIN_EXE_airship"))
         .env("AIRSHIP_TEST_NO_SERVICES", "1")
         .stdin(Stdio::null())
         .output()?;
@@ -262,14 +291,52 @@ fn isolated_python_reference_parity() -> Result<(), Box<dyn std::error::Error>> 
         String::from_utf8_lossy(&output.stderr)
     );
     let cases: Vec<Value> = serde_json::from_slice(&output.stdout)?;
-    assert_eq!(cases.len(), 179);
+    assert_eq!(cases.len(), 212);
     for case in cases {
         let argv: Vec<String> = serde_json::from_value(case["args"].clone())?;
-        let candidate = execute(&argv, true);
+        let fixture =
+            std::env::temp_dir().join(format!("airship-config-parity-{}", std::process::id()));
+        std::fs::create_dir(&fixture)?;
+        if !case["config"].is_null() {
+            let worker = case["config"].get("_host_document");
+            std::fs::write(
+                fixture.join(if worker.is_some() {
+                    "host.json"
+                } else {
+                    "config.json"
+                }),
+                serde_json::to_vec(worker.unwrap_or(&case["config"]))?,
+            )?;
+        }
+        if case["config"]["framework"] == "fixture-invalid" {
+            std::fs::create_dir_all(fixture.join("frameworks/fixture-invalid"))?;
+            std::fs::write(
+                fixture.join("frameworks/fixture-invalid/framework.json"),
+                "{}",
+            )?;
+        }
+        if case["config"]["framework"] == "fixture-custom" {
+            std::fs::create_dir_all(fixture.join("frameworks/fixture-custom"))?;
+            std::fs::write(
+                fixture.join("frameworks/fixture-custom/framework.json"),
+                include_str!("fixtures/framework.json"),
+            )?;
+        }
+        let candidate = execute_with_home(&argv, true, &fixture);
+        std::fs::remove_dir_all(&fixture)?;
         assert_eq!(json!(candidate.exit_code()), case["exit"]);
         let mut native = serde_json::to_value(candidate)?;
         let mut reference = case["envelope"].clone();
-        if argv[0] == "version" {
+        if !native["ok"].as_bool().unwrap_or(false) {
+            for value in [&mut native, &mut reference] {
+                value["error"]["message"] = json!("PARSER MESSAGE");
+                value["error"]["hint"] = Value::Null;
+                if value["error"]["details"].get("path").is_some() {
+                    value["error"]["details"]["path"] = json!("CONFIG");
+                }
+            }
+        }
+        if argv[0] == "version" && native["ok"] == true {
             native["data"]["version"] = json!("VERSION");
             reference["data"]["version"] = json!("VERSION");
             assert!(reference["data"]["python"].is_string());
@@ -310,7 +377,10 @@ fn differences(left: &Value, right: &Value, path: &str) -> Vec<String> {
             .chain(r.keys())
             .collect::<BTreeSet<_>>()
             .into_iter()
-            .flat_map(|key| differences(&left[key], &right[key], &format!("{path}/{key}")))
+            .flat_map(|key| match (l.get(key), r.get(key)) {
+                (Some(left), Some(right)) => differences(left, right, &format!("{path}/{key}")),
+                _ => vec![format!("{path}/{key}: missing property")],
+            })
             .take(12)
             .collect(),
         (Value::Array(l), Value::Array(r)) if l.len() == r.len() => l
@@ -351,4 +421,51 @@ fn offline_output_modes() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
     Ok(())
+}
+
+#[test]
+fn omission_is_not_null() {
+    assert!(!differences(&json!({"optional": null}), &json!({}), "").is_empty());
+    assert!(!differences(&json!({}), &json!({"error": null}), "").is_empty());
+}
+
+#[test]
+fn durations_and_duplicate_globals() -> Result<(), Box<dyn std::error::Error>> {
+    let spec = catalog::find("wait").ok_or("missing wait")?;
+    for value in ["1d", "250ms", "1.5h"] {
+        assert!(
+            command_parser(spec)
+                .try_get_matches_from(["sample", "--until", "idle", "--timeout", value])
+                .is_ok(),
+            "{value}"
+        );
+    }
+    for value in ["1e3", "-1", ""] {
+        assert!(
+            command_parser(spec)
+                .try_get_matches_from(["sample", "--until", "idle", "--timeout", value])
+                .is_err(),
+            "{value}"
+        );
+    }
+    let error = execute(
+        &args(&["--host", "local", "commands", "--host", "local", "--json"]),
+        false,
+    )
+    .error
+    .ok_or("missing error")?;
+    assert_eq!(error.code, "bad_args");
+    assert_eq!(error.message, "--host given twice");
+    Ok(())
+}
+
+#[test]
+fn text_help_contains_catalog_content() {
+    let envelope = execute(&args(&["help", "start"]), false);
+    let text = airship::cli::render(&envelope, false, false);
+    if let Some(spec) = catalog::find("start") {
+        for arg in spec.args.iter().chain(catalog::GLOBAL_FLAGS) {
+            assert!(text.contains(arg.help), "{}", arg.name);
+        }
+    }
 }

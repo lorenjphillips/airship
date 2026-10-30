@@ -8,6 +8,21 @@ fn main() -> std::process::ExitCode {
             .any(|v| v == "--json");
     let outcome =
         airship::cli::execute(&args, std::env::var("AIRSHIP_TEST").is_ok_and(|v| v == "1"));
+    if !json {
+        for warning in &outcome.warnings {
+            let _ = writeln!(
+                io::stderr().lock(),
+                "warning: {} [{}]{}",
+                warning.message,
+                warning.code,
+                warning
+                    .hint
+                    .as_ref()
+                    .map(|hint| format!("\n  hint: {hint}"))
+                    .unwrap_or_default()
+            );
+        }
+    }
     let raw = outcome.ok && outcome.command == "schema" && args.iter().any(|arg| arg == "--raw");
     let output = airship::cli::render(&outcome, json, raw);
     let result = if json || outcome.ok {

@@ -1,3 +1,4 @@
+use airship_engine::config::{self, Config};
 use airship_protocol::{
     CommandId, FRAMEWORK_API, MOVE_API, SCHEMA, VERSION,
     catalog::{self, ArgSpec, ArgType, CommandSpec, DefaultValue, GLOBAL_FLAGS, HostFlag, Scope},
@@ -7,12 +8,26 @@ use airship_protocol::{
 use clap::{Arg, ArgAction, ArgGroup, ArgMatches, Command, builder::ValueParser};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
+use std::path::Path;
 
 fn duration(value: &str) -> Result<String, String> {
-    let digits = value.strip_suffix(['s', 'm', 'h']).unwrap_or(value);
-    match digits.parse::<f64>() {
-        Ok(n) if n.is_finite() && n >= 0.0 => Ok(value.into()),
-        _ => Err(format!("invalid duration: {value}")),
+    let text = value.trim();
+    let number = ["ms", "s", "m", "h", "d"]
+        .iter()
+        .find_map(|unit| text.strip_suffix(unit))
+        .unwrap_or(text)
+        .trim_end();
+    let mut parts = number.split('.');
+    let integer = parts.next().unwrap_or("");
+    let fraction = parts.next();
+    if !integer.is_empty()
+        && integer.bytes().all(|c| c.is_ascii_digit())
+        && fraction.is_none_or(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit()))
+        && parts.next().is_none()
+    {
+        Ok(value.into())
+    } else {
+        Err(format!("invalid duration: {value}"))
     }
 }
 fn argument(spec: &ArgSpec) -> Arg {
@@ -277,9 +292,52 @@ fn parser_arguments(spec: &CommandSpec, tail: Vec<String>) -> Vec<String> {
     arguments
 }
 pub fn execute(args: &[String], include_test_runtime: bool) -> Envelope {
+    execute_at(
+        args,
+        include_test_runtime,
+        &config::home(),
+        std::env::var("AIRSHIP_FRAMEWORK").ok().as_deref(),
+    )
+}
+pub fn execute_with_home(args: &[String], include_test_runtime: bool, home: &Path) -> Envelope {
+    execute_at(args, include_test_runtime, home, None)
+}
+fn execute_at(
+    args: &[String],
+    include_test_runtime: bool,
+    home: &Path,
+    framework_override: Option<&str>,
+) -> Envelope {
+    let mut config = None;
+    let mut framework = FrameworkChoices::default();
     let resolved = resolve(args);
     let command = resolved.as_ref().map(|(s, _)| s.id.wire()).unwrap_or("");
     let result = resolved.and_then(|(spec, tail)| {
+        let mut prefix = args.iter();
+        let mut leading_host = false;
+        while let Some(token) = prefix.next() {
+            let Some(global) = GLOBAL_FLAGS.iter().find(|arg| {
+                arg.flags
+                    .iter()
+                    .any(|flag| token == flag || token.starts_with(&format!("{flag}=")))
+            }) else {
+                break;
+            };
+            leading_host |= global.name == "host";
+            if global.kind != ArgType::Bool && !token.contains('=') {
+                prefix.next();
+            }
+        }
+        if leading_host
+            && tail
+                .iter()
+                .take_while(|s| s.as_str() != "--")
+                .filter(|s| s.as_str() == "--host" || s.starts_with("--host="))
+                .count()
+                > 1
+        {
+            return Err(ErrorRecord::usage("--host given twice"));
+        }
         let matches = command_parser(spec)
             .try_get_matches_from(parser_arguments(spec, tail))
             .map_err(|e| {
@@ -289,34 +347,61 @@ pub fn execute(args: &[String], include_test_runtime: bool) -> Envelope {
                     Some(&format!("airship help {}", spec.id.wire())),
                 )
             })?;
-        validate_globals(spec, &matches)?;
-        dispatch(spec.id, &matches, include_test_runtime)
+        if let Err(error) = validate_globals(spec, &matches) {
+            config = Config::load(home).ok();
+            return Err(error);
+        }
+        let mut loaded = Config::load(home)?;
+        if let Some(name) = framework_override.filter(|s| !s.is_empty()) {
+            loaded.framework = name.into();
+        }
+        framework = framework_choices(&loaded.framework, home);
+        config = Some(loaded);
+        dispatch(
+            spec.id,
+            &matches,
+            include_test_runtime,
+            config.as_ref(),
+            &framework,
+        )
     });
-    match result {
-        Ok(data) => Envelope::success(command, "local", data),
-        Err(error) => Envelope::failure(command, "local", error),
+    let host = config.as_ref().map_or("local", |c| c.host.as_str());
+    let mut envelope = match result {
+        Ok(data) => Envelope::success(command, host, data),
+        Err(error) => Envelope::failure(command, host, error),
+    };
+    envelope.warnings = framework.warnings;
+    if let Some(config) = config {
+        envelope.warnings.extend(config.warnings);
     }
+    envelope
 }
-fn offline_choices(mut document: Value, include_test_runtime: bool) -> Value {
-    fn expand(arg: &mut Value, include_test_runtime: bool) {
+fn offline_choices(
+    mut document: Value,
+    include_test_runtime: bool,
+    config: Option<&Config>,
+    framework: &FrameworkChoices,
+) -> Value {
+    fn expand(
+        arg: &mut Value,
+        include_test_runtime: bool,
+        config: Option<&Config>,
+        framework: &FrameworkChoices,
+    ) {
         let choices = match arg["dynamic_choices"].as_str() {
-            Some("hosts") => Some(json!(["local"])),
-            Some("hosts+auto") => Some(json!(["local", "auto"])),
-            Some("hosts+all") => Some(json!(["local", "all"])),
-            Some("hosts+auto+all") => Some(json!(["local", "auto", "all"])),
+            Some(name) if name.starts_with("hosts") => {
+                let mut hosts =
+                    config.map_or_else(|| vec!["local".to_owned()], |c| c.hosts.clone());
+                hosts.extend(name.split('+').skip(1).map(str::to_owned));
+                Some(json!(hosts))
+            }
             Some("runtimes") => Some(if include_test_runtime {
                 json!(["claude", "codex", "stub"])
             } else {
                 json!(["claude", "codex"])
             }),
-            Some("roles") => Some(json!([
-                "orchestrator",
-                "build",
-                "review",
-                "resolve",
-                "gate"
-            ])),
-            Some("tiers") => Some(json!(["fast", "balanced", "best", "max"])),
+            Some("roles") => Some(json!(framework.roles)),
+            Some("tiers") => Some(json!(framework.tiers)),
             Some("units" | "panes" | "decisions" | "moves" | "models") => Some(json!([])),
             _ => None,
         };
@@ -326,7 +411,7 @@ fn offline_choices(mut document: Value, include_test_runtime: bool) -> Value {
     }
     if let Some(flags) = document["global_flags"].as_array_mut() {
         for arg in flags {
-            expand(arg, include_test_runtime);
+            expand(arg, include_test_runtime, config, framework);
         }
     }
     if let Some(commands) = document["commands"].as_array_mut() {
@@ -334,17 +419,16 @@ fn offline_choices(mut document: Value, include_test_runtime: bool) -> Value {
             let start = command["path"] == json!(["start"]);
             if let Some(args) = command["args"].as_array_mut() {
                 for arg in args {
-                    expand(arg, include_test_runtime);
+                    expand(arg, include_test_runtime, config, framework);
                     if start && arg["name"] == "role" {
-                        arg["choices"] = json!([
-                            "orchestrator",
-                            "lane",
-                            "agent",
-                            "build",
-                            "review",
-                            "resolve",
-                            "gate"
-                        ]);
+                        let mut roles =
+                            vec!["orchestrator".to_owned(), "lane".into(), "agent".into()];
+                        for role in &framework.roles {
+                            if !roles.contains(role) {
+                                roles.push(role.clone());
+                            }
+                        }
+                        arg["choices"] = json!(roles);
                     }
                 }
             }
@@ -356,6 +440,8 @@ fn dispatch(
     id: CommandId,
     matches: &ArgMatches,
     include_test_runtime: bool,
+    config: Option<&Config>,
+    framework: &FrameworkChoices,
 ) -> Result<Value, ErrorRecord> {
     match id {
         CommandId::Version => Ok(
@@ -364,6 +450,8 @@ fn dispatch(
         CommandId::Commands => Ok(offline_choices(
             catalog::document(bool_arg(matches, "all")),
             include_test_runtime,
+            config,
+            framework,
         )),
         CommandId::Help => {
             let path = strings(matches, "command").join(" ");
@@ -560,11 +648,36 @@ pub fn render(envelope: &Envelope, json_mode: bool, raw_schema: bool) -> String 
         return envelope.data["version"].as_str().unwrap_or(VERSION).into();
     }
     if let Some(command) = envelope.data.get("command") {
-        return format!(
-            "{}\n{}",
-            command["usage"].as_str().unwrap_or(""),
-            command["summary"].as_str().unwrap_or("")
-        );
+        let mut lines = vec![
+            command["usage"].as_str().unwrap_or("").to_owned(),
+            command["summary"].as_str().unwrap_or("").to_owned(),
+        ];
+        if let Some(arguments) = command["args"].as_array() {
+            for arg in arguments {
+                let flags = arg["flags"]
+                    .as_array()
+                    .map(|v| {
+                        v.iter()
+                            .filter_map(Value::as_str)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    })
+                    .unwrap_or_default();
+                lines.push(format!(
+                    "  {}  {}",
+                    if flags.is_empty() {
+                        arg["name"].as_str().unwrap_or("")
+                    } else {
+                        &flags
+                    },
+                    arg["help"].as_str().unwrap_or("")
+                ));
+            }
+        }
+        for arg in GLOBAL_FLAGS {
+            lines.push(format!("  {}  {}", arg.flags.join(", "), arg.help));
+        }
+        return lines.join("\n");
     }
     if let Some(commands) = envelope.data["commands"].as_array() {
         return commands
@@ -587,4 +700,130 @@ pub fn render(envelope: &Envelope, json_mode: bool, raw_schema: bool) -> String 
             .join("\n");
     }
     serde_json::to_string_pretty(&envelope.data).unwrap_or_default()
+}
+
+#[derive(Default)]
+struct FrameworkChoices {
+    roles: Vec<String>,
+    tiers: Vec<String>,
+    warnings: Vec<airship_protocol::public::Warning>,
+}
+
+fn framework_choices(name: &str, home: &Path) -> FrameworkChoices {
+    if name == "none" {
+        return FrameworkChoices::default();
+    }
+    if !name.contains('/')
+        && (name.is_empty()
+            || name.len() > 32
+            || !name.as_bytes()[0].is_ascii_lowercase()
+            || !name
+                .bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-'))
+    {
+        return framework_warning(
+            "framework_invalid",
+            format!("invalid framework name: {name}"),
+        );
+    }
+    if name == "default" && home.join("frameworks/default").is_dir() {
+        return framework_warning(
+            "framework_invalid",
+            "reserved user framework name: default".into(),
+        );
+    }
+    let document = if name == "default" {
+        Ok(include_str!("../../../airship/data/frameworks/default/framework.json").to_owned())
+    } else {
+        let directory = if name.contains('/') {
+            std::path::PathBuf::from(name)
+        } else {
+            home.join("frameworks").join(name)
+        };
+        if !directory.is_dir() {
+            return framework_warning(
+                "framework_missing",
+                format!("framework '{name}' is missing"),
+            );
+        }
+        std::fs::read_to_string(directory.join("framework.json"))
+    };
+    let source = match document {
+        Ok(source) => source,
+        Err(error) => return framework_warning("framework_invalid", error.to_string()),
+    };
+    let value: Value = match serde_json::from_str(&source) {
+        Ok(value) => value,
+        Err(error) => return framework_warning("framework_invalid", error.to_string()),
+    };
+    if !value.is_object() {
+        let path = if name.contains('/') {
+            std::path::PathBuf::from(name)
+        } else {
+            home.join("frameworks").join(name)
+        }
+        .join("framework.json");
+        return framework_warning(
+            "framework_invalid",
+            format!("{}: expected an object", path.display()),
+        );
+    }
+    for key in ["api", "name", "version", "summary", "requires_core"] {
+        if value.get(key).is_none() {
+            return framework_warning("framework_invalid", format!("framework.json missing {key}"));
+        }
+    }
+    if !["name", "version", "requires_core"]
+        .iter()
+        .all(|key| value[key].is_string())
+    {
+        return framework_warning(
+            "framework_invalid",
+            "framework name, version and requires_core must be strings".into(),
+        );
+    }
+    if value["api"] != 1 {
+        return framework_warning(
+            "framework_incompatible",
+            "framework requires a different core/API version".into(),
+        );
+    }
+    if !value["summary"]
+        .as_str()
+        .is_some_and(|s| s.chars().count() <= 120)
+    {
+        return framework_warning(
+            "framework_invalid",
+            "summary must be at most 120 characters".into(),
+        );
+    }
+    for block in [
+        "roles", "brief", "tiers", "refresh", "ticks", "status", "move", "skills",
+    ] {
+        if value
+            .get(block)
+            .is_some_and(|v| !v.is_object() && !v.is_string())
+        {
+            return framework_warning(
+                "framework_invalid",
+                format!("{block} must be an object or JSON path"),
+            );
+        }
+    }
+    FrameworkChoices {
+        roles: config::object_keys(&source, "roles").unwrap_or_default(),
+        tiers: config::object_keys(&source, "tiers.levels").unwrap_or_default(),
+        warnings: Vec::new(),
+    }
+}
+
+fn framework_warning(code: &str, message: String) -> FrameworkChoices {
+    FrameworkChoices {
+        warnings: vec![airship_protocol::public::Warning {
+            code: code.into(),
+            message,
+            hint: Some("airship framework validate; or airship framework use none".into()),
+        }],
+        ..FrameworkChoices::default()
+    }
 }

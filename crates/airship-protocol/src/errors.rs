@@ -31,6 +31,70 @@ pub struct ErrorSpec {
 }
 pub const ERRORS: &[ErrorSpec] = &[
     ErrorSpec {
+        code: "operation_not_found",
+        kind: ExitKind::NotFound,
+    },
+    ErrorSpec {
+        code: "service_stopping",
+        kind: ExitKind::NotReady,
+    },
+    ErrorSpec {
+        code: "queue_full",
+        kind: ExitKind::NotReady,
+    },
+    ErrorSpec {
+        code: "cursor_expired",
+        kind: ExitKind::NotReady,
+    },
+    ErrorSpec {
+        code: "resync_required",
+        kind: ExitKind::NotReady,
+    },
+    ErrorSpec {
+        code: "store_busy",
+        kind: ExitKind::NotReady,
+    },
+    ErrorSpec {
+        code: "caller_unverified",
+        kind: ExitKind::Refused,
+    },
+    ErrorSpec {
+        code: "delegation_invalid",
+        kind: ExitKind::Refused,
+    },
+    ErrorSpec {
+        code: "idempotency_conflict",
+        kind: ExitKind::Refused,
+    },
+    ErrorSpec {
+        code: "migration_required",
+        kind: ExitKind::Refused,
+    },
+    ErrorSpec {
+        code: "migration_blocked",
+        kind: ExitKind::Refused,
+    },
+    ErrorSpec {
+        code: "store_version",
+        kind: ExitKind::Refused,
+    },
+    ErrorSpec {
+        code: "hook_interpreter_missing",
+        kind: ExitKind::Refused,
+    },
+    ErrorSpec {
+        code: "content_too_large",
+        kind: ExitKind::Refused,
+    },
+    ErrorSpec {
+        code: "service_unavailable",
+        kind: ExitKind::Unreachable,
+    },
+    ErrorSpec {
+        code: "operation_outcome_unknown",
+        kind: ExitKind::Unreachable,
+    },
+    ErrorSpec {
         code: "bad_args",
         kind: ExitKind::Usage,
     },

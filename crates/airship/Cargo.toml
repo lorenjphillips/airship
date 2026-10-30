@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+airship-engine = { path = "../airship-engine" }
 airship-protocol = { path = "../airship-protocol" }
 clap.workspace = true
 serde_json.workspace = true

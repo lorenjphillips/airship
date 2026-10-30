@@ -15,6 +15,7 @@ dependencies = [
 name = "airship"
 version = "1.0.0"
 dependencies = [
+ "airship-engine",
  "airship-protocol",
  "clap",
  "serde_json",
