@@ -168,7 +168,11 @@ pub(crate) fn publish_file(
             return Err(storage::Error::RevisionChanged);
         }
         fs::rename(&temporary, &path)?;
-        fs::File::open(paths.home())?.sync_all()?;
+        fs::File::open(
+            path.parent()
+                .ok_or(storage::Error::InvalidRequest("publication path"))?,
+        )?
+        .sync_all()?;
         Ok(())
     })();
     if result.is_err() {

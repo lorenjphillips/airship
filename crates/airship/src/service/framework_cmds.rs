@@ -377,6 +377,7 @@ mod tests {
                 NEXT.fetch_add(1, Ordering::Relaxed)
             ));
             std::fs::create_dir(&path)?;
+            let path = path.canonicalize()?;
             std::fs::write(
                 path.join("config.json"),
                 json!({"version":1,"self":"fixture","hosts":{"fixture":{}},"framework":"none"})
@@ -546,6 +547,14 @@ mod tests {
             serde_json::from_slice(&plan.directories[0].files["framework.json"].bytes)?;
         assert!(manifest.get("extends").is_none());
         assert_eq!(manifest["name"], "default-ejected");
+        let skill = manifest["skills"]["handoff"]["dir"]
+            .as_str()
+            .ok_or("skill directory")?;
+        assert!(
+            plan.directories[0]
+                .files
+                .contains_key(&format!("{skill}/SKILL.md"))
+        );
         assert!(plan.select.is_some());
         assert_eq!(plan.chain.len(), 1);
         assert!(!fixture.0.join("frameworks").exists());
@@ -765,7 +774,7 @@ async fn mutate(
             .await
             .map_err(|e| error("internal", e.to_string()))??;
     let changes_selection = publication.select.is_some();
-    let dry_run = flag(invocation, "dry_run");
+    let dry_run = invocation.options.get("dry_run") == Some(&Value::Bool(true));
     let reply = service
         .writer
         .submit(DbRequest::ConfigWrite(Request {

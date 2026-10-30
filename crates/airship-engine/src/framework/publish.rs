@@ -82,7 +82,14 @@ fn tree(root: &Path) -> Result<BTreeMap<String, File>, Failure> {
     let mut files = BTreeMap::new();
     let mut pending = vec![root.to_owned()];
     let mut total = 0usize;
+    let mut visited = 0usize;
     while let Some(directory) = pending.pop() {
+        visited = visited.saturating_add(1);
+        if visited > 4096 || pending.len() > 4096 {
+            return Err(Failure::invalid(
+                "framework directory count exceeds size limit",
+            ));
+        }
         if fs::symlink_metadata(&directory)
             .map_err(|e| Failure::invalid(e.to_string()))?
             .file_type()
@@ -175,6 +182,42 @@ fn copy_entries(
     if let Some(object) = document.as_object_mut() {
         for (key, value) in object {
             let child = format!("{pointer}/{}", key.replace('~', "~0").replace('/', "~1"));
+            if key == "dir" && pointer.starts_with("/skills/") && value.is_string() {
+                let entry = framework
+                    .entry_point(&child)?
+                    .ok_or_else(|| Failure::invalid("skill directory is missing"))?;
+                let destination = format!("assets/{}", crate::operations::hash(child.as_bytes()));
+                let assets = if entry.path.is_dir() {
+                    tree(&entry.path)?
+                } else {
+                    framework
+                        .assets
+                        .iter()
+                        .filter_map(|(path, bytes)| {
+                            path.strip_prefix(&entry.path)
+                                .ok()
+                                .and_then(|path| path.to_str())
+                                .map(|path| {
+                                    (
+                                        path.to_owned(),
+                                        File {
+                                            bytes: bytes.clone(),
+                                            executable: false,
+                                        },
+                                    )
+                                })
+                        })
+                        .collect()
+                };
+                if assets.is_empty() {
+                    return Err(Failure::invalid("skill directory is missing"));
+                }
+                for (name, file) in assets {
+                    files.insert(format!("{destination}/{name}"), file);
+                }
+                *value = json!(destination);
+                continue;
+            }
             if matches!(
                 key.as_str(),
                 "exec"
@@ -294,7 +337,14 @@ pub fn scaffold(
             })
             .collect();
         files.retain(|path, _| {
-            used.contains(path) || prefixes.iter().any(|prefix| path.starts_with(prefix))
+            used.contains(path)
+                || prefixes.iter().any(|prefix| path.starts_with(prefix))
+                || Path::new(path)
+                    .ancestors()
+                    .skip(1)
+                    .filter(|parent| parent.components().count() >= 2)
+                    .filter_map(Path::to_str)
+                    .any(|parent| used.contains(parent))
         });
     }
     files.insert(
@@ -368,7 +418,10 @@ fn safe_directories(path: &Path) -> storage::Result<()> {
             Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {}
             Ok(_) => return Err(storage::Error::InvalidRequest("framework directory")),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                fs::DirBuilder::new().mode(0o700).create(&current)?
+                fs::DirBuilder::new().mode(0o700).create(&current)?;
+                if let Some(parent) = current.parent() {
+                    fs::File::open(parent)?.sync_all()?;
+                }
             }
             Err(e) => return Err(e.into()),
         }
@@ -386,6 +439,18 @@ fn matches(directory: &Directory) -> storage::Result<bool> {
         }))
 }
 pub fn validate_directory(directory: &Directory) -> Result<(), Failure> {
+    for ancestor in directory.path.ancestors() {
+        match fs::symlink_metadata(ancestor) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                return Err(Failure::invalid(
+                    "framework publication cannot traverse symlinks",
+                ));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(Failure::invalid(error.to_string())),
+        }
+    }
     if !directory.path.is_absolute()
         || directory
             .path
@@ -398,7 +463,14 @@ pub fn validate_directory(directory: &Directory) -> Result<(), Failure> {
     }
     let mut total = 0usize;
     for (name, file) in &directory.files {
-        if !relative(Path::new(name)) {
+        if !relative(Path::new(name))
+            || Path::new(name).components().collect::<PathBuf>().to_str() != Some(name.as_str())
+            || Path::new(name)
+                .ancestors()
+                .skip(1)
+                .filter_map(Path::to_str)
+                .any(|parent| directory.files.contains_key(parent))
+        {
             return Err(Failure::invalid("framework asset escapes directory"));
         }
         total = total.saturating_add(file.bytes.len());
@@ -502,9 +574,18 @@ pub fn validate_manifest(directory: &Directory) -> Result<(), Failure> {
     let document: Value =
         serde_json::from_slice(&file.bytes).map_err(|e| Failure::invalid(e.to_string()))?;
     super::validate::manifest(&document, airship_protocol::VERSION, false, &mut Vec::new())?;
-    fn walk(value: &Value, files: &BTreeMap<String, File>) -> Result<(), Failure> {
+    fn walk(value: &Value, pointer: &str, files: &BTreeMap<String, File>) -> Result<(), Failure> {
         if let Some(object) = value.as_object() {
             for (key, value) in object {
+                if key == "dir"
+                    && pointer.starts_with("/skills/")
+                    && let Some(path) = value.as_str()
+                    && !files
+                        .keys()
+                        .any(|name| name.starts_with(&format!("{path}/")))
+                {
+                    return Err(Failure::invalid("published skill directory is missing"));
+                }
                 if matches!(
                     key.as_str(),
                     "exec"
@@ -530,16 +611,16 @@ pub fn validate_manifest(directory: &Directory) -> Result<(), Failure> {
                         ));
                     }
                 }
-                walk(value, files)?;
+                walk(value, &format!("{pointer}/{key}"), files)?;
             }
         } else if let Some(rows) = value.as_array() {
             for value in rows {
-                walk(value, files)?;
+                walk(value, &format!("{pointer}/{key}"), files)?;
             }
         }
         Ok(())
     }
-    walk(&document, &directory.files)
+    walk(&document, "", &directory.files)
 }
 
 #[cfg(test)]
@@ -567,6 +648,12 @@ mod tests {
                     },
                 )]),
             };
+            fs::create_dir(root.join("frameworks"))?;
+            fs::create_dir(root.join("frameworks/.framework-synthetic-operation-0"))?;
+            fs::write(
+                root.join("frameworks/.framework-synthetic-operation-0/framework.json"),
+                b"{",
+            )?;
             publish(&paths, &owner, "synthetic-operation", &[directory.clone()])?;
             publish(&paths, &owner, "synthetic-operation", &[directory.clone()])?;
             directory.files.insert(
