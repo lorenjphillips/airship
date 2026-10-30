@@ -206,7 +206,26 @@ pub(super) fn history(connection: &Connection, limit: u32) -> Result<Vec<History
 }
 
 fn verification_roots(connection: &Connection) -> Result<Vec<crate::identity::ManagedRoot>> {
-    let units = units(connection)?;
+    let mut unit_states = std::collections::BTreeMap::new();
+    let mut statement = connection.prepare(
+        "SELECT id,launch_id,closed IS NOT NULL,phase FROM units ORDER BY started,id LIMIT 10001",
+    )?;
+    let mut bytes = 0;
+    for row in statement.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, bool>(2)?,
+            row.get::<_, String>(3)?,
+        ))
+    })? {
+        let (id, launch, closed, phase) = row?;
+        bytes += id.len() + launch.len() + phase.len();
+        if unit_states.len() >= 10000 || bytes > 8 * 1024 * 1024 {
+            return Err(Error::StoreBusy);
+        }
+        unit_states.insert(id, (launch, closed, phase));
+    }
     let roots = storage::load_launch_roots(connection)?;
     let mut statement = connection
         .prepare("SELECT launch,payload FROM unit_stop_evidence ORDER BY launch LIMIT 10001")?;
@@ -242,13 +261,10 @@ fn verification_roots(connection: &Connection) -> Result<Vec<crate::identity::Ma
                     }
                 }
             }
-            if let Some(unit) = units.iter().find(|unit| unit.id == saved.unit_id)
-                && (unit.launch_id != saved.launch_id
-                    || unit.closed.is_some()
-                    || !matches!(
-                        unit.phase.as_str(),
-                        "live" | "stop_intent" | "restart_intent"
-                    ))
+            if let Some((launch, closed, phase)) = unit_states.get(&saved.unit_id)
+                && (launch != &saved.launch_id
+                    || *closed
+                    || !matches!(phase.as_str(), "live" | "stop_intent" | "restart_intent"))
             {
                 root.launch_id.clear();
             }

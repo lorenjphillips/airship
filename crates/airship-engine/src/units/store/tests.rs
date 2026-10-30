@@ -1221,10 +1221,15 @@ fn verification_snapshot_includes_only_current_live_step_roots() -> Result<()> {
     );
     connection.execute("UPDATE runner_steps SET unfinished=1", [])?;
     connection.execute("UPDATE units SET closed=1003", [])?;
-    assert!(
-        verification_roots(&connection)?
-            .iter()
-            .all(|saved| saved.process.pid != 43)
-    );
+    let closed = verification_roots(&connection)?;
+    assert!(closed.iter().all(|saved| saved.process.pid != 43));
+    assert!(closed.iter().all(|saved| saved.launch_id.is_empty()));
+    connection.execute(
+        "UPDATE units SET closed=NULL,launch_id='foreign-launch'",
+        [],
+    )?;
+    let replaced = verification_roots(&connection)?;
+    assert!(replaced.iter().all(|saved| saved.process.pid != 43));
+    assert!(replaced.iter().all(|saved| saved.launch_id.is_empty()));
     Ok(())
 }
