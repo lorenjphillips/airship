@@ -1150,6 +1150,10 @@ async fn dispatch_secret(
             | CommandId::Restart
             | CommandId::Close
             | CommandId::Rename
+            | CommandId::Reap
+            | CommandId::LaneStop
+            | CommandId::LaneReap
+            | CommandId::HistoryResume
             | CommandId::Auto
             | CommandId::Release
             | CommandId::HistoryForget
@@ -1234,7 +1238,15 @@ async fn dispatch_secret(
     }
     if matches!(
         invocation.command,
-        CommandId::Rename | CommandId::Auto | CommandId::Release | CommandId::HistoryForget
+        CommandId::Rename
+            | CommandId::Auto
+            | CommandId::Release
+            | CommandId::HistoryForget
+            | CommandId::HistoryResume
+            | CommandId::Reap
+            | CommandId::LaneLs
+            | CommandId::LaneStop
+            | CommandId::LaneReap
     ) {
         return session_cmds::dispatch(service, caller, invocation, key).await;
     }
