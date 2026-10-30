@@ -496,24 +496,6 @@ async fn connection(mut stream: UnixStream, service: Arc<Service>) -> io::Result
             secret_input,
         } => {
             let command = invocation.command.wire();
-            if secret_input.is_some() && bridge::is_remote(&service, &invocation) {
-                let envelope = Envelope::failure(
-                    command,
-                    &service.host,
-                    ErrorRecord::not_implemented("delegated provider secret input"),
-                );
-                wire::send(
-                    &mut stream,
-                    Message::Reply {
-                        id,
-                        exit: envelope.exit_code(),
-                        envelope,
-                        operation_id: None,
-                    },
-                )
-                .await?;
-                return Ok(());
-            }
             if timeout_ms > 0
                 && timeout_ms <= 30000
                 && generation == service.generation
@@ -522,6 +504,7 @@ async fn connection(mut stream: UnixStream, service: Arc<Service>) -> io::Result
                     &mut caller,
                     &invocation,
                     request_key.clone(),
+                    secret_input.as_ref(),
                     &id,
                     &mut stream,
                 )

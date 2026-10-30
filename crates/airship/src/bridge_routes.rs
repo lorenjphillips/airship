@@ -13,7 +13,7 @@ pub(super) async fn resolve(
         )
     {
         revalidate(service, caller, invocation).await?;
-        return super::placement::select(service, caller, invocation).await;
+        return super::super::placement::select(service, caller, invocation).await;
     }
     let spec = catalog::COMMANDS
         .iter()

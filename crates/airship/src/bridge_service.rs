@@ -121,14 +121,34 @@ pub(super) async fn inbound(stream: UnixStream, service: Arc<Service>) -> io::Re
         let invocation = &delegated.invocation;
         let result = match admit_target(&service, delegated).await {
             Ok(invocation) => {
-                dispatch(
-                    &service,
-                    &mut caller,
-                    &invocation,
-                    Some(delegated.request_key.clone()),
-                    delegated.body.as_deref(),
-                )
-                .await
+                let provider = matches!(
+                    invocation.command,
+                    CommandId::ProvidersAdd | CommandId::ProvidersKey
+                );
+                let secret = if provider {
+                    transport::provider_input::decode(&invocation, delegated.body.as_deref())
+                        .map_err(failure)
+                } else {
+                    Ok(None)
+                };
+                match secret {
+                    Ok(secret) => {
+                        dispatch_secret(
+                            &service,
+                            &mut caller,
+                            &invocation,
+                            Some(delegated.request_key.clone()),
+                            if provider {
+                                None
+                            } else {
+                                delegated.body.as_deref()
+                            },
+                            secret,
+                        )
+                        .await
+                    }
+                    Err(failure) => Err(failure),
+                }
             }
             Err(failure) => Err(failure),
         };
@@ -414,15 +434,12 @@ fn selection(service: &Service, invocation: &Invocation) -> String {
         .into()
 }
 
-pub(super) fn is_remote(service: &Service, invocation: &Invocation) -> bool {
-    selection(service, invocation) != service.host
-}
-
 pub(super) async fn route(
     service: &Arc<Service>,
     caller: &mut VerifiedCaller,
     invocation: &Invocation,
     key: Option<airship_protocol::ipc::RequestKey>,
+    secret_input: Option<&airship_protocol::ipc::SecretInput>,
     id: &str,
     stream: &mut UnixStream,
 ) -> io::Result<bool> {
@@ -456,7 +473,15 @@ pub(super) async fn route(
     }
     if host == service.host {
         if automatic {
-            let result = dispatch(service, caller, &invocation, key, None).await;
+            let result = dispatch_secret(
+                service,
+                caller,
+                &invocation,
+                key,
+                None,
+                secret_input.cloned(),
+            )
+            .await;
             finish(
                 service,
                 result,
@@ -474,13 +499,20 @@ pub(super) async fn route(
         if host != "all" && !Config::load(&service.home)?.hosts.contains(&host) {
             return Err(error("host_not_found", "host is absent from the inventory"));
         }
+        let body = transport::provider_input::encode(&invocation, secret_input).map_err(failure)?;
+        if host == "all" && body.is_some() {
+            return Err(error(
+                "bad_args",
+                "provider secret input requires one explicit host",
+            ));
+        }
         let key = key.ok_or_else(|| error("invalid_value", "forwarding requires request key"))?;
         let (tx, mut rx) = tokio::sync::mpsc::channel(8);
         let request = async {
             if host == "all" {
                 return fanout(service, caller, &invocation, key, tx).await;
             }
-            match forward(service, caller, invocation.clone(), key, &host, None, tx).await? {
+            match forward(service, caller, invocation.clone(), key, &host, body, tx).await? {
                 Message::Reply { envelope, .. } => Ok(envelope),
                 _ => Err(error("delegation_invalid", "invalid remote reply")),
             }

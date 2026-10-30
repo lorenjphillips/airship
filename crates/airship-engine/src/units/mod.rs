@@ -305,7 +305,8 @@ impl Request {
         match self {
             Self::Session(request) => request.changes_state(),
             Self::Runner(request) => request.changes_state(),
-            Self::Read
+            Self::Capacity
+            | Self::Read
             | Self::ReadStopEvidence { .. }
             | Self::VerificationRoots
             | Self::Replay { .. }
@@ -323,7 +324,7 @@ impl Request {
                     + serde_json::to_vec(&request.spec)?.len()
                     + 4096
             }
-            Self::Read | Self::VerificationRoots | Self::ExpireAccepted => 0,
+            Self::Capacity | Self::Read | Self::VerificationRoots | Self::ExpireAccepted => 0,
             Self::ReadStopEvidence { launch } => launch.len(),
             Self::StopEvidence { launch, evidence } => {
                 launch.len() + serde_json::to_vec(evidence)?.len()

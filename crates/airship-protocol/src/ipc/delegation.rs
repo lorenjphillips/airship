@@ -108,7 +108,7 @@ pub struct TargetScope {
     pub unit: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DelegatedRequest {
     pub binding: ChannelBinding,
@@ -123,6 +123,24 @@ pub struct DelegatedRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
     pub request_hash: String,
+}
+
+impl std::fmt::Debug for DelegatedRequest {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("DelegatedRequest")
+            .field("binding", &self.binding)
+            .field("sequence", &self.sequence)
+            .field("scope", &self.scope)
+            .field("remaining_ms", &self.remaining_ms)
+            .field("hop_count", &self.hop_count)
+            .field("caller", &self.caller)
+            .field("request_key", &self.request_key)
+            .field("invocation", &self.invocation)
+            .field("body", &self.body.as_ref().map(|_| "[redacted]"))
+            .field("request_hash", &self.request_hash)
+            .finish()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

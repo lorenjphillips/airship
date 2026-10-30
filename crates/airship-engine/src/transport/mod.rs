@@ -2,6 +2,7 @@ mod channel;
 mod identity;
 pub mod inventory;
 pub mod move_scope;
+pub mod provider_input;
 pub mod ssh;
 mod trust;
 

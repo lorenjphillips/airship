@@ -504,6 +504,16 @@ pub fn request_hash(request: &DelegatedRequest) -> Result<String> {
         &request.invocation,
     );
     let bytes = match &request.body {
+        Some(body)
+            if matches!(
+                request.invocation.command,
+                airship_protocol::CommandId::ProvidersAdd
+                    | airship_protocol::CommandId::ProvidersKey
+            ) =>
+        {
+            super::provider_input::decode(&request.invocation, Some(body))?;
+            serde_json::to_vec(&(3u8, &payload, "secret_input"))
+        }
         Some(body) => serde_json::to_vec(&(2u8, &payload, body)),
         None => serde_json::to_vec(&payload),
     }
