@@ -1498,13 +1498,13 @@ response bodies and credential-store diagnostics are never returned.
 
 The internal provider executor validates the unit identity and launch id, exact saved runtime argv and provider before reading a key. Runner steps additionally name an unfinished saved exec key. Arbitrary commands, another provider, stale launches and completed steps are refused. Provider key dry runs never consume or forward stdin.
 
-Runtime login checks execute through the running managed tmux server's `run-shell`, preserving
-its service bootstrap and environment (including native credential-store access). With no managed
-server they use the calling context; probes never start a server. Failure in a running server's
+Native runtime login checks execute in a bounded scratch pane on the running managed tmux server, preserving
+its service bootstrap and environment (including native credential-store access). A managed
+server is required; probes never start a server or fall back to the calling shell. Failure in a running server's
 context yields unknown, without shell fallback. Doctor's `runtime.<name>.login` check always probes
 fresh in the same context. Explicit sign-in starts a new authentication even if an earlier check
 reported signed in; an already active attempt remains idempotent. The sign-in worker uses the
-managed context too, without creating a pane or logging native authentication output.
+managed context too, in a service-owned scratch pane without logging native authentication output.
 
 Transcript notices use human lifecycle labels. Empty Claude stop-hook summaries are omitted;
 human hook reasons remain. Compaction, local commands, session starts, API errors and Codex

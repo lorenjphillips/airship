@@ -1114,6 +1114,8 @@ async fn dispatch_secret(
             | CommandId::ProvidersRm
             | CommandId::ModelsUse
             | CommandId::ModelsCtx
+            | CommandId::RuntimesSignIn
+            | CommandId::InternalSignIn
             | CommandId::Send
             | CommandId::QueueEdit
             | CommandId::QueueCancel
@@ -1200,6 +1202,12 @@ async fn dispatch_secret(
         CommandId::ModelsUse | CommandId::ModelsCtx
     ) {
         return runtime_cmds::model_write(service, caller, invocation, key).await;
+    }
+    if matches!(
+        invocation.command,
+        CommandId::RuntimesSignInStatus | CommandId::RuntimesSignIn | CommandId::InternalSignIn
+    ) {
+        return runtime_cmds::sign_in(service, caller, invocation, key).await;
     }
     if matches!(
         invocation.command,

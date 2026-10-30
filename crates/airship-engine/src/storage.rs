@@ -393,6 +393,7 @@ fn list_operations(
 }
 
 pub enum DbRequest {
+    SignIn(crate::runtimes::signin::Request),
     RuntimeCache(crate::runtimes::roster::CacheRequest),
     Providers(crate::runtimes::providers::Request),
     Install(crate::install::Request),
@@ -430,6 +431,9 @@ pub enum DbRequest {
 }
 
 pub enum DbReply {
+    SignIn(
+        std::result::Result<crate::runtimes::signin::Reply, airship_protocol::public::ErrorRecord>,
+    ),
     RuntimeCache(Option<serde_json::Value>),
     Providers(
         std::result::Result<
@@ -545,6 +549,7 @@ impl RequestCharge {
         };
         let bytes = 1024
             + match request {
+                DbRequest::SignIn(request) => crate::runtimes::signin::bytes(request)?,
                 DbRequest::RuntimeCache(request) => crate::runtimes::roster::cache_bytes(request)?,
                 DbRequest::Providers(request) => crate::runtimes::providers::bytes(request)?,
                 DbRequest::Install(request) => request.bytes()?,
@@ -988,6 +993,7 @@ impl Database {
         transaction.execute_batch(crate::config::identity::SCHEMA)?;
         transaction.execute_batch(crate::runtimes::providers::SCHEMA)?;
         transaction.execute_batch(crate::runtimes::roster::CACHE_SCHEMA)?;
+        transaction.execute_batch(crate::runtimes::signin::SCHEMA)?;
         transaction.execute_batch(crate::install::SCHEMA)?;
         transaction.execute_batch(crate::install::uninstall::SCHEMA)?;
         transaction.execute_batch(crate::moves::store::SCHEMA)?;
@@ -1113,6 +1119,20 @@ impl Database {
         let reader = &self.readers[self.reader_index];
         self.reader_index = (self.reader_index + 1) % self.readers.len();
         match request {
+            DbRequest::SignIn(request) => {
+                let result = (|| {
+                    self.reconcile_commit()?;
+                    self.checkpoint_if_due(4 * 1024 * 1024)?;
+                    crate::runtimes::signin::apply(&mut self.connection, request, self.clock.now())
+                        .map(DbReply::SignIn)
+                })();
+                if result.is_ok() {
+                    for subscriber in self.subscribers.iter().filter_map(Weak::upgrade) {
+                        subscriber.invalidate();
+                    }
+                }
+                reply.send(result);
+            }
             DbRequest::RuntimeCache(request) => {
                 let result = (|| {
                     self.reconcile_commit()?;

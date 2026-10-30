@@ -864,6 +864,7 @@ impl OwnedPane {
         &self.pane
     }
 }
-pub(crate) fn stop_helper_process(identity: &ProcessIdentity) -> io::Result<()> {
-    process_stop::stop_tree(identity, Duration::from_millis(500))
+
+pub(crate) fn stop_helper_children(identity: &ProcessIdentity) -> io::Result<()> {
+    process_stop::helper_children(identity)
 }

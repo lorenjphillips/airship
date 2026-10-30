@@ -85,6 +85,7 @@ pub struct Helper {
     stream: UnixStream,
     socket: PathBuf,
     received: usize,
+    buffer: Vec<u8>,
     limit: usize,
     deadline: Instant,
     _permit: tokio::sync::OwnedSemaphorePermit,
@@ -145,6 +146,7 @@ impl Helper {
                 stream,
                 socket,
                 received: 0,
+                buffer: Vec::new(),
                 limit: 1,
                 deadline: Instant::now() + Duration::from_secs(5),
                 _permit: permit,
@@ -172,20 +174,43 @@ impl Helper {
         send(&mut self.stream, spec).await
     }
     pub async fn next(&mut self) -> io::Result<Event> {
-        let remaining = self.deadline.saturating_duration_since(Instant::now());
-        let event: Event = tokio::time::timeout(remaining, receive(&mut self.stream))
-            .await
-            .map_err(|_| invalid())??;
-        if let Event::Output { stdout, stderr } = &event {
-            self.received = self
-                .received
-                .saturating_add(stdout.len())
-                .saturating_add(stderr.len());
-            if self.received > self.limit {
+        loop {
+            if self.buffer.len() >= 4 {
+                let size = u32::from_be_bytes([
+                    self.buffer[0],
+                    self.buffer[1],
+                    self.buffer[2],
+                    self.buffer[3],
+                ]) as usize;
+                if size == 0 || size > FRAME_LIMIT {
+                    return Err(invalid());
+                }
+                if self.buffer.len() >= size + 4 {
+                    let event: Event =
+                        serde_json::from_slice(&self.buffer[4..size + 4]).map_err(|_| invalid())?;
+                    self.buffer.drain(..size + 4);
+                    if let Event::Output { stdout, stderr } = &event {
+                        self.received = self
+                            .received
+                            .saturating_add(stdout.len())
+                            .saturating_add(stderr.len());
+                        if self.received > self.limit {
+                            return Err(invalid());
+                        }
+                    }
+                    return Ok(event);
+                }
+            }
+            let mut bytes = [0; 8192];
+            let remaining = self.deadline.saturating_duration_since(Instant::now());
+            let size = tokio::time::timeout(remaining, self.stream.read(&mut bytes))
+                .await
+                .map_err(|_| invalid())??;
+            if size == 0 {
                 return Err(invalid());
             }
+            self.buffer.extend_from_slice(&bytes[..size]);
         }
-        Ok(event)
     }
     pub async fn code(&mut self, text: String) -> io::Result<()> {
         if text.is_empty() || text.len() > 8192 || text.chars().any(char::is_control) {
@@ -340,6 +365,7 @@ pub async fn helper(socket: &Path, nonce: &str) -> io::Result<()> {
         let _ = tokio::time::timeout(Duration::from_secs(5), receive::<Input>(&mut stream)).await;
         return Ok(());
     }
+    let helper_identity = NativeProcessInspector.inspect(std::process::id())?.identity;
     let mut command = if spec.terminal {
         let line = format!(
             "stty -echo; exec {}",
@@ -360,6 +386,10 @@ pub async fn helper(socket: &Path, nonce: &str) -> io::Result<()> {
         command.args(&spec.argv[1..]);
         command
     };
+    {
+        use std::os::unix::process::CommandExt;
+        command.as_std_mut().process_group(0);
+    }
     command
         .current_dir(&spec.cwd)
         .envs(&spec.environment)
@@ -391,10 +421,6 @@ pub async fn helper(socket: &Path, nonce: &str) -> io::Result<()> {
         }
         Err(error) => return Err(error),
     };
-    let identity = NativeProcessInspector
-        .inspect(child.id().ok_or_else(invalid)?)
-        .ok()
-        .map(|process| process.identity);
     let mut stdin = child.stdin.take();
     let (tx, mut rx) = mpsc::channel(8);
     for (stdout, pipe) in [
@@ -473,13 +499,10 @@ pub async fn helper(socket: &Path, nonce: &str) -> io::Result<()> {
                     }
                 }
                 _ => {
-                    if let Some(identity) = &identity {
-                        let identity = identity.clone();
-                        let _ = tokio::task::spawn_blocking(move || {
-                            super::tmux::stop_helper_process(&identity)
-                        })
-                        .await;
-                    }
+                    let own = helper_identity.clone();
+                    tokio::task::spawn_blocking(move || super::tmux::stop_helper_children(&own))
+                        .await
+                        .map_err(|_| invalid())??;
                     let _ = child.kill().await;
                     let _ = child.wait().await;
                     return Err(invalid());
@@ -522,11 +545,10 @@ pub async fn helper(socket: &Path, nonce: &str) -> io::Result<()> {
         }
     };
     if outcome.1 {
-        if let Some(identity) = identity {
-            let _ =
-                tokio::task::spawn_blocking(move || super::tmux::stop_helper_process(&identity))
-                    .await;
-        }
+        let own = helper_identity.clone();
+        tokio::task::spawn_blocking(move || super::tmux::stop_helper_children(&own))
+            .await
+            .map_err(|_| invalid())??;
         let _ = child.kill().await;
         let _ = child.wait().await;
     }
@@ -539,6 +561,9 @@ pub async fn helper(socket: &Path, nonce: &str) -> io::Result<()> {
     )
     .await?;
     let _ = tokio::time::timeout(Duration::from_secs(5), input_rx.recv()).await;
+    tokio::task::spawn_blocking(move || super::tmux::stop_helper_children(&helper_identity))
+        .await
+        .map_err(|_| invalid())??;
     Ok(())
 }
 

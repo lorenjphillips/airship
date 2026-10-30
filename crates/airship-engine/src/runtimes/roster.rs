@@ -402,6 +402,7 @@ pub(crate) fn cache(
                 })
                 .map(|(_, value, _)| serde_json::from_str(&value).map_err(Into::into))
                 .transpose()
+                .map(|value: Option<Value>| value.filter(|value| !value.is_null()))
         }
         CacheRequest::Put { key, version, data } => {
             let count: u64 =
@@ -428,7 +429,7 @@ pub fn native_argv(adapter: super::ReadAdapter, kind: &str) -> Vec<String> {
         "login-help" => &["login", "--help"],
         "roster" => &["debug", "models"],
         "status" => super::signin::status_args(adapter),
-        _ => &[],
+        _ => return Vec::new(),
     };
     std::iter::once(name)
         .chain(args.iter().copied())

@@ -593,3 +593,49 @@ mod tests {
         outcome
     }
 }
+
+pub(crate) fn helper_children(root: &ProcessIdentity) -> io::Result<()> {
+    if root.pid != std::process::id() || NativeProcessInspector.inspect(root.pid)?.identity != *root
+    {
+        return Err(changed());
+    }
+    let mut known = Vec::new();
+    let mut groups = vec![pid(root.pid)?];
+    let started = Instant::now();
+    let mut empty = 0;
+    for _ in 0..256 {
+        let members = scan(root, &mut known, &mut groups)?
+            .into_iter()
+            .filter(|member| member.identity.pid != root.pid)
+            .collect::<Vec<_>>();
+        if members
+            .iter()
+            .any(|member| member.group.as_raw() as u32 == root.pid)
+        {
+            return Err(changed());
+        }
+        if members.is_empty() {
+            empty += 1;
+            if empty == 2 {
+                return Ok(());
+            }
+        } else {
+            empty = 0;
+        }
+        if started.elapsed() > Duration::from_secs(2) {
+            break;
+        }
+        let kill = started.elapsed() >= Duration::from_millis(500);
+        #[cfg(target_os = "linux")]
+        for member in members.iter().rev() {
+            signal_member(member, kill)?;
+        }
+        #[cfg(target_os = "macos")]
+        signal_members(&members, &known, kill)?;
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    Err(io::Error::new(
+        io::ErrorKind::TimedOut,
+        "helper child stop not confirmed",
+    ))
+}

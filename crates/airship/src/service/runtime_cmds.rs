@@ -975,3 +975,429 @@ pub async fn runtime_reads(service: &Service, invocation: &Invocation) -> Dispat
     }
     Ok((json!({"hosts":[{"id":service.host,"runtimes":rows}]}), None))
 }
+
+use airship_engine::runtimes::signin;
+enum SignInInput {
+    Code(String),
+    Cancel,
+}
+fn sign_in_workers()
+-> &'static tokio::sync::Mutex<BTreeMap<String, tokio::sync::mpsc::Sender<SignInInput>>> {
+    static WORKERS: std::sync::OnceLock<
+        tokio::sync::Mutex<BTreeMap<String, tokio::sync::mpsc::Sender<SignInInput>>>,
+    > = std::sync::OnceLock::new();
+    WORKERS.get_or_init(|| tokio::sync::Mutex::new(BTreeMap::new()))
+}
+async fn sign_in_request(
+    writer: &Writer,
+    request: signin::Request,
+) -> Result<signin::Reply, ErrorRecord> {
+    match writer
+        .submit(DbRequest::SignIn(request))
+        .await
+        .map_err(storage_error)?
+    {
+        DbReply::SignIn(reply) => reply,
+        _ => Err(error("internal", "unexpected sign-in writer reply")),
+    }
+}
+async fn current_attempt(
+    writer: &Writer,
+    runtime: &str,
+) -> Result<Option<signin::Attempt>, ErrorRecord> {
+    match sign_in_request(writer, signin::Request::Read(runtime.into())).await? {
+        signin::Reply::Attempt(attempt) => Ok(attempt),
+        _ => Err(error("internal", "unexpected sign-in attempt reply")),
+    }
+}
+struct SignInJob {
+    writer: Arc<Writer>,
+    server: airship_engine::host::tmux::ManagedServer,
+    paths: Paths,
+    executable: PathBuf,
+    adapter: ReadAdapter,
+    runtime: String,
+    attempt: signin::Attempt,
+    argv: Vec<String>,
+}
+impl SignInJob {
+    async fn run(
+        &self,
+        mut input: tokio::sync::mpsc::Receiver<SignInInput>,
+    ) -> Result<(), ErrorRecord> {
+        use airship_engine::host::probe::{Event, Helper, Spec};
+        let mut helper = Helper::open(self.server.clone(), &self.paths, &self.executable)
+            .await
+            .map_err(|_| {
+                error(
+                    "sign_in_unsupported",
+                    "managed sign-in context is unavailable",
+                )
+            })?;
+        let root = storage::LaunchRoot::from_managed(
+            &ManagedRoot {
+                process: helper.process().clone(),
+                unit_id: self.attempt.id.clone(),
+                launch_id: self.attempt.id.clone(),
+                restrictions: Default::default(),
+                known_descendants: Vec::new(),
+            },
+            0,
+            now(),
+        );
+        let claimed = sign_in_request(
+            &self.writer,
+            signin::Request::Claim {
+                runtime: self.runtime.clone(),
+                attempt: self.attempt.id.clone(),
+                helper: root,
+                pane: helper.pane().into(),
+            },
+        )
+        .await;
+        if claimed.is_err() {
+            let _ = helper.finish().await;
+            return claimed.map(|_| ());
+        }
+        let spec = Spec {
+            argv: self.argv.clone(),
+            cwd: self.paths.home().to_owned(),
+            environment: BTreeMap::from([("BROWSER".into(), "/usr/bin/true".into())]),
+            timeout_ms: self
+                .attempt
+                .expires_at
+                .saturating_sub(now())
+                .saturating_mul(1000)
+                .clamp(1, 600000),
+            byte_limit: 65536,
+            terminal: true,
+            read_environment: Vec::new(),
+        };
+        let outcome = async {
+            helper
+                .begin(&spec)
+                .await
+                .map_err(|_| error("sign_in_changed", "native sign-in helper failed"))?;
+            let mut output = Vec::new();
+            let mut progress = signin::Progress::default();
+            loop {
+                while let Ok(control) = input.try_recv() {
+                    match control {
+                        SignInInput::Code(code) => helper.code(code).await.map_err(|_| {
+                            error("sign_in_changed", "native sign-in input outcome is unknown")
+                        })?,
+                        SignInInput::Cancel => helper.cancel().await.map_err(|_| {
+                            error(
+                                "sign_in_changed",
+                                "native sign-in cancellation is unconfirmed",
+                            )
+                        })?,
+                    }
+                }
+                match tokio::time::timeout(Duration::from_millis(100), helper.next()).await {
+                    Err(_) => continue,
+                    Ok(Err(_)) => {
+                        return Err(error(
+                            "sign_in_changed",
+                            "native sign-in helper ended without a completion receipt",
+                        ));
+                    }
+                    Ok(Ok(Event::Output { stdout, stderr })) => {
+                        output.extend(stdout);
+                        output.extend(stderr);
+                        let parsed = signin::progress(self.adapter, &output);
+                        if parsed != progress && parsed.url.is_some() {
+                            progress = parsed.clone();
+                            sign_in_request(
+                                &self.writer,
+                                signin::Request::Progress {
+                                    runtime: self.runtime.clone(),
+                                    attempt: self.attempt.id.clone(),
+                                    progress: parsed,
+                                },
+                            )
+                            .await?;
+                        }
+                    }
+                    Ok(Ok(Event::Complete { exit, timed_out })) => {
+                        return Ok(exit == Some(0) && !timed_out);
+                    }
+                }
+            }
+        }
+        .await;
+        let cleaned = helper.finish().await.is_ok();
+        let current = current_attempt(&self.writer, &self.runtime).await?;
+        let cancelling = current
+            .as_ref()
+            .is_some_and(|attempt| attempt.id == self.attempt.id && attempt.cancel_requested);
+        let state = if cancelling && cleaned {
+            "cancelled"
+        } else if now() >= self.attempt.expires_at {
+            "expired"
+        } else if matches!(outcome, Ok(true)) && cleaned {
+            let spec = Spec {
+                argv: roster::native_argv(self.adapter, "status"),
+                cwd: self.paths.home().to_owned(),
+                environment: BTreeMap::new(),
+                timeout_ms: 8000,
+                byte_limit: 65536,
+                terminal: false,
+                read_environment: Vec::new(),
+            };
+            let signed_in = airship_engine::host::probe::run(
+                self.server.clone(),
+                &self.paths,
+                &self.executable,
+                spec,
+            )
+            .await
+            .ok()
+            .and_then(|output| {
+                signin::status(self.adapter, output.exit, &output.stdout, &output.stderr)
+            });
+            if signed_in == Some(true) {
+                "signed_in"
+            } else {
+                "failed"
+            }
+        } else {
+            "failed"
+        };
+        sign_in_request(
+            &self.writer,
+            signin::Request::Complete {
+                runtime: self.runtime.clone(),
+                attempt: self.attempt.id.clone(),
+                state: state.into(),
+            },
+        )
+        .await?;
+        if state == "signed_in" {
+            runtime_cache_writer(&self.writer, format!("tools:{}", self.runtime)).await?;
+        }
+        Ok(())
+    }
+}
+async fn runtime_cache_writer(writer: &Writer, key: String) -> Result<(), ErrorRecord> {
+    writer
+        .submit(DbRequest::RuntimeCache(roster::CacheRequest::Put {
+            key,
+            version: String::new(),
+            data: Value::Null,
+        }))
+        .await
+        .map_err(storage_error)?;
+    Ok(())
+}
+async fn launch_sign_in(
+    service: &Service,
+    adapter: ReadAdapter,
+    attempt: signin::Attempt,
+    argv: Vec<String>,
+) -> Result<(), ErrorRecord> {
+    let (launcher, executable) = probe_context(service)?;
+    let worker_key = format!("{}:{}", service.generation, attempt.id);
+    let (tx, rx) = tokio::sync::mpsc::channel(1);
+    let mut workers = sign_in_workers().lock().await;
+    if workers.contains_key(&worker_key) {
+        return Ok(());
+    }
+    workers.insert(worker_key.clone(), tx);
+    drop(workers);
+    let job = SignInJob {
+        writer: service.writer.clone(),
+        server: launcher.server.clone(),
+        paths: launcher.paths.clone(),
+        executable,
+        adapter,
+        runtime: attempt.runtime.clone(),
+        attempt,
+        argv,
+    };
+    let mut jobs = service.jobs.lock().await;
+    while jobs.try_join_next().is_some() {}
+    jobs.spawn(async move {
+        if job.run(rx).await.is_err() {
+            let _ = sign_in_request(
+                &job.writer,
+                signin::Request::Complete {
+                    runtime: job.runtime.clone(),
+                    attempt: job.attempt.id.clone(),
+                    state: "failed".into(),
+                },
+            )
+            .await;
+        }
+        sign_in_workers().lock().await.remove(&worker_key);
+    });
+    Ok(())
+}
+pub async fn sign_in(
+    service: &Service,
+    caller: &VerifiedCaller,
+    invocation: &Invocation,
+    key: Option<airship_protocol::ipc::RequestKey>,
+) -> DispatchResult {
+    let runtime = text(invocation, "runtime");
+    let context = service
+        .units
+        .as_ref()
+        .ok_or_else(|| error("internal", "runtime context is unavailable"))?;
+    let adapter = *context
+        .read_adapters
+        .get(runtime)
+        .ok_or_else(|| error("runtime_not_installed", "runtime is unavailable"))?;
+    if invocation.command == CommandId::RuntimesSignInStatus {
+        let tools = runtime_tools(service, runtime, adapter, true).await?;
+        let installed = tools["installed"] == true;
+        let logged_in = tools["logged_in"].as_bool();
+        return Ok((
+            if let Some(attempt) = current_attempt(&service.writer, runtime).await? {
+                attempt.public(installed, logged_in)
+            } else {
+                json!({"runtime":runtime,"installed":installed,"logged_in":logged_in,"state":if !installed{"not_installed"}else if logged_in==Some(true){"signed_in"}else if logged_in==Some(false){"signed_out"}else{"unknown"},"attempt":null,"expires_at":null,"url":null,"device_code":null,"manual_code":false,"input_required":false})
+            },
+            None,
+        ));
+    }
+    caller
+        .require_verified()
+        .map_err(|failure| error(failure.code(), failure.to_string()))?;
+    if caller.restrictions().read_only {
+        return Err(error(
+            "operator_only",
+            "read-only callers cannot start sign-in",
+        ));
+    }
+    if invocation.command == CommandId::InternalSignIn {
+        external(caller)?;
+    }
+    if flag(invocation, "dry_run") {
+        return Ok((json!({"runtime":runtime,"dry_run":true}), None));
+    }
+    let code = invocation.arguments.get("code").and_then(Value::as_str);
+    let cancel = flag(invocation, "cancel");
+    let attempt_id = text(invocation, "attempt");
+    if code.is_some() || cancel {
+        if attempt_id.is_empty() {
+            return Err(error("bad_args", "sign-in input requires --attempt"));
+        }
+        if code.is_some_and(|code| {
+            code.is_empty() || code.len() > 8192 || code.chars().any(char::is_control)
+        }) {
+            return Err(error("bad_args", "invalid sign-in code"));
+        }
+        let request = if cancel {
+            signin::Request::Cancel {
+                runtime: runtime.into(),
+                attempt: attempt_id.into(),
+            }
+        } else {
+            signin::Request::Submit {
+                runtime: runtime.into(),
+                attempt: attempt_id.into(),
+            }
+        };
+        let signin::Reply::Attempt(Some(attempt)) =
+            sign_in_request(&service.writer, request).await?
+        else {
+            return Err(error("sign_in_changed", "sign-in attempt changed"));
+        };
+        let worker_key = format!("{}:{}", service.generation, attempt.id);
+        let sender = sign_in_workers().lock().await.get(&worker_key).cloned();
+        if let Some(sender) = sender {
+            sender
+                .try_send(if cancel {
+                    SignInInput::Cancel
+                } else {
+                    SignInInput::Code(code.unwrap_or_default().into())
+                })
+                .map_err(|_| {
+                    error(
+                        "sign_in_changed",
+                        "sign-in input delivery is unconfirmed; inspect status",
+                    )
+                })?;
+        } else if cancel {
+            let process = attempt
+                .helper
+                .as_ref()
+                .map(storage::LaunchRoot::managed)
+                .transpose()
+                .map_err(storage_error)?
+                .map(|root| root.process);
+            if let Some(process) = process {
+                context
+                    .launcher
+                    .server
+                    .on_blocking_pool(move |server| server.confirm_stopped_tree(&process))
+                    .await
+                    .map_err(|_| error("sign_in_changed", "sign-in cancellation is unconfirmed"))?;
+            }
+            sign_in_request(
+                &service.writer,
+                signin::Request::Complete {
+                    runtime: runtime.into(),
+                    attempt: attempt.id.clone(),
+                    state: "cancelled".into(),
+                },
+            )
+            .await?;
+        } else {
+            return Err(error(
+                "sign_in_changed",
+                "sign-in helper is unavailable; submission will not replay",
+            ));
+        }
+        return Ok((attempt.public(true, None), None));
+    }
+    let tools = runtime_tools(service, runtime, adapter, false).await?;
+    if tools["installed"] != true {
+        return Err(error("runtime_not_installed", "runtime is not installed"));
+    }
+    let device_auth = if roster::has_native_roster(adapter) {
+        let output = native_probe(service, adapter, "login-help", None).await?;
+        output.exit == Some(0) && signin::device_auth_supported(&output.stdout)
+    } else {
+        false
+    };
+    let argv = signin::login_argv(adapter, device_auth)?;
+    if invocation.command == CommandId::InternalSignIn {
+        let attempt = current_attempt(&service.writer, runtime)
+            .await?
+            .filter(|attempt| attempt.id == attempt_id && attempt.active())
+            .ok_or_else(|| error("sign_in_changed", "sign-in attempt changed"))?;
+        if attempt.helper.is_none() {
+            launch_sign_in(service, adapter, attempt.clone(), argv).await?;
+        }
+        return Ok((attempt.public(true, None), None));
+    }
+    if !attempt_id.is_empty() {
+        return Err(error("bad_args", "--attempt requires --code or --cancel"));
+    }
+    let key = key.ok_or_else(|| error("bad_args", "sign-in requires a request key"))?;
+    let authorization = Authorization::for_caller(caller, false, None)
+        .map_err(storage_error)?
+        .at_policy(framework::policy(service).await?);
+    let signin::Reply::Began { attempt, created } = sign_in_request(
+        &service.writer,
+        signin::Request::Begin {
+            authorization,
+            generation: service.generation.clone(),
+            key: RequestKey {
+                random: key.random,
+                issued_at: key.issued_at,
+            },
+            runtime: runtime.into(),
+        },
+    )
+    .await?
+    else {
+        return Err(error("internal", "unexpected sign-in begin reply"));
+    };
+    if created {
+        launch_sign_in(service, adapter, attempt.clone(), argv).await?;
+    }
+    Ok((attempt.public(true, None), None))
+}

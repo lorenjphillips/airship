@@ -784,15 +784,15 @@ remotely. A CLI without this support refuses with terminal guidance, without fal
 an account/key flow that Airship would need to manage.
 
 The runtime setup adapter and durable service job own the shared sign-in attempt lifecycle and bounded owned helper. One attempt per
-runtime per host is recorded through `store` at `paths.sign_in_file(runtime)`. Each helper
+runtime per host is recorded in the service writer’s append-only `runtime_sign_in` table. Each helper
 claims its attempt once, checks its generation before updates, and ends within 10 minutes.
 Cancellation terminates the native process group; expiry/failure/cancellation clears browser
-details. Successful exit is verified with native status. `util.run_terminal_flow` owns PTY,
-private input FIFO, bounded incremental output, deadlines and child cleanup; only classified
+details. Successful exit is verified with native status. The managed helper owns PTY,
+private socket input, bounded incremental output, deadlines and child cleanup; only classified
 fields reach state/envelopes. A return code is never written to disk, echoed, or logged.
 Native tokens, API keys, credential files and account identities never enter Airship state.
 URLs are limited to official authorization endpoints and reviewed query fields; arbitrary
-native text is discarded. The FIFO is removed on completion. The helper log contains only
+native text is discarded. The private helper socket is removed on completion. The helper log contains only
 its Airship result. `stub` supplies a synthetic device flow and a boolean completion marker,
 with no credentials, runtime executable, service or tmux server.
 
