@@ -4,7 +4,7 @@ use crate::{
     install::manager::{self, Backend},
     operations::random_hex,
 };
-use rusqlite::{TransactionBehavior, params};
+use rusqlite::{OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -32,7 +32,7 @@ pub fn plan(
     tmux: &Path,
     socket: &Path,
 ) -> Result<HostPlan, ErrorRecord> {
-    let invalid = |message| crate::config::document::error("invalid_value", message);
+    let invalid = |message: &str| crate::config::document::error("invalid_value", message);
     if !user_home.is_absolute() || !tmux.is_absolute() || !socket.is_absolute() {
         return Err(invalid("hosting paths must be absolute"));
     }
