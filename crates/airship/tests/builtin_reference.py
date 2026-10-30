@@ -159,6 +159,8 @@ esac
             record = {**pr,'statusCheckRollup':checks,'reviewDecision':review}
             hook('status','status.collect',{'units':[unit,owner,{**unit,'name':'second'}]},fixtures={'open':[record]})
     hook('status','status.collect',{'units':[]})
+    for merged_at in ['9223372036854775807-01-01T00:00:00Z','2024-02-31T00:00:00Z','2024-01-01T99:00:00Z']:
+        hook('status','status.collect',{'units':[owner]},fixtures={'merged':[{**pr,'mergedAt':merged_at}]})
     for now in [1704081600.125,1704081600.9999998,0,-0.25]:
         hook('status','status.collect',{'units':[owner]},extra={'now':now})
     orchestrator = {'name':'owner','role':'orchestrator','started':1704067200,'activity':'idle','since':1704067200}

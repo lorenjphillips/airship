@@ -12,19 +12,50 @@ fn parse(value: &str) -> Option<f64> {
     let year = date.next()?.ok()?;
     let month = date.next()?.ok()?;
     let day = date.next()?.ok()?;
+    if !(1..=9999).contains(&year) || !(1..=12).contains(&month) {
+        return None;
+    }
+    let maximum_day = match month {
+        2 => {
+            if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) {
+                29
+            } else {
+                28
+            }
+        }
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    if !(1..=maximum_day).contains(&day) {
+        return None;
+    }
     let offset_at = clock
         .char_indices()
         .find(|(i, c)| *i > 0 && matches!(c, '+' | '-' | 'Z'))
         .map_or(clock.len(), |(i, _)| i);
     let (clock, zone) = clock.split_at(offset_at);
     let mut clock = clock.split(':').map(str::parse::<f64>);
-    let seconds = clock.next()?.ok()? * 3600.0 + clock.next()?.ok()? * 60.0 + clock.next()?.ok()?;
+    let hour = clock.next()?.ok()?;
+    let minute = clock.next()?.ok()?;
+    let second = clock.next()?.ok()?;
+    if !(0.0..24.0).contains(&hour)
+        || !(0.0..60.0).contains(&minute)
+        || !(0.0..60.0).contains(&second)
+    {
+        return None;
+    }
+    let seconds = hour * 3600.0 + minute * 60.0 + second;
     let offset = if zone == "Z" || zone.is_empty() {
         0.0
     } else {
         let sign = if zone.starts_with('-') { -1.0 } else { 1.0 };
         let (hours, minutes) = zone.get(1..)?.split_once(':')?;
-        sign * (hours.parse::<f64>().ok()? * 3600.0 + minutes.parse::<f64>().ok()? * 60.0)
+        let hour = hours.parse::<f64>().ok()?;
+        let minute = minutes.parse::<f64>().ok()?;
+        if !(0.0..24.0).contains(&hour) || !(0.0..60.0).contains(&minute) {
+            return None;
+        }
+        sign * (hour * 3600.0 + minute * 60.0)
     };
     let year = year - i64::from(month <= 2);
     let era = year.div_euclid(400);
