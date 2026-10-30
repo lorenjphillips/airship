@@ -173,6 +173,38 @@ pub fn resolve(platform: Platform, directories: &[PathBuf]) -> Result<Artifact, 
     Err(failure)
 }
 
+pub fn resolve_for_executable(
+    platform: Platform,
+    directories: &[PathBuf],
+    executable: &Path,
+) -> Result<Artifact, ErrorRecord> {
+    if directories.iter().any(|directory| {
+        directory
+            .join(format!("airship-{}", platform.name()))
+            .exists()
+            || directory.join("SHA256SUMS").exists()
+    }) {
+        return resolve(platform, directories);
+    }
+    let bytes = read(executable, MAX_ARTIFACT).map_err(|_| {
+        error(
+            "requirement_missing",
+            "local native executable cannot be retained",
+        )
+    })?;
+    if !platform.matches(&bytes) {
+        return Err(error(
+            "requirement_missing",
+            "local native executable does not match the target platform; stage checksummed release artifacts",
+        ));
+    }
+    Ok(Artifact {
+        sha256: hash(&bytes),
+        bytes,
+        source: executable.to_owned(),
+    })
+}
+
 pub fn artifact_directories(home: &Path, executable: &Path) -> Vec<PathBuf> {
     let mut directories = vec![home.join("artifacts")];
     if let Some(parent) = executable.parent() {
@@ -373,8 +405,9 @@ pub fn copy(
     let nonce = crate::operations::random_hex(12)
         .map_err(|_| error("internal", "deployment nonce failed"))?;
     let command = format!(
-        "set -eu; umask 077; h={home}; test ! -L \"$h\"; if [ -e \"$h\" ]; then test -d \"$h\" && test -O \"$h\"; else mkdir -m 700 \"$h\"; fi; test ! -L \"$h/bin\"; mkdir -p \"$h/bin\"; test -O \"$h/bin\"; p=\"$h/bin/.deploy-{nonce}\"; trap 'rm -f \"$p\"' EXIT HUP INT TERM; (set -C; cat > \"$p\"); if command -v shasum >/dev/null 2>&1; then sum=$(shasum -a 256 \"$p\"); else sum=$(sha256sum \"$p\"); fi; test \"${{sum%% *}}\" = {}; chmod 700 \"$p\"; mv -f \"$p\" \"$h/bin/airship\"; trap - EXIT HUP INT TERM",
-        quote(&artifact.sha256)
+        "set -eu; umask 077; h={home}; test ! -L \"$h\"; if [ -e \"$h\" ]; then test -d \"$h\" && test -O \"$h\"; else mkdir -m 700 \"$h\"; fi; test ! -L \"$h/bin\"; mkdir -p \"$h/bin\"; test -O \"$h/bin\"; if [ -f \"$h/bin/airship\" ] && [ ! -L \"$h/bin/airship\" ]; then if command -v shasum >/dev/null 2>&1; then old=$(shasum -a 256 \"$h/bin/airship\"); else old=$(sha256sum \"$h/bin/airship\"); fi; if [ \"${{old%% *}}\" = {expected} ]; then cat >/dev/null; exit 0; fi; fi; test ! -S \"$h/run/service.sock\"; test ! -e \"$h/config.json\"; test ! -e \"$h/host.json\"; test ! -e \"$h/state/control.sqlite3\"; p=\"$h/bin/.deploy-{nonce}\"; trap 'rm -f \"$p\"' EXIT HUP INT TERM; (set -C; cat > \"$p\"); if command -v shasum >/dev/null 2>&1; then sum=$(shasum -a 256 \"$p\"); else sum=$(sha256sum \"$p\"); fi; test \"${{sum%% *}}\" = {}; chmod 700 \"$p\"; mv -f \"$p\" \"$h/bin/airship\"; trap - EXIT HUP INT TERM",
+        quote(&artifact.sha256),
+        expected = quote(&artifact.sha256)
     );
     runner.run(route, &command, &artifact.bytes)?;
     Ok(())
@@ -579,4 +612,116 @@ pub fn bootstrap(
         ));
     }
     Ok(enrollment)
+}
+
+pub struct Intent {
+    pub authorization: crate::operations::Authorization,
+    pub generation: String,
+    pub key: crate::operations::RequestKey,
+    pub host: String,
+    pub alias: String,
+    pub artifact: String,
+    pub bootstrap: Bootstrap,
+}
+
+pub struct Finished {
+    pub authorization: crate::operations::Authorization,
+    pub operation: String,
+    pub result: serde_json::Value,
+    pub succeeded: bool,
+}
+
+pub(crate) fn intent(
+    connection: &mut rusqlite::Connection,
+    request: Intent,
+    now: u64,
+) -> crate::storage::Result<serde_json::Value> {
+    use crate::{
+        operations::{InspectionScope, random_hex},
+        storage::{self, db, unsigned},
+    };
+    use rusqlite::{OptionalExtension, TransactionBehavior, params};
+    if !matches!(
+        request.authorization.inspect,
+        InspectionScope::External | InspectionScope::Operator
+    ) {
+        return Err(storage::Error::Refused);
+    }
+    let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let (generation, policy): (String, u64) = tx.query_row(
+        "SELECT generation,policy_revision FROM meta WHERE singleton=1",
+        [],
+        |row| Ok((row.get(0)?, unsigned(row, 1)?)),
+    )?;
+    if generation != request.generation || policy != request.authorization.policy_revision {
+        return Err(storage::Error::RevisionChanged);
+    }
+    request.key.validate(now)?;
+    let previous: Option<(String, String, String)> = tx
+        .query_row(
+            "SELECT alias,home,bootstrap FROM host_deploy_intents WHERE host=?1",
+            [&request.host],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+    let bootstrap = if let Some((alias, home, saved)) = previous {
+        if alias != request.alias || home != request.bootstrap.home {
+            return Err(storage::Error::Refused);
+        }
+        serde_json::from_str::<Bootstrap>(&saved)?
+    } else {
+        request.bootstrap
+    };
+    let payload = serde_json::to_vec(
+        &serde_json::json!({"host":request.host,"alias":request.alias,"artifact":request.artifact,"bootstrap":bootstrap}),
+    )?;
+    let previous: Option<(String,String,String,Option<String>)> = tx.query_row("SELECT id,principal_key,payload_hash,result FROM operations WHERE generation=?1 AND request_key=?2", params![generation,request.key.random], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?))).optional()?;
+    if let Some((operation, principal, digest, result)) = previous {
+        if principal != request.authorization.principal_key || digest != hash(&payload) {
+            return Err(storage::Error::IdempotencyConflict("payload_or_principal"));
+        }
+        return Ok(
+            serde_json::json!({"operation":operation,"bootstrap":bootstrap,"result":result.map(|result|serde_json::from_str::<serde_json::Value>(&result)).transpose()?}),
+        );
+    }
+    let operation = format!("op-{}", random_hex(16)?);
+    tx.execute("INSERT INTO operations(generation,id,request_key,issued_at,principal_key,payload_hash,payload,kind,phase,outcome,revision,created_at,updated_at,policy_revision) VALUES(?1,?2,?3,?4,?5,?6,?7,'host deploy','running','unknown',1,?8,?8,?9)", params![generation,operation,request.key.random,db(request.key.issued_at)?,request.authorization.principal_key,hash(&payload),payload,db(now)?,db(policy)?])?;
+    tx.execute("INSERT INTO host_deploy_intents(host,alias,home,bootstrap) VALUES(?1,?2,?3,?4) ON CONFLICT(host) DO NOTHING",params![request.host,request.alias,bootstrap.home,serde_json::to_string(&bootstrap)?])?;
+    tx.execute("INSERT INTO events(transaction_id,kind,entity_id,revision,visibility,payload,created_at) VALUES(?1,'host.deploy_intent',?2,1,'operator',?3,?4)", params![operation,request.host,serde_json::json!({"artifact":request.artifact}).to_string(),db(now)?])?;
+    tx.commit()?;
+    Ok(serde_json::json!({"operation":operation,"bootstrap":bootstrap,"result":null}))
+}
+
+pub(crate) fn finished(
+    connection: &mut rusqlite::Connection,
+    request: Finished,
+    now: u64,
+) -> crate::storage::Result<serde_json::Value> {
+    use crate::{
+        operations::InspectionScope,
+        storage::{self, db, unsigned},
+    };
+    use rusqlite::{TransactionBehavior, params};
+    if !matches!(
+        request.authorization.inspect,
+        InspectionScope::External | InspectionScope::Operator
+    ) {
+        return Err(storage::Error::Refused);
+    }
+    let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let policy = tx.query_row(
+        "SELECT policy_revision FROM meta WHERE singleton=1",
+        [],
+        |row| unsigned(row, 0),
+    )?;
+    if policy != request.authorization.policy_revision {
+        return Err(storage::Error::RevisionChanged);
+    }
+    let changed = tx.execute("UPDATE operations SET phase=?2,outcome=CASE WHEN ?2='succeeded' THEN 'confirmed' ELSE 'unknown' END,revision=revision+1,result=?3,updated_at=?4 WHERE id=?1 AND principal_key=?5 AND kind='host deploy' AND phase='running'",params![request.operation,if request.succeeded {"succeeded"} else {"failed"},request.result.to_string(),db(now)?,request.authorization.principal_key])?;
+    if changed != 1 {
+        return Err(storage::Error::RevisionChanged);
+    }
+    tx.execute("INSERT INTO events(transaction_id,kind,entity_id,revision,visibility,payload,created_at) VALUES(?1,'host.deploy_finished',?1,2,'operator',?2,?3)",params![request.operation,serde_json::json!({"ok":request.succeeded}).to_string(),db(now)?])?;
+    tx.commit()?;
+    Ok(request.result)
 }

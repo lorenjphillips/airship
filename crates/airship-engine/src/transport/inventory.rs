@@ -24,6 +24,8 @@ pub struct PeerRecord {
 
 pub enum Request {
     InitializeIdentity,
+    DeployIntent(crate::host::deploy::Intent),
+    DeployFinished(crate::host::deploy::Finished),
     Bootstrap(crate::host::deploy::Bootstrap),
     Open,
     List,
@@ -35,6 +37,8 @@ pub enum Request {
 impl Request {
     pub(crate) fn bytes(&self) -> Result<usize> {
         let bytes = match self {
+            Self::DeployIntent(request) => serde_json::to_vec(&request.bootstrap)?.len() + 4096,
+            Self::DeployFinished(request) => serde_json::to_vec(&request.result)?.len() + 4096,
             Self::Bootstrap(document) => serde_json::to_vec(document)?.len(),
             Self::Enroll(document) | Self::Rotate(document) => serde_json::to_vec(document)?.len(),
             Self::Revoke(peer) => serde_json::to_vec(peer)?.len(),
@@ -49,6 +53,7 @@ impl Request {
 
 pub enum Reply {
     Identity(Enrollment),
+    Deployment(serde_json::Value),
     Bootstrap {
         enrollment: Enrollment,
         authorization: crate::operations::Authorization,
@@ -151,6 +156,12 @@ pub(crate) fn apply(
     request: Request,
     now: u64,
 ) -> Result<Reply> {
+    if let Request::DeployIntent(request) = request {
+        return crate::host::deploy::intent(connection, request, now).map(Reply::Deployment);
+    }
+    if let Request::DeployFinished(request) = request {
+        return crate::host::deploy::finished(connection, request, now).map(Reply::Deployment);
+    }
     if let Request::Bootstrap(payload) = request {
         return bootstrap(connection, paths, owner, runtime, payload, now);
     }
@@ -214,7 +225,7 @@ pub(crate) fn apply(
     })
 }
 
-pub(crate) const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS host_bootstrap(singleton INTEGER PRIMARY KEY CHECK(singleton=1),digest TEXT NOT NULL,content TEXT NOT NULL,phase TEXT NOT NULL); CREATE TABLE IF NOT EXISTS peer_trust(revision INTEGER PRIMARY KEY AUTOINCREMENT,host TEXT NOT NULL,home TEXT NOT NULL,generation TEXT NOT NULL,certificate BLOB NOT NULL,state TEXT NOT NULL CHECK(state IN ('active','rotated','revoked'))); CREATE INDEX IF NOT EXISTS peer_trust_identity ON peer_trust(host,home,revision);";
+pub(crate) const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS host_deploy_intents(host TEXT PRIMARY KEY,alias TEXT NOT NULL,home TEXT NOT NULL,bootstrap TEXT NOT NULL); CREATE TABLE IF NOT EXISTS host_bootstrap(singleton INTEGER PRIMARY KEY CHECK(singleton=1),digest TEXT NOT NULL,content TEXT NOT NULL,phase TEXT NOT NULL); CREATE TABLE IF NOT EXISTS peer_trust(revision INTEGER PRIMARY KEY AUTOINCREMENT,host TEXT NOT NULL,home TEXT NOT NULL,generation TEXT NOT NULL,certificate BLOB NOT NULL,state TEXT NOT NULL CHECK(state IN ('active','rotated','revoked'))); CREATE INDEX IF NOT EXISTS peer_trust_identity ON peer_trust(host,home,revision);";
 
 fn bootstrap(
     connection: &mut Connection,
@@ -275,6 +286,15 @@ fn bootstrap(
         )?;
         tx.execute("INSERT INTO events(transaction_id,kind,entity_id,revision,visibility,payload,created_at) VALUES(?1,'host.bootstrap_intent',?2,1,'operator','{}',?3)", params![crate::operations::random_hex(16)?,host,storage::db(now)?])?;
         tx.commit()?;
+    }
+    if let Some(sync) = payload.document.get("framework_sync") {
+        let sync: crate::framework::publish::Sync = serde_json::from_value(sync.clone())?;
+        crate::framework::publish::publish_sync(
+            paths,
+            owner,
+            &format!("bootstrap-{}", &digest[..16]),
+            &sync,
+        )?;
     }
     let document = serde_json::to_string_pretty(&payload.document)?;
     let path = paths.home().join("host.json");
@@ -356,4 +376,76 @@ fn bootstrap(
             inspect: crate::operations::InspectionScope::External,
         },
     })
+}
+
+pub fn existing_bootstrap(
+    home: &std::path::Path,
+    payload: &crate::host::deploy::Bootstrap,
+) -> Result<Option<Enrollment>> {
+    payload.validate(home).map_err(|_| Error::Refused)?;
+    let database = home.join("state/control.sqlite3");
+    if !database.exists() {
+        return Ok(None);
+    }
+    let metadata = std::fs::symlink_metadata(&database)?;
+    if !metadata.is_file() || metadata.file_type().is_symlink() {
+        return Err(Error::Refused);
+    }
+    let connection = Connection::open_with_flags(
+        database,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    let digest: Option<String> = connection
+        .query_row(
+            "SELECT digest FROM host_bootstrap WHERE singleton=1 AND phase='enrolled'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if digest.as_deref() != Some(crate::operations::hash(&serde_json::to_vec(payload)?).as_str()) {
+        return Err(Error::Refused);
+    }
+    let installed: bool =
+        connection.query_row("SELECT EXISTS(SELECT 1 FROM installation)", [], |row| {
+            row.get(0)
+        })?;
+    if !installed {
+        return Ok(None);
+    }
+    let endpoint = connection.query_row(
+        "SELECT host_identity,generation FROM meta WHERE singleton=1",
+        [],
+        |row| {
+            Ok(Endpoint {
+                identity: HostHome {
+                    host: row.get(0)?,
+                    home: home.to_string_lossy().into_owned(),
+                },
+                generation: row.get(1)?,
+            })
+        },
+    )?;
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
+        .open(home.join("identity/service.der"))?;
+    if !file.metadata()?.is_file() || file.metadata()?.len() > 65536 {
+        return Err(Error::Refused);
+    }
+    let mut certificate = Vec::new();
+    file.take(65537).read_to_end(&mut certificate)?;
+    if certificate.len() > 65536 {
+        return Err(Error::Refused);
+    }
+    super::identity::verify_certificate(
+        &rustls::pki_types::CertificateDer::from(certificate.clone()),
+        &endpoint.identity,
+    )
+    .map_err(|_| Error::Refused)?;
+    Ok(Some(Enrollment {
+        endpoint,
+        certificate,
+    }))
 }

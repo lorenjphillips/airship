@@ -139,7 +139,30 @@ pub(super) async fn dispatch(
 }
 
 pub fn bootstrap(home: &Path, invocation: &Invocation) -> Result<Value, ErrorRecord> {
-    let bootstrap = super::host_cmds::bootstrap_input(home, invocation)?;
+    bootstrap_inner(home, invocation, None)
+}
+
+pub fn bootstrap_enrolled(
+    home: &Path,
+    invocation: &Invocation,
+    payload: airship_engine::host::deploy::Bootstrap,
+) -> Result<Value, ErrorRecord> {
+    if let Some(enrollment) =
+        airship_engine::transport::inventory::existing_bootstrap(home, &payload)
+            .map_err(storage_error)?
+    {
+        return Ok(
+            json!({"host":payload.document["self"],"enrollment":enrollment,"unchanged":true}),
+        );
+    }
+    bootstrap_inner(home, invocation, Some(payload))
+}
+
+fn bootstrap_inner(
+    home: &Path,
+    invocation: &Invocation,
+    bootstrap: Option<airship_engine::host::deploy::Bootstrap>,
+) -> Result<Value, ErrorRecord> {
     let initial = if let Some(payload) = &bootstrap {
         payload.validate(home)?.to_owned()
     } else if home.join("state/control.sqlite3").exists() {

@@ -545,6 +545,9 @@ pub fn run(
     invocation: Invocation,
 ) -> Result<Value, ErrorRecord> {
     if invocation.command == CommandId::Init {
+        if let Some(payload) = service::host_cmds::bootstrap_input(home, &invocation)? {
+            return service::install::bootstrap_enrolled(home, &invocation, payload);
+        }
         let runtime = runtime()?;
         if runtime.block_on(connect(home)).is_ok() {
             return runtime.block_on(request(home, invocation));

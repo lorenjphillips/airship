@@ -1641,3 +1641,15 @@ their original event versions and ownership labels. Native byte offsets and chro
 positions are distinct, so multiple events emitted from one JSONL record page independently.
 Adapter continuation retains at most 128 pending tool calls and 4 MiB of tool context; exceeding
 adapter context bounds produces a coverage warning. It never launches a runtime to repair history.
+
+Native deployment resolves `airship-<platform>` (or the macOS universal artifact) with an exact,
+unique `SHA256SUMS` entry in the home `artifacts` directory, beside the executable, or in the
+source target release layout. A matching running native executable may supply local build bytes
+when no staged release/checksum inventory exists; its retained bytes are SHA-256 hashed and the
+remote copy verifies that same digest before publication. Platform headers are checked before use.
+A matching installed binary is reused. Changed binaries are refused when a native/legacy host
+installation already exists: live upgrade and offline migration remain separate operations with
+the service specification's preconditions. Deployment records intent before copying, preserves the
+original bootstrap payload for explicit retries, pins the returned target identity and applies the
+current settings/framework publication through authenticated `_host apply`. Failed transfers retain
+unknown operation outcome and are never automatically replayed.
