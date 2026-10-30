@@ -389,6 +389,7 @@ fn list_operations(
 
 pub enum DbRequest {
     ConfigWrite(crate::config::write::Request),
+    Moves(crate::moves::Request),
     Framework(crate::framework::jobs::Request),
     Observations(crate::observations::Request),
     Units(crate::units::Request),
@@ -417,6 +418,7 @@ pub enum DbRequest {
 
 pub enum DbReply {
     ConfigWritten(std::result::Result<serde_json::Value, airship_protocol::public::ErrorRecord>),
+    Moves(crate::moves::Reply),
     Framework(crate::framework::jobs::Reply),
     Observations(crate::observations::Reply),
     Units(crate::units::Reply),
@@ -512,6 +514,7 @@ impl RequestCharge {
         };
         let bytes = 1024
             + match request {
+                DbRequest::Moves(request) => request.bytes()?,
                 DbRequest::Framework(request) => request.bytes()?,
                 DbRequest::ConfigWrite(request) => crate::config::write::bytes(request)?,
                 DbRequest::Units(request) => request.bytes()?,
@@ -921,6 +924,7 @@ impl Database {
         transaction.execute_batch(SCHEMA)?;
         transaction.execute_batch(crate::units::store::SCHEMA)?;
         transaction.execute_batch(crate::config::write::SCHEMA)?;
+        transaction.execute_batch(crate::moves::store::SCHEMA)?;
         transaction.execute_batch(crate::framework::jobs::SCHEMA)?;
         transaction.execute_batch(crate::observations::store::SCHEMA)?;
         let existing: Option<(u64, String)> = transaction
@@ -1018,6 +1022,25 @@ impl Database {
         let reader = &self.readers[self.reader_index];
         self.reader_index = (self.reader_index + 1) % self.readers.len();
         match request {
+            DbRequest::Moves(request) => {
+                let changed = request.changes_state();
+                let result = (|| {
+                    self.reconcile_commit()?;
+                    self.checkpoint_if_due(4 * 1024 * 1024)?;
+                    if self.outstanding_wal_bytes.saturating_add(4 * 1024 * 1024) > 64 * 1024 * 1024
+                    {
+                        return Err(Error::StoreBusy);
+                    }
+                    crate::moves::store::apply(&mut self.connection, request, self.clock.now())
+                        .map(DbReply::Moves)
+                })();
+                if changed && result.is_ok() {
+                    for subscriber in self.subscribers.iter().filter_map(Weak::upgrade) {
+                        subscriber.invalidate();
+                    }
+                }
+                reply.send(result);
+            }
             DbRequest::Framework(request) => {
                 let changed = request.changes_state();
                 let result = (|| {

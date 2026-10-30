@@ -1,0 +1,735 @@
+use super::*;
+use crate::moves::recovery::{Action, Peer};
+use rusqlite::{Connection, params};
+use serde_json::json;
+
+type TestResult = std::result::Result<(), Box<dyn std::error::Error>>;
+
+fn database() -> Result<Connection> {
+    let connection = Connection::open_in_memory()?;
+    connection.execute_batch("PRAGMA foreign_keys=ON")?;
+    connection.execute_batch(storage::SCHEMA)?;
+    connection.execute_batch(crate::units::store::SCHEMA)?;
+    connection.execute_batch(store::SCHEMA)?;
+    connection.execute(
+        "INSERT INTO meta VALUES(1,2,'host-test','generation-test',0,0,1,0,0)",
+        [],
+    )?;
+    connection.execute("INSERT INTO units VALUES('u-sample','sample','host-test','{}','launch-source','session-test',NULL,'live',NULL,1,100,NULL,'op-sample')", [])?;
+    Ok(connection)
+}
+
+fn driver() -> Driver {
+    Driver {
+        host: "host-test".into(),
+        operation: "op-move".into(),
+        service_generation: "service-test".into(),
+        epoch: 1,
+        beat: 0,
+    }
+}
+
+fn create(role: Role) -> Create {
+    Create {
+        binding: Binding {
+            id: "mv-20300101T000000-sample-abcd".into(),
+            unit: "u-sample".into(),
+            source: "host-test".into(),
+            destination: "host-test".into(),
+            source_generation: "generation-test".into(),
+            destination_generation: "generation-test".into(),
+            source_launch: "launch-source".into(),
+        },
+        role,
+        driver: driver(),
+        spec: json!({"session_id":"session-test"}),
+        report: json!({"verdict":"ok"}),
+        expected_unit_revision: Some(1),
+        destination_name: "sample-moved".into(),
+        weight: None,
+        slots: 10,
+        heavy_slots: 2,
+    }
+}
+
+fn record(connection: &Connection, role: Role) -> Result<Record> {
+    store::read(connection, &create(role).binding.id, role)
+}
+
+fn setup(connection: &mut Connection) -> Result<()> {
+    for role in [Role::Source, Role::Destination] {
+        store::apply(connection, Request::Create(Box::new(create(role))), 1000)?;
+    }
+    Ok(())
+}
+
+fn step(
+    connection: &Connection,
+    role: Role,
+    phase: Phase,
+    to: State,
+    evidence: Evidence,
+) -> Result<Step> {
+    let record = record(connection, role)?;
+    Ok(Step {
+        key: StepKey {
+            move_id: record.binding.id.clone(),
+            role,
+            phase,
+            phase_epoch: record.revision,
+        },
+        driver: record.driver,
+        expected_revision: record.revision,
+        to,
+        launch_id: (to == State::Starting).then(|| "launch-destination".into()),
+        evidence,
+    })
+}
+
+fn intent(connection: &mut Connection, step: &Step) -> Result<Attempt> {
+    match store::apply(connection, Request::Intent(Box::new(step.clone())), 1001)? {
+        Reply::Attempt { attempt, .. } => Ok(*attempt),
+        _ => Err(Error::Closed),
+    }
+}
+
+fn resolve(
+    connection: &mut Connection,
+    step: &Step,
+    outcome: Outcome,
+    evidence: Evidence,
+) -> Result<Attempt> {
+    let driver = record(connection, step.key.role)?.driver;
+    match store::apply(
+        connection,
+        Request::Resolve {
+            key: step.key.clone(),
+            driver,
+            outcome,
+            failure: None,
+            evidence,
+        },
+        1002,
+    )? {
+        Reply::Attempt { attempt, .. } => Ok(*attempt),
+        _ => Err(Error::Closed),
+    }
+}
+
+fn advance(
+    connection: &mut Connection,
+    role: Role,
+    phase: Phase,
+    to: State,
+    evidence: Evidence,
+) -> Result<Record> {
+    let step = step(connection, role, phase, to, evidence.clone())?;
+    intent(connection, &step)?;
+    Ok(resolve(connection, &step, Outcome::Completed, evidence)?.record)
+}
+
+fn freeze() -> FreezeProof {
+    FreezeProof {
+        launch: "launch-source".into(),
+        process_identity: "boot-test:ticks:17".into(),
+        source_stopped_at: 1000,
+        session_quiescent_at: 1001,
+    }
+}
+
+fn snapshot(connection: &mut Connection) -> Result<()> {
+    advance(
+        connection,
+        Role::Source,
+        Phase::Quiesce,
+        State::Quiescing,
+        Evidence::None,
+    )?;
+    advance(
+        connection,
+        Role::Source,
+        Phase::Freeze,
+        State::Frozen,
+        Evidence::Frozen(freeze()),
+    )?;
+    advance(
+        connection,
+        Role::Source,
+        Phase::Snapshot,
+        State::Snapshotted,
+        Evidence::Manifest {
+            sha256: "a".repeat(64),
+            freeze: freeze(),
+        },
+    )?;
+    Ok(())
+}
+
+fn prepare(connection: &mut Connection) -> Result<()> {
+    advance(
+        connection,
+        Role::Destination,
+        Phase::Transfer,
+        State::Staged,
+        Evidence::Manifest {
+            sha256: "a".repeat(64),
+            freeze: freeze(),
+        },
+    )?;
+    advance(
+        connection,
+        Role::Destination,
+        Phase::Prepare,
+        State::Prepared,
+        Evidence::Prepared {
+            workspace_digest: "b".repeat(64),
+            created: vec![],
+        },
+    )?;
+    Ok(())
+}
+
+fn start(connection: &mut Connection) -> Result<()> {
+    let source = advance(
+        connection,
+        Role::Source,
+        Phase::Fence,
+        State::Committing,
+        Evidence::None,
+    )?;
+    advance(
+        connection,
+        Role::Destination,
+        Phase::Start,
+        State::Starting,
+        Evidence::Fence(source.fence.ok_or(Error::Refused)?),
+    )?;
+    Ok(())
+}
+
+#[test]
+fn transitions_cover_all_states_and_forbid_commit_reversal() {
+    let states = [
+        State::Leased,
+        State::Quiescing,
+        State::Frozen,
+        State::Snapshotted,
+        State::Committing,
+        State::Released,
+        State::Cancelled,
+        State::RollingBack,
+        State::RolledBack,
+        State::Reserved,
+        State::Staged,
+        State::Prepared,
+        State::Starting,
+        State::Verified,
+        State::Live,
+        State::Committed,
+        State::Aborted,
+        State::Expired,
+    ];
+    let mut edges = 0;
+    for from in states {
+        for to in states {
+            if from.permits(to) {
+                edges += 1;
+                assert_eq!(from.role(), to.role());
+                assert!(!from.terminal());
+                assert_ne!(from, to);
+            }
+        }
+    }
+    assert_eq!(edges, 24);
+    assert!(!State::Verified.permits(State::Aborted));
+    assert!(!State::RolledBack.permits(State::Committing));
+    assert!(!State::Starting.permits(State::Expired));
+}
+
+#[test]
+fn creation_replays_and_claims_source_revision_atomically() -> TestResult {
+    let mut connection = database()?;
+    let request = Request::Create(Box::new(create(Role::Source)));
+    store::apply(&mut connection, request.clone(), 1000)?;
+    store::apply(&mut connection, request, 1001)?;
+    let (revision, leases, events): (u64,u64,u64) = connection.query_row(
+        "SELECT revision,(SELECT count(*) FROM move_unit_leases),(SELECT count(*) FROM events) FROM units",
+        [], |row| Ok((storage::unsigned(row,0)?,storage::unsigned(row,1)?,storage::unsigned(row,2)?)),
+    )?;
+    assert_eq!((revision, leases, events), (2, 1, 1));
+    let mut conflicting = create(Role::Source);
+    conflicting.spec = json!({"session_id":"another-session"});
+    assert!(matches!(
+        store::apply(
+            &mut connection,
+            Request::Create(Box::new(conflicting)),
+            1002
+        ),
+        Err(Error::IdempotencyConflict(_))
+    ));
+    let mut second = create(Role::Source);
+    second.binding.id.push_str("-other");
+    second.expected_unit_revision = Some(2);
+    assert!(store::apply(&mut connection, Request::Create(Box::new(second)), 1003).is_err());
+    Ok(())
+}
+
+#[test]
+fn unknown_effect_is_fenced_and_never_becomes_a_new_attempt() -> TestResult {
+    let mut connection = database()?;
+    setup(&mut connection)?;
+    let step = step(
+        &connection,
+        Role::Source,
+        Phase::Quiesce,
+        State::Quiescing,
+        Evidence::None,
+    )?;
+    let first = intent(&mut connection, &step)?;
+    let retry = intent(&mut connection, &step)?;
+    assert_eq!(first, retry);
+    let unknown = resolve(&mut connection, &step, Outcome::Unknown, Evidence::None)?;
+    assert_eq!(unknown.record.state, State::Leased);
+    assert_eq!(intent(&mut connection, &step)?.outcome, Outcome::Unknown);
+    let different = step_for_cancel(&connection)?;
+    assert!(intent(&mut connection, &different).is_err());
+    let completed = resolve(&mut connection, &step, Outcome::Completed, Evidence::None)?;
+    assert_eq!(completed.record.state, State::Quiescing);
+    assert_eq!(
+        resolve(&mut connection, &step, Outcome::Completed, Evidence::None)?,
+        completed
+    );
+    assert!(resolve(&mut connection, &step, Outcome::Failed, Evidence::None).is_err());
+    Ok(())
+}
+
+fn step_for_cancel(connection: &Connection) -> Result<Step> {
+    step(
+        connection,
+        Role::Source,
+        Phase::Quiesce,
+        State::Cancelled,
+        Evidence::None,
+    )
+}
+
+#[test]
+fn failed_transaction_keeps_record_intent_and_event_together() -> TestResult {
+    let mut connection = database()?;
+    setup(&mut connection)?;
+    connection.execute_batch("CREATE TRIGGER reject_move_event BEFORE INSERT ON events BEGIN SELECT RAISE(ABORT,'test fault'); END")?;
+    let before = record(&connection, Role::Source)?;
+    let step = step_for_cancel(&connection)?;
+    assert!(intent(&mut connection, &step).is_err());
+    assert_eq!(record(&connection, Role::Source)?, before);
+    let attempts: u64 = connection.query_row(
+        "SELECT count(*) FROM move_steps WHERE phase!='create'",
+        [],
+        |row| storage::unsigned(row, 0),
+    )?;
+    assert_eq!(attempts, 0);
+    Ok(())
+}
+
+#[test]
+fn missing_or_wrong_stop_proof_cannot_publish_a_snapshot() -> TestResult {
+    let mut connection = database()?;
+    setup(&mut connection)?;
+    advance(
+        &mut connection,
+        Role::Source,
+        Phase::Quiesce,
+        State::Quiescing,
+        Evidence::None,
+    )?;
+    let freeze_step = step(
+        &connection,
+        Role::Source,
+        Phase::Freeze,
+        State::Frozen,
+        Evidence::None,
+    )?;
+    intent(&mut connection, &freeze_step)?;
+    assert!(
+        resolve(
+            &mut connection,
+            &freeze_step,
+            Outcome::Completed,
+            Evidence::None
+        )
+        .is_err()
+    );
+    let mut wrong = freeze();
+    wrong.launch = "stale-launch".into();
+    assert!(
+        resolve(
+            &mut connection,
+            &freeze_step,
+            Outcome::Completed,
+            Evidence::Frozen(wrong)
+        )
+        .is_err()
+    );
+    resolve(
+        &mut connection,
+        &freeze_step,
+        Outcome::Completed,
+        Evidence::Frozen(freeze()),
+    )?;
+    let mut absent = freeze();
+    absent.source_stopped_at = 0;
+    let manifest = Evidence::Manifest {
+        sha256: "a".repeat(64),
+        freeze: absent,
+    };
+    let stage = step(
+        &connection,
+        Role::Destination,
+        Phase::Transfer,
+        State::Staged,
+        Evidence::None,
+    )?;
+    intent(&mut connection, &stage)?;
+    assert!(resolve(&mut connection, &stage, Outcome::Completed, manifest).is_err());
+    assert_eq!(
+        record(&connection, Role::Destination)?.state,
+        State::Reserved
+    );
+    Ok(())
+}
+
+#[test]
+fn abort_wins_start_race_and_fence_wins_source_self_heal_race() -> TestResult {
+    let mut connection = database()?;
+    setup(&mut connection)?;
+    snapshot(&mut connection)?;
+    prepare(&mut connection)?;
+    let stale_rollback = step(
+        &connection,
+        Role::Source,
+        Phase::Freeze,
+        State::RollingBack,
+        Evidence::None,
+    )?;
+    let source = advance(
+        &mut connection,
+        Role::Source,
+        Phase::Fence,
+        State::Committing,
+        Evidence::None,
+    )?;
+    assert!(intent(&mut connection, &stale_rollback).is_err());
+    let start = step(
+        &connection,
+        Role::Destination,
+        Phase::Start,
+        State::Starting,
+        Evidence::Fence(source.fence.ok_or(Error::Refused)?),
+    )?;
+    advance(
+        &mut connection,
+        Role::Destination,
+        Phase::Prepare,
+        State::Aborted,
+        Evidence::None,
+    )?;
+    assert!(intent(&mut connection, &start).is_err());
+    assert_eq!(
+        record(&connection, Role::Destination)?.state,
+        State::Aborted
+    );
+    let rollback = step(
+        &connection,
+        Role::Source,
+        Phase::Freeze,
+        State::RollingBack,
+        Evidence::None,
+    )?;
+    assert!(intent(&mut connection, &rollback).is_err());
+    Ok(())
+}
+
+#[test]
+fn self_heal_wins_fence_race_and_start_wins_abort_race() -> TestResult {
+    let mut connection = database()?;
+    setup(&mut connection)?;
+    snapshot(&mut connection)?;
+    prepare(&mut connection)?;
+    let stale_fence = step(
+        &connection,
+        Role::Source,
+        Phase::Fence,
+        State::Committing,
+        Evidence::None,
+    )?;
+    advance(
+        &mut connection,
+        Role::Source,
+        Phase::Freeze,
+        State::RollingBack,
+        Evidence::None,
+    )?;
+    assert!(intent(&mut connection, &stale_fence).is_err());
+    let mut second = database()?;
+    setup(&mut second)?;
+    snapshot(&mut second)?;
+    prepare(&mut second)?;
+    let abort = step(
+        &second,
+        Role::Destination,
+        Phase::Prepare,
+        State::Aborted,
+        Evidence::None,
+    )?;
+    start(&mut second)?;
+    assert!(intent(&mut second, &abort).is_err());
+    let abort = step(
+        &second,
+        Role::Destination,
+        Phase::Prepare,
+        State::Aborted,
+        Evidence::None,
+    )?;
+    intent(&mut second, &abort)?;
+    assert!(resolve(&mut second, &abort, Outcome::Completed, Evidence::None).is_err());
+    resolve(
+        &mut second,
+        &abort,
+        Outcome::Completed,
+        Evidence::Stopped {
+            launch: "launch-destination".into(),
+            process_identity: "boot-test:ticks:22".into(),
+        },
+    )?;
+    Ok(())
+}
+
+#[test]
+fn verified_is_irreversible_and_source_release_needs_bound_destination_proof() -> TestResult {
+    let mut connection = database()?;
+    setup(&mut connection)?;
+    snapshot(&mut connection)?;
+    prepare(&mut connection)?;
+    start(&mut connection)?;
+    let verify = step(
+        &connection,
+        Role::Destination,
+        Phase::Verify,
+        State::Verified,
+        Evidence::None,
+    )?;
+    intent(&mut connection, &verify)?;
+    assert!(
+        resolve(
+            &mut connection,
+            &verify,
+            Outcome::Completed,
+            Evidence::Verified {
+                launch: "launch-destination".into(),
+                session_id: Some("wrong-session".into()),
+                receipt: "native-test".into()
+            }
+        )
+        .is_err()
+    );
+    let destination = resolve(
+        &mut connection,
+        &verify,
+        Outcome::Completed,
+        Evidence::Verified {
+            launch: "launch-destination".into(),
+            session_id: Some("session-test".into()),
+            receipt: "native-test".into(),
+        },
+    )?
+    .record;
+    let abort = step(
+        &connection,
+        Role::Destination,
+        Phase::Verify,
+        State::Aborted,
+        Evidence::None,
+    )?;
+    assert!(intent(&mut connection, &abort).is_err());
+    let mut proof = DestinationProof {
+        binding: destination.binding.clone(),
+        manifest_sha256: "a".repeat(64),
+        destination_revision: destination.revision,
+        state: State::Verified,
+        process_stopped: false,
+    };
+    proof.manifest_sha256 = "c".repeat(64);
+    let release = step(
+        &connection,
+        Role::Source,
+        Phase::Release,
+        State::Released,
+        Evidence::Destination(proof.clone()),
+    )?;
+    assert!(intent(&mut connection, &release).is_err());
+    proof.manifest_sha256 = "a".repeat(64);
+    advance(
+        &mut connection,
+        Role::Source,
+        Phase::Release,
+        State::Released,
+        Evidence::Destination(proof),
+    )?;
+    let leases: u64 = connection.query_row("SELECT count(*) FROM move_unit_leases", [], |row| {
+        storage::unsigned(row, 0)
+    })?;
+    assert_eq!(leases, 0);
+    Ok(())
+}
+
+#[test]
+fn reservation_counts_pending_imports_and_failed_create_has_no_effects() -> TestResult {
+    let mut connection = database()?;
+    let mut first = create(Role::Destination);
+    first.slots = 1;
+    store::apply(&mut connection, Request::Create(Box::new(first)), 1000)?;
+    let mut second = create(Role::Destination);
+    second.binding.id.push_str("-second");
+    second.destination_name = "second".into();
+    second.slots = 1;
+    assert!(matches!(
+        store::apply(&mut connection, Request::Create(Box::new(second)), 1000),
+        Err(Error::InvalidRequest("no_capacity"))
+    ));
+    let (records, events): (u64, u64) = connection.query_row(
+        "SELECT (SELECT count(*) FROM move_records),(SELECT count(*) FROM events)",
+        [],
+        |row| Ok((storage::unsigned(row, 0)?, storage::unsigned(row, 1)?)),
+    )?;
+    assert_eq!((records, events), (1, 1));
+    Ok(())
+}
+
+#[test]
+fn wait_reason_clears_and_stale_driver_cannot_advance_after_takeover() -> TestResult {
+    let mut connection = database()?;
+    setup(&mut connection)?;
+    let source = record(&connection, Role::Source)?;
+    store::apply(
+        &mut connection,
+        Request::Wait {
+            id: source.binding.id.clone(),
+            expected_revision: source.revision,
+            driver: source.driver.clone(),
+            reason: Some("recorded turn is active".into()),
+        },
+        1001,
+    )?;
+    let stale = step(
+        &connection,
+        Role::Source,
+        Phase::Quiesce,
+        State::Quiescing,
+        Evidence::None,
+    )?;
+    let source = record(&connection, Role::Source)?;
+    let mut replacement = source.driver.clone();
+    replacement.epoch += 1;
+    replacement.service_generation = "service-restarted".into();
+    let claim = Request::Claim {
+        id: source.binding.id,
+        role: Role::Source,
+        expected_revision: source.revision,
+        driver: replacement,
+        take_over: true,
+    };
+    assert!(store::apply(&mut connection, claim.clone(), 1100).is_err());
+    store::apply(&mut connection, claim, 1121)?;
+    assert!(intent(&mut connection, &stale).is_err());
+    let source = advance(
+        &mut connection,
+        Role::Source,
+        Phase::Quiesce,
+        State::Quiescing,
+        Evidence::None,
+    )?;
+    assert_eq!(source.wait_reason, None);
+    Ok(())
+}
+
+#[test]
+fn recovery_table_never_rolls_back_unknown_post_fence_or_aborts_verified() {
+    for exhausted in [false, true] {
+        assert_eq!(
+            recovery::next(
+                State::Committing,
+                Peer::Unreachable {
+                    window_exhausted: exhausted
+                },
+                false
+            ),
+            if exhausted {
+                Action::Frozen
+            } else {
+                Action::Retry
+            }
+        );
+    }
+    assert_eq!(
+        recovery::next(
+            State::Snapshotted,
+            Peer::Unreachable {
+                window_exhausted: true
+            },
+            false
+        ),
+        Action::Rollback
+    );
+    assert_eq!(
+        recovery::next(State::Committing, Peer::State(State::Verified), false),
+        Action::Go
+    );
+    assert_eq!(
+        recovery::next(State::Committing, Peer::State(State::Live), false),
+        Action::Release
+    );
+    assert_eq!(
+        recovery::next(State::RolledBack, Peer::State(State::Live), false),
+        Action::Anomaly
+    );
+    assert_eq!(
+        recovery::next(State::RolledBack, Peer::State(State::Live), true),
+        Action::Reconcile
+    );
+    assert_eq!(
+        recovery::next(State::Released, Peer::State(State::Aborted), false),
+        Action::Anomaly
+    );
+}
+
+#[test]
+fn durable_intent_survives_database_reopen_without_reissuing_effects() -> TestResult {
+    let root = std::env::temp_dir().join(format!(
+        "airship-move-test-{}",
+        crate::operations::random_hex(12)?
+    ));
+    std::fs::create_dir(&root)?;
+    let result = (|| -> TestResult {
+        let mut source = database()?;
+        setup(&mut source)?;
+        let step = step_for_cancel(&source)?;
+        let before = intent(&mut source, &step)?;
+        source.backup(
+            "main",
+            root.join("control.sqlite3"),
+            rusqlite::backup::NO_PROGRESS,
+        )?;
+        drop(source);
+        let mut reopened = Connection::open(root.join("control.sqlite3"))?;
+        assert_eq!(intent(&mut reopened, &step)?, before);
+        let row: u64 = reopened.query_row(
+            "SELECT count(*) FROM move_steps WHERE phase=?1",
+            params![serde_json::to_string(&Phase::Quiesce)?],
+            |row| storage::unsigned(row, 0),
+        )?;
+        assert_eq!(row, 1);
+        Ok(())
+    })();
+    std::fs::remove_dir_all(root)?;
+    result
+}

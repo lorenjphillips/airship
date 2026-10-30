@@ -1,0 +1,639 @@
+use super::*;
+use crate::operations::{hash, random_hex};
+use crate::storage::{db, unsigned};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+
+pub(crate) const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS move_records(id TEXT NOT NULL,role TEXT NOT NULL,state TEXT NOT NULL,revision INTEGER NOT NULL,payload TEXT NOT NULL,terminal INTEGER NOT NULL,updated_at INTEGER NOT NULL,PRIMARY KEY(id,role));
+CREATE TABLE IF NOT EXISTS move_steps(move_id TEXT NOT NULL,role TEXT NOT NULL,phase TEXT NOT NULL,phase_epoch INTEGER NOT NULL,payload_hash TEXT NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(move_id,role,phase,phase_epoch),FOREIGN KEY(move_id,role) REFERENCES move_records(id,role));
+CREATE TABLE IF NOT EXISTS move_unit_leases(unit_id TEXT PRIMARY KEY REFERENCES units(id),move_id TEXT NOT NULL,launch_id TEXT NOT NULL,role TEXT NOT NULL,revision INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS move_reservations(move_id TEXT PRIMARY KEY,name TEXT NOT NULL UNIQUE,weight TEXT,expires_at INTEGER NOT NULL);
+";
+
+fn token(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._:-".contains(&byte))
+}
+
+fn digest(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn frozen(proof: &FreezeProof, binding: &Binding) -> bool {
+    proof.launch == binding.source_launch
+        && token(&proof.process_identity)
+        && proof.source_stopped_at > 0
+        && proof.session_quiescent_at >= proof.source_stopped_at
+}
+
+fn same_driver(left: &Driver, right: &Driver) -> bool {
+    left.host == right.host
+        && left.operation == right.operation
+        && left.service_generation == right.service_generation
+        && left.epoch == right.epoch
+}
+
+fn validate_driver(driver: &Driver) -> Result<()> {
+    if !token(&driver.host)
+        || !token(&driver.operation)
+        || !token(&driver.service_generation)
+        || driver.epoch == 0
+        || driver.epoch > i64::MAX as u64
+    {
+        return Err(Error::InvalidRequest("move_driver"));
+    }
+    Ok(())
+}
+
+pub(crate) fn read(connection: &Connection, id: &str, role: Role) -> Result<Record> {
+    let payload: String = connection
+        .query_row(
+            "SELECT payload FROM move_records WHERE id=?1 AND role=?2",
+            params![id, role.key()],
+            |row| row.get(0),
+        )
+        .optional()?
+        .ok_or(Error::NotFound)?;
+    Ok(serde_json::from_str(&payload)?)
+}
+
+fn check_owner(record: &Record, driver: &Driver) -> Result<()> {
+    validate_driver(driver)?;
+    if !same_driver(&record.driver, driver) {
+        return Err(Error::RevisionChanged);
+    }
+    Ok(())
+}
+
+fn check_revision(record: &Record, revision: u64) -> Result<()> {
+    if record.revision != revision {
+        return Err(Error::RevisionChanged);
+    }
+    Ok(())
+}
+
+fn event(
+    transaction: &Transaction<'_>,
+    record: &Record,
+    phase: Option<Phase>,
+    now: u64,
+) -> Result<()> {
+    let payload = serde_json::json!({"move_id":record.binding.id,"role":record.role,
+        "state":record.state,"phase":phase,"wait_reason":record.wait_reason});
+    transaction.execute("INSERT INTO events(transaction_id,kind,entity_id,revision,visibility,payload,created_at) VALUES(?1,'move.changed',?2,?3,'public',?4,?5)",
+        params![random_hex(16)?,record.binding.id,db(record.revision)?,payload.to_string(),db(now)?])?;
+    Ok(())
+}
+
+fn persist(
+    transaction: &Transaction<'_>,
+    record: &Record,
+    phase: Option<Phase>,
+    now: u64,
+) -> Result<()> {
+    let payload = serde_json::to_string(record)?;
+    if payload.len() > 256 * 1024 {
+        return Err(Error::InvalidRequest("move_record"));
+    }
+    transaction.execute("INSERT INTO move_records(id,role,state,revision,payload,terminal,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(id,role) DO UPDATE SET state=excluded.state,revision=excluded.revision,payload=excluded.payload,terminal=excluded.terminal,updated_at=excluded.updated_at",
+        params![record.binding.id,record.role.key(),serde_json::to_string(&record.state)?,db(record.revision)?,payload,record.state.terminal(),db(now)?])?;
+    event(transaction, record, phase, now)
+}
+
+fn create(transaction: &Transaction<'_>, request: Create, now: u64) -> Result<Record> {
+    validate_driver(&request.driver)?;
+    let binding = &request.binding;
+    for value in [
+        &binding.id,
+        &binding.unit,
+        &binding.source,
+        &binding.destination,
+        &binding.source_generation,
+        &binding.destination_generation,
+        &binding.source_launch,
+    ] {
+        if !token(value) {
+            return Err(Error::InvalidRequest("move_binding"));
+        }
+    }
+    if !crate::units::valid_name(&request.destination_name) {
+        return Err(Error::InvalidRequest("move_name"));
+    }
+    let (generation, host): (String, String) = transaction.query_row(
+        "SELECT generation,host_identity FROM meta WHERE singleton=1",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let (expected_generation, expected_host) = match request.role {
+        Role::Source => (&binding.source_generation, &binding.source),
+        Role::Destination => (&binding.destination_generation, &binding.destination),
+    };
+    if &generation != expected_generation || &host != expected_host {
+        return Err(Error::IdempotencyConflict("generation"));
+    }
+    let existing = read(transaction, &binding.id, request.role);
+    match existing {
+        Ok(record) => {
+            let stored: String = transaction.query_row(
+                "SELECT payload_hash FROM move_steps WHERE move_id=?1 AND role=?2 AND phase='create' AND phase_epoch=0",
+                params![binding.id,request.role.key()], |row| row.get(0),
+            )?;
+            if stored != hash(&serde_json::to_vec(&request)?) {
+                return Err(Error::IdempotencyConflict("move_create"));
+            }
+            return Ok(record);
+        }
+        Err(Error::NotFound) => {}
+        Err(error) => return Err(error),
+    }
+    let count: u64 = transaction.query_row("SELECT count(*) FROM move_records", [], |row| {
+        unsigned(row, 0)
+    })?;
+    if count >= 10000 {
+        return Err(Error::StoreBusy);
+    }
+    match request.role {
+        Role::Source => {
+            let revision = request
+                .expected_unit_revision
+                .ok_or(Error::InvalidRequest("unit_revision"))?;
+            let leased: bool = transaction.query_row(
+                "SELECT EXISTS(SELECT 1 FROM move_unit_leases WHERE unit_id=?1)",
+                [&binding.unit],
+                |row| row.get(0),
+            )?;
+            if leased {
+                return Err(Error::InvalidRequest("unit_moving"));
+            }
+            let changed = transaction.execute("UPDATE units SET revision=revision+1 WHERE id=?1 AND launch_id=?2 AND revision=?3 AND phase='live' AND closed IS NULL",
+                params![binding.unit,binding.source_launch,db(revision)?])?;
+            if changed != 1 {
+                return Err(Error::RevisionChanged);
+            }
+            transaction.execute(
+                "INSERT INTO move_unit_leases VALUES(?1,?2,?3,'source',1)",
+                params![binding.unit, binding.id, binding.source_launch],
+            )?;
+        }
+        Role::Destination => {
+            let exists: bool = transaction.query_row(
+                "SELECT EXISTS(SELECT 1 FROM units WHERE name=?1 AND closed IS NULL)",
+                [&request.destination_name],
+                |row| row.get(0),
+            )?;
+            if exists {
+                return Err(Error::InvalidRequest("unit_exists"));
+            }
+            let (used, heavy): (u64, u64) = transaction.query_row(
+                "SELECT count(*),coalesce(sum(weight='heavy'),0) FROM (SELECT weight FROM unit_reservations UNION ALL SELECT weight FROM move_reservations WHERE expires_at>?1)", [db(now)?],
+                |row| Ok((unsigned(row,0)?, unsigned(row,1)?)),
+            )?;
+            if used >= request.slots
+                || (request.weight.as_deref() == Some("heavy") && heavy >= request.heavy_slots)
+            {
+                return Err(Error::InvalidRequest("no_capacity"));
+            }
+            transaction.execute(
+                "INSERT INTO move_reservations VALUES(?1,?2,?3,?4)",
+                params![
+                    binding.id,
+                    request.destination_name,
+                    request.weight,
+                    db(now.saturating_add(7200))?
+                ],
+            )?;
+        }
+    }
+    let mut driver = request.driver.clone();
+    driver.beat = now;
+    let record = Record {
+        binding: request.binding.clone(),
+        role: request.role,
+        state: if request.role == Role::Source {
+            State::Leased
+        } else {
+            State::Reserved
+        },
+        revision: 1,
+        driver,
+        spec: request.spec.clone(),
+        report: request.report.clone(),
+        freeze: None,
+        manifest_sha256: None,
+        fence: None,
+        destination_launch: None,
+        verified_launch: None,
+        session_id: None,
+        wait_reason: None,
+        created: now,
+        updated: now,
+        expires: (request.role == Role::Destination).then_some(now.saturating_add(7200)),
+        failed_phase: None,
+        error: None,
+        hint: None,
+    };
+    persist(transaction, &record, Some(Phase::Reserve), now)?;
+    transaction.execute(
+        "INSERT INTO move_steps VALUES(?1,?2,'create',0,?3,?4)",
+        params![
+            binding.id,
+            request.role.key(),
+            hash(&serde_json::to_vec(&request)?),
+            serde_json::to_string(&request)?
+        ],
+    )?;
+    Ok(record)
+}
+
+fn phase_key(phase: Phase) -> Result<String> {
+    Ok(serde_json::to_string(&phase)?)
+}
+
+fn attempt(connection: &Connection, key: &StepKey) -> Result<Option<Attempt>> {
+    let payload: Option<String> = connection.query_row("SELECT payload FROM move_steps WHERE move_id=?1 AND role=?2 AND phase=?3 AND phase_epoch=?4",
+        params![key.move_id,key.role.key(),phase_key(key.phase)?,db(key.phase_epoch)?], |row| row.get(0)).optional()?;
+    payload
+        .map(|payload| serde_json::from_str(&payload).map_err(Error::from))
+        .transpose()
+}
+
+fn save_attempt(transaction: &Transaction<'_>, attempt: &Attempt) -> Result<()> {
+    let key = &attempt.step.key;
+    transaction.execute("INSERT INTO move_steps VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(move_id,role,phase,phase_epoch) DO UPDATE SET payload=excluded.payload",
+        params![key.move_id,key.role.key(),phase_key(key.phase)?,db(key.phase_epoch)?,hash(&serde_json::to_vec(&attempt.step)?),serde_json::to_string(attempt)?])?;
+    Ok(())
+}
+
+fn destination_proof(
+    transaction: &Transaction<'_>,
+    record: &Record,
+    proof: &DestinationProof,
+    abort: bool,
+) -> Result<()> {
+    if proof.binding != record.binding
+        || record.manifest_sha256.as_ref() != Some(&proof.manifest_sha256)
+        || proof.destination_revision == 0
+    {
+        return Err(Error::Refused);
+    }
+    let destination = read(transaction, &record.binding.id, Role::Destination)?;
+    if destination.binding != record.binding
+        || destination.revision < proof.destination_revision
+        || destination.manifest_sha256 != record.manifest_sha256
+    {
+        return Err(Error::Refused);
+    }
+    if abort {
+        if !matches!(proof.state, State::Aborted | State::Expired)
+            || destination.state != proof.state
+            || !proof.process_stopped
+        {
+            return Err(Error::Refused);
+        }
+    } else if !matches!(
+        proof.state,
+        State::Verified | State::Live | State::Committed
+    ) || !matches!(
+        destination.state,
+        State::Verified | State::Live | State::Committed
+    ) {
+        return Err(Error::Refused);
+    }
+    Ok(())
+}
+
+fn transition(transaction: &Transaction<'_>, record: &mut Record, step: &Step) -> Result<()> {
+    if !record.state.permits(step.to) || step.to.role() != record.role {
+        return Err(Error::InvalidRequest("move_transition"));
+    }
+    match (step.to, &step.evidence) {
+        (State::Frozen, Evidence::Frozen(proof)) if frozen(proof, &record.binding) => {
+            record.freeze = Some(proof.clone());
+        }
+        (State::Snapshotted | State::Staged, Evidence::Manifest { sha256, freeze })
+            if digest(sha256) && frozen(freeze, &record.binding) =>
+        {
+            if step.to == State::Snapshotted && record.freeze.as_ref() != Some(freeze) {
+                return Err(Error::Refused);
+            }
+            record.freeze = Some(freeze.clone());
+            record.manifest_sha256 = Some(sha256.clone());
+        }
+        (
+            State::Prepared,
+            Evidence::Prepared {
+                workspace_digest,
+                created,
+            },
+        ) if digest(workspace_digest)
+            && created.len() <= 10000
+            && record.freeze.is_some()
+            && record.manifest_sha256.is_some() => {}
+        (State::Committing, Evidence::None) => {
+            let manifest = record.manifest_sha256.clone().ok_or(Error::Refused)?;
+            if record.freeze.is_none() {
+                return Err(Error::Refused);
+            }
+            record.fence = Some(FenceProof {
+                binding: record.binding.clone(),
+                manifest_sha256: manifest,
+                source_revision: record.revision + 1,
+                driver_epoch: record.driver.epoch,
+            });
+        }
+        (State::Starting, Evidence::Fence(proof)) => {
+            let source = read(transaction, &record.binding.id, Role::Source)?;
+            if source.state != State::Committing
+                || source.binding != record.binding
+                || source.fence.as_ref() != Some(proof)
+                || record.manifest_sha256.as_ref() != Some(&proof.manifest_sha256)
+            {
+                return Err(Error::Refused);
+            }
+            record.fence = Some(proof.clone());
+            let launch = step
+                .launch_id
+                .as_ref()
+                .filter(|id| token(id))
+                .ok_or(Error::InvalidRequest("move_launch"))?;
+            record.destination_launch = Some(launch.clone());
+        }
+        (
+            State::Verified,
+            Evidence::Verified {
+                launch,
+                session_id,
+                receipt,
+            },
+        ) if token(launch)
+            && record.destination_launch.as_ref() == Some(launch)
+            && token(receipt)
+            && record.fence.is_some()
+            && session_id.as_ref().is_none_or(|id| token(id)) =>
+        {
+            let expected = record.spec.get("session_id").and_then(Value::as_str);
+            if expected.is_some() && expected != session_id.as_deref() {
+                return Err(Error::Refused);
+            }
+            record.verified_launch = Some(launch.clone());
+            record.session_id = session_id.clone();
+        }
+        (State::Live, Evidence::Delivered { attempt, receipt })
+            if token(attempt) && token(receipt) => {}
+        (State::Released, Evidence::Destination(proof)) => {
+            destination_proof(transaction, record, proof, false)?
+        }
+        (State::RollingBack, Evidence::Destination(proof)) if record.state == State::Committing => {
+            destination_proof(transaction, record, proof, true)?;
+        }
+        (State::RollingBack, Evidence::ForcedDestinationDown { host })
+            if record.state == State::Committing && host == &record.binding.destination => {}
+        (State::RollingBack, Evidence::None)
+            if matches!(record.state, State::Frozen | State::Snapshotted) => {}
+        (State::RolledBack, Evidence::Restored { launch, receipt })
+            if token(launch) && token(receipt) => {}
+        (
+            State::Aborted,
+            Evidence::Stopped {
+                launch,
+                process_identity,
+            },
+        ) if record.state == State::Starting
+            && record.destination_launch.as_ref() == Some(launch)
+            && token(launch)
+            && token(process_identity) => {}
+        (State::Aborted, Evidence::None) if record.state != State::Starting => {}
+        (State::Expired, Evidence::None)
+            if record
+                .expires
+                .is_some_and(|expires| expires <= record.updated) => {}
+        (State::Quiescing | State::Cancelled | State::Committed, Evidence::None) => {}
+        _ => return Err(Error::InvalidRequest("move_proof")),
+    }
+    record.state = step.to;
+    record.wait_reason = None;
+    Ok(())
+}
+
+pub(crate) fn apply(connection: &mut Connection, request: Request, wall: u64) -> Result<Reply> {
+    request.bytes()?;
+    match request {
+        Request::Read { id, role } => {
+            return Ok(Reply::Record(Box::new(read(connection, &id, role)?)));
+        }
+        Request::List { active_only } => {
+            let mut statement = connection.prepare("SELECT payload FROM move_records WHERE (?1=0 OR terminal=0) ORDER BY updated_at DESC,id,role LIMIT 1001")?;
+            let mut records = Vec::new();
+            let mut bytes = 0;
+            for payload in statement.query_map([active_only], |row| row.get::<_, String>(0))? {
+                let payload = payload?;
+                bytes += payload.len();
+                if records.len() >= 1000 || bytes > 8 * 1024 * 1024 {
+                    return Err(Error::StoreBusy);
+                }
+                records.push(serde_json::from_str(&payload)?);
+            }
+            return Ok(Reply::Records(records));
+        }
+        _ => {}
+    }
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let now = storage::update_floor(&transaction, wall)?;
+    let reply = match request {
+        Request::Create(request) => Reply::Record(Box::new(create(&transaction, *request, now)?)),
+        Request::Claim {
+            id,
+            role,
+            expected_revision,
+            mut driver,
+            take_over,
+        } => {
+            validate_driver(&driver)?;
+            let mut record = read(&transaction, &id, role)?;
+            check_revision(&record, expected_revision)?;
+            if record.state.terminal() {
+                return Err(Error::Refused);
+            }
+            if !same_driver(&record.driver, &driver) {
+                if !take_over || now.saturating_sub(record.driver.beat) < 120 {
+                    return Err(Error::InvalidRequest("move_lease_held"));
+                }
+                if driver.epoch != record.driver.epoch.saturating_add(1) {
+                    return Err(Error::RevisionChanged);
+                }
+            }
+            driver.beat = now;
+            record.driver = driver;
+            record.updated = now;
+            record.revision += 1;
+            if role == Role::Destination {
+                record.expires = Some(now.saturating_add(7200));
+                transaction.execute(
+                    "UPDATE move_reservations SET expires_at=?1 WHERE move_id=?2",
+                    params![db(now.saturating_add(7200))?, id],
+                )?;
+            }
+            persist(&transaction, &record, None, now)?;
+            Reply::Record(Box::new(record))
+        }
+        Request::Wait {
+            id,
+            expected_revision,
+            driver,
+            reason,
+        } => {
+            if reason
+                .as_ref()
+                .is_some_and(|reason| reason.is_empty() || reason.len() > 4096)
+            {
+                return Err(Error::InvalidRequest("move_wait_reason"));
+            }
+            let mut record = read(&transaction, &id, Role::Source)?;
+            check_owner(&record, &driver)?;
+            check_revision(&record, expected_revision)?;
+            if !matches!(record.state, State::Leased | State::Quiescing) {
+                return Err(Error::Refused);
+            }
+            record.wait_reason = reason;
+            record.updated = now;
+            record.revision += 1;
+            record.driver.beat = now;
+            persist(&transaction, &record, Some(Phase::Quiesce), now)?;
+            Reply::Record(Box::new(record))
+        }
+        Request::Intent(step) => {
+            let step = *step;
+            if step.key.phase_epoch == 0 {
+                return Err(Error::InvalidRequest("phase_epoch"));
+            }
+            let mut record = read(&transaction, &step.key.move_id, step.key.role)?;
+            check_owner(&record, &step.driver)?;
+            if let Some(existing) = attempt(&transaction, &step.key)? {
+                if existing.step != step {
+                    return Err(Error::IdempotencyConflict("move_step"));
+                }
+                Reply::Attempt {
+                    attempt: Box::new(existing),
+                    replay: true,
+                }
+            } else {
+                check_revision(&record, step.expected_revision)?;
+                let busy: bool = transaction.query_row("SELECT EXISTS(SELECT 1 FROM move_steps WHERE move_id=?1 AND role=?2 AND phase!='create' AND json_extract(payload,'$.outcome') IN ('intended','unknown'))",
+                    params![step.key.move_id,step.key.role.key()], |row| row.get(0))?;
+                if busy {
+                    return Err(Error::InvalidRequest("move_effect_unresolved"));
+                }
+                if !record.state.permits(step.to) || step.to.role() != record.role {
+                    return Err(Error::InvalidRequest("move_transition"));
+                }
+                if matches!(
+                    step.to,
+                    State::Starting | State::Released | State::RollingBack | State::Committing
+                ) {
+                    let mut projected = record.clone();
+                    projected.updated = now;
+                    transition(&transaction, &mut projected, &step)?;
+                    if step.to == State::Starting {
+                        record.destination_launch = projected.destination_launch;
+                        record.fence = projected.fence;
+                    }
+                }
+                record.revision += 1;
+                record.updated = now;
+                record.driver.beat = now;
+                persist(&transaction, &record, Some(step.key.phase), now)?;
+                let attempt = Attempt {
+                    step,
+                    outcome: Outcome::Intended,
+                    record,
+                    failure: None,
+                    receipt: None,
+                };
+                save_attempt(&transaction, &attempt)?;
+                Reply::Attempt {
+                    attempt: Box::new(attempt),
+                    replay: false,
+                }
+            }
+        }
+        Request::Resolve {
+            key,
+            driver,
+            outcome,
+            failure,
+            evidence,
+        } => {
+            let mut record = read(&transaction, &key.move_id, key.role)?;
+            check_owner(&record, &driver)?;
+            if failure.as_ref().is_some_and(|failure| failure.len() > 4096)
+                || outcome == Outcome::Intended
+            {
+                return Err(Error::InvalidRequest("move_outcome"));
+            }
+            let mut attempt = attempt(&transaction, &key)?.ok_or(Error::NotFound)?;
+            let replay = matches!(attempt.outcome, Outcome::Completed | Outcome::Failed);
+            if matches!(attempt.outcome, Outcome::Completed | Outcome::Failed) {
+                if attempt.outcome != outcome
+                    || attempt.failure != failure
+                    || attempt.receipt.as_ref() != Some(&evidence)
+                {
+                    return Err(Error::IdempotencyConflict("move_outcome"));
+                }
+            } else {
+                if attempt.record.state != record.state {
+                    return Err(Error::RevisionChanged);
+                }
+                record.updated = now;
+                if outcome == Outcome::Completed {
+                    let mut completed = attempt.step.clone();
+                    completed.evidence = evidence.clone();
+                    if matches!(
+                        completed.to,
+                        State::Starting | State::Released | State::RollingBack | State::Committing
+                    ) && completed.evidence != attempt.step.evidence
+                    {
+                        return Err(Error::IdempotencyConflict("move_authority"));
+                    }
+                    transition(&transaction, &mut record, &completed)?;
+                } else if outcome == Outcome::Failed {
+                    record.failed_phase = Some(key.phase);
+                    record.error = failure.clone();
+                    record.hint = Some(format!("airship move resume {}", key.move_id));
+                }
+                record.revision += 1;
+                record.driver.beat = now;
+                if record.state.terminal() {
+                    transaction.execute(
+                        "DELETE FROM move_unit_leases WHERE move_id=?1 AND role=?2",
+                        params![key.move_id, key.role.key()],
+                    )?;
+                    if key.role == Role::Destination {
+                        transaction.execute(
+                            "DELETE FROM move_reservations WHERE move_id=?1",
+                            [&key.move_id],
+                        )?;
+                    }
+                }
+                persist(&transaction, &record, Some(key.phase), now)?;
+                attempt.record = record;
+                attempt.outcome = outcome;
+                attempt.failure = failure;
+                attempt.receipt = Some(evidence);
+                save_attempt(&transaction, &attempt)?;
+            }
+            Reply::Attempt {
+                attempt: Box::new(attempt),
+                replay,
+            }
+        }
+        Request::Read { .. } | Request::List { .. } => return Err(Error::Closed),
+    };
+    transaction.commit()?;
+    Ok(reply)
+}
