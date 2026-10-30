@@ -1,0 +1,199 @@
+use std::fs::{self, File};
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
+
+use super::string;
+
+pub fn valid_id(id: &str) -> bool {
+    !id.is_empty() && id != "." && id != ".." && !id.contains(['/', '\\', '\0'])
+}
+
+pub fn project_key(cwd: &Path) -> Option<String> {
+    let canonical = fs::canonicalize(cwd).ok()?;
+    Some(
+        canonical
+            .to_str()?
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect(),
+    )
+}
+
+pub fn pid_session(config: &Path, pid: u32, pane: &str) -> Option<Value> {
+    let file = File::open(config.join("sessions").join(format!("{pid}.json"))).ok()?;
+    let mut bytes = Vec::new();
+    file.take(1024 * 1024 + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() > 1024 * 1024 {
+        return None;
+    }
+    let value: Value = serde_json::from_slice(&bytes).ok()?;
+    if value["pid"].as_u64() != Some(u64::from(pid)) || !valid_id(value["sessionId"].as_str()?) {
+        return None;
+    }
+    match value.get("tmux") {
+        Some(Value::Object(tmux)) => {
+            let bound = ["pane", "pane_id", "paneId"]
+                .iter()
+                .find_map(|key| tmux.get(*key).and_then(Value::as_str))?;
+            if bound != pane {
+                return None;
+            }
+        }
+        Some(Value::String(tmux)) => {
+            let matches = tmux
+                .split('%')
+                .skip(1)
+                .map(|s| {
+                    s.chars()
+                        .take_while(char::is_ascii_digit)
+                        .collect::<String>()
+                })
+                .any(|s| !s.is_empty() && format!("%{s}") == pane);
+            if !matches {
+                return None;
+            }
+        }
+        Some(_) => return None,
+        None => {}
+    }
+    Some(value)
+}
+
+pub fn discover_session(
+    config: &Path,
+    runtime_pids: &[u32],
+    pane: &str,
+    saved_id: Option<&str>,
+) -> Option<String> {
+    let mut ids: Vec<_> = runtime_pids
+        .iter()
+        .filter_map(|pid| pid_session(config, *pid, pane))
+        .filter_map(|v| v["sessionId"].as_str().map(String::from))
+        .collect();
+    ids.sort();
+    ids.dedup();
+    match ids.as_slice() {
+        [id] => Some(id.clone()),
+        [] => saved_id.filter(|s| valid_id(s)).map(String::from),
+        _ => None,
+    }
+}
+
+pub fn transcript(
+    config: &Path,
+    session_id: &str,
+    cwd: &Path,
+    observed: Option<&Path>,
+) -> Option<PathBuf> {
+    if !valid_id(session_id) {
+        return None;
+    }
+    let filename = format!("{session_id}.jsonl");
+    if let Some(path) =
+        observed.filter(|p| p.file_name().is_some_and(|n| n == filename.as_str()) && p.is_file())
+    {
+        return Some(path.to_path_buf());
+    }
+    let projects = config.join("projects");
+    if let Some(key) = project_key(cwd) {
+        let path = projects.join(key).join(&filename);
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    let deadline = Instant::now() + Duration::from_millis(250);
+    let mut newest = None;
+    for entry in fs::read_dir(projects).ok()?.take(50_000) {
+        if Instant::now() > deadline {
+            break;
+        }
+        let Ok(entry) = entry else {
+            continue;
+        };
+        if !entry.file_type().ok()?.is_dir() {
+            continue;
+        }
+        let path = entry.path().join(&filename);
+        let Ok(metadata) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !metadata.is_file() {
+            continue;
+        }
+        let Ok(modified) = metadata.modified() else {
+            continue;
+        };
+        if newest.as_ref().is_none_or(|(time, _)| modified > *time) {
+            newest = Some((modified, path));
+        }
+    }
+    newest.map(|(_, path)| path)
+}
+
+pub fn usage_tokens(usage: &Value, output: bool) -> Option<u64> {
+    let map = usage.as_object().filter(|m| !m.is_empty())?;
+    let mut total = 0u64;
+    for key in [
+        "input_tokens",
+        "cache_read_input_tokens",
+        "cache_creation_input_tokens",
+    ]
+    .into_iter()
+    .chain(output.then_some("output_tokens"))
+    {
+        total = total.checked_add(map.get(key).map_or(Some(0), Value::as_u64)?)?;
+    }
+    Some(total)
+}
+
+pub fn tail_records(path: &Path) -> Vec<Value> {
+    let read = || -> std::io::Result<Vec<Value>> {
+        let mut file = File::open(path)?;
+        let size = file.metadata()?.len();
+        let offset = size.saturating_sub(512 * 1024);
+        file.seek(SeekFrom::Start(offset))?;
+        let mut bytes = Vec::new();
+        file.take(512 * 1024).read_to_end(&mut bytes)?;
+        Ok(bytes
+            .split(|b| *b == b'\n')
+            .skip(usize::from(offset > 0))
+            .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
+            .filter(Value::is_object)
+            .collect())
+    };
+    read().unwrap_or_default()
+}
+
+pub fn ctx_tokens(records: &[Value]) -> Option<u64> {
+    records
+        .iter()
+        .rev()
+        .filter(|r| r["type"] == "assistant" && r["isSidechain"] != true)
+        .find_map(|r| usage_tokens(&r["message"]["usage"], false))
+}
+
+pub fn last_assistant_text(records: &[Value]) -> String {
+    records
+        .iter()
+        .rev()
+        .filter(|r| r["type"] == "assistant" && r["isSidechain"] != true)
+        .find_map(|r| {
+            let content = &r["message"]["content"];
+            let text = if let Some(s) = content.as_str() {
+                s.into()
+            } else {
+                content
+                    .as_array()?
+                    .iter()
+                    .filter(|b| b["type"] == "text")
+                    .map(|b| string(&b["text"]))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            };
+            (!text.is_empty()).then_some(text)
+        })
+        .unwrap_or_default()
+}

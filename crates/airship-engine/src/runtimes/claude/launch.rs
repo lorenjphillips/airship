@@ -1,0 +1,265 @@
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::super::{AdapterError, ExecEvent, LaunchPlan, LaunchSpec, Runtime};
+use super::{error, hook_settings, json_spaced, string};
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct Capabilities {
+    #[serde(default)]
+    pub permission_modes: bool,
+    #[serde(default)]
+    pub permission_prompts: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum EffortSource {
+    Explicit,
+    Derived,
+}
+
+#[derive(Clone, Debug)]
+pub struct Claude {
+    pub capabilities: Capabilities,
+    pub efforts: Vec<String>,
+    pub effort_source: EffortSource,
+    pub hook_command: Vec<String>,
+    pub statusline_settings: Value,
+}
+
+impl Claude {
+    pub fn permission_argv(
+        &self,
+        permission: &str,
+        exec: bool,
+    ) -> Result<Vec<String>, AdapterError> {
+        let args: &[&str] = match permission {
+            "unattended" => &["--dangerously-skip-permissions"],
+            "ask" if exec => &["--permission-mode", "dontAsk"],
+            "ask" => &["--permission-mode", "acceptEdits"],
+            "auto"
+                if !self.capabilities.permission_modes
+                    || (exec && !self.capabilities.permission_prompts) =>
+            {
+                return Err(error(
+                    "requirement_missing",
+                    "installed CLI does not support auto permissions",
+                ));
+            }
+            "auto" if exec => &["--permission-mode", "auto", "--permission-prompts", "none"],
+            "auto" => &["--permission-mode", "auto"],
+            _ => return Err(error("invalid_value", "invalid permission mode")),
+        };
+        Ok(args.iter().map(|s| (*s).into()).collect())
+    }
+
+    fn plan(&self, spec: &LaunchSpec, resume: bool) -> Result<LaunchPlan, AdapterError> {
+        if spec.provider.is_some() {
+            return Err(error(
+                "provider_unsupported",
+                "runtime does not support custom providers",
+            ));
+        }
+
+        let exec = match spec.mode.as_str() {
+            "exec" => true,
+            "tui" => false,
+            _ => return Err(error("invalid_value", "invalid launch mode")),
+        };
+        let sid = if resume {
+            spec.resume_id.clone()
+        } else {
+            spec.session_id.clone()
+        }
+        .filter(|s| super::session::valid_id(s))
+        .ok_or_else(|| error("invalid_value", "launch requires an exact session id"))?;
+        let mut argv = vec!["claude".into()];
+        if exec {
+            argv.extend(["-p", "--output-format", "stream-json", "--verbose"].map(String::from));
+        }
+        argv.extend([
+            if resume { "--resume" } else { "--session-id" }.into(),
+            sid.clone(),
+        ]);
+        let path = |name: &str| {
+            Path::new(&spec.unit_dir)
+                .join(name)
+                .to_string_lossy()
+                .into_owned()
+        };
+        let mut files = BTreeMap::new();
+        let hook_command = if let Some(bin) = spec.env.get("AIRSHIP_BIN") {
+            vec![bin.clone(), "hook".into(), "claude".into()]
+        } else {
+            self.hook_command.clone()
+        };
+        if hook_command.is_empty() {
+            return Err(error("invalid_value", "native hook command is required"));
+        }
+        let settings = hook_settings(&spec.permission, &hook_command, &self.statusline_settings);
+        files.insert(path("settings.json"), format!("{settings}\n"));
+        argv.extend(["--settings".into(), path("settings.json")]);
+        if let Some(brief) = &spec.brief {
+            files.insert(path("brief.md"), brief.clone());
+            argv.extend(["--append-system-prompt-file".into(), path("brief.md")]);
+        }
+        let mut directories = Vec::new();
+        for directory in std::iter::once(&spec.unit_dir).chain(spec.extra_dirs.iter()) {
+            if !directories.contains(directory) {
+                argv.extend(["--add-dir".into(), directory.clone()]);
+                directories.push(directory.clone());
+            }
+        }
+        if let Some(directory) = &spec.skills_dir {
+            argv.extend(["--plugin-dir".into(), directory.clone()]);
+        }
+        if let Some(model) = &spec.model {
+            argv.extend(["--model".into(), model.clone()]);
+        }
+        let mut notes = Vec::new();
+        if let Some(effort) = &spec.effort {
+            let chosen = if self.efforts.is_empty() || self.efforts.contains(effort) {
+                effort.clone()
+            } else if self.effort_source == EffortSource::Derived {
+                let levels = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+                let rank = levels
+                    .iter()
+                    .position(|e| e == effort)
+                    .ok_or_else(|| error("invalid_effort", "unknown effort"))?;
+                let selected = self
+                    .efforts
+                    .iter()
+                    .filter_map(|s| {
+                        levels
+                            .iter()
+                            .position(|e| *e == s)
+                            .map(|i| (i.abs_diff(rank), i, s))
+                    })
+                    .min()
+                    .map(|(_, _, s)| s.clone())
+                    .ok_or_else(|| error("invalid_effort", "no supported effort"))?;
+                notes.push("effort_clamped".into());
+                selected
+            } else {
+                return Err(error(
+                    "invalid_effort",
+                    format!("invalid effort; valid: {}", self.efforts.join(", ")),
+                ));
+            };
+            argv.extend(["--effort".into(), chosen]);
+        }
+        if !exec {
+            argv.extend(["-n".into(), spec.unit.clone()]);
+        }
+        argv.extend(self.permission_argv(&spec.permission, exec)?);
+        let read_only = spec.env.get("AIRSHIP_ACCESS").is_some_and(|s| s == "read");
+        if read_only {
+            argv.extend(["--disallowedTools", "Edit", "Write", "NotebookEdit"].map(String::from));
+        }
+        if exec && (spec.permission == "ask" || read_only) {
+            argv.extend(["--allowedTools", "Read", "Glob", "Grep"].map(String::from));
+            if !read_only {
+                argv.extend(["Edit", "Write"].map(String::from));
+            }
+            argv.extend(spec.allow.iter().map(|s| format!("Bash({s}:*)")));
+        }
+        let stdin = if exec && !resume {
+            files.insert(path("prompt.md"), spec.prompt.clone().unwrap_or_default());
+            Some(path("prompt.md"))
+        } else {
+            if let Some(prompt) = &spec.prompt {
+                argv.extend(["--".into(), prompt.clone()]);
+            }
+            exec.then(|| "/dev/null".into())
+        };
+        Ok(LaunchPlan {
+            argv,
+            env: spec.env.clone(),
+            files,
+            stdin,
+            session_id: Some(sid),
+            notes,
+            secret_env: BTreeMap::new(),
+        })
+    }
+
+    pub fn parse_observed(&self, argv: &[String]) -> Value {
+        let end = argv.iter().position(|s| s == "--").unwrap_or(argv.len());
+        let argv = &argv[..end];
+        let value = |flag: &str| argv.windows(2).find(|w| w[0] == flag).map(|w| w[1].clone());
+        let mode = value("--permission-mode");
+        let permission = if argv.iter().any(|s| s == "--dangerously-skip-permissions")
+            || mode.as_deref() == Some("bypassPermissions")
+        {
+            "unattended"
+        } else if mode.as_deref() == Some("auto") {
+            "auto"
+        } else {
+            "ask"
+        };
+        json!({"model": value("--model"), "effort": value("--effort"), "permission": permission})
+    }
+}
+
+impl Runtime for Claude {
+    fn launch(&self, spec: &LaunchSpec) -> Result<LaunchPlan, AdapterError> {
+        self.plan(spec, false)
+    }
+    fn resume(&self, spec: &LaunchSpec) -> Result<LaunchPlan, AdapterError> {
+        self.plan(spec, true)
+    }
+    fn parse_exec_line(&self, line: &str) -> Option<ExecEvent> {
+        let value: Value = serde_json::from_str(line).ok()?;
+        let mut event = ExecEvent {
+            session_id: value["session_id"].as_str().map(String::from),
+            kind: String::new(),
+            text: String::new(),
+            tokens: None,
+        };
+        match string(&value["type"]) {
+            "system" if value["subtype"] == "init" => event.kind = "session".into(),
+            "assistant" => {
+                event.text = value["message"]["content"]
+                    .as_array()?
+                    .iter()
+                    .filter(|b| b["type"] == "text")
+                    .map(|b| string(&b["text"]))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                event.kind = if event.text.is_empty() {
+                    "tool"
+                } else {
+                    "message"
+                }
+                .into();
+            }
+            "result" => {
+                if value["permission_denials"]
+                    .as_array()
+                    .is_some_and(|a| !a.is_empty())
+                {
+                    event.kind = "denied".into();
+                    event.text = json_spaced(&value["permission_denials"]);
+                } else {
+                    event.kind = if value["is_error"] == true {
+                        "error"
+                    } else {
+                        "done"
+                    }
+                    .into();
+                    event.text = string(&value["result"]).into();
+                    event.tokens = super::session::usage_tokens(&value["usage"], false);
+                }
+            }
+            _ if value["usage"].is_object() => {
+                event.kind = "tokens".into();
+                event.tokens = value["usage"]["input_tokens"].as_u64();
+            }
+            _ => return None,
+        }
+        Some(event)
+    }
+}
