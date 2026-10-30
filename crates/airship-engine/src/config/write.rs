@@ -32,6 +32,7 @@ pub enum HostAction {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Action {
+    Framework(crate::framework::publish::Publication),
     Edit(Edit),
     Batch(Vec<Edit>),
     Push {
@@ -235,6 +236,19 @@ fn prepare(
         migration = Some(("local".into(), next));
     }
     let (write_config, selected) = match action {
+        Action::Framework(publication) => {
+            for directory in &publication.directories {
+                crate::framework::publish::validate_directory(directory)
+                    .map_err(|failure| document::error(&failure.code, failure.message))?;
+            }
+            if let Some(name) = &publication.select {
+                document.raw = document.changed("framework", Some(json!(name)), None)?;
+            }
+            (
+                publication.select.is_some(),
+                publication.host.as_deref().filter(|host| *host != "all"),
+            )
+        }
         Action::Edit(edit) => {
             if edit.host.as_ref().is_some_and(|host| {
                 document.raw["hosts"].get(host).is_none()
@@ -406,6 +420,9 @@ fn prepare(
         .flatten()
         .filter(|(id, _)| selected.is_none_or(|host| host == id.as_str()))
     {
+        if matches!(action, Action::Framework(publication) if publication.select.is_none()) {
+            continue;
+        }
         let local = id == current_host;
         let host_document = document.host_document(id, now, &operator, paths.home())?;
         let old_mode = super::permissions::Mode::parse(
@@ -517,6 +534,7 @@ pub(crate) fn apply(
     }
     let payload = serde_json::to_string(&request.action)?;
     let command = match &request.action {
+        Action::Framework(publication) => publication.command.as_str(),
         Action::Edit(edit) if edit.value.is_some() => "config set",
         Action::Edit(_) => "config unset",
         Action::Batch(_) => "config set",
@@ -545,12 +563,13 @@ pub(crate) fn apply(
             )));
         }
     }
-    if matches!(&request.action, Action::Permissions { .. })
-        && !matches!(
-            request.authorization.inspect,
-            crate::operations::InspectionScope::External
-        )
-    {
+    if matches!(
+        &request.action,
+        Action::Permissions { .. } | Action::Framework(_)
+    ) && !matches!(
+        request.authorization.inspect,
+        crate::operations::InspectionScope::External
+    ) {
         return Err(storage::Error::Refused);
     }
     let prepared = if existing.is_none() {
@@ -714,6 +733,9 @@ pub(crate) fn apply(
     if request.cutpoint == Some(Cutpoint::Intent) {
         return Err(storage::Error::Closed);
     }
+    if let Action::Framework(publication) = &request.action {
+        crate::framework::publish::publish(paths, owner, &operation, &publication.directories)?;
+    }
     if write_config {
         publish(paths, owner, &operation, &before, &content)?;
     }
@@ -755,6 +777,7 @@ pub(crate) fn apply(
         )
         .optional()?;
     let mut data = match &request.action {
+        Action::Framework(publication) => publication.result.clone(),
         Action::Edit(edit) => json!({"key":edit.key,"value":edit.value}),
         Action::Batch(edits) => json!({"edits":edits}),
         Action::Push { .. } => json!({}),
@@ -815,6 +838,13 @@ pub(crate) fn apply(
             now,
         )?;
     }
+    if matches!(&request.action, Action::Framework(_)) {
+        transaction.execute(
+            "UPDATE meta SET policy_revision=policy_revision+1 WHERE singleton=1",
+            [],
+        )?;
+        transaction.execute("INSERT INTO events(transaction_id,kind,entity_id,revision,visibility,payload,created_at) VALUES(?1,'framework.published','framework',?2,'public',?3,?4)", params![operation,db(revision)?,data_for_framework(&request.action)?,db(now)?])?;
+    }
     transaction.execute("INSERT INTO config_saved VALUES(1,?1,?2,?3) ON CONFLICT(singleton) DO UPDATE SET revision=excluded.revision,content=excluded.content,digest=excluded.digest", params![db(revision)?,content,hash(content.as_bytes())])?;
     transaction.execute(
         "UPDATE config_publications SET phase='applied',content='' WHERE operation=?1",
@@ -864,3 +894,10 @@ pub(crate) fn recover(
 
 #[cfg(test)]
 mod tests;
+
+fn data_for_framework(action: &Action) -> storage::Result<String> {
+    match action {
+        Action::Framework(publication) => Ok(serde_json::to_string(&publication.result)?),
+        _ => Ok("{}".into()),
+    }
+}

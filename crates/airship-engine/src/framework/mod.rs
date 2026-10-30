@@ -2,6 +2,7 @@ pub mod commands;
 pub mod hooks;
 pub mod jobs;
 mod merge;
+pub mod publish;
 mod template;
 mod validate;
 
