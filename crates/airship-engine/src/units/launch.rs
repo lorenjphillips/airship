@@ -733,6 +733,9 @@ impl Launcher {
             return Err(storage::Error::Closed);
         };
         for unit in snapshot.units.iter().filter(|unit| unit.closed.is_none()) {
+            if super::move_hooks::reconciliation_held(&self.writer, &unit.id)? {
+                continue;
+            }
             let Some(launch) = snapshot
                 .launches
                 .iter()

@@ -194,8 +194,8 @@ fn create(transaction: &Transaction<'_>, request: Create, now: u64) -> Result<Re
         }
         Role::Destination => {
             let exists: bool = transaction.query_row(
-                "SELECT EXISTS(SELECT 1 FROM units WHERE name=?1 AND closed IS NULL)",
-                [&request.destination_name],
+                "SELECT EXISTS(SELECT 1 FROM units WHERE name=?1 AND closed IS NULL AND NOT (id=?2 AND ?3=?4))",
+                params![request.destination_name,binding.unit,binding.source,binding.destination],
                 |row| row.get(0),
             )?;
             if exists {
@@ -205,8 +205,15 @@ fn create(transaction: &Transaction<'_>, request: Create, now: u64) -> Result<Re
                 "SELECT count(*),coalesce(sum(weight='heavy'),0) FROM (SELECT weight FROM unit_reservations UNION ALL SELECT weight FROM move_reservations WHERE expires_at>?1)", [db(now)?],
                 |row| Ok((unsigned(row,0)?, unsigned(row,1)?)),
             )?;
-            if used >= request.slots
-                || (request.weight.as_deref() == Some("heavy") && heavy >= request.heavy_slots)
+            let own: bool = transaction.query_row(
+                "SELECT EXISTS(SELECT 1 FROM unit_reservations WHERE unit_id=?1) AND ?2=?3",
+                params![binding.unit, binding.source, binding.destination],
+                |row| row.get(0),
+            )?;
+            let own_heavy: bool = transaction.query_row("SELECT EXISTS(SELECT 1 FROM unit_reservations WHERE unit_id=?1 AND weight='heavy') AND ?2=?3", params![binding.unit,binding.source,binding.destination], |row| row.get(0))?;
+            if used.saturating_sub(u64::from(own)) >= request.slots
+                || (request.weight.as_deref() == Some("heavy")
+                    && heavy.saturating_sub(u64::from(own_heavy)) >= request.heavy_slots)
             {
                 return Err(Error::InvalidRequest("no_capacity"));
             }
@@ -557,6 +564,77 @@ pub(crate) fn apply(connection: &mut Connection, request: Request, wall: u64) ->
     let now = storage::update_floor(&transaction, wall)?;
     let reply = match request {
         Request::Create(request) => Reply::Record(Box::new(create(&transaction, *request, now)?)),
+        Request::UnitLaunch {
+            id,
+            driver,
+            launch,
+            rollback,
+            spec,
+        } => {
+            let source = read(&transaction, &id, Role::Source)?;
+            check_owner(&source, &driver)?;
+            let destination = read(&transaction, &id, Role::Destination)?;
+            let (name, allowed) = if rollback {
+                (
+                    &source.name,
+                    source.state == State::RollingBack
+                        && matches!(destination.state, State::Aborted | State::Expired),
+                )
+            } else {
+                (
+                    &destination.name,
+                    source.state == State::Committing
+                        && destination.destination_launch.as_deref() == Some(&launch)
+                        && matches!(destination.state, State::Prepared | State::Starting),
+                )
+            };
+            if !allowed
+                || source.binding.source != source.binding.destination
+                || spec.launch.prompt.is_some()
+                || spec.launch.session_id != source.spec["session_id"].as_str().map(String::from)
+            {
+                return Err(Error::Refused);
+            }
+            let (unit, launch) = crate::units::move_hooks::move_launch(
+                &transaction,
+                &source.binding,
+                name,
+                &launch,
+                &spec,
+                now,
+            )?;
+            event(
+                &transaction,
+                &source,
+                Some(if rollback {
+                    Phase::Freeze
+                } else {
+                    Phase::Start
+                }),
+                now,
+            )?;
+            Reply::Launch {
+                unit: Box::new(unit),
+                launch: Box::new(launch),
+            }
+        }
+        Request::Decisions {
+            id,
+            driver,
+            restore,
+        } => {
+            let source = read(&transaction, &id, Role::Source)?;
+            check_owner(&source, &driver)?;
+            crate::units::move_hooks::decisions(
+                &transaction,
+                &source.binding.unit,
+                &source.binding.destination,
+                restore,
+                now,
+            )?;
+            event(&transaction, &source, Some(Phase::Freeze), now)?;
+            Reply::Record(Box::new(source))
+        }
         Request::Claim {
             id,
             role,
@@ -636,7 +714,7 @@ pub(crate) fn apply(connection: &mut Connection, request: Request, wall: u64) ->
             } else {
                 check_revision(&record, step.expected_revision)?;
                 if record.role == Role::Source {
-                    let leased: bool = transaction.query_row("SELECT EXISTS(SELECT 1 FROM move_unit_leases l JOIN units u ON u.id=l.unit_id WHERE l.move_id=?1 AND l.unit_id=?2 AND l.launch_id=?3 AND u.launch_id=l.launch_id AND u.closed IS NULL)",
+                    let leased: bool = transaction.query_row("SELECT EXISTS(SELECT 1 FROM move_unit_leases l JOIN units u ON u.id=l.unit_id WHERE l.move_id=?1 AND l.unit_id=?2 AND l.launch_id=?3 AND (u.launch_id=l.launch_id OR EXISTS(SELECT 1 FROM move_records d WHERE d.id=l.move_id AND d.role='destination' AND json_extract(d.payload,'$.destination_launch')=u.launch_id)) AND u.closed IS NULL)",
                         params![record.binding.id,record.binding.unit,record.binding.source_launch],|row|row.get(0))?;
                     if !leased {
                         return Err(Error::RevisionChanged);

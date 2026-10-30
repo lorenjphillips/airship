@@ -2,6 +2,7 @@ pub(crate) mod command;
 pub mod recovery;
 pub mod session;
 pub(crate) mod store;
+pub mod workspace;
 
 use crate::storage::{self, Error, Result};
 use serde::{Deserialize, Serialize};
@@ -293,6 +294,18 @@ pub struct View {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Request {
     Active,
+    UnitLaunch {
+        id: String,
+        driver: Driver,
+        launch: String,
+        rollback: bool,
+        spec: Box<crate::units::Spec>,
+    },
+    Decisions {
+        id: String,
+        driver: Driver,
+        restore: bool,
+    },
     Inspect {
         id: String,
     },
@@ -330,10 +343,17 @@ pub enum Request {
 #[derive(Clone, Debug)]
 pub enum Reply {
     Active(bool),
+    Launch {
+        unit: Box<crate::units::Unit>,
+        launch: Box<crate::units::Launch>,
+    },
     View(Box<View>),
     Record(Box<Record>),
     Records(Vec<Record>),
-    Attempt { attempt: Box<Attempt>, replay: bool },
+    Attempt {
+        attempt: Box<Attempt>,
+        replay: bool,
+    },
 }
 
 pub async fn request(writer: &storage::Writer, request: Request) -> Result<Reply> {

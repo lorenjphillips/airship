@@ -97,3 +97,99 @@ mod tests {
         Ok(())
     }
 }
+
+pub(crate) fn move_launch(
+    transaction: &rusqlite::Transaction<'_>,
+    binding: &crate::moves::Binding,
+    name: &str,
+    launch: &str,
+    spec: &crate::units::Spec,
+    now: u64,
+) -> Result<(super::Unit, super::Launch)> {
+    if launch.len() != 32
+        || !launch.bytes().all(|byte| byte.is_ascii_hexdigit())
+        || !super::valid_name(name)
+    {
+        return Err(Error::InvalidRequest("move_launch"));
+    }
+    let snapshot = super::store::snapshot(transaction)?;
+    let saved = snapshot
+        .units
+        .iter()
+        .find(|unit| unit.id == binding.unit && unit.closed.is_none())
+        .ok_or(Error::NotFound)?;
+    if saved.launch_id == launch {
+        let launch = snapshot
+            .launches
+            .into_iter()
+            .find(|row| row.id == launch)
+            .ok_or(Error::NotFound)?;
+        return Ok((saved.clone(), launch));
+    }
+    if saved.phase != "stopped" {
+        return Err(Error::RevisionChanged);
+    }
+    let leased: bool = transaction.query_row(
+        "SELECT EXISTS(SELECT 1 FROM move_unit_leases WHERE unit_id=?1 AND move_id=?2)",
+        params![binding.unit, binding.id],
+        |row| row.get(0),
+    )?;
+    if !leased {
+        return Err(Error::Refused);
+    }
+    let payload = serde_json::to_string(spec)?;
+    transaction.execute("INSERT INTO unit_launches(id,operation_id,unit_id,previous,phase,created_at) VALUES(?1,?2,?3,?4,'intent',?5)",params![launch,saved.operation_id,saved.id,saved.launch_id,db(now)?])?;
+    transaction.execute(
+        "INSERT INTO unit_launch_specs VALUES(?1,?2)",
+        params![launch, payload],
+    )?;
+    transaction.execute("UPDATE units SET name=?1,spec=?2,launch_id=?3,phase='launch_intent',diagnostic=NULL,revision=revision+1 WHERE id=?4",params![name,payload,launch,saved.id])?;
+    transaction.execute(
+        "INSERT OR IGNORE INTO unit_reservations VALUES(?1,?2,?3)",
+        params![saved.id, spec.weight, db(now)?],
+    )?;
+    super::steps::rebind(transaction, &saved.id, &saved.launch_id, launch, now)?;
+    let snapshot = super::store::snapshot(transaction)?;
+    Ok((
+        snapshot
+            .units
+            .into_iter()
+            .find(|unit| unit.id == saved.id)
+            .ok_or(Error::NotFound)?,
+        snapshot
+            .launches
+            .into_iter()
+            .find(|row| row.id == launch)
+            .ok_or(Error::NotFound)?,
+    ))
+}
+
+pub(crate) fn decisions(
+    transaction: &rusqlite::Transaction<'_>,
+    unit: &str,
+    destination: &str,
+    restore: bool,
+    now: u64,
+) -> Result<()> {
+    if restore {
+        transaction.execute("UPDATE decisions SET status=moving_from_status,moving_from_status=NULL,moving_to=NULL,updated_at=?1,revision=revision+1 WHERE asker_key=?2 AND status='moving' AND moving_to=?3",params![db(now)?,format!("unit:{unit}"),destination])?;
+    } else {
+        transaction.execute("UPDATE decisions SET moving_from_status=status,status='moving',moving_to=?1,updated_at=?2,revision=revision+1 WHERE asker_key=?3 AND status IN ('open','answered') AND delivered=0",params![destination,db(now)?,format!("unit:{unit}")])?;
+    }
+    Ok(())
+}
+
+pub fn reconciliation_held(writer: &crate::storage::Writer, unit: &str) -> Result<bool> {
+    let crate::storage::DbReply::Moves(crate::moves::Reply::Records(records)) = writer
+        .submit_blocking(crate::storage::DbRequest::Moves(
+            crate::moves::Request::List { active_only: true },
+        ))?
+    else {
+        return Err(Error::Closed);
+    };
+    Ok(records.iter().any(|record| {
+        record.binding.unit == unit
+            && record.role == crate::moves::Role::Source
+            && !record.state.terminal()
+    }))
+}
