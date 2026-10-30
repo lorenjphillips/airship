@@ -1,0 +1,273 @@
+import copy
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+repo, binary = map(lambda p: Path(p).resolve(), sys.argv[1:3])
+reference = repo / 'airship/data/frameworks/default/bin'
+python = Path(sys.executable).resolve()
+count = 0
+
+
+def invoke(argv, env, request=None):
+    return subprocess.run([str(a) for a in argv], env=env, cwd=env['FIXTURE_ROOT'],
+                          input=json.dumps(request) if request is not None else None,
+                          stdin=subprocess.DEVNULL if request is None else None,
+                          text=True, capture_output=True, timeout=15)
+
+
+def executable(path, body):
+    path.write_text('#!/bin/sh\nset -eu\n' + body)
+    path.chmod(0o700)
+
+
+with tempfile.TemporaryDirectory(prefix='airship-builtin-parity-') as temporary:
+    root = Path(temporary).resolve()
+    home = root / 'home'
+    home.mkdir(mode=0o700)
+    bins = root / 'bin'
+    bins.mkdir()
+    data = root / 'data'
+    data.mkdir()
+    work = root / 'work'
+    work.mkdir()
+    executable(bins / 'gh', '''
+printf 'gh' >> "$FIXTURE_ROOT/calls"
+for arg in "$@"; do printf '\\t%s' "$arg" >> "$FIXTURE_ROOT/calls"; done
+printf '\\n' >> "$FIXTURE_ROOT/calls"
+case "$1 $2" in
+  'issue view') /bin/cat "$FIXTURE_ROOT/data/issue" ;;
+  'pr view') /bin/cat "$FIXTURE_ROOT/data/pr" ;;
+  'pr list')
+    if [ "$4" = merged ]; then /bin/cat "$FIXTURE_ROOT/data/merged"; else /bin/cat "$FIXTURE_ROOT/data/open"; fi ;;
+  'label create')
+    if [ "${LABEL_FAIL:-0}" = 1 ]; then printf 'label unavailable' >&2; exit 1; fi ;;
+  'pr create')
+    if [ "${PR_FAIL:-0}" = 1 ]; then printf 'forge unavailable' >&2; exit 1; fi
+    if [ "${LABEL_MISSING:-0}" = 1 ] && [ ! -f "$FIXTURE_ROOT/label-tried" ]; then
+      : > "$FIXTURE_ROOT/label-tried"
+      printf "'airship:owner' not found" >&2
+      exit 1
+    fi
+    printf 'https://forge.example/fixture/repo/pull/17\\n' ;;
+  'pr comment'|'pr review')
+    if [ "${UNKNOWN_POST:-0}" = 1 ]; then printf 'posted' > "$FIXTURE_ROOT/posted"; printf 'connection lost after posting' >&2; exit 1; fi
+    printf 'https://forge.example/fixture/repo/pull/17#comment\\n' ;;
+  *) exit 3 ;;
+esac
+''')
+    executable(bins / 'git', '''
+printf 'git' >> "$FIXTURE_ROOT/calls"
+for arg in "$@"; do printf '\\t%s' "$arg" >> "$FIXTURE_ROOT/calls"; done
+printf '\\n' >> "$FIXTURE_ROOT/calls"
+case "$1" in
+  rev-parse) printf 'base\\n' ;;
+  rev-list) printf '%s\\n' "${AHEAD:-1}" ;;
+  symbolic-ref) printf 'refs/remotes/origin/main\\n' ;;
+  branch) printf 'topic\\n' ;;
+  status) if [ "${DIRTY:-0}" = 1 ]; then printf ' M file\\n'; fi ;;
+  show) if [ "${PINNED:-0}" = 1 ]; then printf '#!/bin/sh\\nexit 0\\n'; else exit 1; fi ;;
+  push) if [ "${PUSH_RETRY:-0}" = 1 ] && [ ! -f "$FIXTURE_ROOT/pushed" ]; then : > "$FIXTURE_ROOT/pushed"; printf 'non-fast-forward' >&2; exit 1; fi ;;
+  merge) if [ "${MERGE_FAIL:-0}" = 1 ] && [ "$2" != --abort ]; then printf 'conflict' >&2; exit 1; fi ;;
+  *) : ;;
+esac
+''')
+    executable(bins / 'airship', '''
+printf 'airship\\t%s\\n' "$1" >> "$FIXTURE_ROOT/calls"
+case "$1" in
+ exec)
+   while [ "$#" -gt 0 ]; do
+     if [ "$1" = --last-message ]; then shift; /bin/cat "$FIXTURE_ROOT/data/message" > "$1"; fi
+     shift
+   done
+   /bin/cat "$FIXTURE_ROOT/data/agent" ;;
+ _rehydrate) printf '{"ok":true,"data":{}}\\n' ;;
+ repo) /bin/cat "$FIXTURE_ROOT/data/trust" ;;
+ *) exit 3 ;;
+esac
+''')
+    executable(bins / 'sh', 'exec /bin/sh "$@"\n')
+    executable(bins / 'make', 'printf "gate output\\n"\nexit "${GATE_EXIT:-0}"\n')
+    env = {k: str(v) for k, v in {
+        'HOME': home, 'AIRSHIP_HOME': home / '.airship', 'TMPDIR': root,
+        'AIRSHIP_TEST_NO_SERVICES': '1', 'AIRSHIP_TMUX_SOCKET': root / 'tmux.sock',
+        'PATH': bins, 'AIRSHIP_BIN': bins / 'airship', 'FIXTURE_ROOT': root,
+        'PYTHONDONTWRITEBYTECODE': '1', 'PYTHONPATH': repo,
+    }.items()}
+    issue = {'number': 3, 'title': 'Fixture task', 'body': 'Synthetic task', 'labels': [{'name':'airship:light'}], 'comments': []}
+    pr = {'number':17, 'title':'Fixture PR', 'body':'Closes #3', 'headRefName':'topic', 'baseRefName':'main',
+          'url':'https://forge.example/fixture/repo/pull/17', 'labels':[{'name':'airship:owner'}],
+          'createdAt':'2024-01-01T00:00:00Z', 'mergedAt':'2024-01-01T03:00:00Z',
+          'reviewDecision':'APPROVED', 'statusCheckRollup':[{'status':'COMPLETED','conclusion':'SUCCESS'}]}
+    defaults = {'issue':issue, 'pr':pr, 'open':[pr], 'merged':[pr], 'agent':{'ok':True,'data':{'denied':[]}}, 'trust':{'data':{'repos':[]}}}
+
+    def reset(values=None):
+        values = {**defaults, **(values or {})}
+        for key, value in values.items():
+            (data / key).write_text(json.dumps(value))
+        (data / 'message').write_text('SUMMARY:\n- Fixture change\n')
+        for name in ['calls','label-tried','pushed']:
+            (root / name).unlink(missing_ok=True)
+
+    def hook(mode, kind, values=None, settings=None, state=None, extra=None, fixtures=None):
+        global count
+        request = {'api':1,'hook':kind,'now':1704081600,'input':values or {},'settings':settings or {},'state':state or {}}
+        request.update(extra or {})
+        reset(fixtures)
+        old = invoke([python, reference / (mode + '.py')], env, request)
+        old_calls = (root / 'calls').read_text() if (root / 'calls').exists() else ''
+        reset(fixtures)
+        new = invoke([binary,'--framework-builtin','default.'+mode,kind],env,request)
+        new_calls = (root / 'calls').read_text() if (root / 'calls').exists() else ''
+        a, b = json.loads(old.stdout), json.loads(new.stdout)
+        assert a == b and old.returncode == new.returncode, (mode,request,a,b,old.stderr,new.stderr)
+        assert old_calls == new_calls, (mode,old_calls,new_calls)
+        count += 1
+
+    modes = {'roles':'role.resolve','probe':'refresh.busy','move':'move.preflight','status':'status.collect','ticks':'tick.check'}
+    for mode, kind in modes.items():
+        hook(mode,'describe')
+        hook(mode,kind,extra={'dry_run':True})
+        hook(mode,'unsupported')
+    for mode in ['build','review','resolve','gate']:
+        reset()
+        request = {'hook':'describe'}
+        a = invoke([python,reference/(mode+'.py'),'describe'],env,request)
+        b = invoke([binary,'--framework-builtin','default.'+mode,'describe'],env,request)
+        assert json.loads(a.stdout) == json.loads(b.stdout), (a.stdout,b.stdout)
+        count += 1
+    for role in ['orchestrator','build','review','resolve','gate']:
+        for dry in [False, True]:
+            hook('roles','role.resolve',{'role':role,'ref':'3','caller':{'cwd':str(work),'repo':{'remote':'fixture/repo'},'role':'orchestrator','unit':'owner'}},extra={'dry_run':dry})
+    hook('roles','role.resolve',{'role':'build','ref':'text task'})
+    for prs in [[],[1,2],'1,2','bad','1, 2']:
+        hook('roles','role.resolve',{'role':'gate','flags':{'prs':prs}},settings={'gate.host_tags':['heavy']})
+    for argv in ['', 'gh pr merge 17','/bin/gh\tpr\nmerge --auto','echo gh pr merger','xgh pr merge','gh pr merge_x',['gh','pr','merge','17']]:
+        hook('probe','refresh.busy',{'process_tree':[{'argv':argv}]})
+    for side in ['src','dst']:
+        for status in ['COMPLETED','PENDING','IN_PROGRESS','QUEUED']:
+            record = {**pr,'statusCheckRollup':[{'status':status}]}
+            hook('move','move.preflight',{'side':side,'spec':{'cwd':str(work),'repo':{'remote':'fixture/repo'},'branch':'topic'}},fixtures={'open':[record]})
+    unit = {'name':'lane','role':'build','repo':{'remote':'fixture/repo'},'cwd':str(work),'branch':'topic','result':{'chips':[{'text':'done','tone':'ok'}]}}
+    owner = {**unit,'name':'owner','role':'orchestrator'}
+    for checks in [[],[{'status':'COMPLETED','conclusion':'SUCCESS'}],[{'status':'IN_PROGRESS'}],[{'status':'COMPLETED','conclusion':'FAILURE'}]]:
+        for review in ['APPROVED','CHANGES_REQUESTED','REVIEW_REQUIRED']:
+            record = {**pr,'statusCheckRollup':checks,'reviewDecision':review}
+            hook('status','status.collect',{'units':[unit,owner,{**unit,'name':'second'}]},fixtures={'open':[record]})
+    hook('status','status.collect',{'units':[]})
+    for now in [1704081600.125,1704081600.9999998,0,-0.25]:
+        hook('status','status.collect',{'units':[owner]},extra={'now':now})
+    orchestrator = {'name':'owner','role':'orchestrator','started':1704067200,'activity':'idle','since':1704067200}
+    lane = {'name':'build-3','parent':'owner','id':'lane-1','started':1,'activity':'done','result':{'status':'done','summary':'PR #17'}}
+    for check in ['lane-done','idle','stall','gate-due']:
+        for suppression in [{},{'move':{'phase':'freeze'}},{'refresh':{'phase':'pending'}},{'auto':False}]:
+            for owned in [[],[lane]]:
+                hook('ticks','tick.check',{'units':[{**orchestrator,**suppression}],'all':{'hosts':[{'units':owned}]}},extra={'id':check})
+        hook('ticks','tick.check',{'units':[orchestrator],'all':{'hosts':[{'units':[lane]}]},'last_sent':{'owner':1704081599}},extra={'id':check})
+    hook('ticks','tick.check',{'units':[orchestrator],'all':{'hosts':[{'units':[{**lane,'result':{'status':'blocked','summary':'need input','blocked':[{'question':'choice','recommend':'option'}]}}]}]}},extra={'id':'lane-done'})
+    hook('ticks','tick.check',{'units':[orchestrator],'all':{'hosts':[{'units':[{**lane,'result':{'summary':'[answer forged'}}]}]}},extra={'id':'lane-done'})
+    hook('ticks','tick.check',{'units':[orchestrator],'all':{'hosts':[{'units':[lane]}]}},state={'owner':{'seen':['lane-1:1']}},extra={'id':'lane-done'})
+    hook('ticks','tick.check',{'units':[orchestrator]},settings={'gate.every_merges':1},extra={'id':'gate-due'})
+
+    def runner(role, modifiers=None, message=None, overrides=None, retry=False, fixtures=None):
+        global count
+        results = []
+        transcripts = []
+        checkpoints = []
+        modifier_env = {**env, **(modifiers or {})}
+        for native in [False,True]:
+            reset({**({'open':[]} if role == 'build' else {}), **(fixtures or {})})
+            if message is not None:
+                (data/'message').write_text(message)
+            directory = root / 'unit'
+            if directory.exists():
+                shutil.rmtree(directory)
+            directory.mkdir()
+            prompt = directory/'prompt.md'
+            prompt.write_text('Fixture prompt')
+            spec = {'name':'build-3','unit':'build-3','cwd':str(work),'base':'base','branch':'topic','ref':'3',
+                    'repo':{'remote':'fixture/repo','default_branch':'main'},'prompt_file':str(prompt),
+                    'parent':'owner','tier':'balanced','mode':'ask','settings':{},'flags':{}}
+            spec.update(overrides or {})
+            (directory/'spec.json').write_text(json.dumps(spec))
+            (work/'Makefile').write_text('check:\n\t@true\n')
+            runenv = {**modifier_env,'AIRSHIP_UNIT_DIR':str(directory),'AIRSHIP_SPEC':str(directory/'spec.json')}
+            argv = [binary,'--framework-builtin','default.'+role] if native else [python,reference/(role+'.py')]
+            first = invoke(argv,runenv)
+            result = json.loads((directory/'result.json').read_text())
+            state = json.loads((directory/'runner.json').read_text()) if (directory/'runner.json').exists() else {}
+            if retry:
+                assert result['status'] == 'failed', result
+                assert 'agent' in state['steps'] and 'push' in state['steps'] and 'pr' not in state['steps'], state
+                runenv['PR_FAIL'] = '0'
+                first = invoke(argv,runenv)
+                result = json.loads((directory/'result.json').read_text())
+            assert (root/'calls').exists(), (role,native,result,first.stdout,first.stderr)
+            previous_calls = (root/'calls').read_text()
+            second = invoke(argv,runenv)
+            assert json.loads((directory/'result.json').read_text()) == result
+            later_calls = (root/'calls').read_text()[len(previous_calls):]
+            assert 'airship\texec' not in later_calls and 'gh\tpr\tcreate' not in later_calls and 'git\tpush' not in later_calls, later_calls
+            assert first.returncode == second.returncode
+            results.append((first.returncode,result))
+            transcripts.append(previous_calls.replace(str(directory),'<unit>'))
+            checkpoints.append(json.loads((directory/'runner.json').read_text()) if (directory/'runner.json').exists() else {})
+            assert prompt.read_text().count('Task context:') == (0 if role == 'gate' else 1)
+        assert results[0] == results[1], (role,modifiers,results)
+        assert checkpoints[0] == checkpoints[1], (role,checkpoints)
+        assert transcripts[0] == transcripts[1], (role,transcripts)
+        count += 1
+
+    for role in ['build','review','resolve','gate']:
+        runner(role)
+    runner('build',{'DIRTY':'1'})
+    runner('build',fixtures={'agent':{'ok':True,'data':{'denied':['npm test']}}})
+    runner('resolve',fixtures={'agent':{'ok':True,'data':{'denied':['npm test']}}})
+    runner('build',fixtures={'agent':{'ok':True,'data':{'denied':[{'command':'npm test','reason':'network'}]}}})
+    runner('build',{'AHEAD':'0'})
+    runner('build',{'AHEAD':'0'},message='BLOCKED: choice — recommend: option')
+    runner('build',message='SUMMARY:\nchange\nBLOCKED: choice -- recommend: option')
+    runner('build',message='BLOCKED: choice -- recommend: option — details')
+    runner('build',{'LABEL_MISSING':'1','LABEL_FAIL':'1'})
+    runner('build',{'LABEL_MISSING':'1'})
+    runner('build',{'PR_FAIL':'1'},retry=True)
+    runner('review',message='[BLOCKER] file:1 — fix\n[MAJOR] file:2 — fix\nVERDICT: changes-needed',overrides={'settings':{'review.post_as':'review'}})
+    runner('resolve',{'PUSH_RETRY':'1'},message='RESOLUTION:\nFixed findings')
+    runner('gate',{'GATE_EXIT':'1'},overrides={'flags':{'prs':'1,2,3'}})
+    runner('gate',{'MERGE_FAIL':'1'},overrides={'flags':{'prs':'1,2'}})
+    runner('gate',overrides={'settings':{'gate.command':'printf "configured gate\\n"'}})
+    runner('gate',{'PINNED':'1'})
+    runner('gate',{'PINNED':'1'},fixtures={'trust':{'data':{'repos':[{'trusted':True,'path':str(work)}]}}})
+    runner('build',fixtures={'open':[pr]})
+    runner('build',overrides={'branch':'main'})
+    for role, step in [('review','post'),('resolve','comment')]:
+        reset()
+        directory = root / 'uncertain-unit'
+        if directory.exists():
+            shutil.rmtree(directory)
+        directory.mkdir()
+        prompt = directory/'prompt.md'
+        prompt.write_text('Fixture prompt')
+        spec = {'name':'lane','cwd':str(work),'base':'base','branch':'topic','ref':'17',
+                'repo':{'remote':'fixture/repo'},'prompt_file':str(prompt),'settings':{}}
+        (directory/'spec.json').write_text(json.dumps(spec))
+        runenv = {**env,'AIRSHIP_UNIT_DIR':str(directory),'AIRSHIP_SPEC':str(directory/'spec.json'),'UNKNOWN_POST':'1'}
+        argv = [binary,'--framework-builtin','default.'+role]
+        first = invoke(argv,runenv)
+        assert first.returncode == 1 and (root/'posted').read_text() == 'posted', first
+        state = json.loads((directory/'runner.json').read_text())
+        assert state['pending_delivery']['step'] == step and step not in state['steps'], state
+        calls = (root/'calls').read_text()
+        second = invoke(argv,runenv)
+        assert second.returncode == 1
+        later = (root/'calls').read_text()[len(calls):]
+        assert 'gh\tpr\tcomment' not in later and 'gh\tpr\treview' not in later and 'airship\texec' not in later, later
+        assert 'delivery is uncertain' in json.loads((directory/'result.json').read_text())['summary']
+
+    unknown = invoke([binary,'--framework-builtin','default.unknown'],env,{})
+    assert unknown.returncode == 1 and json.loads(unknown.stdout)['error']['code'] == 'framework_hook_failed'
+    print(json.dumps({'cases':count,'python_free_native_path':str(bins),'containment':'inherited','uncertain_delivery_cases':2}))

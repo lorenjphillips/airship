@@ -1,6 +1,9 @@
 use std::io::{self, Write};
 fn main() -> std::process::ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|arg| arg == "--framework-builtin") {
+        return airship::framework_builtin::main(&args[1..]);
+    }
     let json = std::env::var("AIRSHIP_JSON").is_ok_and(|v| v == "1")
         || args
             .iter()

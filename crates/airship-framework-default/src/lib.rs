@@ -1,3 +1,5 @@
+pub mod native;
+
 pub struct Resource {
     pub path: &'static str,
     pub bytes: &'static [u8],

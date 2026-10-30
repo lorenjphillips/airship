@@ -44,6 +44,9 @@ dependencies = [
 [[package]]
 name = "airship-framework-default"
 version = "1.0.0"
+dependencies = [
+ "serde_json",
+]
 
 [[package]]
 name = "airship-protocol"
