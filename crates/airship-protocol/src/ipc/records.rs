@@ -65,7 +65,7 @@ pub struct Cursor {
     pub seq: u64,
 }
 
-mod sequence {
+pub(super) mod sequence {
     use super::*;
 
     pub fn serialize<S: Serializer>(value: &u64, serializer: S) -> Result<S::Ok, S::Error> {

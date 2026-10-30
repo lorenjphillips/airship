@@ -1,0 +1,120 @@
+use super::{Invocation, Message, Protocol, RequestKey};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostHome {
+    pub host: String,
+    pub home: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Endpoint {
+    pub identity: HostHome,
+    pub generation: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChannelBinding {
+    pub origin: Endpoint,
+    pub destination: Endpoint,
+    pub connection_id: String,
+    pub minor: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "platform", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ProcessStart {
+    Linux { ticks: u64 },
+    Macos { seconds: u64, microseconds: u64 },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum DelegatedPrincipal {
+    Unit {
+        origin_host: String,
+        unit_id: String,
+        launch_id: String,
+    },
+    External {
+        origin_host: String,
+        boot_id: String,
+        pid: u32,
+        uid: u32,
+        start: ProcessStart,
+    },
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DelegatedRestrictions {
+    pub capabilities: Option<BTreeSet<String>>,
+    pub oneshot: bool,
+    pub read_only: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CallerBinding {
+    pub principal: DelegatedPrincipal,
+    pub restrictions: DelegatedRestrictions,
+    pub evidence_digest: String,
+    pub policy_revision: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TargetScope {
+    pub host: String,
+    pub unit: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DelegatedRequest {
+    pub binding: ChannelBinding,
+    #[serde(with = "super::records::sequence")]
+    pub sequence: u64,
+    pub scope: TargetScope,
+    pub remaining_ms: u64,
+    pub hop_count: u8,
+    pub caller: CallerBinding,
+    pub request_key: RequestKey,
+    pub invocation: Invocation,
+    pub request_hash: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ChannelMessage {
+    ChannelHello {
+        binding: ChannelBinding,
+    },
+    DelegatedRequest {
+        request: Box<DelegatedRequest>,
+    },
+    DelegatedReply {
+        sequence: String,
+        response: Box<Message>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ChannelRecord {
+    pub protocol: Protocol,
+    #[serde(flatten)]
+    pub message: ChannelMessage,
+}
+
+impl ChannelRecord {
+    pub fn new(message: ChannelMessage) -> Self {
+        Self {
+            protocol: Protocol::V1,
+            message,
+        }
+    }
+}

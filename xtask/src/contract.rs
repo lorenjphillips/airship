@@ -144,6 +144,9 @@ fn source_files(directory: &Path, sources: &mut String) -> io::Result<()> {
 fn check_exists(check: &str, root: &Path) -> io::Result<bool> {
     let words: Vec<_> = check.split_whitespace().collect();
     match words.as_slice() {
+        ["cargo", "xtask", "test-transport"] => {
+            Ok(root.join("xtask/src/scenarios/transport.rs").is_file())
+        }
         ["cargo", "xtask", "test-safety"] => Ok(root.join("xtask/src/safety.rs").is_file()),
         [
             "cargo",

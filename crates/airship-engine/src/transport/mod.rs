@@ -1,0 +1,67 @@
+mod channel;
+mod identity;
+pub mod ssh;
+mod trust;
+
+pub use channel::{
+    AuthenticatedChannel, ChannelPool, DelegatedCaller, ForwardRequest, request_hash,
+};
+pub use identity::{ServiceIdentity, server_name};
+pub use trust::{ChannelAuthority, Enrollment, TrustStore};
+
+use std::{fmt, io};
+
+#[derive(Debug)]
+pub enum Error {
+    Authentication,
+    Delegation,
+    Generation,
+    Replay,
+    Revoked,
+    Deadline,
+    Capacity,
+    Identity,
+    OutcomeUnknown,
+    Io(io::Error),
+    Codec,
+}
+
+impl Error {
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Generation => "idempotency_conflict",
+            Self::OutcomeUnknown => "operation_outcome_unknown",
+            Self::Capacity => "queue_full",
+            Self::Identity | Self::Io(_) => "internal",
+            _ => "delegation_invalid",
+        }
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Authentication => "service peer authentication failed",
+            Self::Delegation => "delegation binding is invalid",
+            Self::Generation => "delegation database generation changed",
+            Self::Replay => "delegation sequence was replayed or reordered",
+            Self::Revoked => "service channel authority expired or was revoked",
+            Self::Deadline => "service channel deadline exceeded",
+            Self::Capacity => "service channel capacity exhausted",
+            Self::Identity => "service identity is unavailable or invalid",
+            Self::OutcomeUnknown => "delegated request outcome is unknown",
+            Self::Io(_) => "service transport IO failure",
+            Self::Codec => "invalid authenticated service frame",
+        })
+    }
+}
+impl std::error::Error for Error {}
+impl From<io::Error> for Error {
+    fn from(value: io::Error) -> Self {
+        Self::Io(value)
+    }
+}
+pub type Result<T> = std::result::Result<T, Error>;
+
+#[cfg(test)]
+mod tests;

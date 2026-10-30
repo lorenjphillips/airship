@@ -1,4 +1,5 @@
 mod codec;
+mod delegation;
 mod json;
 mod records;
 
@@ -10,3 +11,9 @@ pub use records::{
 pub const PROTOCOL: &str = "airship-service/1";
 pub const MAX_FRAME_LEN: usize = 1024 * 1024;
 pub const MAX_JSON_DEPTH: usize = 64;
+
+pub use codec::{decode_authenticated_payload, encode_authenticated};
+pub use delegation::{
+    CallerBinding, ChannelBinding, ChannelMessage, ChannelRecord, DelegatedPrincipal,
+    DelegatedRequest, DelegatedRestrictions, Endpoint, HostHome, ProcessStart, TargetScope,
+};

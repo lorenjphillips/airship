@@ -1,3 +1,6 @@
+mod delegated;
+pub use delegated::{DelegatedEvidence, VerificationEvidence, verify_delegate};
+
 use std::{collections::BTreeSet, fmt, io};
 
 pub use crate::host::process::{
@@ -129,7 +132,7 @@ pub struct CallerHints {
 pub struct VerifiedCaller {
     principal: Principal,
     restrictions: Restrictions,
-    evidence: PeerEvidence,
+    evidence: VerificationEvidence,
     roots: Vec<RootBinding>,
     privileged_used: bool,
 }
@@ -304,21 +307,21 @@ pub fn verify_local(
             origin_host: managed.origin_host.into(),
         },
         restrictions: Restrictions::unverified(),
-        evidence,
+        evidence: VerificationEvidence::Local(evidence),
         roots: Vec::new(),
         privileged_used: false,
     };
-    if caller.evidence.coverage != Coverage::Complete
+    if caller.evidence()?.coverage != Coverage::Complete
         || caller
-            .evidence
+            .evidence()?
             .ancestry
             .iter()
             .any(|snapshot| is_system_ssh(&snapshot.executable))
         || caller
-            .evidence
+            .evidence()?
             .other_accounts
             .iter()
-            .chain(caller.evidence.boundary.iter())
+            .chain(caller.evidence()?.boundary.iter())
             .any(|boundary| {
                 boundary.executable.as_deref().is_some_and(is_system_ssh)
                     || matches!(
@@ -330,10 +333,10 @@ pub fn verify_local(
         return Ok(caller);
     }
     for boundary in caller
-        .evidence
+        .evidence()?
         .other_accounts
         .iter()
-        .chain(caller.evidence.boundary.iter())
+        .chain(caller.evidence()?.boundary.iter())
     {
         if managed.roots.iter().any(|root| {
             root.process.pid == boundary.identity.pid
@@ -346,7 +349,10 @@ pub fn verify_local(
         }
     }
     let mut restrictions = Restrictions::default();
-    for snapshot in &caller.evidence.ancestry {
+    let VerificationEvidence::Local(local_evidence) = &caller.evidence else {
+        return Err(CallerUnverified);
+    };
+    for snapshot in &local_evidence.ancestry {
         let mut at_depth = Vec::new();
         for root in managed.roots {
             let direct = root.process.pid == snapshot.identity.pid;
@@ -406,7 +412,7 @@ pub fn verify_local(
             unit_id: root.unit_id.clone(),
             launch_id: root.launch_id.clone(),
         }
-    } else if let Some(peer) = caller.evidence.ancestry.first() {
+    } else if let Some(peer) = caller.evidence()?.ancestry.first() {
         Principal::External {
             origin_host: managed.origin_host.into(),
             process: peer.identity.clone(),
@@ -425,8 +431,11 @@ impl VerifiedCaller {
     pub fn restrictions(&self) -> &Restrictions {
         &self.restrictions
     }
-    pub fn evidence(&self) -> &PeerEvidence {
-        &self.evidence
+    pub fn evidence(&self) -> Result<&PeerEvidence, CallerUnverified> {
+        match &self.evidence {
+            VerificationEvidence::Local(evidence) => Ok(evidence),
+            VerificationEvidence::Delegated(_) => Err(CallerUnverified),
+        }
     }
     pub fn verified(&self) -> bool {
         !matches!(self.principal, Principal::Unverified { .. })
@@ -475,12 +484,19 @@ impl VerifiedCaller {
         managed: &ManagedRoots<'_>,
     ) -> Result<(), CallerUnverified> {
         self.require_verified()?;
-        let current = verify_local(self.evidence.peer, inspector, managed);
+        if let VerificationEvidence::Delegated(evidence) = &self.evidence {
+            let valid = evidence.revalidate();
+            if valid.is_err() {
+                self.invalidate();
+            }
+            return valid;
+        }
+        let current = verify_local(self.evidence()?.peer, inspector, managed);
         match current {
             Ok(current)
                 if current.verified()
                     && self.principal == current.principal
-                    && self.evidence == current.evidence
+                    && self.evidence()? == current.evidence()?
                     && self.roots == current.roots =>
             {
                 self.restrictions = self.restrictions.intersect(&current.restrictions);

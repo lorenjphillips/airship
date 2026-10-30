@@ -153,7 +153,7 @@ fn missing_and_denied_links_never_external() -> Result<(), CallerUnverified> {
         }
         let caller = verify_local(peer(), &inspector, &managed(&[root(20, "unit-a")]))?;
         assert!(!caller.verified());
-        assert_eq!(caller.evidence().coverage, Coverage::Incomplete);
+        assert_eq!(caller.evidence()?.coverage, Coverage::Incomplete);
     }
     Ok(())
 }
@@ -389,7 +389,7 @@ fn loops_depth_and_non_init_parent_zero_are_incomplete() -> Result<(), CallerUnv
     };
     let caller = verify_local(deep, &inspector, &managed(&[]))?;
     assert!(!caller.verified());
-    assert_eq!(caller.evidence().ancestry.len(), MAX_ANCESTRY_DEPTH);
+    assert_eq!(caller.evidence()?.ancestry.len(), MAX_ANCESTRY_DEPTH);
     Ok(())
 }
 
@@ -448,7 +448,7 @@ fn system_ssh_daemon_and_helpers_refuse_privileged_and_unit_identity()
         for roots in [vec![], vec![root(20, "unit-a")]] {
             let managed = managed(&roots);
             let mut caller = verify_local(peer(), &inspector, &managed)?;
-            assert_eq!(caller.evidence().coverage, Coverage::Complete);
+            assert_eq!(caller.evidence()?.coverage, Coverage::Complete);
             assert!(!caller.verified(), "{executable}");
             assert!(caller.restrictions().read_only);
             assert!(
@@ -488,7 +488,7 @@ fn unreadable_ancestor_executable_is_incomplete() -> Result<(), CallerUnverified
     let mut inspector = FakeInspector::normal();
     inspector.denied = Some(10);
     let caller = verify_local(peer(), &inspector, &managed(&[]))?;
-    assert_eq!(caller.evidence().coverage, Coverage::Incomplete);
+    assert_eq!(caller.evidence()?.coverage, Coverage::Incomplete);
     assert!(!caller.verified());
     let mut inspector = FakeInspector::normal();
     let mut ancestor = snapshot(10, 1);
@@ -496,7 +496,7 @@ fn unreadable_ancestor_executable_is_incomplete() -> Result<(), CallerUnverified
     inspector.processes.insert(10, ancestor);
     assert_eq!(
         verify_local(peer(), &inspector, &managed(&[]))?
-            .evidence()
+            .evidence()?
             .coverage,
         Coverage::Incomplete
     );
@@ -511,7 +511,7 @@ fn executable_changes_invalidate_sample_and_existing_connection() -> Result<(), 
     inspector.change = Some((10, ancestor.clone()));
     assert_eq!(
         verify_local(peer(), &inspector, &managed(&[]))?
-            .evidence()
+            .evidence()?
             .coverage,
         Coverage::Incomplete
     );
@@ -534,10 +534,10 @@ fn root_login_continues_to_pid_one_without_full_inspection() -> Result<(), Calle
     inspector.full_denied = Some(10);
     let mut caller = verify_local(peer(), &inspector, &managed(&[]))?;
     assert!(matches!(caller.principal(), Principal::External { .. }));
-    assert_eq!(caller.evidence().ancestry.len(), 2);
+    assert_eq!(caller.evidence()?.ancestry.len(), 2);
     assert_eq!(
         caller
-            .evidence()
+            .evidence()?
             .boundary
             .as_ref()
             .map(|value| value.identity.pid),
@@ -558,7 +558,7 @@ fn root_ssh_boundary_and_helpers_are_unverified() -> Result<(), CallerUnverified
         inspector.commands.insert(10, command.into());
         inspector.full_denied = Some(10);
         let mut caller = verify_local(peer(), &inspector, &managed(&[root(20, "unit-a")]))?;
-        assert_eq!(caller.evidence().coverage, Coverage::Complete);
+        assert_eq!(caller.evidence()?.coverage, Coverage::Complete);
         assert!(!caller.verified());
         assert!(caller.restrictions().read_only);
         assert!(
@@ -578,7 +578,7 @@ fn unreadable_boundary_is_incomplete() -> Result<(), CallerUnverified> {
     inspector.processes.insert(10, boundary);
     inspector.denied = Some(10);
     let caller = verify_local(peer(), &inspector, &managed(&[]))?;
-    assert_eq!(caller.evidence().coverage, Coverage::Incomplete);
+    assert_eq!(caller.evidence()?.coverage, Coverage::Incomplete);
     assert!(!caller.verified());
     Ok(())
 }
@@ -589,16 +589,16 @@ fn pid_one_is_boundary_even_in_same_account() -> Result<(), CallerUnverified> {
     inspector.full_denied = Some(1);
     let caller = verify_local(peer(), &inspector, &managed(&[]))?;
     assert!(caller.verified());
-    assert_eq!(caller.evidence().coverage, Coverage::Complete);
+    assert_eq!(caller.evidence()?.coverage, Coverage::Complete);
     assert_eq!(
         caller
-            .evidence()
+            .evidence()?
             .boundary
             .as_ref()
             .map(|value| value.identity.pid),
         Some(1)
     );
-    assert_eq!(caller.evidence().ancestry.len(), 3);
+    assert_eq!(caller.evidence()?.ancestry.len(), 3);
     Ok(())
 }
 
@@ -634,7 +634,7 @@ fn boundary_changes_invalidate_sample_and_connection() -> Result<(), CallerUnver
         inspector.change = Some((10, boundary));
         inspector.change_after = 1;
         let caller = verify_local(peer(), &inspector, &managed(&[]))?;
-        assert_eq!(caller.evidence().coverage, Coverage::Incomplete);
+        assert_eq!(caller.evidence()?.coverage, Coverage::Incomplete);
         assert!(!caller.verified());
     }
     Ok(())
@@ -653,8 +653,8 @@ fn sudo_between_caller_and_managed_root_remains_unit() -> Result<(), CallerUnver
     inspector.full_denied = Some(20);
     let caller = verify_local(peer(), &inspector, &managed(&[root(10, "unit-a")]))?;
     assert!(matches!(caller.principal(), Principal::Unit {unit_id, ..} if unit_id == "unit-a"));
-    assert_eq!(caller.evidence().coverage, Coverage::Complete);
-    assert_eq!(caller.evidence().other_accounts.len(), 1);
+    assert_eq!(caller.evidence()?.coverage, Coverage::Complete);
+    assert_eq!(caller.evidence()?.other_accounts.len(), 1);
     Ok(())
 }
 
@@ -669,7 +669,7 @@ fn other_account_command_changes_invalidate_evidence() -> Result<(), CallerUnver
         .uid = 0;
     inspector.command_change = Some((20, "changed".into()));
     let caller = verify_local(peer(), &inspector, &managed(&[]))?;
-    assert_eq!(caller.evidence().coverage, Coverage::Incomplete);
+    assert_eq!(caller.evidence()?.coverage, Coverage::Incomplete);
     assert!(!caller.verified());
     Ok(())
 }
@@ -682,7 +682,7 @@ fn other_account_system_executable_detects_ssh_with_generic_command() -> Result<
     ancestor.identity.uid = 0;
     ancestor.executable = "/usr/libexec/sshd-session".into();
     let caller = verify_local(peer(), &inspector, &managed(&[]))?;
-    assert_eq!(caller.evidence().coverage, Coverage::Complete);
+    assert_eq!(caller.evidence()?.coverage, Coverage::Complete);
     assert!(!caller.verified());
     Ok(())
 }
@@ -709,7 +709,7 @@ fn changed_account_root_refuses_fresh_connections() -> Result<(), CallerUnverifi
             }
             let managed = managed(&roots);
             let mut caller = verify_local(peer(), &inspector, &managed)?;
-            assert_eq!(caller.evidence().coverage, Coverage::Complete);
+            assert_eq!(caller.evidence()?.coverage, Coverage::Complete);
             assert!(matches!(caller.principal(), Principal::Unverified { .. }));
             assert!(caller.restrictions().oneshot);
             assert_eq!(caller.restrictions().capabilities, Some(BTreeSet::new()));
@@ -760,7 +760,7 @@ fn macos_missing_or_relative_public_executable_is_incomplete() -> Result<(), Cal
             inspector.commands.insert(pid, "login".into());
             inspector.full_denied = Some(pid);
             let mut caller = verify_local(peer(), &inspector, &managed(&[]))?;
-            assert_eq!(caller.evidence().coverage, Coverage::Incomplete);
+            assert_eq!(caller.evidence()?.coverage, Coverage::Incomplete);
             assert!(!caller.verified());
             assert!(
                 caller
@@ -911,8 +911,8 @@ fn native_socket_admission() -> Result<(), Box<dyn std::error::Error>> {
             roots: if managed_case { &roots } else { &[] },
         };
         let mut caller = verify_local(peer, &inspector, &managed)?;
-        assert_eq!(caller.evidence().coverage, Coverage::Complete);
-        assert_eq!(caller.evidence().ancestry.first(), Some(&snapshot));
+        assert_eq!(caller.evidence()?.coverage, Coverage::Complete);
+        assert_eq!(caller.evidence()?.ancestry.first(), Some(&snapshot));
         if managed_case {
             assert!(
                 matches!(caller.principal(), Principal::Unit { unit_id, .. } if unit_id == "socket-unit")

@@ -327,3 +327,45 @@ impl<R: Read> FrameReader<R> {
         }
     }
 }
+
+pub fn decode_authenticated_payload(payload: &[u8]) -> Result<super::ChannelRecord, DecodeError> {
+    check_length(payload.len() as u64)?;
+    let text = std::str::from_utf8(payload).map_err(|_| DecodeError::InvalidUtf8)?;
+    let value = json::parse(text)?;
+    if value.get("protocol").and_then(|value| value.as_str()) != Some(PROTOCOL) {
+        return Err(DecodeError::UnsupportedVersion);
+    }
+    let fields = value.as_object().ok_or(DecodeError::UnknownKind)?;
+    let allowed: &[&str] = match value.get("kind").and_then(|value| value.as_str()) {
+        Some("channel_hello") => &["protocol", "kind", "binding"],
+        Some("delegated_request") => &["protocol", "kind", "request"],
+        Some("delegated_reply") => &["protocol", "kind", "sequence", "response"],
+        _ => return Err(DecodeError::UnknownKind),
+    };
+    for field in fields.keys() {
+        if !allowed.contains(&field.as_str()) {
+            return Err(DecodeError::UnknownRequestField {
+                field: field.clone(),
+            });
+        }
+    }
+    serde_json::from_value(value).map_err(DecodeError::InvalidRecord)
+}
+
+pub fn encode_authenticated(record: &super::ChannelRecord) -> Result<Vec<u8>, EncodeError> {
+    let mut output = BoundedOutput {
+        bytes: vec![0; 4],
+        exceeded: false,
+    };
+    if let Err(error) = serde_json::to_writer(&mut output, record) {
+        return Err(if output.exceeded {
+            EncodeError::FrameTooLarge
+        } else {
+            EncodeError::Json(error)
+        });
+    }
+    decode_authenticated_payload(&output.bytes[4..]).map_err(EncodeError::InvalidRecord)?;
+    let length = (output.bytes.len() - 4) as u32;
+    output.bytes[..4].copy_from_slice(&length.to_be_bytes());
+    Ok(output.bytes)
+}

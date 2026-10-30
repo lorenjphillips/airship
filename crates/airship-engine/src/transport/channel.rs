@@ -1,0 +1,505 @@
+use super::{
+    ChannelAuthority, Error, Result, ServiceIdentity, TrustStore,
+    identity::{roots, server_name},
+};
+use crate::identity::VerifiedCaller;
+use airship_protocol::ipc::{
+    self, ChannelBinding, ChannelMessage, ChannelRecord, DelegatedRequest, HostHome, Invocation,
+    Message, RequestKey, TargetScope,
+};
+use rustls::{ClientConfig, ServerConfig, server::WebPkiClientVerifier};
+use sha2::{Digest, Sha256};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
+    sync::{OwnedSemaphorePermit, Semaphore},
+};
+use tokio_rustls::{TlsAcceptor, TlsConnector, TlsStream};
+
+#[derive(Clone)]
+pub struct ChannelPool(Arc<Semaphore>);
+
+impl Default for ChannelPool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl ChannelPool {
+    pub fn new() -> Self {
+        Self(Arc::new(Semaphore::new(8)))
+    }
+    fn reserve(&self) -> Result<OwnedSemaphorePermit> {
+        self.0
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| Error::Capacity)
+    }
+}
+
+pub struct ForwardRequest {
+    pub invocation: Invocation,
+    pub request_key: RequestKey,
+    pub scope: TargetScope,
+    pub remaining: Duration,
+    pub policy_revision: u64,
+}
+
+pub struct DelegatedCaller {
+    pub(crate) request: DelegatedRequest,
+    pub(crate) authority: ChannelAuthority,
+    pub(crate) expires: Instant,
+}
+impl DelegatedCaller {
+    pub fn request(&self) -> &DelegatedRequest {
+        &self.request
+    }
+}
+
+pub struct AuthenticatedChannel<S> {
+    stream: Option<TlsStream<S>>,
+    authority: ChannelAuthority,
+    binding: ChannelBinding,
+    outbound: bool,
+    sequence: u64,
+    _permit: Option<OwnedSemaphorePermit>,
+}
+
+impl<S> Drop for AuthenticatedChannel<S> {
+    fn drop(&mut self) {
+        self.authority.close();
+    }
+}
+
+impl<S: AsyncRead + AsyncWrite + Unpin> AuthenticatedChannel<S> {
+    pub async fn connect(
+        stream: S,
+        identity: &ServiceIdentity,
+        trust: &TrustStore,
+        peer: &HostHome,
+        pool: &ChannelPool,
+    ) -> Result<Self> {
+        let permit = pool.reserve()?;
+        let authority = trust.lease(identity, peer)?;
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let mut config = ClientConfig::builder_with_provider(provider)
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .map_err(|_| Error::Authentication)?
+            .with_root_certificates(roots(&authority.certificate())?)
+            .with_client_auth_cert(vec![identity.certificate.clone()], identity.key())
+            .map_err(|_| Error::Identity)?;
+        config.enable_early_data = false;
+        config.resumption = rustls::client::Resumption::disabled();
+        config.alpn_protocols = vec![ipc::PROTOCOL.as_bytes().to_vec()];
+        let attempt = async {
+            let tls = TlsConnector::from(Arc::new(config))
+                .connect(server_name(peer)?, stream)
+                .await
+                .map_err(|_| Error::Authentication)?;
+            if tls.get_ref().1.peer_certificates() != Some(&[authority.certificate()][..])
+                || tls.get_ref().1.alpn_protocol() != Some(ipc::PROTOCOL.as_bytes())
+            {
+                return Err(Error::Authentication);
+            }
+            let mut stream = TlsStream::Client(tls);
+            let ChannelMessage::ChannelHello { binding } = receive(&mut stream).await? else {
+                return Err(Error::Delegation);
+            };
+            authority.check_binding(&binding, true)?;
+            send(
+                &mut stream,
+                ChannelMessage::ChannelHello {
+                    binding: binding.clone(),
+                },
+            )
+            .await?;
+            Ok(Self {
+                stream: Some(stream),
+                authority: authority.clone(),
+                binding,
+                outbound: true,
+                sequence: 0,
+                _permit: Some(permit),
+            })
+        };
+        let result = tokio::time::timeout(Duration::from_secs(2), guard(&authority, attempt))
+            .await
+            .map_err(|_| Error::Deadline)
+            .and_then(|value| value);
+        if result.is_err() {
+            authority.close();
+        }
+        result
+    }
+
+    pub async fn accept(
+        stream: S,
+        identity: &ServiceIdentity,
+        trust: &TrustStore,
+        peer: &HostHome,
+        pool: &ChannelPool,
+    ) -> Result<Self> {
+        Self::accept_peers(stream, identity, trust, vec![peer.clone()], pool).await
+    }
+
+    pub async fn accept_enrolled(
+        stream: S,
+        identity: &ServiceIdentity,
+        trust: &TrustStore,
+        pool: &ChannelPool,
+    ) -> Result<Self> {
+        Self::accept_peers(stream, identity, trust, trust.peers()?, pool).await
+    }
+
+    async fn accept_peers(
+        stream: S,
+        identity: &ServiceIdentity,
+        trust: &TrustStore,
+        peers: Vec<HostHome>,
+        pool: &ChannelPool,
+    ) -> Result<Self> {
+        let permit = pool.reserve()?;
+        let authorities = peers
+            .iter()
+            .map(|peer| trust.lease(identity, peer))
+            .collect::<Result<Vec<_>>>()?;
+        let guard_authority = authorities.first().ok_or(Error::Authentication)?.clone();
+        let mut roots = rustls::RootCertStore::empty();
+        for authority in &authorities {
+            roots
+                .add(authority.certificate())
+                .map_err(|_| Error::Authentication)?;
+        }
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let verifier =
+            WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider.clone())
+                .build()
+                .map_err(|_| Error::Authentication)?;
+        let mut config = ServerConfig::builder_with_provider(provider)
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .map_err(|_| Error::Authentication)?
+            .with_client_cert_verifier(verifier)
+            .with_single_cert(vec![identity.certificate.clone()], identity.key())
+            .map_err(|_| Error::Identity)?;
+        config.max_early_data_size = 0;
+        config.send_tls13_tickets = 0;
+        config.alpn_protocols = vec![ipc::PROTOCOL.as_bytes().to_vec()];
+        let attempt = async {
+            let tls = TlsAcceptor::from(Arc::new(config))
+                .accept(stream)
+                .await
+                .map_err(|_| Error::Authentication)?;
+            if tls.get_ref().1.alpn_protocol() != Some(ipc::PROTOCOL.as_bytes()) {
+                return Err(Error::Authentication);
+            }
+            let authority = authorities
+                .iter()
+                .find(|authority| {
+                    tls.get_ref().1.peer_certificates() == Some(&[authority.certificate()][..])
+                })
+                .ok_or(Error::Authentication)?
+                .clone();
+            authority.revalidate()?;
+            let mut stream = TlsStream::Server(tls);
+            let binding = ChannelBinding {
+                origin: authority.peer().clone(),
+                destination: authority.local().clone(),
+                connection_id: crate::operations::random_hex(16).map_err(|_| Error::Identity)?,
+                minor: 0,
+            };
+            send(
+                &mut stream,
+                ChannelMessage::ChannelHello {
+                    binding: binding.clone(),
+                },
+            )
+            .await?;
+            let ChannelMessage::ChannelHello { binding: received } = receive(&mut stream).await?
+            else {
+                return Err(Error::Delegation);
+            };
+            if received != binding {
+                return Err(Error::Delegation);
+            }
+            authority.check_binding(&binding, false)?;
+            Ok(Self {
+                stream: Some(stream),
+                authority: authority.clone(),
+                binding,
+                outbound: false,
+                sequence: 0,
+                _permit: Some(permit),
+            })
+        };
+        let result = tokio::time::timeout(Duration::from_secs(2), guard(&guard_authority, attempt))
+            .await
+            .map_err(|_| Error::Deadline)
+            .and_then(|value| value);
+        if result.is_err() {
+            guard_authority.close();
+        }
+        result
+    }
+
+    pub fn binding(&self) -> &ChannelBinding {
+        &self.binding
+    }
+    pub fn authority(&self) -> &ChannelAuthority {
+        &self.authority
+    }
+    pub fn close(&mut self) {
+        self.authority.close();
+        self.stream.take();
+        self._permit.take();
+    }
+
+    pub async fn forward(
+        &mut self,
+        request: ForwardRequest,
+        caller: &VerifiedCaller,
+    ) -> Result<Message> {
+        if !self.outbound {
+            return Err(Error::Delegation);
+        }
+        self.authority.check_binding(&self.binding, true)?;
+        let remaining_ms =
+            u64::try_from(request.remaining.as_millis()).map_err(|_| Error::Deadline)?;
+        if remaining_ms == 0 || remaining_ms > 30000 {
+            return Err(Error::Deadline);
+        }
+        let caller = caller
+            .delegation_binding(&self.binding.origin.identity.host, request.policy_revision)
+            .map_err(|_| Error::Delegation)?;
+        let sequence = self.sequence.checked_add(1).ok_or(Error::Replay)?;
+        let mut delegated = DelegatedRequest {
+            binding: self.binding.clone(),
+            sequence,
+            scope: request.scope,
+            remaining_ms,
+            hop_count: 1,
+            caller,
+            request_key: request.request_key,
+            invocation: request.invocation,
+            request_hash: String::new(),
+        };
+        validate_scope(&delegated)?;
+        delegated.request_hash = request_hash(&delegated)?;
+        self.sequence = sequence;
+        let expected_id = delegated.request_key.random.clone();
+        let expected_command = delegated.invocation.command.wire();
+        let expected_host = self.binding.destination.identity.host.clone();
+        let result = tokio::time::timeout(
+            request.remaining,
+            guard(&self.authority, async {
+                send(
+                    self.stream.as_mut().ok_or(Error::Revoked)?,
+                    ChannelMessage::DelegatedRequest {
+                        request: Box::new(delegated),
+                    },
+                )
+                .await?;
+                match receive(self.stream.as_mut().ok_or(Error::Revoked)?).await? {
+                    ChannelMessage::DelegatedReply {
+                        sequence: received,
+                        response,
+                    } if received == sequence.to_string()
+                        && matches!(response.as_ref(), Message::Reply { id, exit, envelope, .. }
+                            if id == &expected_id && envelope.command == expected_command && envelope.host == expected_host
+                                && *exit == envelope.exit_code() && envelope.schema == airship_protocol::SCHEMA
+                                && envelope.ok == envelope.error.is_none()) =>
+                    {
+                        Ok(*response)
+                    }
+                    _ => Err(Error::Delegation),
+                }
+            }),
+        )
+        .await
+        .map_err(|_| Error::OutcomeUnknown)
+        .and_then(|value| value.map_err(|_| Error::OutcomeUnknown));
+        match result {
+            Ok(response) => {
+                if self.authority.revalidate().is_err() {
+                    self.close();
+                    return Err(Error::OutcomeUnknown);
+                }
+                Ok(response)
+            }
+            Err(error) => {
+                self.close();
+                Err(error)
+            }
+        }
+    }
+
+    pub fn admit(&mut self, request: DelegatedRequest) -> Result<DelegatedCaller> {
+        let result = self.admit_checked(request);
+        if result.is_err() {
+            self.close();
+        }
+        result
+    }
+
+    fn admit_checked(&mut self, request: DelegatedRequest) -> Result<DelegatedCaller> {
+        if self.outbound {
+            return Err(Error::Delegation);
+        }
+        self.authority.check_binding(&request.binding, false)?;
+        if request.binding != self.binding {
+            return Err(Error::Delegation);
+        }
+        if request.sequence != self.sequence.checked_add(1).ok_or(Error::Replay)? {
+            return Err(Error::Replay);
+        }
+        self.sequence = request.sequence;
+        if request.hop_count != 1 || request.remaining_ms == 0 || request.remaining_ms > 30000 {
+            return Err(Error::Delegation);
+        }
+        validate_scope(&request)?;
+        if request.request_hash != request_hash(&request)? {
+            return Err(Error::Delegation);
+        }
+        let admitted = DelegatedCaller {
+            expires: Instant::now() + Duration::from_millis(request.remaining_ms),
+            request,
+            authority: self.authority.clone(),
+        };
+        crate::identity::verify_delegate(&admitted, &crate::identity::Restrictions::default())
+            .map_err(|_| Error::Delegation)?;
+        Ok(admitted)
+    }
+
+    pub async fn receive_request(&mut self) -> Result<DelegatedCaller> {
+        self.authority.revalidate()?;
+        let result = tokio::time::timeout(
+            Duration::from_secs(30),
+            guard(
+                &self.authority,
+                receive(self.stream.as_mut().ok_or(Error::Revoked)?),
+            ),
+        )
+        .await
+        .map_err(|_| Error::Deadline)
+        .and_then(|value| value);
+        match result {
+            Ok(ChannelMessage::DelegatedRequest { request }) => self.admit(*request),
+            Ok(_) => {
+                self.close();
+                Err(Error::Delegation)
+            }
+            Err(error) => {
+                self.close();
+                Err(error)
+            }
+        }
+    }
+
+    pub async fn respond(&mut self, admitted: &DelegatedCaller, response: Message) -> Result<()> {
+        self.authority.revalidate()?;
+        if admitted.request.binding != self.binding
+            || admitted.expires <= Instant::now()
+            || !matches!(response, Message::Reply { .. })
+        {
+            return Err(Error::Delegation);
+        }
+        let result = tokio::time::timeout(
+            admitted.expires.saturating_duration_since(Instant::now()),
+            guard(
+                &self.authority,
+                send(
+                    self.stream.as_mut().ok_or(Error::Revoked)?,
+                    ChannelMessage::DelegatedReply {
+                        sequence: admitted.request.sequence.to_string(),
+                        response: Box::new(response),
+                    },
+                ),
+            ),
+        )
+        .await
+        .map_err(|_| Error::Deadline)
+        .and_then(|value| value);
+        if result.is_err() {
+            self.close();
+        }
+        result
+    }
+}
+
+fn validate_scope(request: &DelegatedRequest) -> Result<()> {
+    if request.scope.host != request.binding.destination.identity.host
+        || request
+            .scope
+            .unit
+            .as_ref()
+            .is_some_and(|unit| unit.is_empty())
+    {
+        return Err(Error::Delegation);
+    }
+    if request
+        .invocation
+        .options
+        .get("host")
+        .is_some_and(|host| host.as_str() != Some(request.scope.host.as_str()))
+    {
+        return Err(Error::Delegation);
+    }
+    Ok(())
+}
+
+pub fn request_hash(request: &DelegatedRequest) -> Result<String> {
+    let bytes = serde_json::to_vec(&(
+        1u8,
+        &request.binding.origin,
+        &request.binding.destination,
+        &request.scope,
+        &request.caller,
+        &request.request_key,
+        &request.invocation,
+    ))
+    .map_err(|_| Error::Codec)?;
+    if bytes.len() > ipc::MAX_FRAME_LEN {
+        return Err(Error::Codec);
+    }
+    Ok(Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
+}
+
+async fn receive(stream: &mut (impl AsyncRead + Unpin)) -> Result<ChannelMessage> {
+    let length = stream.read_u32().await? as usize;
+    if length == 0 || length > ipc::MAX_FRAME_LEN {
+        return Err(Error::Codec);
+    }
+    let mut payload = vec![0; length];
+    stream.read_exact(&mut payload).await?;
+    ipc::decode_authenticated_payload(&payload)
+        .map(|record| record.message)
+        .map_err(|_| Error::Codec)
+}
+
+async fn send(stream: &mut (impl AsyncWrite + Unpin), message: ChannelMessage) -> Result<()> {
+    let bytes =
+        ipc::encode_authenticated(&ChannelRecord::new(message)).map_err(|_| Error::Codec)?;
+    stream.write_all(&bytes).await?;
+    stream.flush().await?;
+    Ok(())
+}
+
+async fn guard<T>(
+    authority: &ChannelAuthority,
+    future: impl std::future::Future<Output = Result<T>>,
+) -> Result<T> {
+    authority.revalidate()?;
+    let mut cancelled = std::pin::pin!(authority.cancelled());
+    let mut future = std::pin::pin!(future);
+    std::future::poll_fn(|cx| {
+        if cancelled.as_mut().poll(cx).is_ready() {
+            return std::task::Poll::Ready(Err(Error::Revoked));
+        }
+        future.as_mut().poll(cx)
+    })
+    .await
+}
