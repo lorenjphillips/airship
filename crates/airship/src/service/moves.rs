@@ -1399,6 +1399,12 @@ async fn resolve_effect(
     if attempt.outcome == moves::Outcome::Completed {
         return Ok(());
     }
+    if attempt.outcome == moves::Outcome::Failed {
+        return Err(error(
+            "preflight_failed",
+            attempt.failure.as_deref().unwrap_or("move step failed"),
+        ));
+    }
     let source = record(service, &attempt.step.key.move_id, Role::Source).await?;
     let destination = record(service, &attempt.step.key.move_id, Role::Destination).await?;
     let result = Box::pin(effect(
@@ -1414,7 +1420,10 @@ async fn resolve_effect(
         Err(failure) => (
             if matches!(
                 attempt.step.key.phase,
-                moves::Phase::Snapshot | moves::Phase::Transfer | moves::Phase::Prepare
+                moves::Phase::Quiesce
+                    | moves::Phase::Snapshot
+                    | moves::Phase::Transfer
+                    | moves::Phase::Prepare
             ) || attempt.step.key.phase == moves::Phase::Verify
                 && failure.code != "not_ready"
                 && SystemClock.now().saturating_sub(destination.updated) > 60
@@ -1433,14 +1442,21 @@ async fn resolve_effect(
         &service.writer,
         Request::Resolve {
             key: attempt.step.key,
-            driver: source.driver,
-            outcome,
+            driver: source.driver.clone(),
+            outcome: outcome.clone(),
             failure: message,
             evidence,
         },
     )
     .await
     .map_err(failure)?;
+    if outcome == moves::Outcome::Failed
+        && fault_phase == moves::Phase::Quiesce
+        && matches!(source.state, State::Leased | State::Quiescing)
+    {
+        cancel_source(service, &record(service, &fault_id, Role::Source).await?).await?;
+        cancel_destination(service, &destination).await?;
+    }
     test_fault(service, &fault_id, fault_phase, "after")?;
     result.map(|_| ())
 }
@@ -1456,6 +1472,19 @@ async fn advance(service: &Service, id: &str) -> Result<(), ErrorRecord> {
     let source = view
         .source
         .ok_or_else(|| error("move_not_found", "source move record missing"))?;
+    if source.binding.source == service.host
+        && source.failed_phase == Some(Phase::Quiesce)
+        && matches!(source.state, State::Leased | State::Quiescing | State::Cancelled)
+        && view.attempts.iter().any(|attempt| attempt.outcome == moves::Outcome::Failed)
+    {
+        if source.state != State::Cancelled {
+            cancel_source(service, &source).await?;
+        }
+        if let Some(destination) = view.destination.as_ref() {
+            cancel_destination(service, destination).await?;
+        }
+        return Ok(());
+    }
     if source.binding.source == service.host && source.report["transport"]["since"].is_number() {
         let since = source.report["transport"]["since"]
             .as_u64()
