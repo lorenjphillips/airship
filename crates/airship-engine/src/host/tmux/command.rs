@@ -1,0 +1,127 @@
+use super::super::process::ProcessInspector;
+use super::{Client, Error, Result};
+use std::{
+    io::{ErrorKind, Read},
+    os::unix::process::ExitStatusExt,
+    process::Stdio,
+    sync::mpsc,
+    thread,
+    time::Instant,
+};
+
+pub(super) fn run(client: &Client, args: &[String]) -> Result<String> {
+    run_with(client, args, None)
+}
+
+pub(super) fn run_recorded(
+    client: &Client,
+    args: &[String],
+    record: impl FnOnce(super::ProcessIdentity) -> Result<()>,
+) -> Result<String> {
+    run_with(client, args, Some(Box::new(record)))
+}
+
+fn run_with(
+    client: &Client,
+    args: &[String],
+    record: Option<Box<dyn FnOnce(super::ProcessIdentity) -> Result<()> + '_>>,
+) -> Result<String> {
+    let start = Instant::now();
+    let mut child = client
+        .command()?
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    if let Some(record) = record {
+        let identity = super::NativeProcessInspector
+            .inspect(child.id())
+            .map(|p| p.identity)
+            .map_err(Error::Io);
+        let recorded = identity.and_then(record);
+        if let Err(error) = recorded {
+            if child.try_wait()?.is_none() {
+                child.kill()?;
+            }
+            child.wait()?;
+            return Err(error);
+        }
+    }
+    let (tx, rx) = mpsc::sync_channel(2);
+    for (index, pipe) in [
+        child
+            .stdout
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+        child
+            .stderr
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let pipe = pipe.ok_or(Error::Invalid("missing tmux output pipe"))?;
+        let tx = tx.clone();
+        let limit = client.output_limit;
+        thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let result = pipe
+                .take(limit as u64 + 1)
+                .read_to_end(&mut bytes)
+                .map(|_| bytes);
+            let _ = tx.send((index, result));
+        });
+    }
+    drop(tx);
+    let mut outputs: [Option<Vec<u8>>; 2] = [None, None];
+    let result = 'poll: loop {
+        while let Ok((index, bytes)) = rx.try_recv() {
+            let bytes = match bytes {
+                Ok(bytes) => bytes,
+                Err(e) => break 'poll Err(e.into()),
+            };
+            if bytes.len() > client.output_limit {
+                break 'poll Err(Error::OutputLimit);
+            }
+            outputs[index] = Some(bytes);
+        }
+        if outputs.iter().all(Option::is_some)
+            && let Some(status) = child.try_wait()?
+        {
+            break Ok(status);
+        }
+        if start.elapsed() >= client.deadline {
+            break Err(Error::Deadline);
+        }
+        thread::sleep(std::time::Duration::from_millis(2));
+    };
+    let status = match result {
+        Ok(status) => status,
+        Err(error) => {
+            if child.try_wait()?.is_none() {
+                match child.kill() {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == ErrorKind::InvalidInput => {}
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            child.wait()?;
+            return Err(error);
+        }
+    };
+    let [Some(stdout), Some(stderr)] = outputs else {
+        return Err(Error::OutputLimit);
+    };
+    if !status.success() {
+        let message = String::from_utf8_lossy(&stderr).trim().to_owned();
+        if message.starts_with("duplicate session:") {
+            return Err(Error::DuplicateSession);
+        }
+        if status.signal().is_some() {
+            return Err(Error::CommandFailed("client terminated by signal".into()));
+        }
+        return Err(Error::CommandFailed(message));
+    }
+    String::from_utf8(stdout).map_err(|_| Error::Invalid("non-UTF-8 tmux output"))
+}

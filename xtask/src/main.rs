@@ -67,6 +67,14 @@ fn run(args: &[String]) -> std::io::Result<()> {
         }
         #[cfg(target_os = "linux")]
         Some("test-identity") if args.len() == 1 => cargo_leg::socket_admission(),
+        #[cfg(target_os = "macos")]
+        Some("test-tmux") if args.len() == 1 => xtask::scenarios::tmux::run_suite(),
+        #[cfg(target_os = "macos")]
+        Some("tmux-scenario") => xtask::scenarios::tmux::scenario(&args[1..]),
+        #[cfg(not(target_os = "macos"))]
+        Some("test-tmux") => Err(std::io::Error::other(
+            "PENDING: Linux contained tmux acceptance",
+        )),
         Some("test-safety") if args.len() == 1 => xtask::safety::run_suite(),
         Some("test-identity") if args.len() == 1 => xtask::identity::run_suite(),
         Some("identity-parent") if args.len() == 2 => xtask::identity::parent(&args[1]),

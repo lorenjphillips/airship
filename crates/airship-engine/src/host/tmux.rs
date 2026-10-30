@@ -1,0 +1,491 @@
+use super::process::{NativeProcessInspector, ProcessIdentity, ProcessInspector};
+use std::{
+    collections::BTreeMap,
+    ffi::OsString,
+    fmt, io,
+    path::PathBuf,
+    process::{Command, Stdio},
+    sync::Arc,
+    time::Duration,
+};
+
+mod command;
+mod format;
+pub use format::{Pane, Session};
+
+#[derive(Debug)]
+pub enum Error {
+    Io(io::Error),
+    Invalid(&'static str),
+    CommandFailed(String),
+    DuplicateSession,
+    Deadline,
+    OutputLimit,
+    IdentityChanged,
+    GateClosed,
+}
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(e) => e.fmt(f),
+            Self::Invalid(e) => f.write_str(e),
+            Self::CommandFailed(e) => write!(f, "tmux failed: {e}"),
+            other => write!(f, "tmux {other:?}"),
+        }
+    }
+}
+impl std::error::Error for Error {}
+impl From<io::Error> for Error {
+    fn from(value: io::Error) -> Self {
+        Self::Io(value)
+    }
+}
+pub type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Socket {
+    Name(String),
+    Path(PathBuf),
+}
+impl Socket {
+    fn args(&self) -> Result<[OsString; 2]> {
+        match self {
+            Self::Name(name)
+                if !name.is_empty()
+                    && name
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') =>
+            {
+                Ok(["-L".into(), name.into()])
+            }
+            Self::Path(path) if path.is_absolute() => Ok(["-S".into(), path.into()]),
+            _ => Err(Error::Invalid("invalid explicit tmux socket")),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct Client {
+    executable: PathBuf,
+    socket: Socket,
+    environment: BTreeMap<OsString, OsString>,
+    deadline: Duration,
+    output_limit: usize,
+    pool: Arc<tokio::sync::Semaphore>,
+}
+impl Client {
+    pub fn new(
+        executable: PathBuf,
+        socket: Socket,
+        mut environment: BTreeMap<OsString, OsString>,
+    ) -> Result<Self> {
+        socket.args()?;
+        if !executable.is_absolute() {
+            return Err(Error::Invalid("tmux executable must be absolute"));
+        }
+        let allowed = [
+            "HOME",
+            "PATH",
+            "USER",
+            "LOGNAME",
+            "LANG",
+            "LC_ALL",
+            "TERM",
+            "TMPDIR",
+            "TMUX_TMPDIR",
+            "AIRSHIP_HOME",
+            "AIRSHIP_TEST_NO_SERVICES",
+        ];
+        if environment
+            .keys()
+            .any(|key| !allowed.iter().any(|allowed| key == allowed))
+        {
+            return Err(Error::Invalid("tmux environment outside allowlist"));
+        }
+        if std::env::var_os("AIRSHIP_TEST_NO_SERVICES").as_deref()
+            == Some(std::ffi::OsStr::new("1"))
+        {
+            environment.insert("AIRSHIP_TEST_NO_SERVICES".into(), "1".into());
+        }
+        Ok(Self {
+            executable,
+            socket,
+            environment,
+            deadline: Duration::from_secs(10),
+            output_limit: 1024 * 1024,
+            pool: Arc::new(tokio::sync::Semaphore::new(4)),
+        })
+    }
+    fn command(&self) -> Result<Command> {
+        let mut command = Command::new(&self.executable);
+        command
+            .args(self.socket.args()?)
+            .env_clear()
+            .envs(&self.environment)
+            .stdin(Stdio::null());
+        Ok(command)
+    }
+    fn invoke(&self, args: Vec<String>) -> Result<String> {
+        command::run(self, &args)
+    }
+    pub fn foreign(self) -> ForeignServer {
+        ForeignServer(self)
+    }
+    pub fn managed(self) -> ManagedServer {
+        ManagedServer(self)
+    }
+}
+
+#[derive(Clone)]
+pub struct ForeignServer(Client);
+impl ForeignServer {
+    pub async fn on_blocking_pool<T: Send + 'static>(
+        &self,
+        operation: impl FnOnce(Self) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let permit = self
+            .0
+            .pool
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|_| Error::Invalid("tmux pool closed"))?;
+        let server = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            operation(server)
+        })
+        .await
+        .map_err(|_| Error::Invalid("tmux worker failed"))?
+    }
+
+    pub fn panes(&self) -> Result<Vec<Pane>> {
+        let mut panes = self.pane_snapshot()?;
+        for _ in 0..10 {
+            if !panes
+                .iter()
+                .any(|pane| pane.dead && pane.exit_status.is_none())
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(30));
+            panes = self.pane_snapshot()?;
+        }
+        Ok(panes)
+    }
+    fn pane_snapshot(&self) -> Result<Vec<Pane>> {
+        self.0
+            .invoke(vec![
+                "list-panes".into(),
+                "-a".into(),
+                "-F".into(),
+                format::pane_format(),
+            ])
+            .and_then(|s| format::panes(&s))
+    }
+    pub fn sessions(&self) -> Result<Vec<Session>> {
+        self.0
+            .invoke(vec![
+                "list-sessions".into(),
+                "-F".into(),
+                format::session_format(),
+            ])
+            .and_then(|s| format::sessions(&s))
+    }
+    pub fn running(&self) -> Result<bool> {
+        match self.sessions() {
+            Ok(_) => Ok(true),
+            Err(Error::CommandFailed(message)) if message.contains("no sessions") => Ok(true),
+            Err(Error::CommandFailed(message))
+                if message.contains("no server running")
+                    || message.contains("error connecting") =>
+            {
+                Ok(false)
+            }
+            Err(e) => Err(e),
+        }
+    }
+    pub fn capture(&self, pane: &str, lines: usize, alternate: bool) -> Result<String> {
+        pane_id(pane)?;
+        if lines == 0 || lines > 50_000 {
+            return Err(Error::Invalid("invalid capture line bound"));
+        }
+        let mut args = vec![
+            "capture-pane".into(),
+            "-p".into(),
+            "-t".into(),
+            pane.into(),
+            "-S".into(),
+            format!("-{lines}"),
+        ];
+        if alternate {
+            args.push("-a".into());
+        }
+        let text = self.0.invoke(args)?;
+        let rows: Vec<_> = text.trim_end_matches('\n').lines().collect();
+        Ok(rows[rows.len().saturating_sub(lines)..].join("\n"))
+    }
+}
+
+#[derive(Clone)]
+pub struct ManagedServer(Client);
+#[derive(Clone, Debug)]
+pub struct OwnedPane {
+    pane: String,
+    unit: String,
+    launch: String,
+    identity: ProcessIdentity,
+    socket: Socket,
+}
+impl ManagedServer {
+    pub async fn on_blocking_pool<T: Send + 'static>(
+        &self,
+        operation: impl FnOnce(Self) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let permit = self
+            .0
+            .pool
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|_| Error::Invalid("tmux pool closed"))?;
+        let server = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            operation(server)
+        })
+        .await
+        .map_err(|_| Error::Invalid("tmux worker failed"))?
+    }
+
+    pub fn read(&self) -> ForeignServer {
+        ForeignServer(self.0.clone())
+    }
+    pub fn ensure(&self) -> Result<()> {
+        if self.read().running()? {
+            return Ok(());
+        }
+        self.0.invoke(vec![
+            "-f".into(),
+            "/dev/null".into(),
+            "start-server".into(),
+            ";".into(),
+            "set-option".into(),
+            "-g".into(),
+            "exit-empty".into(),
+            "off".into(),
+        ])?;
+        if self.read().running()? {
+            Ok(())
+        } else {
+            Err(Error::Deadline)
+        }
+    }
+    pub fn new_session(&self, name: &str, launch: &str, argv: &[String]) -> Result<()> {
+        self.0
+            .invoke(self.session_args(name, launch, argv)?)
+            .map(|_| ())
+    }
+    pub fn new_session_recorded(
+        &self,
+        name: &str,
+        launch: &str,
+        argv: &[String],
+        record: impl FnOnce(ProcessIdentity) -> Result<()>,
+    ) -> Result<()> {
+        command::run_recorded(&self.0, &self.session_args(name, launch, argv)?, record).map(|_| ())
+    }
+    fn session_args(&self, name: &str, launch: &str, argv: &[String]) -> Result<Vec<String>> {
+        token(name)?;
+        token(launch)?;
+        if name.len() > 40 || argv.is_empty() {
+            return Err(Error::Invalid("invalid launch"));
+        }
+        self.ensure()?;
+        self.0.invoke(vec![
+            "set-option".into(),
+            "-g".into(),
+            "remain-on-exit".into(),
+            "on".into(),
+        ])?;
+        let mut args = vec![
+            "new-session".into(),
+            "-d".into(),
+            "-s".into(),
+            name.into(),
+            "-e".into(),
+            format!("AIRSHIP_LAUNCH={launch}"),
+        ];
+        args.extend(argv.iter().map(|arg| literal_arg(arg)));
+        Ok(args)
+    }
+    pub fn launch_receipt(&self, name: &str) -> Result<String> {
+        token(name)?;
+        let text = self.0.invoke(vec![
+            "show-environment".into(),
+            "-t".into(),
+            format!("={name}"),
+            "AIRSHIP_LAUNCH".into(),
+        ])?;
+        text.trim_end_matches('\n')
+            .strip_prefix("AIRSHIP_LAUNCH=")
+            .map(str::to_owned)
+            .ok_or(Error::Invalid("missing launch receipt"))
+    }
+    pub fn own(
+        &self,
+        pane: &str,
+        unit: &str,
+        launch: &str,
+        identity: ProcessIdentity,
+    ) -> Result<OwnedPane> {
+        pane_id(pane)?;
+        token(unit)?;
+        token(launch)?;
+        let row = self
+            .read()
+            .panes()?
+            .into_iter()
+            .find(|row| row.id == pane)
+            .ok_or(Error::IdentityChanged)?;
+        if row.pid != identity.pid
+            || row.session != unit
+            || self.launch_receipt(unit)? != launch
+            || NativeProcessInspector.inspect(identity.pid)?.identity != identity
+        {
+            return Err(Error::IdentityChanged);
+        }
+        for (key, value) in [("@airship_unit", unit), ("@airship_launch", launch)] {
+            self.0.invoke(vec![
+                "set-option".into(),
+                "-p".into(),
+                "-t".into(),
+                pane.into(),
+                key.into(),
+                value.into(),
+            ])?;
+        }
+        Ok(OwnedPane {
+            pane: pane.into(),
+            unit: unit.into(),
+            launch: launch.into(),
+            identity,
+            socket: self.0.socket.clone(),
+        })
+    }
+    fn verify(&self, owned: &OwnedPane) -> Result<()> {
+        if owned.socket != self.0.socket {
+            return Err(Error::IdentityChanged);
+        }
+        let row = self
+            .read()
+            .panes()?
+            .into_iter()
+            .find(|row| row.id == owned.pane)
+            .ok_or(Error::IdentityChanged)?;
+        if row.pid != owned.identity.pid
+            || row.unit != owned.unit
+            || row.launch != owned.launch
+            || row.session != owned.unit
+            || self.launch_receipt(&owned.unit)? != owned.launch
+            || NativeProcessInspector.inspect(row.pid)?.identity != owned.identity
+        {
+            return Err(Error::IdentityChanged);
+        }
+        Ok(())
+    }
+    pub fn send_literal(
+        &self,
+        owned: &OwnedPane,
+        text: &str,
+        ready: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        self.verify(owned)?;
+        ready()?;
+        self.0
+            .invoke(vec![
+                "send-keys".into(),
+                "-t".into(),
+                owned.pane.clone(),
+                "-l".into(),
+                "--".into(),
+                literal_arg(text),
+            ])
+            .map(|_| ())
+    }
+    pub fn send_key(
+        &self,
+        owned: &OwnedPane,
+        key: &str,
+        ready: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        if !matches!(
+            key,
+            "Enter" | "Escape" | "C-c" | "Tab" | "Up" | "Down" | "Left" | "Right" | "BSpace"
+        ) {
+            return Err(Error::Invalid("unsupported named key"));
+        }
+        self.verify(owned)?;
+        ready()?;
+        self.0
+            .invoke(vec![
+                "send-keys".into(),
+                "-t".into(),
+                owned.pane.clone(),
+                key.into(),
+            ])
+            .map(|_| ())
+    }
+    pub fn kill(&self, owned: &OwnedPane) -> Result<()> {
+        self.verify(owned)?;
+        self.0
+            .invoke(vec!["kill-pane".into(), "-t".into(), owned.pane.clone()])
+            .map(|_| ())
+    }
+    pub fn respawn(&self, owned: &OwnedPane, argv: &[String]) -> Result<()> {
+        if argv.is_empty() {
+            return Err(Error::Invalid("empty respawn argv"));
+        }
+        self.verify(owned)?;
+        let mut args = vec![
+            "respawn-pane".into(),
+            "-k".into(),
+            "-t".into(),
+            owned.pane.clone(),
+        ];
+        args.extend(argv.iter().map(|arg| literal_arg(arg)));
+        self.0.invoke(args).map(|_| ())
+    }
+}
+fn token(text: &str) -> Result<()> {
+    if text.is_empty()
+        || !text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        Err(Error::Invalid("invalid tmux identifier"))
+    } else {
+        Ok(())
+    }
+}
+fn pane_id(text: &str) -> Result<()> {
+    if text
+        .strip_prefix('%')
+        .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+    {
+        Ok(())
+    } else {
+        Err(Error::Invalid("invalid pane id"))
+    }
+}
+
+#[cfg(test)]
+mod tests;
+
+fn literal_arg(text: &str) -> String {
+    if let Some(prefix) = text.strip_suffix(';') {
+        format!("{prefix}\\;")
+    } else {
+        text.to_owned()
+    }
+}
