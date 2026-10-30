@@ -99,6 +99,244 @@ pub enum Discovery {
     Selected(Selection),
     Unknown(String),
 }
+
+#[cfg(test)]
+mod discovery_tests {
+    use super::*;
+    use crate::runtimes::{ReadAdapter, ReadInput};
+    use std::io::Write;
+
+    type Result = std::result::Result<(), Box<dyn std::error::Error>>;
+
+    struct Fixture(PathBuf);
+    impl Fixture {
+        fn new() -> std::io::Result<Self> {
+            let token = crate::operations::random_hex(8).map_err(std::io::Error::other)?;
+            let root = std::env::temp_dir().join(format!("airship-codex-discovery-{token}"));
+            std::fs::create_dir(&root)?;
+            Ok(Self(root.canonicalize()?))
+        }
+    }
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn runtime_codex_discovery_fresh_idle_without_sessions_directory() -> Result {
+        let root = Fixture::new()?;
+        let fixture: Value = serde_json::from_str(include_str!("fixtures/discovery.json"))?;
+        let mut reader = ReadAdapter::Codex.reader(None);
+        let input = ReadInput {
+            config: &root.0,
+            cwd: &root.0,
+            launch: "fixture-launch",
+            pane: "%1",
+            pane_pid: 900001,
+            processes: &[],
+            opened: &[],
+            expected_session: None,
+            frame: fixture["frame"].as_str().ok_or("frame")?,
+            running: true,
+            recent: true,
+            now: 946684800,
+            state: &serde_json::json!({}),
+        };
+        let turn = reader.poll(&input);
+        assert_eq!(turn.observation.activity, "idle");
+        assert_eq!(turn.observation.reason, "Ready for first message");
+        assert!(turn.observation.session_id.is_none());
+        assert!(turn.observation.transcript.is_none());
+        assert!(!turn.complete);
+        assert!(!turn.continuation);
+        assert!(
+            super::super::screen::ready_reason(&turn.observation, true, input.state, true)
+                .is_empty()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn runtime_codex_discovery_retries_late_rollout_across_date_rollover() -> Result {
+        let root = Fixture::new()?;
+        let fixture: Value = serde_json::from_str(include_str!("fixtures/discovery.json"))?;
+        std::fs::create_dir_all(
+            root.0.join(
+                fixture["previous_directory"]
+                    .as_str()
+                    .ok_or("previous directory")?,
+            ),
+        )?;
+        let runtime = crate::host::process::ProcessIdentity {
+            pid: 900002,
+            uid: 501,
+            boot_id: "fixture-boot".into(),
+            start: crate::host::process::NativeStartIdentity::LinuxTicks(123),
+        };
+        let processes = [runtime.clone()];
+        let mut reader = ReadAdapter::Codex.reader(None);
+        let mut input = ReadInput {
+            config: &root.0,
+            cwd: &root.0,
+            launch: "fixture-launch",
+            pane: "%1",
+            pane_pid: 900001,
+            processes: &processes,
+            opened: &[],
+            expected_session: None,
+            frame: fixture["frame"].as_str().ok_or("frame")?,
+            running: true,
+            recent: false,
+            now: 946684800,
+            state: &serde_json::json!({}),
+        };
+        assert_eq!(reader.poll(&input).observation.activity, "idle");
+        let path = root.0.join(fixture["rollout"].as_str().ok_or("rollout")?);
+        std::fs::create_dir_all(path.parent().ok_or("rollout parent")?)?;
+        let mut rows = fixture["records"].as_array().ok_or("records")?.clone();
+        rows[0]["payload"]["cwd"] = serde_json::json!(root.0);
+        let mut file = std::fs::File::create(&path)?;
+        let metadata = serde_json::to_vec(&rows[0])?;
+        file.write_all(&metadata)?;
+        let identity = FileIdentity::at(&path)?;
+        let opened = [crate::runtimes::OpenFile {
+            process: runtime,
+            path: path.clone(),
+            device: identity.device,
+            inode: identity.inode,
+        }];
+        input.opened = &opened;
+        let turn = reader.poll(&input);
+        assert_eq!(turn.observation.activity, "idle");
+        assert!(turn.observation.session_id.is_none());
+        assert!(!turn.complete);
+        writeln!(file)?;
+        for row in &rows[1..] {
+            writeln!(file, "{row}")?;
+        }
+        let turn = reader.poll(&input);
+        assert!(turn.complete);
+        assert_eq!(turn.observation.activity, "idle");
+        assert_eq!(
+            turn.observation.session_id.as_deref(),
+            fixture["session_id"].as_str()
+        );
+        assert_eq!(turn.observation.transcript.as_deref(), path.to_str());
+        input.expected_session = fixture["session_id"].as_str();
+        let turn = reader.poll(&input);
+        assert!(turn.complete);
+        assert_eq!(turn.observation.activity, "idle");
+        let processes = [
+            processes[0].clone(),
+            crate::host::process::ProcessIdentity {
+                pid: 900003,
+                ..processes[0].clone()
+            },
+        ];
+        let shared = [
+            opened[0].clone(),
+            crate::runtimes::OpenFile {
+                process: processes[1].clone(),
+                ..opened[0].clone()
+            },
+        ];
+        input.processes = &processes;
+        input.opened = &shared;
+        let turn = reader.poll(&input);
+        assert!(turn.complete, "one rollout held by two verified processes");
+        assert_eq!(turn.observation.activity, "idle");
+        input.expected_session = Some("11111111-2222-3333-4444-555555555555");
+        let turn = reader.poll(&input);
+        assert!(!turn.complete);
+        assert!(turn.observation.session_id.is_none());
+        assert_eq!(turn.observation.activity, "unknown");
+        input.expected_session = fixture["session_id"].as_str();
+        let rejected = [
+            crate::runtimes::OpenFile {
+                process: crate::host::process::ProcessIdentity {
+                    pid: 900004,
+                    ..shared[0].process.clone()
+                },
+                ..shared[0].clone()
+            },
+            crate::runtimes::OpenFile {
+                inode: shared[0].inode.wrapping_add(1),
+                ..shared[0].clone()
+            },
+        ];
+        for opened in &rejected {
+            input.opened = std::slice::from_ref(opened);
+            let turn = reader.poll(&input);
+            assert!(!turn.complete);
+            assert!(turn.observation.session_id.is_none());
+            assert!(turn.observation.transcript.is_none());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn runtime_codex_discovery_rejects_ambiguity_across_processes() -> Result {
+        let root = Fixture::new()?;
+        let directory = root.0.join("sessions/2000/01/01");
+        std::fs::create_dir_all(&directory)?;
+        let processes = [900001, 900002].map(|pid| crate::host::process::ProcessIdentity {
+            pid,
+            uid: 501,
+            boot_id: "fixture-boot".into(),
+            start: crate::host::process::NativeStartIdentity::LinuxTicks(123),
+        });
+        let mut opened = Vec::new();
+        for sid in [
+            "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+            "11111111-2222-3333-4444-555555555555",
+        ] {
+            let path = directory.join(format!("rollout-2000-01-01T00-00-00-{sid}.jsonl"));
+            std::fs::write(
+                &path,
+                format!(
+                    "{}\n",
+                    serde_json::json!({
+                        "type":"session_meta", "payload":{"id":sid,"cwd":root.0,"source":"cli"}
+                    })
+                ),
+            )?;
+            let identity = FileIdentity::at(&path)?;
+            opened.push(crate::runtimes::OpenFile {
+                process: processes[0].clone(),
+                path,
+                device: identity.device,
+                inode: identity.inode,
+            });
+        }
+        opened.push(crate::runtimes::OpenFile {
+            process: processes[1].clone(),
+            ..opened[0].clone()
+        });
+        let turn = ReadAdapter::Codex.reader(None).poll(&ReadInput {
+            config: &root.0,
+            cwd: &root.0,
+            launch: "fixture-launch",
+            pane: "%1",
+            pane_pid: processes[0].pid,
+            processes: &processes,
+            opened: &opened,
+            expected_session: None,
+            frame: "❯ ",
+            running: true,
+            recent: false,
+            now: 946684800,
+            state: &serde_json::json!({}),
+        });
+        assert!(
+            !turn.complete,
+            "two distinct rollouts cannot bind a session"
+        );
+        assert!(turn.observation.session_id.is_none());
+        assert!(turn.observation.transcript.is_none());
+        Ok(())
+    }
+}
 pub fn select(root: &Path, binding: &Binding, candidates: &[OpenRollout]) -> Discovery {
     select_with_budget(
         root,
@@ -113,31 +351,89 @@ pub fn select_with_budget(
     candidates: &[OpenRollout],
     budget: &mut crate::runtimes::ReadBudget,
 ) -> Discovery {
-    let unknown =
-        || Discovery::Unknown("codex session not determinable: send it a first prompt".into());
-    if binding.launch_id.is_empty()
-        || binding.pane_id.is_empty()
-        || binding.pane_pid == 0
-        || binding.runtime.pid == 0
-        || binding.runtime.boot_id.is_empty()
-    {
-        return unknown();
+    if !valid_binding(binding) {
+        return missing_session();
     }
+    if candidates.len() > 1024 {
+        return Discovery::Unknown("rollout candidate limit: reconciliation required".into());
+    }
+    select_candidates(
+        root,
+        &binding.cwd,
+        candidates
+            .iter()
+            .filter(|candidate| &candidate.binding == binding)
+            .cloned(),
+        budget,
+    )
+}
+
+fn valid_binding(binding: &Binding) -> bool {
+    !binding.launch_id.is_empty()
+        && !binding.pane_id.is_empty()
+        && binding.pane_pid != 0
+        && binding.runtime.pid != 0
+        && !binding.runtime.boot_id.is_empty()
+}
+
+fn missing_session() -> Discovery {
+    Discovery::Unknown("codex session not determinable: send it a first prompt".into())
+}
+
+pub(crate) fn select_for_pane(
+    input: &crate::runtimes::ReadInput<'_>,
+    budget: &mut crate::runtimes::ReadBudget,
+) -> Discovery {
+    if input.opened.len() > 1024 {
+        return Discovery::Unknown("rollout candidate limit: reconciliation required".into());
+    }
+    let mut candidates = Vec::new();
+    for opened in input.opened {
+        if !budget.available() {
+            return Discovery::Unknown("rollout discovery budget: reconciliation required".into());
+        }
+        if !input.processes.contains(&opened.process)
+            || !FileIdentity::at(&opened.path).is_ok_and(|identity| {
+                identity.device == opened.device && identity.inode == opened.inode
+            })
+        {
+            continue;
+        }
+        let binding = Binding {
+            launch_id: input.launch.into(),
+            pane_id: input.pane.into(),
+            pane_pid: input.pane_pid,
+            runtime: opened.process.clone(),
+            cwd: input.cwd.into(),
+        };
+        if valid_binding(&binding) {
+            candidates.push(OpenRollout {
+                binding,
+                path: opened.path.clone(),
+            });
+        }
+    }
+    select_candidates(input.config, input.cwd, candidates.into_iter(), budget)
+}
+
+fn select_candidates(
+    root: &Path,
+    cwd: &Path,
+    candidates: impl Iterator<Item = OpenRollout>,
+    budget: &mut crate::runtimes::ReadBudget,
+) -> Discovery {
     let Ok(root) = root.join("sessions").canonicalize() else {
-        return unknown();
+        return missing_session();
     };
-    let Ok(cwd) = binding.cwd.canonicalize() else {
-        return unknown();
+    let Ok(cwd) = cwd.canonicalize() else {
+        return missing_session();
     };
     let mut seen = BTreeSet::new();
     let mut matches = Vec::new();
 
-    for candidate in candidates.iter().take(1024) {
+    for candidate in candidates {
         if !budget.available() {
             return Discovery::Unknown("rollout discovery budget: reconciliation required".into());
-        }
-        if &candidate.binding != binding {
-            continue;
         }
         let Ok(path) = candidate.path.canonicalize() else {
             continue;
@@ -172,7 +468,7 @@ pub fn select_with_budget(
         }
         if let Some(id) = meta["id"].as_str() {
             matches.push(Selection {
-                binding: binding.clone(),
+                binding: candidate.binding,
                 session_id: id.into(),
                 path,
                 compressed,
@@ -180,13 +476,10 @@ pub fn select_with_budget(
             });
         }
     }
-    if candidates.len() > 1024 {
-        return Discovery::Unknown("rollout candidate limit: reconciliation required".into());
-    }
     if matches.len() == 1 {
         Discovery::Selected(matches.remove(0))
     } else if matches.is_empty() {
-        unknown()
+        missing_session()
     } else {
         Discovery::Unknown(format!("ambiguous: {} rollouts", matches.len()))
     }

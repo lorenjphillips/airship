@@ -1,0 +1,11 @@
+{
+  "frame": "All done.\n❯ \u001b[2mType a message\u001b[0m\n",
+  "previous_directory": "sessions/2000/01/31",
+  "rollout": "sessions/2000/02/01/rollout-2000-02-01T00-00-01-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.jsonl",
+  "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+  "records": [
+    {"type":"session_meta","payload":{"id":"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee","cwd":"$CWD","source":"cli"}},
+    {"type":"event_msg","timestamp":"2000-02-01T00:00:01Z","payload":{"type":"task_started"}},
+    {"type":"event_msg","timestamp":"2000-02-01T00:00:02Z","payload":{"type":"task_complete"}}
+  ]
+}

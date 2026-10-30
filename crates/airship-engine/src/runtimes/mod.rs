@@ -713,48 +713,15 @@ impl Reader {
                 }
             }
             Self::Codex { reader, path } => {
-                let mut selections = Vec::new();
-                for process in input.processes {
-                    if !budget.available() {
-                        break;
-                    }
-                    let binding = codex::session::Binding {
-                        launch_id: input.launch.into(),
-                        pane_id: input.pane.into(),
-                        pane_pid: input.pane_pid,
-                        runtime: process.clone(),
-                        cwd: input.cwd.into(),
-                    };
-                    let opened: Vec<_> = input
-                        .opened
-                        .iter()
-                        .filter(|opened| {
-                            &opened.process == process
-                                && codex::session::FileIdentity::at(&opened.path).is_ok_and(
-                                    |identity| {
-                                        identity.device == opened.device
-                                            && identity.inode == opened.inode
-                                    },
-                                )
-                        })
-                        .map(|opened| codex::session::OpenRollout {
-                            binding: binding.clone(),
-                            path: opened.path.clone(),
-                        })
-                        .collect();
-                    if let codex::session::Discovery::Selected(selection) =
-                        codex::session::select_with_budget(input.config, &binding, &opened, budget)
-                        && input
+                let selected = match codex::session::select_for_pane(input, budget) {
+                    codex::session::Discovery::Selected(selection)
+                        if input
                             .expected_session
-                            .is_none_or(|session| session == selection.session_id)
+                            .is_none_or(|session| session == selection.session_id) =>
                     {
-                        selections.push(selection);
+                        Some(selection)
                     }
-                }
-                let selected = if selections.len() == 1 {
-                    selections.pop()
-                } else {
-                    None
+                    _ => None,
                 };
                 let selected_path = selected.as_ref().map(|selection| selection.path.clone());
                 if selected_path.as_ref() != path.as_ref() {
