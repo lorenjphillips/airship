@@ -1,0 +1,467 @@
+use super::RolloutState;
+use crate::runtimes::{Blocked, Observation};
+use serde_json::Value;
+
+pub fn visible(frame: &str, hide_dim: bool) -> String {
+    let mut out = String::new();
+    let mut chars = frame.chars().peekable();
+    let mut dim = false;
+    while let Some(c) = chars.next() {
+        if c == '\x1b' && chars.peek() == Some(&'[') {
+            chars.next();
+            let mut codes = String::new();
+            for c in chars.by_ref() {
+                if ('@'..='~').contains(&c) {
+                    if c == 'm' {
+                        let parts: Vec<_> = codes.split([';', ':']).collect();
+                        let mut i = 0;
+                        while i < parts.len() {
+                            match parts[i] {
+                                "38" | "48" | "58" => {
+                                    i += if parts.get(i + 1) == Some(&"5") { 2 } else { 4 }
+                                }
+                                "2" => dim = true,
+                                "" | "0" | "22" => dim = false,
+                                _ => (),
+                            }
+                            i += 1;
+                        }
+                    }
+                    break;
+                }
+                codes.push(c);
+            }
+        } else if !hide_dim || !dim {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn pointer(s: &str) -> Option<&str> {
+    s.strip_prefix(['❯', '›', '>']).map(str::trim)
+}
+fn option(s: &str) -> Option<(usize, &str)> {
+    let s = pointer(s).unwrap_or(s);
+    let end = s.find(|c: char| !c.is_ascii_digit())?;
+    let ordinal = s[..end].parse().ok()?;
+    let label = s[end..].strip_prefix(['.', ')'])?;
+    label
+        .starts_with(char::is_whitespace)
+        .then_some((ordinal, label.trim()))
+}
+fn lines(frame: &str) -> Vec<String> {
+    let all: Vec<_> = visible(frame, false)
+        .lines()
+        .map(|s| {
+            s.trim()
+                .trim_matches(['│', '┃', '║', '╭', '╮', '╰', '╯', '┌', '┐', '└', '┘', ' '])
+                .trim()
+                .to_owned()
+        })
+        .filter(|s| s.chars().any(char::is_alphanumeric) || pointer(s).is_some())
+        .collect();
+    all.into_iter()
+        .rev()
+        .take(24)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect()
+}
+fn composer(lines: &[String]) -> bool {
+    let selected = lines
+        .iter()
+        .rposition(|s| pointer(s).is_some() && option(s).is_some());
+    lines
+        .iter()
+        .enumerate()
+        .skip(lines.len().saturating_sub(5))
+        .any(|(i, s)| selected.is_none_or(|n| i > n) && pointer(s).is_some() && option(s).is_none())
+}
+fn footer(s: &str) -> bool {
+    let s = s.to_lowercase();
+    [
+        "esc to ",
+        "esc cancel",
+        "esc quit",
+        "enter to ",
+        "enter select",
+        "enter confirm",
+        "enter continue",
+        "return to ",
+        "to navigate questions",
+        "type your answer",
+    ]
+    .iter()
+    .any(|k| s.contains(k))
+}
+fn menu(lines: &[String]) -> &[String] {
+    if composer(lines) {
+        return &[];
+    }
+    let Some(selected) = lines
+        .iter()
+        .rposition(|s| pointer(s).is_some() && option(s).is_some())
+    else {
+        return &[];
+    };
+    let Some(start) = (0..=selected)
+        .rev()
+        .find(|i| option(&lines[*i]).is_some_and(|(n, _)| n == 1))
+    else {
+        return &[];
+    };
+    let end = (selected + 1..lines.len())
+        .find(|i| footer(&lines[*i]) && option(&lines[*i]).is_none())
+        .unwrap_or(lines.len());
+    let ordinals: Vec<_> = lines[start..end]
+        .iter()
+        .filter_map(|s| option(s).map(|(n, _)| n))
+        .collect();
+    if ordinals.len() < 2
+        || ordinals.iter().copied().ne(1..=ordinals.len())
+        || lines.len() - end > 3
+        || lines[end..].iter().any(|s| !footer(s))
+    {
+        return &[];
+    }
+    &lines[start.saturating_sub(4)..]
+}
+fn options(region: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for s in region {
+        if let Some((_, label)) = option(s) {
+            out.push(label.into());
+        } else if footer(s) {
+            break;
+        } else if let Some(last) = out.last_mut() {
+            last.push(' ');
+            last.push_str(s);
+        }
+    }
+    out
+}
+pub fn input_draft(frame: &str) -> String {
+    let dialog = !menu(&lines(frame)).is_empty();
+    for s in frame.lines().rev().take(25) {
+        let raw = visible(s, true);
+        let s = raw.trim().trim_matches('│').trim();
+        if let Some(draft) = pointer(s) {
+            return if dialog && option(s).is_some() {
+                String::new()
+            } else {
+                draft.into()
+            };
+        }
+    }
+    String::new()
+}
+pub fn busy(frame: &str) -> bool {
+    visible(frame, false)
+        .lines()
+        .rev()
+        .filter(|s| !s.trim().is_empty())
+        .take(12)
+        .any(|s| s.to_lowercase().contains("esc to interrupt"))
+}
+
+pub fn fingerprint(kind: &str, text: &str, options: &[String]) -> String {
+    let data = format!("{kind}\0{text}\0{}", options.join("\0"));
+    let mut bytes = data.into_bytes();
+    let bits = (bytes.len() as u64) * 8;
+    bytes.push(0x80);
+    while bytes.len() % 64 != 56 {
+        bytes.push(0);
+    }
+    bytes.extend(bits.to_be_bytes());
+    let mut h = [
+        0x67452301u32,
+        0xefcdab89,
+        0x98badcfe,
+        0x10325476,
+        0xc3d2e1f0,
+    ];
+    for block in bytes.as_chunks::<64>().0 {
+        let mut w = [0u32; 80];
+        for (i, b) in block.as_chunks::<4>().0.iter().enumerate() {
+            w[i] = u32::from_be_bytes([b[0], b[1], b[2], b[3]]);
+        }
+        for i in 16..80 {
+            w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e] = h;
+        for (i, word) in w.iter().enumerate() {
+            let (f, k) = match i {
+                0..=19 => ((b & c) | (!b & d), 0x5a827999),
+                20..=39 => (b ^ c ^ d, 0x6ed9eba1),
+                40..=59 => ((b & c) | (b & d) | (c & d), 0x8f1bbcdc),
+                _ => (b ^ c ^ d, 0xca62c1d6),
+            };
+            let n = a
+                .rotate_left(5)
+                .wrapping_add(f)
+                .wrapping_add(e)
+                .wrapping_add(k)
+                .wrapping_add(*word);
+            e = d;
+            d = c;
+            c = b.rotate_left(30);
+            b = a;
+            a = n;
+        }
+        for (v, n) in h.iter_mut().zip([a, b, c, d, e]) {
+            *v = v.wrapping_add(n);
+        }
+    }
+    h.iter().map(|n| format!("{n:08x}")).collect()
+}
+fn block(kind: &str, text: String, options: Vec<String>, now: i64) -> Blocked {
+    let text: String = text.chars().take(200).collect();
+    Blocked {
+        fingerprint: fingerprint(kind, &text, &options),
+        kind: kind.into(),
+        text,
+        options,
+        since: now,
+        source: "screen".into(),
+    }
+}
+pub fn detect(frame: &str, now: i64) -> Option<Blocked> {
+    let lines = lines(frame);
+    let errors: Vec<_> = lines
+        .iter()
+        .skip(lines.len().saturating_sub(4))
+        .filter(|s| {
+            let s = s.strip_prefix('■').unwrap_or(s).trim().to_lowercase();
+            s.strip_prefix("your access token could not be refreshed")
+                .is_some_and(|rest| {
+                    rest.is_empty() || rest.starts_with('.') || rest.starts_with(" because")
+                })
+        })
+        .cloned()
+        .collect();
+    if !errors.is_empty() {
+        return Some(block("login", errors.join("\n"), Vec::new(), now));
+    }
+    let region = menu(&lines);
+    let tail = if region.is_empty() {
+        &lines[lines.len().saturating_sub(4)..]
+    } else {
+        region
+    };
+    for kind in ["login", "trust", "picker"] {
+        let matched: Vec<_> = tail
+            .iter()
+            .filter(|s| {
+                let s = option(s)
+                    .map(|(_, label)| label)
+                    .unwrap_or(s)
+                    .to_lowercase();
+                match kind {
+                    "login" => [
+                        "sign in with chatgpt",
+                        "sign in with device code",
+                        "codex login",
+                        "invalid api key",
+                        "not logged in",
+                    ]
+                    .iter()
+                    .any(|p| s.starts_with(p)),
+                    "trust" => {
+                        s.starts_with("trust this folder?")
+                            || s.starts_with("do you trust this directory")
+                            || s.starts_with("do you trust the contents of this directory")
+                    }
+                    _ => {
+                        s.starts_with("working directory · resume")
+                            || s.starts_with("select a session to resume")
+                    }
+                }
+            })
+            .cloned()
+            .collect();
+        if !matched.is_empty() && (!region.is_empty() || !composer(&lines)) {
+            return Some(block(kind, matched.join("\n"), options(region), now));
+        }
+    }
+    if region.is_empty() {
+        return None;
+    }
+    let joined = region.join("\n");
+    let kind = if joined.contains("to navigate questions") || joined.contains("Type your answer") {
+        "question"
+    } else if [
+        "Yes, proceed",
+        "Yes, just this once",
+        "No, and tell Codex what to do differently",
+    ]
+    .iter()
+    .any(|s| joined.contains(s))
+    {
+        "permission"
+    } else {
+        return None;
+    };
+    let text = region
+        .iter()
+        .rev()
+        .find(|s| s.ends_with('?'))
+        .cloned()
+        .unwrap_or_else(|| {
+            if kind == "question" {
+                "Choose an option"
+            } else {
+                "Permission required"
+            }
+            .into()
+        });
+    Some(block(kind, text, options(region), now))
+}
+pub fn dialog_key(frame: &str, choice: usize) -> Option<&'static str> {
+    let all = lines(frame);
+    let region = menu(&all);
+    if choice == 0 || choice > options(region).len() {
+        return None;
+    }
+    let selected = region
+        .iter()
+        .find_map(|s| pointer(s).and_then(|_| option(s).map(|(n, _)| n)))?;
+    Some(if selected == choice {
+        "Enter"
+    } else if selected < choice {
+        "Down"
+    } else {
+        "Up"
+    })
+}
+
+pub struct PaneEvidence<'a> {
+    pub frame: &'a str,
+    pub running: bool,
+    pub binding: Option<&'a super::session::Binding>,
+    pub rollout: Option<&'a super::session::BoundRollout>,
+    pub recent: bool,
+    pub now: i64,
+}
+pub fn observe(pane: &PaneEvidence<'_>, state: &Value) -> Observation {
+    let empty = RolloutState::default();
+    let bound = pane
+        .binding
+        .and_then(|b| pane.rollout.and_then(|r| r.for_pane(b)));
+    let rollout = bound.map(|(state, _)| state).unwrap_or(&empty);
+    let blocked = detect(pane.frame, pane.now);
+    let bullets: Vec<_> = visible(pane.frame, false)
+        .lines()
+        .filter_map(|s| s.trim().strip_prefix("• "))
+        .filter(|s| !s.starts_with("Working"))
+        .map(String::from)
+        .collect();
+    let last = if !rollout.last_message.is_empty() {
+        rollout.last_message.clone()
+    } else {
+        bullets
+            .iter()
+            .rev()
+            .find(|s| {
+                !["Ran", "Explored", "Edited", "Read", "Search", "Waited"]
+                    .contains(&s.split_whitespace().next().unwrap_or_default())
+            })
+            .or(bullets.last())
+            .cloned()
+            .unwrap_or_default()
+    };
+    let (activity, reason) = if let Some(b) = &blocked {
+        ("needs_you", b.text.clone())
+    } else if pane.rollout.is_some() && bound.is_none() {
+        ("unknown", "runtime evidence binding mismatch".into())
+    } else if rollout.turn_active == Some(true) || busy(pane.frame) {
+        ("working", String::new())
+    } else if rollout.turn_active.is_none()
+        && last.is_empty()
+        && state["session_id"].is_null()
+        && composer(&lines(pane.frame))
+    {
+        ("idle", "Ready for first message".into())
+    } else if bound.is_none() && state["session_id"].as_str().is_some() {
+        ("unknown", "waiting for exact rollout".into())
+    } else if rollout.turn_active.is_none() && pane.recent {
+        ("working", String::new())
+    } else if bound.is_none()
+        && state["started"].as_i64().is_some_and(|t| pane.now - t < 60)
+        && !composer(&lines(pane.frame))
+    {
+        ("starting", "waiting for input box".into())
+    } else if bound.is_none() && !pane.running && pane.frame.is_empty() {
+        ("unknown", "runtime process not found".into())
+    } else if last.trim_end().ends_with('?') {
+        ("asked", last.lines().next_back().unwrap_or_default().into())
+    } else {
+        ("idle", String::new())
+    };
+    Observation {
+        activity: activity.into(),
+        reason,
+        since: rollout
+            .completed
+            .or(rollout.started.map(|n| n as i64))
+            .or(state["updated"].as_i64()),
+        blocked,
+        draft: input_draft(pane.frame),
+        turn_active: rollout.turn_active,
+        session_id: rollout.session_id.clone(),
+        transcript: bound.map(|(_, path)| path.to_string_lossy().into_owned()),
+        ctx_tokens: rollout.ctx_tokens,
+        last_message: last,
+        model_seen: rollout.model.clone(),
+    }
+}
+pub fn idle_reason(obs: &Observation, running: bool, recent: bool) -> &'static str {
+    if !running {
+        "not running"
+    } else if obs.blocked.is_some() {
+        "dialog open"
+    } else if obs.activity == "starting" {
+        "starting"
+    } else if ["working", "unknown"].contains(&obs.activity.as_str())
+        || obs.turn_active == Some(true)
+        || recent && obs.reason != "Ready for first message"
+    {
+        "busy"
+    } else {
+        ""
+    }
+}
+pub fn ready_reason(obs: &Observation, running: bool, state: &Value, recent: bool) -> &'static str {
+    if !running {
+        return "not running";
+    }
+    if ["moving", "move", "move_id"]
+        .iter()
+        .any(|key| truthy(&state[*key]))
+    {
+        return "moving";
+    }
+    if truthy(&state["refreshing"]) || truthy(&state["phase"]) {
+        return "refreshing";
+    }
+    let gate = idle_reason(obs, running, recent);
+    if !gate.is_empty() {
+        gate
+    } else if !obs.draft.is_empty() {
+        "draft in input"
+    } else {
+        ""
+    }
+}
+
+fn truthy(value: &Value) -> bool {
+    match value {
+        Value::Null | Value::Bool(false) => false,
+        Value::String(s) => !s.is_empty(),
+        Value::Array(a) => !a.is_empty(),
+        Value::Object(m) => !m.is_empty(),
+        Value::Number(n) => n.as_f64() != Some(0.0),
+        _ => true,
+    }
+}

@@ -1,0 +1,714 @@
+mod host {
+    pub use airship_engine::host::*;
+}
+mod runtimes {
+    pub use airship_engine::runtimes::*;
+}
+#[path = "../src/runtimes/codex/mod.rs"]
+pub mod codex;
+
+use codex::{Codex, EffortSource, launch, screen, transcript};
+use runtimes::{LaunchSpec, Runtime};
+use serde_json::{Value, json};
+use std::fs;
+use std::io::Write;
+use std::path::PathBuf;
+
+type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
+fn fixtures() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runtimes")
+}
+fn cases(name: &str) -> Result<Vec<Value>> {
+    Ok(serde_json::from_slice(&fs::read(
+        fixtures().join(format!("{name}/codex.json")),
+    )?)?)
+}
+struct Scratch(PathBuf);
+impl Scratch {
+    fn new() -> Result<Self> {
+        let mut random = [0u8; 16];
+        getrandom::fill(&mut random)?;
+        let path = std::env::temp_dir().join(format!("as-codex-{:x}", u128::from_le_bytes(random)));
+        fs::create_dir(&path)?;
+        Ok(Self(path.canonicalize()?))
+    }
+}
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+#[test]
+fn codex_launch_fixture_parity() -> Result {
+    for case in cases("launch")? {
+        let adapter = Codex {
+            capabilities: serde_json::from_value(case["injected_capabilities"].clone())?,
+            efforts: case["injected_efforts"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(String::from)
+                .collect(),
+            ..Codex::default()
+        };
+        let expected = &case["expected"];
+        if case["input"].get("unit_mode").is_some() {
+            let result = adapter.permission_argv(
+                "auto",
+                case["input"]["unit_mode"].as_str().ok_or("unit_mode")?,
+            );
+            if let Some(unsupported) = expected.get("unsupported") {
+                assert_eq!(
+                    json!(result.err().ok_or("expected unsupported")?.message),
+                    *unsupported,
+                    "{}",
+                    case["id"]
+                );
+            } else {
+                assert_eq!(json!(result?), expected["plan"], "{}", case["id"]);
+            }
+            continue;
+        }
+        let spec: LaunchSpec = serde_json::from_value(case["input"].clone())?;
+        let result = if spec.resume_id.is_some() {
+            adapter.resume(&spec)
+        } else {
+            adapter.launch(&spec)
+        };
+        if let Some(error) = expected.get("error") {
+            assert_eq!(
+                serde_json::to_value(result.err().ok_or("expected error")?)?,
+                *error,
+                "{}",
+                case["id"]
+            );
+        } else {
+            let plan = result?;
+            assert_eq!(
+                serde_json::to_value(&plan)?,
+                expected["plan"],
+                "{}",
+                case["id"]
+            );
+            if let Some(names) = expected.get("environment_names") {
+                assert_eq!(json!(plan.env.keys().collect::<Vec<_>>()), *names);
+            }
+            if let Some(names) = expected.get("secret_environment_names") {
+                assert_eq!(json!(plan.secret_env.keys().collect::<Vec<_>>()), *names);
+            }
+        }
+    }
+    Ok(())
+}
+#[test]
+fn codex_exec_fixture_parity() -> Result {
+    for case in cases("exec")? {
+        assert_eq!(
+            serde_json::to_value(
+                Codex::default().parse_exec_line(case["line"].as_str().ok_or("line")?)
+            )?,
+            case["expected"],
+            "{}",
+            case["id"]
+        );
+    }
+    Ok(())
+}
+#[test]
+fn codex_screen_fixture_parity() -> Result {
+    for case in cases("screens")? {
+        let file: Value = serde_json::from_slice(&fs::read(
+            fixtures().join(case["screen_file"].as_str().ok_or("screen file")?),
+        )?)?;
+        let frame = file["screen"].as_str().ok_or("screen")?;
+        let obs = screen::observe(
+            &screen::PaneEvidence {
+                frame,
+                running: true,
+                binding: None,
+                rollout: None,
+                recent: false,
+                now: 1792000000,
+            },
+            &case["state"],
+        );
+        assert_eq!(
+            serde_json::to_value(&obs)?,
+            case["expected"]["observation"],
+            "{}",
+            case["id"]
+        );
+        assert_eq!(
+            json!(screen::ready_reason(&obs, true, &case["state"], false)),
+            case["expected"]["ready_reason"],
+            "{}",
+            case["id"]
+        );
+        assert_eq!(
+            json!(screen::idle_reason(&obs, true, false)),
+            case["expected"]["idle_reason"],
+            "{}",
+            case["id"]
+        );
+        let shifted = frame
+            .replacen("❯ 1.", "  1.", 1)
+            .replacen("  2.", "❯ 2.", 1);
+        assert_eq!(
+            json!([
+                screen::dialog_key(frame, 1),
+                screen::dialog_key(frame, 2),
+                screen::dialog_key(&shifted, 1),
+                screen::dialog_key(frame, 2)
+            ]),
+            case["expected"]["dialog_keys"],
+            "{}",
+            case["id"]
+        );
+    }
+    Ok(())
+}
+#[test]
+fn codex_transcript_fixture_parity() -> Result {
+    let scratch = Scratch::new()?;
+    let path = scratch.0.join("rollout.jsonl");
+    let mut reader = transcript::Reader::new("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+    for case in cases("transcripts")?
+        .into_iter()
+        .filter(|c| c.get("operation").is_some())
+    {
+        let bytes = fs::read(fixtures().join(case["bytes_file"].as_str().ok_or("bytes_file")?))?;
+        match case["operation"].as_str().ok_or("operation")? {
+            "unchanged" => (),
+            "append" => fs::OpenOptions::new()
+                .append(true)
+                .open(&path)?
+                .write_all(&bytes)?,
+            "rotate" => {
+                fs::rename(&path, scratch.0.join("old.jsonl"))?;
+                fs::write(&path, bytes)?;
+            }
+            _ => fs::write(&path, bytes)?,
+        }
+        let batch = reader.read(&path);
+        assert_eq!(
+            json!(batch.reset),
+            case["expected"]["reset"],
+            "{}",
+            case["id"]
+        );
+        assert_eq!(
+            json!(batch.offset),
+            case["expected"]["offset"],
+            "{}",
+            case["id"]
+        );
+        assert_eq!(
+            json!(batch.events),
+            case["expected"]["events"],
+            "{}",
+            case["id"]
+        );
+        assert_eq!(
+            json!(reader.parser.snapshot()),
+            case["expected"]["snapshot"],
+            "{}",
+            case["id"]
+        );
+    }
+    Ok(())
+}
+#[test]
+fn codex_effort_and_window() -> Result {
+    let spec: LaunchSpec = serde_json::from_value(cases("launch")?[0]["input"].clone())?;
+    let mut spec = spec;
+    spec.effort = Some("max".into());
+    let adapter = Codex {
+        efforts: vec!["low".into(), "high".into()],
+        effort_source: EffortSource::Derived,
+        ..Codex::default()
+    };
+    let plan = adapter.launch(&spec)?;
+    assert!(
+        plan.argv
+            .contains(&"model_reasoning_effort=\"high\"".into())
+    );
+    assert!(plan.notes.iter().any(|n| n.starts_with("effort_clamped")));
+    assert_eq!(
+        launch::size_window(&launch::Context {
+            limit: Some(100000),
+            ..launch::Context::default()
+        })?,
+        Some((272000, 100000))
+    );
+    assert!(
+        launch::size_window(&launch::Context {
+            limit: Some(49999),
+            ..launch::Context::default()
+        })
+        .is_err()
+    );
+    Ok(())
+}
+
+fn meta(sid: &str, cwd: &std::path::Path) -> Value {
+    json!({"type":"session_meta","payload":{"id":sid,"cwd":cwd,"source":"cli"}})
+}
+fn message(id: usize, text: &str) -> Value {
+    json!({"type":"response_item","payload":{"type":"message","id":id.to_string(),"role":"assistant","content":[{"text":text}]}})
+}
+fn write_records(path: &std::path::Path, rows: &[Value]) -> Result {
+    let mut file = fs::File::create(path)?;
+    for row in rows {
+        writeln!(file, "{row}")?;
+    }
+    Ok(())
+}
+const SID: &str = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+#[test]
+fn codex_read_budget_skips_oversized_and_resumes() -> Result {
+    let scratch = Scratch::new()?;
+    let path = scratch.0.join("rollout.jsonl");
+    let mut file = fs::File::create(&path)?;
+    writeln!(file, "{}", meta(SID, &scratch.0))?;
+    file.write_all(&vec![b'x'; transcript::READ_LIMIT * 2 + 17])?;
+    writeln!(file)?;
+    writeln!(file, "{}", message(1, "After oversized record λ 🛠"))?;
+    let mut reader = transcript::Reader::new(SID);
+    let mut diagnostics = Vec::new();
+    let mut events = Vec::new();
+    let mut total = 0;
+    for _ in 0..100 {
+        let batch = reader.read(&path);
+        assert!(batch.bytes_read <= transcript::READ_LIMIT);
+        assert!(reader.buffered_bytes() <= transcript::READ_LIMIT);
+        total += batch.bytes_read;
+        diagnostics.extend(batch.diagnostics);
+        events.extend(batch.events);
+        if !batch.pending {
+            break;
+        }
+    }
+    assert!(total > 2 * transcript::READ_LIMIT);
+    assert!(
+        diagnostics
+            .iter()
+            .any(|s| s.starts_with("oversized rollout record skipped"))
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| e.text == "After oversized record λ 🛠")
+    );
+    assert!(events.len() < 10);
+    Ok(())
+}
+#[test]
+fn codex_unicode_partial_same_length_rewrite() -> Result {
+    let scratch = Scratch::new()?;
+    let path = scratch.0.join("rollout.jsonl");
+    write_records(&path, &[meta(SID, &scratch.0)])?;
+    let mut reader = transcript::Reader::new(SID);
+    reader.read(&path);
+    let bytes = format!("{}\n", message(1, "Unicode λ 🛠")).into_bytes();
+    let split = bytes
+        .iter()
+        .position(|b| *b == 0xf0)
+        .ok_or("unicode bytes")?
+        + 1;
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&path)?
+        .write_all(&bytes[..split])?;
+    assert!(reader.read(&path).events.is_empty());
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&path)?
+        .write_all(&bytes[split..])?;
+    assert_eq!(reader.read(&path).events[0].text, "Unicode λ 🛠");
+    let before = fs::read(&path)?;
+    let after = String::from_utf8(before)?.replace("Unicode", "Changed");
+    assert_eq!(fs::metadata(&path)?.len(), after.len() as u64);
+    fs::write(&path, after)?;
+    let batch = reader.read(&path);
+    assert!(batch.reset && batch.reconcile);
+    assert!(batch.events.iter().any(|e| e.text == "Changed λ 🛠"));
+    Ok(())
+}
+#[test]
+fn codex_retained_state_bounded_reconciles() {
+    let mut parser = transcript::Parser::new(SID);
+    parser.feed(&meta(SID, std::path::Path::new("/fixture")), 0);
+    let large = "λ".repeat(10000);
+    for i in 0..2000 {
+        parser.feed(&message(i, &large), i as u64);
+    }
+    assert!(parser.retained_bytes() <= transcript::RETAIN_LIMIT);
+    assert!(parser.snapshot().len() <= transcript::EVENT_LIMIT);
+    assert!(parser.reconcile);
+    for i in 0..300 {
+        parser.feed(&json!({"type":"response_item","payload":{"type":"function_call","call_id":format!("call-{i}"),"name":"exec_command","arguments":{"cmd":"fixture"}}}),i);
+    }
+    assert!(parser.call_count() <= transcript::CALL_LIMIT);
+}
+#[test]
+fn codex_exact_binding_and_ambiguous_discovery() -> Result {
+    use codex::session::{Binding, BoundRollout, Discovery, OpenRollout};
+    let scratch = Scratch::new()?;
+    let dir = scratch.0.join("sessions/2000/01/01");
+    fs::create_dir_all(&dir)?;
+    let path = dir.join(format!("rollout-time-{SID}.jsonl"));
+    write_records(&path, &[meta(SID, &scratch.0)])?;
+    let binding = Binding {
+        launch_id: "launch-fixture".into(),
+        pane_id: "%1".into(),
+        pane_pid: 900001,
+        runtime: airship_engine::host::process::ProcessIdentity {
+            pid: 900002,
+            uid: 501,
+            boot_id: "boot-fixture".into(),
+            start: airship_engine::host::process::NativeStartIdentity::LinuxTicks(123),
+        },
+        cwd: scratch.0.clone(),
+    };
+    let candidates = vec![OpenRollout {
+        binding: binding.clone(),
+        path: path.clone(),
+    }];
+    let Discovery::Selected(selection) = codex::session::select(&scratch.0, &binding, &candidates)
+    else {
+        return Err("expected selected".into());
+    };
+    let mut reader = transcript::Reader::new(SID);
+    reader.read(&path);
+    let bound = BoundRollout::new(&selection, &binding, &reader).ok_or("bound")?;
+    let changed = [
+        Binding {
+            launch_id: "new-launch".into(),
+            ..binding.clone()
+        },
+        Binding {
+            pane_id: "%2".into(),
+            ..binding.clone()
+        },
+        Binding {
+            runtime: airship_engine::host::process::ProcessIdentity {
+                start: airship_engine::host::process::NativeStartIdentity::LinuxTicks(456),
+                ..binding.runtime.clone()
+            },
+            ..binding.clone()
+        },
+        Binding {
+            cwd: dir.clone(),
+            ..binding.clone()
+        },
+        Binding {
+            runtime: airship_engine::host::process::ProcessIdentity {
+                pid: 900003,
+                ..binding.runtime.clone()
+            },
+            ..binding.clone()
+        },
+    ];
+    for foreign in changed {
+        assert!(BoundRollout::new(&selection, &foreign, &reader).is_none());
+        assert!(matches!(
+            codex::session::select(&scratch.0, &foreign, &candidates),
+            Discovery::Unknown(_)
+        ));
+        let obs = screen::observe(
+            &screen::PaneEvidence {
+                frame: "› ",
+                running: true,
+                binding: Some(&foreign),
+                rollout: Some(&bound),
+                recent: false,
+                now: 0,
+            },
+            &json!({}),
+        );
+        assert!(obs.session_id.is_none());
+        assert!(obs.transcript.is_none());
+        assert_ne!(obs.activity, "working");
+    }
+    reader.parser.state.session_id = Some("11111111-2222-3333-4444-555555555555".into());
+    assert!(BoundRollout::new(&selection, &binding, &reader).is_none());
+    let other = dir.join("rollout-time-11111111-2222-3333-4444-555555555555.jsonl");
+    write_records(
+        &other,
+        &[meta("11111111-2222-3333-4444-555555555555", &scratch.0)],
+    )?;
+    let mut candidates = candidates;
+    candidates.push(OpenRollout {
+        binding: binding.clone(),
+        path: other.clone(),
+    });
+    assert!(
+        matches!(codex::session::select(&scratch.0,&binding,&candidates),Discovery::Unknown(s) if s=="ambiguous: 2 rollouts")
+    );
+    let mut child = meta("11111111-2222-3333-4444-555555555555", &scratch.0);
+    child["payload"]["source"] = json!({"subagent":{}});
+    write_records(&other, &[child])?;
+    assert!(matches!(
+        codex::session::select(&scratch.0, &binding, &candidates),
+        Discovery::Selected(_)
+    ));
+    Ok(())
+}
+#[test]
+fn codex_lifecycle_and_usage_only_exact_native_evidence() {
+    let mut parser = transcript::Parser::new(SID);
+    parser.feed(&meta(SID, std::path::Path::new("/fixture")), 0);
+    parser.feed(&json!({"type":"event_msg","timestamp":"2000-01-01T00:00:00Z","payload":{"type":"task_started"}}),1);
+    parser.feed(
+        &json!({"type":"response_item","payload":{"type":"task_complete"}}),
+        2,
+    );
+    assert_eq!(parser.state.turn_active, Some(true));
+    parser.feed(
+        &json!({"type":"event_msg","payload":{"type":"task_complete"}}),
+        3,
+    );
+    assert_eq!(parser.state.turn_active, Some(false));
+    parser.feed(
+        &json!({"type":"turn_context","payload":{"model":"fixture-model"}}),
+        4,
+    );
+    parser.feed(&json!({"type":"event_msg","timestamp":"2000-01-01T00:00:00Z","payload":{"type":"token_count","info":{"model_context_window":128000,"last_token_usage":{"input_tokens":21000},"total_token_usage":{"total_tokens":42000}},"rate_limits":{"limit_id":"fixture","plan_type":"test","primary":{"used_percent":20.0,"window_minutes":300,"resets_at":946685000}}}}),5);
+    assert_eq!(parser.state.ctx_tokens, Some(21000));
+    assert_eq!(parser.usage.tokens, Some(42000));
+    assert_eq!(parser.usage.windows[0].id, "fixture:primary");
+    assert_eq!(
+        codex::session::observed_window(&parser.state, SID, Some("fixture-model")),
+        Some(128000)
+    );
+    assert_eq!(
+        codex::session::observed_window(&parser.state, SID, Some("different-model")),
+        None
+    );
+    parser.feed(
+        &meta(
+            "11111111-2222-3333-4444-555555555555",
+            std::path::Path::new("/fixture"),
+        ),
+        6,
+    );
+    assert!(parser.feed(&message(9, "foreign"), 7).is_empty());
+    assert!(parser.state.session_id.is_none());
+    assert!(parser.usage.tokens.is_none());
+}
+
+#[test]
+fn codex_compressed_fixture_parity_with_injected_decoder() -> Result {
+    for case in cases("transcripts")?
+        .into_iter()
+        .filter(|c| c.get("suffix").is_some())
+    {
+        let mut reader = transcript::Reader::new(SID);
+        let events = if let Some(file) = case["injected_decoder"]["result"]["out_file"].as_str() {
+            let mut stream = fs::File::open(fixtures().join(file))?;
+            let mut events = Vec::new();
+            for _ in 0..100 {
+                let batch = reader.read_decoded(&mut stream);
+                assert!(batch.bytes_read <= transcript::READ_LIMIT);
+                events.extend(batch.events);
+                if !batch.pending {
+                    break;
+                }
+            }
+            assert!(reader.read_decoded(&mut stream).events.is_empty());
+            events
+        } else {
+            let path = std::path::Path::new(
+                "/fixture/rollout-time-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.jsonl.zst",
+            );
+            let first = reader.read(path);
+            assert!(reader.read(path).events.is_empty());
+            first.events
+        };
+        assert_eq!(json!(events), case["expected"]["events"], "{}", case["id"]);
+    }
+    Ok(())
+}
+#[test]
+fn codex_trust_root_checks_worktree_backlink() -> Result {
+    let scratch = Scratch::new()?;
+    let main = scratch.0.join("main");
+    let linked = scratch.0.join("linked");
+    let admin = main.join(".git/worktrees/linked");
+    fs::create_dir_all(&admin)?;
+    fs::create_dir_all(linked.join("child"))?;
+    fs::write(
+        linked.join(".git"),
+        "gitdir: ../main/.git/worktrees/linked\n",
+    )?;
+    fs::write(admin.join("gitdir"), "../../../../linked/.git\n")?;
+    fs::write(admin.join("commondir"), "../..\n")?;
+    assert_eq!(launch::trust_root(&linked.join("child")), main);
+    fs::write(admin.join("gitdir"), "../../../../unrelated/.git\n")?;
+    assert_eq!(
+        launch::trust_root(&linked.join("child")),
+        linked.join("child")
+    );
+    Ok(())
+}
+
+#[test]
+fn codex_bound_rollout_rejects_unrelated_source_and_rotation() -> Result {
+    let scratch = Scratch::new()?;
+    let dir = scratch.0.join("sessions");
+    fs::create_dir(&dir)?;
+    let path = dir.join(format!("rollout-time-{SID}.jsonl"));
+    write_records(&path, &[meta(SID, &scratch.0)])?;
+    let binding = codex::session::Binding {
+        launch_id: "launch".into(),
+        pane_id: "%1".into(),
+        pane_pid: 900001,
+        runtime: airship_engine::host::process::ProcessIdentity {
+            pid: 900002,
+            uid: 501,
+            boot_id: "boot".into(),
+            start: airship_engine::host::process::NativeStartIdentity::LinuxTicks(10),
+        },
+        cwd: scratch.0.clone(),
+    };
+    let codex::session::Discovery::Selected(selected) = codex::session::select(
+        &scratch.0,
+        &binding,
+        &[codex::session::OpenRollout {
+            binding: binding.clone(),
+            path: path.clone(),
+        }],
+    ) else {
+        return Err("selection".into());
+    };
+    let other = scratch.0.join("other.jsonl");
+    write_records(&other, &[meta(SID, &scratch.0)])?;
+    let mut reader = transcript::Reader::new(SID);
+    reader.read(&other);
+    assert!(codex::session::BoundRollout::new(&selected, &binding, &reader).is_none());
+    reader.read(&path);
+    assert!(codex::session::BoundRollout::new(&selected, &binding, &reader).is_some());
+    fs::rename(&path, scratch.0.join("old.jsonl"))?;
+    write_records(&path, &[meta(SID, &scratch.0)])?;
+    assert!(codex::session::BoundRollout::new(&selected, &binding, &reader).is_none());
+    Ok(())
+}
+#[test]
+fn codex_usage_keeps_independent_quota_windows_and_native_token_totals() {
+    let mut snapshot = codex::usage::Snapshot::default();
+    snapshot.observe(&meta(SID, std::path::Path::new("/fixture")), SID);
+    for (bucket, date, plan, total, used) in [
+        ("alpha", "2000-01-01T01:00:00+01:00", "new", 42, 30),
+        ("beta", "1999-12-31T23:59:00Z", "older", 40, 10),
+        ("alpha", "1999-12-31T23:59:00Z", "oldest", 30, 5),
+    ] {
+        snapshot.observe(&json!({"type":"event_msg","timestamp":date,"payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":total,"output_tokens":8,"cached_input_tokens":20}},"rate_limits":{"limit_id":bucket,"plan_type":plan,"primary":{"used_percent":used,"window_minutes":300}}}}),SID);
+    }
+    assert_eq!(snapshot.tokens, Some(50));
+    assert_eq!(snapshot.observed_at, Some(946684800.0));
+    assert_eq!(snapshot.plan.as_deref(), Some("new"));
+    assert_eq!(snapshot.windows.len(), 2);
+    assert_eq!(snapshot.windows[0].used_percent, Some(30.0));
+    assert_eq!(snapshot.windows[1].used_percent, Some(10.0));
+    for i in 0..100 {
+        snapshot.observe(&json!({"type":"event_msg","timestamp":"2000-01-01T00:00:00Z","payload":{"type":"token_count","rate_limits":{"limit_id":i.to_string(),"primary":{}}}}),SID);
+    }
+    assert!(snapshot.windows.len() <= 64);
+    assert!(snapshot.reconcile);
+}
+
+#[test]
+fn codex_ready_gate_covers_unknown_move_refresh_and_recency() {
+    let fresh = screen::observe(
+        &screen::PaneEvidence {
+            frame: "› ",
+            running: true,
+            binding: None,
+            rollout: None,
+            recent: true,
+            now: 0,
+        },
+        &json!({}),
+    );
+    assert_eq!(screen::ready_reason(&fresh, true, &json!({}), true), "");
+    assert_eq!(
+        screen::ready_reason(&fresh, true, &json!({"move_id":"move-fixture"}), false),
+        "moving"
+    );
+    assert_eq!(
+        screen::ready_reason(&fresh, true, &json!({"phase":"waiting"}), false),
+        "refreshing"
+    );
+    assert_eq!(
+        screen::ready_reason(&fresh, false, &json!({}), false),
+        "not running"
+    );
+    let missing = screen::observe(
+        &screen::PaneEvidence {
+            frame: "› ",
+            running: true,
+            binding: None,
+            rollout: None,
+            recent: false,
+            now: 0,
+        },
+        &json!({"session_id":SID}),
+    );
+    assert_eq!(missing.activity, "unknown");
+    assert_eq!(
+        screen::ready_reason(&missing, true, &json!({}), false),
+        "busy"
+    );
+    let mut ended = fresh;
+    ended.reason.clear();
+    assert_eq!(screen::idle_reason(&ended, true, true), "busy");
+    assert_eq!(screen::ready_reason(&ended, true, &json!({}), true), "busy");
+}
+#[test]
+fn codex_usage_tail_uses_exact_session_and_ignores_partial_record() -> Result {
+    let scratch = Scratch::new()?;
+    let path = scratch.0.join(format!("rollout-time-{SID}.jsonl"));
+    let record = json!({"type":"event_msg","timestamp":"2000-01-01T00:00:00Z","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":42,"output_tokens":8}},"rate_limits":{"limit_id":"fixture","primary":{"used_percent":20}}}});
+    write_records(&path, &[meta(SID, &scratch.0), record])?;
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&path)?
+        .write_all(b"{\"type\":\"event_msg\"")?;
+    let snapshot = codex::usage::read_tail(&path, SID);
+    assert_eq!(snapshot.tokens, Some(50));
+    assert_eq!(snapshot.windows.len(), 1);
+    assert!(
+        codex::usage::read_tail(&path, "11111111-2222-3333-4444-555555555555")
+            .tokens
+            .is_none()
+    );
+    Ok(())
+}
+
+#[test]
+fn codex_same_length_middle_rewrite_preserves_anchor() -> Result {
+    let scratch = Scratch::new()?;
+    let path = scratch.0.join("rollout.jsonl");
+    write_records(
+        &path,
+        &[
+            meta(SID, &scratch.0),
+            message(1, "Original λ"),
+            message(2, &"tail".repeat(2000)),
+        ],
+    )?;
+    let mut reader = transcript::Reader::new(SID);
+    assert!(!reader.read(&path).pending);
+    let before = fs::read(&path)?;
+    let after = String::from_utf8(before.clone())?
+        .replace("Original", "Modified")
+        .into_bytes();
+    assert_eq!(before.len(), after.len());
+    assert_eq!(&before[before.len() - 256..], &after[after.len() - 256..]);
+    fs::write(&path, after)?;
+    let batch = reader.read(&path);
+    assert!(batch.reset && batch.reconcile);
+    assert!(batch.events.iter().any(|e| e.text == "Modified λ"));
+    Ok(())
+}
