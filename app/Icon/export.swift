@@ -33,8 +33,7 @@ import Foundation
         return zip(["leader", "left", "right"], pieces).map { "<path id=\"\($0.0)\" d=\"\($0.1)\" fill=\"\(color)\"/>" }.joined()
     }
     static func word(_ color: String) -> String {
-        "<path d=\"\(BrandWordmark.strokes)\" fill=\"none\" stroke=\"\(color)\" stroke-width=\"2.5\" stroke-linecap=\"butt\" stroke-linejoin=\"round\"/>" +
-        BrandWordmark.dots.map { "<rect x=\"\(number($0.minX))\" y=\"\(number($0.minY))\" width=\"2.5\" height=\"2.5\" rx=\"0.5\" fill=\"\(color)\"/>" }.joined()
+        "<path d=\"\(BrandWordmark.outline)\" fill=\"\(color)\"/>"
     }
     static func svg(_ body: String, box: String, label: String = "airship") -> String {
         "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"\(box)\" role=\"img\" aria-label=\"\(label)\">\(body)</svg>\n"
@@ -46,7 +45,7 @@ import Foundation
             let x = (ww - w) / 2
             return svg("<g transform=\"translate(\(number(x - b.minX*s)) \(number(-b.minY*s))) scale(\(number(s)))\">\(paths(color: color))</g><g transform=\"translate(0 33)\">\(word(color))</g>", box: "0 0 \(number(ww)) 51.3")
         }
-        return svg("<g transform=\"translate(\(number(-b.minX*s)) \(number(-b.minY*s))) scale(\(number(s)))\">\(paths(color: color))</g><g transform=\"translate(\(number(w+5.2)) 1.7)\">\(word(color))</g>", box: "0 0 \(number(w+5.2+ww)) 20")
+        return svg("<g transform=\"translate(\(number(-b.minX*s)) \(number(-b.minY*s))) scale(\(number(s)))\">\(paths(color: color))</g><g transform=\"translate(\(number(w+5.2)) \(number(16-BrandWordmark.baseline)))\">\(word(color))</g>", box: "0 0 \(number(w+5.2+ww)) \(number(16-BrandWordmark.baseline+BrandWordmark.size.height))")
     }
     static func png(size: Int, height: Int? = nil, background: Bool, markColor: NSColor, draw: (CGContext) -> Void) -> Data {
         let height = height ?? size
@@ -69,7 +68,7 @@ import Foundation
         for (suffix, color) in [("", ink), ("-dark", paper)] {
             try write("mark\(suffix).svg", svg(paths(color: color), box: "0 0 24 24", label: "airship Formation"))
             try write("mark-small\(suffix).svg", svg(paths(.small, color: color), box: "0 0 24 24", label: "airship Formation"))
-            try write("wordmark\(suffix).svg", svg(word(color), box: "0 0 60.985 18.3"))
+            try write("wordmark\(suffix).svg", svg(word(color), box: "0 0 \(number(BrandWordmark.size.width)) 18.3"))
             try write("lockup\(suffix).svg", lockup(color))
             try write("lockup-stacked\(suffix).svg", lockup(color, stacked: true))
         }
@@ -89,13 +88,11 @@ import Foundation
             if size == 180 { try icon.write(to: dest.appendingPathComponent("apple-touch-icon.png")) }
         }
         // Social preview: mark, path-drawn wordmark and the approved product sentence.
-        let social = "<rect width=\"1200\" height=\"630\" fill=\"\(ink)\"/><g transform=\"translate(450 72) scale(12.5)\">\(paths(color: paper))</g><g transform=\"translate(402 377) scale(6.5)\">\(word(paper))</g><text x=\"600\" y=\"552\" text-anchor=\"middle\" fill=\"#ABABAB\" font-family=\"Helvetica,Arial,sans-serif\" font-size=\"24\">Connect your machines. Unleash your agents.</text>"
+        let social = "<rect width=\"1200\" height=\"630\" fill=\"\(ink)\"/><g transform=\"translate(450 72) scale(12.5)\">\(paths(color: paper))</g><g transform=\"translate(\(number((1200-BrandWordmark.size.width*6.5)/2)) 377) scale(6.5)\">\(word(paper))</g><text x=\"600\" y=\"552\" text-anchor=\"middle\" fill=\"#ABABAB\" font-family=\"Helvetica,Arial,sans-serif\" font-size=\"24\">Connect your machines. Unleash your agents.</text>"
         try write("social-card.svg", svg(social, box: "0 0 1200 630", label: "airship: Connect your machines. Unleash your agents."))
         let socialPNG = png(size: 1200, height: 630, background: true, markColor: white) { ctx in
             ctx.addPath(BrandMark.path(in: CGRect(x: 450, y: 72, width: 300, height: 300))); ctx.fillPath()
-            ctx.addPath(BrandWordmark.strokePath(scale: 6.5, origin: CGPoint(x: 402, y: 377)))
-            ctx.setStrokeColor(white.cgColor); ctx.setLineWidth(2.5 * 6.5); ctx.setLineCap(.butt); ctx.setLineJoin(.round); ctx.strokePath()
-            ctx.addPath(BrandWordmark.dotPath(scale: 6.5, origin: CGPoint(x: 402, y: 377))); ctx.fillPath()
+            ctx.addPath(BrandWordmark.path(scale: 6.5, origin: CGPoint(x: (1200-BrandWordmark.size.width*6.5)/2, y: 377))); ctx.fillPath()
             let attributes: [NSAttributedString.Key: Any] = [.font: CTFontCreateWithName("Helvetica" as CFString, 24, nil),
                 .foregroundColor: NSColor(srgbRed: 171/255, green: 171/255, blue: 171/255, alpha: 1)]
             let line = CTLineCreateWithAttributedString(NSAttributedString(string: "Connect your machines. Unleash your agents.", attributes: attributes))

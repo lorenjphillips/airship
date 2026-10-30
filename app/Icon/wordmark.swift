@@ -1,0 +1,36 @@
+import AppKit
+import CoreText
+let url = URL(fileURLWithPath: CommandLine.arguments[1])
+let descriptors = CTFontManagerCreateFontDescriptorsFromURL(url as CFURL)! as! [CTFontDescriptor]
+let font = CTFontCreateWithFontDescriptor(descriptors[0], 100, nil)
+let line = CTLineCreateWithAttributedString(NSAttributedString(string: "airship", attributes: [.font: font, .kern: -1.5]))
+let path = CGMutablePath()
+for run in CTLineGetGlyphRuns(line) as! [CTRun] {
+    let n = CTRunGetGlyphCount(run)
+    var glyphs = [CGGlyph](repeating: 0, count:n), positions = [CGPoint](repeating:.zero,count:n)
+    CTRunGetGlyphs(run, CFRange(location:0,length:0), &glyphs)
+    CTRunGetPositions(run, CFRange(location:0,length:0), &positions)
+    for i in 0..<n { if let glyph = CTFontCreatePathForGlyph(font,glyphs[i],nil) {
+        path.addPath(glyph,transform:CGAffineTransform(translationX:positions[i].x,y:positions[i].y))
+    } }
+}
+let b=path.boundingBoxOfPath, scale: CGFloat = 18.3 / b.height
+var transform=CGAffineTransform(a:scale,b:0,c:0,d:-scale,tx:-b.minX*scale,ty:b.maxY*scale)
+let normalized=path.copy(using:&transform)!
+func num(_ x:CGFloat)->String { String(format:"%.5f",Double(x)).replacingOccurrences(of:#"\.?0+$"#,with:"",options:.regularExpression) }
+var d=""
+normalized.applyWithBlock { ptr in
+ let e=ptr.pointee
+ func p(_ i:Int)->String { "\(num(e.points[i].x)) \(num(e.points[i].y))" }
+ switch e.type {
+ case .moveToPoint: d += "M\(p(0))"
+ case .addLineToPoint: d += "L\(p(0))"
+ case .addQuadCurveToPoint: d += "Q\(p(0)) \(p(1))"
+ case .addCurveToPoint: d += "C\(p(0)) \(p(1)) \(p(2))"
+ case .closeSubpath: d += "Z"
+ @unknown default: break
+ }
+}
+let object:[String:Any] = ["width":Double(b.width*scale),"height":18.3,"baseline":Double(b.maxY*scale),"outline":d]
+let json=try JSONSerialization.data(withJSONObject:object,options:[.prettyPrinted,.sortedKeys])
+try json.write(to:URL(fileURLWithPath:CommandLine.arguments[2]))

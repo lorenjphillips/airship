@@ -18,17 +18,14 @@ struct BrandWordmarkView: View {
     var color: Color = P.text
     var body: some View {
         let scale = BrandWordmark.scale(forHeight: height)
-        ZStack {
-            BrandWordmarkStrokes().stroke(color, style: StrokeStyle(lineWidth: BrandWordmark.strokeWidth * scale, lineCap: .butt, lineJoin: .round))
-            BrandWordmarkDots().fill(color)
-        }
+        BrandWordmarkShape().fill(color)
         .frame(width: BrandWordmark.size.width * scale, height: height)
     }
 }
 
 /// The one lockup component (§4.2, brand/README.md). Horizontal: the mark 16 units tall on the wordmark's
 /// baseline, gap 5.2 units; stacked: the mark 26 units tall centred 7 units above the wordmark. `unit` is the
-/// size of one lockup unit in points (the wordmark's x-height is 10 units). The header uses `unit: 0.875`
+/// size of one lockup unit in points (the wordmark's full outline height is 18.3 units). The header uses `unit: 0.875`
 /// (mark 14 pt), About the stacked form at `unit: 1.85` (mark 48 pt).
 struct BrandLockup: View {
     var unit: CGFloat = 1
@@ -46,11 +43,11 @@ struct BrandLockup: View {
                     BrandWordmarkView(height: BrandWordmark.size.height * unit, color: color)
                 }
             } else {
-                // Mark top sits 1.7 u above the wordmark's canvas; its bottom lands on the baseline (14.3 u).
+                // Align the symbol's bottom with the typeset wordmark baseline.
                 let markH = 16 * unit, markW = markH * markBounds.width / markBounds.height
                 HStack(alignment: .top, spacing: 5.2 * unit) {
                     BrandMarkShape(tight: true).fill(color).frame(width: markW, height: markH)
-                    BrandWordmarkView(height: BrandWordmark.size.height * unit, color: color).padding(.top, 1.7 * unit)
+                    BrandWordmarkView(height: BrandWordmark.size.height * unit, color: color).padding(.top, (16 - BrandWordmark.baseline) * unit)
                 }
             }
         }
