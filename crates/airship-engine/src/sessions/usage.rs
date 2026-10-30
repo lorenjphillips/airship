@@ -2,7 +2,7 @@ use super::index;
 use crate::{
     paths::Paths,
     runtimes::ReadAdapter,
-    storage::{Result, unsigned},
+    storage::{Result, optional_unsigned},
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
@@ -72,7 +72,7 @@ pub(super) fn run(connection: &Connection, paths: &Paths, host: &str, now: u64) 
         let totals: (Option<u64>, Option<f64>) = index.query_row(
             "SELECT sum(tokens),max(observed) FROM token_totals WHERE source=?1",
             [&key],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((optional_unsigned(row, 0)?, row.get(1)?)),
         )?;
         let tokens = if source
             .as_ref()

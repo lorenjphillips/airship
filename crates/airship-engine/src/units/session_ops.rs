@@ -94,7 +94,7 @@ impl Request {
         match self {
             Self::Read(_) => false,
             Self::Mutate(mutation) => !mutation.dry_run,
-            Self::Health { .. } | Self::Finish { .. } => true,
+            Self::Refresh { .. } | Self::Health { .. } | Self::Finish { .. } => true,
         }
     }
     pub(super) fn bytes(&self) -> Result<usize> {

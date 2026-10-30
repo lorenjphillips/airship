@@ -113,7 +113,9 @@ CREATE TEMP TABLE owners(source TEXT NOT NULL,unit TEXT NOT NULL,name TEXT NOT N
     )?;
     connection.execute("DELETE FROM cursors WHERE id IN (SELECT id FROM cursors ORDER BY created DESC,id DESC LIMIT -1 OFFSET 128)", [])?;
     let floor: Option<u64> =
-        connection.query_row("SELECT min(version) FROM snapshots", [], |row| row.get(0))?;
+        connection.query_row("SELECT min(version) FROM snapshots", [], |row| {
+            storage::optional_unsigned(row, 0)
+        })?;
     connection.execute("DELETE FROM versions WHERE rowid IN (SELECT rowid FROM versions WHERE dead IS NOT NULL AND dead<=?1 LIMIT 1000)", [db(floor.unwrap_or(u64::MAX.min(i64::MAX as u64)))?])?;
     Ok(connection)
 }

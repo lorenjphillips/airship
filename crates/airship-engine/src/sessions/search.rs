@@ -2,7 +2,7 @@ use super::{Search, Transcript, index};
 use crate::{
     operations::{hash, random_hex},
     paths::Paths,
-    storage::{Error, Result, db, unsigned},
+    storage::{Error, Result, db, optional_unsigned, unsigned},
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
@@ -75,9 +75,9 @@ fn cursor(index: &Connection, root: &str, boundary: Option<&Value>, now: u64) ->
     Ok(token)
 }
 
-type Saved = (String, Option<u64>, String, String, usize, Option<String>);
+type Saved = (String, Option<u64>, String, String, u64, Option<String>);
 fn saved(index: &Connection, token: &str, scope: &str) -> Result<Saved> {
-    index.query_row("SELECT s.id,s.version,s.refs,s.warnings,s.prepared,c.boundary FROM cursors c JOIN snapshots s ON s.id=c.root WHERE c.id=?1 AND s.scope=?2", params![token,scope], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?,row.get(5)?))).optional()?.ok_or_else(invalid)
+    index.query_row("SELECT s.id,s.version,s.refs,s.warnings,s.prepared,c.boundary FROM cursors c JOIN snapshots s ON s.id=c.root WHERE c.id=?1 AND s.scope=?2", params![token,scope], |row| Ok((row.get(0)?,optional_unsigned(row,1)?,row.get(2)?,row.get(3)?,unsigned(row,4)?,row.get(5)?))).optional()?.ok_or_else(invalid)
 }
 
 pub(super) fn run(
@@ -109,6 +109,10 @@ pub(super) fn run(
     let (root, mut snapshot, references, warnings, prepared, boundary) =
         saved(&index, &token, &scope)?;
     let references: Vec<index::Reference> = serde_json::from_str(&references)?;
+    let prepared = usize::try_from(prepared).map_err(|_| invalid())?;
+    if prepared > references.len() {
+        return Err(invalid());
+    }
     let mut warnings: Vec<Value> = serde_json::from_str(&warnings)?;
     index::owners(&index, &references)?;
     if snapshot.is_none() {
@@ -126,7 +130,7 @@ pub(super) fn run(
             params![
                 snapshot.map(db).transpose()?,
                 serde_json::to_string(&warnings)?,
-                prepared,
+                i64::try_from(prepared).map_err(|_| invalid())?,
                 root
             ],
         )?;
@@ -150,7 +154,7 @@ pub(super) fn run(
             boundary.as_ref().and_then(|b| b[1].as_str()),
             boundary.as_ref().and_then(|b| b[2].as_str()),
             boundary.as_ref().and_then(|b| b[3].as_str()),
-            request.limit + 1
+            i64::try_from(request.limit + 1).map_err(|_| invalid())?
         ])?;
         let mut results = Vec::new();
         let mut last = None;
@@ -312,7 +316,11 @@ pub(super) fn transcript(
             let mut context = index.prepare("SELECT position FROM versions WHERE source=?1 AND dead IS NULL AND position>=?2 ORDER BY position LIMIT ?3")?;
             context
                 .query_map(
-                    params![key, selected.map(db).transpose()?, count / 2 + 1],
+                    params![
+                        key,
+                        selected.map(db).transpose()?,
+                        i64::try_from(count / 2 + 1).map_err(|_| invalid())?
+                    ],
                     |row| unsigned(row, 0),
                 )?
                 .collect::<std::result::Result<Vec<_>, _>>()?
@@ -323,7 +331,7 @@ pub(super) fn transcript(
             key,
             before.map(db).transpose()?,
             end.map(db).transpose()?,
-            count
+            i64::try_from(count).map_err(|_| invalid())?
         ])?;
         let mut oldest = None;
         while let Some(row) = rows.next()? {
