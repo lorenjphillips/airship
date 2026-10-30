@@ -192,7 +192,7 @@ pub(super) async fn gate(
         let running = !pane.dead && server.process_matches(&pane, &process);
         let frame = server
             .read()
-            .capture(&pane.id, 120, false)
+            .capture_with_escapes(&pane.id, 120, false, true)
             .map_err(|_| error("not_running", "screen unavailable"))?;
         Ok((running, frame))
     })
@@ -862,6 +862,14 @@ pub async fn run_job(service: &Service, operation: &str) -> Result<Value, ErrorR
                     if message.draft && message.status == "delivered" {
                         result["result"] = json!("drafted");
                     }
+                    if message.draft
+                        && message.status == "pending"
+                        && tokio::time::Instant::now() < until
+                    {
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                        flush(service, &unit).await?;
+                        continue;
+                    }
                     if message.status != "delivery_unknown"
                         || message.draft
                         || tokio::time::Instant::now() >= until
@@ -1302,7 +1310,7 @@ async fn flush_channel(service: &Service, unit: &Unit, channel: &str) -> Result<
                 storage::DbRequest::Observations(ObservationRequest::Read(proof.fence.unit.clone()))).map_err(|_| GateClosed)? else { return Err(GateClosed); };
             if latest.fence.launch != proof.fence.launch || latest.fence.session != proof.fence.session
                 || latest.data["complete"] != true || latest.data["continuation"] == true || latest.data["reconciliation"] == true { return Err(GateClosed); }
-            let frame = server.read().capture(&proof.pane, 120, false)?;
+            let frame = server.read().capture_with_escapes(&proof.pane, 120, false, true)?;
             let mut observed: Observation = serde_json::from_value(latest.data["observation"].clone()).map_err(|_| GateClosed)?;
             adapter.delivery_screen(&frame, &mut observed, now() as i64);
             if pasted { observed.draft.clear(); }

@@ -744,6 +744,7 @@ impl Tui {
                     b"\x1b[201~" => {
                         pasted = false;
                         escape.clear();
+                        self.draw(output)?;
                     }
                     b"\x1b[A" | b"\x1b[B" => {
                         self.selected = if byte == b'A' { 1 } else { 2 };

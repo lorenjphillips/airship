@@ -278,7 +278,7 @@ pub async fn hook(
         if let Some(pane) = unit.pane.clone()
             && let Ok(frame) = server
                 .read()
-                .on_blocking_pool(move |server| server.capture(&pane, 120, false))
+                .on_blocking_pool(move |server| server.capture_with_escapes(&pane, 120, false, true))
                 .await
         {
             if let Ok(mut observed) = serde_json::from_value::<airship_engine::runtimes::Observation>(
@@ -453,7 +453,7 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
                 .as_ref()
                 .is_some_and(|root| managed_server.process_matches(pane, &root.process));
         let frame = server
-            .capture(&pane.id, 120, false)
+            .capture_with_escapes(&pane.id, 120, false, true)
             .map_err(|_| error("not_running", "runtime screen unavailable"))?;
         let activity_at = pane.activity_at.unwrap_or(0);
         let mut budget = airship_engine::runtimes::ReadBudget::default();
