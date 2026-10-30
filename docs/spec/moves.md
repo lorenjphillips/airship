@@ -1141,3 +1141,28 @@ manifest, and their revisions cannot regress or change contents at an equal revi
 fence, release and rollback transactions consult those receipts when the peer role is remote.
 Transfer chunks are bounded, digest checked, ordered and idempotent; a differing replay
 never overwrites an accepted prefix. Preparation verifies the complete bundle digest.
+
+### 25.3 Native restart and recovery work
+
+Runner moves hold the current exec key before stopping its owned tree. The destination
+imports the latest completed and unfinished keys and parked decisions through the service
+writer. It starts the runner with its resume environment, waits for a persisted exec-hold
+arrival, verifies the held key and carried native files, then releases the hold at go.
+Command units defer their process launch until go. The move continuation is bound to the
+carried unfinished key, rather than every future exec invocation.
+
+An explicit handoff records its exact native transcript baseline before requesting the
+handoff through the move-authorized input gate. Unknown input delivery is inspected and
+never typed again. Freeze waits for a changed handoff file and idle, with a five-minute
+handoff budget. A handoff or a session without history allocates a fresh destination session
+at preflight; an established exact-resume move keeps its native ID. Handoff content and the
+old transcript are carried in the digest-checked bundle and referenced by go.
+
+Dependency plans apply the source dependency-directory mirror rule. Intent is durable before
+installing; a restarted uncertain install produces a warning and is not automatically rerun.
+Retained bundle garbage collection requires a terminal record, matching retention receipt,
+matching full bundle digest and expiry. It removes only that retained bundle. Workspaces and
+native transcripts are retained when ownership or change safety cannot be established.
+Before the fence, source self-healing and a late fence contend on the same writer revision;
+a winning self-heal invalidates unresolved source attempts and restores the source launch.
+After the fence, rollback requires a destination abort receipt following confirmed process death.

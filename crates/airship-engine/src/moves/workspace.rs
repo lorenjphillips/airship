@@ -85,6 +85,7 @@ fn walk(
     entries: &mut Vec<Entry>,
     bytes: &mut u64,
     bundle: &Path,
+    leave: &BTreeSet<String>,
 ) -> Result<()> {
     if entries.len() >= 10000 {
         return Err(error("workspace file count exceeds transfer bound"));
@@ -114,6 +115,9 @@ fn walk(
         });
     } else if metadata.is_dir() {
         if root.join(path).join(".git").exists() {
+            if leave.contains("ws.nested_repo") || leave.contains("git.submodule_dirty") {
+                return Ok(());
+            }
             return Err(error(
                 "nested repositories require explicit leave selection",
             ));
@@ -131,7 +135,7 @@ fn walk(
             .map_err(error)?;
         children.sort();
         for child in children {
-            walk(root, &path.join(child), entries, bytes, bundle)?;
+            walk(root, &path.join(child), entries, bytes, bundle, leave)?;
         }
     } else if metadata.is_file() {
         if metadata.len() > 10 * 1024 * 1024 {
@@ -159,6 +163,14 @@ fn walk(
 }
 
 pub fn snapshot(source: &Path, bundle: &Path) -> Result<Manifest> {
+    snapshot_with_leaves(source, bundle, &BTreeSet::new())
+}
+
+pub fn snapshot_with_leaves(
+    source: &Path,
+    bundle: &Path,
+    leave: &BTreeSet<String>,
+) -> Result<Manifest> {
     let source = source.canonicalize().map_err(error)?;
     let bundle = bundle.canonicalize().map_err(error)?;
     if bundle.starts_with(&source) {
@@ -246,6 +258,7 @@ pub fn snapshot(source: &Path, bundle: &Path) -> Result<Manifest> {
                 &mut manifest.entries,
                 &mut manifest.bytes,
                 &bundle,
+                leave,
             )?;
         }
     }
@@ -257,6 +270,11 @@ pub fn snapshot(source: &Path, bundle: &Path) -> Result<Manifest> {
         {
             use std::os::unix::ffi::OsStrExt;
             let path = Path::new(std::ffi::OsStr::from_bytes(path));
+            if source.join(path).join(".git").exists()
+                && (leave.contains("git.submodule_dirty") || leave.contains("ws.nested_repo"))
+            {
+                continue;
+            }
             if source.join(path).try_exists().map_err(error)?
                 && !manifest.entries.iter().any(|entry| entry.path == path)
             {

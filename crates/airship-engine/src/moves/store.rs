@@ -570,7 +570,11 @@ fn transition(transaction: &Transaction<'_>, record: &mut Record, step: &Step) -
             && record.fence.is_some()
             && session_id.as_ref().is_none_or(|id| token(id)) =>
         {
-            let expected = record.spec.get("session_id").and_then(Value::as_str);
+            let expected = record
+                .spec
+                .get("destination_session_id")
+                .or_else(|| record.spec.get("session_id"))
+                .and_then(Value::as_str);
             if expected.is_some() && expected != session_id.as_deref() {
                 return Err(Error::Refused);
             }
@@ -606,6 +610,8 @@ fn transition(transaction: &Transaction<'_>, record: &mut Record, step: &Step) -
             if record
                 .expires
                 .is_some_and(|expires| expires <= record.updated) => {}
+        (State::Quiescing, Evidence::Delivered { attempt, receipt })
+            if token(attempt) && token(receipt) => {}
         (State::Quiescing | State::Cancelled | State::Committed, Evidence::None) => {}
         _ => return Err(Error::InvalidRequest("move_proof")),
     }
@@ -765,7 +771,17 @@ pub(crate) fn apply(connection: &mut Connection, request: Request, wall: u64) ->
             };
             if !allowed
                 || spec.launch.prompt.is_some()
-                || spec.launch.session_id != source.spec["session_id"].as_str().map(String::from)
+                || spec.launch.session_id
+                    != if rollback {
+                        source.spec["session_id"].as_str().map(String::from)
+                    } else {
+                        source
+                            .spec
+                            .get("destination_session_id")
+                            .unwrap_or(&source.spec["session_id"])
+                            .as_str()
+                            .map(String::from)
+                    }
             {
                 return Err(Error::Refused);
             }

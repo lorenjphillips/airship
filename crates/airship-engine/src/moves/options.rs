@@ -227,3 +227,15 @@ mod tests {
         assert_eq!(value["cwd"], "/destination/work");
     }
 }
+
+pub fn leaves(value: &Value) -> std::collections::BTreeSet<String> {
+    match value {
+        Value::String(value) => value
+            .split(',')
+            .filter(|value| !value.is_empty())
+            .map(String::from)
+            .collect(),
+        Value::Array(values) => values.iter().flat_map(leaves).collect(),
+        _ => Default::default(),
+    }
+}

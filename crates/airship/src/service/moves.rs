@@ -559,6 +559,13 @@ async fn effect(
         .as_ref()
         .ok_or_else(|| error("internal", "unit context unavailable"))?;
     match step.key.phase {
+        Phase::Quiesce if matches!(step.evidence, Evidence::GoPrepared { .. }) => {
+            let receipt = deliver(service, source, step, replay).await?;
+            Ok(Evidence::Delivered {
+                attempt: format!("handoff-{id}"),
+                receipt,
+            })
+        }
         Phase::Quiesce => {
             let saved = unit(service, &source.binding.unit).await?;
             if saved.spec.runner.is_some() {
@@ -695,6 +702,24 @@ async fn effect(
                 return Err(error("internal", "move carry data missing"));
             };
             let carry = json!({"steps":steps,"decisions":decisions});
+            let handoff = if source.spec["strategy"] == "handoff" {
+                let path = Path::new(
+                    source.spec["handoff_path"]
+                        .as_str()
+                        .ok_or_else(|| error("internal", "handoff path missing"))?,
+                );
+                Some(
+                    moves::session::read(
+                        path.parent()
+                            .ok_or_else(|| error("internal", "handoff parent missing"))?,
+                        Path::new("handoff.md"),
+                    )
+                    .map_err(adapter_error)?,
+                )
+            } else {
+                None
+            };
+            let leave = moves::options::leaves(&source.spec["request"]["arguments"]["leave"]);
             let digest = tokio::task::spawn_blocking(move || {
                 let relative = bundle
                     .strip_prefix(&home)
@@ -707,7 +732,8 @@ async fn effect(
                 let manifest = if bundle.join("workspace.json").exists() {
                     moves::workspace::load(&bundle).map_err(adapter_error)?
                 } else {
-                    moves::workspace::snapshot(&source_path, &bundle).map_err(adapter_error)?
+                    moves::workspace::snapshot_with_leaves(&source_path, &bundle, &leave)
+                        .map_err(adapter_error)?
                 };
                 moves::workspace::verify(&source_path, &manifest).map_err(adapter_error)?;
                 let blob = runtime
@@ -720,6 +746,10 @@ async fn effect(
                         .map_err(|failure| error("internal", failure.to_string()))?,
                 )
                 .map_err(adapter_error)?;
+                if let Some(handoff) = &handoff {
+                    moves::session::put(&bundle, Path::new("handoff.md"), handoff)
+                        .map_err(adapter_error)?;
+                }
                 moves::session::put(
                     &bundle,
                     Path::new("carry.json"),
@@ -923,66 +953,7 @@ async fn effect(
             })
         }
         Phase::Go => {
-            let Evidence::GoPrepared {
-                launch,
-                session,
-                source: transcript,
-                text,
-            } = &step.evidence
-            else {
-                return Err(error("internal", "go transcript baseline missing"));
-            };
-            let saved = unit(service, &source.binding.unit).await?;
-            if saved.launch_id != *launch || saved.session_id.as_deref() != Some(session) {
-                return Err(error("move_frozen", "go launch identity changed"));
-            }
-            let runtime = context
-                .runtimes
-                .get(
-                    source.spec["session_runtime"]
-                        .as_str()
-                        .unwrap_or(&saved.spec.runtime),
-                )
-                .ok_or_else(|| error("runtime_not_installed", "runtime adapter unavailable"))?
-                .clone();
-            if !replay {
-                native(service, &saved, true).await?;
-                let launcher = context.launcher.clone();
-                let id = id.clone();
-                let saved = saved.clone();
-                let text = text.clone();
-                tokio::task::spawn_blocking(move || launcher.move_input(&saved, &id, &text))
-                    .await
-                    .map_err(|failure| error("internal", failure.to_string()))?
-                    .map_err(storage_error)?;
-            }
-            let transcript = transcript.clone();
-            let text = text.clone();
-            let session = session.clone();
-            let receipt = tokio::task::spawn_blocking(move || {
-                let until = std::time::Instant::now() + Duration::from_secs(3);
-                loop {
-                    let events = runtime
-                        .read_adapter()
-                        .receipt_events(&transcript, &session)
-                        .map_err(|failure| error("move_frozen", failure.to_string()))?;
-                    if let Some((_, event)) = events
-                        .into_iter()
-                        .find(|(_, event)| event.kind == "user" && event.text == text)
-                    {
-                        return Ok::<_, ErrorRecord>(event.id);
-                    }
-                    if std::time::Instant::now() >= until {
-                        return Err(error(
-                            "move_frozen",
-                            "move continuation receipt is unknown; input will not be replayed",
-                        ));
-                    }
-                    std::thread::sleep(Duration::from_millis(50));
-                }
-            })
-            .await
-            .map_err(|failure| error("internal", failure.to_string()))??;
+            let receipt = deliver(service, source, step, replay).await?;
             moves::request(
                 &service.writer,
                 Request::Decisions {
@@ -1105,8 +1076,21 @@ async fn launch_unit(
         );
     }
     spec.launch.prompt = None;
-    spec.launch.resume_id = saved.session_id.clone();
-    spec.launch.session_id = saved.session_id.clone();
+    let exact_resume = rollback
+        || source.spec["strategy"].as_str().unwrap_or("resume") == "resume"
+        || spec.runner.is_some();
+    let session = if rollback {
+        saved.session_id.clone()
+    } else {
+        source
+            .spec
+            .get("destination_session_id")
+            .and_then(Value::as_str)
+            .map(String::from)
+            .or(saved.session_id.clone())
+    };
+    spec.launch.resume_id = exact_resume.then(|| session.clone()).flatten();
+    spec.launch.session_id = session;
     let Reply::Launch { unit, launch } = moves::request(
         &service.writer,
         Request::UnitLaunch {
@@ -1164,7 +1148,7 @@ async fn launch_unit(
             &unit.launch_id,
             &unit.spec,
             &runtime,
-            true,
+            exact_resume,
         )
         .map_err(storage_error)?;
         launcher
@@ -1397,19 +1381,48 @@ async fn advance(service: &Service, id: &str) -> Result<(), ErrorRecord> {
     }
     match source.state {
         State::Leased => {
+            let evidence = if source.spec["strategy"] == "handoff" {
+                let saved = unit(service, &source.binding.unit).await?;
+                let (_, _, ready) = native(service, &saved, false).await?;
+                if !ready {
+                    return wait_reason(service, &source, "waiting for idle before handoff").await;
+                }
+                transcript_evidence(service,&saved,format!("Prepare to move hosts. Write a concise handoff to {} with in-flight work, blockers, open decisions and exact next steps, then end your turn. Your transcript will travel with the handoff.",source.spec["handoff_path"].as_str().unwrap_or_default())).await?
+            } else {
+                Evidence::None
+            };
             return transition(
                 service,
                 &source,
                 Phase::Quiesce,
                 State::Quiescing,
-                Evidence::None,
+                evidence,
                 None,
             )
             .await;
         }
         State::Quiescing => {
+            if source.spec["strategy"] == "handoff" {
+                let path = Path::new(
+                    source.spec["handoff_path"]
+                        .as_str()
+                        .ok_or_else(|| error("internal", "handoff path missing"))?,
+                );
+                if handoff_stamp(path) == source.spec["handoff_before"] || !path.is_file() {
+                    if SystemClock.now().saturating_sub(source.created) > 300 {
+                        cancel_source(service, &source).await?;
+                        cancel_destination(service, &destination).await?;
+                        return Ok(());
+                    }
+                    return wait_reason(service, &source, "waiting for the handoff file").await;
+                }
+            }
             let saved = unit(service, &source.binding.unit).await?;
-            let (_, _, ready) = native(service, &saved, false).await?;
+            let (_, _, ready) = if source.spec["session_ref"]["id"].is_null() {
+                empty_session(service, &saved).await?
+            } else {
+                native(service, &saved, false).await?
+            };
             if !ready && source.spec["request"]["arguments"]["when"] != "now" {
                 if source.wait_reason.as_deref() == Some("waiting for idle")
                     && SystemClock.now().saturating_sub(source.driver.beat) < 30
@@ -1551,12 +1564,26 @@ async fn advance(service: &Service, id: &str) -> Result<(), ErrorRecord> {
             let metadata = std::fs::symlink_metadata(&path)
                 .map_err(|failure| error("preflight_failed", failure.to_string()))?;
             let notes = dependency_notes(service, &source.binding.id)?;
-            let text = moves::options::continuation(
+            let mut text = moves::options::continuation(
                 &source,
                 &saved.spec.cwd,
                 saved.spec.model.as_deref(),
                 &notes,
             );
+            if source.spec["strategy"] == "handoff" {
+                let bundle = artifact(service, id, "bundle")?;
+                let handoff = moves::session::read(&bundle, Path::new("handoff.md"))
+                    .map_err(adapter_error)?;
+                text.push_str(&format!(
+                    "\nContinue from this handoff:\n{}\nThe old transcript is retained at {}.",
+                    String::from_utf8_lossy(&handoff),
+                    bundle.join("session").display()
+                ));
+            } else if source.spec["strategy"] == "fresh"
+                && let Some(prompt) = source.spec["unit"]["spec"]["launch"]["prompt"].as_str()
+            {
+                text.push_str(&format!("\n{prompt}"));
+            }
             let evidence = Evidence::GoPrepared {
                 launch: saved.launch_id,
                 session: saved
@@ -1819,17 +1846,12 @@ async fn preflight(
             return Err(error("unit_exists", "destination name is in use"));
         }
     }
-    if let Some(leaves) = invocation.arguments.get("leave").and_then(Value::as_array) {
-        for leave in leaves {
-            if !matches!(
-                leave.as_str(),
-                Some("ws.nested_repo" | "git.submodule_dirty")
-            ) {
-                return Err(error(
-                    "preflight_failed",
-                    "only declared leavable checks may be left behind",
-                ));
-            }
+    for leave in moves::options::leaves(invocation.arguments.get("leave").unwrap_or(&Value::Null)) {
+        if !matches!(leave.as_str(), "ws.nested_repo" | "git.submodule_dirty") {
+            return Err(error(
+                "preflight_failed",
+                "only declared leavable checks may be left behind",
+            ));
         }
     }
     let (reference, identity, ready) = if saved.session_id.is_none() && saved.spec.runner.is_none()
@@ -1846,9 +1868,22 @@ async fn preflight(
         .runtimes
         .get(&saved.spec.runtime)
         .ok_or_else(|| error("runtime_not_installed", "runtime adapter unavailable"))?;
-    let strategy = runtime
+    let mut strategy = runtime
         .carry_strategy(&reference, runtime.idle_resume())
         .map_err(adapter_error)?;
+    if text(invocation, "carry") == "handoff" {
+        strategy.strategy = moves::session::CarryStrategy::Handoff;
+        strategy.reason = "explicit handoff request".into();
+    }
+    if text(invocation, "carry") == "resume"
+        && strategy.strategy != moves::session::CarryStrategy::Resume
+        && saved.spec.runner.is_none()
+    {
+        return Err(error(
+            "preflight_failed",
+            "exact resume requires an established session",
+        ));
+    }
     if flag(invocation, "strict") && !reference.warnings.is_empty() {
         return Err(error(
             "preflight_failed",
@@ -1969,7 +2004,27 @@ async fn mutate(
                 } else {
                     None
                 };
-                let spec = json!({"unit":saved,"session_ref":reference,"process_identity":identity,"session_id":saved.session_id,"request":request,"principal":principal,"launch_id":key.random,"session_runtime":held_step.as_ref().map(|step|step.runtime.as_str()).unwrap_or(&saved.spec.runtime),"held_step":held_step,"home":service.home,"user_home":std::env::var("HOME").unwrap_or_default(),"orchestrator":saved.spec.role=="orchestrator","runner":saved.spec.runner.is_some(),"command":saved.spec.runner.is_none() && saved.spec.oneshot});
+                let strategy = report["session"]["strategy"].as_str().unwrap_or("resume");
+                let destination_session = if saved.spec.runner.is_some() || saved.spec.oneshot {
+                    saved.session_id.clone()
+                } else if strategy == "resume" {
+                    saved.session_id.clone()
+                } else {
+                    Some(format!(
+                        "{}-{}-{}-{}-{}",
+                        &key.random[..8],
+                        &key.random[8..12],
+                        &key.random[12..16],
+                        &key.random[16..20],
+                        &key.random[20..]
+                    ))
+                };
+                let handoff_path = service
+                    .home
+                    .join("units")
+                    .join(&saved.name)
+                    .join("handoff.md");
+                let spec = json!({"destination_session_id":destination_session,"strategy":strategy,"handoff_path":handoff_path,"handoff_before":handoff_stamp(&handoff_path),"unit":saved,"session_ref":reference,"process_identity":identity,"session_id":saved.session_id,"request":request,"principal":principal,"launch_id":key.random,"session_runtime":held_step.as_ref().map(|step|step.runtime.as_str()).unwrap_or(&saved.spec.runtime),"held_step":held_step,"home":service.home,"user_home":std::env::var("HOME").unwrap_or_default(),"orchestrator":saved.spec.role=="orchestrator","runner":saved.spec.runner.is_some(),"command":saved.spec.runner.is_none() && saved.spec.oneshot});
                 let mut create = moves::Create {
                     binding,
                     role: Role::Source,
@@ -2960,4 +3015,146 @@ async fn abort_local(service: &Service, destination: &Record) -> Result<(), Erro
         evidence,
     )
     .await
+}
+
+async fn deliver(
+    service: &Service,
+    source: &Record,
+    step: &moves::Step,
+    replay: bool,
+) -> Result<String, ErrorRecord> {
+    let context = service
+        .units
+        .as_ref()
+        .ok_or_else(|| error("internal", "unit context unavailable"))?;
+    let id = &source.binding.id;
+    let Evidence::GoPrepared {
+        launch,
+        session,
+        source: transcript,
+        text,
+    } = &step.evidence
+    else {
+        return Err(error("internal", "go transcript baseline missing"));
+    };
+    let saved = unit(service, &source.binding.unit).await?;
+    if saved.launch_id != *launch || saved.session_id.as_deref() != Some(session) {
+        return Err(error("move_frozen", "go launch identity changed"));
+    }
+    let runtime = context
+        .runtimes
+        .get(
+            source.spec["session_runtime"]
+                .as_str()
+                .unwrap_or(&saved.spec.runtime),
+        )
+        .ok_or_else(|| error("runtime_not_installed", "runtime adapter unavailable"))?
+        .clone();
+    if !replay {
+        native(service, &saved, step.key.role == Role::Destination).await?;
+        let launcher = context.launcher.clone();
+        let id = id.clone();
+        let saved = saved.clone();
+        let text = text.clone();
+        tokio::task::spawn_blocking(move || launcher.move_input(&saved, &id, &text))
+            .await
+            .map_err(|failure| error("internal", failure.to_string()))?
+            .map_err(storage_error)?;
+    }
+    let transcript = transcript.clone();
+    let text = text.clone();
+    let session = session.clone();
+    let receipt = tokio::task::spawn_blocking(move || {
+        let until = std::time::Instant::now() + Duration::from_secs(3);
+        loop {
+            let events = runtime
+                .read_adapter()
+                .receipt_events(&transcript, &session)
+                .map_err(|failure| error("move_frozen", failure.to_string()))?;
+            if let Some((_, event)) = events
+                .into_iter()
+                .find(|(_, event)| event.kind == "user" && event.text == text)
+            {
+                return Ok::<_, ErrorRecord>(event.id);
+            }
+            if std::time::Instant::now() >= until {
+                return Err(error(
+                    "move_frozen",
+                    "move continuation receipt is unknown; input will not be replayed",
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    })
+    .await
+    .map_err(|failure| error("internal", failure.to_string()))??;
+    Ok(receipt)
+}
+
+fn handoff_stamp(path: &Path) -> Value {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::symlink_metadata(path)
+        .ok()
+        .filter(|metadata| metadata.is_file() && !metadata.file_type().is_symlink())
+        .map(|metadata| {
+            json!([
+                metadata.dev(),
+                metadata.ino(),
+                metadata.len(),
+                metadata.mtime(),
+                metadata.mtime_nsec()
+            ])
+        })
+        .unwrap_or(Value::Null)
+}
+
+async fn wait_reason(service: &Service, source: &Record, reason: &str) -> Result<(), ErrorRecord> {
+    if source.wait_reason.as_deref() == Some(reason)
+        && SystemClock.now().saturating_sub(source.driver.beat) < 30
+    {
+        return Ok(());
+    }
+    moves::request(
+        &service.writer,
+        Request::Wait {
+            id: source.binding.id.clone(),
+            expected_revision: source.revision,
+            driver: source.driver.clone(),
+            reason: Some(reason.into()),
+        },
+    )
+    .await
+    .map_err(failure)?;
+    Ok(())
+}
+
+async fn transcript_evidence(
+    service: &Service,
+    saved: &airship_engine::units::Unit,
+    text: String,
+) -> Result<moves::Evidence, ErrorRecord> {
+    use std::os::unix::fs::MetadataExt;
+    let (reference, _, _) = native(service, saved, false).await?;
+    let path = reference.config.join(
+        reference
+            .files
+            .first()
+            .ok_or_else(|| error("preflight_failed", "transcript missing"))?,
+    );
+    let metadata =
+        std::fs::symlink_metadata(&path).map_err(|e| error("preflight_failed", e.to_string()))?;
+    Ok(moves::Evidence::GoPrepared {
+        launch: saved.launch_id.clone(),
+        session: saved
+            .session_id
+            .clone()
+            .ok_or_else(|| error("preflight_failed", "session missing"))?,
+        source: airship_engine::delivery::Source {
+            path: path.display().to_string(),
+            device: metadata.dev(),
+            inode: metadata.ino(),
+            offset: metadata.len(),
+        },
+        text,
+    })
 }

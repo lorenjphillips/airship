@@ -143,7 +143,7 @@ pub(crate) fn move_launch(
         "INSERT INTO unit_launch_specs VALUES(?1,?2)",
         params![launch, payload],
     )?;
-    transaction.execute("UPDATE units SET name=?1,spec=?2,launch_id=?3,phase='launch_intent',diagnostic=NULL,revision=revision+1 WHERE id=?4",params![name,payload,launch,saved.id])?;
+    transaction.execute("UPDATE units SET name=?1,spec=?2,launch_id=?3,session_id=?5,phase='launch_intent',diagnostic=NULL,revision=revision+1 WHERE id=?4",params![name,payload,launch,saved.id,spec.launch.session_id])?;
     transaction.execute(
         "INSERT OR IGNORE INTO unit_reservations VALUES(?1,?2,?3)",
         params![saved.id, spec.weight, db(now)?],
@@ -207,6 +207,18 @@ pub fn input_authorized(
         return Err(Error::Closed);
     };
     let source = view.source.ok_or(Error::Refused)?;
+    if source.binding.unit == unit
+        && source.binding.source_launch == launch
+        && source.state == crate::moves::State::Leased
+        && source.spec["strategy"] == "handoff"
+        && view.attempts.iter().any(|attempt| {
+            attempt.step.key.role == crate::moves::Role::Source
+                && attempt.step.key.phase == crate::moves::Phase::Quiesce
+                && attempt.outcome == crate::moves::Outcome::Intended
+        })
+    {
+        return Ok(());
+    }
     let destination = view.destination.ok_or(Error::Refused)?;
     if source.binding.unit != unit
         || source.state != crate::moves::State::Committing
