@@ -1261,6 +1261,7 @@ async fn dispatch_inner(
 ) -> DispatchResult {
     if input.is_some()
         && invocation.command != CommandId::InternalHostApply
+        && invocation.command != CommandId::Evacuate
         && !airship_engine::transport::move_scope::is_host_operation(invocation.command)
     {
         return Err(error(
@@ -1714,8 +1715,9 @@ async fn dispatch_inner(
             | CommandId::MoveRollback
             | CommandId::Evacuate
             | CommandId::InternalMoveShow
+            | CommandId::InternalMoveUnits
     ) {
-        return moves::dispatch(service, caller, invocation, key).await;
+        return moves::dispatch(service, caller, invocation, key, input).await;
     }
     if invocation.command == CommandId::Doctor {
         return doctor::dispatch(service, caller, invocation).await;

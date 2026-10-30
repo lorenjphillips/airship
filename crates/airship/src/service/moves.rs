@@ -144,9 +144,31 @@ pub(super) async fn dispatch(
     caller: &mut VerifiedCaller,
     invocation: &Invocation,
     key: Option<airship_protocol::ipc::RequestKey>,
+    input: Option<&str>,
 ) -> DispatchResult {
     if invocation.command == CommandId::Evacuate {
-        return evacuate(service, caller, invocation, key).await;
+        return evacuate(service, caller, invocation, key, input).await;
+    }
+    if invocation.command == CommandId::InternalMoveUnits {
+        caller
+            .require_verified()
+            .map_err(|e| error(e.code(), e.to_string()))?;
+        let snapshot = units::snapshot(service).await?;
+        let mut result = Vec::new();
+        for unit in snapshot
+            .units
+            .into_iter()
+            .filter(|unit| unit.closed.is_none() && unit.phase == "live")
+        {
+            if !airship_engine::units::move_hooks::moving(&service.writer, &unit.id)
+                .await
+                .map_err(storage_error)?
+                && move_policy(service, &unit)?.0 != "refuse"
+            {
+                result.push(unit);
+            }
+        }
+        return Ok((json!({"units":result}), None));
     }
     if invocation.command == CommandId::Move && text(invocation, "to") == "auto" {
         let (destination, considered) =
@@ -2697,6 +2719,7 @@ async fn evacuate(
     caller: &mut VerifiedCaller,
     invocation: &Invocation,
     key: Option<airship_protocol::ipc::RequestKey>,
+    input: Option<&str>,
 ) -> DispatchResult {
     caller
         .require_verified()
@@ -2707,7 +2730,114 @@ async fn evacuate(
             "read-only callers cannot evacuate units",
         ));
     }
-    let plan = super::placement::evacuation(service, caller, invocation).await?;
+    let source = text(invocation, "source");
+    if source != service.host {
+        if input.is_some() {
+            return Err(error(
+                "delegation_invalid",
+                "evacuation plan cannot be forwarded onward",
+            ));
+        }
+        let probe = Invocation {
+            command: CommandId::InternalMoveUnits,
+            arguments: Default::default(),
+            options: Default::default(),
+        };
+        let data = forward_live(service, caller, probe, source, None, None).await?;
+        let mut units: Vec<airship_engine::units::Unit> =
+            serde_json::from_value(data["units"].clone())
+                .map_err(|_| error("delegation_invalid", "source unit inventory missing"))?;
+        let only: std::collections::BTreeSet<_> = text(invocation, "only")
+            .split(',')
+            .filter(|name| !name.is_empty())
+            .collect();
+        units.retain(|unit| {
+            (flag(invocation, "include_orchestrators") || unit.spec.role != "orchestrator")
+                && (only.is_empty()
+                    || only.contains(unit.name.as_str())
+                    || only.contains(format!("{}:{}", source, unit.name).as_str()))
+        });
+        units.sort_by_key(|unit| {
+            (
+                unit.spec.weight.as_deref() != Some("heavy"),
+                unit.name.clone(),
+            )
+        });
+        let mut candidates =
+            super::placement::candidates(service, caller, Some(source), true).await?;
+        let requested: std::collections::BTreeSet<_> = text(invocation, "to")
+            .split(',')
+            .filter(|host| !host.is_empty() && *host != "auto")
+            .collect();
+        if !requested.is_empty() {
+            candidates.retain(|candidate| requested.contains(candidate.host.as_str()));
+        }
+        let plan = super::placement::plan_units(&service.home, &units, &mut candidates)?;
+        let data = forward_live(
+            service,
+            caller,
+            invocation.clone(),
+            source,
+            Some(json!({"plan":plan}).to_string()),
+            key,
+        )
+        .await?;
+        return Ok((data, None));
+    }
+    let plan = if let Some(input) = input {
+        if !matches!(
+            caller.verification_evidence(),
+            identity::VerificationEvidence::Delegated(_)
+        ) {
+            return Err(error(
+                "delegation_invalid",
+                "evacuation plan requires an authenticated controller",
+            ));
+        }
+        let data: Value = serde_json::from_str(input)
+            .map_err(|_| error("delegation_invalid", "invalid evacuation plan"))?;
+        let plan: Vec<Value> = serde_json::from_value(data["plan"].clone())
+            .map_err(|_| error("delegation_invalid", "evacuation plan missing"))?;
+        if plan.len() > 1000 {
+            return Err(error(
+                "content_too_large",
+                "evacuation plan exceeds unit bound",
+            ));
+        }
+        let snapshot = units::snapshot(service).await?;
+        let config = Config::load(&service.home)?;
+        let mut names = std::collections::BTreeSet::new();
+        for assignment in &plan {
+            let name = assignment["unit"]
+                .as_str()
+                .ok_or_else(|| error("delegation_invalid", "evacuation unit missing"))?;
+            let unit = snapshot
+                .units
+                .iter()
+                .find(|unit| unit.name == name && unit.closed.is_none() && unit.phase == "live")
+                .ok_or_else(|| error("unit_not_found", "evacuation unit changed"))?;
+            if !names.insert(name)
+                || move_policy(service, unit)?.0 == "refuse"
+                || airship_engine::units::move_hooks::moving(&service.writer, &unit.id)
+                    .await
+                    .map_err(storage_error)?
+            {
+                return Err(error("preflight_failed", "evacuation unit is unavailable"));
+            }
+            if let Some(destination) = assignment["to"].as_str()
+                && (destination == service.host
+                    || !config.hosts.iter().any(|host| host == destination))
+            {
+                return Err(error(
+                    "host_not_found",
+                    "evacuation destination is not a peer",
+                ));
+            }
+        }
+        plan
+    } else {
+        super::placement::evacuation(service, caller, invocation).await?
+    };
     if invocation.options.get("dry_run") == Some(&Value::Bool(true)) || plan.is_empty() {
         return Ok((json!({"plan":plan,"units":[]}), None));
     }
@@ -3955,4 +4085,38 @@ fn same_move_driver(left: &moves::Driver, right: &moves::Driver) -> bool {
         && left.operation == right.operation
         && left.service_generation == right.service_generation
         && left.epoch == right.epoch
+}
+
+async fn forward_live(
+    service: &Service,
+    caller: &mut VerifiedCaller,
+    invocation: Invocation,
+    host: &str,
+    body: Option<String>,
+    key: Option<airship_protocol::ipc::RequestKey>,
+) -> Result<Value, ErrorRecord> {
+    let key = match key {
+        Some(key) => key,
+        None => {
+            let key = airship_engine::operations::RequestKey::generate(SystemClock.now())
+                .map_err(storage_error)?;
+            airship_protocol::ipc::RequestKey {
+                random: key.random,
+                issued_at: key.issued_at,
+            }
+        }
+    };
+    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+    let forward = super::bridge::forward(service, caller, invocation, key, host, body, tx);
+    tokio::pin!(forward);
+    let reply = loop {
+        tokio::select! {reply=&mut forward=>break reply?,message=rx.recv()=>if let Some((_,ack))=message {let _=ack.send(());}}
+    };
+    let Message::Reply { envelope, .. } = reply else {
+        return Err(error("delegation_invalid", "controller response missing"));
+    };
+    if let Some(failure) = envelope.error {
+        return Err(failure);
+    }
+    Ok(envelope.data)
 }

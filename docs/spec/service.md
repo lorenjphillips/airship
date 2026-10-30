@@ -752,3 +752,26 @@ Notification projections and dedupe conditions commit with their owning state tr
 The notification sequence survives projection pruning. External notification channels claim each
 event durably before spawning; an interrupted or failed claim is retained as unknown and is not
 retried automatically. The durable control event log is independent of projection retention.
+
+## Durable move service jobs
+
+The private move-job principal is separate from external, unit and framework-helper
+principals. The source writer constructs it from a persisted move record. Its delegated
+scope binds move and unit identity, both host/database generations, destination role,
+driver epoch, controller revision and manifest digest. Forwarding rereads that record
+before and after connecting. Only private move host operations accept this principal;
+it grants no general command or operator authority and cannot forward onward.
+
+Peer move receipts are accepted over the enrolled service channel and stored separately
+from locally authoritative role records. Immutable binding and driver must match, and
+receipt revisions cannot regress or change contents at an equal revision. Destination
+start, source release and rollback consult those receipts inside the writer transaction.
+A destination abort never asserts process death merely because a unit lookup failed:
+a recorded launch intent requires a verifiable current unit and owned teardown.
+
+A remote evacuation controller reads movable source units and destination capacity using
+its revalidated live caller, then sends an authenticated advisory assignment plan to the
+source. The source revalidates every unit, lease, move policy and destination against its
+own state before creating independent durable source jobs. Destination reservations still
+apply local policy and capacity atomically. This does not delegate onward forwarding or
+allow a local CLI body to establish caller authority.

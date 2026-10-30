@@ -467,7 +467,7 @@ fn assign(candidates: &mut [Candidate], request: &Requirements) -> Result<String
     Ok(host)
 }
 
-fn plan_units(
+pub(super) fn plan_units(
     home: &Path,
     units: &[airship_engine::units::Unit],
     candidates: &mut [Candidate],
