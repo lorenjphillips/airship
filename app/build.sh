@@ -4,7 +4,7 @@
 #   ./build.sh --stage <dir>   distribution: stage <dir>/Airship.app unsigned and stop; dist/ signs and packages it
 #   --icon                     regenerate Resources/Airship.icns with Icon/render.swift first
 # Environment (docs/spec/app.md §16): AIRSHIP_APP_NAME, AIRSHIP_BUNDLE_ID, AIRSHIP_APP_DEST, AIRSHIP_VERSION,
-# AIRSHIP_BUILD_NUMBER, AIRSHIP_ARCHS, AIRSHIP_PYTHON, AIRSHIP_CLI_DIST, MACOS_SIGN_IDENTITY (then AIRSHIP_SIGN_ID).
+# AIRSHIP_BUILD_NUMBER, AIRSHIP_ARCHS, AIRSHIP_CLI_DIST, MACOS_SIGN_IDENTITY (then AIRSHIP_SIGN_ID).
 set -euo pipefail
 cd "$(dirname "$0")"
 usage() { print -u2 'usage: build.sh [--no-open] [--icon] | build.sh --stage <dir> [--icon]'; exit 2; }
@@ -38,7 +38,7 @@ compiler_version=$("$real_swiftc" --version)
 app_name="${AIRSHIP_APP_NAME:-Airship}"
 bundle_id="${AIRSHIP_BUNDLE_ID:-party.airship.app}"
 app_dest="${AIRSHIP_APP_DEST:-$HOME/Applications}"
-version="${AIRSHIP_VERSION:-$(sed -n 's/^VERSION = "\([^"]*\)"$/\1/p' ../airship/__init__.py)}"
+version="${AIRSHIP_VERSION:-$(sed -n 's/^version = "\([^"]*\)"$/\1/p' ../Cargo.toml)}"
 build_number="${AIRSHIP_BUILD_NUMBER:-$(git -C .. rev-list --count HEAD 2>/dev/null || print 1)}"
 archs="${AIRSHIP_ARCHS:-$(uname -m)}"
 build_jobs="${AIRSHIP_BUILD_JOBS:-2}"
@@ -50,24 +50,10 @@ sign_id="${MACOS_SIGN_IDENTITY:-${AIRSHIP_SIGN_ID:--}}"
 [[ "$build_number" =~ '^[0-9]+(\.[0-9]+)*$' ]] || { print -u2 "invalid build number: $build_number"; exit 2; }
 [[ "$build_jobs" =~ '^[1-9][0-9]*$' ]] || { print -u2 "invalid build jobs: $build_jobs"; exit 2; }
 
-# A Python 3.12+ for building and checking the bundled CLI, never Apple's developer-tools stub.
-find_python() {
-  local candidate resolved
-  for candidate in "${AIRSHIP_PYTHON:-}" python3.14 python3.13 python3.12 python3; do
-    [[ -n "$candidate" ]] || continue
-    resolved=$(command -v "$candidate" 2>/dev/null) || { [[ -z "${AIRSHIP_PYTHON:-}" ]] && continue; return 1; }
-    if [[ "$resolved" == /usr/bin/python3 ]] && ! xcode-select -p >/dev/null 2>&1; then continue; fi
-    if "$resolved" -c 'import sys; sys.exit(sys.version_info < (3, 12))' </dev/null 2>/dev/null; then print -r -- "$resolved"; return 0; fi
-    [[ -n "${AIRSHIP_PYTHON:-}" ]] && return 1
-  done
-  return 1
-}
-python=$(find_python) || { print -u2 'need Python 3.12+ (set AIRSHIP_PYTHON=/path/to/python3.12)'; exit 1; }
-
-# SwiftPM's command-line accessor searches the .app root, which cannot contain
-# unsealed resource bundles. Compile its generated accessors for Resources.
+mkdir -p .build/tools
+"$real_swiftc" -parse-as-library Tools/BundleCompiler.swift -o .build/tools/bundle-swiftc
 export AIRSHIP_REAL_SWIFTC="$real_swiftc"
-export SWIFT_EXEC="$PWD/Tools/bundle-swiftc.py"
+export SWIFT_EXEC="$PWD/.build/tools/bundle-swiftc"
 
 if (( render_icon )); then mkdir -p .build && swiftc -O -o .build/render-icon Icon/Mark.swift Icon/render.swift && .build/render-icon; fi
 
@@ -121,25 +107,20 @@ if [[ -d Resources/AppIcons ]]; then
   done
 fi
 
-# 3. Bundle the matching CLI: airship.pyz + SHA256SUMS (AIRSHIP_CLI_DIST, else a fresh `make zipapp`) and install.sh.
-if [[ -n "${AIRSHIP_CLI_DIST:-}" ]]; then
-  cli_dist="$AIRSHIP_CLI_DIST"
-else
-  make -C .. zipapp "PYTHON=$python" >/dev/null
-  cli_dist=../dist
-fi
-[[ -f "$cli_dist/airship.pyz" && -f "$cli_dist/SHA256SUMS" ]] || { print -u2 "no airship.pyz and SHA256SUMS in $cli_dist"; exit 1; }
-cp "$cli_dist/airship.pyz" "$cli_dist/SHA256SUMS" ../install.sh "$stage/Contents/Resources/cli/"
-chmod 644 "$stage/Contents/Resources/cli/"*
-(cd "$stage/Contents/Resources/cli" && shasum -a 256 -c SHA256SUMS >/dev/null) || { print -u2 'bundled airship.pyz does not match SHA256SUMS'; exit 1; }
+cli_dist="${AIRSHIP_CLI_DIST:?set AIRSHIP_CLI_DIST to a native release directory}"
+[[ -x "$cli_dist/airship" && -f "$cli_dist/SHA256SUMS" && -f "$cli_dist/install.sh" ]] || { print -u2 "native release needs airship, SHA256SUMS and install.sh in $cli_dist"; exit 1; }
+cp "$cli_dist/airship" "$cli_dist/SHA256SUMS" "$cli_dist/install.sh" "$stage/Contents/Resources/cli/"
+chmod 644 "$stage/Contents/Resources/cli/SHA256SUMS" "$stage/Contents/Resources/cli/install.sh"
+chmod 755 "$stage/Contents/Resources/cli/airship"
+lipo "$stage/Contents/Resources/cli/airship" -verify_arch "${target_archs[@]}"
+(cd "$stage/Contents/Resources/cli" && shasum -a 256 -c SHA256SUMS >/dev/null) || { print -u2 'bundled native CLI checksum failed'; exit 1; }
 cli_check=$(mktemp -d "${TMPDIR:-/tmp}/airship-build.XXXXXXXX")
-cli_version=$(AIRSHIP_HOME="$cli_check" HOME="$cli_check" "$python" -I "$stage/Contents/Resources/cli/airship.pyz" version --json </dev/null \
-  | "$python" -I -c 'import json,sys; print(json.loads(sys.stdin.read().splitlines()[-1])["data"]["version"])')
+trap 'rm -rf "$cli_check"' EXIT
+[[ -x /usr/bin/sandbox-exec ]] || { print -u2 'native CLI verification requires sandbox-exec'; exit 1; }
+cli_version=$(AIRSHIP_TEST_NO_SERVICES=1 AIRSHIP_HOME="$cli_check" HOME="$cli_check" /usr/bin/sandbox-exec -p '(version 1)(allow default)(deny network*)(deny file-write*)' "$stage/Contents/Resources/cli/airship" version --json </dev/null | plutil -extract data.version raw -o - -)
 rm -rf "$cli_check"
-if [[ "$cli_version" != "$version" ]]; then
-  if [[ "$mode" == stage ]]; then print -u2 "bundled CLI reports $cli_version but the app version is $version"; exit 1; fi
-  print "note: bundled CLI reports $cli_version; app version is $version"
-fi
+trap - EXIT
+[[ "$cli_version" == "$version" ]] || { print -u2 "bundled CLI reports $cli_version but the app version is $version"; exit 1; }
 
 # 4. Info.plist from the template.
 sed -e "s|@APP_NAME@|$app_name|g" -e "s|@BUNDLE_ID@|$bundle_id|g" -e "s|@VERSION@|$version|g" \

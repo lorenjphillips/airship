@@ -24,7 +24,7 @@ final class FeedAndCLITests: XCTestCase {
     }
     func testCLIResolutionAndOperatorEnvironment() {
         let env = ["AIRSHIP_CLI": "/custom/airship", "AIRSHIP_HOME": "/isolated"]
-        XCTAssertEqual(CLILocator.candidates(env: env, override: "/override"), ["/custom/airship", "/override", "/isolated/bin/airship"])
+        XCTAssertEqual(Array(CLILocator.candidates(env: env, override: "/override", bundled: nil).prefix(3)), ["/custom/airship", "/override", "/isolated/bin/airship"])
         XCTAssertEqual(CLILocator.locate(env: env, override: "/override", isExecutable: { $0 == "/override" }), "/override")
         let result = CLIArgs.environment(["TMUX": "foreign", "TMUX_PANE": "%1", "AIRSHIP_UNIT": "unit", "PATH": "/bin"])
         XCTAssertEqual(result["AIRSHIP_CLIENT"], "app"); XCTAssertNil(result["TMUX"]); XCTAssertNil(result["TMUX_PANE"]); XCTAssertNil(result["AIRSHIP_UNIT"])

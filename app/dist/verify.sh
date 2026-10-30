@@ -2,7 +2,7 @@
 # Verify a staged, signed Airship.app or a DMG before it ships.
 #   dist/verify.sh [--unsigned] [--archs "arm64 x86_64"] <Airship.app|file.dmg>
 # Checks: codesign --verify --deep --strict; hardened runtime; the expected bundle id and Info.plist keys; the
-# bundled CLI (airship.pyz matches SHA256SUMS, AirshipCLIVersion matches the app version); no code other than the
+# bundled CLI (airship matches SHA256SUMS, AirshipCLIVersion matches the app version); no code other than the
 # main executable; every requested slice. Signed mode also demands a Developer ID authority, Gatekeeper
 # acceptance (spctl) and a stapled ticket; a DMG is mounted and its app checked the same way.
 set -euo pipefail
@@ -34,11 +34,14 @@ verify_app() {
   [[ "$(plist_get "$app" LSMinimumSystemVersion)" == 15.0 ]] || fail "LSMinimumSystemVersion is not 15.0"
   version=$(app_version "$app"); cli_version=$(plist_get "$app" AirshipCLIVersion)
   [[ "$version" == "$cli_version" ]] && pass "app and bundled CLI version $version" || fail "app version $version but bundled CLI $cli_version"
-  for value in airship.pyz SHA256SUMS install.sh; do [[ -f "$app/Contents/Resources/cli/$value" ]] || fail "missing Contents/Resources/cli/$value"; done
-  (cd "$app/Contents/Resources/cli" && shasum -a 256 -c SHA256SUMS >/dev/null 2>&1) && pass "bundled airship.pyz matches SHA256SUMS" || fail "bundled airship.pyz does not match SHA256SUMS"
+  for value in airship SHA256SUMS install.sh; do [[ -f "$app/Contents/Resources/cli/$value" ]] || fail "missing Contents/Resources/cli/$value"; done
+  (cd "$app/Contents/Resources/cli" && shasum -a 256 -c SHA256SUMS >/dev/null 2>&1) && pass "bundled airship matches SHA256SUMS" || fail "bundled airship does not match SHA256SUMS"
+  [[ -x "$app/Contents/Resources/cli/airship" ]] || fail "native CLI is not executable"
+  codesign --verify --strict "$app/Contents/Resources/cli/airship" || fail "native CLI signature"
+  lipo "$app/Contents/Resources/cli/airship" -verify_arch ${=archs} || fail "native CLI architecture"
   executable=$(app_executable "$app")
-  local extra; extra=$(find "$app" -type f \( -perm +111 -o -name '*.dylib' -o -name '*.so' \) ! -path "$executable")
-  [[ -z "$extra" ]] && pass "no code besides Contents/MacOS" || fail "unexpected code in the bundle: ${(f)extra}"
+  local extra; extra=$(find "$app" -type f \( -perm +111 -o -name '*.dylib' -o -name '*.so' \) ! -path "$executable" ! -path "$app/Contents/Resources/cli/airship")
+  [[ -z "$extra" ]] && pass "only app and native CLI code" || fail "unexpected code in the bundle: ${(f)extra}"
   local present; present=$(lipo -archs "$executable")
   for value in ${=archs}; do [[ " $present " == *" $value "* ]] && pass "slice $value" || fail "missing slice $value (have: $present)"; done
   if (( ! unsigned )); then

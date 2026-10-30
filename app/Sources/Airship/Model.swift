@@ -564,7 +564,7 @@ struct InventoryHost: Codable, Equatable, Identifiable {
 }
 struct HostList: Codable { var hosts: [InventoryHost]? }
 
-struct VersionInfo: Codable { var version: String?; var schema: String?; var python: String?; var platform: String? }
+struct VersionInfo: Codable { var version: String?; var schema: String?; var platform: String? }
 
 struct CheckReport: Codable, Equatable { var verdict: String?; var checks: [Check]? }
 

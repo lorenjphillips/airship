@@ -325,7 +325,6 @@ import AppKit
                 s.toast = Toast(message: "Move failed at verify", hint: "Destination unreachable. Still on box-a, work intact.", command: "airship move resume mv-frozen", error: true, retry: {}, retryLabel: "Retry")
             }) { s in AnyView(RootView().environment(s)) },
             // Setup / onboarding (the first-run states of app.md §4)
-            Screen(name: "setup-python", kind: .window, note: "Python missing", prepare: { s in setenv("AIRSHIP_SETUP", "python", 1); s.onboarding = 1 }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "setup-location", kind: .window, note: "app needs to move to Applications", prepare: { s in setenv("AIRSHIP_SETUP", "app", 1); s.onboarding = 4 }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "setup-cli", kind: .window, note: "CLI not installed", prepare: { $0.onboarding = 1 }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "setup-update", kind: .window, note: "CLI too old", prepare: { $0.onboarding = 2 }) { s in AnyView(RootView().environment(s)) },

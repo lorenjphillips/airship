@@ -131,7 +131,7 @@ struct AddHostSheet: View {
 enum HostSetupPreview {
     static let checks = [
         Check(id: "ssh", level: "pass", title: "Secure connection", detail: "box-b"),
-        Check(id: "python", level: "pass", title: "Python 3.12 or newer", detail: "3.12.8"),
+        Check(id: "service", level: "pass", title: "Native service", detail: "Available"),
         Check(id: "tmux", level: "pass", title: "tmux 3.2 or newer", detail: "3.4"),
         Check(id: "runtime.claude.login", level: "pass", title: "Claude Code", detail: "Signed in"),
         Check(id: "runtime.codex", level: "warn", title: "Codex is not installed", remedy: "Optional: install Codex on this machine if you want to use it.")

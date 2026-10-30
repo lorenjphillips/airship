@@ -132,16 +132,20 @@ enum AirshipPaths {
     static var jobs: String { home() + "/jobs" }
 }
 
-/// §2.1: `AIRSHIP_CLI`, then the Settings override, then `$AIRSHIP_HOME/bin/airship`. Never PATH.
 enum CLILocator {
     static let overrideKey = "cliPath"
 
-    static func candidates(env: [String: String], override: String?) -> [String] {
+    static func candidates(env: [String: String], override: String?, bundled: String? = BundledCLI.executable()?.path) -> [String] {
         var out: [String] = []
         if let e = env["AIRSHIP_CLI"], !e.isEmpty { out.append((e as NSString).expandingTildeInPath) }
         if let o = override?.trimmingCharacters(in: .whitespaces), !o.isEmpty { out.append((o as NSString).expandingTildeInPath) }
+        if let bundled { out.append(bundled) }
         out.append(AirshipPaths.home(env) + "/bin/airship")
-        return out
+        for directory in Shell.path(env["PATH"]).split(separator: ":") where directory.hasPrefix("/") {
+            out.append(String(directory) + "/airship")
+        }
+        var seen = Set<String>()
+        return out.filter { seen.insert($0).inserted }
     }
 
     static func locate(env: [String: String], override: String?,

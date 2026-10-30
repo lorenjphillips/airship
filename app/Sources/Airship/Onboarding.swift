@@ -4,7 +4,7 @@ import AppKit
 // First run (docs/design/system.md §7): one Setup screen with a live checklist instead of five states. The
 // store still decides *that* setup is needed (`store.onboarding` 1–4 from `Store.launch`); this screen shows
 // every row at once, installs the bundled CLI through the CLI's own installer, runs `init` and re-checks.
-// `AIRSHIP_SETUP=<row>` previews the screen with that row failing (python · cli · update · tmux · claude · codex · init).
+// `AIRSHIP_SETUP=<row>` previews the screen with that row failing (cli · update · tmux · claude · codex · init).
 
 /// The entry point `PanelView` renders while `store.onboarding != nil`.
 struct Onboarding: View {
@@ -17,7 +17,7 @@ struct Onboarding: View {
 enum SetupRowState { case pending, running, pass, warn, fail }
 
 struct SetupRow: Identifiable {
-    enum Kind: String, CaseIterable { case python, cli, tmux, claude, codex }
+    enum Kind: String, CaseIterable { case cli, tmux, claude, codex }
     let kind: Kind
     var state: SetupRowState
     var status: String
@@ -29,7 +29,6 @@ struct SetupRow: Identifiable {
     var short: String { shortStatus ?? (status.hasPrefix("installed · ") ? String(status.dropFirst("installed · ".count)) : status) }
     var name: String {
         switch kind {
-        case .python: return "Python 3.12"
         case .cli: return "airship CLI"
         case .tmux: return "tmux 3.2+"
         case .claude: return "Claude Code"
@@ -51,7 +50,6 @@ struct SetupFailure { var row: SetupRow.Kind; var message: String; var hint: Str
 /// Derives the checklist from the store's doctor report, the bundled installer's probes and `runtimes ls`,
 /// and runs the setup sequence: install → init → rehost → re-check.
 @MainActor @Observable final class SetupModel {
-    var python: String?? = nil           // nil: not probed yet · .some(nil): not found · .some(path)
     var runtimes: [RuntimeRow] = []
     var runtimesProbed = false
     var busy = false
@@ -59,7 +57,6 @@ struct SetupFailure { var row: SetupRow.Kind; var message: String; var hint: Str
     var failure: SetupFailure?
     var filesOpen = false
     var pathHint: String?
-    var chosenPython: String?
     var needsAppMove: Bool { preview == "app" || !mock && Bundle.main.bundleURL.pathExtension == "app" && !AppIdentity.canHostServer() }
     let preview: String?
     let mock: Bool
@@ -72,20 +69,7 @@ struct SetupFailure { var row: SetupRow.Kind; var message: String; var hint: Str
     // MARK: Derivation
 
     func rows(_ s: AirshipStore, step: Int) -> [SetupRow] {
-        [pythonRow(step), cliRow(s, step), tmuxRow(s, step), runtimeRow(s, step, "claude"), runtimeRow(s, step, "codex")]
-    }
-
-    private func pythonRow(_ step: Int) -> SetupRow {
-        if mock {
-            return preview == "python" ? SetupRow(kind: .python, state: .fail, status: "not found", info: PythonLocator.remedy, code: PythonLocator.homebrewCommand)
-                                       : SetupRow(kind: .python, state: .pass, status: "/opt/homebrew/bin/python3.12")
-        }
-        if step >= 3 { return SetupRow(kind: .python, state: .pass, status: "ok") }
-        switch python {
-        case .none: return SetupRow(kind: .python, state: .running, status: "checking…")
-        case .some(.none): return SetupRow(kind: .python, state: .fail, status: "not found", info: PythonLocator.remedy + " Airship is a stdlib Python zipapp; the installer pins the interpreter it finds.", code: PythonLocator.homebrewCommand)
-        case .some(.some(let path)): return SetupRow(kind: .python, state: .pass, status: path.replacingOccurrences(of: NSHomeDirectory(), with: "~"))
-        }
+        [cliRow(s, step), tmuxRow(s, step), runtimeRow(s, step, "claude"), runtimeRow(s, step, "codex")]
     }
 
     private func cliRow(_ s: AirshipStore, _ step: Int) -> SetupRow {
@@ -155,7 +139,6 @@ struct SetupFailure { var row: SetupRow.Kind; var message: String; var hint: Str
 
     func probe(_ s: AirshipStore, step: Int) async {
         if mock { return }
-        if step <= 2, python == nil { python = .some(await PythonLocator.locate()) }
         if step >= 3, !runtimesProbed, s.doctorChecks.first(where: { ($0.id ?? "").hasPrefix("runtime.") }) == nil {
             let e = await s.cli.run(["runtimes", "ls"])
             runtimes = e.data(as: RuntimeList.self)?.runtimes ?? []
@@ -175,15 +158,12 @@ struct SetupFailure { var row: SetupRow.Kind; var message: String; var hint: Str
         if mock { await s.launch(); return }
         if needsInstall(step) {
             running = .cli
-            let outcome = await CLIInstaller.install(python: chosenPython)
+            let outcome = await CLIInstaller.install()
             running = nil
             switch outcome {
             case .installed(let wrapper, let hint):
                 s.cli = CLI(path: wrapper)
                 pathHint = hint
-            case .pythonMissing(let remedy):
-                python = .some(nil)
-                failure = SetupFailure(row: .python, message: "Python 3.12 or newer was not found", hint: remedy, command: PythonLocator.homebrewCommand); return
             case .notBundled:
                 failure = SetupFailure(row: .cli, message: "This build carries no CLI", hint: "Download a complete Airship app and reopen it from Applications.", command: nil); return
             case .failed(let message, let hint, let command):
@@ -229,7 +209,7 @@ struct SetupFailure { var row: SetupRow.Kind; var message: String; var hint: Str
     private func tailoredCommand(_ message: String) -> String? {
         let m = message.lowercased()
         if m.contains("permission denied") { return "sudo chown -R \"$USER\" ~/.airship" }
-        if m.contains("quarantine") || m.contains("not permitted"), let dir = BundledCLI.directory() { return "xattr -d com.apple.quarantine " + Shell.q(dir.appendingPathComponent("airship.pyz").path) }
+        if m.contains("quarantine") || m.contains("not permitted"), let dir = BundledCLI.directory() { return "xattr -d com.apple.quarantine " + Shell.q(dir.appendingPathComponent("airship").path) }
         return nil
     }
 }

@@ -54,17 +54,14 @@ struct SetupScreen: View {
                         .disabled(primaryBlock(rows) != nil || model.busy)
                         .keyboardShortcut(.return, modifiers: .command)
                         .help(primaryBlock(rows) ?? "\(primaryLabel(rows))  ⌘⏎")
-                        Button("Check Again") { Task { model.python = nil; model.runtimesProbed = false; await store.launch(); await model.probe(store, step: store.onboarding ?? step) } }
+                        Button("Check Again") { Task { model.runtimesProbed = false; await store.launch(); await model.probe(store, step: store.onboarding ?? step) } }
                             .chord(Shortcuts.key(.reconnect))
                             .disabled(model.busy)
                             .help(Shortcuts.help("Check again", .reconnect))
-                        if rows.first(where: { $0.kind == .python })?.state == .fail {
-                            Button("Choose Python…") { choosePython() }.help("Choose a Python 3.12 or newer executable")
-                        }
                     }
                     .buttonStyle(.airship())
                     // Why the primary waits, inline, with somewhere for the copied fix to go (§7.3).
-                    if let reason = primaryBlock(rows), rows.contains(where: { $0.state == .fail && ($0.kind == .tmux || $0.kind == .python) }) {
+                    if let reason = primaryBlock(rows), rows.contains(where: { $0.state == .fail && $0.kind == .tmux }) {
                         HStack(spacing: Space.x8) {
                             Text(reason).textStyle(.caption).foregroundStyle(P.text2).lineLimit(2)
                             Button("Open Terminal") { openTerminalApp() }.buttonStyle(.airship(.link)).help("Opens Terminal to run the copied fix")
@@ -94,23 +91,6 @@ struct SetupScreen: View {
         }
     }
 
-    private func choosePython() {
-        guard !model.mock else { return }
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = false
-        panel.canChooseFiles = true
-        panel.allowsMultipleSelection = false
-        panel.prompt = "Choose Python"
-        panel.begin { response in
-            guard response == .OK, let url = panel.url else { return }
-            Task { @MainActor in
-                let path = await Task.detached { PythonLocator.locate(candidates: [url.path]) }.value
-                model.chosenPython = path
-                model.python = .some(path)
-            }
-        }
-    }
-
     private func openTerminalApp() {
         guard !model.mock else { return }
         let terminal = URL(fileURLWithPath: "/System/Applications/Utilities/Terminal.app")
@@ -129,8 +109,6 @@ struct SetupScreen: View {
     /// Why the primary is disabled, as its tooltip; nil when it can run.
     private func primaryBlock(_ rows: [SetupRow]) -> String? {
         if model.needsAppMove { return "Move Airship to Applications first" }
-        if rows.first(where: { $0.kind == .python })?.state == .fail { return "Install Python 3.12 or newer first" }
-        if rows.first(where: { $0.kind == .python })?.state == .running { return "Looking for Python…" }
         if rows.first(where: { $0.kind == .tmux })?.state == .fail { return "Install tmux first" }
         if let cli = rows.first(where: { $0.kind == .cli }), cli.state == .fail, cli.status == "not bundled" { return "Reopen a complete Airship app" }
         return nil
@@ -172,8 +150,6 @@ private struct SetupRowView: View {
 
     @ViewBuilder private var action: some View {
         switch (row.kind, row.state) {
-        case (.python, .fail):
-            Button("Get Python") { if let url = URL(string: PythonLocator.downloadURL) { NSWorkspace.shared.open(url) } }.buttonStyle(.airship(size: .sm)).help("Opens python.org/downloads")
         case (.tmux, .fail):
             Button("Copy Fix") { if let c = row.code { copyText(c) } }.buttonStyle(.airship(size: .sm)).help(row.code ?? "")
         case (.claude, .warn), (.codex, .warn):
