@@ -1,0 +1,465 @@
+use crate::{config::document::error, operations::hash, transport::ssh::SshRoute};
+use airship_protocol::public::ErrorRecord;
+use nix::fcntl::{FcntlArg, OFlag, fcntl};
+use std::{
+    fs::OpenOptions,
+    io::{self, Read, Write},
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    time::{Duration, Instant},
+};
+
+const MAX_ARTIFACT: u64 = 256 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Platform {
+    MacArm,
+    MacIntel,
+    LinuxArm,
+    LinuxIntel,
+}
+
+impl Platform {
+    pub fn parse(os: &str, arch: &str) -> Result<Self, ErrorRecord> {
+        match (os, arch) {
+            ("Darwin" | "macos", "arm64" | "aarch64") => Ok(Self::MacArm),
+            ("Darwin" | "macos", "x86_64") => Ok(Self::MacIntel),
+            ("Linux" | "linux", "arm64" | "aarch64") => Ok(Self::LinuxArm),
+            ("Linux" | "linux", "x86_64") => Ok(Self::LinuxIntel),
+            _ => Err(error(
+                "requirement_missing",
+                "unsupported deployment platform",
+            )),
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::MacArm => "macos-arm64",
+            Self::MacIntel => "macos-x86_64",
+            Self::LinuxArm => "linux-aarch64",
+            Self::LinuxIntel => "linux-x86_64",
+        }
+    }
+
+    fn matches(self, bytes: &[u8]) -> bool {
+        let cpu = match self {
+            Self::MacArm => 0x0100000cu32,
+            Self::MacIntel => 0x01000007,
+            Self::LinuxArm | Self::LinuxIntel => {
+                let machine = if self == Self::LinuxArm { 183 } else { 62 };
+                return bytes.len() >= 20
+                    && &bytes[..4] == b"\x7fELF"
+                    && bytes[4] == 2
+                    && bytes[5] == 1
+                    && u16::from_le_bytes([bytes[18], bytes[19]]) == machine;
+            }
+        };
+        if bytes.len() < 8 {
+            return false;
+        }
+        if bytes[..4] == [0xcf, 0xfa, 0xed, 0xfe] {
+            return u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) == cpu;
+        }
+        if bytes[..4] == [0xca, 0xfe, 0xba, 0xbe] {
+            let count = u32::from_be_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
+            return count <= 16
+                && (0..count).any(|index| {
+                    let offset = 8 + index * 20;
+                    bytes
+                        .get(offset..offset + 4)
+                        .is_some_and(|field| field == cpu.to_be_bytes())
+                });
+        }
+        false
+    }
+}
+
+pub struct Artifact {
+    pub bytes: Vec<u8>,
+    pub sha256: String,
+    pub source: PathBuf,
+}
+
+fn read(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
+        .open(path)?;
+    let before = file.metadata()?;
+    if !before.is_file() || before.len() > limit {
+        return Err(io::Error::other("invalid deployment artifact"));
+    }
+    let mut bytes = Vec::new();
+    (&file).take(limit + 1).read_to_end(&mut bytes)?;
+    let after = file.metadata()?;
+    if bytes.len() as u64 != before.len()
+        || before.dev() != after.dev()
+        || before.ino() != after.ino()
+        || before.len() != after.len()
+        || before.mtime() != after.mtime()
+        || before.mtime_nsec() != after.mtime_nsec()
+        || before.ctime() != after.ctime()
+        || before.ctime_nsec() != after.ctime_nsec()
+    {
+        return Err(io::Error::other(
+            "deployment artifact changed during inspection",
+        ));
+    }
+    Ok(bytes)
+}
+
+pub fn resolve(platform: Platform, directories: &[PathBuf]) -> Result<Artifact, ErrorRecord> {
+    let names = [
+        format!("airship-{}", platform.name()),
+        "airship-macos-universal".into(),
+        "airship".into(),
+    ];
+    for directory in directories {
+        for name in &names {
+            if name == "airship-macos-universal"
+                && matches!(platform, Platform::LinuxArm | Platform::LinuxIntel)
+            {
+                continue;
+            }
+            let path = directory.join(name);
+            if !path
+                .try_exists()
+                .map_err(|_| error("invalid_value", "artifact path cannot be inspected"))?
+            {
+                continue;
+            }
+            let sums = read(&directory.join("SHA256SUMS"), 1024 * 1024)
+                .map_err(|_| error("requirement_missing", "native artifacts require SHA256SUMS"))?;
+            let sums = std::str::from_utf8(&sums)
+                .map_err(|_| error("invalid_value", "invalid artifact checksums"))?;
+            let checksums = sums
+                .lines()
+                .filter_map(|line| line.split_once("  "))
+                .filter(|(_, file)| *file == name)
+                .map(|(digest, _)| digest)
+                .collect::<Vec<_>>();
+            let bytes = read(&path, MAX_ARTIFACT)
+                .map_err(|_| error("invalid_value", "native artifact cannot be retained"))?;
+            let digest = hash(&bytes);
+            if checksums.len() != 1 || checksums[0] != digest {
+                return Err(error(
+                    "requirement_missing",
+                    "native artifact SHA256 verification failed",
+                ));
+            }
+            if !platform.matches(&bytes) {
+                if name == "airship" {
+                    continue;
+                }
+                return Err(error(
+                    "requirement_missing",
+                    "native artifact platform mismatch",
+                ));
+            }
+            return Ok(Artifact {
+                bytes,
+                sha256: digest,
+                source: path,
+            });
+        }
+    }
+    let mut failure = error(
+        "requirement_missing",
+        "no checksummed native artifact for the target platform",
+    );
+    failure.hint = Some("stage xtask release artifacts with SHA256SUMS in the host home artifacts directory or beside the source build output".into());
+    Err(failure)
+}
+
+pub fn artifact_directories(home: &Path, executable: &Path) -> Vec<PathBuf> {
+    let mut directories = vec![home.join("artifacts")];
+    if let Some(parent) = executable.parent() {
+        directories.push(parent.to_owned());
+        for ancestor in parent.ancestors() {
+            if ancestor.file_name().is_some_and(|name| name == "target") {
+                directories.push(ancestor.join("release-artifacts"));
+                for platform in [
+                    "aarch64-apple-darwin",
+                    "x86_64-apple-darwin",
+                    "aarch64-unknown-linux-gnu",
+                    "x86_64-unknown-linux-gnu",
+                ] {
+                    directories.push(
+                        ancestor
+                            .join("release-artifacts")
+                            .join(platform)
+                            .join("release"),
+                    );
+                    directories.push(ancestor.join(platform).join("release"));
+                }
+                break;
+            }
+        }
+    }
+    directories
+}
+
+pub fn quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+pub trait Runner: Send + Sync {
+    fn run(&self, route: &SshRoute, command: &str, input: &[u8]) -> Result<Vec<u8>, ErrorRecord>;
+}
+
+pub struct NativeRunner;
+
+impl Runner for NativeRunner {
+    fn run(&self, route: &SshRoute, command: &str, input: &[u8]) -> Result<Vec<u8>, ErrorRecord> {
+        if std::env::var("AIRSHIP_TEST_NO_SERVICES").as_deref() == Ok("1") {
+            return Err(error(
+                "invalid_value",
+                "deployment tests require an injected SSH runner",
+            ));
+        }
+        if !route.executable.is_absolute() || !crate::doctor::ssh::valid_alias(&route.alias) {
+            return Err(error("invalid_value", "invalid deployment SSH route"));
+        }
+        let mut child = Command::new(&route.executable)
+            .args(&route.options)
+            .args([
+                "-T",
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "StrictHostKeyChecking=yes",
+                "-o",
+                "ConnectTimeout=10",
+                "--",
+                &route.alias,
+                command,
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|_| error("unreachable", "deployment SSH could not start"))?;
+        let result = (|| -> io::Result<Vec<u8>> {
+            let mut stdin = child.stdin.take();
+            let mut stdout = child
+                .stdout
+                .take()
+                .ok_or_else(|| io::Error::other("missing SSH output"))?;
+            for fd in [
+                stdin.as_ref().map(std::os::fd::AsFd::as_fd),
+                Some(std::os::fd::AsFd::as_fd(&stdout)),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                let flags = fcntl(fd, FcntlArg::F_GETFL).map_err(io::Error::other)?;
+                fcntl(
+                    fd,
+                    FcntlArg::F_SETFL(OFlag::from_bits_truncate(flags) | OFlag::O_NONBLOCK),
+                )
+                .map_err(io::Error::other)?;
+            }
+            let deadline = Instant::now() + Duration::from_secs(120);
+            let mut written = 0;
+            let mut output = Vec::new();
+            let mut eof = false;
+            loop {
+                if let Some(pipe) = stdin.as_mut() {
+                    if written == input.len() {
+                        stdin.take();
+                    } else {
+                        match pipe.write(&input[written..]) {
+                            Ok(0) => return Err(io::Error::other("SSH input closed")),
+                            Ok(count) => written += count,
+                            Err(failure)
+                                if [io::ErrorKind::WouldBlock, io::ErrorKind::Interrupted]
+                                    .contains(&failure.kind()) => {}
+                            Err(failure) => return Err(failure),
+                        }
+                    }
+                }
+                let mut buffer = [0; 8192];
+                match stdout.read(&mut buffer) {
+                    Ok(0) => eof = true,
+                    Ok(count) => output.extend_from_slice(&buffer[..count]),
+                    Err(failure)
+                        if [io::ErrorKind::WouldBlock, io::ErrorKind::Interrupted]
+                            .contains(&failure.kind()) => {}
+                    Err(failure) => return Err(failure),
+                }
+                if output.len() > 1024 * 1024 {
+                    return Err(io::Error::other("SSH output exceeds limit"));
+                }
+                if eof && let Some(status) = child.try_wait()? {
+                    return if status.success() && written == input.len() {
+                        Ok(output)
+                    } else {
+                        Err(io::Error::other("SSH deployment failed"))
+                    };
+                }
+                if Instant::now() >= deadline {
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "SSH deployment deadline",
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        })();
+        if result.is_err() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        result.map_err(|_| {
+            error(
+                "unreachable",
+                "SSH deployment failed or exceeded its deadline",
+            )
+        })
+    }
+}
+
+pub struct Target {
+    pub platform: Platform,
+    pub home: String,
+}
+
+pub fn discover(
+    runner: &dyn Runner,
+    route: &SshRoute,
+    pinned_home: Option<&str>,
+) -> Result<Target, ErrorRecord> {
+    let home = pinned_home
+        .map(quote)
+        .unwrap_or_else(|| "\"$HOME/.airship\"".into());
+    let output = runner.run(
+        route,
+        &format!("printf '%s\\n' \"$(uname -s)\" \"$(uname -m)\" {home}"),
+        &[],
+    )?;
+    let text = std::str::from_utf8(&output)
+        .map_err(|_| error("unreachable", "invalid remote platform response"))?;
+    let lines = text.lines().collect::<Vec<_>>();
+    if lines.len() != 3
+        || !Path::new(lines[2]).is_absolute()
+        || lines[2].contains(['\0', '\r'])
+        || Path::new(lines[2])
+            .components()
+            .any(|part| matches!(part, std::path::Component::ParentDir))
+    {
+        return Err(error("unreachable", "invalid remote home response"));
+    }
+    Ok(Target {
+        platform: Platform::parse(lines[0], lines[1])?,
+        home: lines[2].into(),
+    })
+}
+
+pub fn copy(
+    runner: &dyn Runner,
+    route: &SshRoute,
+    target: &Target,
+    artifact: &Artifact,
+) -> Result<(), ErrorRecord> {
+    if hash(&artifact.bytes) != artifact.sha256 || !target.platform.matches(&artifact.bytes) {
+        return Err(error(
+            "requirement_missing",
+            "retained deployment artifact failed verification",
+        ));
+    }
+    let home = quote(&target.home);
+    let nonce = crate::operations::random_hex(12)
+        .map_err(|_| error("internal", "deployment nonce failed"))?;
+    let command = format!(
+        "set -eu; umask 077; h={home}; test ! -L \"$h\"; if [ -e \"$h\" ]; then test -d \"$h\" && test -O \"$h\"; else mkdir -m 700 \"$h\"; fi; test ! -L \"$h/bin\"; mkdir -p \"$h/bin\"; test -O \"$h/bin\"; p=\"$h/bin/.deploy-{nonce}\"; trap 'rm -f \"$p\"' EXIT HUP INT TERM; (set -C; cat > \"$p\"); if command -v shasum >/dev/null 2>&1; then sum=$(shasum -a 256 \"$p\"); else sum=$(sha256sum \"$p\"); fi; test \"${{sum%% *}}\" = {}; chmod 700 \"$p\"; mv -f \"$p\" \"$h/bin/airship\"; trap - EXIT HUP INT TERM",
+        quote(&artifact.sha256)
+    );
+    runner.run(route, &command, &artifact.bytes)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs, sync::Mutex};
+
+    fn elf() -> Vec<u8> {
+        let mut bytes = vec![0; 64];
+        bytes[..6].copy_from_slice(b"\x7fELF\x02\x01");
+        bytes[18] = 62;
+        bytes
+    }
+
+    #[test]
+    fn release_resolution_requires_exact_unique_checksum_and_platform()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = std::env::temp_dir().join(format!(
+            "airship-artifact-{}",
+            crate::operations::random_hex(12)?
+        ));
+        fs::create_dir(&root)?;
+        let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+            let bytes = elf();
+            fs::write(root.join("airship-linux-x86_64"), &bytes)?;
+            assert!(resolve(Platform::LinuxIntel, std::slice::from_ref(&root)).is_err());
+            fs::write(
+                root.join("SHA256SUMS"),
+                format!("{}  airship-linux-x86_64\n", hash(&bytes)),
+            )?;
+            assert_eq!(
+                resolve(Platform::LinuxIntel, std::slice::from_ref(&root))
+                    .map_err(|e| io::Error::other(e.message))?
+                    .bytes,
+                bytes
+            );
+            fs::write(root.join("airship-linux-x86_64"), b"changed")?;
+            assert!(resolve(Platform::LinuxIntel, std::slice::from_ref(&root)).is_err());
+            Ok(())
+        })();
+        fs::remove_dir_all(&root)?;
+        result
+    }
+
+    struct Fixture(Mutex<Vec<(String, Vec<u8>)>>);
+    impl Runner for Fixture {
+        fn run(&self, _: &SshRoute, command: &str, input: &[u8]) -> Result<Vec<u8>, ErrorRecord> {
+            self.0
+                .lock()
+                .map_err(|_| error("internal", "fixture lock"))?
+                .push((command.into(), input.into()));
+            if input.is_empty() {
+                Ok(b"Linux\nx86_64\n/fixture/it's home\n".to_vec())
+            } else {
+                Ok(Vec::new())
+            }
+        }
+    }
+
+    #[test]
+    fn injected_copy_uses_retained_bytes_and_quotes_home() -> Result<(), ErrorRecord> {
+        let runner = Fixture(Mutex::new(Vec::new()));
+        let route = SshRoute {
+            executable: "/fixture/ssh".into(),
+            alias: "box-b".into(),
+            options: Vec::new(),
+            binary: "unused".into(),
+        };
+        let target = discover(&runner, &route, None)?;
+        let artifact = Artifact {
+            bytes: elf(),
+            sha256: hash(&elf()),
+            source: "/fixture/artifact".into(),
+        };
+        copy(&runner, &route, &target, &artifact)?;
+        let calls = runner
+            .0
+            .lock()
+            .map_err(|_| error("internal", "fixture lock"))?;
+        assert!(calls[1].0.contains("'/fixture/it'\\''s home'"));
+        assert_eq!(calls[1].1, artifact.bytes);
+        assert!(calls[1].0.contains(&artifact.sha256));
+        Ok(())
+    }
+}
