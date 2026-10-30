@@ -276,6 +276,13 @@ pub fn load(bundle: &Path) -> Result<Manifest> {
     let manifest: Manifest =
         serde_json::from_slice(&session::read(bundle, Path::new("workspace.json"))?)
             .map_err(error)?;
+    if manifest.head.as_ref().is_some_and(|head| {
+        !matches!(head.len(), 40 | 64) || !head.bytes().all(|byte| byte.is_ascii_hexdigit())
+    }) || manifest.head.is_some() != manifest.bundle_sha256.is_some()
+        || manifest.head.is_some() != manifest.index_sha256.is_some()
+    {
+        return Err(error("workspace git manifest is invalid"));
+    }
     if manifest.entries.len() > 10000 || manifest.bytes > 500 * 1024 * 1024 {
         return Err(error("workspace manifest exceeds transfer bound"));
     }
