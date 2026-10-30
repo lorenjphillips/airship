@@ -410,6 +410,7 @@ async fn connection(mut stream: UnixStream, service: Arc<Service>) -> io::Result
             request_key,
             timeout_ms,
             invocation,
+            secret_input,
         } => {
             let command = invocation.command.wire();
             let result = if timeout_ms == 0 || timeout_ms > 30000 {
@@ -419,7 +420,14 @@ async fn connection(mut stream: UnixStream, service: Arc<Service>) -> io::Result
                 failure.details = json!({"reason": "generation"});
                 Err(failure)
             } else {
-                dispatch(&service, &mut caller, &invocation, request_key).await
+                dispatch_secret(
+                    &service,
+                    &mut caller,
+                    &invocation,
+                    request_key,
+                    secret_input,
+                )
+                .await
             };
             let (envelope, operation_id) =
                 match result {
@@ -737,11 +745,22 @@ struct Receipt {
 
 type DispatchResult = Result<(Value, Option<Receipt>), ErrorRecord>;
 
+#[cfg(test)]
 async fn dispatch(
     service: &Service,
     caller: &mut VerifiedCaller,
     invocation: &Invocation,
     key: Option<airship_protocol::ipc::RequestKey>,
+) -> DispatchResult {
+    dispatch_secret(service, caller, invocation, key, None).await
+}
+
+async fn dispatch_secret(
+    service: &Service,
+    caller: &mut VerifiedCaller,
+    invocation: &Invocation,
+    key: Option<airship_protocol::ipc::RequestKey>,
+    secret_input: Option<airship_protocol::ipc::SecretInput>,
 ) -> DispatchResult {
     let invocation = &crate::cli::validate_invocation(invocation)?;
     if invocation
@@ -760,6 +779,18 @@ async fn dispatch(
         return Err(error(
             "host_not_found",
             "requested host is not this service",
+        ));
+    }
+    if secret_input.is_some()
+        && (!matches!(
+            invocation.command,
+            CommandId::ProvidersAdd | CommandId::ProvidersKey
+        ) || !flag(invocation, "stdin")
+            || flag(invocation, "dry_run"))
+    {
+        return Err(error(
+            "bad_args",
+            "secret input is only accepted for provider stdin writes",
         ));
     }
     let spec = catalog::COMMANDS
@@ -843,6 +874,9 @@ async fn dispatch(
             | CommandId::Close
             | CommandId::Hook
             | CommandId::Set
+            | CommandId::ProvidersAdd
+            | CommandId::ProvidersKey
+            | CommandId::ProvidersRm
     ) || invocation.command == CommandId::FrameworkSettings
         && invocation
             .arguments
@@ -869,6 +903,18 @@ async fn dispatch(
             | CommandId::HistoryLs
     ) {
         return units::dispatch(service, caller, invocation, key).await;
+    }
+    if matches!(
+        invocation.command,
+        CommandId::ProvidersKey
+            | CommandId::ProvidersLs
+            | CommandId::ProvidersModels
+            | CommandId::ProvidersAdd
+            | CommandId::ProvidersRm
+            | CommandId::ProvidersTest
+            | CommandId::InternalProviderExec
+    ) {
+        return runtime_cmds::providers(service, caller, invocation, key, secret_input).await;
     }
     if invocation.command == CommandId::ModelsDefaults {
         return runtime_cmds::dispatch(service).await;

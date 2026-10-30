@@ -71,6 +71,10 @@ impl Paths {
         &self.home
     }
 
+    pub(crate) fn secrets(&self) -> PathBuf {
+        self.home.join("secrets")
+    }
+
     pub fn database(&self) -> PathBuf {
         self.home.join("state/control.sqlite3")
     }

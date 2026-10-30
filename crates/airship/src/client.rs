@@ -91,6 +91,7 @@ pub async fn status(home: &Path, host: &str) -> Result<Value, ErrorRecord> {
 }
 
 pub async fn request(home: &Path, invocation: Invocation) -> Result<Value, ErrorRecord> {
+    let secret_input = provider_input(&invocation, &mut io::stdin().lock())?;
     let (mut stream, generation, _) = connect(home).await?;
     let key = RequestKey::generate(service::now()).map_err(service::storage_error)?;
     wire::send(
@@ -104,6 +105,7 @@ pub async fn request(home: &Path, invocation: Invocation) -> Result<Value, Error
             }),
             timeout_ms: 30000,
             invocation,
+            secret_input,
         },
     )
     .await
@@ -361,5 +363,82 @@ mod tests {
         let failure = budget.retry().err();
         assert!(failure.is_some_and(|failure| failure.code == "store_busy"
             && failure.hint.as_deref() == Some("airship status --brief")));
+    }
+}
+
+fn provider_input(
+    invocation: &Invocation,
+    input: &mut impl Read,
+) -> Result<Option<airship_protocol::ipc::SecretInput>, ErrorRecord> {
+    if !matches!(
+        invocation.command,
+        CommandId::ProvidersAdd | CommandId::ProvidersKey
+    ) || invocation.arguments.get("stdin") != Some(&Value::Bool(true))
+        || invocation.options.get("dry_run") == Some(&Value::Bool(true))
+    {
+        return Ok(None);
+    }
+    let mut bytes = Vec::new();
+    input
+        .take(airship_protocol::ipc::MAX_SECRET_INPUT as u64 + 3)
+        .read_to_end(&mut bytes)
+        .map_err(|_| error("provider_secret_unavailable", "cannot read provider key"))?;
+    if bytes.ends_with(b"\n") {
+        bytes.pop();
+        if bytes.ends_with(b"\r") {
+            bytes.pop();
+        }
+    }
+    let value = String::from_utf8(bytes)
+        .map_err(|_| error("invalid_value", "invalid provider key input"))?;
+    airship_protocol::ipc::SecretInput::new(value)
+        .map(Some)
+        .map_err(|_| {
+            error(
+                "invalid_value",
+                "provider key must be one nonempty line of at most 8192 bytes",
+            )
+        })
+}
+
+#[cfg(test)]
+mod provider_input_tests {
+    use super::*;
+
+    #[test]
+    fn keys_only_read_stdin_for_explicit_provider_writes() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let mut invocation = Invocation {
+            command: CommandId::ProvidersKey,
+            arguments: serde_json::from_value(json!({"id":"example","stdin":true}))?,
+            options: Default::default(),
+        };
+        let mut input: &[u8] = b"synthetic-key\r\n";
+        let secret = provider_input(&invocation, &mut input)
+            .map_err(|error| error.message)?
+            .ok_or("missing input")?;
+        assert_eq!(secret.expose(), "synthetic-key");
+        assert!(!serde_json::to_string(&invocation)?.contains("synthetic-key"));
+        invocation.options.insert("dry_run".into(), json!(true));
+        let mut input: &[u8] = b"untouched";
+        assert!(
+            provider_input(&invocation, &mut input)
+                .map_err(|error| error.message)?
+                .is_none()
+        );
+        assert_eq!(input, b"untouched");
+        invocation.options.clear();
+        let mut input =
+            std::io::Cursor::new(vec![b'x'; airship_protocol::ipc::MAX_SECRET_INPUT + 3]);
+        assert!(provider_input(&invocation, &mut input).is_err());
+        invocation.command = CommandId::ModelsLs;
+        let mut input: &[u8] = b"untouched";
+        assert!(
+            provider_input(&invocation, &mut input)
+                .map_err(|error| error.message)?
+                .is_none()
+        );
+        assert_eq!(input, b"untouched");
+        Ok(())
     }
 }

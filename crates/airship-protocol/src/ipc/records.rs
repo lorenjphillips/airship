@@ -129,6 +129,39 @@ pub struct Invocation {
     pub options: Map<String, Value>,
 }
 
+pub const MAX_SECRET_INPUT: usize = 8192;
+
+#[derive(Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct SecretInput(String);
+
+impl SecretInput {
+    pub fn new(value: String) -> Result<Self, &'static str> {
+        if value.is_empty() || value.len() > MAX_SECRET_INPUT || value.chars().any(char::is_control)
+        {
+            return Err("invalid secret input");
+        }
+        Ok(Self(value))
+    }
+
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for SecretInput {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("SecretInput([redacted])")
+    }
+}
+
+impl<'de> Deserialize<'de> for SecretInput {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = String::deserialize(deserializer)?;
+        Self::new(value).map_err(de::Error::custom)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Message {
@@ -146,6 +179,8 @@ pub enum Message {
         request_key: Option<RequestKey>,
         timeout_ms: u64,
         invocation: Invocation,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        secret_input: Option<SecretInput>,
     },
     Accepted {
         id: String,
@@ -202,4 +237,26 @@ pub enum Message {
         reason: String,
         earliest_cursor: Cursor,
     },
+}
+
+#[cfg(test)]
+mod secret_tests {
+    use super::*;
+
+    #[test]
+    fn input_is_bounded_and_debug_is_redacted() -> Result<(), Box<dyn std::error::Error>> {
+        let secret = SecretInput::new("synthetic-private-value".into())?;
+        assert!(!format!("{secret:?}").contains("synthetic-private-value"));
+        assert!(SecretInput::new(String::new()).is_err());
+        assert!(SecretInput::new("x".repeat(MAX_SECRET_INPUT + 1)).is_err());
+        assert!(SecretInput::new("line\nbreak".into()).is_err());
+        assert!(
+            serde_json::from_str::<SecretInput>(&format!(
+                "\"{}\"",
+                "x".repeat(MAX_SECRET_INPUT + 1)
+            ))
+            .is_err()
+        );
+        Ok(())
+    }
 }

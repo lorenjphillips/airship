@@ -11,6 +11,7 @@ pub mod observations;
 pub mod operations;
 pub mod paths;
 pub mod runtimes;
+pub mod secrets;
 pub mod storage;
 pub mod transport;
 pub mod units;

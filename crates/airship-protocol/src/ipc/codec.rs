@@ -96,6 +96,7 @@ pub fn decode_payload(payload: &[u8]) -> Result<Record, DecodeError> {
                     "request_key",
                     "timeout_ms",
                     "invocation",
+                    "secret_input",
                 ]
                 .contains(&field.as_str())
                 {

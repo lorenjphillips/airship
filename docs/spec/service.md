@@ -7,7 +7,7 @@ This specification owns private IPC, authorization evidence, persistent service 
 Four production crates and one development crate, exactly as the migration plan names them:
 
 - `airship-protocol`: `catalog`, `public`, `ipc`, `errors`, `schema`. Serde records and command/flag safety metadata; no paths, processes, sockets, databases, runtimes or framework implementation. Stable `CommandId` is a typed enum with explicit wire strings; an exhaustive executable dispatcher maps it to behavior. No separately maintained flags in CLI derive structs.
-- `airship-engine`: `paths`, `config`, `identity`, `host`, `storage`, `operations`, `events`, `units`, `delivery`, `decisions`, `observations`, `runtimes`, `repo`, `moves`, `framework`, `transport`, `install`. Publicly exposed seams are only ones used by executable composition/tests; internal visibility stays `pub(crate)` or private. Runtime-name branching only in `runtimes`. Framework working-method policy stays out of units/delivery/moves/repo/runtime modules.
+- `airship-engine`: `paths`, `config`, `identity`, `host`, `secrets`, `storage`, `operations`, `events`, `units`, `delivery`, `decisions`, `observations`, `runtimes`, `repo`, `moves`, `framework`, `transport`, `install`. Publicly exposed seams are only ones used by executable composition/tests; internal visibility stays `pub(crate)` or private. Runtime-name branching only in `runtimes`. Framework working-method policy stays out of units/delivery/moves/repo/runtime modules.
 - `airship`: sole executable; `cli`, `service`, `bridge`, later `supervisor`, `mobile`. Owns clap construction from catalog, public rendering, process modes, redacted tracing subscriber, task composition and shutdown. Engine libraries return errors; no printing/exiting.
 - `airship-framework-default`: built-in framework executables/data. It may depend on protocol for wire formats; executable composition dispatches its modes. Engine never imports it and it never imports engine internals. User frameworks retain the executable JSON contract and arbitrary implementation languages.
 - `xtask`: generator, synthetic runtime/SSH/process/service-manager fixtures, contract harness, boundary/scrub/license checks, packaging and benchmark tools. Not a dependency of production crates.
@@ -153,7 +153,7 @@ Internal protocol `airship-service/1`, independently versioned from public `airs
 
 ```text
 Hello { protocol, supported_minor, host_id, generation, capabilities, limits }
-Request { kind:"request", id, generation, request_key?, timeout_ms, invocation }
+Request { kind:"request", id, generation, request_key?, timeout_ms, invocation, secret_input? }
 Accepted { kind:"accepted", id, operation_id, cursor }
 Reply { kind:"reply", id, exit, envelope: PublicEnvelope, operation_id? }
 Subscribe { kind:"subscribe", id, view, cursor? }
@@ -165,6 +165,16 @@ CaughtUp { id, cursor }
 Cancel { id, operation_id }
 ResyncRequired { id, reason, earliest_cursor }
 ```
+
+`secret_input` is an optional bounded private string separate from invocation maps. Only
+`providers key --stdin` and `providers add --stdin` accept it; dry runs reject the field
+and never consume stdin. The client removes one final newline (and preceding carriage
+return), then requires 1–8192 UTF-8 bytes without control characters. Service decoding
+repeats that validation. Debug output is redacted. The field never enters delegation
+metadata, canonical requests, operations, audit, events, diagnostics or logs. Unsupported
+remote credential routing fails before forwarding. Credential mutation intent contains
+only provider id and removal intent. A repeated completed request returns the original
+result; an uncertain write is never replayed automatically.
 
 Wire field types: request IDs are client-chosen strings unique per connection; `Hello.supported_minor` is an array of u32; snapshot watermarks and `earliest_cursor` are Cursor objects; `limits`, subscription `view` and event `data` are JSON objects whose keys are owned by the consuming slice; `Invocation.arguments` and `Invocation.options` are JSON object maps keyed by the catalog's argument names, validated by catalog admission rather than per-command wire schemas. Peers parse frames only through the protocol codec, which owns length, depth, duplicate-key and authority-field rejection. All requests have per-connection unique IDs. Mutations require a durable request key; ordinary CLI generates one per invocation. Reads do not create operation rows. Service validates exit/envelope consistency; public output remains exactly one final envelope after documented JSONL events, with hook/attach/raw-schema exceptions retained. Status watch translates internal snapshot and deltas to existing full host frames; respects interval coalescing, stdin `refresh` and stdin EOF behavior. CLI continues consuming updates to prevent backpressure and coalesces presentation only, without omitting current host state. No public replacement with internal Event records.
 

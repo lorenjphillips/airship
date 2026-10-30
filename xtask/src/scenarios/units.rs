@@ -87,6 +87,7 @@ fn request(command: CommandId, arguments: Value, key: &ipc::RequestKey) -> io::R
     send(
         &mut stream,
         Message::Request {
+            secret_input: None,
             id: "unit".into(),
             generation,
             request_key: Some(key.clone()),
@@ -140,7 +141,8 @@ fn authority_probe(root: &Path) -> io::Result<()> {
     for index in 0..4 {
         wait(|| Ok(root.join(format!("probe-{index}")).exists().then_some(())))?;
         if index == 1 {
-            send(&mut stale,Message::Request {id:"stale".into(),generation:stale_generation.clone(),request_key:Some(key()?),timeout_ms:30000,
+            send(&mut stale,Message::Request {
+                    secret_input: None,id:"stale".into(),generation:stale_generation.clone(),request_key:Some(key()?),timeout_ms:30000,
                 invocation:Invocation {command:CommandId::Ask,arguments:json!({"question":"Synthetic stale connection","rec":"Refuse revoked launch"}).as_object().ok_or_else(||error("probe arguments"))?.clone(),options:Default::default()}})?;
             let Message::Reply { envelope, .. } = receive(&mut stale)? else {
                 return Err(error("stale connection mutation accepted"));

@@ -247,6 +247,7 @@ fn ask_with_options(key: &ipc::RequestKey, dry_run: bool) -> io::Result<UnixStre
     send(
         &mut stream,
         Message::Request {
+            secret_input: None,
             id: "ask".into(),
             generation,
             request_key: Some(key.clone()),
@@ -1015,6 +1016,7 @@ pub fn lost(args: &[String]) -> io::Result<()> {
         send(
             &mut output,
             Message::Request {
+                secret_input: None,
                 id: "held".into(),
                 generation: args[3].clone(),
                 request_key: None,

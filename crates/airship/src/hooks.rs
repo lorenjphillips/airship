@@ -151,6 +151,7 @@ fn collect(home: &Path, invocation: Invocation) -> Result<Value, ErrorRecord> {
             crate::wire::send(
                 &mut stream,
                 Message::Request {
+                    secret_input: None,
                     id: key.random.clone(),
                     generation,
                     request_key: Some(airship_protocol::ipc::RequestKey {

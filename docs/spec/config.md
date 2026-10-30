@@ -700,11 +700,12 @@ that one selected host (the local host by default). No key is pushed with config
 These writes and provider removal are operator-only. `add` can omit `--stdin` to
 configure metadata before supplying a host key. Dry runs never read a key or write.
 
-On macOS, a small L0 secrets module uses `/usr/bin/security`, namespacing the
-Keychain service by the Airship home. To save, it sends a quoted command on stdin
-to `security -i`, with a strict input-size bound; no credential is an OS argument.
-On Linux, keys live in `secrets/<id>.key` (0600, directory 0700), written atomically.
-Credential-store failures return generic errors without subprocess output.
+The native engine stores host-local keys in `secrets/<id>.key` on every supported
+platform (0600, directory 0700). The service writer owns atomic replacement and removal,
+with file and directory fsync. Reads open the directory and key without following
+symlinks, require matching ownership, one regular-file link and exact permissions,
+and bound key reads to 8192 bytes. Native Keychain integration is optional future work.
+Credential-store failures return generic errors without filesystem diagnostics.
 Known keys are redacted in shared text/JSON writes, Airship logs and envelopes.
 
 `providers ls` reads metadata, model sources and `key_present` on its target host.

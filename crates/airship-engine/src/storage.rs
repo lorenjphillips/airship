@@ -388,6 +388,7 @@ fn list_operations(
 }
 
 pub enum DbRequest {
+    Secrets(crate::secrets::Request),
     ConfigWrite(crate::config::write::Request),
     Moves(crate::moves::Request),
     Framework(crate::framework::jobs::Request),
@@ -417,6 +418,7 @@ pub enum DbRequest {
 }
 
 pub enum DbReply {
+    Secrets(serde_json::Value),
     ConfigWritten(std::result::Result<serde_json::Value, airship_protocol::public::ErrorRecord>),
     Moves(crate::moves::Reply),
     Framework(crate::framework::jobs::Reply),
@@ -514,6 +516,7 @@ impl RequestCharge {
         };
         let bytes = 1024
             + match request {
+                DbRequest::Secrets(request) => crate::secrets::bytes(request)?,
                 DbRequest::Moves(request) => request.bytes()?,
                 DbRequest::Framework(request) => request.bytes()?,
                 DbRequest::ConfigWrite(request) => crate::config::write::bytes(request)?,
@@ -1022,6 +1025,26 @@ impl Database {
         let reader = &self.readers[self.reader_index];
         self.reader_index = (self.reader_index + 1) % self.readers.len();
         match request {
+            DbRequest::Secrets(request) => {
+                let result = (|| {
+                    self.reconcile_commit()?;
+                    self.checkpoint_if_due(4 * 1024 * 1024)?;
+                    crate::secrets::apply(
+                        &mut self.connection,
+                        &self.paths,
+                        &self._owner,
+                        request,
+                        self.clock.now(),
+                    )
+                    .map(DbReply::Secrets)
+                })();
+                if result.is_ok() {
+                    for subscriber in self.subscribers.iter().filter_map(Weak::upgrade) {
+                        subscriber.invalidate();
+                    }
+                }
+                reply.send(result);
+            }
             DbRequest::Moves(request) => {
                 let changed = request.changes_state();
                 let result = (|| {

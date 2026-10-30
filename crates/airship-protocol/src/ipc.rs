@@ -5,7 +5,8 @@ mod records;
 
 pub use codec::{DecodeError, EncodeError, FrameDecoder, FrameReader, decode_payload, encode};
 pub use records::{
-    Cursor, InvalidOperationId, Invocation, Message, OperationId, Protocol, Record, RequestKey,
+    Cursor, InvalidOperationId, Invocation, MAX_SECRET_INPUT, Message, OperationId, Protocol,
+    Record, RequestKey, SecretInput,
 };
 
 pub const PROTOCOL: &str = "airship-service/1";
