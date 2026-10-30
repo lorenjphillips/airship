@@ -152,11 +152,11 @@ impl ServiceIdentity {
             file.write_all(&bytes)?;
             sync(&dir.join(name), &file)?;
         }
-        let directory = OpenOptions::new()
+        let directory_file = OpenOptions::new()
             .read(true)
             .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_DIRECTORY)
             .open(&dir)?;
-        sync(&dir, &directory)?;
+        sync(&dir, &directory_file)?;
         let parent = OpenOptions::new()
             .read(true)
             .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_DIRECTORY)
