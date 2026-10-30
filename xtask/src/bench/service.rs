@@ -45,6 +45,10 @@ pub(super) fn environment() -> io::Result<()> {
     Ok(())
 }
 
+fn workspace_payload() -> Vec<u8> {
+    (0..1024 * 1024).map(|index| (index % 251) as u8).collect()
+}
+
 fn shell(path: &Path) -> String {
     format!("'{}'", path.to_string_lossy().replace('\'', "'\"'\"'"))
 }
@@ -274,6 +278,7 @@ struct Bench {
     hosts: Vec<Host>,
     serial: usize,
     cli_metrics: Vec<Value>,
+    subscription_retries: std::cell::Cell<usize>,
 }
 
 fn wait(
@@ -444,7 +449,7 @@ impl Bench {
     fn units(&mut self, count: usize) -> io::Result<Vec<Value>> {
         let workspace = self.root.join("workspace");
         fs::create_dir_all(&workspace)?;
-        fs::write(workspace.join("payload.bin"), vec![0x5a; 1024 * 1024])?;
+        fs::write(workspace.join("payload.bin"), workspace_payload())?;
         for index in 0..count {
             let name = format!("bench-{index:03}");
             let session = format!("87654321-4321-4321-8321-{index:012}");
@@ -540,43 +545,52 @@ impl Bench {
         self.subscribe_snapshot(host).map(|(stream, _)| stream)
     }
     fn subscribe_snapshot(&self, host: usize) -> io::Result<(UnixStream, Value)> {
-        let mut stream = UnixStream::connect(self.hosts[host].home.join("run/service.sock"))?;
-        stream.set_read_timeout(Some(Duration::from_secs(30)))?;
-        stream.set_write_timeout(Some(Duration::from_secs(2)))?;
-        send(
-            &mut stream,
-            Message::Hello {
-                supported_minor: vec![0],
-                host_id: "bench-client".into(),
-                generation: String::new(),
-                capabilities: vec![],
-                limits: json!({}),
-            },
-        )?;
-        require(
-            matches!(receive(&mut stream)?, Message::Hello { .. }),
-            "subscriber handshake missing",
-        )?;
-        send(
-            &mut stream,
-            Message::Subscribe {
-                id: "bench".into(),
-                view: json!({"command":"status"}),
-                cursor: None,
-            },
-        )?;
-        let mut snapshot = Value::Null;
+        let deadline = Instant::now() + Duration::from_secs(30);
         loop {
-            match receive(&mut stream)? {
-                Message::SnapshotChunk { data, .. } => snapshot = data,
-                Message::CaughtUp { .. } | Message::SnapshotEnd { .. } => break,
-                Message::ResyncRequired { reason, .. } => {
-                    return Err(io::Error::other(format!("subscription resync: {reason}")));
+            let mut stream = UnixStream::connect(self.hosts[host].home.join("run/service.sock"))?;
+            stream.set_read_timeout(Some(Duration::from_secs(30)))?;
+            stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+            send(
+                &mut stream,
+                Message::Hello {
+                    supported_minor: vec![0],
+                    host_id: "bench-client".into(),
+                    generation: String::new(),
+                    capabilities: vec![],
+                    limits: json!({}),
+                },
+            )?;
+            require(
+                matches!(receive(&mut stream)?, Message::Hello { .. }),
+                "subscriber handshake missing",
+            )?;
+            send(
+                &mut stream,
+                Message::Subscribe {
+                    id: "bench".into(),
+                    view: json!({"command":"status"}),
+                    cursor: None,
+                },
+            )?;
+            let mut snapshot = Value::Null;
+            loop {
+                match receive(&mut stream)? {
+                    Message::SnapshotChunk { data, .. } => snapshot = data,
+                    Message::CaughtUp { .. } | Message::SnapshotEnd { .. } => {
+                        return Ok((stream, snapshot));
+                    }
+                    Message::ResyncRequired { .. } => break,
+                    _ => {}
                 }
-                _ => {}
             }
+            self.subscription_retries
+                .set(self.subscription_retries.get() + 1);
+            require(
+                Instant::now() < deadline,
+                "subscription snapshot repeatedly invalidated for 30 seconds",
+            )?;
+            thread::sleep(Duration::from_millis(2));
         }
-        Ok((stream, snapshot))
     }
 }
 
@@ -727,6 +741,7 @@ pub(super) fn worker(args: &[String]) -> io::Result<()> {
         hosts: Vec::new(),
         serial: 0,
         cli_metrics: Vec::new(),
+        subscription_retries: std::cell::Cell::new(0),
     };
     for (index, host) in ["box-a", "box-b"]
         .iter()
@@ -749,6 +764,9 @@ pub(super) fn worker(args: &[String]) -> io::Result<()> {
             home.join("config.json"),
             json!({"self":host,"framework":"none","hosts":hosts,"tmux":{"watch":[]}}).to_string(),
         )?;
+        if case == "remote" && index == 1 {
+            fs::create_dir_all(home.join("units/bench-000/runtime"))?;
+        }
         let socket = home.join("run/tmux.sock");
         bench.hosts.push(Host {
             home,
@@ -822,6 +840,7 @@ pub(super) fn worker(args: &[String]) -> io::Result<()> {
         }
         _ => return Err(io::Error::other("unsupported service benchmark")),
     }
+    report["subscription_snapshot_retries"] = json!(bench.subscription_retries.get());
     report["cli_invocations"] = json!(bench.cli_metrics);
     report["components_after"] = bench.footprint()?;
     eprintln!("bench {case}: measurements complete");
@@ -1001,10 +1020,18 @@ fn slow(bench: &mut Bench, seconds: u64) -> io::Result<Value> {
             .as_u64()
             .ok_or_else(|| io::Error::other("edited revision missing"))?;
         require(
-            queue["messages"]
-                .as_array()
-                .is_some_and(|messages| messages.len() == 1),
-            "slow workload exceeded one retained queue item",
+            queue["messages"].as_array().is_some_and(|messages| {
+                messages.len() <= 21
+                    && messages
+                        .iter()
+                        .filter(|row| row["status"] == "pending")
+                        .count()
+                        == 1
+                    && messages
+                        .iter()
+                        .any(|row| row["id"] == message && row["status"] == "pending")
+            }),
+            "slow workload exceeded one pending queue item and bounded delivery history",
         )?;
         timings.push(elapsed);
         events += 1;
@@ -1166,6 +1193,16 @@ fn move_timings(bench: &mut Bench, samples: usize, warmup: usize) -> io::Result<
     )
 }
 
+fn freeze_started(database: &rusqlite::Connection, id: &str) -> io::Result<bool> {
+    database
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM move_steps WHERE move_id=?1 AND json_extract(payload,'$.step.key.phase')='freeze')",
+            [id],
+            |row| row.get(0),
+        )
+        .map_err(io::Error::other)
+}
+
 fn move_once(bench: &mut Bench) -> io::Result<Value> {
     let shown = bench.cli(0, &["show", "bench-000"])?.0;
     let session = shown["unit"]["session_id"].clone();
@@ -1206,14 +1243,17 @@ fn move_once(bench: &mut Bench) -> io::Result<Value> {
     let mut ended = false;
     let mut freeze = None;
     let mut precopy_ms = None;
-    let payload_digest = airship_engine::operations::hash(&vec![0x5a; 1024 * 1024]);
+    let payload = workspace_payload();
+    let blocks = payload
+        .chunks(128 * 1024)
+        .map(|block| (airship_engine::operations::hash(block), block))
+        .collect::<Vec<_>>();
     let delta = format!("Synthetic final delta {id}\n");
     let cache = bench.hosts[1]
         .home
         .join("moves")
         .join(id)
-        .join("precopy-destination")
-        .join(payload_digest);
+        .join("precopy-destination");
     let deadline = Instant::now() + Duration::from_secs(45);
     loop {
         let now = Instant::now();
@@ -1226,21 +1266,22 @@ fn move_once(bench: &mut Bench) -> io::Result<Value> {
                 last_working = now;
             }
         }
-        if precopy_ms.is_none() && cache.is_file() {
-            require(
-                fs::read(&cache)? == vec![0x5a; 1024 * 1024],
-                "provisional destination bytes differ",
-            )?;
+        if precopy_ms.is_none()
+            && blocks.iter().all(|(digest, bytes)| {
+                fs::metadata(cache.join(digest))
+                    .is_ok_and(|metadata| metadata.len() == bytes.len() as u64)
+            })
+        {
+            for (digest, bytes) in &blocks {
+                require(
+                    fs::read(cache.join(digest))? == *bytes,
+                    "provisional destination bytes differ",
+                )?;
+            }
             precopy_ms = Some(began.elapsed().as_secs_f64() * 1000.0);
             fs::write(bench.root.join("workspace/delta.txt"), &delta)?;
         }
-        let freezing: bool = source
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM move_steps WHERE move_id=?1 AND phase='freeze')",
-                [id],
-                |row| row.get(0),
-            )
-            .map_err(io::Error::other)?;
+        let freezing = freeze_started(&source, id)?;
         if freezing && freeze.is_none() {
             require(ended, "freeze intent preceded observed recorded turn end")?;
             require(
@@ -1293,7 +1334,7 @@ fn move_once(bench: &mut Bench) -> io::Result<Value> {
             .ok_or_else(|| io::Error::other("landing workspace missing"))?,
     );
     require(
-        fs::read(landing.join("payload.bin"))? == vec![0x5a; 1024 * 1024]
+        fs::read(landing.join("payload.bin"))? == workspace_payload()
             && fs::read_to_string(landing.join("delta.txt"))? == delta,
         "final delta or pre-copied payload differs",
     )?;
@@ -1308,6 +1349,41 @@ fn move_once(bench: &mut Bench) -> io::Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn freeze_timing_reads_serialized_phase() -> io::Result<()> {
+        let database = rusqlite::Connection::open_in_memory().map_err(io::Error::other)?;
+        database
+            .execute_batch("CREATE TABLE move_steps(move_id TEXT,phase TEXT,payload TEXT)")
+            .map_err(io::Error::other)?;
+        database
+            .execute(
+                "INSERT INTO move_steps VALUES(?1,?2,?3)",
+                rusqlite::params![
+                    "synthetic-move",
+                    "\"freeze\"",
+                    json!({"step":{"key":{"phase":"freeze"}}}).to_string()
+                ],
+            )
+            .map_err(io::Error::other)?;
+        assert!(freeze_started(&database, "synthetic-move")?);
+        assert!(!freeze_started(&database, "another-move")?);
+        Ok(())
+    }
+
+    #[test]
+    fn workspace_has_eight_distinct_precopy_blocks() {
+        let payload = workspace_payload();
+        assert_eq!(payload.len(), 1048576);
+        assert_eq!(
+            payload
+                .chunks(128 * 1024)
+                .map(airship_engine::operations::hash)
+                .collect::<std::collections::BTreeSet<_>>()
+                .len(),
+            8
+        );
+    }
+
     #[test]
     fn mach_cpu_counters_use_reported_frequency() -> io::Result<()> {
         assert_eq!(cpu_counter_ns(24000000, 24000000)?, 1000000000);
