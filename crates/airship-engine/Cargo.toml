@@ -23,3 +23,4 @@ tokio = { version = "=1.54.1", default-features = false, features = ["time"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 libproc = "=0.14.11"
 sysctl = "=0.7.1"
+psutil = { version = "=5.4.0", default-features = false, features = ["process"] }

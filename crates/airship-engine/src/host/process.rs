@@ -22,8 +22,16 @@ pub struct ProcessSnapshot {
     pub executable: PathBuf,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BoundaryProcess {
+    pub identity: ProcessIdentity,
+    pub parent_pid: u32,
+    pub command: String,
+}
+
 pub trait ProcessInspector {
     fn inspect(&self, pid: u32) -> io::Result<ProcessSnapshot>;
+    fn inspect_boundary(&self, pid: u32) -> io::Result<BoundaryProcess>;
 }
 
 pub struct NativeProcessInspector;
@@ -37,6 +45,16 @@ impl ProcessInspector for NativeProcessInspector {
             ));
         }
         inspect_native(pid)
+    }
+
+    fn inspect_boundary(&self, pid: u32) -> io::Result<BoundaryProcess> {
+        if pid == 0 || pid > i32::MAX as u32 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid process ID",
+            ));
+        }
+        inspect_boundary_native(pid)
     }
 }
 
@@ -60,16 +78,69 @@ fn boot_uuid(value: &str) -> io::Result<String> {
 }
 
 #[cfg(target_os = "macos")]
+fn native_boot_id() -> io::Result<String> {
+    use sysctl::Sysctl;
+    let value = sysctl::Ctl::new("kern.bootsessionuuid")
+        .and_then(|ctl| ctl.value_string())
+        .map_err(io::Error::other)?;
+    boot_uuid(&value)
+}
+
+#[cfg(target_os = "macos")]
+fn inspect_boundary_native(pid: u32) -> io::Result<BoundaryProcess> {
+    use psutil::process::{Process, os::macos::kinfo_process};
+    let info = kinfo_process(pid)
+        .map_err(|error| io::Error::other(format!("read boundary kinfo_proc: {error}")))?;
+    if info.kp_proc.p_pid != pid as i32 || !matches!(info.kp_proc.p_stat, 2..=4) {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "process is not live",
+        ));
+    }
+    let start = Process::new(pid)
+        .map_err(|error| io::Error::other(format!("read boundary start time: {error}")))?
+        .create_time();
+    let bytes: Vec<u8> = info.kp_proc.p_comm.iter().map(|byte| *byte as u8).collect();
+    let end = bytes
+        .iter()
+        .position(|byte| *byte == 0)
+        .filter(|end| *end > 0)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid boundary command"))?;
+    let command =
+        std::str::from_utf8(bytes.get(..end).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "truncated boundary command")
+        })?)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?
+        .to_owned();
+    if !start.subsec_nanos().is_multiple_of(1000) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid boundary start precision",
+        ));
+    }
+    Ok(BoundaryProcess {
+        identity: ProcessIdentity {
+            boot_id: native_boot_id()?,
+            pid,
+            uid: info.kp_eproc.e_ucred.cr_uid,
+            start: NativeStartIdentity::MacOs {
+                seconds: start.as_secs(),
+                microseconds: u64::from(start.subsec_micros()),
+            },
+        },
+        parent_pid: u32::try_from(info.kp_eproc.e_ppid)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?,
+        command,
+    })
+}
+
+#[cfg(target_os = "macos")]
 fn inspect_native(pid: u32) -> io::Result<ProcessSnapshot> {
     use libproc::libproc::{
         bsd_info::BSDInfo,
         proc_pid::{pidinfo, pidpath},
     };
-    use sysctl::Sysctl;
-
-    let boot_id = sysctl::Ctl::new("kern.bootsessionuuid")
-        .and_then(|ctl| ctl.value_string())
-        .map_err(io::Error::other)?;
+    let boot_id = native_boot_id()?;
     let info = pidinfo::<BSDInfo>(pid as i32, 0)
         .map_err(|error| io::Error::other(format!("read process metadata: {error}")))?;
     if info.pbi_pid != pid || info.pbi_status == 5 || info.pbi_start_tvusec >= 1_000_000 {
@@ -99,38 +170,70 @@ fn inspect_native(pid: u32) -> io::Result<ProcessSnapshot> {
 }
 
 #[cfg(target_os = "linux")]
-fn inspect_native(pid: u32) -> io::Result<ProcessSnapshot> {
+fn read_linux(path: &str, limit: u64) -> io::Result<String> {
     use std::{fs::File, io::Read};
-
-    fn read(path: &str, limit: u64) -> io::Result<String> {
-        let mut value = String::new();
-        File::open(path)?
-            .take(limit + 1)
-            .read_to_string(&mut value)?;
-        if value.len() as u64 > limit {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "process metadata too large",
-            ));
-        }
-        Ok(value)
+    let mut value = String::new();
+    File::open(path)?
+        .take(limit + 1)
+        .read_to_string(&mut value)?;
+    if value.len() as u64 > limit {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "process metadata too large",
+        ));
     }
-    let base = format!("/proc/{pid}");
-    let stat = read(&format!("{base}/stat"), 8192)?;
-    let status = read(&format!("{base}/status"), 65536)?;
-    let boot = read("/proc/sys/kernel/random/boot_id", 128)?;
-    let executable = std::fs::read_link(format!("{base}/exe"))?;
-    parse_linux(pid, &stat, &status, &boot, executable)
+    Ok(value)
 }
 
 #[cfg(any(target_os = "linux", test))]
-fn parse_linux(
-    pid: u32,
-    stat: &str,
-    status: &str,
-    boot: &str,
-    executable: PathBuf,
-) -> io::Result<ProcessSnapshot> {
+struct LinuxMetadata {
+    identity: ProcessIdentity,
+    parent_pid: u32,
+    gid: u32,
+}
+
+#[cfg(target_os = "linux")]
+fn linux_metadata(pid: u32) -> io::Result<LinuxMetadata> {
+    let base = format!("/proc/{pid}");
+    let stat = read_linux(&format!("{base}/stat"), 8192)?;
+    let status = read_linux(&format!("{base}/status"), 65536)?;
+    let boot = read_linux("/proc/sys/kernel/random/boot_id", 128)?;
+    parse_linux(pid, &stat, &status, &boot)
+}
+
+#[cfg(target_os = "linux")]
+fn inspect_native(pid: u32) -> io::Result<ProcessSnapshot> {
+    let metadata = linux_metadata(pid)?;
+    Ok(ProcessSnapshot {
+        identity: metadata.identity,
+        parent_pid: metadata.parent_pid,
+        gid: metadata.gid,
+        executable: std::fs::read_link(format!("/proc/{pid}/exe"))?,
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn inspect_boundary_native(pid: u32) -> io::Result<BoundaryProcess> {
+    let metadata = linux_metadata(pid)?;
+    let command = read_linux(&format!("/proc/{pid}/comm"), 256)?;
+    let command = command
+        .strip_suffix('\n')
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid process command"))?;
+    if command.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "missing process command",
+        ));
+    }
+    Ok(BoundaryProcess {
+        identity: metadata.identity,
+        parent_pid: metadata.parent_pid,
+        command: command.to_owned(),
+    })
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_linux(pid: u32, stat: &str, status: &str, boot: &str) -> io::Result<LinuxMetadata> {
     let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid process metadata");
     let (head, tail) = stat.rsplit_once(')').ok_or_else(invalid)?;
     let (stat_pid, _) = head.split_once(" (").ok_or_else(invalid)?;
@@ -162,7 +265,7 @@ fn parse_linux(
             .parse()
             .map_err(|_| invalid())
     };
-    Ok(ProcessSnapshot {
+    Ok(LinuxMetadata {
         identity: ProcessIdentity {
             boot_id: boot_uuid(boot)?,
             pid,
@@ -171,7 +274,6 @@ fn parse_linux(
         },
         parent_pid: u32::try_from(number(1)?).map_err(|_| invalid())?,
         gid: effective("Gid:")?,
-        executable,
     })
 }
 
@@ -180,6 +282,14 @@ fn inspect_native(_pid: u32) -> io::Result<ProcessSnapshot> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
         "native process identity unavailable",
+    ))
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn inspect_boundary_native(_pid: u32) -> io::Result<BoundaryProcess> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "native process boundary unavailable",
     ))
 }
 
@@ -195,7 +305,6 @@ mod tests {
             stat,
             "Uid:\t99\t12\t99\t99\nGid:\t99\t13\t99\t99\n",
             "12345678-1234-1234-1234-123456789abc",
-            "/usr/bin/test-process".into(),
         )?;
         assert_eq!(
             value.identity.start,
@@ -204,17 +313,46 @@ mod tests {
         assert_eq!(value.identity.uid, 12);
         assert_eq!(value.gid, 13);
         assert_eq!(value.parent_pid, 1);
-        assert!(parse_linux(43, stat, "", "", "/usr/bin/test-process".into()).is_err());
-        assert!(
-            parse_linux(
-                42,
-                &stat.replace(" S ", " Z "),
-                "",
-                "",
-                "/usr/bin/test-process".into()
-            )
-            .is_err()
+        assert!(parse_linux(43, stat, "", "").is_err());
+        assert!(parse_linux(42, &stat.replace(" S ", " Z "), "", "").is_err());
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_boundary_matches_readable_libproc() -> io::Result<()> {
+        use libproc::{bsd_info::BSDInfo, proc_pid::pidinfo};
+        use psutil::process::os::macos::kinfo_proc;
+        assert_eq!(std::mem::size_of::<kinfo_proc>(), 648);
+        assert_eq!(
+            std::mem::offset_of!(kinfo_proc, kp_proc.p_un.p_starttime),
+            0
         );
+        assert_eq!(std::mem::offset_of!(kinfo_proc, kp_proc.p_pid), 40);
+        assert_eq!(std::mem::offset_of!(kinfo_proc, kp_proc.p_comm), 243);
+        assert_eq!(
+            std::mem::offset_of!(kinfo_proc, kp_eproc.e_ucred.cr_uid),
+            420
+        );
+        assert_eq!(std::mem::offset_of!(kinfo_proc, kp_eproc.e_ppid), 560);
+        let pid = std::process::id();
+        let full = NativeProcessInspector.inspect(pid)?;
+        let boundary = NativeProcessInspector.inspect_boundary(pid)?;
+        assert_eq!(boundary.identity, full.identity);
+        assert_eq!(boundary.parent_pid, full.parent_pid);
+        let info = pidinfo::<BSDInfo>(pid as i32, 0).map_err(io::Error::other)?;
+        let command: Vec<u8> = info
+            .pbi_comm
+            .iter()
+            .map(|byte| *byte as u8)
+            .take_while(|byte| *byte != 0)
+            .collect();
+        assert_eq!(
+            boundary.command.as_bytes().get(..command.len()),
+            Some(command.as_slice())
+        );
+        assert!(command.len() == 15 || command.len() == boundary.command.len());
+        assert!(boundary.command.len() <= 16);
         Ok(())
     }
 

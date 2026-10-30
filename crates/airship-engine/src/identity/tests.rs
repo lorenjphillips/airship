@@ -6,7 +6,10 @@ struct FakeInspector {
     processes: BTreeMap<u32, ProcessSnapshot>,
     reads: RefCell<BTreeMap<u32, usize>>,
     change: Option<(u32, ProcessSnapshot)>,
+    change_after: usize,
     denied: Option<u32>,
+    full_denied: Option<u32>,
+    commands: BTreeMap<u32, String>,
 }
 
 impl FakeInspector {
@@ -21,13 +24,16 @@ impl FakeInspector {
             .into(),
             reads: RefCell::new(BTreeMap::new()),
             change: None,
+            change_after: 2,
             denied: None,
+            full_denied: None,
+            commands: BTreeMap::new(),
         }
     }
 }
 
-impl ProcessInspector for FakeInspector {
-    fn inspect(&self, pid: u32) -> io::Result<ProcessSnapshot> {
+impl FakeInspector {
+    fn read(&self, pid: u32) -> io::Result<ProcessSnapshot> {
         if self.denied == Some(pid) {
             return Err(io::Error::from(io::ErrorKind::PermissionDenied));
         }
@@ -36,7 +42,7 @@ impl ProcessInspector for FakeInspector {
         *count += 1;
         if let Some((changed_pid, changed)) = &self.change
             && *changed_pid == pid
-            && *count > 1
+            && *count > self.change_after
         {
             return Ok(changed.clone());
         }
@@ -44,6 +50,28 @@ impl ProcessInspector for FakeInspector {
             .get(&pid)
             .cloned()
             .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
+    }
+}
+
+impl ProcessInspector for FakeInspector {
+    fn inspect(&self, pid: u32) -> io::Result<ProcessSnapshot> {
+        if self.full_denied == Some(pid) {
+            return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+        }
+        self.read(pid)
+    }
+
+    fn inspect_boundary(&self, pid: u32) -> io::Result<BoundaryProcess> {
+        let value = self.read(pid)?;
+        Ok(BoundaryProcess {
+            identity: value.identity,
+            parent_pid: value.parent_pid,
+            command: self
+                .commands
+                .get(&pid)
+                .cloned()
+                .unwrap_or_else(|| "test-process".into()),
+        })
     }
 }
 
@@ -484,5 +512,125 @@ fn executable_changes_invalidate_sample_and_existing_connection() -> Result<(), 
     inspector.change = None;
     inspector.processes.insert(10, ancestor);
     assert!(caller.revalidate(&inspector, &managed(&[])).is_err());
+    Ok(())
+}
+
+#[test]
+fn root_login_boundary_is_external_without_full_inspection_or_above_boundary_reads()
+-> Result<(), CallerUnverified> {
+    let mut inspector = FakeInspector::normal();
+    let mut boundary = snapshot(10, 1);
+    boundary.identity.uid = 0;
+    boundary.executable.clear();
+    inspector.processes.insert(10, boundary);
+    inspector.commands.insert(10, "login".into());
+    inspector.full_denied = Some(10);
+    inspector.denied = Some(1);
+    let mut caller = verify_local(peer(), &inspector, &managed(&[]))?;
+    assert!(matches!(caller.principal(), Principal::External { .. }));
+    assert_eq!(caller.evidence().ancestry.len(), 2);
+    assert_eq!(
+        caller
+            .evidence()
+            .boundary
+            .as_ref()
+            .map(|value| value.identity.pid),
+        Some(10)
+    );
+    assert!(!inspector.reads.borrow().contains_key(&1));
+    caller.admit_privileged_mutation(&inspector, &managed(&[]))?;
+    Ok(())
+}
+
+#[test]
+fn root_ssh_boundary_and_helpers_are_unverified() -> Result<(), CallerUnverified> {
+    for command in ["sshd", "sshd-session", "sshd-auth"] {
+        let mut inspector = FakeInspector::normal();
+        let mut boundary = snapshot(10, 1);
+        boundary.identity.uid = 0;
+        inspector.processes.insert(10, boundary);
+        inspector.commands.insert(10, command.into());
+        inspector.full_denied = Some(10);
+        let mut caller = verify_local(peer(), &inspector, &managed(&[root(20, "unit-a")]))?;
+        assert_eq!(caller.evidence().coverage, Coverage::Complete);
+        assert!(!caller.verified());
+        assert!(caller.restrictions().read_only);
+        assert!(
+            caller
+                .admit_privileged_mutation(&inspector, &managed(&[]))
+                .is_err()
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn unreadable_boundary_is_incomplete() -> Result<(), CallerUnverified> {
+    let mut inspector = FakeInspector::normal();
+    let mut boundary = snapshot(10, 1);
+    boundary.identity.uid = 0;
+    inspector.processes.insert(10, boundary);
+    inspector.denied = Some(10);
+    let caller = verify_local(peer(), &inspector, &managed(&[]))?;
+    assert_eq!(caller.evidence().coverage, Coverage::Incomplete);
+    assert!(!caller.verified());
+    Ok(())
+}
+
+#[test]
+fn pid_one_is_boundary_even_in_same_account() -> Result<(), CallerUnverified> {
+    let mut inspector = FakeInspector::normal();
+    inspector.full_denied = Some(1);
+    let caller = verify_local(peer(), &inspector, &managed(&[]))?;
+    assert!(caller.verified());
+    assert_eq!(caller.evidence().coverage, Coverage::Complete);
+    assert_eq!(
+        caller
+            .evidence()
+            .boundary
+            .as_ref()
+            .map(|value| value.identity.pid),
+        Some(1)
+    );
+    assert_eq!(caller.evidence().ancestry.len(), 3);
+    Ok(())
+}
+
+#[test]
+fn same_account_command_name_does_not_replace_executable_proof() -> Result<(), CallerUnverified> {
+    let mut inspector = FakeInspector::normal();
+    inspector.commands.insert(10, "sshd".into());
+    let caller = verify_local(peer(), &inspector, &managed(&[]))?;
+    assert!(caller.verified());
+    inspector.full_denied = Some(10);
+    assert!(!verify_local(peer(), &inspector, &managed(&[]))?.verified());
+    Ok(())
+}
+
+#[test]
+fn boundary_changes_invalidate_sample_and_connection() -> Result<(), CallerUnverified> {
+    for field in 0..3 {
+        let mut inspector = FakeInspector::normal();
+        let mut boundary = snapshot(10, 1);
+        boundary.identity.uid = 0;
+        inspector.processes.insert(10, boundary.clone());
+        let mut caller = verify_local(peer(), &inspector, &managed(&[]))?;
+        match field {
+            0 => boundary.identity.start = NativeStartIdentity::LinuxTicks(1),
+            1 => boundary.identity.uid = 502,
+            _ => boundary.parent_pid = 2,
+        }
+        inspector.processes.insert(10, boundary.clone());
+        assert!(caller.revalidate(&inspector, &managed(&[])).is_err());
+        inspector = FakeInspector::normal();
+        let mut original = snapshot(10, 1);
+        original.identity.uid = 0;
+        inspector.processes.insert(10, original);
+        inspector.change = Some((10, boundary));
+        inspector.change_after = 1;
+        let caller = verify_local(peer(), &inspector, &managed(&[]))?;
+        assert_eq!(caller.evidence().coverage, Coverage::Incomplete);
+        assert!(!caller.verified());
+    }
     Ok(())
 }

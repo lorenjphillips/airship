@@ -64,7 +64,7 @@ pub fn run_suite() -> io::Result<()> {
         )?;
         fixture.cleanup()?;
         println!(
-            "caller-platform native self/parent identity passed ({})",
+            "caller-platform native self/parent and account boundary passed ({})",
             std::env::consts::OS
         );
     } else {
@@ -179,51 +179,29 @@ pub fn probe(args: &[String]) -> io::Result<()> {
             &inspector,
         );
         if evidence.coverage != Coverage::Complete {
-            for snapshot in &evidence.ancestry {
-                kernel_values(snapshot)?;
-                eprintln!(
-                    "ancestry sample pid={} parent={} start={} reread={}",
-                    snapshot.identity.pid,
-                    snapshot.parent_pid,
-                    start_key(&snapshot.identity.start),
-                    inspector
-                        .inspect(snapshot.identity.pid)
-                        .is_ok_and(|current| current == *snapshot)
-                );
-            }
             if let Some(last) = evidence.ancestry.last() {
-                match inspector.inspect(last.parent_pid) {
-                    Ok(parent) => eprintln!(
-                        "next ancestry parent pid={} start={}",
-                        parent.identity.pid,
-                        start_key(&parent.identity.start)
+                match inspector.inspect_boundary(last.parent_pid) {
+                    Ok(boundary) => eprintln!(
+                        "next boundary record pid={} uid={} parent={}",
+                        boundary.identity.pid, boundary.identity.uid, boundary.parent_pid
                     ),
-                    Err(error) => eprintln!("next ancestry parent unavailable: {error}"),
+                    Err(error) => eprintln!("next boundary record unavailable: {error}"),
                 }
             }
-            use airship_engine::identity::{ManagedRoots, verify_local};
-            let managed = ManagedRoots {
-                origin_host: "fixture-host",
-                owner_uid: own.identity.uid,
-                roots: &[],
-            };
-            let mut caller =
-                verify_local(evidence.peer, &inspector, &managed).map_err(io::Error::other)?;
-            require(
-                !caller.verified()
-                    && caller.restrictions().read_only
-                    && caller
-                        .admit_privileged_mutation(&inspector, &managed)
-                        .is_err(),
-                "incomplete native ancestry granted authority",
-            )?;
-            println!(
-                "caller-platform macOS sampled ancestry matches kernel; incomplete proof refuses privilege"
-            );
-            return Err(io::Error::other(
-                "PENDING: macOS complete native ancestry unavailable",
-            ));
+            return Err(io::Error::other("native account ancestry incomplete"));
         }
+        let boundary = evidence
+            .boundary
+            .as_ref()
+            .ok_or_else(|| io::Error::other("native account boundary missing"))?;
+        require(
+            boundary.identity.pid == 1 || boundary.identity.uid != own.identity.uid,
+            "native ancestry did not reach account boundary",
+        )?;
+        require(
+            inspector.inspect_boundary(boundary.identity.pid)? == *boundary,
+            "native boundary changed",
+        )?;
         require(
             evidence.ancestry.len() >= 3 && evidence.ancestry.get(1) == Some(&parent),
             "macOS native ancestry lost parent",
@@ -231,7 +209,21 @@ pub fn probe(args: &[String]) -> io::Result<()> {
         for snapshot in &evidence.ancestry {
             kernel_values(snapshot)?;
         }
-        println!("caller-platform macOS complete kernel ancestry passed");
+        println!("caller-platform macOS complete kernel account ancestry passed");
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let boundary = inspector.inspect_boundary(parent.parent_pid)?;
+        require(
+            boundary.identity.pid == 1 || boundary.identity.uid != own.identity.uid,
+            "Linux fixture did not reach account boundary",
+        )?;
+        kernel_boundary_values(&boundary)?;
+        require(
+            inspector.inspect_boundary(boundary.identity.pid)? == boundary,
+            "Linux boundary changed",
+        )?;
+        println!("caller-platform Linux kernel account boundary passed");
     }
     let receipt = Path::new(&args[0]);
     let home = std::env::var_os("AIRSHIP_HOME")
@@ -255,6 +247,21 @@ fn kernel_values(snapshot: &ProcessSnapshot) -> io::Result<()> {
     };
     let pid = i32::try_from(snapshot.identity.pid).map_err(io::Error::other)?;
     let native = pidinfo::<BSDInfo>(pid, 0).map_err(io::Error::other)?;
+    let boundary = NativeProcessInspector.inspect_boundary(snapshot.identity.pid)?;
+    let command: Vec<u8> = native
+        .pbi_comm
+        .iter()
+        .map(|byte| *byte as u8)
+        .take_while(|byte| *byte != 0)
+        .collect();
+    require(
+        boundary.identity == snapshot.identity
+            && boundary.parent_pid == snapshot.parent_pid
+            && boundary.command.as_bytes().get(..command.len()) == Some(command.as_slice())
+            && (command.len() == 15 || command.len() == boundary.command.len())
+            && boundary.command.len() <= 16,
+        "kinfo_proc ABI does not match libproc",
+    )?;
     require(
         snapshot.identity.uid == native.pbi_uid
             && snapshot.gid == native.pbi_gid
@@ -271,7 +278,29 @@ fn kernel_values(snapshot: &ProcessSnapshot) -> io::Result<()> {
 
 #[cfg(target_os = "linux")]
 fn kernel_values(snapshot: &ProcessSnapshot) -> io::Result<()> {
+    let boundary = NativeProcessInspector.inspect_boundary(snapshot.identity.pid)?;
+    kernel_boundary_values(&boundary)?;
     let base = format!("/proc/{}", snapshot.identity.pid);
+    let status = fs::read_to_string(format!("{base}/status"))?;
+    let gid: u32 = status
+        .lines()
+        .find_map(|line| line.strip_prefix("Gid:"))
+        .and_then(|line| line.split_whitespace().nth(1))
+        .ok_or_else(|| io::Error::other("missing kernel group field"))?
+        .parse()
+        .map_err(io::Error::other)?;
+    require(
+        boundary.identity == snapshot.identity
+            && boundary.parent_pid == snapshot.parent_pid
+            && snapshot.gid == gid
+            && snapshot.executable == fs::read_link(format!("{base}/exe"))?,
+        "proc kernel values mismatch",
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn kernel_boundary_values(boundary: &process::BoundaryProcess) -> io::Result<()> {
+    let base = format!("/proc/{}", boundary.identity.pid);
     let stat = fs::read_to_string(format!("{base}/stat"))?;
     let fields: Vec<_> = stat
         .rsplit_once(')')
@@ -287,23 +316,21 @@ fn kernel_values(snapshot: &ProcessSnapshot) -> io::Result<()> {
             .map_err(io::Error::other)
     };
     let status = fs::read_to_string(format!("{base}/status"))?;
-    let effective = |field: &str| -> io::Result<u32> {
-        status
-            .lines()
-            .find_map(|line| line.strip_prefix(field))
-            .and_then(|line| line.split_whitespace().nth(1))
-            .ok_or_else(|| io::Error::other("missing kernel account field"))?
-            .parse()
-            .map_err(io::Error::other)
-    };
+    let uid: u32 = status
+        .lines()
+        .find_map(|line| line.strip_prefix("Uid:"))
+        .and_then(|line| line.split_whitespace().nth(1))
+        .ok_or_else(|| io::Error::other("missing kernel account field"))?
+        .parse()
+        .map_err(io::Error::other)?;
+    let command = fs::read_to_string(format!("{base}/comm"))?;
     require(
-        snapshot.parent_pid as u64 == number(1)?
-            && snapshot.identity.start == NativeStartIdentity::LinuxTicks(number(19)?)
-            && snapshot.identity.uid == effective("Uid:")?
-            && snapshot.gid == effective("Gid:")?
-            && snapshot.executable == fs::read_link(format!("{base}/exe"))?
-            && snapshot.identity.boot_id
+        boundary.parent_pid as u64 == number(1)?
+            && boundary.identity.start == NativeStartIdentity::LinuxTicks(number(19)?)
+            && boundary.identity.uid == uid
+            && Some(boundary.command.as_str()) == command.strip_suffix('\n')
+            && boundary.identity.boot_id
                 == fs::read_to_string("/proc/sys/kernel/random/boot_id")?.trim(),
-        "proc kernel values mismatch",
+        "proc boundary values mismatch",
     )
 }

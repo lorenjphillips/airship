@@ -1,7 +1,7 @@
 use std::{collections::BTreeSet, fmt, io};
 
 pub use crate::host::process::{
-    NativeStartIdentity, ProcessIdentity, ProcessInspector, ProcessSnapshot,
+    BoundaryProcess, NativeStartIdentity, ProcessIdentity, ProcessInspector, ProcessSnapshot,
 };
 
 pub const AUTHORITY_FIELDS: &[&str] = &[
@@ -45,6 +45,7 @@ pub enum Coverage {
 pub struct PeerEvidence {
     pub peer: PeerCredentials,
     pub ancestry: Vec<ProcessSnapshot>,
+    pub boundary: Option<BoundaryProcess>,
     pub coverage: Coverage,
 }
 
@@ -171,6 +172,7 @@ pub fn inspect_ancestry(peer: PeerCredentials, inspector: &impl ProcessInspector
     let mut evidence = PeerEvidence {
         peer,
         ancestry: Vec::new(),
+        boundary: None,
         coverage: Coverage::Incomplete,
     };
     let Some(mut pid) = peer.pid.filter(|pid| *pid > 0) else {
@@ -181,30 +183,41 @@ pub fn inspect_ancestry(peer: PeerCredentials, inspector: &impl ProcessInspector
         if !seen.insert(pid) {
             break;
         }
-        let Ok(snapshot) = inspector.inspect(pid) else {
+        let Ok(metadata) = inspector.inspect_boundary(pid) else {
             break;
         };
-        if snapshot.identity.pid != pid
-            || snapshot.identity.boot_id.is_empty()
-            || !snapshot.executable.is_absolute()
+        if metadata.identity.pid != pid
+            || metadata.identity.boot_id.is_empty()
+            || metadata.command.is_empty()
         {
             break;
         }
         if let Some(child) = evidence.ancestry.last() {
-            if child.identity.boot_id != snapshot.identity.boot_id
-                || !started_before(&snapshot.identity.start, &child.identity.start)
+            if child.identity.boot_id != metadata.identity.boot_id
+                || !started_before(&metadata.identity.start, &child.identity.start)
             {
                 break;
             }
-        } else if snapshot.identity.uid != peer.uid || snapshot.gid != peer.gid {
+        } else if metadata.identity.uid != peer.uid {
+            break;
+        }
+        if pid == 1 || metadata.identity.uid != peer.uid {
+            evidence.boundary = Some(metadata);
+            evidence.coverage = Coverage::Complete;
+            break;
+        }
+        let Ok(snapshot) = inspector.inspect(pid) else {
+            break;
+        };
+        if snapshot.identity != metadata.identity
+            || snapshot.parent_pid != metadata.parent_pid
+            || !snapshot.executable.is_absolute()
+            || (evidence.ancestry.is_empty() && snapshot.gid != peer.gid)
+        {
             break;
         }
         let parent = snapshot.parent_pid;
         evidence.ancestry.push(snapshot);
-        if pid == 1 && parent == 0 {
-            evidence.coverage = Coverage::Complete;
-            break;
-        }
         if parent == 0 {
             break;
         }
@@ -213,6 +226,12 @@ pub fn inspect_ancestry(peer: PeerCredentials, inspector: &impl ProcessInspector
     for snapshot in &evidence.ancestry {
         match inspector.inspect(snapshot.identity.pid) {
             Ok(current) if current == *snapshot => {}
+            _ => evidence.coverage = Coverage::Incomplete,
+        }
+    }
+    if let Some(boundary) = &evidence.boundary {
+        match inspector.inspect_boundary(boundary.identity.pid) {
+            Ok(current) if current == *boundary => {}
             _ => evidence.coverage = Coverage::Incomplete,
         }
     }
@@ -271,6 +290,12 @@ pub fn verify_local(
             .ancestry
             .iter()
             .any(|snapshot| is_system_ssh(&snapshot.executable))
+        || caller.evidence.boundary.as_ref().is_some_and(|boundary| {
+            matches!(
+                boundary.command.as_str(),
+                "sshd" | "sshd-session" | "sshd-auth"
+            )
+        })
     {
         return Ok(caller);
     }
