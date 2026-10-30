@@ -75,6 +75,29 @@ import Foundation
         check(store.chat.dialog == nil, "Late dialog read cannot resurrect a cleared card")
         await store.chat.readDialog(target, blocked: blocked, store: store)
         check(store.chat.dialog == nil, "Stale read requested after clear cannot resurrect a card")
+        store.frames["box-a"] = HostStatus(id: "box-a", units: [unit])
+        store.chat.selectDraft(target, store: store); store.chat.draft = "Keep the composer"
+        let modeRead = Task { await store.chat.readDialog(target, blocked: blocked, store: store) }
+        await settle { runner.dialogRead != nil }
+        store.chat.loading = true
+        store.terminalModes[target.id] = true
+        check(!store.chat.loading, "Terminal switch closes Chat synchronously")
+        // Simulate a late read after a mode change, before SwiftUI's workspace task runs.
+        store.chat.dialog = nil
+        runner.dialogRead?.resume(returning: runner.dialogResult); runner.dialogRead = nil
+        await modeRead.value
+        check(store.chat.dialog == nil, "Terminal switch invalidates in-flight dialog reads synchronously")
+        let readsBefore = runner.calls.count
+        await store.chat.open(target, store: store)
+        await store.chat.readDialog(target, blocked: blocked, store: store)
+        check(runner.calls.count == readsBefore && !store.chat.loading, "Terminal mode cannot reopen Chat reads")
+        check(store.chat.draft == "Keep the composer", "Mode changes preserve the composer")
+        ShellActions.perform(.chatMode, store)
+        check(store.terminalModes[target.id] == false, "Mode shortcut returns to Chat")
+        ShellActions.perform(.chatMode, store)
+        check(store.terminalModes[target.id] == true && store.chat.draft == "Keep the composer", "Repeated toggle keeps text")
+        check(!runner.calls.dropFirst(readsBefore).contains { $0.first == "send" }, "Toggle never sends composer or terminal input")
+        store.terminalModes[target.id] = false
         runner.delayDialog = false
         let pending = Decision(id: "d-late", host: "box-a", asker: Asker(kind: "unit", unit: "fresh"),
                                status: "delivery_unknown", question: "Proceed?", delivery_pending: true)

@@ -83,6 +83,18 @@ import Foundation
         await store.launchDraft(terminalDraft, terminal: true)
         check(!runner.calls.dropFirst(before).contains { ["send", "wait"].contains($0.first ?? "") }, "Start in Terminal sends nothing")
         check(store.terminalModes[terminalDraft.target!.id] == true && store.chat.draft == "Keep this in Chat", "Terminal retains Chat text")
+        let toggledTarget = terminalDraft.target!
+        let toggleBefore = runner.calls.count
+        ShellActions.perform(.chatMode, store)
+        check(store.terminalModes[toggledTarget.id] == false && store.chat.draft == "Keep this in Chat", "Terminal-first session returns to its preserved composer")
+        check(!terminalDraft.submitted && terminalDraft.editable, "Toggling does not lock fresh session placement")
+        ShellActions.perform(.chatMode, store)
+        store.openTerminal("build-box", "worker")
+        store.chat.draft = "Separate session text"
+        check(store.terminalModes[store.terminal!.id] != true, "Another unit defaults to Chat")
+        store.openTerminal(toggledTarget.host, toggledTarget.target)
+        check(store.terminalModes[toggledTarget.id] == true && store.chat.draft == "Keep this in Chat", "Returning restores per-unit mode and draft")
+        check(!runner.calls.dropFirst(toggleBefore).contains { ["start", "stop", "send"].contains($0.first ?? "") }, "Switching sessions or modes never submits or replaces")
         var startup = Unit(name: terminalDraft.target!.target, role: "agent", activity: "working", last_message: "Runtime startup status")
         store.apply(.host(id: "build-box", status: HostStatus(id: "build-box", units: [startup]), ts: nil))
         check(!terminalDraft.submitted, "Startup activity and a screen tail never mark submission")

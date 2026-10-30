@@ -93,9 +93,9 @@ import Observation
     private var currentTarget: String?
     private var deferred: [TranscriptLine] = []
 
-    func close() { persistDraft(); token = UUID(); stream?.stop(); stream = nil; loading = false; loadingTail = false; paging = false; deferred = [] }
+    func close() { persistDraft(); token = UUID(); dialogToken = UUID(); stream?.stop(); stream = nil; loading = false; loadingTail = false; paging = false; deferred = [] }
     func open(_ target: TermTarget, store: AirshipStore) async {
-        guard store.terminal?.id == target.id else { return }
+        guard store.terminal?.id == target.id, !target.isPane, store.terminalModes[target.id] != true else { return }
         selectDraft(target, store: store)
         close()
         if currentTarget != target.id { history.reset(); find.close(); contextSession = nil; contextAnchor = nil; currentTarget = target.id; dialog = nil; dialogOutput = nil; dialogFailure = nil }
@@ -224,7 +224,7 @@ import Observation
         dialogToken = UUID(); dialog = nil; dialogOutput = nil; dialogFailure = nil
     }
     func readDialog(_ target: TermTarget, blocked: Blocked?, store: AirshipStore) async {
-        guard store.terminal?.id == target.id else { return }
+        guard store.terminal?.id == target.id, !target.isPane, store.terminalModes[target.id] != true else { return }
         guard let blocked, store.chatVisible else { clearDialog(); return }
         guard store.units.first(where: { $0.0 == target.host && $0.1.displayName == target.target })?.1.blocked?.fingerprint == blocked.fingerprint else { return }
         dialogToken = UUID(); let reading = dialogToken

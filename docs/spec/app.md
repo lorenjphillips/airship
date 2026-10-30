@@ -374,6 +374,7 @@ A "Moves" strip appears above the hosts only while a terminal-state move exists:
   - For a remote host the CLI itself execs `ssh -t … .airship/bin/airship attach <id>` (`cli.md`), so the app holds no ssh code.
   - When the exit file appears, a banner at the top of the surface says "Attach ended · the unit keeps running" with one Reconnect; ⌘R re-attaches.
 - **No raw shell.** The app never opens one. That way it can never become the starter of the user's default tmux server.
+- **Submit:** unmodified Return and keypad Enter emit CR, including under enhanced keyboard reporting. Shift Return and Shift keypad Enter emit ESC-CR for a newline. Other keys retain Ghostty encoding. `TerminalInputHarness.swift` checks the pinned engine with legacy, kitty and modifyOtherKeys modes using an in-memory backend.
 - **Env** for the attach process: `TERM=xterm-ghostty`, `AIRSHIP_CLIENT=app`, and `TMUX` unset.
 
 ### 11.2 tmux server hosting (TmuxHost.swift)
@@ -723,6 +724,9 @@ and ⇧⌘J switches modes through the shared shortcut table. Other panes open T
 a runtime transcript keep Chat visible with a reason and an Open Terminal action; a fresh idle
 session keeps its empty composer.
 Terminal mode retains the existing Ghostty input, clipboard, drops, zoom, attachment and Explorer.
+Entering Terminal closes Chat synchronously and invalidates outstanding dialog reads. Chat reads cannot
+reopen while Terminal is selected. Switching modes preserves the per-unit Chat draft and never sends
+text or copies a pending terminal prompt into Chat; the running TUI retains its own input.
 
 `Transcript.swift` is the additional streaming process boundary beside CLI and Feed. A visible chat
 reads `transcript <unit> --tail 200 --host H --json`, then follows with `--follow`. Only one follower

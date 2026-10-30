@@ -67,7 +67,13 @@ struct Toast {
     var pendingSession: SessionLaunch?
     var sessions: [String: SessionLaunch] = [:]
     var terminal: TermTarget?
-    var terminalModes: [String: Bool] = [:]
+    var terminalModes: [String: Bool] = [:] {
+        didSet {
+            // Stop the follower before SwiftUI schedules the replacement workspace task.
+            if let target = terminal, terminalModes[target.id] == true,
+               oldValue[target.id] != true { chat.close() }
+        }
+    }
     // ASSUMED(Take over lasts only for this app process and this unit session identity.)
     var takenOver: Set<String> = []
     func takeoverKey(_ target: TermTarget) -> String {
