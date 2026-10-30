@@ -493,3 +493,38 @@ mod tests {
         Ok(())
     }
 }
+
+pub(super) fn is_read(command: CommandId) -> bool {
+    matches!(
+        command,
+        CommandId::TiersLs
+            | CommandId::RoleLs
+            | CommandId::FrameworkDescribe
+            | CommandId::FrameworkLs
+            | CommandId::FrameworkSettings
+            | CommandId::FrameworkShow
+            | CommandId::FrameworkDiff
+            | CommandId::FrameworkValidate
+    )
+}
+
+pub(super) fn warnings(
+    home: &Path,
+    host: &str,
+    invocation: &Invocation,
+) -> Vec<airship_protocol::public::Warning> {
+    let Ok(document) = Document::load(home) else {
+        return Vec::new();
+    };
+    let Ok(config) = document.resolved(Some(host), "operator", home) else {
+        return Vec::new();
+    };
+    let name = invocation
+        .arguments
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| config["framework"].as_str().unwrap_or("default"));
+    loader(home, &config, false)
+        .active(name, &config["framework_overrides"])
+        .warnings
+}

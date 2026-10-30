@@ -823,13 +823,18 @@ impl ReplySink<'_> {
 
 async fn finish(
     service: &Arc<Service>,
-    result: DispatchResult,
+    result: ReplyResult,
     id: String,
     command: &str,
     sink: &mut ReplySink<'_>,
 ) -> io::Result<()> {
     let (envelope, operation_id) = match result {
-        Ok((mut data, receipt)) => {
+        Ok(DispatchReply {
+            mut data,
+            receipt,
+            warnings,
+            failure,
+        }) => {
             if let Some(receipt) = &receipt {
                 let sent = sink
                     .send(Message::Accepted {
@@ -954,14 +959,17 @@ async fn finish(
                     }
                 }
             }
-            (
-                if command == "doctor" {
-                    doctor::envelope(&service.host, data)
-                } else {
-                    Envelope::success(command, &service.host, data)
-                },
-                receipt.map(|receipt| receipt.operation),
-            )
+            let mut envelope = if let Some(failure) = failure {
+                let mut envelope = Envelope::failure(command, &service.host, failure);
+                envelope.data = data;
+                envelope
+            } else if command == "doctor" {
+                doctor::envelope(&service.host, data)
+            } else {
+                Envelope::success(command, &service.host, data)
+            };
+            envelope.warnings.extend(warnings);
+            (envelope, receipt.map(|receipt| receipt.operation))
         }
         Err(failure) => {
             let retained = (command == "host approve")
@@ -1042,6 +1050,34 @@ struct Receipt {
 }
 
 type DispatchResult = Result<(Value, Option<Receipt>), ErrorRecord>;
+type ReplyResult = Result<DispatchReply, ErrorRecord>;
+
+struct DispatchReply {
+    data: Value,
+    receipt: Option<Receipt>,
+    warnings: Vec<airship_protocol::public::Warning>,
+    failure: Option<ErrorRecord>,
+}
+
+impl DispatchReply {
+    fn from_result(result: DispatchResult) -> ReplyResult {
+        match result {
+            Ok((data, receipt)) => Ok(Self {
+                data,
+                receipt,
+                warnings: Vec::new(),
+                failure: None,
+            }),
+            Err(failure) if failure.details.get("report").is_some() => Ok(Self {
+                data: failure.details["report"].clone(),
+                receipt: None,
+                warnings: Vec::new(),
+                failure: Some(failure),
+            }),
+            Err(failure) => Err(failure),
+        }
+    }
+}
 
 async fn dispatch(
     service: &Service,
@@ -1049,11 +1085,27 @@ async fn dispatch(
     invocation: &Invocation,
     key: Option<airship_protocol::ipc::RequestKey>,
     input: Option<&str>,
-) -> DispatchResult {
+) -> ReplyResult {
     dispatch_secret(service, caller, invocation, key, input, None).await
 }
 
 async fn dispatch_secret(
+    service: &Service,
+    caller: &mut VerifiedCaller,
+    invocation: &Invocation,
+    key: Option<airship_protocol::ipc::RequestKey>,
+    input: Option<&str>,
+    secret_input: Option<airship_protocol::ipc::SecretInput>,
+) -> ReplyResult {
+    let result = dispatch_inner(service, caller, invocation, key, input, secret_input).await;
+    let mut reply = DispatchReply::from_result(result)?;
+    if framework_cmds::is_read(invocation.command) {
+        reply.warnings = framework_cmds::warnings(&service.home, &service.host, invocation);
+    }
+    Ok(reply)
+}
+
+async fn dispatch_inner(
     service: &Service,
     caller: &mut VerifiedCaller,
     invocation: &Invocation,
@@ -1909,6 +1961,18 @@ fn public_whoami(caller: &VerifiedCaller, host: &str) -> Result<Value, ErrorReco
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn failed_report_retains_data_and_error() -> Result<(), Box<dyn std::error::Error>> {
+        let mut failure = super::error("framework_checks_failed", "invalid framework");
+        failure.details = serde_json::json!({"report":{"verdict":"fail","checks":[]}});
+        let reply = super::DispatchReply::from_result(Err(failure))
+            .map_err(|failure| std::io::Error::other(failure.message))?;
+        assert_eq!(reply.data["verdict"], "fail");
+        assert_eq!(reply.failure.ok_or("missing error")?.kind.code(), 14);
+        assert!(reply.receipt.is_none());
+        Ok(())
+    }
+
     use super::*;
 
     #[test]

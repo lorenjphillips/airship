@@ -66,7 +66,8 @@ pub(in crate::service) async fn watch(
                     }
                     revalidate(&service, &mut caller, &invocation).await?;
                     if host == service.host {
-                        let (data, _) = dispatch(&service, &mut caller, &invocation, None, None).await?;
+                        let reply = dispatch(&service, &mut caller, &invocation, None, None).await?;
+                        let data = reply.data;
                         return Ok(Envelope::success("status", &host, data));
                     }
                     if channel.is_none() {
