@@ -16,6 +16,7 @@ pub struct Source {
     pub tools: BTreeSet<String>,
     pub pins: BTreeMap<String, String>,
     pub ports: BTreeSet<u16>,
+    #[serde(default)]
     pub workspace_mode: String,
 }
 
