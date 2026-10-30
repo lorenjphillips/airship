@@ -1,0 +1,7 @@
+{
+  "dir": "/fixture/project",
+  "host": "box-a",
+  "name": "sample",
+  "runtime": "stub",
+  "session_id": "session-kept"
+}

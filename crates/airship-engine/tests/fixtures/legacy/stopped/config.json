@@ -1,0 +1,7 @@
+{
+  "framework": "none",
+  "hosts": {
+    "box-a": {}
+  },
+  "self": "box-a"
+}

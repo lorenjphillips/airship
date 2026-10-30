@@ -1,0 +1,34 @@
+{
+  "action": null,
+  "age_s": null,
+  "answer": "Yes\nKeep the newline.",
+  "answered": 2,
+  "answered_by": null,
+  "asker": {
+    "kind": "unit",
+    "unit": "sample"
+  },
+  "asker_live": null,
+  "context": "Synthetic context",
+  "created": 1,
+  "delivered": false,
+  "delivered_at": null,
+  "delivered_via": null,
+  "delivery": "pane",
+  "delivery_attempt": null,
+  "delivery_error": null,
+  "delivery_hint": null,
+  "delivery_pending": false,
+  "host": "box-a",
+  "id": "d-000000000001",
+  "moving_from_status": null,
+  "moving_to": null,
+  "options": [
+    "Yes",
+    "No"
+  ],
+  "question": "Keep exact text?",
+  "recommendation": "Yes",
+  "resolved_at": null,
+  "status": "answered"
+}

@@ -5,6 +5,7 @@ pub mod framework;
 pub mod host;
 pub mod identity;
 pub mod install;
+pub mod migrate;
 pub mod moves;
 pub mod observations;
 pub mod operations;

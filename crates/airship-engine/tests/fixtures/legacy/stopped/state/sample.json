@@ -1,0 +1,23 @@
+{
+  "dir": "/fixture/project",
+  "host": "box-a",
+  "name": "sample",
+  "outbox": [
+    {
+      "id": "q-first",
+      "status": "pending",
+      "text": "first queued body"
+    },
+    {
+      "id": "q-second",
+      "status": "pending",
+      "text": "second queued body"
+    }
+  ],
+  "queue_revision": 2,
+  "role": "agent",
+  "runtime": "stub",
+  "session_id": "session-kept",
+  "started": 1,
+  "updated": 1
+}
