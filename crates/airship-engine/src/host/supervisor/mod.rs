@@ -69,6 +69,7 @@ impl Receipt {
 #[derive(Clone)]
 pub struct Registry {
     paths: Paths,
+    executable: Option<PathBuf>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -102,7 +103,18 @@ struct Envelope {
 
 impl Registry {
     pub fn new(paths: Paths) -> Self {
-        Self { paths }
+        Self {
+            paths,
+            executable: None,
+        }
+    }
+
+    pub fn with_executable(mut self, executable: PathBuf) -> io::Result<Self> {
+        if !executable.is_absolute() {
+            return Err(invalid("supervisor executable must be absolute"));
+        }
+        self.executable = Some(executable);
+        Ok(self)
     }
 
     fn path(&self, launch: &str, extension: &str) -> io::Result<PathBuf> {
@@ -266,7 +278,11 @@ impl Registry {
         lock.write_all(&serde_json::to_vec(&registration)?)?;
         lock.sync_all()?;
         fs::File::open(self.paths.home().join("run"))?.sync_all()?;
-        let mut child = Command::new(std::env::current_exe()?)
+        let executable = match &self.executable {
+            Some(executable) => executable.clone(),
+            None => std::env::current_exe()?,
+        };
+        let mut child = Command::new(executable)
             .args(["_terminal-supervisor", unit, launch, "--"])
             .args(argv)
             .env("AIRSHIP_HOME", self.paths.home())

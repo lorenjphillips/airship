@@ -175,7 +175,6 @@ impl Drop for Cleanup {
 
 fn supervisor_step_windows(
     registry: &Registry,
-    paths: &Paths,
     receipt: &airship_engine::host::supervisor::Receipt,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let server = Client::new(
@@ -184,7 +183,7 @@ fn supervisor_step_windows(
         Default::default(),
     )?
     .managed(Hosting::Unregistered)
-    .with_supervisors(paths.clone());
+    .with_supervisor_registry(registry.clone());
     let parent = server.own(
         &receipt.pane(),
         "fixture",
@@ -282,7 +281,8 @@ fn scenario(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
     command(&["init", "--no-scheduler", "--framework", "none"])?;
     let home = airship_engine::config::home();
     let paths = Paths::resolve(&home, nix::unistd::geteuid().as_raw())?;
-    let registry = Registry::new(paths.clone());
+    let registry = Registry::new(paths.clone())
+        .with_executable(PathBuf::from(env!("CARGO_BIN_EXE_airship")))?;
     let config_path = home.join("config.json");
     let mut config: Value = serde_json::from_slice(&fs::read(&config_path)?)?;
     assert!(!registry.selected("fixture")?);
@@ -356,7 +356,7 @@ fn scenario(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
     assert!(!replay.reset);
     assert!(!replay.bytes.is_empty());
     attached_terminal(root)?;
-    supervisor_step_windows(&registry, &paths, &receipt)?;
+    supervisor_step_windows(&registry, &receipt)?;
     command(&[
         "lane",
         "run",
@@ -473,7 +473,7 @@ fn scenario(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
         Default::default(),
     )?
     .managed(Hosting::Unregistered)
-    .with_supervisors(paths.clone());
+    .with_supervisor_registry(registry.clone());
     assert!(
         server
             .own(

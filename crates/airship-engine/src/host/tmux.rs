@@ -540,6 +540,10 @@ impl ManagedServer {
         self.0.supervisors = Some(super::supervisor::Registry::new(paths));
         self
     }
+    pub fn with_supervisor_registry(mut self, registry: super::supervisor::Registry) -> Self {
+        self.0.supervisors = Some(registry);
+        self
+    }
     fn supervisor(&self, pane: &str) -> Result<Option<(super::supervisor::Registry, String)>> {
         if super::supervisor::pane_unit(pane).is_none() {
             return Ok(None);
