@@ -828,6 +828,14 @@ impl Launcher {
                     return self.stop(unit);
                 }
                 self.receipt(unit, launch, launch.phase != "released")?;
+                if let Some(step) = super::step_exec::current(self, &unit.id)?
+                    && step
+                        .execution
+                        .as_ref()
+                        .is_some_and(|execution| execution.dispatching && !execution.stopped)
+                {
+                    let _ = super::step_exec::reconcile(self, unit, &step);
+                }
                 if unit.phase != "live" && unit.operation_id == launch.operation_id {
                     let command = if launch.previous.is_some() {
                         "restart"

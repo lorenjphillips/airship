@@ -413,9 +413,10 @@ pub(super) fn apply(
                 return Err(Error::InvalidRequest("runner_step"));
             }
             if let Some(saved) = read(&transaction, &step.unit_id, &step.key)? {
-                if saved.launch_id != step.launch_id
-                    || saved.runtime != step.runtime
-                    || saved.provider != step.provider
+                if saved.phase != "finished"
+                    && (saved.launch_id != step.launch_id
+                        || saved.runtime != step.runtime
+                        || saved.provider != step.provider)
                 {
                     return Err(Error::Refused);
                 }
@@ -509,7 +510,6 @@ pub(super) fn apply(
             revision,
             execution,
         } => {
-            super::move_hooks::require_available(&transaction, &unit)?;
             let mut saved = read(&transaction, &unit, &key)?.ok_or(Error::NotFound)?;
             if saved.launch_id != launch
                 || saved.revision != revision
@@ -525,6 +525,7 @@ pub(super) fn apply(
                 prior.stopped && !execution.stopped || !prior.dispatching && execution.dispatching
             }) {
                 require_unheld(&transaction, &unit)?;
+                super::move_hooks::require_available(&transaction, &unit)?;
             }
             if let Some(prior) = &saved.execution {
                 if !prior.stopped

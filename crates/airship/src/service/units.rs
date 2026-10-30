@@ -711,6 +711,7 @@ fn resolve(
     } else {
         None
     };
+    let session_id = runner.is_none().then_some(session_id);
     Ok((
         Spec {
             runner,
@@ -749,7 +750,7 @@ fn resolve(
                 allow: Vec::new(),
                 brief: None,
                 prompt,
-                session_id: Some(session_id),
+                session_id,
                 resume_id: option(invocation, "resume"),
                 skills_dir: None,
                 extra_dirs: Vec::new(),

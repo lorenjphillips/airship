@@ -204,7 +204,7 @@ pub fn stage(
         command.push_str(&quote(&arg));
     }
     let script = format!(
-        "umask 077\nwhile [ ! -f {} ]; do /bin/sleep 0.05; done\ncd {} || exit 125\n{} < {} > {} 2> {}\nstatus=$?\nprintf '%s\\n' \"$status\" > {}\nexit \"$status\"\n",
+        "umask 077\nwhile [ ! -f {} ]; do /bin/sleep 0.05; done\ncd {} || exit 125\n{} < {} > {} 2> {}\nstatus=$?\nprintf '%s\\n' \"$status\" > {}\nwhile :; do /bin/sleep 1; done\n",
         quote(&directory_path.join("release").display().to_string()),
         quote(&unit.spec.cwd),
         command,
@@ -407,6 +407,11 @@ pub fn stop(launcher: &Launcher, unit: &Unit) -> storage::Result<()> {
     if execution.stopped {
         return Ok(());
     }
+    if !execution.dispatching {
+        execution.stopped = true;
+        save(launcher, &step, execution)?;
+        return Ok(());
+    }
     if execution.root.is_none() {
         step = reconcile(launcher, unit, &step)?;
         execution = step.execution.clone().ok_or(storage::Error::NotFound)?;
@@ -457,6 +462,26 @@ pub fn stop(launcher: &Launcher, unit: &Unit) -> storage::Result<()> {
         .confirm_stopped_tree_recorded(&process, &known, &mut record)
         .map_err(failure)?;
     execution.stopped = true;
-    save(launcher, &step, execution)?;
+    save(launcher, &step, execution.clone())?;
+    if let Some(pane) = &execution.pane {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            let rows = launcher.server.read().panes().map_err(failure)?;
+            let Some(row) = rows.iter().find(|row| &row.id == pane) else {
+                break;
+            };
+            if row.dead {
+                launcher
+                    .server
+                    .close_step_window(pane, &unit.name, &unit.launch_id, &execution.window)
+                    .map_err(failure)?;
+                break;
+            }
+            if std::time::Instant::now() >= until {
+                return Err(storage::Error::RevisionChanged);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
     Ok(())
 }

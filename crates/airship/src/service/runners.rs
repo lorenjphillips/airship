@@ -1,0 +1,1245 @@
+use super::*;
+use airship_engine::{
+    framework::{Framework, Loader},
+    operations::{RunnerRoute, authorize_runner},
+    runtimes::{LaunchPlan, Runtime},
+    units::{
+        self as engine_units, Unit, step_exec,
+        steps::{self, Step},
+    },
+};
+use std::{
+    collections::BTreeMap,
+    fs::{self, OpenOptions},
+    io::{Read, Write},
+    os::unix::fs::OpenOptionsExt,
+};
+
+fn option<'a>(invocation: &'a Invocation, key: &str) -> Option<&'a str> {
+    invocation.arguments.get(key).and_then(Value::as_str)
+}
+fn step_error(failure: storage::Error) -> ErrorRecord {
+    match failure {
+        storage::Error::Refused => error(
+            "exec_outside_runner",
+            "runner unit, launch or unfinished step does not match",
+        ),
+        storage::Error::RevisionChanged => error(
+            "busy",
+            "runner step is changing or its execution outcome is uncertain",
+        ),
+        storage::Error::InvalidRequest("unit_moving") => {
+            error("unit_moving", "runner steps are held by a move")
+        }
+        failure => storage_error(failure),
+    }
+}
+async fn unit(service: &Service, caller: &VerifiedCaller) -> Result<Unit, ErrorRecord> {
+    let Principal::Unit {
+        unit_id, launch_id, ..
+    } = caller.principal()
+    else {
+        return Err(error(
+            "exec_outside_runner",
+            "command requires a verified framework runner",
+        ));
+    };
+    units::snapshot(service)
+        .await?
+        .units
+        .into_iter()
+        .find(|unit| {
+            &unit.id == unit_id
+                && &unit.launch_id == launch_id
+                && unit.closed.is_none()
+                && unit.phase == "live"
+                && unit.spec.runner.is_some()
+        })
+        .ok_or_else(|| error("exec_outside_runner", "runner launch is no longer current"))
+}
+async fn authorization(
+    service: &Service,
+    caller: &VerifiedCaller,
+) -> Result<Authorization, ErrorRecord> {
+    Ok(Authorization::for_caller(caller, false, None)
+        .map_err(step_error)?
+        .at_policy(framework::policy(service).await?))
+}
+async fn read(service: &Service, unit: &Unit, key: &str) -> Result<Option<Step>, ErrorRecord> {
+    steps::request(
+        &service.writer,
+        steps::Request::Read {
+            unit: unit.id.clone(),
+            key: key.into(),
+        },
+    )
+    .await
+    .map_err(step_error)
+}
+async fn current(service: &Service, unit: &Unit) -> Result<Option<Step>, ErrorRecord> {
+    steps::request(
+        &service.writer,
+        steps::Request::Current {
+            unit: unit.id.clone(),
+        },
+    )
+    .await
+    .map_err(step_error)
+}
+fn admit(
+    caller: &VerifiedCaller,
+    unit: &Unit,
+    step: &Step,
+    route: RunnerRoute<'_>,
+) -> Result<(), ErrorRecord> {
+    authorize_runner(caller, &step.authority(), &unit.id, route)
+        .map(|_| ())
+        .map_err(step_error)
+}
+struct Intent<'a> {
+    key: &'a str,
+    runtime: &'a str,
+    provider: Option<String>,
+    session: String,
+    again: bool,
+}
+async fn begin(
+    service: &Service,
+    caller: &VerifiedCaller,
+    unit: &Unit,
+    intent: Intent<'_>,
+) -> Result<Step, ErrorRecord> {
+    let Intent {
+        key,
+        runtime,
+        provider,
+        session,
+        again,
+    } = intent;
+    steps::request(
+        &service.writer,
+        steps::Request::Begin {
+            authorization: authorization(service, caller).await?,
+            step: Step {
+                revision: 0,
+                unit_id: unit.id.clone(),
+                launch_id: unit.launch_id.clone(),
+                key: key.into(),
+                session_id: session,
+                runtime: runtime.into(),
+                provider,
+                phase: "intent".into(),
+                result: None,
+                execution: None,
+            },
+            again,
+        },
+    )
+    .await
+    .map_err(step_error)?
+    .ok_or_else(|| error("internal", "runner intent missing"))
+}
+async fn transition(
+    service: &Service,
+    caller: &VerifiedCaller,
+    step: &Step,
+    phase: &str,
+    result: Option<Value>,
+) -> Result<Step, ErrorRecord> {
+    steps::request(
+        &service.writer,
+        steps::Request::Transition {
+            authorization: authorization(service, caller).await?,
+            unit: step.unit_id.clone(),
+            launch: step.launch_id.clone(),
+            key: step.key.clone(),
+            revision: step.revision,
+            phase: phase.into(),
+            result,
+        },
+    )
+    .await
+    .map_err(step_error)?
+    .ok_or_else(|| error("internal", "runner transition missing"))
+}
+fn active_framework(service: &Service, unit: &Unit) -> Result<Framework, ErrorRecord> {
+    let context = service
+        .units
+        .as_ref()
+        .ok_or_else(|| error("internal", "unit context unavailable"))?;
+    let raw = units::raw_config(&service.home)?;
+    let mut loader = Loader::new(&service.home);
+    loader.native_modes = airship_framework_default::NATIVE_MODES
+        .iter()
+        .copied()
+        .collect();
+    loader.bundled = airship_framework_default::RESOURCES
+        .iter()
+        .map(|resource| (resource.path, resource.bytes))
+        .collect();
+    loader.setting_overrides = raw["framework_settings"].clone();
+    let framework = loader.active(&context.framework, &raw["framework_overrides"]);
+    if let Some(failure) = &framework.failure {
+        return Err(error(&failure.code, &failure.message));
+    }
+    if framework.identity != unit.spec.framework {
+        return Err(error(
+            "framework_invalid",
+            "runner framework changed since launch; restart with its configured framework",
+        ));
+    }
+    Ok(framework)
+}
+fn prompt_file(unit: &Unit, value: &str) -> Result<String, ErrorRecord> {
+    let path = Path::new(value);
+    let path = if path.is_absolute() {
+        path.to_owned()
+    } else {
+        Path::new(&unit.spec.cwd).join(path)
+    };
+    let mut body = String::new();
+    fs::File::open(path)
+        .and_then(|file| file.take(16 * 1024 * 1024 + 1).read_to_string(&mut body))
+        .map_err(|failure| error("invalid_value", failure.to_string()))?;
+    if body.len() > 16 * 1024 * 1024 {
+        return Err(error("content_too_large", "runner prompt exceeds 16 MiB"));
+    }
+    Ok(body)
+}
+fn launch_input(
+    unit: &Unit,
+    framework: &Framework,
+    invocation: &Invocation,
+    resumed: bool,
+) -> Result<airship_engine::runtimes::LaunchSpec, ErrorRecord> {
+    let runner = unit
+        .spec
+        .runner
+        .as_ref()
+        .ok_or_else(|| error("exec_outside_runner", "unit has no runner"))?;
+    let role = runner.specification["role"].as_str().unwrap_or_default();
+    let policy = &framework.document["roles"][role]["permissions"]["allow"];
+    let allowed = policy["access"].as_str().unwrap_or("read");
+    let access = option(invocation, "access").unwrap_or(allowed);
+    if !matches!(access, "read" | "write") || access == "write" && allowed != "write" {
+        return Err(error("role_refused", "exec access exceeds the runner role"));
+    }
+    let mut input = unit.spec.launch.clone();
+    input.mode = "exec".into();
+    input.session_id = None;
+    input.resume_id = None;
+    input.unit = unit.name.clone();
+    input.env.insert("AIRSHIP_ACCESS".into(), access.into());
+    input.env.insert("AIRSHIP_UNIT".into(), unit.name.clone());
+    input
+        .env
+        .insert("AIRSHIP_LAUNCH".into(), unit.launch_id.clone());
+    input.allow = policy["bash"]
+        .as_array()
+        .map(|values| {
+            values
+                .iter()
+                .filter_map(Value::as_str)
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_default();
+    input.extra_dirs = policy["write_dirs"]
+        .as_array()
+        .map(|values| {
+            values
+                .iter()
+                .filter_map(Value::as_str)
+                .map(|value| {
+                    if Path::new(value).is_absolute() {
+                        value.into()
+                    } else {
+                        Path::new(&unit.spec.cwd).join(value).display().to_string()
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if let Some(value) = option(invocation, "model") {
+        input.model = Some(value.into());
+    }
+    if let Some(value) = option(invocation, "effort") {
+        input.effort = Some(value.into());
+    }
+    if resumed {
+        input.prompt = Some("Continue from your last completed step.".into());
+        return Ok(input);
+    }
+    let supplied = if let Some(path) = option(invocation, "prompt_file") {
+        prompt_file(unit, path)?
+    } else {
+        option(invocation, "prompt").unwrap_or_default().into()
+    };
+    if supplied.len() > 16 * 1024 * 1024 {
+        return Err(error("content_too_large", "runner prompt exceeds 16 MiB"));
+    }
+    if engine_units::answer_forgery(&supplied) {
+        return Err(error("answer_forgery", "reserved answer marker"));
+    }
+    let mut sections=vec!["You are running one headless turn for a framework runner. Complete the requested work within the configured access and command permissions. Return the result to the runner.".to_owned()];
+    if let Some(values) = framework.document["brief"]["sections"].as_array() {
+        for (index, section) in values.iter().enumerate() {
+            if section["for"]
+                .as_array()
+                .is_some_and(|values| !values.iter().any(|value| value == "lane"))
+            {
+                continue;
+            }
+            let text = framework
+                .read_text(&format!("/brief/sections/{index}/file"))
+                .map_err(|failure| error(&failure.code, failure.message))?;
+            if let Some(text) = text {
+                sections.push(
+                    airship_engine::framework::render(&text, &runner.specification)
+                        .map_err(|failure| error(&failure.code, failure.message))?,
+                );
+            }
+        }
+    }
+    sections.push(supplied);
+    input.prompt = Some(sections.join("\n\n"));
+    Ok(input)
+}
+fn durable(path: &Path, bytes: &[u8]) -> Result<(), ErrorRecord> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| error("invalid_value", "output requires a parent directory"))?;
+    let temporary = parent.join(format!(
+        ".runner-{}",
+        engine_units::new_launch_id().map_err(step_error)?
+    ));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&temporary)
+        .map_err(|failure| error("internal", failure.to_string()))?;
+    file.write_all(bytes)
+        .and_then(|_| file.sync_all())
+        .and_then(|_| fs::rename(&temporary, path))
+        .and_then(|_| fs::File::open(parent)?.sync_all())
+        .map_err(|failure| error("internal", failure.to_string()))
+}
+fn project(
+    service: &Service,
+    unit: &Unit,
+    step: &Step,
+    result: &Value,
+    last_file: Option<&str>,
+) -> Result<(), ErrorRecord> {
+    let context = service
+        .units
+        .as_ref()
+        .ok_or_else(|| error("internal", "unit context unavailable"))?;
+    let directory = context.launcher.paths.home().join("units").join(&unit.name);
+    let path = directory.join("exec.json");
+    let mut saved = match fs::read(&path) {
+        Ok(bytes) => serde_json::from_slice::<Value>(&bytes)
+            .map_err(|failure| error("internal", failure.to_string()))?,
+        Err(failure) if failure.kind() == io::ErrorKind::NotFound => json!({}),
+        Err(failure) => return Err(error("internal", failure.to_string())),
+    };
+    saved[&step.key] = result.clone();
+    durable(
+        &path,
+        &serde_json::to_vec(&saved).map_err(|failure| error("internal", failure.to_string()))?,
+    )?;
+    if let Some(last_file) = last_file {
+        let candidate = if Path::new(last_file).is_absolute() {
+            PathBuf::from(last_file)
+        } else {
+            Path::new(&unit.spec.cwd).join(last_file)
+        };
+        let parent = candidate
+            .parent()
+            .ok_or_else(|| error("invalid_value", "invalid last-message path"))?
+            .canonicalize()
+            .map_err(|failure| error("invalid_value", failure.to_string()))?;
+        let workspace = Path::new(&unit.spec.cwd)
+            .canonicalize()
+            .map_err(|failure| error("invalid_value", failure.to_string()))?;
+        if !parent.starts_with(workspace) && !parent.starts_with(&directory) {
+            return Err(error(
+                "invalid_value",
+                "last-message path must stay in the runner workspace or unit directory",
+            ));
+        }
+        let name = candidate
+            .file_name()
+            .ok_or_else(|| error("invalid_value", "invalid last-message path"))?;
+        durable(
+            &parent.join(name),
+            result["last_message"]
+                .as_str()
+                .unwrap_or_default()
+                .as_bytes(),
+        )?;
+    }
+    Ok(())
+}
+async fn bind(
+    service: &Service,
+    caller: &VerifiedCaller,
+    unit: &Unit,
+    step: &Step,
+    session: String,
+) -> Result<Step, ErrorRecord> {
+    let snapshot = units::snapshot(service).await?;
+    let current = snapshot
+        .units
+        .iter()
+        .find(|saved| {
+            saved.id == unit.id && saved.launch_id == step.launch_id && saved.phase == "live"
+        })
+        .ok_or_else(|| error("busy", "runner launch changed"))?;
+    if current.session_id.is_none() && current.spec.runtime == step.runtime {
+        let root = snapshot
+            .launches
+            .iter()
+            .find(|launch| launch.id == current.launch_id)
+            .and_then(|launch| launch.root.as_ref())
+            .ok_or_else(|| error("busy", "runner process receipt is missing"))?;
+        let path = step
+            .execution
+            .as_ref()
+            .ok_or_else(|| error("busy", "runner output evidence missing"))?
+            .directory
+            .join("stdout");
+        let metadata = fs::metadata(&path).map_err(|failure| error("busy", failure.to_string()))?;
+        engine_units::request(
+            &service.writer,
+            engine_units::Request::BindSession {
+                unit: current.id.clone(),
+                launch: current.launch_id.clone(),
+                revision: current.revision,
+                expected: None,
+                session: session.clone(),
+                runtime: current.spec.runtime.clone(),
+                pane: current
+                    .pane
+                    .clone()
+                    .ok_or_else(|| error("busy", "runner pane missing"))?,
+                root: root.clone(),
+                evidence: engine_units::SessionEvidence::StartingTranscript {
+                    path: path.display().to_string(),
+                    device: metadata.dev(),
+                    inode: metadata.ino(),
+                },
+            },
+        )
+        .await
+        .map_err(step_error)?;
+    }
+    if step.session_id == session {
+        return Ok(step.clone());
+    }
+    steps::request(
+        &service.writer,
+        steps::Request::Bind {
+            authorization: authorization(service, caller).await?,
+            unit: step.unit_id.clone(),
+            launch: step.launch_id.clone(),
+            key: step.key.clone(),
+            revision: step.revision,
+            session,
+        },
+    )
+    .await
+    .map_err(step_error)?
+    .ok_or_else(|| error("internal", "session binding missing"))
+}
+async fn stage(
+    service: &Service,
+    unit: &Unit,
+    step: &Step,
+    plan: LaunchPlan,
+) -> Result<Step, ErrorRecord> {
+    let launcher = service
+        .units
+        .as_ref()
+        .ok_or_else(|| error("internal", "unit context unavailable"))?
+        .launcher
+        .clone();
+    let unit = unit.clone();
+    let step = step.clone();
+    tokio::task::spawn_blocking(move || {
+        let staged = step_exec::stage(&launcher, &unit, &step, plan)?;
+        step_exec::spawn(&launcher, &unit, &staged)
+    })
+    .await
+    .map_err(|failure| error("internal", failure.to_string()))?
+    .map_err(step_error)
+}
+async fn finish_execution(
+    service: &Service,
+    caller: &VerifiedCaller,
+    unit: &Unit,
+    step: &Step,
+    result: Value,
+) -> Result<Value, ErrorRecord> {
+    admit(caller, unit, step, RunnerRoute::Finish { key: &step.key })?;
+    let launcher = service
+        .units
+        .as_ref()
+        .ok_or_else(|| error("internal", "unit context unavailable"))?
+        .launcher
+        .clone();
+    let saved = unit.clone();
+    tokio::task::spawn_blocking(move || step_exec::stop(&launcher, &saved))
+        .await
+        .map_err(|failure| error("internal", failure.to_string()))?
+        .map_err(step_error)?;
+    let saved = read(service, unit, &step.key)
+        .await?
+        .ok_or_else(|| error("internal", "runner step missing"))?;
+    transition(service, caller, &saved, "finished", Some(result.clone())).await?;
+    Ok(result)
+}
+async fn exec(
+    service: &Service,
+    caller: &VerifiedCaller,
+    invocation: &Invocation,
+    unit: &Unit,
+) -> Result<Value, ErrorRecord> {
+    let context = service
+        .units
+        .as_ref()
+        .ok_or_else(|| error("internal", "unit context unavailable"))?;
+    let key = option(invocation, "key").unwrap_or("agent");
+    let saved = read(service, unit, key).await?;
+    if let Some(saved) = &saved
+        && saved.phase == "finished"
+        && !flag(invocation, "again")
+    {
+        let result = saved
+            .result
+            .clone()
+            .ok_or_else(|| error("internal", "completed runner result missing"))?;
+        project(
+            service,
+            unit,
+            saved,
+            &result,
+            option(invocation, "last_message"),
+        )?;
+        return Ok(result);
+    }
+    let runtime_name = option(invocation, "runtime").unwrap_or(&unit.spec.runtime);
+    let runtime = context
+        .runtimes
+        .get(runtime_name)
+        .ok_or_else(|| {
+            error(
+                "runtime_not_installed",
+                "headless runtime adapter unavailable",
+            )
+        })?
+        .clone();
+    let framework = active_framework(service, unit)?;
+    let provider = option(invocation, "provider")
+        .map(String::from)
+        .or_else(|| {
+            unit.spec
+                .launch
+                .provider
+                .as_ref()
+                .and_then(|value| value["id"].as_str())
+                .map(String::from)
+        });
+    if provider.is_some() {
+        return Err(error(
+            "not_implemented",
+            "provider-step execution awaits the provider owner's native secret-injection API",
+        ));
+    }
+    let resumed = saved.as_ref().is_some_and(|step| step.phase != "finished");
+    let mut input = launch_input(unit, &framework, invocation, resumed)?;
+    let mut step = if let Some(saved) = saved.filter(|saved| saved.phase != "finished") {
+        if saved.runtime != runtime_name || saved.provider != provider {
+            return Err(error(
+                "exec_outside_runner",
+                "unfinished step runtime and provider are immutable",
+            ));
+        }
+        saved
+    } else {
+        let session = runtime
+            .allocate_session()
+            .map_err(|failure| error(&failure.code, failure.message))?
+            .unwrap_or_default();
+        begin(
+            service,
+            caller,
+            unit,
+            Intent {
+                key,
+                runtime: runtime_name,
+                provider,
+                session,
+                again: flag(invocation, "again"),
+            },
+        )
+        .await?
+    };
+    admit(caller, unit, &step, RunnerRoute::Exec { key })?;
+    if step.phase == "intent" || step.phase == "unfinished" {
+        step = transition(service, caller, &step, "running", None).await?;
+    }
+    if step
+        .execution
+        .as_ref()
+        .is_some_and(|execution| execution.stopped)
+    {
+        input.prompt = Some("Continue from your last completed step.".into());
+    }
+    input.unit_dir = context
+        .launcher
+        .paths
+        .home()
+        .join("units")
+        .join(&unit.name)
+        .join(&unit.launch_id)
+        .display()
+        .to_string();
+    if !step.session_id.is_empty() {
+        input.session_id = Some(step.session_id.clone());
+        if resumed {
+            input.resume_id = Some(step.session_id.clone());
+        }
+    }
+    if step
+        .execution
+        .as_ref()
+        .is_none_or(|execution| execution.stopped)
+    {
+        let configured = units::ConfiguredRuntime {
+            runtime: runtime.clone(),
+            limits: serde_json::to_value(&unit.spec.inputs)
+                .map_err(|failure| error("internal", failure.to_string()))?,
+        };
+        let plan = if input.resume_id.is_some() {
+            configured.resume(&input)
+        } else {
+            configured.launch(&input)
+        }
+        .map_err(|failure| error(&failure.code, failure.message))?;
+        step = stage(service, unit, &step, plan).await?;
+    }
+    let mut shutdown = service.stop.subscribe();
+    loop {
+        let saved = read(service, unit, key)
+            .await?
+            .ok_or_else(|| error("busy", "runner step disappeared"))?;
+        if saved.launch_id != unit.launch_id {
+            return Err(error("exec_outside_runner", "runner launch changed"));
+        }
+        step = saved;
+        if step.phase == "finished" {
+            return step
+                .result
+                .ok_or_else(|| error("internal", "runner result missing"));
+        }
+        let execution = step
+            .execution
+            .as_ref()
+            .ok_or_else(|| error("busy", "step spawn is pending reconciliation"))?;
+        if execution.stopped {
+            return Err(error(
+                "not_running",
+                "runner step was stopped; restart the runner to resume its session",
+            ));
+        }
+        let (stdout, exit) = step_exec::output(&step).map_err(step_error)?;
+        let mut last = String::new();
+        let mut denied = Vec::new();
+        for line in stdout.lines() {
+            if let Some(event) = runtime.parse_exec_line(line) {
+                if let Some(session) = event.session_id {
+                    if !step.session_id.is_empty() && step.session_id != session {
+                        return Err(error(
+                            "exec_outside_runner",
+                            "runtime reported a different native session",
+                        ));
+                    }
+                    if step.session_id.is_empty() || unit.session_id.is_none() {
+                        step = bind(service, caller, unit, &step, session).await?;
+                    }
+                }
+                if event.kind == "denied" {
+                    denied.push(event.text.clone());
+                }
+                if matches!(event.kind.as_str(), "message" | "done" | "error")
+                    && !event.text.is_empty()
+                {
+                    last = event.text;
+                }
+            }
+        }
+        if let Some(exit) = exit {
+            if step.session_id.is_empty() {
+                return Err(error(
+                    "busy",
+                    "runtime ended before native session evidence; the pending key remains fenced",
+                ));
+            }
+            let result = json!({"key":key,"runtime":step.runtime,"session_id":step.session_id,"exit":exit,"last_message":last,"denied":denied,"resumed":resumed});
+            let result = finish_execution(service, caller, unit, &step, result).await?;
+            project(
+                service,
+                unit,
+                &step,
+                &result,
+                option(invocation, "last_message"),
+            )?;
+            return Ok(result);
+        }
+        tokio::select! {_=tokio::time::sleep(Duration::from_millis(50))=>{},_=shutdown.changed()=>return Err(error("service_unavailable","service stopped; retry the same runner key to reconcile its native session"))}
+    }
+}
+pub(super) async fn dispatch(
+    service: &Service,
+    caller: &VerifiedCaller,
+    invocation: &Invocation,
+) -> DispatchResult {
+    let unit = unit(service, caller).await?;
+    if invocation.dry_run {
+        return Ok((
+            json!({"unit":unit.name,"dry_run":true,"command":invocation.command.wire()}),
+            None,
+        ));
+    }
+    let result = match invocation.command {
+        CommandId::Exec => exec(service, caller, invocation, &unit).await?,
+        CommandId::InternalFinish => finish(service, caller, invocation, &unit).await?,
+        CommandId::InternalRehydrate => rehydrate(service, caller, invocation, &unit).await?,
+        CommandId::InternalProviderExec => provider(service, caller, invocation, &unit).await?,
+        _ => return Err(ErrorRecord::not_implemented(invocation.command.wire())),
+    };
+    Ok((result, None))
+}
+
+async fn finish(
+    service: &Service,
+    caller: &VerifiedCaller,
+    invocation: &Invocation,
+    unit: &Unit,
+) -> Result<Value, ErrorRecord> {
+    if text(invocation, "unit") != unit.name
+        && text(invocation, "unit") != format!("{}:{}", unit.host, unit.name)
+    {
+        return Err(error(
+            "exec_outside_runner",
+            "finish target must be the caller's own runner",
+        ));
+    }
+    if let Some(saved) = read(service, unit, "_finish").await?
+        && saved.phase == "finished"
+    {
+        if saved.launch_id != unit.launch_id {
+            return Err(error(
+                "exec_outside_runner",
+                "finish belongs to a stale launch",
+            ));
+        }
+        return saved
+            .result
+            .ok_or_else(|| error("internal", "finish receipt missing"));
+    }
+    let directory = service
+        .units
+        .as_ref()
+        .ok_or_else(|| error("internal", "unit context unavailable"))?
+        .launcher
+        .paths
+        .home()
+        .join("units")
+        .join(&unit.name);
+    let mut bytes = Vec::new();
+    fs::File::open(directory.join("result.json"))
+        .and_then(|file| file.take(1024 * 1024 + 1).read_to_end(&mut bytes))
+        .map_err(|failure| error("invalid_value", failure.to_string()))?;
+    if bytes.len() > 1024 * 1024 {
+        return Err(error("content_too_large", "runner result exceeds 1 MiB"));
+    }
+    let result: Value = serde_json::from_slice(&bytes)
+        .map_err(|failure| error("invalid_value", failure.to_string()))?;
+    if !result.is_object()
+        || !matches!(
+            result["status"].as_str(),
+            Some("ok" | "done" | "failed" | "blocked")
+        )
+    {
+        return Err(error(
+            "invalid_value",
+            "runner result requires a recognized status",
+        ));
+    }
+    let mut step = match current(service, unit).await? {
+        Some(step) => step,
+        None => {
+            begin(
+                service,
+                caller,
+                unit,
+                Intent {
+                    key: "_finish",
+                    runtime: "runner",
+                    provider: None,
+                    session: String::new(),
+                    again: false,
+                },
+            )
+            .await?
+        }
+    };
+    admit(caller, unit, &step, RunnerRoute::Finish { key: &step.key })?;
+    if step.phase == "intent" || step.phase == "unfinished" {
+        step = transition(service, caller, &step, "running", None).await?;
+    }
+    let receipt = json!({"unit":unit.name,"finished":true,"result":result});
+    if step.execution.is_some() {
+        finish_execution(service, caller, unit, &step, receipt).await
+    } else {
+        transition(service, caller, &step, "finished", Some(receipt.clone())).await?;
+        Ok(receipt)
+    }
+}
+
+fn shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\"'\"'"))
+}
+fn command_plan(unit: &Unit, directory: &Path, argv: &[String]) -> Result<LaunchPlan, ErrorRecord> {
+    if argv.is_empty() {
+        return Err(error("invalid_value", "empty dependency command"));
+    }
+    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
+    if !Path::new(&shell).is_absolute() {
+        return Err(error(
+            "invalid_value",
+            "dependency login shell must be absolute",
+        ));
+    }
+    let command = format!(
+        "cd {} && exec {}",
+        shell_quote(&directory.display().to_string()),
+        argv.iter()
+            .map(|arg| shell_quote(arg))
+            .collect::<Vec<_>>()
+            .join(" ")
+    );
+    let mut env = unit.spec.launch.env.clone();
+    env.insert("AIRSHIP_UNIT".into(), unit.name.clone());
+    env.insert("AIRSHIP_LAUNCH".into(), unit.launch_id.clone());
+    Ok(LaunchPlan {
+        argv: vec![shell, "-l".into(), "-c".into(), command],
+        env,
+        files: BTreeMap::new(),
+        stdin: Some("/dev/null".into()),
+        session_id: None,
+        notes: Vec::new(),
+        secret_env: BTreeMap::new(),
+    })
+}
+async fn dependency(
+    service: &Service,
+    caller: &VerifiedCaller,
+    unit: &Unit,
+    key: &str,
+    directory: &Path,
+    argv: &[String],
+) -> Result<Value, ErrorRecord> {
+    if let Some(saved) = read(service, unit, key).await?
+        && saved.phase == "finished"
+    {
+        return saved
+            .result
+            .ok_or_else(|| error("internal", "dependency receipt missing"));
+    }
+    let mut step = begin(
+        service,
+        caller,
+        unit,
+        Intent {
+            key,
+            runtime: "dependency",
+            provider: None,
+            session: String::new(),
+            again: false,
+        },
+    )
+    .await?;
+    admit(caller, unit, &step, RunnerRoute::Dependency { key })?;
+    admit(caller, unit, &step, RunnerRoute::Rehydrate)?;
+    if step.phase == "intent" || step.phase == "unfinished" {
+        step = transition(service, caller, &step, "running", None).await?;
+    }
+    if step
+        .execution
+        .as_ref()
+        .is_none_or(|execution| execution.stopped)
+    {
+        step = stage(service, unit, &step, command_plan(unit, directory, argv)?).await?;
+    }
+    let until = tokio::time::Instant::now() + Duration::from_secs(900);
+    let mut shutdown = service.stop.subscribe();
+    loop {
+        step = read(service, unit, key)
+            .await?
+            .ok_or_else(|| error("busy", "dependency step disappeared"))?;
+        if step.launch_id != unit.launch_id {
+            return Err(error("exec_outside_runner", "dependency launch changed"));
+        }
+        if step
+            .execution
+            .as_ref()
+            .is_some_and(|execution| execution.stopped)
+        {
+            return Err(error("not_running", "dependency step was stopped"));
+        }
+        let (stdout, exit) = step_exec::output(&step).map_err(step_error)?;
+        if exit.is_some() || tokio::time::Instant::now() >= until {
+            if stdout.len() > 256 * 1024 {
+                return Err(error(
+                    "content_too_large",
+                    "dependency output exceeds 256 KiB",
+                ));
+            }
+            let result = json!({"key":key,"exit":exit.unwrap_or(124),"last_message":stdout,"timed_out":exit.is_none(),"argv":argv,"dir":directory});
+            return finish_execution(service, caller, unit, &step, result).await;
+        }
+        tokio::select! {_=tokio::time::sleep(Duration::from_millis(50))=>{},_=shutdown.changed()=>return Err(error("service_unavailable","service stopped; retry dependency reconciliation"))}
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Dependency {
+    directory: PathBuf,
+    argv: Vec<String>,
+}
+fn detectors(root: &Path, files: &[String]) -> Result<Vec<Dependency>, ErrorRecord> {
+    let mut chosen = BTreeMap::<PathBuf, (usize, Vec<String>)>::new();
+    for name in files {
+        let relative = Path::new(name);
+        if relative.is_absolute()
+            || relative
+                .components()
+                .any(|component| !matches!(component, std::path::Component::Normal(_)))
+        {
+            return Err(error(
+                "invalid_value",
+                "tracked dependency path escapes workspace",
+            ));
+        }
+        let directory = root.join(relative.parent().unwrap_or(Path::new("")));
+        let basename = relative
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default();
+        let (priority, argv): (usize, Vec<&str>) = match basename {
+            "pnpm-lock.yaml" => (0, vec!["pnpm", "install", "--frozen-lockfile"]),
+            "package-lock.json" => (1, vec!["npm", "ci"]),
+            "yarn.lock" => {
+                let berry = directory.join(".yarnrc.yml").exists()
+                    || fs::read_to_string(directory.join("package.json"))
+                        .ok()
+                        .and_then(|body| serde_json::from_str::<Value>(&body).ok())
+                        .is_some_and(|package| {
+                            package["packageManager"].as_str().is_some_and(|value| {
+                                value.starts_with("yarn@") && !value.starts_with("yarn@1.")
+                            })
+                        });
+                (
+                    2,
+                    vec![
+                        "yarn",
+                        "install",
+                        if berry {
+                            "--immutable"
+                        } else {
+                            "--frozen-lockfile"
+                        },
+                    ],
+                )
+            }
+            "bun.lock" | "bun.lockb" => (3, vec!["bun", "install", "--frozen-lockfile"]),
+            "uv.lock" => {
+                let workspace =
+                    fs::read_to_string(directory.join("pyproject.toml")).is_ok_and(|body| {
+                        body.lines()
+                            .any(|line| line.trim() == "[tool.uv.workspace]")
+                    });
+                (
+                    4,
+                    if workspace {
+                        vec!["uv", "sync", "--frozen", "--all-packages"]
+                    } else {
+                        vec!["uv", "sync", "--frozen"]
+                    },
+                )
+            }
+            "poetry.lock" => (5, vec!["poetry", "install", "--no-interaction", "--sync"]),
+            "Pipfile.lock" => (6, vec!["pipenv", "sync"]),
+            "Gemfile.lock" => (8, vec!["bundle", "install"]),
+            "composer.lock" => (9, vec!["composer", "install", "--no-interaction"]),
+            "mix.lock" => (10, vec!["mix", "deps.get"]),
+            "pubspec.lock" => (
+                11,
+                vec![
+                    if directory.join(".metadata").is_file() {
+                        "flutter"
+                    } else {
+                        "dart"
+                    },
+                    "pub",
+                    "get",
+                ],
+            ),
+            name if name.starts_with("requirements") && name.ends_with(".txt") => {
+                (7, vec!["python3", "-m", "venv", ".venv"])
+            }
+            _ => continue,
+        };
+        let real = directory
+            .canonicalize()
+            .map_err(|failure| error("invalid_value", failure.to_string()))?;
+        if !real.starts_with(root) {
+            return Err(error(
+                "invalid_value",
+                "dependency directory escapes workspace",
+            ));
+        }
+        let mut argv = argv.into_iter().map(String::from).collect::<Vec<_>>();
+        if priority == 7 {
+            let cfg = fs::read_to_string(directory.join(".venv/pyvenv.cfg")).unwrap_or_default();
+            let version = cfg
+                .lines()
+                .find_map(|line| line.strip_prefix("version = "))
+                .and_then(|version| {
+                    let mut parts = version.split('.');
+                    Some(format!("python{}.{}", parts.next()?, parts.next()?))
+                })
+                .unwrap_or_else(|| "python3".into());
+            argv = vec![
+                "/bin/sh".into(),
+                "-c".into(),
+                format!(
+                    "{} -m venv .venv && exec .venv/bin/pip install -r {}",
+                    shell_quote(&version),
+                    shell_quote(basename)
+                ),
+            ];
+        }
+        if chosen.get(&real).is_none_or(|(saved, _)| priority < *saved) {
+            chosen.insert(real, (priority, argv));
+        }
+    }
+    Ok(chosen
+        .into_iter()
+        .map(|(directory, (_, argv))| Dependency { directory, argv })
+        .collect())
+}
+async fn rehydrate(
+    service: &Service,
+    caller: &VerifiedCaller,
+    invocation: &Invocation,
+    unit: &Unit,
+) -> Result<Value, ErrorRecord> {
+    let requested = Path::new(text(invocation, "dir"));
+    let requested = if requested.is_absolute() {
+        requested.to_owned()
+    } else {
+        Path::new(&unit.spec.cwd).join(requested)
+    };
+    let root = requested
+        .canonicalize()
+        .map_err(|failure| error("invalid_value", failure.to_string()))?;
+    let cwd = Path::new(&unit.spec.cwd)
+        .canonicalize()
+        .map_err(|failure| error("invalid_value", failure.to_string()))?;
+    if root != cwd {
+        return Err(error(
+            "exec_outside_runner",
+            "rehydrate must target the runner's own workspace",
+        ));
+    }
+    let tracking = dependency(
+        service,
+        caller,
+        unit,
+        "dependency:tracked",
+        &root,
+        &["git".into(), "ls-files".into(), "-z".into()],
+    )
+    .await?;
+    let mut jobs = Vec::new();
+    let mut notes = Vec::new();
+    if tracking["exit"] != 0 {
+        return Ok(json!({"jobs":[],"notes":["tracked dependency discovery failed"],"ok":false}));
+    }
+    let files = tracking["last_message"]
+        .as_str()
+        .unwrap_or_default()
+        .split('\0')
+        .filter(|value| !value.is_empty())
+        .map(String::from)
+        .collect::<Vec<_>>();
+    let mut detected = detectors(&root, &files)?;
+    let framework = active_framework(service, unit)?;
+    let settings = &framework.document["move"]["rehydrate"];
+    if settings["mode"] == "off" {
+        return Ok(json!({"jobs":[],"notes":[],"ok":true}));
+    }
+    if settings["mode"] == "replace" {
+        detected.clear();
+    }
+    if let Some(extra) = settings["jobs"].as_array() {
+        for job in extra {
+            let directory = root.join(job["dir"].as_str().unwrap_or("."));
+            let directory = directory
+                .canonicalize()
+                .map_err(|failure| error("invalid_value", failure.to_string()))?;
+            if !directory.starts_with(&root) {
+                return Err(error(
+                    "framework_invalid",
+                    "dependency job escapes workspace",
+                ));
+            }
+            let argv = job["argv"]
+                .as_array()
+                .ok_or_else(|| error("framework_invalid", "dependency job requires argv"))?
+                .iter()
+                .map(|value| {
+                    value.as_str().map(String::from).ok_or_else(|| {
+                        error("framework_invalid", "dependency argv must be strings")
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            detected.push(Dependency { directory, argv });
+        }
+    }
+    if settings["exec"].is_string() || settings["exec"].is_object() {
+        notes.push("framework executable rehydration requires the move hook consumer".to_owned());
+    }
+    if root.join(".airship/rehydrate").exists() {
+        notes.push("repository rehydrate executable was skipped; trusted repository identity execution is unavailable in this runner route".to_owned());
+    }
+    if root.join("mise.toml").exists() || root.join(".tool-versions").exists() {
+        let argv=vec!["/bin/sh".into(),"-c".into(),"if command -v mise >/dev/null 2>&1; then exec mise install; elif command -v asdf >/dev/null 2>&1; then exec asdf install; fi".into()];
+        detected.insert(
+            0,
+            Dependency {
+                directory: root.clone(),
+                argv,
+            },
+        );
+    }
+    for (index, job) in detected.into_iter().enumerate() {
+        let argv = if matches!(job.argv.first().map(String::as_str), Some("pnpm" | "yarn")) {
+            let program = &job.argv[0];
+            let command = job
+                .argv
+                .iter()
+                .map(|arg| shell_quote(arg))
+                .collect::<Vec<_>>()
+                .join(" ");
+            vec![
+                "/bin/sh".into(),
+                "-c".into(),
+                format!(
+                    "if command -v {} >/dev/null 2>&1; then exec {}; else exec corepack {}; fi",
+                    shell_quote(program),
+                    command,
+                    command
+                ),
+            ]
+        } else {
+            job.argv
+        };
+        let key = format!("dependency:{index}");
+        let result = dependency(service, caller, unit, &key, &job.directory, &argv).await?;
+        jobs.push(json!({"id":key,"cmd":argv,"dir":job.directory,"ok":result["exit"]==0,"last_line":result["last_message"].as_str().unwrap_or_default().lines().last().unwrap_or_default()}));
+    }
+    Ok(json!({"ok":jobs.iter().all(|job|job["ok"]==true),"jobs":jobs,"notes":notes}))
+}
+async fn provider(
+    service: &Service,
+    caller: &VerifiedCaller,
+    invocation: &Invocation,
+    unit: &Unit,
+) -> Result<Value, ErrorRecord> {
+    let key = option(invocation, "key").ok_or_else(|| {
+        error(
+            "exec_outside_runner",
+            "provider execution requires its saved unfinished step key",
+        )
+    })?;
+    let step = read(service, unit, key)
+        .await?
+        .ok_or_else(|| error("exec_outside_runner", "provider step is not recorded"))?;
+    let id = option(invocation, "id").unwrap_or_default();
+    admit(
+        caller,
+        unit,
+        &step,
+        RunnerRoute::ProviderStep { key, provider: id },
+    )?;
+    Err(error(
+        "not_implemented",
+        "provider-step execution awaits the provider owner's native secret-injection API; credentials cannot be read or passed to arbitrary argv",
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn dependency_detection_keeps_frozen_precedence_and_workspace_scope()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = std::env::temp_dir().join(format!(
+            "airship-dependency-{}",
+            engine_units::new_launch_id()?
+        ));
+        fs::create_dir(&root)?;
+        let result = (|| {
+            fs::create_dir(root.join("web"))?;
+            fs::create_dir(root.join("api"))?;
+            fs::write(
+                root.join("api/pyproject.toml"),
+                "[tool.uv.workspace]\nmembers=[]\n",
+            )?;
+            let files = [
+                "web/package-lock.json",
+                "web/pnpm-lock.yaml",
+                "api/uv.lock",
+                "Cargo.lock",
+            ]
+            .map(String::from);
+            let jobs =
+                detectors(&root, &files).map_err(|failure| io::Error::other(failure.message))?;
+            assert_eq!(jobs.len(), 2);
+            assert!(
+                jobs.iter()
+                    .any(|job| job.argv == ["pnpm", "install", "--frozen-lockfile"])
+            );
+            assert!(
+                jobs.iter()
+                    .any(|job| job.argv == ["uv", "sync", "--frozen", "--all-packages"])
+            );
+            assert!(detectors(&root, &["../outside/package-lock.json".into()]).is_err());
+            std::os::unix::fs::symlink(std::env::temp_dir(), root.join("outside"))?;
+            assert!(detectors(&root, &["outside/package-lock.json".into()]).is_err());
+            Ok::<_, Box<dyn std::error::Error>>(())
+        })();
+        fs::remove_dir_all(root)?;
+        result
+    }
+    #[test]
+    fn shell_arguments_keep_reserved_characters_literal() {
+        assert_eq!(shell_quote("plain"), "'plain'");
+        assert_eq!(shell_quote("a'$(command)"), "'a'\"'\"'$(command)'");
+    }
+}

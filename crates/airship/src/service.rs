@@ -10,6 +10,7 @@ pub(crate) mod install;
 mod moves;
 mod observations;
 mod repo_cmds;
+mod runners;
 mod runtime_cmds;
 mod server_cmds;
 mod session_cmds;
@@ -1283,13 +1284,21 @@ async fn dispatch_secret(
     }
     if matches!(
         invocation.command,
+        CommandId::Exec
+            | CommandId::InternalFinish
+            | CommandId::InternalRehydrate
+            | CommandId::InternalProviderExec
+    ) {
+        return runners::dispatch(service, caller, invocation).await;
+    }
+    if matches!(
+        invocation.command,
         CommandId::ProvidersKey
             | CommandId::ProvidersLs
             | CommandId::ProvidersModels
             | CommandId::ProvidersAdd
             | CommandId::ProvidersRm
             | CommandId::ProvidersTest
-            | CommandId::InternalProviderExec
     ) {
         return runtime_cmds::providers(service, caller, invocation, key, secret_input).await;
     }
