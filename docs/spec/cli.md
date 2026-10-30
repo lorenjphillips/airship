@@ -157,11 +157,11 @@ Each code belongs to exactly one kind. Tests assert the mapping.
 | Kind | Codes |
 |---|---|
 | `usage` | `bad_args`, `confirmation_required`, `operator_flag_required`, `as_required`, `invalid_effort`, `invalid_ctx_limit`, `invalid_name`, `invalid_ref`, `reserved_name`, `field_too_long`, `no_tty`, `unknown_key`, `invalid_value`, `role_requires_reparent`, `stub_disabled`, `config_invalid`, `config_version`, `upload_source_missing`, `invalid_provider`, `attachment_source_missing`, `attachment_type_unsupported`, `attachment_range_invalid`, `attachment_changed` |
-| `not_found` | `operation_not_found`, `unit_not_found`, `host_not_found`, `pane_not_found`, `decision_not_found`, `move_not_found`, `history_not_found`, `role_not_found`, `tier_not_found`, `runtime_not_installed`, `provider_not_found`, `queue_message_not_found` |
-| `not_ready` | `busy`, `dialog_open`, `draft_in_input`, `not_running`, `not_submitted`, `starting`, `refreshing`, `unit_moving`, `decision_moving`, `idle_timeout`, `blocked_wait`, `move_cancelled`, `dialog_changed`, `dialog_closed`, `dialog_unconfirmed`, `dialog_unanswerable`, `timeout`, `not_answered`, `sign_in_changed`, `queue_changed`, `queue_delivering`, `interrupt_timeout`, `decision_delivery_unknown`, `decision_not_unknown`, `service_stopping`, `queue_full`, `cursor_expired`, `resync_required`, `store_busy` |
-| `refused` | `operator_only`, `lane_cannot_ask`, `ask_cap`, `ask_cap_host`, `answer_forgery`, `outbox_full`, `not_managed`, `not_adoptable`, `permissions_exceed_host`, `needs_unattended`, `requirement_missing`, `role_refused`, `role_not_accepted`, `preflight_failed`, `single_host`, `past_freeze`, `nested_attach`, `protected_key`, `not_controller`, `version_skew`, `runtime_logged_out`, `exec_outside_runner`, `already_exists`, `worktree_in_use`, `already_answered`, `no_refresh_cap`, `host_has_units`, `units_running`, `upload_too_large`, `sign_in_unsupported`, `provider_unsupported`, `provider_key_missing`, `provider_secret_unavailable`, `provider_in_use`, `provider_request_failed`, `provider_unavailable`, `interrupt_unsupported`, `attachment_too_large`, `attachment_upload_failed`, `attachments_unsupported`, `attachment_images_unsupported`, `mobile_unauthorized`, `mobile_request_refused`, `mobile_token_invalid`, `caller_unverified`, `delegation_invalid`, `idempotency_conflict`, `migration_required`, `migration_blocked`, `store_version`, `hook_interpreter_missing`, `content_too_large` |
+| `not_found` | `unit_not_found`, `host_not_found`, `pane_not_found`, `decision_not_found`, `move_not_found`, `history_not_found`, `role_not_found`, `tier_not_found`, `runtime_not_installed`, `provider_not_found`, `queue_message_not_found` |
+| `not_ready` | `busy`, `dialog_open`, `draft_in_input`, `not_running`, `not_submitted`, `starting`, `refreshing`, `unit_moving`, `decision_moving`, `idle_timeout`, `blocked_wait`, `move_cancelled`, `dialog_changed`, `dialog_closed`, `dialog_unconfirmed`, `dialog_unanswerable`, `timeout`, `not_answered`, `sign_in_changed`, `queue_changed`, `queue_delivering`, `interrupt_timeout`, `decision_delivery_unknown`, `decision_not_unknown` |
+| `refused` | `operator_only`, `lane_cannot_ask`, `ask_cap`, `ask_cap_host`, `answer_forgery`, `outbox_full`, `not_managed`, `not_adoptable`, `permissions_exceed_host`, `needs_unattended`, `requirement_missing`, `role_refused`, `role_not_accepted`, `preflight_failed`, `single_host`, `past_freeze`, `nested_attach`, `protected_key`, `not_controller`, `version_skew`, `runtime_logged_out`, `exec_outside_runner`, `already_exists`, `worktree_in_use`, `already_answered`, `no_refresh_cap`, `host_has_units`, `units_running`, `upload_too_large`, `sign_in_unsupported`, `provider_unsupported`, `provider_key_missing`, `provider_secret_unavailable`, `provider_in_use`, `provider_request_failed`, `provider_unavailable`, `interrupt_unsupported`, `attachment_too_large`, `attachment_upload_failed`, `attachments_unsupported`, `attachment_images_unsupported`, `mobile_unauthorized`, `mobile_request_refused`, `mobile_token_invalid` |
 | `no_capacity` | `no_capacity` |
-| `unreachable` | `unreachable`, `mobile_outcome_unknown`, `service_unavailable`, `operation_outcome_unknown` |
+| `unreachable` | `unreachable`, `mobile_outcome_unknown` |
 | `partial` | `partial`, `stale_hosts` |
 | `ambiguous` | `ambiguous` |
 | `rolled_back` | `move_rolled_back` |
@@ -174,6 +174,15 @@ Each code belongs to exactly one kind. Tests assert the mapping.
 Warning codes (in `warnings[]`; never change the exit code): `framework_missing`, `framework_invalid`, `framework_incompatible`, `framework_changed`, `repo_overlay_unpinned`, `model_unverified`, `effort_clamped`, `permissions_degraded` `hooks_unavailable`, `session_missing`, `adoption_remain_on_exit`, `adoption_wrapper`, `policy_stale`, `config_stale`, `as_ignored`, `unknown_config_key`.
 
 Exit 14 means the framework itself is broken. A configured framework that is missing, invalid or incompatible exits 14 only on commands that need it (`lane <role>`, `--tier`, `framework use`); everywhere else airship runs with `none` semantics and adds a `framework_missing`/`framework_invalid`/`framework_incompatible` warning (`frameworks.md` §10). A hook crash or bad output exits 14 `framework_hook_failed`; `framework validate` with fails exits 14 `framework_checks_failed`. Under a deliberately chosen `none` nothing is broken: `lane <role>` exits 4 `role_not_found` and `--tier` exits 4 `tier_not_found`, each with a hint. A role hook that deliberately refuses exits 6 `role_refused` with the hook's own code in `details.framework_code`.
+
+Native service additions. The native registry also contains these codes, each in exactly one kind. The frozen Python reference does not emit them; the native catalog owns their triggers (service.md, testing.md):
+
+| Kind | Native codes |
+|---|---|
+| `not_found` | `operation_not_found` |
+| `not_ready` | `service_stopping`, `queue_full`, `cursor_expired`, `resync_required`, `store_busy` |
+| `refused` | `caller_unverified`, `delegation_invalid`, `idempotency_conflict`, `migration_required`, `migration_blocked`, `store_version`, `hook_interpreter_missing`, `content_too_large` |
+| `unreachable` | `service_unavailable`, `operation_outcome_unknown` |
 
 ### 3.3 Move outcomes
 

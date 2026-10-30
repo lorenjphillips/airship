@@ -501,3 +501,188 @@ New files:
 4. **Integration.** The E2E gate in `testing.md`, run under the `default` and `none` frameworks, a custom framework, and with `frameworks/default` deleted.
 
 **Port, don't rewrite**, for anything marked port: the screen parsers, `codex_window` math, `proc_*`, the decision and relay code, the refresh state machine, the move export/import cores and the resume prompt sentences. Changing behaviour there means changing a test first.
+
+## 8. Legacy package layout and public interfaces
+
+The frozen Python reference keeps the module interfaces below until its removal in Wave 5. `tests/test_contract.py` checks them against that reference. They are not native interfaces; `service.md` and `00-architecture.md` §7 own the native boundaries.
+
+
+Layers (a module may import only from its own layer or lower ones):
+
+```
+L0 basics     errors paths util store model context
+L1 env        config inventory transport host/*
+L2 adapters   runtimes/*            (never import core, framework, moves)
+L3 repo       repo/*
+L4 framework  framework/*           (never import core or moves)
+L5 services   core/*  moves/*       (moves imports core; core reaches moves only through
+                                     moves.api, imported lazily)
+L6 install    install/*
+L7 cli        cli/*
+```
+
+Library modules never print and never call `sys.exit`. They return values or raise
+`AirshipError`. Only `cli/main.py` writes envelopes and exit codes. Every command handler has
+the signature `def cmd_<x>(ctx: Ctx, a: argparse.Namespace) -> dict` (the dict becomes `data`).
+
+```
+airship/
+  __init__.py          VERSION, SCHEMA = "airship/v1", FRAMEWORK_API = 1, MOVE_API = 1
+  __main__.py          sys.exit(cli.main.main())
+```
+
+### L0 basics
+| Module | Public interface |
+|---|---|
+| `errors.py` | `EXIT: dict[str,int]`; `class AirshipError(kind, message, *, code=None, hint=None, details=None)` with `.exit_code`, `.to_json()`; helpers `usage() not_found() not_ready() refused() no_capacity() unreachable() ambiguous() internal() confirmation_required()` |
+| `paths.py` | `home() config_file() host_file() mobile_token_file() state_dir() start_counter() unit_dir(name) decisions_dir() history_dir() moves_dir() logs_dir() frameworks_dir() builtin_frameworks_dir() worktrees_dir() uploads_dir() mirrors_dir() repos_index() events_file() audit_file() bin_wrapper() zipapp() self_argv() ensure_layout()` |
+| `util.py` | `Proc(rc,out,err)`; `run(argv,*,timeout,input,env,cwd)`, `run_to(argv,path)`, `spawn_detached(argv,log_path)`, `now()`, `sleep(s)`, `log(msg)`, `one_line`, `safe_name`, `parse_tokens("350k"\|"70%")`, `iso_epoch`, `ago`, `version_tuple`, `sha256_file`, `path_digest` (content + mode, or `link:`), `tail_text` |
+| `secrets.py` | `validate_id`, `get`, `set_`, `remove`, `available`, `redact`: host-local Keychain/file credentials; values never enter argv or diagnostics |
+| `store.py` | `read_json(path, default)`, `write_json(path, data)` (fsync'd), `locked(path)` ctx manager, `update_json(path, fn)` (locked read-modify-write), `append_jsonl(path, obj)`; `sqlite_index(path)` (private transactional derived index, bounded writer wait) |
+| `model.py` | dataclasses shared by every module (each with `to_json/from_json`): `Caps`, `ROLE_PRESETS`, `PaneRow`, `Unit`, `UnitSpec`, `LaunchSpec`, `LaunchPlan`, `PaneView`, `Observation`, `Blocked`, `Activity`, `Decision`, `HistoryRecord`, `Check`, `Report`, `Capacity`, `Caller`, `HostConfig`, `Envelope`; constants `ROLES`, `ACTIVITIES`, `PERMISSION_MODES = ("ask","auto","unattended")` |
+| `context.py` | `Ctx(cfg, host_id, json, dry_run, forwarded, emit)` with cached `caller`, `fw`, `host` |
+
+### L1 environment
+| Module | Public interface |
+|---|---|
+| `config.py` | `Config`; `load(path=None)` (missing → implicit single host `local`), `save`, `validate(raw) -> list[str]`, `get(cfg,key)`, `set_(cfg,key,value)`, `unset`; `cmd_config_get/set/unset` |
+| `inventory.py` | `self_id()`, `hosts(cfg)`, `get(cfg, ref)` (id, label or ssh alias), `parse_target(s, cfg, default_host)`, `is_local(cfg, host_id)`, `host_doc(cfg, host_id)` |
+| `transport.py` | `call(cfg, host, argv, *, timeout, input) -> Envelope` (local = in-process `cli.main.dispatch`), `stream(…, on_event, input, cancel)` (a queue keeps remote stdin open for control lines; a cancellation event reaps the stream), `fanout(cfg, hosts, argv) -> dict[str, Envelope]`, `pipe(cfg, src, src_argv, dst, dst_argv)`, `ssh_argv(cfg, host, argv, *, tty)`, `ping(cfg, host)`, `classify(result) -> ok\|refused\|failed\|unknown` |
+| `host/tmux.py` | `Server` (the airship socket; full API: `running ensure panes pane has_session new_session respawn kill_session kill_pane rename_session set_tags set_window_opts capture send_text send_key display start_command environment attach_argv`); `ForeignServer` (read-only: `list-panes`, `capture-pane`, `display-message -p`, `show-options -pqv`); `AdoptedPane` (write handle for one adopted pane); `managed()`, `watched() -> list[ForeignServer]`, `resolve_socket(name_or_path)`, `version()`; every call passes `-L` or `-S` |
+| `host/_context.py` | Internal bounded probe and detached job helpers in the existing managed server context; in-memory stdout capture, no panes or server creation |
+| `host/server.py` | `ensure()`, `rehost(owner)`, `status() -> dict` (socket, pid, `hosted_by`, `rehost_pending`); launchd / systemd / cli hosting; server options set once after start |
+| `host/procs.py` | `proc_table()`, `proc_tree(root, procs)`, `ancestors(pid, procs)`, `proc_cwds(pids)`, `open_files(pids, match)`, `listening_ports(pids)`, `kill_pids(pids, grace)`, `pid_alive(pid)`, `arg_value(args, *flags)` (macOS `lsof`, Linux `/proc`) |
+| `host/filewatch.py` | `FileWatch`: kqueue/inotify growth notifications, stdin EOF and bounded fallback waits |
+| `host/platform.py` | `os_name()`, `setup_env(cfg)`, `base_path(extra)`, `metrics()`, `mem_free_pct()`, `disk_free_gb(path)`, `case_insensitive(path)`, `login_shell()`, `shell_command(cmd, login=True)`, `python_status() -> Check`, `power_status(*, login=False) -> dict` (macOS power, battery, FileVault and optional automatic-login facts; unreadable values are `None`, other OSes return `{}`) |
+| `host/scheduler.py` | `backend()`, `install(argv_by_period) -> list[str]`, `uninstall() -> list[str]`, `status()` |
+
+### L2 runtime adapters (contract in `runtimes.md`)
+| Module | Public interface |
+|---|---|
+| `runtimes/__init__.py` | `get(name) -> Runtime`, `names(include_stub=False)` (`["claude","codex"]`), `detect(args) -> str\|None`; `cmd_runtimes_ls` |
+| `runtimes/setup.py` | Runtime-specific setup steps and credential-free remote health probe |
+| `runtimes/base.py` | `RuntimeCaps(hooks, session_id_at_launch, refresh_mode, exec_mode, idle_resume, roster_source, interrupt=False)`, `ToolCheck`, `ModelInfo`, `LaunchSpec`, `LaunchPlan`, `Observation`, `Blocked`, `SessionRef` (including preflight carry warnings), `ExecEvent`, `Unsupported`, `undo_import(item)` (reverse imported metadata); the `Runtime` Protocol exactly as listed in `runtimes.md` §2 (`check detect probe roster commands context_window observed_window efforts permission_argv launch resume parse_exec_line session_id transcript transcript_source transcript_parser hook_settings normalize_hook hook_response observe blocked dialog_key idle_reason ready_for_input ctx_tokens refresh_text clear_text send submitted interrupt session_ref session_quiescent export_session import_session carry_strategy verify_resumed verify_session_files last_step parse_observed blocking_screens`) |
+| `runtimes/commands.py` | bounded metadata control exchange, frontmatter hints and 30-second host-local command cache; no user turns |
+| `runtimes/claude/commands.py` | SDK initialization command metadata plus local source annotations |
+| `runtimes/codex/commands.py` | native `skills/list`, TUI built-ins and legacy prompt metadata |
+| `runtimes/usage.py` | private runtime-neutral usage normalization and incremental JSONL input |
+| `runtimes/claude/usage.py` | local transcript token accounting and sanitized statusline quota observations |
+| `runtimes/claude/statusline.py` | per-unit quota collection and user statusline chaining |
+| `runtimes/codex/usage.py` | local rollout limits and session token totals |
+| `runtimes/transcript.py` | `Parser`, `Reader`, `bounded`: shared incremental JSONL and normalized event mechanics; runtime parsers live in each runtime subpackage |
+| `runtimes/screen.py` | pure parsers: `undimmed input_draft last_line busy_hint question_tail options` |
+| `runtimes/caps.py` | per-CLI-version capability probes, cached in `state/caps.json` |
+| `runtimes/claude/` | `adapter.py` (`Claude`), `dialogs.py` (screen strings), `roster.py` (alias/settings/observed/config sources), `session.py` (`project_key pid_session transcript ctx_tokens last_assistant_text trust_folder settings_for` + hook payload mapping) |
+| `runtimes/codex/` | `adapter.py` (`Codex`, `size_window`), `dialogs.py`, `roster.py` (`codex debug models` → `models_cache.json`), `providers.py` (custom provider config overrides), `session.py` (`select is_rollout open_rollouts rollout_path ctx_tokens turn last_step`) |
+| `runtimes/stub/` | `adapter.py` (honours every flag and hook; directives in `runtimes.md` §15), `tui.py` (`airship _stub-tui`; `--emulate claude\|codex` is the fake CLI the test harness puts on PATH) |
+
+Core never branches on a runtime name: anything that differs per runtime is an adapter method or
+a `RuntimeCaps` flag.
+
+### L3 repo
+| Module | Public interface |
+|---|---|
+| `repo/git.py` | `git(root, *args)`, `out(root, *args)`, `z(root, *args)` (NUL-split), with `GIT_TERMINAL_PROMPT=0` |
+| `repo/identity.py` | `identity(root) -> {roots[], remotes{}, upstream_remote, default_branch, name}`, `normalize_url(url)`, `default_branch(repo)` (from `refs/remotes/<r>/HEAD`, never a literal) |
+| `repo/checkout.py` | `register(root)` (writes `repos.json`), `resolve(ctx, ident) -> path\|None` (config → index → same home-relative path → mirror), `ensure_mirror(ctx, ident, bundle=None)`, `can_reach(url)` (cached `ls-remote` probe), `branch_holder(repo, branch)` |
+| `repo/worktree.py` | cwd strategies `caller \| repo \| worktree \| none`: `prepare(ctx, strategy, opts) -> (cwd, owns)`; owned worktrees under `worktrees/<repo>/<unit>`; `remove_if_unchanged(path, digest)` |
+
+### L4 framework (contract in `frameworks.md`)
+| Module | Public interface |
+|---|---|
+| `framework/model.py` | `Framework`, `RoleDef`, `TierTable`, `RefreshPolicy`, `TickCheck`, `StatusHook`, `MoveHooks`, `SkillDef`, provenance |
+| `framework/loader.py` | `load(cfg, repo=None) -> Framework` (search path, `extends`, config overrides, repo overlay, merge rules; missing/invalid → `none` + warning), `identity(fw)`, `extract_builtins()`, `validate(path, deep, strict) -> Report`, `describe(fw, cfg) -> dict`, `new(name, extends, blocks)`, `eject(name, to)`, `sync(cfg, host)`; `cmd_framework_*` |
+| `framework/exec.py` | `call(fw, entry, hook, input, *, timeout) -> dict` (JSON in/out, `.py` via `sys.executable`, process group killed on timeout, stderr → `framework.log`, failure policy per hook) |
+| `framework/render.py` | `render(template, ctx) -> str` (`{{a.b}}`, `#if/#unless/#each`; strict) |
+| `framework/roles.py` | `compile_role(ctx, role, ref, flags) -> UnitSpec` (runs `role.resolve`); `cmd_lane`, `cmd_role_ls` |
+| `framework/tiers.py` | `effort_for(fw, tier, runtime)`; `cmd_tiers_ls` |
+
+### L5 services: core
+| Module | Public interface |
+|---|---|
+| `core/state.py` | `get(name)`, `update(name, **kw)`, `mutate(name, fn)`, `delete`, `rename`, `names()`; `lease(name, move_id, role, phase)`, `release_lease(name)`, `leased(name) -> dict\|None` |
+| `core/units.py` | `list_units(role=None, poll=None)`, `find(name)`, `start(ctx, spec, *, resume, prompt, allow_shared_worktree=None) -> Unit` (the single launch path; the CLI start handler passes its explicit shared-worktree override, while internal callers keep workspace semantics; also used by restart, history resume, adopt reparent and move resume/rollback as `start(ctx, spec, resume=sid, prompt=…)`), `stop`, `restart`, `close`, `rename`, `set_auto`, `wait_until`, `peek`, `show`, `refuse_if_moving(u)`; `cmd_start cmd_stop cmd_restart cmd_close cmd_rename cmd_auto cmd_show cmd_peek cmd_wait cmd_attach cmd_lane_run cmd_set` |
+| `core/usage.py` | `host_usage(ctx)`, `cmd_usage`: local snapshots and retained session token totals |
+| `core/search.py` | `cmd_search`: bounded derived transcript index, immutable result snapshots and multi-host keyset pagination |
+| `core/transcript.py` | `cmd_transcript`: session-scoped pagination, full events and read-only incremental following |
+| `core/oneshot.py` | `airship exec`: headless agent step for runners (`--key` resumable, host permission policy applied, records `exec.json`, denials); `cmd_exec` |
+| `core/adopt.py` | `adopt(ctx, pane_ref, *, name, role, mode, wait, force) -> Unit` (in-place or reparent), `release(ctx, name)`; `cmd_adopt cmd_release` |
+| `core/others.py` | `other_rows(poll) -> list[dict]` (non-unit panes on the airship server and watched servers; capture budget) |
+| `core/history.py` | `records()`, `get(id)`, `archive(u, …)`, `close(u, …)`, `sweep(units)`, `resume(ctx, id)`, `forget(id)`; `cmd_history_* cmd_reap` |
+| `core/activity.py` | `Poll.take()` (one process table + pane list + memoized screens per invocation), `Poll.view(row) -> PaneView`, `unit_activity(u, pv, st, asks) -> (Activity, Observation)`, `pane_activity(pv)` |
+| `core/status.py` | `host_status(ctx, brief=False)`, `status(ctx, hosts)`, `watch(ctx, hosts, interval)`, `unit_json(u, act, obs)`; `cmd_status cmd_ls` |
+| `core/placement.py` | `capacity(ctx, host) -> Capacity`, `fits(cap, role, weight)`, `place(ctx, role, weight, *, want, prefer, need_tags)`, `reserve(…)`/`release_reservation(…)`, `plan_evacuation(units, caps, src, cfg)` (pure) |
+| `core/policy.py` | caller identity and rules: `caller() -> Caller` (pane option, then process ancestry, then `AIRSHIP_UNIT`, then forwarded `AIRSHIP_CALLER`, else external; `cli.md` §4.1), `require_operator(ctx, flag)`, `asker_for(ctx, as_label)`, `forbid_forgery(text)`, `audit(ctx, command, args, result)`; `cmd_whoami` |
+| `core/permissions.py` | `effective_mode(host, unit_request)`, `resolve_launch(host, unit_request, allow, access=None)` (resolved mode and role narrowing), `confirm_phrase(mode, host)`, `change(ctx, host, mode, confirm, apply)`, `plan_apply(units, from_, to, apply)`, `drift(cfg, host_doc)`; `cmd_host_permissions` (the `host permissions` read; `host set` calls `change`) |
+| `core/providers.py` | provider metadata commands, explicit model discovery, host key availability and the internal execution helper |
+| `core/commands.py` | `cmd_commands(ctx, a)`: host-local unit command catalog; delegates discovery to its adapter |
+| `core/models.py` | `resolve(ctx, role, runtime, flags) -> {model, effort, ctx_window, ctx_limit, sources}`, `validate_effort`, `parse_ctx_limit`, `roster(ctx, runtime, refresh)`; `cmd_models_ls cmd_models_defaults cmd_models_use cmd_models_ctx` |
+| `core/decisions.py` | `ask(ctx, question, rec, options, context, as_label)`, `open_()`, `get(id)`, `answer(ctx, id, text, accept, choose, operator)`, `accept_all`, `answer_message(d)` (`[answer <id>] Q: … — A: …`), `pending_answers(unit)`, `mark_delivered`, `park(unit, move_id)`, `unpark(ids)`, `install_parked(files)`, `wait(id, timeout)`; `cmd_ask cmd_answer cmd_decisions_ls cmd_decisions_get cmd_decisions_resolve` |
+| `core/delivery.py` | `ready(u, pv) -> ""\|reason` (the only gate before typing, in order: running, not moving, not refreshing, no dialog, not busy, no undimmed draft; `runtimes.md` §7), `claim(unit)`/`revert`, `send(ctx, name, text, queue, *, draft=False, attachments=None)`, `deliver_answers(name, ds)`, `flush_outbox(name)`; `cmd_send cmd_dialog cmd_interrupt` |
+| `core/queue.py` | `cmd_queue`: revision-checked list/edit/cancel/reorder of the outbox, sharing delivery’s unit lock; pending, delivering, delivered and unknown outcomes |
+| `core/hooks.py` | `handle(runtime, event, payload) -> dict\|None`; `cmd_hook` (no envelope, exit 0) |
+| `core/refresh.py` | `on_session_start(name, payload)`, `on_stop(name, payload)`, `request(ctx, name)`, `clear_watch(name)`, `busy(name)`; built-in handoff/resume text; `cmd_refresh cmd__clear` |
+| `core/tick.py` | `tick(ctx, fast=False, dry=False) -> list[dict]`; `cmd_tick` |
+| `core/attachments.py` | controller staging, bounded typed host references, runtime capability checks and native transcript receipt joins |
+| `core/uploads.py` | `upload(cfg, host, files, dry_run)` (local host: absolute inputs, nothing copied; remote: one tar stream to `_upload`), `pack(sources, names)`, `receive(stream)` (safe extract into a new `uploads/<stamp>-<hex>/`), `sweep(now)` (7-day retention); `cmd_upload cmd__upload` |
+| `core/notify.py` | `emit(kind, title, body, *, unit, host, fingerprint, quiet)` (dedupe → `events.jsonl` → desktop → `notify.command`) |
+
+### L5 services: moves (detail in `moves.md`)
+| Module | Public interface |
+|---|---|
+| `moves/api.py` | the only surface core imports (lazily): `unit_move_fields(name)`, `on_tick(ctx)`, `host_moves(ctx)` |
+| `moves/records.py` | src/dst state machines, `transition(rec, to)` (raises on illegal edges), per-move flock, driver lease, `events.jsonl` |
+| `moves/checks.py` | pure check functions over facts, the check catalogue, verdict, human render |
+| `moves/facts.py` | `source_facts`, `dest_facts` (cached tool/login facts), "have" tips |
+| `moves/workspace.py` | classify (`git-owned git-sole git-shared dir none`), snapshot, land, branch rules, verify, release/abort hashing + salvage |
+| `moves/carry.py` | ignored-file selection, `SKIP`, caps, tar build/extract (`filter="data"`), symlink remap, case-collision probe |
+| `moves/deps.py` | `DETECTORS`, mirror rule, toolchain/direnv, login-shell runner; also backs `airship _rehydrate` |
+| `moves/freeze.py` | process classification, `IRREVERSIBLE`, blockers, strays, containers, ports, kill + confirm dead |
+| `moves/hostops.py` | `_move <op>` handlers: lock → load → idempotency check → act → transition; detached job runner |
+| `moves/driver.py` | stateless driver loop over the resume decision table, transport retry, lease, detach; `cmd_move` and `move` subcommands |
+| `moves/stream.py` | `send`/`recv` tar stream over `transport.pipe` (fake in tests) |
+| `moves/prompt.py` | resume and rollback prompts, `map_path` |
+| `moves/evacuate.py` | evacuation plan (pure) + reserve + parallel drivers + exit rollup; `cmd_evacuate` |
+| `moves/gc.py` | tick duties: auto-resume orphaned drivers, pre-fence self-heal, reservation TTL, retention |
+
+### L6 install
+| Module | Public interface |
+|---|---|
+| `install/init.py` | `init(ctx, framework, permissions, confirm)`: layout, built-ins, scheduler, tmux service, config; returns every file written outside the home |
+| `install/doctor.py` | `doctor(ctx, mesh, canary, repair) -> Report` |
+| `install/uninstall.py` | `uninstall(ctx, keep_data)` |
+| `install/host_setup.py` | `setup_prompt`, `preflight`, `propose`, `approve`; read-only setup brief and unregistered checks, typed decision, operator add/deploy and health answer |
+| `install/hosts.py` | `add`, `ls`, `show`, `check`, `deploy` (find remote Python ≥3.12, copy zipapp, write wrapper and `host.json`, remote `init --host-mode`), `set_`, `rm` |
+| `install/terminfo.py` | private bundled terminfo compilation, user-level publication and ownership recording |
+| `install/skill.py` | `install(ctx, target)` (`claude`, `codex`, `print`) |
+| `install/tour.py` | `tour(ctx, runtime="stub")`: throwaway orchestrator + lane + decision + answer, then cleanup |
+
+### L7 cli (detail in `cli.md`)
+| Module | Public interface |
+|---|---|
+| `cli/catalog.py` | `CommandSpec(path, summary, args, handler, effects, agent_safe, scope, streaming, envelope, output_schema, exits, internal)`, `COMMANDS`, `build_parser()`, `find(path)`, `to_json(ctx)`; `cmd_commands cmd_help cmd_schema` |
+| `cli/main.py` | `main(argv) -> int`, `dispatch(argv, ctx_overrides) -> Envelope`; `cmd_version` |
+| `cli/envelope.py` | `ok(command, host, data, warnings)`, `fail(command, host, err)`, `event(command, host, ev)`, `write(env, json_mode, renderer)` |
+| `cli/text.py` | `RENDERERS` (text mode: results to stdout; progress, warnings and errors to stderr; `cli.md` §1.3) |
+| `cli/guide.py` | `render(ctx, for_, fmt)` (`md \| skill \| agents-md`); `cmd_guide` |
+| `cli/mobile.py` | `cmd_mobile_serve(ctx, a)`; foreground loopback HTTP adapter with an injectable private bounded CLI runner (§3.7) |
+
+### Data and repo-level files
+```
+airship/data/schemas/*.json        envelope, status, unit, other, decision, history, move report,
+                                   manifest, config, host, framework
+airship/data/guide.md.tmpl         rendered by `guide` with live hosts, roles, tiers
+airship/data/mechanics.md.tmpl     core brief prepended for managed units
+airship/data/frameworks/{default,none}/
+docs/                              protocol.md (wire contract), cli.md (generated), frameworks.md,
+                                   runtimes.md, multi-host.md, moves.md (generated tables), security.md
+docs/spec/                         these specs
+integrations/claude-plugin/  .claude-plugin/marketplace.json
+app/                               Swift package (see app.md)
+packaging/                         build_zipapp.py, Homebrew formula template, SHA256SUMS
+tests/                             fakes/ unit/ fixtures/ e2e/ docker/ (see testing.md)
+install.sh  Makefile  LICENSE (MIT)  THIRD_PARTY_NOTICES.md  README.md  AGENTS.md  CLAUDE.md
+```
+
+---
+

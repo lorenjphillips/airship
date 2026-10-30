@@ -34,7 +34,7 @@ from tests.fakes import FakeClock, FakeProcs, FakeRuntime, FakeServer, FakeTrans
 
 SIGNATURES_FILE = ROOT / "tests" / "contract_signatures.json"
 
-# 00-architecture.md §7 (+ the subpackage __init__ files).
+# porting-map.md §8 (+ the subpackage __init__ files).
 LAYOUT: frozenset[str] = frozenset({
     "airship.core.attachments", "airship.core.commands", "airship.core.queue", "airship.runtimes.commands",
     "airship.runtimes.claude.commands", "airship.runtimes.codex.commands",
@@ -158,14 +158,14 @@ class TestSignatures(unittest.TestCase):
                          "\n(deliberate? python3 -m tests.test_contract --update)")
 
 
-ARCH_SPEC = ROOT / "docs" / "spec" / "00-architecture.md"
+LEGACY_SPEC = ROOT / "docs" / "spec" / "porting-map.md"
 
 
 def spec_interfaces() -> list[tuple[str, str, list[str]]]:
-    """(module, name, documented params) for every `name(args)` in the 00-architecture §7 tables."""
+    """(module, name, documented params) for every `name(args)` in the porting-map §8 legacy tables."""
     import re
-    text = ARCH_SPEC.read_text()
-    sec = text[text.index("## 7. Package layout"):text.index("## 8. Cross-cutting")]
+    text = LEGACY_SPEC.read_text()
+    sec = text[text.index("## 8. Legacy package layout"):]
     out = []
     for modfile, iface in re.findall(r"^\| `([^`]+)` \| (.*) \|$", sec, re.M):
         if modfile.endswith("/"):
@@ -180,7 +180,7 @@ def spec_interfaces() -> list[tuple[str, str, list[str]]]:
 
 
 class TestSpecInterfaces(unittest.TestCase):
-    """Every function named in 00-architecture §7 exists with the documented parameter names."""
+    """Every function named in porting-map §8 exists with the documented parameter names."""
 
     def test_documented_functions_exist(self):
         rows = spec_interfaces()
@@ -195,7 +195,7 @@ class TestSpecInterfaces(unittest.TestCase):
                                 and hasattr(cls, name):
                             obj = getattr(cls, name)
                             break
-                self.assertIsNotNone(obj, "documented in 00-architecture §7 but missing")
+                self.assertIsNotNone(obj, "documented in porting-map §8 but missing")
                 if not params or not callable(obj):
                     continue
                 live = [p for p in inspect.signature(obj).parameters if p not in ("self", "cls")]
