@@ -245,6 +245,21 @@ fn deferred(unit: &Unit, state: &Value) -> airship_engine::runtimes::ReadTurn {
     }
 }
 
+fn defer_discovery(
+    discovery: &std::sync::Mutex<Option<Discovery>>,
+    mut pending: Discovery,
+    opened: Vec<airship_engine::runtimes::OpenFile>,
+    unit: &Unit,
+    state: &Value,
+) -> Result<airship_engine::runtimes::ReadTurn, ErrorRecord> {
+    pending.opened = opened;
+    pending.next = pending.processes.len();
+    *discovery
+        .lock()
+        .map_err(|_| error("internal", "discovery state unavailable"))? = Some(pending);
+    Ok(deferred(unit, state))
+}
+
 pub async fn projection(service: &Service, unit: &Unit) -> Result<Projection, ErrorRecord> {
     match observations::request(&service.writer, Request::Read(unit.id.clone()))
         .await
@@ -743,7 +758,7 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
         if !already_verified && !budget.available() {
             return Ok((
                 reader,
-                deferred(&saved, &previous),
+                defer_discovery(&discovery, pending, opened, &saved, &previous)?,
                 pane.exit_status,
                 pane.dead,
                 None,
@@ -1133,5 +1148,92 @@ mod tests {
         let mut files = FileWatches::new(Arc::new(tokio::sync::Notify::new()));
         assert_eq!(files.select(&live, 0, Some(&units[19].launch_id)), Some(19));
         Ok(())
+    }
+
+    #[test]
+    fn codex_discovery_resumes_after_verification_budget_expires()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let unit = units()?.remove(0);
+        let root = std::env::temp_dir().join(format!(
+            "airship-discovery-{}",
+            airship_engine::operations::random_hex(8)?
+        ));
+        std::fs::create_dir(&root)?;
+        let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+            use airship_engine::{
+                host::process::{NativeStartIdentity, ProcessIdentity},
+                runtimes::{OpenFile, ReadAdapter},
+            };
+            let root = root.canonicalize()?;
+            let directory = root.join("sessions/2000/01/01");
+            std::fs::create_dir_all(&directory)?;
+            let session = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+            let path = directory.join(format!("rollout-2000-01-01T00-00-00-{session}.jsonl"));
+            std::fs::write(
+                &path,
+                format!(
+                    "{}\n",
+                    json!({
+                        "type":"session_meta", "payload":{"id":session,"cwd":root,"source":"cli"}
+                    })
+                ),
+            )?;
+            let process = ProcessIdentity {
+                pid: 900001,
+                uid: 501,
+                boot_id: "fixture-boot".into(),
+                start: NativeStartIdentity::LinuxTicks(123),
+            };
+            let identity = airship_engine::runtimes::codex::session::FileIdentity::at(&path)?;
+            let opened = vec![OpenFile {
+                process: process.clone(),
+                path: path.clone(),
+                device: identity.device,
+                inode: identity.inode,
+            }];
+            let pending = Discovery {
+                launch: unit.launch_id.clone(),
+                pane: "%1".into(),
+                session: None,
+                revision: unit.revision,
+                processes: vec![process],
+                opened: vec![],
+                next: 1,
+                verification: None,
+            };
+            let discovery = std::sync::Mutex::new(None);
+            let turn = defer_discovery(&discovery, pending, opened, &unit, &json!({}))
+                .map_err(|failure| failure.message)?;
+            assert!(turn.continuation && !turn.complete);
+            let resumed = discovery
+                .lock()
+                .map_err(|_| "discovery lock")?
+                .take()
+                .ok_or("lost discovery continuation")?;
+            assert_eq!(resumed.next, resumed.processes.len());
+            assert!(resumed.verification.is_none());
+            let turn = ReadAdapter::Codex.reader(None).poll(&ReadInput {
+                config: &root,
+                cwd: &root,
+                launch: &resumed.launch,
+                pane: &resumed.pane,
+                pane_pid: 900001,
+                processes: &resumed.processes,
+                opened: &resumed.opened,
+                expected_session: None,
+                frame: "❯ ",
+                running: true,
+                recent: false,
+                now: 946684800,
+                state: &json!({}),
+            });
+            assert!(turn.complete);
+            assert_eq!(turn.observation.activity, "idle");
+            assert_eq!(turn.observation.session_id.as_deref(), Some(session));
+            assert_eq!(turn.observation.transcript.as_deref(), path.to_str());
+            Ok(())
+        })();
+        std::fs::remove_dir_all(&root)?;
+        result
     }
 }
