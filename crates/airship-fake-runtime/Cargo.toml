@@ -1,0 +1,21 @@
+[package]
+name = "airship-fake-runtime"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+signal-hook = "=0.3.18"
+
+[dev-dependencies]
+xtask = { path = "../../xtask" }
+
+[[test]]
+name = "contained"
+harness = false

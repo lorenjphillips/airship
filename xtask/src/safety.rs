@@ -250,6 +250,9 @@ impl Fixture {
         let mut profile = format!(
             "(version 1)\n(deny default)\n(allow file-read* sysctl-read process-info*)\n(allow signal (target self))\n(allow process-fork)\n(allow file-write* (subpath {root}))\n(allow network-bind network-inbound (local unix-socket (subpath {root})))\n(allow network-outbound (remote unix-socket (subpath {root})))\n"
         );
+        profile.push_str(
+            "(allow pseudo-tty)\n(allow file-read* file-write* file-ioctl (literal \"/dev/ptmx\") (literal \"/dev/tty\") (regex #\"^/dev/ttys[0-9]+$\"))\n",
+        );
         for path in &self.executables {
             profile.push_str(&format!(
                 "(allow process-exec (literal {}))\n",
@@ -681,6 +684,19 @@ pub fn helper(args: &[String]) -> Result<()> {
             std::io::Write::write_all(&mut io::stderr(), b"stderr\n")?;
             Err(io::Error::other("measured failure"))
         }
+        #[cfg(target_os = "macos")]
+        "pty" => {
+            use std::io::IsTerminal;
+            require(
+                io::stdin().is_terminal() && io::stdout().is_terminal(),
+                "positive PTY child has no terminal",
+            )?;
+            require(
+                std::env::var_os("AIRSHIP_TEST_NO_SERVICES").as_deref() == Some(OsStr::new("1")),
+                "PTY child lost service guard",
+            )?;
+            fs::write(path(1)?, "contained pty")
+        }
         "healthy" => {
             require(
                 std::env::var_os("AIRSHIP_TEST_NO_SERVICES").as_deref() == Some(OsStr::new("1")),
@@ -777,7 +793,14 @@ pub fn run_suite() -> Result<()> {
     #[cfg(target_os = "linux")]
     container::verify_boundary()?;
     let executable = std::env::current_exe()?.canonicalize()?;
-    let fixture = Fixture::new(&[executable.clone(), PathBuf::from("/bin/sh")])?;
+    let executables = vec![executable.clone(), PathBuf::from("/bin/sh")];
+    #[cfg(target_os = "macos")]
+    let executables = {
+        let mut executables = executables;
+        executables.push(PathBuf::from("/opt/homebrew/opt/tmux/bin/tmux"));
+        executables
+    };
+    let fixture = Fixture::new(&executables)?;
     let protected = Fixture::new(&[])?;
     #[cfg(target_os = "linux")]
     std::os::unix::fs::chown(protected.root(), Some(0), Some(0))?;
@@ -853,6 +876,50 @@ pub fn run_suite() -> Result<()> {
         private_listener.accept().is_ok(),
         "fixture socket connection failed",
     )?;
+    #[cfg(target_os = "macos")]
+    {
+        let pty_receipt = fixture.root.join("pty.receipt");
+        let config = fixture.root.join("pty-tmux.conf");
+        let socket = fixture.root.join("run/pty-tmux.sock");
+        fs::write(
+            &config,
+            format!(
+                "new-session -d -s safety-pty {} safety-helper pty {}\nset -g exit-empty on\n",
+                quoted(&executable)?,
+                quoted(&pty_receipt)?,
+            ),
+        )?;
+        let tmux = OsStr::new("/opt/homebrew/opt/tmux/bin/tmux");
+        let mut command = fixture.command(tmux)?;
+        command.args([
+            OsStr::new("-S"),
+            socket.as_os_str(),
+            OsStr::new("-f"),
+            config.as_os_str(),
+            OsStr::new("-D"),
+        ]);
+        let mut server = OwnedChild::spawn(&mut command)?;
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !socket.exists() {
+            require(Instant::now() < deadline, "PTY server socket deadline")?;
+            thread::sleep(Duration::from_millis(10));
+        }
+        require(
+            fixture
+                .run(
+                    tmux,
+                    &["-S".into(), socket.into_os_string(), "start-server".into()],
+                    Duration::from_secs(3),
+                )?
+                .success(),
+            "PTY server configuration client failed",
+        )?;
+        let status = server.wait(Duration::from_secs(3))?;
+        require(
+            status.success() && fs::read_to_string(pty_receipt)? == "contained pty",
+            "contained tmux PTY positive control failed",
+        )?;
+    }
     for mode in ["exec", "grandchild"] {
         run(mode, &[&denied])?;
     }
