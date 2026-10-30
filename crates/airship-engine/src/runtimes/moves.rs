@@ -54,7 +54,11 @@ impl ReadAdapter {
                 return Ok(self.ready(&observation, input.state));
             }
         }
-        Ok(self.interrupt_complete(input.frame))
+        let frame = match self {
+            Self::Claude => super::claude::screen::visible(input.frame, false),
+            Self::Codex => super::codex::screen::visible(input.frame, false),
+        };
+        Ok(self.interrupt_complete(&frame))
     }
     pub fn session_ref(self, input: &ReadInput<'_>) -> Result<SessionRef> {
         let config = input.config.canonicalize().map_err(error)?;
@@ -308,7 +312,7 @@ impl ReadAdapter {
                 "resumed session has no current native process receipt",
             ));
         }
-        if blocked.is_none() && !self.interrupt_complete(input.frame) {
+        if blocked.is_none() && !self.move_ready(input)? {
             return Err(error("resumed runtime is not ready for input"));
         }
         Ok(())
