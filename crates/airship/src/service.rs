@@ -18,7 +18,6 @@ pub(crate) mod session_cmds;
 mod sessions;
 mod terminal;
 mod units;
-pub use install::maintenance_owner;
 use crate::async_util::{
     Either::{Left, Right},
     race,
@@ -39,6 +38,7 @@ use airship_protocol::{
     ipc::{Cursor, Invocation, Message, OperationId},
     public::{Caller, CallerMay, Envelope, ErrorRecord, Whoami},
 };
+pub use install::maintenance_owner;
 use serde_json::{Value, json};
 use std::{
     io,
