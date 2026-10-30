@@ -486,6 +486,35 @@ impl ManagedServer {
         args.extend(exec_args(argv));
         Ok(args)
     }
+    pub fn publish_host_tag(&self, pane: &str, unit: &str, launch: &str, host: &str) -> Result<()> {
+        pane_id(pane)?;
+        token(unit)?;
+        token(launch)?;
+        token(host)?;
+        let row = self
+            .read()
+            .panes()?
+            .into_iter()
+            .find(|row| row.id == pane)
+            .ok_or(Error::IdentityChanged)?;
+        if row.session != unit
+            || row.unit != unit
+            || row.launch != launch
+            || self.launch_receipt(unit)? != launch
+        {
+            return Err(Error::IdentityChanged);
+        }
+        self.0
+            .invoke(vec![
+                "set-option".into(),
+                "-p".into(),
+                "-t".into(),
+                pane.into(),
+                "@airship_host".into(),
+                host.into(),
+            ])
+            .map(|_| ())
+    }
     pub fn launch_receipt(&self, name: &str) -> Result<String> {
         token(name)?;
         let text = self.0.invoke(vec![

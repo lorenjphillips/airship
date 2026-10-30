@@ -287,3 +287,36 @@ fn init_permission_change_records_audit_with_framework_publication() -> TestResu
     );
     Ok(())
 }
+
+#[test]
+fn init_migrates_placeholder_without_changing_named_identity() -> TestResult {
+    let fixture = Fixture::new()?;
+    fs::write(
+        fixture.paths.home().join("config.json"),
+        br#"{"self":"local","hosts":{"local":{"label":"kept"}}}"#,
+    )?;
+    let writer = Writer::open(
+        fixture.paths.clone(),
+        "local".into(),
+        Arc::new(SystemClock),
+        DecisionLimits::default(),
+    )?;
+    let mut request = fixture.request();
+    request.options.controller_id = Some("box-a".into());
+    let result = apply(&writer, request)?;
+    assert_eq!(result["controller_renamed"], json!(["local", "box-a"]));
+    assert_eq!(
+        Document::load(fixture.paths.home())
+            .map_err(|e| e.message)?
+            .raw["hosts"]["box-a"]["label"],
+        "kept"
+    );
+    drop(writer);
+    let writer = fixture.writer()?;
+    apply(&writer, fixture.request())?;
+    let DbReply::Status(status) = writer.submit_blocking(DbRequest::ReadStatus)? else {
+        return Err("status reply".into());
+    };
+    assert_eq!(status.host_identity, "box-a");
+    Ok(())
+}

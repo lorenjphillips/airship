@@ -985,6 +985,7 @@ impl Database {
         transaction.execute_batch(crate::units::move_hooks::SCHEMA)?;
         transaction.execute_batch(crate::config::write::SCHEMA)?;
         transaction.execute_batch(crate::config::permissions::SCHEMA)?;
+        transaction.execute_batch(crate::config::identity::SCHEMA)?;
         transaction.execute_batch(crate::runtimes::providers::SCHEMA)?;
         transaction.execute_batch(crate::runtimes::roster::CACHE_SCHEMA)?;
         transaction.execute_batch(crate::install::SCHEMA)?;
@@ -1002,7 +1003,10 @@ impl Database {
             )
             .optional()?;
         if let Some((version, identity)) = existing {
-            if !(1..=2).contains(&version) || identity != host {
+            if !(1..=2).contains(&version)
+                || (identity != host
+                    && !crate::install::recovery_identity(&transaction, &identity, &host)?)
+            {
                 return Err(Error::SchemaMismatch);
             }
             transaction.execute("UPDATE meta SET schema_version=2 WHERE singleton=1", [])?;

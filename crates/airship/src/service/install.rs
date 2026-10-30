@@ -44,6 +44,7 @@ fn options(invocation: &Invocation) -> Result<Options, ErrorRecord> {
             None
         },
         host_mode: flag(invocation, "host_mode"),
+        controller_id: None,
     })
 }
 fn user_home() -> Result<PathBuf, ErrorRecord> {
@@ -59,7 +60,11 @@ fn request(
 ) -> Result<install::Request, ErrorRecord> {
     Ok(install::Request {
         authorization,
-        options: options(invocation)?,
+        options: {
+            let mut options = options(invocation)?;
+            options.controller_id = Some(install::initial_host(home)?);
+            options
+        },
         resources: airship_framework_default::RESOURCES
             .iter()
             .map(|r| Resource {
@@ -106,6 +111,9 @@ pub(super) async fn dispatch(
             if data["scheduler"] == true && data["dry_run"] != true {
                 data["services_pending"] = json!(true);
             }
+            if !data["controller_renamed"].is_null() {
+                service.stop.send_replace(true);
+            }
             Ok((data, None))
         }
         _ => Err(error("internal", "unexpected installation reply")),
@@ -113,7 +121,11 @@ pub(super) async fn dispatch(
 }
 
 pub fn bootstrap(home: &Path, invocation: &Invocation) -> Result<Value, ErrorRecord> {
-    let initial = install::initial_host(home)?;
+    let initial = if home.join("state/control.sqlite3").exists() {
+        Config::load(home)?.host
+    } else {
+        install::initial_host(home)?
+    };
     let (own, roots) = admit_run(home, &initial, &NativeProcessInspector)?;
     let caller = identity::verify_local(
         PeerCredentials {

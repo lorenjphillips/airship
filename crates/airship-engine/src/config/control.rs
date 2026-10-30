@@ -9,6 +9,11 @@ use serde_json::{Value, json};
 
 pub enum Request {
     Show(String),
+    PendingTags,
+    TagApplied {
+        unit: String,
+        launch: String,
+    },
     Notification,
     NotificationFinished {
         operation: String,
@@ -25,6 +30,7 @@ impl Request {
     pub(crate) fn bytes(&self) -> usize {
         match self {
             Self::Show(host) => host.len(),
+            Self::TagApplied { unit, launch } => unit.len() + launch.len(),
             Self::NotificationFinished {
                 operation, host, ..
             } => operation.len() + host.len(),
@@ -43,6 +49,17 @@ pub(crate) fn apply(
 ) -> storage::Result<Value> {
     owner.validate()?;
     match request {
+        Request::PendingTags => {
+            let rows = connection.prepare("SELECT unit,pane,name,launch,host FROM controller_tag_intents WHERE phase='intent' ORDER BY unit LIMIT 64")?.query_map([], |r| Ok(json!({"unit":r.get::<_,String>(0)?,"pane":r.get::<_,String>(1)?,"name":r.get::<_,String>(2)?,"launch":r.get::<_,String>(3)?,"host":r.get::<_,String>(4)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(json!(rows))
+        }
+        Request::TagApplied { unit, launch } => {
+            connection.execute(
+                "UPDATE controller_tag_intents SET phase='applied' WHERE unit=?1 AND launch=?2",
+                params![unit, launch],
+            )?;
+            Ok(Value::Null)
+        }
         Request::Show(id) => {
             let document = Document::load(paths.home())
                 .map_err(|_| storage::Error::InvalidRequest("host configuration"))?;

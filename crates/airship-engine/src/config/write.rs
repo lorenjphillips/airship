@@ -180,6 +180,7 @@ struct Prepared {
     write_config: bool,
     hosts: Vec<(String, String, String, String, bool)>,
     transitions: Vec<super::permissions::Transition>,
+    migration: Option<(String, String)>,
 }
 
 fn prepare(
@@ -199,6 +200,19 @@ fn prepare(
             "not_controller",
             "configuration changes require the controller",
         ));
+    }
+    let mut migration = None;
+    if matches!(
+        action,
+        Action::Host {
+            action: HostAction::Add,
+            ..
+        }
+    ) && document.raw["self"].as_str().unwrap_or("local") == "local"
+    {
+        let next = crate::install::initial_host(paths.home())?;
+        super::identity::rename_document(&mut document.raw, &next)?;
+        migration = Some(("local".into(), next));
     }
     let (write_config, selected) = match action {
         Action::Edit(edit) => {
@@ -458,6 +472,7 @@ fn prepare(
         write_config,
         hosts,
         transitions,
+        migration,
     })
 }
 
@@ -526,7 +541,9 @@ pub(crate) fn apply(
     } else {
         None
     };
-    if prepared.as_ref().is_some_and(|p| !p.transitions.is_empty())
+    if prepared
+        .as_ref()
+        .is_some_and(|p| !p.transitions.is_empty() || p.migration.is_some())
         && matches!(
             crate::moves::store::apply(connection, crate::moves::Request::Active, now)?,
             crate::moves::Reply::Active(true)
@@ -594,7 +611,7 @@ pub(crate) fn apply(
             return Err(storage::Error::Refused);
         }
         let raw: Value = serde_json::from_str(&prepared.content)?;
-        if raw["self"].as_str().unwrap_or("local") != current_host {
+        if raw["self"].as_str().unwrap_or("local") != current_host && prepared.migration.is_none() {
             return Ok(Err(document::error(
                 "invalid_value",
                 "controller identity changes require init migration",
@@ -607,6 +624,12 @@ pub(crate) fn apply(
         }
         let operation = format!("op-{}", random_hex(16)?);
         transaction.execute("INSERT INTO operations(generation,id,request_key,issued_at,principal_key,payload_hash,payload,kind,phase,outcome,revision,created_at,updated_at,policy_revision) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,'publishing','unknown',1,?9,?9,?10)", params![generation,operation,request.key.random,db(request.key.issued_at)?,request.authorization.principal_key,payload_hash,payload,command,db(now)?,db(policy)?])?;
+        if let Some((old, new)) = &prepared.migration {
+            transaction.execute(
+                "INSERT INTO config_identity_intents VALUES(?1,?2,?3)",
+                params![operation, old, new],
+            )?;
+        }
         for change in &prepared.transitions {
             let _ = super::permissions::units(&transaction, &change.host)?;
             let pending: bool = transaction.query_row("SELECT EXISTS(SELECT 1 FROM runtime_pending_policy WHERE json_extract(payload,'$.applied')=0 AND json_extract(payload,'$.operation') IS NOT NULL)", [], |r| r.get(0))?;
@@ -677,6 +700,13 @@ pub(crate) fn apply(
         .filter(|host| host.4)
         .map(|host| host.0.clone())
         .collect::<Vec<_>>();
+    let migration: Option<(String, String)> = transaction
+        .query_row(
+            "SELECT old_host,new_host FROM config_identity_intents WHERE operation=?1",
+            [&operation],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
     let mut data = match &request.action {
         Action::Edit(edit) => json!({"key":edit.key,"value":edit.value}),
         Action::Batch(edits) => json!({"edits":edits}),
@@ -684,6 +714,9 @@ pub(crate) fn apply(
         Action::Host { id, .. } | Action::Permissions { id, .. } => json!({"id":id}),
     };
     data["revision"] = json!(revision);
+    if let Some((old, new)) = &migration {
+        data["controller_renamed"] = json!([old, new]);
+    }
     data["pushed"] = json!(pushed);
     data["stale"] = json!(stale);
     let result: Result<Value, ErrorRecord> = if stale.is_empty() {
@@ -711,6 +744,9 @@ pub(crate) fn apply(
     } = &request.action
     {
         transaction.execute("DELETE FROM config_host_push WHERE host=?1", [id])?;
+    }
+    if let Some((old, new)) = &migration {
+        super::identity::apply(&transaction, old, new, now)?;
     }
     let permission_intents: Option<String> = transaction
         .query_row(

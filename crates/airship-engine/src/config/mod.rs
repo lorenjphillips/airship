@@ -1,4 +1,5 @@
 pub mod control;
+pub(crate) mod identity;
 use airship_protocol::public::{ErrorRecord, Warning};
 use serde::de::{DeserializeSeed, IgnoredAny, MapAccess, Visitor};
 use serde_json::{Value, json};

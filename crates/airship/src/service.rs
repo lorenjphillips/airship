@@ -292,6 +292,7 @@ pub async fn run(home: &Path, config: &Config, dry_run: bool) -> Result<Value, E
                     let _ = units::reconcile(&periodic_service).await;
                     let _ = delivery::poll(&periodic_service).await;
                     let _ = config::notify(&periodic_service).await;
+                    let _ = config::tags(&periodic_service).await;
                     if let Err(failure) = observations::poll(&periodic_service).await {
                         crate::redacted::record(
                             crate::redacted::RuntimeFailure::Observation,

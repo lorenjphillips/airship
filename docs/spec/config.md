@@ -101,6 +101,13 @@ host fields, decision identity and pane tags are updated without restarting unit
 `host deploy all` replaces the workers' controller and inventory copies. Their ids and
 permission policies stay the same. Old worker documents remain readable until that push;
 worker hints explain that legacy `local` means the machine holding `config.json`.
+Native controller renaming preserves internal unit, launch, root and session identifiers.
+The writer atomically updates host fields, scoped decision identities, saved launch metadata
+and pending policy fences after publishing the renamed configuration. Pane host tags have
+individual durable intents and are reconciled only against matching unit and launch receipts.
+A foreground service reload is required after renaming; its managed units continue running.
+Interrupted configuration publication admits only its recorded old/new identity pair during
+writer recovery. Existing event text and decision prose are never rewritten.
 In-flight moves must finish before controller renaming (exit 13 `move_in_progress`);
 the migration leaves their records intact.
 

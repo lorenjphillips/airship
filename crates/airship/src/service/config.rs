@@ -129,7 +129,16 @@ pub async fn dispatch(
         .await
         .map_err(storage_error)?;
     match reply {
-        DbReply::ConfigWritten(result) => Ok((result?, None)),
+        DbReply::ConfigWritten(result) => {
+            let renamed = match &result {
+                Ok(data) => !data["controller_renamed"].is_null(),
+                Err(e) => !e.details["controller_renamed"].is_null(),
+            };
+            if renamed {
+                service.stop.send_replace(true);
+            }
+            Ok((result?, None))
+        }
         _ => Err(error("internal", "unexpected configuration writer reply")),
     }
 }
@@ -172,7 +181,16 @@ async fn permission(
         .await
         .map_err(storage_error)?;
     match reply {
-        DbReply::ConfigWritten(result) => Ok((result?, None)),
+        DbReply::ConfigWritten(result) => {
+            let renamed = match &result {
+                Ok(data) => !data["controller_renamed"].is_null(),
+                Err(e) => !e.details["controller_renamed"].is_null(),
+            };
+            if renamed {
+                service.stop.send_replace(true);
+            }
+            Ok((result?, None))
+        }
         _ => Err(error("internal", "unexpected permission reply")),
     }
 }
@@ -276,5 +294,41 @@ pub(super) async fn notify(service: &Service) -> Result<(), ErrorRecord> {
         },
     )
     .await?;
+    Ok(())
+}
+
+pub(super) async fn tags(service: &Service) -> Result<(), ErrorRecord> {
+    let Some(context) = &service.units else {
+        return Ok(());
+    };
+    let rows = control(
+        service,
+        airship_engine::config::control::Request::PendingTags,
+    )
+    .await?;
+    for row in rows.as_array().into_iter().flatten() {
+        let saved = row.clone();
+        let server = context.launcher.server.clone();
+        let published = tokio::task::spawn_blocking(move || {
+            server.publish_host_tag(
+                saved["pane"].as_str().unwrap_or_default(),
+                saved["name"].as_str().unwrap_or_default(),
+                saved["launch"].as_str().unwrap_or_default(),
+                saved["host"].as_str().unwrap_or_default(),
+            )
+        })
+        .await
+        .map_err(|e| error("internal", e.to_string()))?;
+        if published.is_ok() {
+            control(
+                service,
+                airship_engine::config::control::Request::TagApplied {
+                    unit: row["unit"].as_str().unwrap_or_default().into(),
+                    launch: row["launch"].as_str().unwrap_or_default().into(),
+                },
+            )
+            .await?;
+        }
+    }
     Ok(())
 }

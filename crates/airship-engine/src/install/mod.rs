@@ -22,7 +22,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub(crate) use publish::{SCHEMA, apply, recover};
+pub(crate) use publish::{SCHEMA, apply, recover, recovery_identity};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Resource {
@@ -38,6 +38,7 @@ pub struct Options {
     pub confirmation: Option<String>,
     pub scheduler: Option<bool>,
     pub host_mode: bool,
+    pub controller_id: Option<String>,
 }
 
 pub struct Request {
@@ -72,6 +73,8 @@ pub struct State {
     pub outside: Vec<Registration>,
     #[serde(default)]
     pub(crate) mutation: Option<Mutation>,
+    #[serde(default)]
+    pub(crate) migration: Option<(String, String)>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -127,7 +130,7 @@ pub fn state(home: &Path) -> storage::Result<Option<State>> {
 
 pub fn initial_host(home: &Path) -> Result<String, ErrorRecord> {
     let config = crate::config::Config::load(home)?;
-    if home.join("config.json").exists() || home.join("host.json").exists() {
+    if config.host != "local" || !Document::load(home)?.controller {
         return Ok(config.host);
     }
     #[cfg(target_os = "macos")]
@@ -167,6 +170,18 @@ pub fn initial_host(home: &Path) -> Result<String, ErrorRecord> {
                 .map_err(|e| document::error("internal", e.to_string()))?
         );
     }
+    let document = Document::load(home)?;
+    let base = host.clone();
+    let mut suffix = 2;
+    while document.raw["hosts"].get(&host).is_some() {
+        let ending = format!("-{suffix}");
+        host = format!(
+            "{}{}",
+            base.chars().take(32 - ending.len()).collect::<String>(),
+            ending
+        );
+        suffix += 1;
+    }
     Ok(host)
 }
 
@@ -177,6 +192,7 @@ pub fn preview(
     user_home: &Path,
     saved: Option<&State>,
 ) -> Result<Value, ErrorRecord> {
+    let host = options.controller_id.as_deref().unwrap_or(host);
     validate(home, host, options, true)?;
     let scheduler = options
         .scheduler
@@ -225,6 +241,9 @@ fn validate(
             "invalid_value",
             "host mode requires a pushed worker document",
         ));
+    }
+    if document.raw["self"] == "local" && host != "local" {
+        crate::config::identity::rename_document(&mut document.raw, host)?;
     }
     if document.raw.get("self").is_none() {
         document.raw["self"] = json!(host);

@@ -97,13 +97,34 @@ pub(crate) fn apply(
     ) {
         return Err(storage::Error::Refused);
     }
-    let (host, revision): (String, u64) = connection.query_row(
+    let (previous_host, revision): (String, u64) = connection.query_row(
         "SELECT host_identity,policy_revision FROM meta WHERE singleton=1",
         [],
         |r| Ok((r.get(0)?, crate::storage::unsigned(r, 1)?)),
     )?;
     if revision != request.authorization.policy_revision {
         return Err(storage::Error::RevisionChanged);
+    }
+    let host = if previous_host == "local" {
+        request
+            .options
+            .controller_id
+            .clone()
+            .unwrap_or(previous_host.clone())
+    } else {
+        previous_host.clone()
+    };
+    let migration = (host != previous_host).then(|| (previous_host.clone(), host.clone()));
+    if migration.is_some()
+        && matches!(
+            crate::moves::store::apply(connection, crate::moves::Request::Active, now)?,
+            crate::moves::Reply::Active(true)
+        )
+    {
+        return Ok(Err(document::error(
+            "move_in_progress",
+            "resolve active moves before controller renaming",
+        )));
     }
     let document = match validate(paths.home(), &host, &request.options, request.dry_run) {
         Ok(d) => d,
@@ -185,7 +206,7 @@ pub(crate) fn apply(
     let old_mode: Option<String> = connection
         .query_row(
             "SELECT mode FROM permission_state WHERE host=?1",
-            [&host],
+            [&previous_host],
             |r| r.get(0),
         )
         .optional()?;
@@ -220,6 +241,7 @@ pub(crate) fn apply(
     };
     let mut state = State {
         scheduler,
+        migration,
         outside: saved.map_or_else(Vec::new, |s| s.outside),
         mutation: Some(Mutation {
             operation: format!("op-{}", random_hex(16)?),
@@ -334,6 +356,7 @@ pub(crate) fn apply(
     transaction.commit()?;
     recover(connection, paths, owner, now)?;
     result["dry_run"] = json!(false);
+    result["controller_renamed"] = json!(state.migration);
     result["framework"] = document
         .raw
         .get("framework")
@@ -402,6 +425,9 @@ pub(crate) fn recover(
         .map_err(|_| storage::Error::InvalidRequest("installed config"))?;
     let config = serde_json::to_string_pretty(&document.raw)?;
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if let Some((old, new)) = &state.migration {
+        crate::config::identity::apply(&transaction, old, new, now)?;
+    }
     if let Some(mutation) = &state.mutation {
         let authorization = Authorization {
             principal_key: mutation.principal.clone(),
@@ -438,4 +464,26 @@ pub(crate) fn recover(
     transaction.commit()?;
     let _ = paths;
     Ok(())
+}
+
+pub(crate) fn recovery_identity(
+    connection: &Connection,
+    old: &str,
+    new: &str,
+) -> storage::Result<bool> {
+    let batch: Option<String> = connection
+        .query_row(
+            "SELECT content FROM install_batches WHERE singleton=1 AND phase='intent'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let state: Option<State> = batch.map(|b| serde_json::from_str(&b)).transpose()?;
+    if state
+        .and_then(|s| s.migration)
+        .is_some_and(|(from, to)| from == old && to == new)
+    {
+        return Ok(true);
+    }
+    Ok(connection.query_row("SELECT EXISTS(SELECT 1 FROM config_identity_intents i JOIN config_publications p ON p.operation=i.operation WHERE i.old_host=?1 AND i.new_host=?2 AND p.phase='intent')", rusqlite::params![old,new], |r| r.get(0))?)
 }
