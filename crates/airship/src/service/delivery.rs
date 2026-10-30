@@ -1183,11 +1183,17 @@ pub async fn reconcile_all(service: &Service) -> Result<(), ErrorRecord> {
     if service.units.is_none() {
         return Ok(());
     }
+    let Reply::PendingUnits(pending) = request(service, Request::PendingUnits).await? else {
+        return Err(error("internal", "pending delivery units unavailable"));
+    };
+    if pending.is_empty() {
+        return Ok(());
+    }
     for unit in units::snapshot(service)
         .await?
         .units
         .iter()
-        .filter(|unit| unit.closed.is_none())
+        .filter(|unit| unit.closed.is_none() && pending.contains(&unit.id))
     {
         reconcile(service, unit).await?;
     }
@@ -1811,13 +1817,7 @@ pub(super) async fn host_status_with_view(
     }
     data["framework"] = extras;
     if !brief {
-        let view = match view {
-            Some(view) => view,
-            None => units::view(service).await?,
-        };
-        let (units, history) = units::public_view(service, view).await?;
-        data["units"] = json!(units);
-        data["history"] = json!(history);
+        status_units(service, &mut data, view).await?;
         let mut attention = Vec::new();
         for decision in &status.decisions {
             if matches!(
@@ -1831,6 +1831,21 @@ pub(super) async fn host_status_with_view(
     }
     super::bound_status(&data)?;
     Ok(data)
+}
+
+pub(super) async fn status_units(
+    service: &Service,
+    data: &mut Value,
+    view: Option<airship_engine::units::view::Snapshot>,
+) -> Result<(), ErrorRecord> {
+    let view = match view {
+        Some(view) => view,
+        None => units::view(service).await?,
+    };
+    let (units, history) = units::public_view(service, view).await?;
+    data["units"] = json!(units);
+    data["history"] = json!(history);
+    Ok(())
 }
 
 async fn new_interrupt_turn(

@@ -876,6 +876,16 @@ pub fn apply(db: &mut Connection, request: Request, now: u64) -> Result<Reply> {
             Ok(Reply::Receipts(receipts))
         }
         Request::Attempts(unit) => Ok(Reply::Attempts(attempts(db, &unit)?)),
+        Request::PendingUnits => {
+            let mut statement = db.prepare("SELECT DISTINCT unit FROM delivery_attempts WHERE confirmed=0 ORDER BY unit LIMIT 10001")?;
+            let units = statement
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            if units.len() > 10000 || units.iter().map(String::len).sum::<usize>() > 1024 * 1024 {
+                return Err(Error::StoreBusy);
+            }
+            Ok(Reply::PendingUnits(units))
+        }
         Request::Arm(operation) => {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let changed = tx.execute(
@@ -1227,6 +1237,9 @@ mod tests {
             Err(Error::DeliveryCode("queue_changed"))
         ));
         let attempt = begin(&mut db, Some(id.clone()), "terminal")?.ok_or(Error::NotFound)?;
+        assert!(
+            matches!(apply(&mut db, Request::PendingUnits, 1000)?, Reply::PendingUnits(units) if units == ["unit"])
+        );
         let revision = queue(&db, "unit")?.revision;
         assert!(matches!(
             mutate(
@@ -1250,6 +1263,9 @@ mod tests {
         ));
         assert_eq!(queue(&db, "unit")?.messages.len(), 20);
         assert!(confirmed(&mut db, evidence(&attempt))?);
+        assert!(
+            matches!(apply(&mut db, Request::PendingUnits, 1000)?, Reply::PendingUnits(units) if units.is_empty())
+        );
         enqueue(&mut db, "now fits")?;
         Ok(())
     }

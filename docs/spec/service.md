@@ -473,6 +473,7 @@ same public unit projection and decorations as ls, includes at most twenty histo
 sends a complete host object before SnapshotEnd. The watch client publishes that object unchanged.
 Committed unit and observation events wake existing subscribers without replacing their snapshot.
 Host objects exceeding 256 KiB fail explicitly with store_busy and the status --brief remedy.
+Status receipt checks read only units with unconfirmed delivery attempts.
 
 Race-free snapshot algorithm: writer processes `SnapshotAndSubscribe` between commits; dedicated reader establishes its read snapshot and reads W while writer briefly waits; writer registers subscriber for all committed events `seq>W` before allowing the next commit. Reader materializes bounded snapshot from that pinned transaction, releases it within 5 s, streams SnapshotBegin/chunks/End, then drains queued events greater than W in order. Commits and subscriber registration share the writer's ordering; commit-before-registration/publication races cannot skip an event. On snapshot timeout/queue overflow emit resync or close; never pretend the snapshot is usable.
 

@@ -102,10 +102,12 @@ fn status_fixture(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
                     _ => return Err("unexpected snapshot frame".into()),
                 }
             }
-            let (watched, _) = units::public_view(&service, snapshot).await.map_err(|e| io::Error::other(e.message))?;
-            assert_eq!(watched, listed);
+            let mut one_shot = empty_host("fixture-host", vec![], false);
+            delivery::status_units(&service, &mut one_shot, None).await.map_err(|e| io::Error::other(e.message))?;
+            assert_eq!(one_shot["units"], json!(listed));
             let mut host = empty_host("fixture-host", vec![], false);
-            host["units"] = json!(watched);
+            delivery::status_units(&service, &mut host, Some(snapshot)).await.map_err(|e| io::Error::other(e.message))?;
+            assert_eq!(host["units"], one_shot["units"]);
             let frame = crate::client::complete_status_snapshot("fixture-host", &mut host).map_err(|e| io::Error::other(e.message))?;
             assert_eq!(frame["units"].as_array().map(Vec::len), Some(100));
             bound_status(&frame).map_err(|e| io::Error::other(e.message))?;

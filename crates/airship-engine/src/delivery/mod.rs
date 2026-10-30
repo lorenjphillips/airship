@@ -268,6 +268,7 @@ pub enum Request {
         text: String,
     },
     Attempts(String),
+    PendingUnits,
     Receipts {
         unit: String,
         session: String,
@@ -290,6 +291,7 @@ pub enum Reply {
     Decisions(Vec<Decision>),
     Attempt(Option<Box<Attempt>>),
     Attempts(Vec<Attempt>),
+    PendingUnits(Vec<String>),
     Receipts(Vec<NativeReceipt>),
     Result(Value),
     Updated(bool),
@@ -302,6 +304,7 @@ impl Request {
             | Self::Decisions
             | Self::Job(_)
             | Self::Attempts(_)
+            | Self::PendingUnits
             | Self::Receipts { .. } => false,
             Self::Mutate(mutation) => !mutation.dry_run,
             _ => true,
