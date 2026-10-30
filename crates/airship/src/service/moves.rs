@@ -620,6 +620,14 @@ async fn effect(
                         .map_err(|failure| error("internal", failure.to_string()))?,
                 )
                 .map_err(adapter_error)?;
+                let dependencies = moves::deps::plan(&source_path).map_err(adapter_error)?;
+                moves::session::put(
+                    &bundle,
+                    Path::new("deps.json"),
+                    &serde_json::to_vec(&dependencies)
+                        .map_err(|e| error("internal", e.to_string()))?,
+                )
+                .map_err(adapter_error)?;
                 moves::workspace::bundle_digest(&bundle).map_err(adapter_error)
             })
             .await
@@ -705,6 +713,7 @@ async fn effect(
             })
             .await
             .map_err(|failure| error("internal", failure.to_string()))??;
+            rehydrate(service, source, &workspace).await?;
             Ok(Evidence::Prepared {
                 workspace_digest: destination
                     .manifest_sha256
@@ -810,9 +819,17 @@ async fn effect(
             if !matches!(destination.state, State::Live | State::Committed) {
                 return Err(error("move_frozen", "destination has no live receipt"));
             }
+            let source = source.clone();
+            let home = service.home.clone();
+            tokio::task::spawn_blocking(move || {
+                moves::retention::retain(&home, &source, SystemClock.now())
+            })
+            .await
+            .map_err(|e| error("internal", e.to_string()))?
+            .map_err(adapter_error)?;
             Ok(step.evidence.clone())
         }
-        _ => Err(error("not_implemented", "move phase is unavailable")),
+        _ => Err(error("invalid_value", "invalid move phase effect")),
     }
 }
 
@@ -846,6 +863,36 @@ async fn launch_unit(
         spec.socket = context_socket(service)?;
         spec.launch.env.remove("HOME");
         spec.launch.env.remove("AIRSHIP_HOME");
+    }
+    if !rollback {
+        let raw = airship_engine::config::document::Document::load(&service.home)?.resolved(
+            Some(&service.host),
+            "",
+            &service.home,
+        )?;
+        moves::options::apply(
+            &raw,
+            &service.host,
+            &mut spec,
+            &source.spec["request"]["arguments"],
+        )?;
+        let old_cwd = saved.spec.cwd.as_str();
+        let new_cwd = spec.cwd.clone();
+        let config: moves::session::SessionRef =
+            serde_json::from_value(source.spec["session_ref"].clone())
+                .map_err(|e| error("internal", e.to_string()))?;
+        spec.launch
+            .env
+            .retain(|_, value| value != &config.config.display().to_string());
+        for value in spec.launch.env.values_mut() {
+            if value == old_cwd
+                || value
+                    .strip_prefix(old_cwd)
+                    .is_some_and(|suffix| suffix.starts_with('/'))
+            {
+                *value = format!("{new_cwd}{}", &value[old_cwd.len()..]);
+            }
+        }
     }
     spec.launch.prompt = None;
     spec.launch.resume_id = saved.session_id.clone();
@@ -1026,7 +1073,11 @@ async fn advance(service: &Service, id: &str) -> Result<(), ErrorRecord> {
                 spec: source.spec.clone(),
                 report: source.report.clone(),
                 expected_unit_revision: Some(saved.revision),
-                destination_name: source.name.clone(),
+                destination_name: source.spec["request"]["arguments"]["rename"]
+                    .as_str()
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or(&source.name)
+                    .into(),
                 weight: saved.spec.weight,
                 slots: host["slots"].as_u64().unwrap_or(2),
                 heavy_slots: host["heavy_slots"].as_u64().unwrap_or(1),
@@ -1234,9 +1285,12 @@ async fn advance(service: &Service, id: &str) -> Result<(), ErrorRecord> {
             let path = reference.config.join(path);
             let metadata = std::fs::symlink_metadata(&path)
                 .map_err(|failure| error("preflight_failed", failure.to_string()))?;
-            let text = format!(
-                "Your session moved from {} to {}. Your workspace is now {}. Continue the previous task. The source workspace was retained.",
-                source.binding.source, source.binding.destination, saved.spec.cwd
+            let notes = dependency_notes(service, &source.binding.id)?;
+            let text = moves::options::continuation(
+                &source,
+                &saved.spec.cwd,
+                saved.spec.model.as_deref(),
+                &notes,
             );
             let evidence = Evidence::GoPrepared {
                 launch: saved.launch_id,
@@ -1314,8 +1368,22 @@ pub(super) async fn poll(service: &Service) -> Result<(), ErrorRecord> {
     else {
         return Err(error("internal", "unexpected move job list"));
     };
+    let raw = airship_engine::config::document::Document::load(&service.home)?.resolved(
+        Some(&service.host),
+        "",
+        &service.home,
+    )?;
+    let days = raw["moves"]["retain_days"].as_u64().unwrap_or(7).max(1);
     let mut ids = std::collections::BTreeSet::new();
     for record in records {
+        if record.role == Role::Source && record.state == State::Released {
+            let retained = record.clone();
+            let home = service.home.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                moves::retention::gc(&home, &retained, SystemClock.now(), days)
+            })
+            .await;
+        }
         if !record.state.terminal()
             || record.state == State::Released
                 && view(service, &record.binding.id)
@@ -1443,23 +1511,37 @@ async fn preflight(
             "runner move holds and carried exec sessions are unavailable",
         ));
     }
-    for option in ["rename", "model", "effort", "ctx_limit", "leave", "note"] {
-        if invocation
-            .arguments
-            .get(option)
-            .is_some_and(|value| !value.is_null() && value != "" && value != &json!([]))
+    if let Some(name) = invocation
+        .arguments
+        .get("rename")
+        .and_then(Value::as_str)
+        .filter(|name| !name.is_empty())
+    {
+        if !airship_engine::units::valid_name(name) {
+            return Err(error("invalid_value", "invalid destination name"));
+        }
+        if units::snapshot(service)
+            .await?
+            .units
+            .iter()
+            .any(|unit| unit.closed.is_none() && unit.name == name && unit.id != saved.id)
+            && destination == service.host
         {
-            return Err(error(
-                "not_implemented",
-                format!("move --{} is unavailable", option.replace('_', "-")),
-            ));
+            return Err(error("unit_exists", "destination name is in use"));
         }
     }
-    if matches!(text(invocation, "carry"), "handoff" | "fresh") || flag(invocation, "fresh") {
-        return Err(error(
-            "not_implemented",
-            "move requires exact native resume",
-        ));
+    if let Some(leaves) = invocation.arguments.get("leave").and_then(Value::as_array) {
+        for leave in leaves {
+            if !matches!(
+                leave.as_str(),
+                Some("ws.nested_repo" | "git.submodule_dirty")
+            ) {
+                return Err(error(
+                    "preflight_failed",
+                    "only declared leavable checks may be left behind",
+                ));
+            }
+        }
     }
     let (reference, identity, ready) = native(service, &saved, false).await?;
     let context = service
@@ -1480,6 +1562,18 @@ async fn preflight(
         ));
     }
     let selected = selected_destination(service, invocation, &saved).await?;
+    let raw = airship_engine::config::document::Document::load(&service.home)?.resolved(
+        Some(&selected),
+        "",
+        &service.home,
+    )?;
+    let mut target_spec = saved.spec.clone();
+    moves::options::apply(
+        &raw,
+        &selected,
+        &mut target_spec,
+        &json!(invocation.arguments),
+    )?;
     let report = json!({"schema":"airship/move-check/v1","unit":saved.name,"from":service.host,"to":selected,"verdict":if ready {"ok"} else {"wait"},"checks":[{"id":"session.id","level":"pass","title":"Exact native session is available"},{"id":"dest.same_host","level":"info","title":"Both move roles use this service"},{"id":"ws.source_kept","level":"info","title":"Source workspace is retained"},{"id":"shared.idle","level":if ready {"pass"} else {"wait"},"title":if ready {"Ready for freeze"} else {"Waiting for idle"}}],"session":{"id":reference.id,"strategy":strategy.strategy},"warnings":reference.warnings});
     Ok((saved, reference, identity, report))
 }
@@ -1580,7 +1674,13 @@ async fn mutate(
                     spec,
                     report,
                     expected_unit_revision: Some(saved.revision),
-                    destination_name: saved.name.clone(),
+                    destination_name: invocation
+                        .arguments
+                        .get("rename")
+                        .and_then(Value::as_str)
+                        .filter(|name| !name.is_empty())
+                        .unwrap_or(&saved.name)
+                        .into(),
                     weight: saved.spec.weight.clone(),
                     slots: host["slots"].as_u64().unwrap_or(2),
                     heavy_slots: host["heavy_slots"].as_u64().unwrap_or(1),
@@ -2270,4 +2370,73 @@ async fn selected_destination(
         "no_capacity",
         "no enrolled destination accepts this unit",
     ))
+}
+
+fn dependency_notes(service: &Service, id: &str) -> Result<Vec<String>, ErrorRecord> {
+    let path = artifact(service, id, "deps-result.json")?;
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    let parent = path
+        .parent()
+        .ok_or_else(|| error("internal", "dependency receipt path"))?;
+    serde_json::from_slice(
+        &moves::session::read(parent, Path::new("deps-result.json")).map_err(adapter_error)?,
+    )
+    .map_err(|e| error("internal", e.to_string()))
+}
+
+async fn rehydrate(
+    service: &Service,
+    source: &Record,
+    workspace: &Path,
+) -> Result<(), ErrorRecord> {
+    let bundle = artifact(service, &source.binding.id, "bundle")?;
+    if !bundle.join("deps.json").exists() {
+        return Ok(());
+    }
+    let jobs: Vec<moves::deps::Job> = serde_json::from_slice(
+        &moves::session::read(&bundle, Path::new("deps.json")).map_err(adapter_error)?,
+    )
+    .map_err(|e| error("internal", e.to_string()))?;
+    if jobs.is_empty() {
+        return Ok(());
+    }
+    let root = artifact(service, &source.binding.id, "deps-intent.json")?
+        .parent()
+        .ok_or_else(|| error("internal", "dependency intent path"))?
+        .to_path_buf();
+    if root.join("deps-result.json").exists() {
+        return Ok(());
+    }
+    let notes = if root.join("deps-intent.json").exists() {
+        vec!["Dependency installation was interrupted; its outcome is unknown. Verify dependencies before tests.".into()]
+    } else {
+        moves::session::put(
+            &root,
+            Path::new("deps-intent.json"),
+            &serde_json::to_vec(&jobs).map_err(|e| error("internal", e.to_string()))?,
+        )
+        .map_err(adapter_error)?;
+        let workspace = workspace.to_path_buf();
+        let environment = BTreeMap::from([
+            ("AIRSHIP_MOVE_ID".into(), source.binding.id.clone()),
+            ("AIRSHIP_MOVE_FROM".into(), source.binding.source.clone()),
+            ("AIRSHIP_MOVE_TO".into(), source.binding.destination.clone()),
+            ("AIRSHIP_UNIT".into(), source.name.clone()),
+            ("PATH".into(), std::env::var("PATH").unwrap_or_default()),
+        ]);
+        tokio::task::spawn_blocking(move || {
+            moves::deps::run(&workspace, &jobs, &environment, Duration::from_secs(900))
+        })
+        .await
+        .map_err(|e| error("internal", e.to_string()))?
+    };
+    moves::session::put(
+        &root,
+        Path::new("deps-result.json"),
+        &serde_json::to_vec(&notes).map_err(|e| error("internal", e.to_string()))?,
+    )
+    .map_err(adapter_error)?;
+    Ok(())
 }

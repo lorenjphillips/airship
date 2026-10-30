@@ -1,5 +1,8 @@
 pub(crate) mod command;
+pub mod deps;
+pub mod options;
 pub mod recovery;
+pub mod retention;
 pub mod session;
 pub(crate) mod store;
 pub mod transfer;

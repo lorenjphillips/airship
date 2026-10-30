@@ -13,6 +13,24 @@ pub(crate) fn run(
     timeout: Duration,
     limit: usize,
 ) -> io::Result<Output> {
+    run_env(
+        program,
+        arguments,
+        cwd,
+        timeout,
+        limit,
+        &std::collections::BTreeMap::new(),
+    )
+}
+
+pub(crate) fn run_env(
+    program: &Path,
+    arguments: &[OsString],
+    cwd: Option<&Path>,
+    timeout: Duration,
+    limit: usize,
+    environment: &std::collections::BTreeMap<String, String>,
+) -> io::Result<Output> {
     let mut command = Command::new(program);
     command
         .args(arguments)
@@ -25,6 +43,12 @@ pub(crate) fn run(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    for key in ["HOME", "USER", "LOGNAME", "TMPDIR"] {
+        if let Some(value) = std::env::var_os(key) {
+            command.env(key, value);
+        }
+    }
+    command.envs(environment);
     if let Some(cwd) = cwd {
         command.current_dir(cwd);
     }

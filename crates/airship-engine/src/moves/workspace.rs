@@ -541,7 +541,12 @@ pub fn bundle_digest(bundle: &Path) -> Result<String> {
             return Err(error("session manifest digest mismatch"));
         }
     }
+    let mut files = Vec::new();
+    for path in super::transfer::files(bundle)? {
+        let bytes = session::read(bundle, &path)?;
+        files.push((path, crate::operations::hash(&bytes)));
+    }
     Ok(crate::operations::hash(
-        &serde_json::to_vec(&(manifest, blob)).map_err(error)?,
+        &serde_json::to_vec(&(manifest, blob, files)).map_err(error)?,
     ))
 }
