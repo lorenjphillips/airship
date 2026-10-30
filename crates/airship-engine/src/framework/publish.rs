@@ -614,8 +614,8 @@ pub fn validate_manifest(directory: &Directory) -> Result<(), Failure> {
                 walk(value, &format!("{pointer}/{key}"), files)?;
             }
         } else if let Some(rows) = value.as_array() {
-            for value in rows {
-                walk(value, &format!("{pointer}/{key}"), files)?;
+            for (index, value) in rows.iter().enumerate() {
+                walk(value, &format!("{pointer}/{index}"), files)?;
             }
         }
         Ok(())
