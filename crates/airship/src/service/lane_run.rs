@@ -75,9 +75,13 @@ fn resolve_input(
         .and_then(Value::as_str)
         .or_else(|| invocation.options.get("caller_cwd").and_then(Value::as_str))
         .map(PathBuf::from)
-        .map(Ok)
-        .unwrap_or_else(std::env::current_dir)
-        .and_then(|path| path.canonicalize())
+        .ok_or_else(|| {
+            error(
+                "bad_args",
+                "lane launch requires caller working directory metadata or --cwd",
+            )
+        })?
+        .canonicalize()
         .map_err(|failure| error("invalid_value", failure.to_string()))?;
     if !cwd.is_dir() {
         return Err(error("invalid_value", "cwd must be a directory"));
@@ -219,10 +223,11 @@ pub(super) fn decorate(
     }
     value["runtime"] = Value::Null;
     value["process_kind"] = json!("command");
-    value["activity"] = json!(if unit.phase == "live" {
-        "idle"
-    } else {
-        "stopped"
+    value["activity"] = json!(match unit.phase.as_str() {
+        "live" => "idle",
+        "stopped" | "closed" => "stopped",
+        "launch_intent" => "starting",
+        _ => "unknown",
     });
     if let Some(context) = &service.units
         && let Some(result) = plain::result(&context.launcher.paths, unit).map_err(failure)?
@@ -242,6 +247,22 @@ pub(super) fn decorate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delegated_lane_argv_and_cwd_survive_validation() -> Result<(), ErrorRecord> {
+        let mut invocation = Invocation { command:CommandId::LaneRun,
+            arguments:json!({"name":"command-a","worktree":true,"base":"HEAD","argv":["synthetic","--host=untrusted","a b","--"]}).as_object().cloned().unwrap_or_default(),
+            options:json!({"host":"auto","caller_cwd":"/fixture/project"}).as_object().cloned().unwrap_or_default() };
+        let checked = crate::cli::validate_invocation(&invocation)?;
+        assert_eq!(checked.arguments["argv"], invocation.arguments["argv"]);
+        assert_eq!(checked.options["host"], "auto");
+        assert_eq!(checked.options["caller_cwd"], "/fixture/project");
+        invocation
+            .options
+            .insert("caller_cwd".into(), json!("relative/path"));
+        assert!(crate::cli::validate_invocation(&invocation).is_err());
+        Ok(())
+    }
 
     #[test]
     fn command_error_is_registered_and_does_not_echo_arguments() {
