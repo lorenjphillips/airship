@@ -446,11 +446,301 @@ fn canary_rows(runtime: &str, data: &Value) -> Result<Vec<Check>, ErrorRecord> {
     Ok(rows)
 }
 
+async fn canary_store(
+    service: &Service,
+    request: storage::canary::Request,
+) -> Result<storage::canary::Run, ErrorRecord> {
+    match service
+        .writer
+        .submit(DbRequest::Canary(request))
+        .await
+        .map_err(storage_error)?
+    {
+        DbReply::Canary(run) => Ok(run),
+        _ => Err(error("internal", "unexpected canary receipt reply")),
+    }
+}
+
+async fn canary_job(
+    service: &Service,
+    operation: &str,
+    delivery_job: bool,
+) -> Result<Value, ErrorRecord> {
+    if delivery_job {
+        return delivery::run_job(service, operation).await;
+    }
+    let current = units::snapshot(service).await?;
+    if current
+        .jobs
+        .iter()
+        .any(|job| job.operation == operation && job.phase == "accepted")
+    {
+        match airship_engine::units::request(
+            &service.writer,
+            airship_engine::units::Request::JobPhase {
+                operation: operation.into(),
+                from: "accepted".into(),
+                phase: "ready".into(),
+            },
+        )
+        .await
+        {
+            Ok(_) | Err(storage::Error::RevisionChanged) => {}
+            Err(failure) => return Err(storage_error(failure)),
+        }
+    }
+    units::run_job(service, operation).await
+}
+
+fn canary_completion(operation: &Operation) -> Result<Option<Value>, ErrorRecord> {
+    if operation.outcome == "unknown"
+        || operation.phase == "failed"
+        || operation.phase == "cancelled"
+    {
+        let mut failure = error(
+            "operation_outcome_unknown",
+            "canary operation requires inspection before continuing",
+        );
+        failure.details = json!({"operation_id":operation.id});
+        return Err(failure);
+    }
+    if operation.phase != "succeeded" {
+        return Ok(None);
+    }
+    let result: Value = serde_json::from_str(
+        operation
+            .result
+            .as_deref()
+            .ok_or_else(|| error("internal", "canary operation has no saved result"))?,
+    )
+    .map_err(|failure| error("internal", failure.to_string()))?;
+    Ok(Some(if result.get("command").is_some() {
+        result["result"].clone()
+    } else {
+        result
+    }))
+}
+
+static CANARY_GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+async fn canary_command(
+    service: &Service,
+    caller: &mut VerifiedCaller,
+    invocation: &Invocation,
+    step: &storage::canary::Step,
+) -> Result<Value, ErrorRecord> {
+    super::host_cmds::revalidate_mutation(service, caller).await?;
+    if let Some(operation) = &step.operation {
+        if let Some(data) = canary_completion(operation)? {
+            return Ok(data);
+        }
+        return canary_job(
+            service,
+            &operation.id,
+            invocation.command == CommandId::Send,
+        )
+        .await;
+    }
+    let key = airship_protocol::ipc::RequestKey {
+        random: step.key.random.clone(),
+        issued_at: step.key.issued_at,
+    };
+    let reply = Box::pin(super::dispatch(
+        service,
+        caller,
+        invocation,
+        Some(key),
+        None,
+    ))
+    .await?;
+    if let Some(failure) = reply.failure {
+        return Err(failure);
+    }
+    if let Some(receipt) = reply.receipt {
+        if let Some(operation) = receipt.delivery {
+            return canary_job(service, &operation, true).await;
+        }
+        if let Some(operation) = receipt.job {
+            return canary_job(service, &operation, false).await;
+        }
+        return Err(error("internal", "canary operation has no completion job"));
+    }
+    Ok(reply.data)
+}
+
+fn canary_received(data: &Value, session: &str, message: &str) -> bool {
+    !session.is_empty()
+        && data["session_id"] == session
+        && data["events"].as_array().is_some_and(|events| {
+            events.iter().any(|event| {
+                event["kind"] == "user" && event["text"] == message && event["truncated"] != true
+            })
+        })
+}
+
+async fn canary_run(
+    service: &Service,
+    caller: &mut VerifiedCaller,
+    runtime: &str,
+) -> Result<Vec<Check>, ErrorRecord> {
+    use storage::canary::Request;
+    let mut run = canary_store(
+        service,
+        Request::Load {
+            runtime: runtime.into(),
+        },
+    )
+    .await?;
+    let name = run.id.clone();
+    let marker = format!("tour={name}");
+    let message = format!("Airship canary {name}\nVerbatim: λ --literal \"quoted\".");
+    let operations = [
+        (
+            "start",
+            CommandId::Start,
+            json!({"name":name,"role":"agent","runtime":runtime,"idle":true,"cwd":service.home,"tag":[marker]}),
+        ),
+        (
+            "wait-ready",
+            CommandId::Wait,
+            json!({"target":name,"until":"ready"}),
+        ),
+        (
+            "send",
+            CommandId::Send,
+            json!({"target":name,"text":message}),
+        ),
+        (
+            "wait-reply",
+            CommandId::Wait,
+            json!({"target":name,"until":"ready"}),
+        ),
+        (
+            "receipt",
+            CommandId::Transcript,
+            json!({"target":name,"tail":"100"}),
+        ),
+        (
+            "peek",
+            CommandId::Peek,
+            json!({"target":name,"lines":"100"}),
+        ),
+        ("ls", CommandId::Ls, json!({})),
+        ("stop", CommandId::Stop, json!({"target":name})),
+        ("cleanup", CommandId::Close, json!({"target":name})),
+    ];
+    let mut failed = false;
+    let mut session = String::new();
+    let mut rows = Vec::new();
+    for (position, (label, command, arguments)) in operations.into_iter().enumerate() {
+        if run.steps.get(position).is_none() {
+            run = canary_store(
+                service,
+                Request::Begin {
+                    runtime: runtime.into(),
+                    position,
+                },
+            )
+            .await?;
+        }
+        if run.steps[position].result.is_none() {
+            let started = std::time::Instant::now();
+            let invocation = Invocation {
+                command,
+                arguments: arguments.as_object().cloned().unwrap_or_default(),
+                options: Default::default(),
+            };
+            let outcome = async {
+                if failed && position < 7 {
+                    return Err(error("not_ready", "earlier canary step failed"));
+                }
+                if position >= 7 {
+                    let snapshot = units::snapshot(service).await?;
+                    let owned = snapshot
+                        .units
+                        .iter()
+                        .any(|unit| unit.name == name && unit.spec.tags.get("tour") == Some(&name));
+                    if !owned {
+                        return Err(error(
+                            "not_ready",
+                            "canary cleanup ownership could not be verified",
+                        ));
+                    }
+                }
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+                loop {
+                    let data =
+                        canary_command(service, caller, &invocation, &run.steps[position]).await?;
+                    let complete = match command {
+                        CommandId::Wait => data["met"] == true,
+                        CommandId::Transcript => canary_received(&data, &session, &message),
+                        _ => true,
+                    };
+                    if complete {
+                        let mut data = data;
+                        if position == 1 {
+                            let snapshot = units::snapshot(service).await?;
+                            data["canary_session"] = json!(
+                                snapshot
+                                    .units
+                                    .iter()
+                                    .find(|unit| unit.name == name
+                                        && unit.spec.tags.get("tour") == Some(&name))
+                                    .and_then(|unit| unit.session_id.as_ref())
+                            );
+                        }
+                        return Ok(data);
+                    }
+                    if tokio::time::Instant::now() >= deadline {
+                        return Err(error(
+                            "timeout",
+                            "canary readiness or exact native receipt was not confirmed",
+                        ));
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            }
+            .await;
+            let result = json!({"name":label,"ok":outcome.is_ok(),"ms":started.elapsed().as_millis(),"detail":outcome.as_ref().err().map(|failure|failure.message.as_str()).unwrap_or("completed through public service admission"),"data":outcome.as_ref().ok(),"error":outcome.as_ref().err()});
+            run = canary_store(
+                service,
+                Request::Complete {
+                    runtime: runtime.into(),
+                    position,
+                    result,
+                },
+            )
+            .await?;
+        }
+        let result = run.steps[position]
+            .result
+            .as_ref()
+            .ok_or_else(|| error("internal", "canary step receipt is missing"))?;
+        failed |= result["ok"] != true;
+        if position == 0 {
+            session = result["data"]["unit"]["session_id"]
+                .as_str()
+                .unwrap_or_default()
+                .into();
+        }
+        if position == 1 {
+            session = result["data"]["canary_session"]
+                .as_str()
+                .unwrap_or(&session)
+                .into();
+        }
+        rows.extend(canary_rows(runtime, &json!({"steps":[result]}))?);
+    }
+    Ok(rows)
+}
+
 async fn canaries(
     service: &Service,
     caller: &mut VerifiedCaller,
     live: bool,
 ) -> Result<Vec<Check>, ErrorRecord> {
+    external(caller)?;
+    let _guard = CANARY_GATE.lock().await;
     let runtimes = if live {
         service
             .units
@@ -458,6 +748,7 @@ async fn canaries(
             .ok_or_else(|| error("not_ready", "runtime context is unavailable"))?
             .runtimes
             .keys()
+            .filter(|runtime| runtime.as_str() != "stub")
             .cloned()
             .collect::<Vec<_>>()
     } else {
@@ -465,38 +756,7 @@ async fn canaries(
     };
     let mut rows = Vec::new();
     for runtime in runtimes {
-        let invocation = Invocation {
-            command: CommandId::Tour,
-            arguments: [
-                ("runtime".into(), json!(runtime)),
-                ("keep".into(), json!(false)),
-            ]
-            .into_iter()
-            .collect(),
-            options: Default::default(),
-        };
-        let key = RequestKey::generate(SystemClock.now()).map_err(storage_error)?;
-        let key = airship_protocol::ipc::RequestKey {
-            random: key.random,
-            issued_at: key.issued_at,
-        };
-        let reply = Box::pin(super::dispatch(
-            service,
-            caller,
-            &invocation,
-            Some(key),
-            None,
-        ))
-        .await?;
-        if let Some(failure) = reply.failure {
-            return Err(failure);
-        }
-        if reply.receipt.is_some() {
-            return Err(ErrorRecord::not_implemented(
-                "canary completion through durable tour operation receipts",
-            ));
-        }
-        rows.extend(canary_rows(&runtime, &reply.data)?);
+        rows.extend(canary_run(service, caller, &runtime).await?);
     }
     if rows.is_empty() {
         return Err(error(
@@ -657,6 +917,240 @@ mod tests {
         assert!(canary_rows("synthetic", &json!({"steps":[]})).is_err());
         assert!(canary_rows("synthetic", &json!({"steps":[{"name":"Unknown","ms":1}]})).is_err());
         Ok(())
+    }
+
+    fn receipt_service(home: &Path, uid: u32) -> Result<Service, Box<dyn std::error::Error>> {
+        let paths = Paths::resolve(home, uid)?;
+        let writer = Writer::open(
+            paths,
+            "local".into(),
+            Arc::new(SystemClock),
+            DecisionLimits::default(),
+        )?;
+        let (stop, _) = watch::channel(false);
+        Ok(Service {
+            writer: Arc::new(writer),
+            home: home.into(),
+            host: "local".into(),
+            uid,
+            roots: Arc::new(std::sync::RwLock::new(Vec::new())),
+            units: None,
+            generation: "fixture-generation".into(),
+            stop,
+            ingress: Arc::new(Semaphore::new(1024)),
+            jobs: tokio::sync::Mutex::new(JoinSet::new()),
+            tick_gate: tokio::sync::Mutex::new(()),
+            maintenance: std::sync::atomic::AtomicBool::new(false),
+            maintenance_owner: false,
+            identity_maintenance: std::sync::atomic::AtomicBool::new(false),
+            upgrade_maintenance: std::sync::atomic::AtomicBool::new(false),
+            config_retry: std::sync::atomic::AtomicBool::new(false),
+            uninstall: std::sync::Mutex::new(None),
+        })
+    }
+
+    #[tokio::test]
+    async fn doctor_canary_receipts_resume_after_writer_restart_and_rerun_without_effects()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use storage::canary::Request;
+        let root = std::env::temp_dir().join(format!(
+            "airship-doctor-{}",
+            RequestKey::generate(SystemClock.now())?.random
+        ));
+        std::fs::create_dir(&root)?;
+        let uid = std::fs::metadata(&root)?.uid();
+        let home = root.join("home");
+        let service = receipt_service(&home, uid)?;
+        let run = canary_store(
+            &service,
+            Request::Begin {
+                runtime: "synthetic".into(),
+                position: 0,
+            },
+        )
+        .await
+        .map_err(|failure| io::Error::other(failure.message))?;
+        let key = run.steps[0].key.clone();
+        let id = run.id;
+        let first = json!({"name":"start","ok":true,"ms":1,"data":{"unit":{"session_id":"fixture-session"}}});
+        canary_store(
+            &service,
+            Request::Complete {
+                runtime: "synthetic".into(),
+                position: 0,
+                result: first.clone(),
+            },
+        )
+        .await
+        .map_err(|failure| io::Error::other(failure.message))?;
+        canary_store(
+            &service,
+            Request::Begin {
+                runtime: "synthetic".into(),
+                position: 1,
+            },
+        )
+        .await
+        .map_err(|failure| io::Error::other(failure.message))?;
+        drop(service);
+        let service = receipt_service(&home, uid)?;
+        let restored = canary_store(
+            &service,
+            Request::Begin {
+                runtime: "synthetic".into(),
+                position: 0,
+            },
+        )
+        .await
+        .map_err(|failure| io::Error::other(failure.message))?;
+        assert_eq!(restored.id, id);
+        assert_eq!(restored.steps[0].key, key);
+        assert_eq!(restored.steps[0].result.as_ref(), Some(&first));
+        assert!(restored.steps[1].result.is_none());
+        let conflict = canary_store(
+            &service,
+            Request::Complete {
+                runtime: "synthetic".into(),
+                position: 0,
+                result: json!({"ok":false}),
+            },
+        )
+        .await;
+        assert!(conflict.is_err());
+        for (position, name) in [
+            "start",
+            "wait-ready",
+            "send",
+            "wait-reply",
+            "receipt",
+            "peek",
+            "ls",
+            "stop",
+            "cleanup",
+        ]
+        .into_iter()
+        .enumerate()
+        .take(7)
+        .skip(1)
+        {
+            canary_store(
+                &service,
+                Request::Begin {
+                    runtime: "synthetic".into(),
+                    position,
+                },
+            )
+            .await
+            .map_err(|failure| io::Error::other(failure.message))?;
+            canary_store(
+                &service,
+                Request::Complete {
+                    runtime: "synthetic".into(),
+                    position,
+                    result: json!({"name":name,"ok":position != 2,"ms":2,"detail":"saved outcome"}),
+                },
+            )
+            .await
+            .map_err(|failure| io::Error::other(failure.message))?;
+        }
+        drop(service);
+        let service = receipt_service(&home, uid)?;
+        let mut caller = identity::verify_local(
+            PeerCredentials {
+                uid,
+                gid: uid,
+                pid: None,
+            },
+            &NativeProcessInspector,
+            &scope("local", uid, &[]),
+        )?;
+        let rows = canary_run(&service, &mut caller, "synthetic")
+            .await
+            .map_err(|failure| io::Error::other(failure.message))?;
+        let repeated = canary_run(&service, &mut caller, "synthetic")
+            .await
+            .map_err(|failure| io::Error::other(failure.message))?;
+        assert_eq!(rows.len(), 9);
+        assert_eq!(rows[2].level, Level::Fail);
+        assert_eq!(rows[8].id, "canary.synthetic.cleanup");
+        assert_eq!(rows[8].level, Level::Fail);
+        let completed = canary_store(
+            &service,
+            Request::Load {
+                runtime: "synthetic".into(),
+            },
+        )
+        .await
+        .map_err(|failure| io::Error::other(failure.message))?;
+        assert_eq!(completed.steps.len(), 9);
+        assert_eq!(completed.steps[0].key, key);
+        assert_eq!(completed.steps[0].result.as_ref(), Some(&first));
+        assert_eq!(
+            serde_json::to_value(&rows)?,
+            serde_json::to_value(&repeated)?
+        );
+        drop(service);
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn doctor_canary_completion_uses_saved_operation_results_and_refuses_unknown_effects()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut operation = Operation {
+            id: "op-fixture".into(),
+            principal_key: "external:fixture".into(),
+            phase: "succeeded".into(),
+            outcome: "confirmed".into(),
+            revision: 1,
+            result: Some(
+                json!({"command":"start","result":{"unit":{"session_id":"saved-session"}}})
+                    .to_string(),
+            ),
+            created_at: 1,
+            updated_at: 1,
+            policy_revision: 0,
+        };
+        assert_eq!(
+            canary_completion(&operation).map_err(|failure| io::Error::other(failure.message))?,
+            Some(json!({"unit":{"session_id":"saved-session"}}))
+        );
+        operation.result = Some(json!({"sent":true}).to_string());
+        assert_eq!(
+            canary_completion(&operation).map_err(|failure| io::Error::other(failure.message))?,
+            Some(json!({"sent":true}))
+        );
+        operation.outcome = "unknown".into();
+        let failure = canary_completion(&operation)
+            .err()
+            .ok_or("unknown effect accepted")?;
+        assert_eq!(failure.code, "operation_outcome_unknown");
+        assert_eq!(failure.details["operation_id"], "op-fixture");
+        operation.outcome = "confirmed".into();
+        operation.phase = "accepted".into();
+        assert!(
+            canary_completion(&operation)
+                .map_err(|failure| io::Error::other(failure.message))?
+                .is_none()
+        );
+        operation.phase = "failed".into();
+        assert!(canary_completion(&operation).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn doctor_canary_native_receipt_requires_exact_session_and_untruncated_user_event() {
+        let data = json!({"session_id":"fixture-session","events":[{"kind":"user","text":"λ --literal","truncated":false}]});
+        assert!(canary_received(&data, "fixture-session", "λ --literal"));
+        assert!(!canary_received(&data, "other-session", "λ --literal"));
+        assert!(!canary_received(&data, "fixture-session", "literal"));
+        let mut truncated = data;
+        truncated["events"][0]["truncated"] = json!(true);
+        assert!(!canary_received(
+            &truncated,
+            "fixture-session",
+            "λ --literal"
+        ));
     }
 
     #[test]

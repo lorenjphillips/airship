@@ -1,3 +1,4 @@
+pub mod canary;
 mod deadline;
 mod migration;
 use crate::decisions::{Asker, CreateDecision, Decision, DecisionInput, DecisionLimits};
@@ -416,6 +417,7 @@ fn list_operations(
 }
 
 pub enum DbRequest {
+    Canary(canary::Request),
     Server(crate::server::Request),
     Repos(crate::repos::Request),
     HostProposalFailure(crate::doctor::proposals::Failure),
@@ -462,6 +464,7 @@ pub enum DbRequest {
 }
 
 pub enum DbReply {
+    Canary(canary::Run),
     Server(std::result::Result<serde_json::Value, airship_protocol::public::ErrorRecord>),
     Repos(serde_json::Value),
     SignIn(
@@ -585,6 +588,7 @@ impl RequestCharge {
         };
         let bytes = 1024
             + match request {
+                DbRequest::Canary(request) => request.bytes()?,
                 DbRequest::Server(request) => request.bytes()?,
                 DbRequest::Repos(request) => request.bytes()?,
                 DbRequest::SignIn(request) => crate::runtimes::signin::bytes(request)?,
@@ -1003,6 +1007,7 @@ fn configure(connection: &Connection, writable: bool) -> Result<()> {
 
 pub(crate) fn initialize_schema(connection: &Connection) -> Result<()> {
     connection.execute_batch(SCHEMA)?;
+    connection.execute_batch(canary::SCHEMA)?;
     connection.execute_batch(crate::units::store::SCHEMA)?;
     connection.execute_batch(crate::notifications::SCHEMA)?;
     connection.execute_batch(crate::units::move_hooks::SCHEMA)?;
@@ -1557,6 +1562,12 @@ impl Database {
                     subscriber.invalidate();
                 }
                 reply.send(result);
+            }
+            DbRequest::Canary(request) => {
+                reply.send(
+                    canary::apply(&mut self.connection, request, self.clock.now())
+                        .map(DbReply::Canary),
+                );
             }
             DbRequest::ConfigControl(request) => {
                 let result = crate::config::control::apply(
