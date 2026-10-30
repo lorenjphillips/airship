@@ -10,7 +10,8 @@ use std::{
 };
 
 pub fn stub(args: &[String]) -> Option<std::process::ExitCode> {
-    if args.first().map(String::as_str) != Some("_stub-tui") {
+    let index = args.iter().position(|arg| arg != "--json")?;
+    if args.get(index).map(String::as_str) != Some("_stub-tui") {
         return None;
     }
     let result = (|| {
@@ -28,7 +29,10 @@ pub fn stub(args: &[String]) -> Option<std::process::ExitCode> {
             nix::unistd::geteuid().as_raw(),
         )
         .map_err(io::Error::other)?;
-        airship_fake_runtime::tui::execute(&args[1..], paths.home().join("units").join(name))
+        airship_fake_runtime::tui::execute(
+            &args[index + 1..],
+            paths.home().join("units").join(name),
+        )
     })();
     Some(match result {
         Ok(code) => std::process::ExitCode::from(code),
@@ -245,7 +249,7 @@ pub fn wait(home: &Path, invocation: Invocation) -> Result<Value, ErrorRecord> {
             failure.details = json!({"data":data});
             return Err(failure);
         }
-        let event = json!({"schema":airship_protocol::SCHEMA,"command":"wait","event":{"type":"waiting","unit":data["unit"],"until":data["until"],"met":false,"activity":data["activity"],"waited_s":data["waited_s"]}});
+        let event = json!({"schema":airship_protocol::SCHEMA,"command":"wait","host":data["host"],"event":{"type":"waiting","host":data["host"],"unit":data["unit"],"until":data["until"],"met":false,"activity":data["activity"],"waited_s":data["waited_s"]}});
         let mut output = io::stdout().lock();
         serde_json::to_writer(&mut output, &event)
             .map_err(|failure| error("internal", failure.to_string()))?;
@@ -359,6 +363,113 @@ mod tests {
         assert_eq!(
             plan(&metadata, false, Some("/fixture/socket/fixture,1,0"), None)?["argv"][3],
             "switch-client"
+        );
+        Ok(())
+    }
+
+    fn wait_reply(met: bool) -> Result<Result<Value, ErrorRecord>, Box<dyn std::error::Error>> {
+        use airship_protocol::{
+            ipc::{self, Message, Record},
+            public::Envelope,
+        };
+        use std::{
+            io::Read,
+            os::unix::{fs::PermissionsExt, net::UnixListener},
+        };
+        let root = std::env::temp_dir().join(format!(
+            "airship-terminal-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_nanos()
+        ));
+        std::fs::create_dir(&root)?;
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700))?;
+        std::fs::create_dir(root.join("run"))?;
+        let listener = UnixListener::bind(root.join("run/service.sock"))?;
+        listener.set_nonblocking(true)?;
+        let server = std::thread::spawn(move || -> io::Result<()> {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut stream = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(failure)
+                        if failure.kind() == io::ErrorKind::WouldBlock
+                            && Instant::now() < deadline =>
+                    {
+                        std::thread::sleep(Duration::from_millis(10))
+                    }
+                    Err(failure) => return Err(failure),
+                }
+            };
+            stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+            stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+            let receive = |stream: &mut std::os::unix::net::UnixStream| -> io::Result<Message> {
+                let mut prefix = [0; 4];
+                stream.read_exact(&mut prefix)?;
+                let length = u32::from_be_bytes(prefix) as usize;
+                if length > ipc::MAX_FRAME_LEN {
+                    return Err(io::Error::other("oversized test frame"));
+                }
+                let mut bytes = vec![0; length];
+                stream.read_exact(&mut bytes)?;
+                ipc::decode_payload(&bytes)
+                    .map(|record| record.message)
+                    .map_err(io::Error::other)
+            };
+            assert!(matches!(receive(&mut stream)?, Message::Hello { .. }));
+            let hello = Message::Hello {
+                supported_minor: vec![0],
+                host_id: "fixture".into(),
+                generation: "fixture-generation".into(),
+                capabilities: vec![],
+                limits: json!({}),
+            };
+            stream.write_all(&ipc::encode(&Record::new(hello)).map_err(io::Error::other)?)?;
+            let Message::Request { id, invocation, .. } = receive(&mut stream)? else {
+                return Err(io::Error::other("missing wait request"));
+            };
+            assert_eq!(invocation.command, airship_protocol::CommandId::Wait);
+            let reply = Message::Reply {
+                id,
+                exit: 0,
+                envelope: Envelope::success(
+                    "wait",
+                    "fixture",
+                    json!({"unit":"fixture:unit","host":"fixture","until":"ready","met":met,"activity":if met {"idle"}else{"working"},"waited_s":0}),
+                ),
+                operation_id: None,
+            };
+            stream.write_all(&ipc::encode(&Record::new(reply)).map_err(io::Error::other)?)
+        });
+        let result = wait(
+            &root,
+            Invocation {
+                command: airship_protocol::CommandId::Wait,
+                arguments: serde_json::from_value(
+                    json!({"target":"unit","until":"ready","timeout":"0"}),
+                )?,
+                options: Default::default(),
+            },
+        );
+        server
+            .join()
+            .map_err(|_| io::Error::other("wait fixture server failed"))??;
+        std::fs::remove_dir_all(root)?;
+        Ok(result)
+    }
+
+    #[test]
+    fn wait_timeout_keeps_the_last_activity_and_immediate_success_wins()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let error = wait_reply(false)?.err().ok_or("wait did not time out")?;
+        assert_eq!(error.code, "timeout");
+        assert_eq!(error.kind.code(), 5);
+        assert_eq!(error.details["data"]["met"], false);
+        assert_eq!(error.details["data"]["activity"], "working");
+        assert_eq!(
+            wait_reply(true)?.map_err(|failure| io::Error::other(failure.message))?["met"],
+            true
         );
         Ok(())
     }

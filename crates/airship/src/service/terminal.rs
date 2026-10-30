@@ -272,7 +272,7 @@ pub(super) async fn dispatch(service: &Service, invocation: &Invocation) -> Disp
                 false
             };
             let met = dead || condition(until, activity, ready, answered)?;
-            json!({"unit":unit.id,"until":until,"met":met,"activity":activity,"waited_s":0})
+            json!({"unit":unit.id,"host":service.host,"until":until,"met":met,"activity":if dead {"stopped"}else{activity},"waited_s":0})
         }
         CommandId::Attach => {
             if flag(invocation, "shell") {

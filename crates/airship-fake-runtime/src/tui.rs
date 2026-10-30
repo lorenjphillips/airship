@@ -29,6 +29,7 @@ pub struct Tui {
     exit: Option<u8>,
     held: Vec<File>,
     children: Vec<Child>,
+    queued: std::collections::VecDeque<u8>,
     initial: Option<String>,
     headless: bool,
     record: Option<PathBuf>,
@@ -111,7 +112,19 @@ impl Tui {
         let mut headless = false;
         let mut last_output = None;
         let mut resume = false;
-        let mut args_iter = args.iter();
+        let expanded: Vec<String> = args
+            .iter()
+            .flat_map(|arg| {
+                if arg.starts_with("--") {
+                    arg.split_once('=')
+                        .map(|(key, value)| vec![key.to_owned(), value.to_owned()])
+                        .unwrap_or_else(|| vec![arg.clone()])
+                } else {
+                    vec![arg.clone()]
+                }
+            })
+            .collect();
+        let mut args_iter = expanded.iter();
         while let Some(arg) = args_iter.next() {
             let mut value = || {
                 args_iter
@@ -246,6 +259,7 @@ impl Tui {
             exit: None,
             held: Vec::new(),
             children: Vec::new(),
+            queued: std::collections::VecDeque::new(),
             initial,
             headless,
             last_output,
@@ -257,6 +271,14 @@ impl Tui {
                 "session_meta",
                 json!({"id":tui.session,"cwd":tui.cwd,"timestamp":timestamp()}),
             )?;
+        }
+        if tui.emulation == Emulation::Codex {
+            tui.held.push(
+                OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&tui.transcript)?,
+            );
         }
         tui.save()?;
         Ok(tui)
@@ -292,7 +314,7 @@ impl Tui {
         } else {
             append(
                 &self.transcript,
-                &json!({"type":role,"sessionId":self.session,"timestamp":timestamp(),"uuid":format!("{}-{}-{role}",self.session,self.state["received"]),"message":{"role":role,"content":[{"type":"text","text":text}],"usage":{"input_tokens":self.state["tokens"]}}}),
+                &json!({"type":role,"sessionId":self.session,"timestamp":timestamp(),"uuid":format!("{}-{}-{role}",self.session,SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos()),"message":{"role":role,"content":[{"type":"text","text":text}],"usage":{"input_tokens":self.state["tokens"]}}}),
             )
         }
     }
@@ -304,35 +326,53 @@ impl Tui {
                 payload[key] = value.clone();
             }
         }
+        let input_path = self.directory.join("stub-hook-input.json");
+        let output_path = self.directory.join("stub-hook-output.json");
+        fs::write(&input_path, serde_json::to_vec(&payload)?)?;
         let mut response = None;
         for command in self.settings["hooks"][event]
             .as_array()
             .into_iter()
             .flatten()
             .flat_map(|group| group["hooks"].as_array().into_iter().flatten())
+            .filter(|hook| hook["type"] == "command")
             .filter_map(|hook| hook["command"].as_str())
         {
-            let mut child = Command::new("/bin/sh")
+            let output = File::create(&output_path)?;
+            let Ok(mut child) = Command::new("/bin/sh")
                 .args(["-c", command])
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
+                .stdin(File::open(&input_path)?)
+                .stdout(output)
                 .stderr(Stdio::null())
-                .spawn()?;
-            if let Some(mut input) = child.stdin.take() {
-                serde_json::to_writer(&mut input, &payload)?;
-            }
+                .spawn()
+            else {
+                continue;
+            };
             let deadline = Instant::now() + Duration::from_secs(10);
-            while child.try_wait()?.is_none() {
-                if Instant::now() >= deadline {
-                    child.kill()?;
-                    child.wait()?;
-                    break;
+            let success = loop {
+                match child.try_wait() {
+                    Ok(Some(status)) => break status.success(),
+                    Err(_) => {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        break false;
+                    }
+                    Ok(None) if Instant::now() >= deadline => {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        break false;
+                    }
+                    Ok(None) => std::thread::sleep(Duration::from_millis(10)),
                 }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            let output = child.wait_with_output()?;
-            if output.status.success() {
-                response = serde_json::from_slice(&output.stdout).ok();
+            };
+            if success {
+                let mut bytes = Vec::new();
+                File::open(&output_path)?
+                    .take(1_048_577)
+                    .read_to_end(&mut bytes)?;
+                if bytes.len() <= 1_048_576 {
+                    response = serde_json::from_slice(&bytes).ok();
+                }
             }
         }
         Ok(response)
@@ -346,26 +386,48 @@ impl Tui {
         if let Some(kind) = &self.dialog {
             let title = match kind.as_str() {
                 "permission" => "Do you want to proceed?",
-                "question" => "Question",
+                "question" => "Which option should I use?",
                 "trust" => "Trust this folder?",
-                "login" => "Sign in to continue",
-                "bypass_confirm" => "Bypass Permissions mode",
+                "login" if self.emulation == Emulation::Codex => "Sign in with ChatGPT",
+                "login" => "Not logged in · /login",
+                "bypass_confirm" => "Enable bypass permissions?",
                 _ => kind,
             };
             writeln!(output, "{title}\r")?;
-            for (index, label) in ["Yes", "No"].iter().enumerate() {
+            let labels = if self.emulation == Emulation::Codex && kind == "trust" {
+                ["Trust and continue", "Quit"]
+            } else {
+                ["Yes, proceed", "No, cancel"]
+            };
+            for (index, label) in labels.iter().enumerate() {
                 writeln!(
                     output,
                     "{} {}. {label}\r",
                     if self.selected == index + 1 {
-                        "❯"
+                        if self.emulation == Emulation::Codex {
+                            "›"
+                        } else {
+                            "❯"
+                        }
                     } else {
                         " "
                     },
                     index + 1
                 )?;
             }
-        } else if self.state["status"] == "working" {
+            writeln!(
+                output,
+                "{}\r",
+                if self.emulation == Emulation::Codex {
+                    "enter continue · esc quit"
+                } else {
+                    "Enter to confirm · Esc to cancel"
+                }
+            )?;
+            if kind == "question" {
+                writeln!(output, "↑/↓ to navigate questions · Type your answer\r")?;
+            }
+        } else if self.state["status"] == "busy" {
             writeln!(output, "• Working (esc to interrupt)\r")?;
         } else {
             if let Some(last) = self.state["last_message"]
@@ -383,10 +445,15 @@ impl Tui {
                 )?;
             }
             let draft = self.state["draft"].as_str().unwrap_or("");
-            if draft.is_empty() {
-                write!(output, "❯ \x1b[2mTry a synthetic prompt\x1b[0m\r\n")?;
+            let marker = if self.emulation == Emulation::Codex {
+                "›"
             } else {
-                write!(output, "❯ {draft}\r\n")?;
+                "❯"
+            };
+            if draft.is_empty() {
+                write!(output, "{marker} \x1b[2mTry a synthetic prompt\x1b[0m\r\n")?;
+            } else {
+                write!(output, "{marker} {draft}\r\n")?;
             }
         }
         output.flush()
@@ -398,13 +465,25 @@ impl Tui {
         input: &Receiver<u8>,
         output: &mut impl Write,
     ) -> io::Result<()> {
-        self.state["received"] = json!(self.state["received"].as_u64().unwrap_or(0) + 1);
-        self.state["status"] = json!("working");
+        self.turn_once(prompt, input, output, false)
+    }
+
+    fn turn_once(
+        &mut self,
+        prompt: &str,
+        input: &Receiver<u8>,
+        output: &mut impl Write,
+        continuation: bool,
+    ) -> io::Result<()> {
+        if !continuation {
+            self.state["received"] = json!(self.state["received"].as_u64().unwrap_or(0) + 1);
+            append(
+                &self.directory.join("stub-received.jsonl"),
+                &json!({"text":prompt}),
+            )?;
+        }
+        self.state["status"] = json!("busy");
         self.state["draft"] = json!("");
-        append(
-            &self.directory.join("stub-received.jsonl"),
-            &json!({"text":prompt}),
-        )?;
         self.message("user", prompt)?;
         self.save()?;
         self.hook("UserPromptSubmit", json!({"prompt":prompt}))?;
@@ -435,7 +514,8 @@ impl Tui {
                             Duration::from_millis(50).min(duration.saturating_sub(began.elapsed())),
                         ) {
                             Ok(27 | 3) => break,
-                            Ok(_) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+                            Ok(byte) => self.queued.push_back(byte),
+                            Err(mpsc::RecvTimeoutError::Timeout) => {}
                             Err(mpsc::RecvTimeoutError::Disconnected) => break,
                         }
                     }
@@ -551,8 +631,19 @@ impl Tui {
                 output.write_all(b"\n")?;
             }
         }
-        self.hook("Stop", json!({"last_assistant_message":last}))?;
-        self.draw(output)
+        let response = self.hook("Stop", json!({"last_assistant_message":last}))?;
+        self.draw(output)?;
+        if !continuation
+            && self.exit.is_none()
+            && let Some(reason) = response
+                .as_ref()
+                .filter(|value| value["decision"] == "block")
+                .and_then(|value| value["reason"].as_str())
+                .filter(|reason| !reason.is_empty())
+        {
+            self.turn_once(reason, input, output, true)?;
+        }
+        Ok(())
     }
 
     pub fn run(&mut self, input: &Receiver<u8>, output: &mut impl Write) -> io::Result<u8> {
@@ -600,7 +691,12 @@ impl Tui {
         let mut escape = Vec::new();
         let mut pasted = false;
         while self.exit.is_none() {
-            let byte = match input.recv() {
+            let byte = match self
+                .queued
+                .pop_front()
+                .map(Ok)
+                .unwrap_or_else(|| input.recv())
+            {
                 Ok(byte) => byte,
                 Err(_) => break,
             };
@@ -710,6 +806,17 @@ pub fn input() -> Receiver<u8> {
 }
 
 pub fn execute(args: &[String], directory: PathBuf) -> io::Result<u8> {
+    if args.iter().any(|arg| arg == "--version") {
+        writeln!(io::stdout().lock(), "1.0.0")?;
+        return Ok(0);
+    }
+    if args.iter().any(|arg| arg == "--help") {
+        writeln!(
+            io::stdout().lock(),
+            "--permission-mode (acceptEdits, dontAsk, auto) --permission-prompts --effort (low, medium, high, xhigh, max) --approve-for-me"
+        )?;
+        return Ok(0);
+    }
     use nix::sys::termios::{self, SetArg, Termios};
     struct TerminalMode(Option<Termios>);
     impl Drop for TerminalMode {

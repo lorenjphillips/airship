@@ -727,6 +727,15 @@ pub fn render(envelope: &Envelope, json_mode: bool, raw_schema: bool) -> String 
     if envelope.command == "version" {
         return envelope.data["version"].as_str().unwrap_or(VERSION).into();
     }
+    if envelope.command == "peek" {
+        return envelope.data["lines"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
     if let Some(command) = envelope.data.get("command") {
         let mut lines = vec![
             command["usage"].as_str().unwrap_or("").to_owned(),
