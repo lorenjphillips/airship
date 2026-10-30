@@ -1,0 +1,158 @@
+use super::*;
+
+pub(in crate::service) async fn watch(
+    stream: UnixStream,
+    service: Arc<Service>,
+    mut caller: VerifiedCaller,
+    id: String,
+    invocation: Invocation,
+) -> io::Result<()> {
+    let invocation = crate::cli::validate_invocation(&invocation)
+        .map_err(|failure| io::Error::other(failure.message))?;
+    if invocation.command != CommandId::Status || !flag(&invocation, "watch") {
+        return Err(io::Error::other("invalid routed subscription"));
+    }
+    revalidate(&service, &mut caller, &invocation)
+        .await
+        .map_err(|failure| io::Error::other(failure.message))?;
+    let selected = selection(&service, &invocation);
+    let hosts = if selected == "all" {
+        Config::load(&service.home)
+            .map_err(|failure| io::Error::other(failure.message))?
+            .hosts
+    } else {
+        vec![selected]
+    };
+    let interval = invocation
+        .arguments
+        .get("interval")
+        .and_then(Value::as_str)
+        .and_then(|value| value.parse::<f64>().ok())
+        .filter(|value| value.is_finite() && *value >= 2.0)
+        .unwrap_or(5.0);
+    let peer = caller.evidence().map_err(io::Error::other)?.peer;
+    let principal = caller.principal().clone();
+    let (refresh_tx, refresh) = tokio::sync::watch::channel(0u64);
+    let (tx, mut events) = tokio::sync::mpsc::channel(8);
+    let mut tasks = JoinSet::new();
+    for host in hosts {
+        let service = service.clone();
+        let principal = principal.clone();
+        let tx = tx.clone();
+        let mut refresh = refresh.clone();
+        let mut invocation = invocation.clone();
+        invocation.arguments.remove("watch");
+        invocation.arguments.remove("interval");
+        invocation.options.insert("host".into(), json!(host));
+        tasks.spawn(async move {
+            let mut channel = None;
+            let mut last = Value::Null;
+            let mut ticks = tokio::time::interval(Duration::from_secs_f64(interval));
+            ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut force = true;
+            loop {
+                let result = async {
+                    let mut caller = identity::verify_local_with_helpers(
+                        peer,
+                        &NativeProcessInspector,
+                        &scope(&service.host, service.uid, &service.current_roots().await?),
+                        &framework::roots(&service).await?,
+                    )
+                    .map_err(|failure| error(failure.code(), failure.to_string()))?;
+                    if caller.principal() != &principal {
+                        return Err(error("caller_unverified", "subscription caller changed"));
+                    }
+                    revalidate(&service, &mut caller, &invocation).await?;
+                    if host == service.host {
+                        let (data, _) = dispatch(&service, &mut caller, &invocation, None, None).await?;
+                        return Ok(Envelope::success("status", &host, data));
+                    }
+                    if channel.is_none() {
+                        channel = Some(connect_remote(&service, &host).await?);
+                    }
+                    revalidate(&service, &mut caller, &invocation).await?;
+                    let policy_revision = framework::policy(&service).await?;
+                    let key = airship_engine::operations::RequestKey::generate(now()).map_err(storage_error)?;
+                    let channel = channel.as_mut().ok_or_else(|| error("internal", "watch channel unavailable"))?;
+                    let response = channel.forward(ForwardRequest {
+                        invocation:invocation.clone(), body:None,
+                        request_key:airship_protocol::ipc::RequestKey { random:key.random, issued_at:key.issued_at },
+                        scope:TargetScope { host:host.clone(),unit:None }, remaining:Duration::from_secs(30),policy_revision,
+                    }, &caller).await.map_err(failure)?;
+                    match response {
+                        Message::Reply { envelope, .. } => Ok(envelope),
+                        _ => Err(error("delegation_invalid", "invalid watch response")),
+                    }
+                }.await;
+                let (kind, data) = match result {
+                    Ok(envelope) if envelope.ok => {
+                        let data = envelope.data["hosts"].as_array().and_then(|rows| rows.iter().find(|row| row["id"] == host)).cloned();
+                        match data {
+                            Some(data) if force || data != last => { last = data.clone(); ("host",data) }
+                            Some(_) => ("host_beat",Value::Null),
+                            None => ("host_error",json!({"reachable":true,"error":error("delegation_invalid","status response omitted selected host")})),
+                        }
+                    }
+                    Ok(envelope) => ("host_error",json!({"reachable":true,"error":envelope.error})),
+                    Err(failure) => {
+                        channel = None;
+                        ("host_error",json!({"reachable":false,"error":failure}))
+                    }
+                };
+                if tx.send((host.clone(), kind, data)).await.is_err() { return; }
+                if force { ticks.reset(); }
+                force = match race(refresh.changed(), ticks.tick()).await {
+                    Left(Ok(())) => true,
+                    Left(Err(_)) => return,
+                    Right(_) => false,
+                };
+            }
+        });
+    }
+    drop(tx);
+    let mut stop = service.stop.subscribe();
+    let (mut reader, mut stream) = stream.into_split();
+    let (input_tx, mut input) = tokio::sync::mpsc::channel(1);
+    let ingress = service.ingress.clone();
+    tasks.spawn(async move {
+        loop {
+            let message = wire::receive_charged(&mut reader, ingress.clone()).await;
+            let closed = message.is_err();
+            if input_tx.send(message).await.is_err() || closed {
+                return;
+            }
+        }
+    });
+    loop {
+        match race(stop.changed(), race(events.recv(), input.recv())).await {
+            Left(_) => return Ok(()),
+            Right(Left(Some((host, kind, data)))) => {
+                wire::send(
+                    &mut stream,
+                    Message::Event {
+                        id: id.clone(),
+                        cursor: Cursor {
+                            generation: service.generation.clone(),
+                            seq: 0,
+                        },
+                        entity_kind: "host".into(),
+                        entity_id: host,
+                        revision: 0,
+                        event_type: kind.into(),
+                        data,
+                    },
+                )
+                .await?;
+            }
+            Right(Left(None)) => return Err(io::Error::other("watch workers ended")),
+            Right(Right(Some(Ok((Message::Subscribe { view, .. }, _)))))
+                if view == json!({"command":"status","refresh":true}) =>
+            {
+                refresh_tx.send_modify(|value| *value = value.wrapping_add(1));
+            }
+            Right(Right(Some(Err(failure)))) => return Err(failure),
+            Right(Right(None)) => return Ok(()),
+            _ => return Err(io::Error::other("invalid watch refresh")),
+        }
+    }
+}

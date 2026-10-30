@@ -103,8 +103,9 @@ pub async fn request(home: &Path, invocation: Invocation) -> Result<Value, Error
 
 async fn request_envelope(
     home: &Path,
-    invocation: Invocation,
+    mut invocation: Invocation,
 ) -> Result<airship_protocol::public::Envelope, ErrorRecord> {
+    prepare_input(&mut invocation)?;
     let secret_input = provider_input(&invocation, &mut io::stdin().lock())?;
     let waited_decision = invocation.command == CommandId::DecisionsGet;
     let response_timeout = if waited_decision {
@@ -210,6 +211,25 @@ fn emit(host: &str, kind: &str, data: Option<&Value>) -> io::Result<()> {
     output.flush()
 }
 
+fn emit_remote(host: &str, kind: &str, data: &Value) -> io::Result<()> {
+    let mut event = json!({"type":kind,"host":host,"ts":service::now()});
+    match kind {
+        "host" => event["data"] = data.clone(),
+        "host_error" => event["error"] = data["error"].clone(),
+        _ => {}
+    }
+    let line = EventLine {
+        schema: airship_protocol::SCHEMA.into(),
+        command: "status".into(),
+        host: host.into(),
+        event,
+    };
+    let mut output = io::stdout().lock();
+    serde_json::to_writer(&mut output, &line).map_err(io::Error::other)?;
+    output.write_all(b"\n")?;
+    output.flush()
+}
+
 #[derive(Default)]
 struct ResyncBudget(u8);
 
@@ -232,7 +252,11 @@ impl ResyncBudget {
     }
 }
 
-pub async fn watch(home: &Path, interval: Duration) -> Result<(), ErrorRecord> {
+pub async fn watch(
+    home: &Path,
+    invocation: &Invocation,
+    interval: Duration,
+) -> Result<(), ErrorRecord> {
     let (refresh_tx, mut refresh) = tokio::sync::mpsc::channel(1);
     std::thread::Builder::new()
         .name("watch-input".into())
@@ -256,7 +280,16 @@ pub async fn watch(home: &Path, interval: Duration) -> Result<(), ErrorRecord> {
     let mut refresh_open = true;
     let mut budget = ResyncBudget::default();
     loop {
-        if !watch_once(home, interval, &mut budget, &mut refresh, &mut refresh_open).await? {
+        if !watch_once(
+            home,
+            invocation,
+            interval,
+            &mut budget,
+            &mut refresh,
+            &mut refresh_open,
+        )
+        .await?
+        {
             return Ok(());
         }
     }
@@ -264,17 +297,28 @@ pub async fn watch(home: &Path, interval: Duration) -> Result<(), ErrorRecord> {
 
 async fn watch_once(
     home: &Path,
+    invocation: &Invocation,
     interval: Duration,
     budget: &mut ResyncBudget,
     refresh: &mut tokio::sync::mpsc::Receiver<()>,
     refresh_open: &mut bool,
 ) -> Result<bool, ErrorRecord> {
     let (mut stream, _, host) = connect(home).await?;
+    let routed = invocation
+        .options
+        .get("host")
+        .and_then(Value::as_str)
+        .is_some_and(|selected| selected != host);
+    let view = if routed {
+        json!({"command":"status", "invocation":invocation})
+    } else {
+        json!({"command":"status"})
+    };
     wire::send(
         &mut stream,
         Message::Subscribe {
             id: "status".into(),
-            view: json!({"command":"status"}),
+            view: view.clone(),
             cursor: None,
         },
     )
@@ -309,6 +353,20 @@ async fn watch_once(
                     .ok_or_else(unavailable)?
                     .map_err(|_| unavailable())?;
                 let data = match message {
+                    Message::Event {
+                        entity_id,
+                        event_type,
+                        data,
+                        ..
+                    } if routed => {
+                        if let Err(failure) = emit_remote(&entity_id, &event_type, &data) {
+                            if failure.kind() == io::ErrorKind::BrokenPipe {
+                                return Ok(false);
+                            }
+                            return Err(error("internal", failure.to_string()));
+                        }
+                        continue;
+                    }
                     Message::SnapshotBegin { .. } => {
                         decisions.clear();
                         continue;
@@ -379,15 +437,11 @@ pub fn execute(
     invocation: Invocation,
 ) -> airship_protocol::public::Envelope {
     let command = invocation.command;
-    let routed = invocation
-        .options
-        .get("host")
-        .and_then(Value::as_str)
-        .is_some_and(|host| host != config.host);
-    let envelope = if !routed
-        && (matches!(command, CommandId::ServiceRun | CommandId::ServiceStatus)
-            || command == CommandId::Status
-                && invocation.arguments.get("watch") == Some(&Value::Bool(true)))
+    let envelope = if matches!(
+        command,
+        CommandId::Init | CommandId::Uninstall | CommandId::ServiceRun | CommandId::ServiceStatus
+    ) || command == CommandId::Status
+        && invocation.arguments.get("watch") == Some(&Value::Bool(true))
     {
         return match run(home, config, invocation) {
             Ok(data) => {
@@ -408,8 +462,64 @@ pub fn execute(
 pub fn run(
     home: &Path,
     config: &airship_engine::config::Config,
-    mut invocation: Invocation,
+    invocation: Invocation,
 ) -> Result<Value, ErrorRecord> {
+    if invocation.command == CommandId::Init {
+        let runtime = runtime()?;
+        if runtime.block_on(connect(home)).is_ok() {
+            return runtime.block_on(request(home, invocation));
+        }
+        return service::install::bootstrap(home, &invocation);
+    }
+    if invocation.command == CommandId::Uninstall {
+        let runtime = runtime()?;
+        if runtime.block_on(connect(home)).is_ok() {
+            return runtime.block_on(request(home, invocation));
+        }
+        return service::install::offline_uninstall(home, &invocation);
+    }
+    let runtime = runtime()?;
+    match invocation.command {
+        CommandId::ServiceRun => runtime.block_on(service::run(
+            home,
+            config,
+            invocation.options.get("dry_run") == Some(&Value::Bool(true)),
+        )),
+        CommandId::ServiceStatus => runtime.block_on(status(home, &config.host)),
+        CommandId::Status if invocation.arguments.get("watch") == Some(&Value::Bool(true)) => {
+            let interval = invocation
+                .arguments
+                .get("interval")
+                .and_then(Value::as_str)
+                .and_then(|text| text.parse::<f64>().ok())
+                .filter(|value| value.is_finite() && *value >= 2.0)
+                .unwrap_or(5.0);
+            runtime.block_on(watch(home, &invocation, Duration::from_secs_f64(interval)))?;
+            Ok(Value::Null)
+        }
+        _ => runtime.block_on(request(home, invocation)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ResyncBudget;
+
+    #[test]
+    fn resync_stops_after_three_consecutive_attempts_and_resets_after_snapshot() {
+        let mut budget = ResyncBudget::default();
+        assert!(budget.retry().is_ok());
+        assert!(budget.retry().is_ok());
+        budget.completed();
+        assert!(budget.retry().is_ok());
+        assert!(budget.retry().is_ok());
+        let failure = budget.retry().err();
+        assert!(failure.is_some_and(|failure| failure.code == "store_busy"
+            && failure.hint.as_deref() == Some("airship status --brief")));
+    }
+}
+
+fn prepare_input(invocation: &mut Invocation) -> Result<(), ErrorRecord> {
     if invocation.command == CommandId::Send {
         let path = invocation
             .arguments
@@ -481,59 +591,7 @@ pub fn run(
             }
         }
     }
-    if invocation.command == CommandId::Init {
-        let runtime = runtime()?;
-        if runtime.block_on(connect(home)).is_ok() {
-            return runtime.block_on(request(home, invocation));
-        }
-        return service::install::bootstrap(home, &invocation);
-    }
-    if invocation.command == CommandId::Uninstall {
-        let runtime = runtime()?;
-        if runtime.block_on(connect(home)).is_ok() {
-            return runtime.block_on(request(home, invocation));
-        }
-        return service::install::offline_uninstall(home, &invocation);
-    }
-    let runtime = runtime()?;
-    match invocation.command {
-        CommandId::ServiceRun => runtime.block_on(service::run(
-            home,
-            config,
-            invocation.options.get("dry_run") == Some(&Value::Bool(true)),
-        )),
-        CommandId::ServiceStatus => runtime.block_on(status(home, &config.host)),
-        CommandId::Status if invocation.arguments.get("watch") == Some(&Value::Bool(true)) => {
-            let interval = invocation
-                .arguments
-                .get("interval")
-                .and_then(Value::as_str)
-                .and_then(|text| text.parse::<f64>().ok())
-                .filter(|value| value.is_finite() && *value >= 2.0)
-                .unwrap_or(5.0);
-            runtime.block_on(watch(home, Duration::from_secs_f64(interval)))?;
-            Ok(Value::Null)
-        }
-        _ => runtime.block_on(request(home, invocation)),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::ResyncBudget;
-
-    #[test]
-    fn resync_stops_after_three_consecutive_attempts_and_resets_after_snapshot() {
-        let mut budget = ResyncBudget::default();
-        assert!(budget.retry().is_ok());
-        assert!(budget.retry().is_ok());
-        budget.completed();
-        assert!(budget.retry().is_ok());
-        assert!(budget.retry().is_ok());
-        let failure = budget.retry().err();
-        assert!(failure.is_some_and(|failure| failure.code == "store_busy"
-            && failure.hint.as_deref() == Some("airship status --brief")));
-    }
+    Ok(())
 }
 
 fn provider_input(

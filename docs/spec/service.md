@@ -161,6 +161,15 @@ without consulting its own framework jobs. Remote Helpers cannot ask, send, queu
 origin served-unit authority cannot grant authority over a destination unit. Every Helper field
 and the allowed set participate in the canonical request hash.
 
+A delegated unit scope is checked against the destination's current immutable unit ID before
+shared dispatch. A name is resolved once and replaced with that ID; a missing, different or
+non-unit target refuses admission. A routed status watch is owned by the origin service: one
+long-lived authenticated channel per remote host carries freshly verified bounded status reads
+at the requested interval. Refresh triggers a new read on every host, stdin EOF has no effect,
+and every read revalidates the original caller, channel and pinned revision. Host errors preserve
+their original code and do not overwrite the last successful host frame. Local subscription
+refresh and routed refresh use the same CLI input handling.
+
 An optional UTF-8 delegated body is limited by the 1 MiB canonical payload and complete frame
 bounds, including encoding overhead. Presence and exact bytes participate in the versioned hash;
 empty and absent differ. Ordinary local request frames reject any body field. Service-side

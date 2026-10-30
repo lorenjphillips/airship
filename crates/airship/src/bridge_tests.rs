@@ -20,8 +20,11 @@ struct Owned {
 }
 impl Owned {
     fn spawn(command: &mut Command) -> TestResult<Self> {
+        Self::spawn_input(command, Stdio::null())
+    }
+    fn spawn_input(command: &mut Command, input: Stdio) -> TestResult<Self> {
         let child = command
-            .stdin(Stdio::null())
+            .stdin(input)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()?;
@@ -103,6 +106,63 @@ fn cli(binary: &Path, home: &Path, args: &[&str]) -> TestResult<Envelope> {
         .into()
     })
 }
+fn watch_cli(binary: &Path, home: &Path, host: &str, expected: usize) -> TestResult {
+    use std::io::{BufRead, Write};
+    let mut owned = Owned::spawn_input(
+        Command::new(binary).env("AIRSHIP_HOME", home).args([
+            "status",
+            "--watch",
+            "--interval",
+            "2",
+            "--host",
+            host,
+            "--json",
+        ]),
+        Stdio::piped(),
+    )?;
+    let stdout = owned.child.stdout.take().ok_or("watch stdout missing")?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        for line in std::io::BufReader::new(stdout).lines() {
+            if tx.send(line).is_err() {
+                return;
+            }
+        }
+    });
+    let result = (|| {
+        for pass in 0..2 {
+            let mut hosts = std::collections::BTreeSet::new();
+            for _ in 0..expected {
+                let line = rx.recv_timeout(Duration::from_secs(12))??;
+                let frame: Value = serde_json::from_str(&line)?;
+                assert!(frame.get("ok").is_none(), "{frame}");
+                let event = &frame["event"];
+                let host = event["host"].as_str().ok_or("watch host missing")?;
+                assert!(hosts.insert(host.to_owned()));
+                if host == "box-c" {
+                    assert_eq!(event["type"], "host_error");
+                    assert!(event["error"].is_object());
+                } else {
+                    assert_eq!(event["type"], "host");
+                    assert_eq!(event["data"]["id"], host);
+                }
+            }
+            if pass == 0 {
+                owned
+                    .child
+                    .stdin
+                    .as_mut()
+                    .ok_or("watch stdin missing")?
+                    .write_all(b"refresh\n")?;
+            }
+        }
+        Ok(())
+    })();
+    drop(owned);
+    reader.join().map_err(|_| "watch reader failed")?;
+    result
+}
+
 async fn make(home: &Path, host: &str) -> TestResult<Arc<Service>> {
     let uid = NativeProcessInspector
         .inspect(std::process::id())?
@@ -257,8 +317,10 @@ fn cli_two_homes_and_live_trust() -> TestResult {
         let call = |args:Vec<&'static str>| { let binary=binary.clone(); let home=a.home.clone(); tokio::task::spawn_blocking(move ||cli(&binary,&home,&args)) };
         let read=call(vec!["status","--brief","--host","box-b"]).await??;
         assert!(read.ok,"{read:?}"); assert_eq!(read.host,"box-b"); assert_eq!(read.data["hosts"][0]["id"],"box-b");
-        let watch=call(vec!["status","--watch","--host","box-b"]).await??;
-        assert!(!watch.ok); assert_eq!(watch.error.ok_or("watch refusal")?.code,"invalid_value");
+        for (host, expected) in [("box-b",1),("all",3)] {
+            let binary=binary.clone(); let home=a.home.clone();
+            tokio::task::spawn_blocking(move ||watch_cli(&binary,&home,host,expected)).await??;
+        }
         let ask=call(vec!["ask","--as","sample","--question","remote λ\nquestion","--rec","yes","--host","box-b"]).await??;
         assert!(ask.ok,"{ask:?}"); assert_eq!(ask.host,"box-b");
         assert_eq!(b.status().await.map_err(|e|e.message)?.decisions.len(),1);

@@ -468,6 +468,24 @@ async fn connection(mut stream: UnixStream, service: Arc<Service>) -> io::Result
             secret_input,
         } => {
             let command = invocation.command.wire();
+            if secret_input.is_some() && bridge::is_remote(&service, &invocation) {
+                let envelope = Envelope::failure(
+                    command,
+                    &service.host,
+                    ErrorRecord::not_implemented("delegated provider secret input"),
+                );
+                wire::send(
+                    &mut stream,
+                    Message::Reply {
+                        id,
+                        exit: envelope.exit_code(),
+                        envelope,
+                        operation_id: None,
+                    },
+                )
+                .await?;
+                return Ok(());
+            }
             if timeout_ms > 0
                 && timeout_ms <= 30000
                 && generation == service.generation
@@ -514,6 +532,11 @@ async fn connection(mut stream: UnixStream, service: Arc<Service>) -> io::Result
             view,
             cursor: requested,
         } => {
+            if view.get("invocation").is_some() {
+                let invocation: Invocation =
+                    serde_json::from_value(view["invocation"].clone()).map_err(io::Error::other)?;
+                return bridge::watch(stream, service, caller, id, invocation).await;
+            }
             if view != json!({"command": "status"}) {
                 return Err(io::Error::other("unknown subscription view"));
             }

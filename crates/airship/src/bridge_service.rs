@@ -12,6 +12,9 @@ use airship_protocol::{
     ipc::TargetScope,
 };
 use std::collections::BTreeMap;
+#[path = "bridge_watch.rs"]
+mod watch_hosts;
+pub(super) use watch_hosts::watch;
 
 pub(super) struct Listener {
     pub listener: UnixListener,
@@ -114,20 +117,18 @@ pub(super) async fn inbound(stream: UnixStream, service: Arc<Service>) -> io::Re
             .map_err(io::Error::other)?;
         let delegated = request.request();
         let invocation = &delegated.invocation;
-        let result = if delegated.scope.unit.is_some() {
-            Err(error(
-                "delegation_invalid",
-                "unit-bound delegation requires destination target admission",
-            ))
-        } else {
-            dispatch(
-                &service,
-                &mut caller,
-                invocation,
-                Some(delegated.request_key.clone()),
-                delegated.body.as_deref(),
-            )
-            .await
+        let result = match admit_target(&service, delegated).await {
+            Ok(invocation) => {
+                dispatch(
+                    &service,
+                    &mut caller,
+                    &invocation,
+                    Some(delegated.request_key.clone()),
+                    delegated.body.as_deref(),
+                )
+                .await
+            }
+            Err(failure) => Err(failure),
         };
         finish(
             &service,
@@ -138,6 +139,43 @@ pub(super) async fn inbound(stream: UnixStream, service: Arc<Service>) -> io::Re
         )
         .await?;
     }
+}
+
+async fn admit_target(
+    service: &Service,
+    request: &airship_protocol::ipc::DelegatedRequest,
+) -> Result<Invocation, ErrorRecord> {
+    let mut invocation = request.invocation.clone();
+    if let Some(expected) = &request.scope.unit {
+        let target = text(&invocation, "target");
+        let name = match target.split_once(':') {
+            Some((host, name)) if host == service.host => name,
+            Some(_) => {
+                return Err(error(
+                    "delegation_invalid",
+                    "target host exceeds delegated scope",
+                ));
+            }
+            None => target,
+        };
+        if name.is_empty() {
+            return Err(error("delegation_invalid", "unit scope requires a target"));
+        }
+        let snapshot = units::snapshot(service).await?;
+        let unit = snapshot
+            .units
+            .iter()
+            .find(|unit| unit.closed.is_none() && (unit.id == name || unit.name == name))
+            .ok_or_else(|| error("unit_not_found", "delegated target was not found"))?;
+        if &unit.id != expected {
+            return Err(error(
+                "delegation_invalid",
+                "target exceeds delegated unit scope",
+            ));
+        }
+        invocation.arguments.insert("target".into(), json!(unit.id));
+    }
+    Ok(invocation)
 }
 
 async fn revalidate(
@@ -210,6 +248,24 @@ fn ssh(home: &Path, host: &str, peer: &transport::Enrollment) -> Result<SshRoute
     })
 }
 
+async fn connect_remote(
+    service: &Service,
+    host: &str,
+) -> Result<AuthenticatedChannel<transport::ssh::SshStream>, ErrorRecord> {
+    let context = context(service).await?;
+    let peer = context.trust.enrollment(host).map_err(failure)?;
+    let stream = ssh(&service.home, host, &peer)?.spawn().map_err(failure)?;
+    AuthenticatedChannel::connect(
+        stream,
+        &context.identity,
+        &context.trust,
+        &peer.endpoint.identity,
+        &context.pool,
+    )
+    .await
+    .map_err(failure)
+}
+
 pub(super) async fn forward(
     service: &Service,
     caller: &mut VerifiedCaller,
@@ -220,18 +276,7 @@ pub(super) async fn forward(
     accepted: tokio::sync::mpsc::Sender<(Message, tokio::sync::oneshot::Sender<()>)>,
 ) -> Result<Message, ErrorRecord> {
     revalidate(service, caller, &invocation).await?;
-    let context = context(service).await?;
-    let peer = context.trust.enrollment(host).map_err(failure)?;
-    let stream = ssh(&service.home, host, &peer)?.spawn().map_err(failure)?;
-    let mut channel = AuthenticatedChannel::connect(
-        stream,
-        &context.identity,
-        &context.trust,
-        &peer.endpoint.identity,
-        &context.pool,
-    )
-    .await
-    .map_err(failure)?;
+    let mut channel = connect_remote(service, host).await?;
     revalidate(service, caller, &invocation).await?;
     let policy_revision = framework::policy(service).await?;
     channel
@@ -284,6 +329,10 @@ fn selection(service: &Service, invocation: &Invocation) -> String {
         .into()
 }
 
+pub(super) fn is_remote(service: &Service, invocation: &Invocation) -> bool {
+    selection(service, invocation) != service.host
+}
+
 pub(super) async fn route(
     service: &Arc<Service>,
     caller: &mut VerifiedCaller,
@@ -310,10 +359,9 @@ pub(super) async fn route(
     };
     let result = async {
         revalidate(service, caller, &invocation).await?;
-        if invocation.command == CommandId::Status && flag(&invocation, "watch") {
-            return Err(error(
-                "invalid_value",
-                "remote status subscriptions are unavailable",
+        if host == "auto" {
+            return Err(ErrorRecord::not_implemented(
+                "capacity-based host placement",
             ));
         }
         let key = key.ok_or_else(|| error("invalid_value", "forwarding requires request key"))?;
