@@ -604,6 +604,9 @@ pub(super) async fn apply_host(
         return Err(error("delegation_invalid", "delegated target mismatch"));
     }
     if let Some(body) = body.and_then(|body| serde_json::from_str::<Value>(body).ok()) {
+        if body["schema"] == "airship/host-upgrade/v1" {
+            return super::host_cmds::upgrade_control(service, caller, &body, key).await;
+        }
         if body["schema"] == "airship/controller-rename/v1" {
             let previous: airship_protocol::ipc::HostHome =
                 serde_json::from_value(body["previous"].clone())

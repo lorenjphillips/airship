@@ -13,6 +13,9 @@ fn main() -> std::process::ExitCode {
     if let Some(status) = airship::hooks::execute(&args) {
         return status;
     }
+    if let Some(status) = airship::client::host_upgrade_owner(&args) {
+        return status;
+    }
     if args.first().is_some_and(|arg| arg == "_uninstall-owner") {
         return std::process::ExitCode::from(u8::from(
             args.len() != 1 || airship::service::maintenance_owner().is_err(),

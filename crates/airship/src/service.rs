@@ -112,6 +112,7 @@ struct Service {
     maintenance: std::sync::atomic::AtomicBool,
     maintenance_owner: bool,
     identity_maintenance: std::sync::atomic::AtomicBool,
+    upgrade_maintenance: std::sync::atomic::AtomicBool,
     config_retry: std::sync::atomic::AtomicBool,
     uninstall: std::sync::Mutex<Option<airship_engine::install::uninstall::Plan>>,
 }
@@ -247,7 +248,9 @@ pub(super) async fn run_inner(
         )
         .map_err(storage_error)?,
     );
-    if !maintenance_owner && !identity_pending {
+    let upgrade_pending =
+        airship_engine::host::deploy::upgrade::pending(paths.home()).map_err(storage_error)?;
+    if !maintenance_owner && !identity_pending && !upgrade_pending {
         airship_engine::framework::jobs::request(
             &writer,
             airship_engine::framework::jobs::Request::Recover,
@@ -281,7 +284,7 @@ pub(super) async fn run_inner(
         roots.clone(),
         config.framework.clone(),
     )?;
-    if !maintenance_owner && !identity_pending {
+    if !maintenance_owner && !identity_pending && !upgrade_pending {
         let reconciler = unit_context.launcher.clone();
         tokio::task::spawn_blocking(move || reconciler.reconcile())
             .await
@@ -299,9 +302,12 @@ pub(super) async fn run_inner(
         ingress: Arc::new(Semaphore::new(8 * 1024 * 1024)),
         jobs: tokio::sync::Mutex::new(JoinSet::new()),
         tick_gate: tokio::sync::Mutex::new(()),
-        maintenance: std::sync::atomic::AtomicBool::new(maintenance_owner || identity_pending),
+        maintenance: std::sync::atomic::AtomicBool::new(
+            maintenance_owner || identity_pending || upgrade_pending,
+        ),
         maintenance_owner,
         identity_maintenance: std::sync::atomic::AtomicBool::new(identity_pending),
+        upgrade_maintenance: std::sync::atomic::AtomicBool::new(upgrade_pending),
         config_retry: std::sync::atomic::AtomicBool::new(false),
         uninstall: std::sync::Mutex::new(None),
         stop,
@@ -1471,7 +1477,19 @@ async fn dispatch_inner(
                 .arguments
                 .get("choose")
                 .is_some_and(|value| !value.is_null()));
+    let upgrade_resume = service
+        .upgrade_maintenance
+        .load(std::sync::atomic::Ordering::Acquire)
+        && ((invocation.command == CommandId::HostDeploy
+            && text(invocation, "id") == service.host)
+            || (invocation.command == CommandId::InternalHostApply
+                && input
+                    .and_then(|body| serde_json::from_str::<Value>(body).ok())
+                    .is_some_and(|body| {
+                        body["schema"] == "airship/host-upgrade/v1" && body["phase"] == "finish"
+                    })));
     if mutation
+        && !upgrade_resume
         && !(service.maintenance_owner
             && matches!(
                 invocation.command,
@@ -2337,6 +2355,7 @@ mod tests {
             maintenance: std::sync::atomic::AtomicBool::new(false),
             maintenance_owner: false,
             identity_maintenance: std::sync::atomic::AtomicBool::new(false),
+            upgrade_maintenance: std::sync::atomic::AtomicBool::new(false),
             config_retry: std::sync::atomic::AtomicBool::new(false),
             uninstall: std::sync::Mutex::new(None),
         };

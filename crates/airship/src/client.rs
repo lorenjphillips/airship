@@ -105,7 +105,16 @@ pub async fn request(home: &Path, invocation: Invocation) -> Result<Value, Error
 
 pub(crate) async fn request_envelope(
     home: &Path,
+    invocation: Invocation,
+) -> Result<airship_protocol::public::Envelope, ErrorRecord> {
+    request_envelope_key(home, invocation, None, true).await
+}
+
+async fn request_envelope_key(
+    home: &Path,
     mut invocation: Invocation,
+    saved_key: Option<RequestKey>,
+    allow_upgrade: bool,
 ) -> Result<airship_protocol::public::Envelope, ErrorRecord> {
     prepare_input(&mut invocation)?;
     wire::validate_content(
@@ -143,6 +152,8 @@ pub(crate) async fn request_envelope(
             .map_err(service::storage_error)?
             .max(Duration::from_secs(25))
             + Duration::from_secs(5)
+    } else if invocation.command == CommandId::HostDeploy {
+        Duration::from_secs(900)
     } else {
         Duration::from_secs(30)
     };
@@ -169,7 +180,11 @@ pub(crate) async fn request_envelope(
             .as_ref()
             .map_or(command.clone(), |host| format!("{command} --host {host}"))
     };
-    let key = RequestKey::generate(service::now()).map_err(service::storage_error)?;
+    let key = match saved_key {
+        Some(key) => key,
+        None => RequestKey::generate(service::now()).map_err(service::storage_error)?,
+    };
+    let upgrade_invocation = invocation.clone();
     wire::send(
         &mut stream,
         Message::Request {
@@ -205,6 +220,10 @@ pub(crate) async fn request_envelope(
                 accepted = Some(operation_id);
             }
             Ok(Ok(Message::Reply { mut envelope, .. })) => {
+                if allow_upgrade && upgrade_invocation.command == CommandId::HostDeploy {
+                    complete_local_upgrade(home, &mut envelope, &upgrade_invocation, key.clone())
+                        .await?;
+                }
                 if let Some(failure) = &mut envelope.error
                     && (accepted.is_some() || failure.code == "operation_outcome_unknown")
                 {
@@ -1183,4 +1202,128 @@ pub(crate) async fn upload(
             }
         }
     }
+}
+
+pub fn host_upgrade_owner(args: &[String]) -> Option<std::process::ExitCode> {
+    if args.first().is_none_or(|arg| arg != "_host-upgrade-owner") {
+        return None;
+    }
+    let result = (|| -> Result<Value, ErrorRecord> {
+        if !(args.len() == 1 || args.len() == 2 && args[1] == "--rollback")
+            || std::env::var("AIRSHIP_TEST_NO_SERVICES").as_deref() == Ok("1")
+        {
+            return Err(error(
+                "invalid_value",
+                "native upgrade requires an injected fixture runner in tests",
+            ));
+        }
+        let mut input = Vec::new();
+        io::stdin()
+            .lock()
+            .take(64 * 1024 + 1)
+            .read_to_end(&mut input)
+            .map_err(|_| error("invalid_value", "upgrade permit unavailable"))?;
+        if input.len() > 64 * 1024 {
+            return Err(error("invalid_value", "upgrade permit exceeds bounds"));
+        }
+        let permit: airship_engine::host::deploy::upgrade::Permit = serde_json::from_slice(&input)
+            .map_err(|_| error("invalid_value", "invalid upgrade permit"))?;
+        if permit.plan.home != airship_engine::config::home() {
+            return Err(error(
+                "invalid_value",
+                "upgrade home does not match its permit",
+            ));
+        }
+        airship_engine::host::deploy::upgrade::execute(
+            &permit,
+            args.len() == 2,
+            &airship_engine::install::manager::NativeServiceManager,
+            &airship_engine::host::deploy::upgrade::NativeProbe,
+        )
+    })();
+    Some(match result {
+        Ok(data) => {
+            use std::io::Write;
+            std::process::ExitCode::from(u8::from(writeln!(io::stdout().lock(), "{data}").is_err()))
+        }
+        Err(failure) => {
+            eprintln!("native upgrade failed [{}]", failure.code);
+            std::process::ExitCode::FAILURE
+        }
+    })
+}
+
+async fn complete_local_upgrade(
+    home: &Path,
+    envelope: &mut airship_protocol::public::Envelope,
+    invocation: &Invocation,
+    key: RequestKey,
+) -> Result<(), ErrorRecord> {
+    use airship_engine::host::deploy::upgrade;
+    let local = envelope.data["hosts"]
+        .as_object()
+        .and_then(|hosts| {
+            hosts
+                .iter()
+                .find(|(_, row)| row["local_upgrade"].is_object())
+        })
+        .map(|(id, row)| (id.clone(), row["local_upgrade"].clone()));
+    let Some((id, permit)) = local else {
+        return Ok(());
+    };
+    let permit: upgrade::Permit = serde_json::from_value(permit)
+        .map_err(|_| error("invalid_value", "invalid local upgrade permit"))?;
+    if permit.plan.home != home || permit.plan.host != id {
+        return Err(error(
+            "delegation_invalid",
+            "local upgrade permit target mismatch",
+        ));
+    }
+    let execution = tokio::task::spawn_blocking(move || {
+        upgrade::execute(
+            &permit,
+            false,
+            &airship_engine::install::manager::NativeServiceManager,
+            &upgrade::NativeProbe,
+        )
+    })
+    .await
+    .map_err(|_| error("operation_outcome_unknown", "local upgrade helper failed"))?;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
+    loop {
+        if connect(home).await.is_ok() {
+            break;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(error(
+                "operation_outcome_unknown",
+                "controller upgrade restart could not be verified",
+            ));
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let mut continuation = invocation.clone();
+    continuation.arguments.insert("id".into(), json!(id));
+    let finalized = Box::pin(request_envelope_key(home, continuation, Some(key), false)).await?;
+    if finalized.ok {
+        envelope.data["hosts"][&id] = finalized.data["hosts"][&id].clone();
+    } else if execution.is_ok() {
+        return Err(finalized.error.unwrap_or_else(|| {
+            error(
+                "operation_outcome_unknown",
+                "controller upgrade completion is pending",
+            )
+        }));
+    }
+    if let Some(failure) = envelope.error.as_mut() {
+        failure.details["data"] = envelope.data.clone();
+    }
+    if let Err(mut failure) = execution {
+        if !failure.details.is_object() {
+            failure.details = json!({});
+        }
+        failure.details["hosts"] = envelope.data["hosts"].clone();
+        return Err(failure);
+    }
+    Ok(())
 }

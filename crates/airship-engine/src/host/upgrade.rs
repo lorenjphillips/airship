@@ -46,6 +46,7 @@ pub enum Request {
         generation: String,
         key: RequestKey,
         artifact: String,
+        version: String,
         token: String,
     },
     Finish {
@@ -165,16 +166,21 @@ pub(crate) fn apply(
         return Err(storage::Error::RevisionChanged);
     }
     let uid = fs::metadata(paths.home())?.uid();
-    native(paths, uid)?;
     match request {
         Request::Prepare {
             authorization,
             generation,
             key,
             artifact,
+            version,
             token,
         } => {
-            if !digest(&artifact) || !digest(&token) {
+            if !digest(&artifact)
+                || !digest(&token)
+                || version.is_empty()
+                || version.len() > 128
+                || !version.bytes().all(|b| b.is_ascii_graphic())
+            {
                 return Err(storage::Error::InvalidRequest("upgrade_digest"));
             }
             key.validate(now)?;
@@ -194,7 +200,7 @@ pub(crate) fn apply(
                 generation,
                 previous: hash(&current),
                 artifact,
-                version: airship_protocol::VERSION.into(),
+                version,
                 definition,
                 token_hash: hash(token.as_bytes()),
             };
@@ -224,7 +230,8 @@ pub(crate) fn apply(
             } else {
                 &plan.previous
             };
-            if phase != if succeeded { "starting" } else { "rollback" }
+            if (succeeded && phase != "starting")
+                || (!succeeded && !["prepared", "rollback"].contains(&phase.as_str()))
                 || hash(&read(&paths.home().join("bin/airship"), MAX_ARTIFACT)?) != *expected
             {
                 return Err(storage::Error::RevisionChanged);
@@ -320,11 +327,14 @@ fn rw(paths: &Paths) -> storage::Result<Connection> {
     connection.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL; PRAGMA busy_timeout=250;")?;
     Ok(connection)
 }
-fn phase(connection: &Connection, permit: &Permit, phase: &str) -> storage::Result<()> {
-    connection.execute(
+fn phase(connection: &mut Connection, permit: &Permit, phase: &str) -> storage::Result<()> {
+    let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    tx.execute(
         "UPDATE operations SET phase=?2,revision=revision+1 WHERE id=?1 AND outcome='unknown'",
         params![permit.operation, phase],
     )?;
+    tx.execute("INSERT INTO events(transaction_id,kind,entity_id,revision,visibility,payload,created_at) SELECT ?1,'host.upgrade_phase',?1,revision,'operator',?2,updated_at FROM operations WHERE id=?1", params![permit.operation,json!({"phase":phase}).to_string()])?;
+    tx.commit()?;
     Ok(())
 }
 fn owner(paths: &Paths) -> Result<crate::paths::OwnerLock, ErrorRecord> {
@@ -386,13 +396,27 @@ pub fn execute(
         }
         probe.version(&plan.home, &staged(&plan), &plan.version)?;
     }
+    File::open(if rollback {
+        previous(permit)
+    } else {
+        staged(&plan)
+    })
+    .and_then(|f| f.sync_all())
+    .map_err(|_| failure())?;
+    File::open(plan.home.join("bin"))
+        .and_then(|f| f.sync_all())
+        .map_err(|_| failure())?;
     manager
         .request(plan.definition.clone(), Action::Stop)
         .map_err(|_| failure())?;
+    let mut swapped = false;
     let result = (|| {
         let owner = owner(&paths)?;
-        let connection = map(rw(&paths))?;
-        map(saved(&connection, &permit.operation, &permit.token))?;
+        let mut connection = map(rw(&paths))?;
+        let (_, current_phase) = map(saved(&connection, &permit.operation, &permit.token))?;
+        if current_phase != initial {
+            return Err(failure());
+        }
         map(blocked(&connection, &permit.operation))?;
         owner.validate().map_err(|_| failure())?;
         if rollback {
@@ -400,7 +424,7 @@ pub fn execute(
             {
                 return Err(failure());
             }
-            map(phase(&connection, permit, "rollback"))?;
+            map(phase(&mut connection, permit, "rollback"))?;
             fs::rename(previous(permit), &binary).map_err(|_| failure())?;
         } else {
             if hash(&read(&binary, MAX_ARTIFACT).map_err(|_| failure())?) != plan.previous
@@ -416,8 +440,9 @@ pub fn execute(
             File::open(binary.parent().ok_or_else(failure)?)
                 .and_then(|f| f.sync_all())
                 .map_err(|_| failure())?;
-            map(phase(&connection, permit, "starting"))?;
+            map(phase(&mut connection, permit, "starting"))?;
             fs::rename(staged(&plan), &binary).map_err(|_| failure())?;
+            swapped = true;
         }
         File::open(binary.parent().ok_or_else(failure)?)
             .and_then(|f| f.sync_all())
@@ -430,15 +455,15 @@ pub fn execute(
             json!({"ok":!rollback,"rolled_back":rollback,"version":plan.version,"python":null,"generation":plan.generation,"operation":permit.operation}),
         )
     })();
-    if result.is_err() && !rollback {
+    if result.is_err() && !rollback && swapped {
         let _ = manager.request(plan.definition.clone(), Action::Stop);
         if let Ok(owner) = owner(&paths) {
-            if let Ok(connection) = rw(&paths) {
+            if let Ok(mut connection) = rw(&paths) {
                 if previous(permit).is_file()
                     && read(&previous(permit), MAX_ARTIFACT)
                         .is_ok_and(|bytes| hash(&bytes) == plan.previous)
                 {
-                    if phase(&connection, permit, "rollback").is_ok()
+                    if phase(&mut connection, permit, "rollback").is_ok()
                         && fs::rename(previous(permit), &binary).is_ok()
                     {
                         let _ = File::open(plan.home.join("bin")).and_then(|f| f.sync_all());
@@ -448,6 +473,187 @@ pub fn execute(
             drop(owner);
         }
         let _ = start(manager, &plan.definition);
+        let _ = probe.ready(&plan);
+    } else if result.is_err() {
+        let _ = start(manager, &plan.definition);
     }
     result
+}
+
+pub fn stage_local(home: &Path, artifact: &Artifact) -> Result<PathBuf, ErrorRecord> {
+    use std::{io::Write, os::unix::fs::OpenOptionsExt};
+    if hash(&artifact.bytes) != artifact.sha256 {
+        return Err(error("requirement_missing", "upgrade checksum mismatch"));
+    }
+    let directory = home.join("bin");
+    let metadata = fs::symlink_metadata(&directory).map_err(|_| failure())?;
+    if !metadata.is_dir()
+        || metadata.file_type().is_symlink()
+        || metadata.uid() != fs::metadata(home).map_err(|_| failure())?.uid()
+    {
+        return Err(failure());
+    }
+    let path = directory.join(format!(".upgrade-{}", artifact.sha256));
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o700)
+        .open(&path)
+        .map_err(|_| failure())?;
+    file.write_all(&artifact.bytes)
+        .and_then(|()| file.sync_all())
+        .map_err(|_| failure())?;
+    File::open(directory)
+        .and_then(|f| f.sync_all())
+        .map_err(|_| failure())?;
+    Ok(path)
+}
+
+pub fn installed(
+    runner: &dyn Runner,
+    route: &SshRoute,
+    target: &Target,
+) -> Result<Option<String>, ErrorRecord> {
+    let command = format!(
+        "set -eu; h={}; if [ ! -e \"$h/bin/airship\" ]; then printf 'absent\\n'; exit 0; fi; test ! -L \"$h/bin/airship\"; test -f \"$h/bin/airship\"; if command -v shasum >/dev/null 2>&1; then sum=$(shasum -a 256 \"$h/bin/airship\"); else sum=$(sha256sum \"$h/bin/airship\"); fi; printf '%s\\n' \"${{sum%% *}}\"; AIRSHIP_HOME=\"$h\" \"$h/bin/airship\" version --json",
+        quote(&target.home)
+    );
+    let output = runner.run(route, &command, &[])?;
+    if output == b"absent\n" {
+        return Ok(None);
+    }
+    let refusal = || {
+        let mut e = error(
+            "migration_required",
+            "existing installation requires offline migration before native deployment",
+        );
+        e.hint = Some("airship migrate check".into());
+        e
+    };
+    let (sum, report) = output.split_at(
+        output
+            .iter()
+            .position(|b| *b == b'\n')
+            .ok_or_else(refusal)?,
+    );
+    let sum = std::str::from_utf8(sum).map_err(|_| refusal())?;
+    let envelope: airship_protocol::public::Envelope =
+        serde_json::from_slice(report).map_err(|_| refusal())?;
+    if !digest(sum)
+        || !envelope.ok
+        || envelope.command != "version"
+        || envelope.schema != airship_protocol::SCHEMA
+        || !envelope.data["python"].is_null()
+        || envelope.data["zipapp"] != false
+        || envelope.data["version"].as_str().is_none()
+    {
+        return Err(refusal());
+    }
+    Ok(Some(sum.into()))
+}
+
+pub struct NativeProbe;
+impl NativeProbe {
+    fn inspect(
+        home: &Path,
+        executable: &Path,
+        arguments: &[&str],
+    ) -> Result<airship_protocol::public::Envelope, ErrorRecord> {
+        use crate::install::manager::CommandRunner;
+        let mut argv = vec![
+            format!("AIRSHIP_HOME={}", home.display()).into(),
+            executable.as_os_str().to_owned(),
+        ];
+        argv.extend(arguments.iter().map(|arg| (*arg).into()));
+        let output = crate::install::manager::NativeRunner
+            .inspect(Path::new("/usr/bin/env"), &argv)
+            .map_err(|_| failure())?;
+        let envelope: airship_protocol::public::Envelope = serde_json::from_str(&output.text)
+            .map_err(|_| error("version_skew", "upgrade probe returned an invalid envelope"))?;
+        if !output.success || !envelope.ok || envelope.schema != airship_protocol::SCHEMA {
+            return Err(error("version_skew", "upgrade probe is incompatible"));
+        }
+        Ok(envelope)
+    }
+}
+impl Probe for NativeProbe {
+    fn version(&self, home: &Path, executable: &Path, expected: &str) -> Result<(), ErrorRecord> {
+        let envelope = Self::inspect(home, executable, &["version", "--json"])?;
+        if envelope.command != "version"
+            || envelope.data["version"] != expected
+            || !envelope.data["python"].is_null()
+            || envelope.data["zipapp"] != false
+        {
+            return Err(error(
+                "version_skew",
+                "staged native version does not match the requested artifact",
+            ));
+        }
+        Ok(())
+    }
+    fn ready(&self, plan: &Plan) -> Result<(), ErrorRecord> {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            match Self::inspect(
+                &plan.home,
+                &plan.home.join("bin/airship"),
+                &["service", "status", "--json"],
+            ) {
+                Ok(envelope)
+                    if envelope.command == "service status"
+                        && envelope.data["running"] == true
+                        && envelope.data["generation"] == plan.generation
+                        && envelope.data["host"] == plan.host =>
+                {
+                    return Ok(());
+                }
+                _ if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(200)),
+                _ => return Err(failure()),
+            }
+        }
+    }
+}
+
+pub fn invoke(
+    runner: &dyn Runner,
+    route: &SshRoute,
+    permit: &Permit,
+    rollback: bool,
+) -> Result<Value, ErrorRecord> {
+    let executable = if rollback {
+        permit.plan.home.join("bin/airship")
+    } else {
+        staged(&permit.plan)
+    };
+    let command = format!(
+        "AIRSHIP_HOME={} {} _host-upgrade-owner{}",
+        quote(&permit.plan.home.to_string_lossy()),
+        quote(&executable.to_string_lossy()),
+        if rollback { " --rollback" } else { "" }
+    );
+    let output = runner.run(
+        route,
+        &command,
+        &serde_json::to_vec(permit).map_err(|_| failure())?,
+    )?;
+    let response: Value = serde_json::from_slice(&output).map_err(|_| failure())?;
+    if response["operation"] != permit.operation
+        || response["generation"] != permit.plan.generation
+        || (response["ok"] != true && response["rolled_back"] != true)
+    {
+        return Err(failure());
+    }
+    Ok(response)
+}
+
+pub fn pending(home: &Path) -> storage::Result<bool> {
+    let connection = Connection::open_with_flags(
+        home.join("state/control.sqlite3"),
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    Ok(connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM operations WHERE kind='host upgrade' AND outcome='unknown')",
+        [],
+        |r| r.get(0),
+    )?)
 }
