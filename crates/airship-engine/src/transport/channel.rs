@@ -462,6 +462,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AuthenticatedChannel<S> {
 }
 
 fn validate_scope(request: &DelegatedRequest) -> Result<()> {
+    if super::move_scope::is_host_operation(request.invocation.command) {
+        super::move_scope::admit(request)?;
+    }
     if request.scope.host != request.binding.destination.identity.host
         || request
             .scope
