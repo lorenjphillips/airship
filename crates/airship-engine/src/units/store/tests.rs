@@ -726,6 +726,12 @@ fn accepted_lifecycle_expiry_restores_live_or_stopped_and_never_cancels_ready() 
             else {
                 return Err(Error::Closed);
             };
+            if command == "restart" {
+                connection.execute(
+                    "DELETE FROM unit_job_origins WHERE operation=?1",
+                    [&admitted.operation_id],
+                )?;
+            }
             apply(&mut connection, Request::ExpireAccepted, 87401)?;
             let saved = snapshot(&connection)?;
             assert_eq!(saved.units[0].phase, initial, "{initial} {command}");

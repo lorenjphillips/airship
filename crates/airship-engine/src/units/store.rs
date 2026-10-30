@@ -85,6 +85,7 @@ pub fn snapshot(connection: &Connection) -> Result<Snapshot> {
     let roots = storage::load_launch_roots(connection)?;
     let mut statement = connection.prepare("SELECT l.id,l.unit_id,l.previous,l.phase,l.client_pid,l.client_start,l.client_boot,l.client_uid,l.root_launch,l.operation_id,s.spec FROM unit_launches l LEFT JOIN unit_launch_specs s ON s.launch=l.id ORDER BY l.created_at,l.id LIMIT 10001")?;
     let mut launches = Vec::new();
+    let mut launch_bytes = 0usize;
     for row in statement.query_map([], |row| {
         let id: String = row.get(0)?;
         let unit_id: String = row.get(1)?;
@@ -134,7 +135,12 @@ pub fn snapshot(connection: &Connection) -> Result<Snapshot> {
         if launches.len() >= 10000 {
             return Err(Error::StoreBusy);
         }
-        launches.push(row?);
+        let launch = row?;
+        launch_bytes = launch_bytes.saturating_add(serde_json::to_vec(&launch)?.len());
+        if launch_bytes > 8 * 1024 * 1024 {
+            return Err(Error::StoreBusy);
+        }
+        launches.push(launch);
     }
     let mut statement = connection.prepare("SELECT id,host,name,role,runtime,cwd,session_id,started,closed,model,tags,unit_id,launch_id FROM unit_history ORDER BY closed DESC,id DESC LIMIT 1000")?;
     let mut history = Vec::new();
@@ -606,7 +612,10 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
                     if transaction.execute("UPDATE units SET phase='closed',closed=?1,revision=revision+1,diagnostic='Acceptance expired before effects' WHERE id=?2 AND operation_id=?3 AND phase='launch_intent'",params![db(effective)?,unit,operation])?!=1 {continue;}
                     transaction.execute("DELETE FROM unit_reservations WHERE unit_id=?1",[&unit])?;
                 } else {
-                    let prior:Option<(String,String)>=transaction.query_row("SELECT phase,prior_operation FROM unit_job_origins WHERE operation=?1",[&operation],|row|Ok((row.get(0)?,row.get(1)?))).optional()?;
+                    let mut prior:Option<(String,String)>=transaction.query_row("SELECT phase,prior_operation FROM unit_job_origins WHERE operation=?1",[&operation],|row|Ok((row.get(0)?,row.get(1)?))).optional()?;
+                    if prior.is_none() {
+                        prior=transaction.query_row("SELECT CASE WHEN EXISTS(SELECT 1 FROM unit_history h WHERE h.unit_id=u.id AND h.launch_id=u.launch_id) THEN 'stopped' ELSE 'live' END,l.operation_id FROM units u JOIN unit_launches l ON l.id=u.launch_id WHERE u.id=?1 AND u.operation_id=?2 AND u.pane IS NOT NULL AND l.root_launch IS NOT NULL",params![unit,operation],|row|Ok((row.get(0)?,row.get(1)?))).optional()?;
+                    }
                     let Some((phase,prior_operation))=prior else {continue;};
                     if transaction.execute("UPDATE units SET phase=?1,operation_id=?2,revision=revision+1,diagnostic=NULL WHERE id=?3 AND operation_id=?4 AND phase IN ('stop_intent','restart_intent')",params![phase,prior_operation,unit,operation])?!=1 {continue;}
                     if phase=="stopped" {transaction.execute("DELETE FROM unit_reservations WHERE unit_id=?1",[&unit])?;}
