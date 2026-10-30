@@ -2510,6 +2510,18 @@ async fn mutate(
                 cancel_destination(service, &destination).await?;
             }
         }
+        CommandId::MoveRollback
+            if invocation
+                .arguments
+                .get("dest_down")
+                .and_then(Value::as_str)
+                .is_some_and(|host| !host.is_empty()) =>
+        {
+            return Err(error(
+                "not_implemented",
+                "forced destination-down rollback requires losing-copy reconciliation; ordinary rollback remains available",
+            ));
+        }
         CommandId::MoveRollback => rollback(service, &source).await?,
         _ => return Err(error("not_implemented", "move command is unavailable")),
     }
