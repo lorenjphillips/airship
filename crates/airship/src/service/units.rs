@@ -944,16 +944,17 @@ pub async fn dispatch(
             .iter()
             .filter(|unit| unit.closed.is_none())
             .collect();
-        let mut observed = BTreeMap::new();
-        for unit in &active {
-            observed.insert(
-                unit.id.clone(),
-                super::observations::public_unit(service, unit).await?,
-            );
-        }
         let data = match invocation.command {
             CommandId::Ls => {
-                json!({"units":active.into_iter().filter(|unit|{let role=text(invocation,"role");(role.is_empty()||unit.spec.role==role)&&(!flag(invocation,"dead")||unit.phase=="stopped")}).map(|unit|observed.get(&unit.id).cloned().unwrap_or(Value::Null)).collect::<Vec<_>>(),"other":[]})
+                let role = text(invocation, "role");
+                let mut observed = Vec::new();
+                for unit in active.into_iter().filter(|unit| {
+                    (role.is_empty() || unit.spec.role == role)
+                        && (!flag(invocation, "dead") || unit.phase == "stopped")
+                }) {
+                    observed.push(super::observations::public_unit(service, unit).await?);
+                }
+                json!({"units": observed, "other": []})
             }
             CommandId::Show => {
                 let name = target(service, text(invocation, "target"))?;
@@ -961,11 +962,12 @@ pub async fn dispatch(
                     .into_iter()
                     .find(|unit| unit.name == name || unit.id == name)
                     .ok_or_else(|| error("unit_not_found", "unit was not found"))?;
+                let observed = super::observations::public_unit(service, unit).await?;
                 let dir = context.launcher.paths.home().join("units").join(&unit.name);
                 let mut spec = serde_json::to_value(&unit.spec.launch)
                     .map_err(|failure| error("internal", failure.to_string()))?;
                 spec["role"] = json!(unit.spec.role);
-                spec["runtime"] = observed[&unit.id]["runtime"].clone();
+                spec["runtime"] = observed["runtime"].clone();
                 spec["tags"] = json!(unit.spec.tags);
                 let workspace = unit
                     .spec
@@ -985,12 +987,20 @@ pub async fn dispatch(
                 {
                     spec[key] = value.clone();
                 }
-                let status = service.status().await?;
+                super::delivery::reconcile(service, unit).await?;
+                let DbReply::Status(status) = service
+                    .writer
+                    .submit(DbRequest::ReadStatus)
+                    .await
+                    .map_err(storage_error)?
+                else {
+                    return Err(error("internal", "unexpected status reply"));
+                };
                 let mut decisions = Vec::new();
                 for decision in status.decisions.iter().filter(|decision| matches!(&decision.input.asker,Asker::Unit {unit:asker} if asker==&unit.id || asker==&unit.name)) {
                     decisions.push(super::delivery::public_decision(service, decision).await?);
                 }
-                json!({"unit":observed[&unit.id],"exit":observed[&unit.id]["exit"],"finished":observed[&unit.id]["finished"],"spec":spec,"decisions":decisions,"exec":{},"result":observed[&unit.id]["result"],"paths":{"unit_dir":dir,"state":context.launcher.paths.database(),"handoff":dir.join("handoff.md"),"log":dir.join("log")},"history":snapshot.history.iter().filter(|row|row.record["name"]==name).take(5).map(|row|&row.record).collect::<Vec<_>>()})
+                json!({"unit":observed,"exit":observed["exit"],"finished":observed["finished"],"spec":spec,"decisions":decisions,"exec":{},"result":observed["result"],"paths":{"unit_dir":dir,"state":context.launcher.paths.database(),"handoff":dir.join("handoff.md"),"log":dir.join("log")},"history":snapshot.history.iter().filter(|row|row.record["name"]==name).take(5).map(|row|&row.record).collect::<Vec<_>>()})
             }
             CommandId::HistoryLs => {
                 let name = text(invocation, "name");
