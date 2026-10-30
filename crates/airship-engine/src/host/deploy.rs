@@ -1,3 +1,6 @@
+#[path = "upgrade.rs"]
+pub mod upgrade;
+
 use crate::{config::document::error, operations::hash, transport::ssh::SshRoute};
 use airship_protocol::public::ErrorRecord;
 use nix::fcntl::{FcntlArg, OFlag, fcntl};

@@ -28,6 +28,7 @@ pub enum Request {
         controller: HostHome,
         peers: Vec<Enrollment>,
     },
+    Upgrade(crate::host::deploy::upgrade::Request),
     DeployIntent(crate::host::deploy::Intent),
     DeployFinished(crate::host::deploy::Finished),
     Bootstrap(crate::host::deploy::Bootstrap),
@@ -252,6 +253,10 @@ pub(crate) fn apply(
             )?;
         }
         return Ok(Reply::Updated);
+    }
+    if let Request::Upgrade(request) = request {
+        return crate::host::deploy::upgrade::apply(connection, paths, request, now)
+            .map(Reply::Deployment);
     }
     if let Request::DeployIntent(request) = request {
         return crate::host::deploy::intent(connection, request, now).map(Reply::Deployment);
