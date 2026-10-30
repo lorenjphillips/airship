@@ -623,5 +623,7 @@ bracketed paste; interrupt sends the configured key through the PTY. Explicit st
 existing verified process-tree termination and retains the final terminal until close/restart.
 
 Native supervision remains opt-in while the full cross-platform terminal gate is pending.
-The terminal parser is pinned to vt100 0.15.2 to retain compatibility with the current native
-process-inspection dependency's memchr constraint. No existing tmux session is relaunched.
+The terminal parser uses the vt100-compatible vt100-ctt 0.17.1 library with optional UI features
+disabled. It preserves dim placeholder attributes required by the ready gate while remaining
+compatible with the native process-inspection dependency's memchr constraint. No existing tmux
+session is relaunched.

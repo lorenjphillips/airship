@@ -207,7 +207,12 @@ fn handle(
                     pixel_height: 0,
                 })
                 .map_err(invalid)?;
-            state.lock().map_err(invalid)?.parser.set_size(rows, cols);
+            state
+                .lock()
+                .map_err(invalid)?
+                .parser
+                .screen_mut()
+                .set_size(rows, cols);
             Ok(Reply::default())
         }
         Request::Close => {

@@ -161,9 +161,19 @@ pub fn run(
     if !dry_run && !io::stdin().is_terminal() {
         return Err(error("no_tty", "attach needs a terminal"));
     }
-    let nest = invocation.arguments["nest"] == true;
-    let target = invocation.arguments["target"].as_str().unwrap_or("");
-    if invocation.arguments["shell"] == true
+    let nest = invocation
+        .arguments
+        .get("nest")
+        .is_some_and(|value| value == true);
+    let target = invocation
+        .arguments
+        .get("target")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if invocation
+        .arguments
+        .get("shell")
+        .is_some_and(|value| value == true)
         && (nest || target.starts_with('%') || target.contains(":%"))
     {
         return Err(error(
@@ -174,8 +184,10 @@ pub fn run(
     let qualified = target
         .split_once(':')
         .filter(|(_, rest)| !rest.starts_with('%'));
-    let host = invocation.options["host"]
-        .as_str()
+    let host = invocation
+        .options
+        .get("host")
+        .and_then(Value::as_str)
         .or_else(|| qualified.map(|(host, _)| host))
         .unwrap_or(&config.host);
     if host != config.host {
@@ -184,7 +196,10 @@ pub fn run(
             &document.raw["hosts"][host],
             qualified.map_or(target, |(_, target)| target),
             nest,
-            invocation.arguments["shell"] == true,
+            invocation
+                .arguments
+                .get("shell")
+                .is_some_and(|value| value == true),
         )?;
         return if dry_run {
             Ok(remote)

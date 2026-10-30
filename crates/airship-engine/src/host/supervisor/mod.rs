@@ -287,3 +287,45 @@ fn receive<T: serde::de::DeserializeOwned>(reader: &mut impl Read) -> io::Result
     reader.read_exact(&mut bytes)?;
     serde_json::from_slice(&bytes).map_err(invalid)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn backend_selection_is_opt_in_and_host_unit_overrides_are_validated() -> io::Result<()> {
+        let home = std::env::temp_dir().join(format!(
+            "as-supervisor-config-{}-{}",
+            std::process::id(),
+            crate::operations::random_hex(6).map_err(invalid)?
+        ));
+        fs::create_dir(&home)?;
+        fs::set_permissions(&home, fs::Permissions::from_mode(0o700))?;
+        let uid = fs::metadata(&home)?.uid();
+        let registry = Registry::new(Paths::resolve(&home, uid).map_err(invalid)?);
+        let mut config = serde_json::json!({"version":1,"self":"fixture","hosts":{"fixture":{}}});
+        let save = |config: &serde_json::Value| {
+            fs::write(
+                home.join("config.json"),
+                serde_json::to_vec(config).map_err(invalid)?,
+            )
+        };
+        save(&config)?;
+        assert!(!registry.selected("unit")?);
+        config["terminal"] = serde_json::json!({"backend":"supervisor","units":{"unit":"tmux"}});
+        save(&config)?;
+        assert!(!registry.selected("unit")?);
+        assert!(registry.selected("other")?);
+        config["hosts"]["fixture"]["terminal"] =
+            serde_json::json!({"backend":"tmux","units":{"unit":"supervisor"}});
+        save(&config)?;
+        assert!(registry.selected("unit")?);
+        assert!(!registry.selected("other")?);
+        config["terminal"]["backend"] = serde_json::json!("invalid");
+        save(&config)?;
+        assert!(registry.selected("unit").is_err());
+        fs::remove_dir_all(home)?;
+        Ok(())
+    }
+}

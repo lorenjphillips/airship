@@ -63,11 +63,13 @@ impl State {
         }
         let (height, width) = self.parser.screen().size();
         let mut rows = Vec::new();
-        self.parser.set_scrollback(usize::MAX);
+        self.parser.screen_mut().set_scrollback(usize::MAX);
         let history = self.parser.screen().scrollback();
         let first = (history + usize::from(height)).saturating_sub(lines);
         for row in first..history + usize::from(height) {
-            self.parser.set_scrollback(history.saturating_sub(row));
+            self.parser
+                .screen_mut()
+                .set_scrollback(history.saturating_sub(row));
             let screen = self.parser.screen();
             let index = if row < history { 0 } else { row - history };
             let text = if escapes {
@@ -81,7 +83,7 @@ impl State {
             };
             rows.push(text);
         }
-        self.parser.set_scrollback(0);
+        self.parser.screen_mut().set_scrollback(0);
         while rows.last().is_some_and(|row| row.trim().is_empty()) {
             rows.pop();
         }
@@ -115,9 +117,26 @@ mod tests {
     }
 
     #[test]
+    fn dim_placeholder_attributes_survive_capture() -> io::Result<()> {
+        let mut state = State::new();
+        state.output(b"> \x1b[2mplaceholder\x1b[0m");
+        assert!(
+            state
+                .parser
+                .screen()
+                .cell(0, 2)
+                .is_some_and(|cell| cell.dim())
+        );
+        let capture = String::from_utf8(state.capture(24, true)?.bytes).map_err(invalid)?;
+        assert!(capture.contains("\x1b[2m"));
+        assert!(crate::runtimes::claude::screen::input_draft(&capture).is_empty());
+        Ok(())
+    }
+
+    #[test]
     fn screen_unicode_alternate_resize_and_scrollback() -> io::Result<()> {
         let mut state = State::new();
-        state.parser.set_size(3, 20);
+        state.parser.screen_mut().set_size(3, 20);
         state.output("one\r\ntwo\r\n三\r\nfour".as_bytes());
         let capture = String::from_utf8(state.capture(20, false)?.bytes).map_err(invalid)?;
         assert!(capture.contains("one") && capture.contains("三") && capture.contains("four"));
@@ -127,7 +146,7 @@ mod tests {
         state.output(b"\x1b[?1049l");
         assert!(!state.parser.screen().alternate_screen());
         assert!(state.parser.screen().contents().contains("four"));
-        state.parser.set_size(4, 30);
+        state.parser.screen_mut().set_size(4, 30);
         assert_eq!(state.parser.screen().size(), (4, 30));
         state.dead = true;
         assert!(!state.read(None).dead);

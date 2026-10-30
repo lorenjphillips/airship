@@ -211,8 +211,10 @@ impl ForeignServer {
     pub fn at_socket(&self, socket: Socket) -> Result<Self> {
         socket.args()?;
         let mut client = self.0.clone();
+        if client.socket != socket {
+            client.supervisors = None;
+        }
         client.socket = socket;
-        client.supervisors = None;
         Ok(Self(client))
     }
     pub async fn on_blocking_pool<T: Send + 'static>(
