@@ -45,7 +45,7 @@ pub fn plan(
     if state
         .refresh
         .as_ref()
-        .is_some_and(|phase| !phase.is_empty())
+        .is_some_and(|cycle| !cycle.phase.is_empty())
     {
         return (Action::Refreshing, next);
     }

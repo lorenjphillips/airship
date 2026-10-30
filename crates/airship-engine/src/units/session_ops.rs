@@ -9,11 +9,25 @@ CREATE TABLE IF NOT EXISTS unit_session_intents(operation TEXT PRIMARY KEY REFER
 ";
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Cycle {
+    pub id: String,
+    pub launch: String,
+    pub session: Option<String>,
+    pub phase: String,
+    pub started: u64,
+    pub operation: Option<String>,
+    pub handoff: String,
+    pub asks: u64,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct State {
     pub disabled: bool,
     pub in_place: bool,
     pub origin: Option<String>,
-    pub refresh: Option<String>,
+    pub refresh: Option<Cycle>,
+    #[serde(default)]
+    pub cooldown_until: u64,
     #[serde(default)]
     pub exited_seen: Option<u64>,
     #[serde(default)]
@@ -26,6 +40,7 @@ pub struct State {
 pub enum Action {
     Rename { name: String, spec: Box<Spec> },
     Auto(bool),
+    Refresh(Cycle),
     Release,
     Forget(String),
 }
@@ -46,6 +61,13 @@ pub struct Mutation {
 #[derive(Clone, Debug)]
 pub enum Request {
     Read(String),
+    Refresh {
+        unit: String,
+        launch: String,
+        expected: Option<String>,
+        cycle: Option<Cycle>,
+        cooldown_until: u64,
+    },
     Health {
         unit: String,
         launch: String,
@@ -78,6 +100,9 @@ impl Request {
     pub(super) fn bytes(&self) -> Result<usize> {
         Ok(match self {
             Self::Read(unit) => unit.len(),
+            Self::Refresh { unit, cycle, .. } => {
+                unit.len() + serde_json::to_vec(cycle)?.len() + 4096
+            }
             Self::Health { unit, state, .. } => {
                 unit.len() + serde_json::to_vec(state)?.len() + 4096
             }
@@ -135,6 +160,11 @@ fn apply_action(
         action => {
             let unit = unit.ok_or(Error::InvalidRequest("unit"))?;
             match action {
+                Action::Refresh(cycle) => {
+                    let mut saved = state(transaction, unit)?;
+                    saved.refresh = Some(cycle);
+                    transaction.execute("INSERT INTO unit_session_state VALUES(?1,?2) ON CONFLICT(unit) DO UPDATE SET payload=excluded.payload",params![unit,serde_json::to_string(&saved)?])?;
+                }
                 Action::Auto(enabled) => {
                     let mut saved = state(transaction, unit)?;
                     saved.disabled = !enabled;
@@ -175,6 +205,33 @@ pub(super) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
     }
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let reply = match request {
+        Request::Refresh {
+            unit,
+            launch,
+            expected,
+            cycle,
+            cooldown_until,
+        } => {
+            super::move_hooks::require_available(&transaction, &unit)?;
+            let valid:bool=transaction.query_row("SELECT EXISTS(SELECT 1 FROM units WHERE id=?1 AND launch_id=?2 AND closed IS NULL AND phase='live')",params![unit,launch],|row|row.get(0))?;
+            if !valid {
+                return Err(Error::RevisionChanged);
+            }
+            let mut saved = state(&transaction, &unit)?;
+            if saved
+                .refresh
+                .as_ref()
+                .map(|cycle| format!("{}:{}", cycle.id, cycle.phase))
+                != expected
+            {
+                return Err(Error::RevisionChanged);
+            }
+            saved.refresh = cycle;
+            saved.cooldown_until = cooldown_until;
+            transaction.execute("INSERT INTO unit_session_state VALUES(?1,?2) ON CONFLICT(unit) DO UPDATE SET payload=excluded.payload",params![unit,serde_json::to_string(&saved)?])?;
+            changed(&transaction, &unit, now)?;
+            Reply::State(saved)
+        }
         Request::Health {
             unit,
             launch,
@@ -278,6 +335,21 @@ pub(super) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
                         return Err(Error::NotFound);
                     }
                 }
+                Action::Refresh(cycle) => {
+                    let unit = mutation.unit.as_deref().ok_or(Error::NotFound)?;
+                    let spec: String = transaction.query_row(
+                        "SELECT spec FROM units WHERE id=?1",
+                        [unit],
+                        |row| row.get(0),
+                    )?;
+                    let spec: Spec = serde_json::from_str(&spec)?;
+                    if !spec.capabilities.contains("refresh")
+                        || state(&transaction, unit)?.refresh.is_some()
+                        || cycle.launch.is_empty()
+                    {
+                        return Err(Error::InvalidRequest("refresh"));
+                    }
+                }
                 Action::Auto(_) => {}
             }
             if mutation.dry_run {
@@ -289,12 +361,18 @@ pub(super) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
                 "UPDATE meta SET clock_floor=max(clock_floor,?1) WHERE singleton=1",
                 [db(now)?],
             )?;
-            if matches!(mutation.action, Action::Auto(_) | Action::Forget(_)) {
+            if matches!(
+                mutation.action,
+                Action::Auto(_) | Action::Forget(_) | Action::Refresh(_)
+            ) {
                 let result = match &mutation.action {
                     Action::Auto(enabled) => {
                         serde_json::json!({"unit":mutation.payload["arguments"]["target"],"auto":enabled})
                     }
                     Action::Forget(id) => serde_json::json!({"forgotten":id}),
+                    Action::Refresh(cycle) => {
+                        serde_json::json!({"unit":mutation.payload["arguments"]["target"],"mode":"handoff","phase":cycle.phase})
+                    }
                     _ => return Err(Error::Closed),
                 };
                 apply_action(&transaction, mutation.unit.as_deref(), mutation.action, now)?;

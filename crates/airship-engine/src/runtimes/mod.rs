@@ -265,6 +265,25 @@ pub enum Reader {
 }
 
 impl ReadAdapter {
+    pub fn refresh_mode(self) -> &'static str {
+        match self {
+            Self::Claude => "handoff",
+            Self::Codex => "compact",
+        }
+    }
+    pub fn refresh_input(self, text: &str) -> String {
+        match self {
+            Self::Claude => text.into(),
+            Self::Codex => "/compact".into(),
+        }
+    }
+    pub fn clear_input(self) -> Option<&'static str> {
+        match self {
+            Self::Claude => Some("/clear"),
+            Self::Codex => None,
+        }
+    }
+
     pub fn clearing_session(
         self,
         config: &std::path::Path,

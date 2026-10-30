@@ -812,7 +812,15 @@ async fn finish(
                         });
                     }
                     match outcome.await.map_err(io::Error::other)? {
-                        Ok(result) => data = result,
+                        Ok(result) => {
+                            data = if command == "refresh" {
+                                let mut refresh = data.clone();
+                                refresh["delivery"] = result;
+                                refresh
+                            } else {
+                                result
+                            };
+                        }
                         Err(mut failure) => {
                             if !failure.details.is_object() {
                                 failure.details = json!({});
@@ -1170,6 +1178,8 @@ async fn dispatch_secret(
             | CommandId::LaneStop
             | CommandId::LaneReap
             | CommandId::HistoryResume
+            | CommandId::Refresh
+            | CommandId::InternalClear
             | CommandId::Auto
             | CommandId::Release
             | CommandId::HistoryForget
@@ -1261,6 +1271,8 @@ async fn dispatch_secret(
             | CommandId::Release
             | CommandId::HistoryForget
             | CommandId::HistoryResume
+            | CommandId::Refresh
+            | CommandId::InternalClear
             | CommandId::Tick
             | CommandId::Reap
             | CommandId::LaneLs
@@ -1707,7 +1719,18 @@ fn public_operation(operation: Operation) -> Result<Value, ErrorRecord> {
                 .get("command")
                 .and_then(Value::as_str)
                 .is_some_and(|command| {
-                    ["start", "stop", "restart", "close"].contains(&command)
+                    [
+                        "start",
+                        "stop",
+                        "restart",
+                        "close",
+                        "rename",
+                        "auto",
+                        "release",
+                        "history forget",
+                        "refresh",
+                    ]
+                    .contains(&command)
                 }) =>
         {
             let command = value["command"].as_str().unwrap_or("start").to_owned();
