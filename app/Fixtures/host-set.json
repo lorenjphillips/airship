@@ -10,5 +10,6 @@
     "from": "ask",
     "to": "unattended"
   },
-  "warnings": []
+  "warnings": [],
+  "host": "studio"
 }

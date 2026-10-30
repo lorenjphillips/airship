@@ -11,7 +11,8 @@
       "fingerprint": "synthetic-picker",
       "since": -85
     },
-    "screen_tail": "The previous task finished.\n\u273b Finished in 2m 52s\nSelect a conversation\ntest-queue\n\u276f..."
+    "screen_tail": "The previous task finished.\n✻ Finished in 2m 52s\nSelect a conversation\ntest-queue\n❯..."
   },
-  "warnings": []
+  "warnings": [],
+  "host": "studio"
 }

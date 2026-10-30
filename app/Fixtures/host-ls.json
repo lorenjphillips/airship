@@ -33,5 +33,6 @@
       }
     ]
   },
-  "warnings": []
+  "warnings": [],
+  "host": "studio"
 }

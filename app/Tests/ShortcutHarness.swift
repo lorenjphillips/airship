@@ -1,6 +1,6 @@
 import AppKit
 
-/// Compiled with the production Shortcuts.swift by test_shortcuts.py on hosts without XCTest.
+/// Compiled with the production Shortcuts.swift by Tests/check.sh harnesses on hosts without XCTest.
 @main struct ShortcutHarness {
     static func main() {
         var checks = 0

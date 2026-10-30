@@ -8,11 +8,12 @@
     "target": "command",
     "activity": "working",
     "lines": [
-      "Checking sources\u2026",
+      "Checking sources…",
       "12 checks passed",
-      "Checking documentation\u2026"
+      "Checking documentation…"
     ],
     "captured_at": -1
   },
-  "warnings": []
+  "warnings": [],
+  "host": "studio"
 }

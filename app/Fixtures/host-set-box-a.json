@@ -12,5 +12,6 @@
     "from": "auto",
     "to": "auto"
   },
-  "warnings": []
+  "warnings": [],
+  "host": "studio"
 }

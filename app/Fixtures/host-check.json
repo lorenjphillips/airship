@@ -14,10 +14,10 @@
             "detail": "box-b"
           },
           {
-            "id": "python",
+            "id": "service",
             "level": "pass",
-            "title": "Python 3.12 or newer",
-            "detail": "3.12.8"
+            "title": "Native service",
+            "detail": "Available"
           },
           {
             "id": "tmux",
@@ -41,5 +41,6 @@
       }
     }
   },
-  "warnings": []
+  "warnings": [],
+  "host": "studio"
 }

@@ -12,5 +12,6 @@
     "from": "ask",
     "to": "ask"
   },
-  "warnings": []
+  "warnings": [],
+  "host": "studio"
 }

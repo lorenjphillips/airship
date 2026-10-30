@@ -55,5 +55,6 @@
     "complete": true,
     "warnings": []
   },
-  "warnings": []
+  "warnings": [],
+  "host": "studio"
 }

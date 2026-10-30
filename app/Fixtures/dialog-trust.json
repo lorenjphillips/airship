@@ -11,7 +11,8 @@
       "fingerprint": "synthetic-trust",
       "since": -85
     },
-    "screen_tail": "The previous task finished.\n\u273b Finished in 2m 52s\nDo you trust the files in this folder?\ntest-queue\n\u276f..."
+    "screen_tail": "The previous task finished.\n✻ Finished in 2m 52s\nDo you trust the files in this folder?\ntest-queue\n❯..."
   },
-  "warnings": []
+  "warnings": [],
+  "host": "studio"
 }

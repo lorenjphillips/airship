@@ -1,8 +1,11 @@
 import AppKit
 import CoreText
 let url = URL(fileURLWithPath: CommandLine.arguments[1])
-let descriptors = CTFontManagerCreateFontDescriptorsFromURL(url as CFURL)! as! [CTFontDescriptor]
-let font = CTFontCreateWithFontDescriptor(descriptors[0], 100, nil)
+guard let descriptors = CTFontManagerCreateFontDescriptorsFromURL(url as CFURL) as? [CTFontDescriptor], let descriptor = descriptors.first else {
+    throw CocoaError(.fileReadCorruptFile)
+}
+let weighted = CTFontDescriptorCreateCopyWithAttributes(descriptor, [kCTFontVariationAttribute: [NSNumber(value: 0x77676874): NSNumber(value: 600)]] as CFDictionary)
+let font = CTFontCreateWithFontDescriptor(weighted, 100, nil)
 let line = CTLineCreateWithAttributedString(NSAttributedString(string: "airship", attributes: [.font: font, .kern: -1.5]))
 // The two i dots receive matching 45-degree upper-corner cuts.
 // Keep the original font metrics and every other letter contour unchanged.
@@ -70,3 +73,18 @@ normalized.applyWithBlock { ptr in
 let object:[String:Any] = ["width":Double(b.width*scale),"height":18.3,"baseline":Double(b.maxY*scale),"outline":d]
 let json=try JSONSerialization.data(withJSONObject:object,options:[.prettyPrinted,.sortedKeys])
 try json.write(to:URL(fileURLWithPath:CommandLine.arguments[2]))
+
+if CommandLine.arguments.count > 3 {
+    let mark = URL(fileURLWithPath: CommandLine.arguments[3])
+    var source = try String(contentsOf: mark, encoding: .utf8)
+    let replacements = [
+        (#"static let size = CGSize\(width: [\d.]+, height: 18.3\)"#, "static let size = CGSize(width: " + String(format: "%.5f", Double(b.width * scale)) + ", height: 18.3)"),
+        (#"static let baseline: CGFloat = [\d.]+"#, "static let baseline: CGFloat = " + String(format: "%.5f", Double(b.maxY * scale))),
+        (#"static let outline = \"[^\"]*\""#, "static let outline = \"" + d + "\"")
+    ]
+    for (pattern, replacement) in replacements {
+        let regex = try NSRegularExpression(pattern: pattern)
+        source = regex.stringByReplacingMatches(in: source, range: NSRange(source.startIndex..., in: source), withTemplate: NSRegularExpression.escapedTemplate(for: replacement))
+    }
+    try source.write(to: mark, atomically: true, encoding: .utf8)
+}

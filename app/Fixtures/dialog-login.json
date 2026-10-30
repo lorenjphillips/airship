@@ -6,12 +6,13 @@
     "unit": "test-queue",
     "blocked": {
       "kind": "login",
-      "text": "Not logged in \u00b7 Run /login",
+      "text": "Not logged in · Run /login",
       "options": [],
       "fingerprint": "synthetic-login",
       "since": -85
     },
-    "screen_tail": "The previous task finished.\n\u273b Finished in 2m 52s\nNot logged in \u00b7 Run /login\ntest-queue\n\u276f..."
+    "screen_tail": "The previous task finished.\n✻ Finished in 2m 52s\nNot logged in · Run /login\ntest-queue\n❯..."
   },
-  "warnings": []
+  "warnings": [],
+  "host": "studio"
 }

@@ -13,5 +13,6 @@
     "from": "unattended",
     "to": "unattended"
   },
-  "warnings": []
+  "warnings": [],
+  "host": "studio"
 }

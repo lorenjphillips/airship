@@ -9,5 +9,6 @@
     "message": "Provider connection failed",
     "hint": "Check the endpoint URL and key, then test again"
   },
-  "warnings": []
+  "warnings": [],
+  "host": "studio"
 }

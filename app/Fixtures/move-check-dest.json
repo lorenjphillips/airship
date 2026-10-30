@@ -56,5 +56,6 @@
       "estimated_seconds": 35
     }
   },
-  "warnings": []
+  "warnings": [],
+  "host": "studio"
 }

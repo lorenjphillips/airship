@@ -5,5 +5,6 @@
   "data": {
     "providers": []
   },
-  "warnings": []
+  "warnings": [],
+  "host": "studio"
 }

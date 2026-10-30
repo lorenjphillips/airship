@@ -9,5 +9,6 @@
     "complete": false,
     "warnings": []
   },
-  "warnings": []
+  "warnings": [],
+  "host": "studio"
 }

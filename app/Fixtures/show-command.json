@@ -30,5 +30,6 @@
     "history": [],
     "decisions": []
   },
-  "warnings": []
+  "warnings": [],
+  "host": "studio"
 }

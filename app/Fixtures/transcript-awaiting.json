@@ -12,5 +12,6 @@
     "before": null,
     "cursor": "synthetic-awaiting"
   },
-  "warnings": []
+  "warnings": [],
+  "host": "studio"
 }

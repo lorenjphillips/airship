@@ -1,1 +1,14 @@
-{"schema": "airship/v1", "ok": false, "error": {"code": "unreachable", "message": "Could not reach the host", "hint": "Check the host connection, then retry. Your draft is preserved."}}
+{
+  "schema": "airship/v1",
+  "ok": false,
+  "error": {
+    "code": "unreachable",
+    "message": "Could not reach the host",
+    "hint": "Check the host connection, then retry. Your draft is preserved.",
+    "kind": "unreachable"
+  },
+  "host": "studio",
+  "command": "transcript",
+  "warnings": [],
+  "data": null
+}

@@ -9,5 +9,6 @@
       "resumable": true
     }
   },
-  "warnings": []
+  "warnings": [],
+  "host": "studio"
 }

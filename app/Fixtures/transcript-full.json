@@ -17,7 +17,7 @@
           "call_id": "call-6",
           "name": "Edit",
           "category": "edit",
-          "title": "src/retry.py \u00b7 bounded retries",
+          "title": "src/retry.py · bounded retries",
           "input": {},
           "status": "ok",
           "result": {
@@ -31,5 +31,6 @@
     "before": null,
     "cursor": "synthetic-tail"
   },
-  "warnings": []
+  "warnings": [],
+  "host": "studio"
 }
