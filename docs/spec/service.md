@@ -381,14 +381,18 @@ native session and authentication bootstrap survive while owned short-lived help
 An enrolled controller delegates upgrade preparation and completion through a separately typed
 `_host apply` body bound to the worker's configured controller and authenticated destination.
 The local controller prepares the same writer operation and returns a private handoff to its
-verified invoking CLI. Workers complete sequentially before that controller handoff.
+verified invoking CLI. An invocation originating on a worker executes the controller's already
+staged helper through its configured SSH route and completes through authenticated controller
+forwarding. Workers complete sequentially before that controller handoff.
 Preparation checks active move records and every unfinished or unknown operation, verifies the
 unchanged owned host-service definition executes the stable home binary with unit-preserving
 manager semantics, and commits the artifact digest, previous digest, home, database generation,
 manager definition and a one-use helper token hash before staging or manager effects. The token
 is a narrowly scoped capability for that accepted upgrade job, never caller or general operator
 proof. It travels only in the private response or helper stdin, never argv, events or saved public
-results. An unverified SSH invocation cannot prepare an upgrade.
+results. The private `_host-upgrade-owner` executable mode accepts that saved permit on stdin
+and an optional `--rollback` selector, with no general privileged command dispatch. An unverified
+SSH invocation cannot prepare an upgrade.
 
 Upgrade maintenance stops new mutations and periodic effects and is restored from the saved
 operation before startup reconciliation. Only authenticated completion and the original local

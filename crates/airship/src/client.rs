@@ -1273,22 +1273,51 @@ async fn complete_local_upgrade(
     };
     let permit: upgrade::Permit = serde_json::from_value(permit)
         .map_err(|_| error("invalid_value", "invalid local upgrade permit"))?;
-    if permit.plan.home != home || permit.plan.host != id {
+    if permit.plan.host != id {
         return Err(error(
             "delegation_invalid",
-            "local upgrade permit target mismatch",
+            "controller upgrade permit target mismatch",
         ));
     }
-    let execution = tokio::task::spawn_blocking(move || {
-        upgrade::execute(
-            &permit,
-            false,
-            &airship_engine::install::manager::NativeServiceManager,
-            &upgrade::NativeProbe,
+    let local_host = airship_engine::config::Config::load(home)?.host;
+    let execution = if id == local_host {
+        if permit.plan.home != home {
+            return Err(error(
+                "delegation_invalid",
+                "local upgrade permit home mismatch",
+            ));
+        }
+        tokio::task::spawn_blocking(move || {
+            upgrade::execute(
+                &permit,
+                false,
+                &airship_engine::install::manager::NativeServiceManager,
+                &upgrade::NativeProbe,
+            )
+        })
+        .await
+    } else {
+        let document = airship_engine::config::document::Document::load(home)?;
+        let alias = document.raw["hosts"][&id]["ssh"]
+            .as_str()
+            .ok_or_else(|| error("host_not_found", "controller upgrade SSH route is missing"))?;
+        let route = service::host_cmds::deployment_route(home, alias)?;
+        tokio::task::spawn_blocking(move || {
+            upgrade::invoke(
+                &airship_engine::host::deploy::NativeRunner,
+                &route,
+                &permit,
+                false,
+            )
+        })
+        .await
+    }
+    .map_err(|_| {
+        error(
+            "operation_outcome_unknown",
+            "controller upgrade helper failed",
         )
-    })
-    .await
-    .map_err(|_| error("operation_outcome_unknown", "local upgrade helper failed"))?;
+    })?;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
     loop {
         if connect(home).await.is_ok() {
@@ -1304,21 +1333,46 @@ async fn complete_local_upgrade(
     }
     let mut continuation = invocation.clone();
     continuation.arguments.insert("id".into(), json!(id));
-    let finalized = Box::pin(request_envelope_key(home, continuation, Some(key), false)).await?;
+    let mut finalized = Box::pin(request_envelope_key(
+        home,
+        continuation.clone(),
+        Some(key.clone()),
+        false,
+    ))
+    .await?;
+    while !finalized.ok
+        && finalized.error.as_ref().is_some_and(|failure| {
+            ["unreachable", "service_unavailable", "partial"].contains(&failure.code.as_str())
+        })
+        && tokio::time::Instant::now() < deadline
+    {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        finalized = Box::pin(request_envelope_key(
+            home,
+            continuation.clone(),
+            Some(key.clone()),
+            false,
+        ))
+        .await?;
+    }
+    let confirmed = finalized.ok && finalized.data["hosts"][&id]["ok"] == true;
     if finalized.ok {
         envelope.data["hosts"][&id] = finalized.data["hosts"][&id].clone();
-    } else if execution.is_ok() {
-        return Err(finalized.error.unwrap_or_else(|| {
-            error(
+    } else {
+        envelope.data["hosts"][&id] = json!({"ok":false,"error":finalized.error});
+        if execution.is_ok() {
+            return Err(error(
                 "operation_outcome_unknown",
                 "controller upgrade completion is pending",
-            )
-        }));
+            ));
+        }
     }
     if let Some(failure) = envelope.error.as_mut() {
         failure.details["data"] = envelope.data.clone();
     }
-    if let Err(mut failure) = execution {
+    if let Err(mut failure) = execution
+        && !confirmed
+    {
         if !failure.details.is_object() {
             failure.details = json!({});
         }

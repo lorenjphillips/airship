@@ -824,7 +824,7 @@ fn authorized_deployment(caller: &VerifiedCaller) -> Result<(), ErrorRecord> {
     Ok(())
 }
 
-fn deployment_route(
+pub(crate) fn deployment_route(
     home: &Path,
     alias: &str,
 ) -> Result<airship_engine::transport::ssh::SshRoute, ErrorRecord> {
@@ -1566,15 +1566,33 @@ async fn deploy_local(
         },
     )
     .await?;
+    let permit: upgrade::Permit = serde_json::from_value(prepared.clone())
+        .map_err(|_| error("internal", "controller upgrade permit is invalid"))?;
     let home = service.home.clone();
-    tokio::task::spawn_blocking(move || upgrade::stage_local(&home, &artifact))
+    let staged = tokio::task::spawn_blocking(move || upgrade::stage_local(&home, &artifact))
         .await
         .map_err(|_| {
             error(
                 "operation_outcome_unknown",
-                "controller upgrade staging failed",
+                "controller upgrade staging task failed",
             )
-        })??;
+        })?;
+    if let Err(failure) = staged {
+        let authorization = Authorization::for_caller(caller, false, None)
+            .map_err(storage_error)?
+            .at_policy(framework::policy(service).await?);
+        let _ = upgrade_request(
+            service,
+            upgrade::Request::Finish {
+                authorization,
+                operation: permit.operation,
+                token: permit.token,
+                succeeded: false,
+            },
+        )
+        .await;
+        return Err(failure);
+    }
     Ok(json!({"local_upgrade":prepared,"python":null,"framework_digest":null,"local":true}))
 }
 

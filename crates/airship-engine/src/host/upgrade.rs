@@ -58,6 +58,24 @@ pub enum Request {
     },
 }
 
+impl Request {
+    pub(crate) fn bytes(&self) -> storage::Result<usize> {
+        let bytes = match self {
+            Self::Prepare {
+                artifact, token, ..
+            } => artifact.len().saturating_add(token.len()),
+            Self::Finish {
+                operation, token, ..
+            } => operation.len().saturating_add(token.len()),
+            Self::Pending { .. } => 0,
+        };
+        if bytes > 4096 {
+            return Err(storage::Error::FieldTooLong("host upgrade"));
+        }
+        Ok(bytes + 4096)
+    }
+}
+
 fn digest(value: &str) -> bool {
     value.len() == 64
         && value
@@ -199,6 +217,12 @@ pub(crate) fn apply(
             };
             let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
             blocked(&tx, "")?;
+            let count: u64 = tx.query_row("SELECT count(*) FROM operations", [], |row| {
+                crate::storage::unsigned(row, 0)
+            })?;
+            if count >= 180000 {
+                return Err(storage::Error::StoreBusy);
+            }
             let operation = format!("op-{}", random_hex(16)?);
             let payload = serde_json::to_vec(&plan)?;
             tx.execute("INSERT INTO operations(generation,id,request_key,issued_at,principal_key,payload_hash,payload,kind,phase,outcome,revision,created_at,updated_at,policy_revision) VALUES(?1,?2,?3,?4,?5,?6,?7,'host upgrade','prepared','unknown',1,?8,?8,?9)",params![plan.generation,operation,key.random,db(key.issued_at)?,authorization.principal_key,hash(&payload),payload,db(now)?,db(policy)?])?;
@@ -239,7 +263,7 @@ pub(crate) fn apply(
             }
             let result = json!({"ok":succeeded,"version":if succeeded {artifact_version} else {None},"python":null,"upgraded":succeeded,"rolled_back":!succeeded && phase=="rollback","generation":plan.generation,"operation":operation});
             tx.execute("UPDATE operations SET phase=?2,outcome='confirmed',result=?3,revision=revision+1,updated_at=?4 WHERE id=?1", params![operation,if succeeded {"succeeded"} else {"failed"},result.to_string(),db(now)?])?;
-            tx.execute("INSERT INTO events(transaction_id,kind,entity_id,revision,visibility,payload,created_at) VALUES(?1,'host.upgrade_finished',?2,2,'operator',?3,?4)",params![operation,plan.host,result.to_string(),db(now)?])?;
+            tx.execute("INSERT INTO events(transaction_id,kind,entity_id,revision,visibility,payload,created_at) SELECT ?1,'host.upgrade_finished',?2,revision,'operator',?3,?4 FROM operations WHERE id=?1",params![operation,plan.host,result.to_string(),db(now)?])?;
             tx.commit()?;
             Ok(result)
         }
@@ -478,6 +502,15 @@ pub fn execute(
         if current_phase != initial {
             return Err(failure());
         }
+        let generation: String = map(connection
+            .query_row("SELECT generation FROM meta WHERE singleton=1", [], |row| {
+                row.get(0)
+            })
+            .map_err(storage::Error::from))?;
+        if generation != plan.generation {
+            return Err(failure());
+        }
+        map(native(&paths, uid))?;
         map(blocked(&connection, &permit.operation))?;
         owner.validate().map_err(|_| failure())?;
         if rollback {
@@ -529,7 +562,7 @@ pub fn execute(
             } else {
                 start(manager, &plan.definition).is_ok() && probe.ready(&plan).is_ok()
             };
-            cause.details = json!({"operation":permit.operation,"rolled_back":restored && !rollback,"outcome":if restored {"previous_service_ready"} else {"unknown"}});
+            cause.details = json!({"operation":permit.operation,"rolled_back":restored && swapped && !rollback,"outcome":if restored {"previous_service_ready"} else {"unknown"}});
             Err(cause)
         }
     }
@@ -576,7 +609,7 @@ pub fn installed(
     target: &Target,
 ) -> Result<Option<String>, ErrorRecord> {
     let command = format!(
-        "set -eu; h={}; if [ ! -e \"$h/bin/airship\" ]; then printf 'absent\\n'; exit 0; fi; test ! -L \"$h/bin/airship\"; test -f \"$h/bin/airship\"; if command -v shasum >/dev/null 2>&1; then sum=$(shasum -a 256 \"$h/bin/airship\"); else sum=$(sha256sum \"$h/bin/airship\"); fi; printf '%s\\n' \"${{sum%% *}}\"; AIRSHIP_HOME=\"$h\" \"$h/bin/airship\" version --json",
+        "set -eu; h={}; if [ -L \"$h/bin/airship\" ] || [ -f \"$h/bin/airship.pyz\" ]; then printf 'legacy\\n'; exit 0; fi; if [ ! -e \"$h/bin/airship\" ]; then if [ -e \"$h/install.json\" ]; then printf 'legacy\\n'; else printf 'absent\\n'; fi; exit 0; fi; test -f \"$h/bin/airship\"; if command -v shasum >/dev/null 2>&1; then sum=$(shasum -a 256 \"$h/bin/airship\"); else sum=$(sha256sum \"$h/bin/airship\"); fi; printf '%s\\n' \"${{sum%% *}}\"; AIRSHIP_HOME=\"$h\" \"$h/bin/airship\" version --json",
         quote(&target.home)
     );
     let output = runner.run(route, &command, &[])?;
@@ -977,6 +1010,7 @@ mod tests {
     struct ProbeFixture {
         version_ok: bool,
         fail_new_ready: bool,
+        fail_all_ready: bool,
         new_hash: String,
     }
     impl Probe for ProbeFixture {
@@ -988,9 +1022,10 @@ mod tests {
             }
         }
         fn ready(&self, plan: &Plan) -> Result<(), ErrorRecord> {
-            if self.fail_new_ready
-                && read(&plan.home.join("bin/airship"), MAX_ARTIFACT)
-                    .is_ok_and(|bytes| hash(&bytes) == self.new_hash)
+            if self.fail_all_ready
+                || (self.fail_new_ready
+                    && read(&plan.home.join("bin/airship"), MAX_ARTIFACT)
+                        .is_ok_and(|bytes| hash(&bytes) == self.new_hash))
             {
                 Err(error("version_skew", "fixture handshake mismatch"))
             } else {
@@ -1002,6 +1037,7 @@ mod tests {
         ProbeFixture {
             version_ok: true,
             fail_new_ready: false,
+            fail_all_ready: false,
             new_hash: fixture.artifact.sha256.clone(),
         }
     }
@@ -1076,6 +1112,29 @@ mod tests {
         );
         assert!(manager.active.load(Ordering::SeqCst));
         fixture.finish(&permit, false)?;
+        Ok(())
+    }
+
+    #[test]
+    fn unconfirmed_rollback_keeps_the_operation_unknown_and_fenced() -> TestResult {
+        let fixture = Fixture::new()?;
+        let permit = fixture.prepare()?;
+        stage_local(fixture.paths.home(), &fixture.artifact)
+            .map_err(|e| io::Error::other(e.message))?;
+        let manager = Manager::new(&permit);
+        let mut probe = probe(&fixture);
+        probe.fail_all_ready = true;
+        let failure = execute(&permit, false, &manager, &probe)
+            .err()
+            .ok_or("expected unknown rollback")?;
+        assert_eq!(failure.details["rolled_back"], false);
+        assert_eq!(failure.details["outcome"], "unknown");
+        assert!(pending(fixture.paths.home())?);
+        assert_eq!(
+            fs::read(fixture.paths.home().join("bin/airship"))?,
+            b"old-native-fixture"
+        );
+        assert!(execute(&permit, false, &manager, &probe).is_err());
         Ok(())
     }
 

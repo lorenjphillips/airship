@@ -56,6 +56,7 @@ impl Request {
             Self::EnrollPeers { controller, peers } => {
                 serde_json::to_vec(&(controller, peers))?.len()
             }
+            Self::Upgrade(request) => request.bytes()?,
             Self::DeployIntent(request) => serde_json::to_vec(&request.bootstrap)?.len() + 4096,
             Self::DeployFinished(request) => serde_json::to_vec(&request.result)?.len() + 4096,
             Self::Bootstrap(document) => serde_json::to_vec(document)?.len(),
