@@ -91,7 +91,7 @@ mod tests {
 
 pub async fn providers(
     service: &Service,
-    caller: &VerifiedCaller,
+    caller: &mut VerifiedCaller,
     invocation: &Invocation,
     key: Option<airship_protocol::ipc::RequestKey>,
     secret_input: Option<airship_protocol::ipc::SecretInput>,
@@ -100,6 +100,17 @@ pub async fn providers(
     if invocation.command == CommandId::InternalProviderExec {
         provider_execution_identity(service, caller)?;
         return Ok((json!({"accepted":true}), None));
+    }
+    if invocation.command == CommandId::InternalProviderInUse {
+        let providers::Reply::InUse(in_use) = provider_request(
+            service,
+            providers::Request::InUse(text(invocation, "id").into()),
+        )
+        .await?
+        else {
+            return Err(error("internal", "unexpected provider reference reply"));
+        };
+        return Ok((json!({"id":text(invocation,"id"),"in_use":in_use}), None));
     }
     let document = document::Document::load(&service.home)?;
     let config = document.resolved(Some(&service.host), "", &service.home)?;
@@ -317,7 +328,7 @@ fn provider_from_invocation(
 
 async fn provider_metadata(
     service: &Service,
-    caller: &VerifiedCaller,
+    caller: &mut VerifiedCaller,
     invocation: &Invocation,
     key: Option<airship_protocol::ipc::RequestKey>,
     secret_input: Option<airship_protocol::ipc::SecretInput>,
@@ -345,21 +356,38 @@ async fn provider_metadata(
         .get("host")
         .and_then(Value::as_str)
         .map(String::from);
-    if host.as_ref().is_some_and(|host| host != &service.host) {
-        return Err(ErrorRecord::not_implemented(
-            "remote provider credential and metadata routing",
-        ));
-    }
     let remove = invocation.command == CommandId::ProvidersRm;
     let dry_run = flag(invocation, "dry_run");
     let value = if remove {
-        if document.raw["hosts"]
-            .as_object()
-            .is_some_and(|hosts| hosts.keys().any(|host| host != &service.host))
-        {
-            return Err(ErrorRecord::not_implemented(
-                "provider removal across inventory hosts",
-            ));
+        let targets = host
+            .as_ref()
+            .map(|host| vec![host.clone()])
+            .unwrap_or_else(|| {
+                document.raw["hosts"]
+                    .as_object()
+                    .into_iter()
+                    .flat_map(|hosts| hosts.keys().cloned())
+                    .collect()
+            });
+        for target in targets.into_iter().filter(|target| target != &service.host) {
+            let query = Invocation {
+                command: CommandId::InternalProviderInUse,
+                arguments: json!({"id":id}).as_object().cloned().unwrap_or_default(),
+                options: Default::default(),
+            };
+            let result = config::remote(service, caller, query, &target, None).await?;
+            if result["in_use"] == true {
+                return Err(error(
+                    "provider_in_use",
+                    "provider is used by a managed unit on an inventory host",
+                ));
+            }
+            if !result["in_use"].is_boolean() {
+                return Err(error(
+                    "unreachable",
+                    "provider reference check is incomplete",
+                ));
+            }
         }
         None
     } else {
@@ -376,6 +404,14 @@ async fn provider_metadata(
         random: key.random,
         issued_at: key.issued_at,
     };
+    caller
+        .admit_with_helpers(
+            &NativeProcessInspector,
+            &scope(&service.host, service.uid, &service.current_roots().await?),
+            &framework::roots(service).await?,
+        )
+        .map_err(|failure| error(failure.code(), failure.to_string()))?;
+    let target = host.clone().unwrap_or_else(|| service.host.clone());
     let authorization = Authorization::for_caller(caller, true, None)
         .map_err(storage_error)?
         .at_policy(framework::policy(service).await?);
@@ -397,42 +433,77 @@ async fn provider_metadata(
     let DbReply::ConfigWritten(saved) = reply else {
         return Err(error("internal", "unexpected provider metadata reply"));
     };
-    if !dry_run
-        && (saved.is_ok()
-            || saved
-                .as_ref()
-                .err()
-                .is_some_and(|error| error.code == "partial"))
-        && (secret_input.is_some() || remove)
-    {
-        service
-            .writer
-            .submit(DbRequest::Secrets(secrets::Request::Change(
-                secrets::Mutation {
-                    authorization,
-                    generation: service.generation.clone(),
-                    key: secrets::metadata_key(key),
-                    id: id.into(),
-                    value: secret_input,
-                    dry_run: false,
-                },
-            )))
-            .await
-            .map_err(|_| {
-                error(
-                    "provider_secret_unavailable",
-                    "provider metadata saved; credential store change is incomplete",
-                )
-            })?;
-    }
-    let mut data = saved?;
+    let mut data = match saved {
+        Ok(data) => data,
+        Err(failure) if failure.code == "partial" => failure.details,
+        Err(failure) => return Err(failure),
+    };
     if dry_run {
         return Ok((data, None));
+    }
+    let (pushed, stale) = config::push_pending(service, caller, false).await?;
+    data["remote_pushed"] = json!(pushed);
+    data["stale"] = json!(stale);
+    if (secret_input.is_some() || remove) && !stale.iter().any(|host| host == &target) {
+        let key = secrets::metadata_key(key);
+        if target == service.host {
+            service
+                .writer
+                .submit(DbRequest::Secrets(secrets::Request::Change(
+                    secrets::Mutation {
+                        authorization,
+                        generation: service.generation.clone(),
+                        key,
+                        id: id.into(),
+                        value: secret_input,
+                        dry_run: false,
+                    },
+                )))
+                .await
+                .map_err(|_| {
+                    error(
+                        "provider_secret_unavailable",
+                        "provider metadata saved; credential store change is incomplete",
+                    )
+                })?;
+        } else {
+            let invocation = Invocation {
+                command: CommandId::ProvidersKey,
+                arguments: json!({"id":id,"stdin":!remove,"remove":remove})
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default(),
+                options: json!({"host":target})
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default(),
+            };
+            provider_remote(
+                service,
+                caller,
+                invocation,
+                &target,
+                secret_input,
+                airship_protocol::ipc::RequestKey {
+                    random: key.random,
+                    issued_at: key.issued_at,
+                },
+            )
+            .await?;
+        }
     }
     if remove {
         data["removed"] = json!(id);
     } else {
         data["provider"] = value.unwrap_or(Value::Null);
+    }
+    if !stale.is_empty() {
+        let mut failure = error(
+            "partial",
+            "provider metadata saved; some hosts remain stale",
+        );
+        failure.details = data;
+        return Err(failure);
     }
     Ok((data, None))
 }
@@ -552,7 +623,7 @@ fn model_edits(
 
 pub async fn model_write(
     service: &Service,
-    caller: &VerifiedCaller,
+    caller: &mut VerifiedCaller,
     invocation: &Invocation,
     key: Option<airship_protocol::ipc::RequestKey>,
 ) -> DispatchResult {
@@ -595,7 +666,16 @@ pub async fn model_write(
             ));
         }
     }
-    let cached = cached_roster(service, runtime).await?;
+    let cached = if invocation
+        .options
+        .get("host")
+        .and_then(Value::as_str)
+        .is_none_or(|host| host == service.host)
+    {
+        cached_roster(service, runtime).await?
+    } else {
+        Roster::default()
+    };
     let mut proposed = document;
     for edit in &edits {
         proposed.raw = proposed.changed(&edit.key, edit.value.clone(), edit.host.as_deref())?;
@@ -662,8 +742,20 @@ pub async fn model_write(
     else {
         return Err(error("internal", "unexpected model settings reply"));
     };
-    let mut data = result?;
+    let mut data = match result {
+        Ok(data) => data,
+        Err(failure) if failure.code == "partial" => failure.details,
+        Err(failure) => return Err(failure),
+    };
     if !flag(invocation, "dry_run") {
+        let (pushed, stale) = config::push_pending(service, caller, false).await?;
+        data["remote_pushed"] = json!(pushed);
+        data["stale"] = json!(stale);
+        if !stale.is_empty() {
+            let mut failure = error("partial", "model settings saved; some hosts remain stale");
+            failure.details = data;
+            return Err(failure);
+        }
         let document = document::Document::load(&service.home)?;
         let mut config = document::defaults("")?;
         document::merge(&mut config, &document.raw);
@@ -889,20 +981,21 @@ async fn runtime_roster(
     adapter: ReadAdapter,
     refresh: bool,
 ) -> Result<(Value, Roster), ErrorRecord> {
-    let tools = runtime_tools(service, runtime, adapter, refresh).await?;
-    let version = tools["version"].as_str().unwrap_or_default();
+    let mut tools = runtime_tools(service, runtime, adapter, refresh).await?;
+    let version = tools["version"].as_str().unwrap_or_default().to_owned();
     let key = format!("models:{runtime}");
     if !refresh
         && let Some(saved) = runtime_cache(
             service,
             roster::CacheRequest::Get {
                 key: key.clone(),
-                version: Some(version.into()),
+                version: Some(version.clone()),
                 max_age: 600,
             },
         )
         .await?
     {
+        tools["roster_at"] = saved.get("_roster_at").cloned().unwrap_or(Value::Null);
         if let Ok(roster) = serde_json::from_value(saved) {
             return Ok((tools, roster));
         }
@@ -926,13 +1019,17 @@ async fn runtime_roster(
     })
     .await
     .map_err(|_| error("internal", "native metadata worker failed"))??;
+    let fetched_at = now();
+    tools["roster_at"] = json!(fetched_at);
+    let mut saved = serde_json::to_value(&roster)
+        .map_err(|_| error("internal", "roster serialization failed"))?;
+    saved["_roster_at"] = json!(fetched_at);
     runtime_cache(
         service,
         roster::CacheRequest::Put {
             key,
-            version: version.into(),
-            data: serde_json::to_value(&roster)
-                .map_err(|_| error("internal", "roster serialization failed"))?,
+            version,
+            data: saved,
         },
     )
     .await?;
@@ -989,7 +1086,7 @@ pub async fn runtime_reads(service: &Service, invocation: &Invocation) -> Dispat
                 roster.include_configured(id, config["models"][&name]["windows"][id].as_u64());
             }
         }
-        rows[&name] = json!({"installed":tools["installed"],"version":tools["version"],"logged_in":tools["logged_in"],"roster_at":now(),"roster_source":"native","default_model":roster.default_model,"default_source":"runtime","models":roster.models.into_iter().filter(|model|flag(invocation,"all")||!model.hidden).collect::<Vec<_>>()});
+        rows[&name] = json!({"installed":tools["installed"],"version":tools["version"],"logged_in":tools["logged_in"],"roster_at":tools["roster_at"],"roster_source":"native","default_model":roster.default_model,"default_source":"runtime","models":roster.models.into_iter().filter(|model|flag(invocation,"all")||!model.hidden).collect::<Vec<_>>()});
     }
     Ok((json!({"hosts":[{"id":service.host,"runtimes":rows}]}), None))
 }
@@ -1635,5 +1732,41 @@ pub(super) async fn provider_execution(
     {
         airship_engine::runtimes::providers::Reply::Execution(permit) => Ok(permit),
         _ => Err(error("internal", "unexpected provider execution permit")),
+    }
+}
+
+async fn provider_remote(
+    service: &Service,
+    caller: &mut VerifiedCaller,
+    invocation: Invocation,
+    host: &str,
+    secret: Option<airship_protocol::ipc::SecretInput>,
+    key: airship_protocol::ipc::RequestKey,
+) -> Result<Value, ErrorRecord> {
+    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+    let forwarded =
+        bridge::forward_secret(service, caller, invocation, key, host, None, secret, tx);
+    let mut forwarded = Box::pin(forwarded);
+    loop {
+        match race(forwarded.as_mut(), rx.recv()).await {
+            Left(reply) => {
+                return match reply? {
+                    Message::Reply { envelope, .. } if envelope.ok => Ok(envelope.data),
+                    Message::Reply { envelope, .. } => Err(envelope
+                        .error
+                        .unwrap_or_else(|| error("internal", "remote provider request failed"))),
+                    _ => Err(error("delegation_invalid", "unexpected provider reply")),
+                };
+            }
+            Right(Some((_, ack))) => {
+                let _ = ack.send(());
+            }
+            Right(None) => {
+                return Err(error(
+                    "operation_outcome_unknown",
+                    "remote provider result is unknown; inspect before retrying",
+                ));
+            }
+        }
     }
 }

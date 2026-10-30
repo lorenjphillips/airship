@@ -420,7 +420,7 @@ pub(super) async fn tags(service: &Service) -> Result<(), ErrorRecord> {
     Ok(())
 }
 
-async fn remote(
+pub(super) async fn remote(
     service: &Service,
     caller: &mut VerifiedCaller,
     invocation: Invocation,

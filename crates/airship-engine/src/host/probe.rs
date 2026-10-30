@@ -307,10 +307,14 @@ async fn send(
     if bytes.is_empty() || bytes.len() > FRAME_LIMIT {
         return Err(invalid());
     }
-    stream
-        .write_all(&(bytes.len() as u32).to_be_bytes())
-        .await?;
-    stream.write_all(&bytes).await
+    tokio::time::timeout(Duration::from_secs(2), async {
+        stream
+            .write_all(&(bytes.len() as u32).to_be_bytes())
+            .await?;
+        stream.write_all(&bytes).await
+    })
+    .await
+    .map_err(|_| invalid())?
 }
 async fn receive<T: DeserializeOwned>(
     stream: &mut (impl tokio::io::AsyncRead + Unpin),

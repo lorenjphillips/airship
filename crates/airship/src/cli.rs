@@ -674,6 +674,7 @@ fn dispatch(
         | CommandId::ProvidersTest
         | CommandId::ProvidersModels
         | CommandId::InternalProviderExec
+        | CommandId::InternalProviderInUse
         | CommandId::TiersLs
         | CommandId::RoleLs
         | CommandId::FrameworkLs

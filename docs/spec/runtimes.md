@@ -976,7 +976,7 @@ See the [official config reference](https://learn.chatgpt.com/docs/config-file/c
 ### Session-context authentication and dialog diagnostics
 
 Native status probes and the detached sign-in worker run through the existing managed server's
-`run-shell` so they share the units' service bootstrap and environment. A probe never ensures a
+service-owned scratch panes so they share the units' service bootstrap and environment. A probe never ensures a
 server or creates a pane. Without a server the caller's context is used; a failed managed-context
 probe returns unknown without falling back to shell credentials. The doctor login row bypasses
 the tool cache. No credential files or keychain items are inspected by Airship. Explicit sign-in

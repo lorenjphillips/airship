@@ -194,6 +194,7 @@ pub(crate) const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS provider_models(id T
 
 pub enum Request {
     Prepare(String),
+    InUse(String),
     RecordLaunch {
         unit: String,
         launch: String,
@@ -222,6 +223,7 @@ pub enum Request {
 }
 pub enum Reply {
     Prepared(Probe),
+    InUse(bool),
     Execution(ExecutionPermit),
     Cached(Vec<String>),
     Saved,
@@ -529,7 +531,7 @@ pub(crate) fn bytes(request: &Request) -> storage::Result<usize> {
                 + serde_json::to_vec(argv)?.len()
                 + 4096
         }
-        Request::Prepare(id) => id.len(),
+        Request::Prepare(id) | Request::InUse(id) => id.len(),
         Request::Cached { id, endpoint } => id.len() + endpoint.len(),
         Request::Save {
             id,
@@ -550,6 +552,13 @@ pub(crate) fn apply(
     now: u64,
 ) -> storage::Result<Result<Reply, ErrorRecord>> {
     bytes(&request)?;
+    if let Request::InUse(id) = &request {
+        if !valid_id(id) {
+            return Err(storage::Error::InvalidRequest("provider_id"));
+        }
+        let in_use:bool=connection.query_row("SELECT EXISTS(SELECT 1 FROM units WHERE closed IS NULL AND (json_extract(spec,'$.launch.provider.id')=?1 OR json_extract(spec,'$.launch.provider')=?1)) OR EXISTS(SELECT 1 FROM runner_steps AS steps JOIN units ON units.id=steps.unit WHERE units.closed IS NULL AND steps.unfinished=1 AND json_extract(steps.payload,'$.provider')=?1 AND steps.revision=(SELECT max(revision) FROM runner_steps WHERE unit=steps.unit AND key=steps.key))",[id],|row|row.get(0))?;
+        return Ok(Ok(Reply::InUse(in_use)));
+    }
     if matches!(
         &request,
         Request::RecordLaunch { .. } | Request::Execution { .. }

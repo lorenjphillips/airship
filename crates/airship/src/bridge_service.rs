@@ -831,3 +831,27 @@ fn aggregate(
 #[cfg(test)]
 #[path = "bridge_tests.rs"]
 mod tests;
+
+pub(super) async fn forward_secret(
+    service: &Service,
+    caller: &mut VerifiedCaller,
+    invocation: Invocation,
+    key: airship_protocol::ipc::RequestKey,
+    host: &str,
+    body: Option<String>,
+    secret_input: Option<airship_protocol::ipc::SecretInput>,
+    accepted: tokio::sync::mpsc::Sender<(Message, tokio::sync::oneshot::Sender<()>)>,
+) -> Result<Message, ErrorRecord> {
+    if body.is_some() && secret_input.is_some() {
+        return Err(error(
+            "delegation_invalid",
+            "provider credentials cannot share a delegated input body",
+        ));
+    }
+    let body = if secret_input.is_some() {
+        transport::provider_input::encode(&invocation, secret_input.as_ref()).map_err(failure)?
+    } else {
+        body
+    };
+    forward(service, caller, invocation, key, host, body, accepted).await
+}

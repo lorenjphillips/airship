@@ -120,6 +120,7 @@ pub enum CommandId {
     ProvidersModels,
     #[serde(rename = "_provider-exec")]
     InternalProviderExec,
+    InternalProviderInUse,
     #[serde(rename = "tiers ls")]
     TiersLs,
     #[serde(rename = "role ls")]
@@ -357,6 +358,7 @@ impl CommandId {
         Self::ProvidersTest,
         Self::ProvidersModels,
         Self::InternalProviderExec,
+        Self::InternalProviderInUse,
         Self::TiersLs,
         Self::RoleLs,
         Self::FrameworkLs,
@@ -507,6 +509,7 @@ impl CommandId {
             Self::ProvidersTest => "providers test",
             Self::ProvidersModels => "providers models",
             Self::InternalProviderExec => "_provider-exec",
+            Self::InternalProviderInUse => "_provider-in-use",
             Self::TiersLs => "tiers ls",
             Self::RoleLs => "role ls",
             Self::FrameworkLs => "framework ls",
