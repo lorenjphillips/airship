@@ -277,24 +277,86 @@ fn parsing_and_dispatch_fail_closed() {
         let mut argv: Vec<String> = spec.path.iter().map(|s| (*s).into()).collect();
         argv.extend(minimal(spec, None));
         let result = execute(&argv, false);
-        let expected = if spec.id == CommandId::Guide {
-            "not_implemented"
-        } else {
-            "service_unavailable"
-        };
-        assert_eq!(
-            result.exit_code(),
-            if spec.id == CommandId::Guide { 1 } else { 7 },
-            "{}: {result:?}",
-            spec.id.wire()
-        );
+        assert_eq!(result.exit_code(), 7, "{}: {result:?}", spec.id.wire());
         assert_eq!(
             result.error.map(|e| e.code),
-            Some(expected.into()),
+            Some("service_unavailable".into()),
             "{}",
             spec.id.wire()
         );
     }
+}
+fn guide_service_reply(
+    fixture: &Path,
+    argv: &[String],
+    reference: &Value,
+) -> Result<Envelope, Box<dyn std::error::Error>> {
+    use airship_protocol::ipc::{FrameReader, Message, Record, encode};
+    use std::{
+        io::Write,
+        os::unix::net::UnixListener,
+        time::{Duration, Instant},
+    };
+
+    std::fs::create_dir(fixture.join("run"))?;
+    let listener = UnixListener::bind(fixture.join("run/service.sock"))?;
+    listener.set_nonblocking(true)?;
+    let reply: Envelope = serde_json::from_value(reference.clone())?;
+    let server = std::thread::spawn(move || -> Result<(), String> {
+        let serve = || -> Result<(), Box<dyn std::error::Error>> {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let (mut stream, _) = loop {
+                match listener.accept() {
+                    Ok(connection) => break connection,
+                    Err(error)
+                        if error.kind() == std::io::ErrorKind::WouldBlock
+                            && Instant::now() < deadline =>
+                    {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+            };
+            stream.set_nonblocking(false)?;
+            stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+            stream.set_write_timeout(Some(Duration::from_secs(5)))?;
+            let mut reader = FrameReader::new(stream.try_clone()?);
+            assert!(matches!(
+                reader.read_record()?.map(|record| record.message),
+                Some(Message::Hello { .. })
+            ));
+            stream.write_all(&encode(&Record::new(Message::Hello {
+                supported_minor: vec![0],
+                host_id: "box-a".into(),
+                generation: "fixture-generation".into(),
+                capabilities: vec![],
+                limits: json!({}),
+            }))?)?;
+            let Some(Record {
+                message: Message::Request { id, invocation, .. },
+                ..
+            }) = reader.read_record()?
+            else {
+                return Err("guide request missing".into());
+            };
+            assert_eq!(invocation.command, CommandId::Guide);
+            assert_eq!(
+                json!(invocation.arguments),
+                json!({"for_":"lane","format":"agents-md"})
+            );
+            stream.write_all(&encode(&Record::new(Message::Reply {
+                id,
+                exit: 0,
+                envelope: reply,
+                operation_id: None,
+            }))?)?;
+            Ok(())
+        };
+        serve().map_err(|error| error.to_string())
+    });
+    let envelope = execute_with_home(argv, false, fixture);
+    server.join().map_err(|_| "guide fixture panicked")??;
+    Ok(envelope)
 }
 #[test]
 fn offline_aliases() {
@@ -329,7 +391,7 @@ fn isolated_python_reference_parity() -> Result<(), Box<dyn std::error::Error>> 
         String::from_utf8_lossy(&output.stderr)
     );
     let cases: Vec<Value> = serde_json::from_slice(&output.stdout)?;
-    assert_eq!(cases.len(), 216);
+    assert_eq!(cases.len(), 220);
     for case in cases {
         let argv: Vec<String> = serde_json::from_value(case["args"].clone())?;
         let fixture =
@@ -369,7 +431,11 @@ fn isolated_python_reference_parity() -> Result<(), Box<dyn std::error::Error>> 
             std::fs::create_dir_all(fixture.join("frameworks/fixture-child"))?;
             std::fs::write(fixture.join("frameworks/fixture-child/framework.json"),json!({"api":1,"name":"fixture-child","version":"1.0.0","summary":"Synthetic child","requires_core":">=1.0,<2","extends":"fixture-custom","roles":{"verify":null,"helper":{"kind":"lane"}},"tiers":{"levels":{"slow":null,"local":{"effort":{"*":"low"}}}}}).to_string())?;
         }
-        let candidate = execute_with_home(&argv, true, &fixture);
+        let candidate = if argv[0] == "guide" && case["exit"] == 0 {
+            guide_service_reply(&fixture, &argv, &case["envelope"])?
+        } else {
+            execute_with_home(&argv, true, &fixture)
+        };
         std::fs::remove_dir_all(&fixture)?;
         assert_eq!(json!(candidate.exit_code()), case["exit"]);
         let mut native = serde_json::to_value(candidate)?;

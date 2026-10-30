@@ -387,11 +387,7 @@ fn execute_at(
         config = Some(loaded);
         if !matches!(
             spec.id,
-            CommandId::Help
-                | CommandId::Version
-                | CommandId::Commands
-                | CommandId::Schema
-                | CommandId::Guide
+            CommandId::Help | CommandId::Version | CommandId::Commands | CommandId::Schema
         ) {
             let loaded = config
                 .as_ref()

@@ -71,6 +71,11 @@ cases += [(["version"], configured, {"AIRSHIP_JSON": "1"}),
           (["version", "--dry-run", "--json"], configured, {}),
           (["version", "--missing", "--json"], configured, {}),
           (["version"], {**configured, "framework": "fixture-missing"}, {})]
+for args in [["guide", "--for", "lane", "--format", "agents-md", "--json"],
+             ["guide", "--for", "missing", "--json"],
+             ["guide", "--format", "missing", "--json"],
+             ["guide", "--missing", "--json"]]:
+    cases.append((args, configured, {}))
 for config in [{**configured, "version": 2}, {**configured, "self": "absent"}, {**configured, "framework": 4}, {**configured, "hosts": []}, {**configured, "unknown_fixture": True}]:
     cases.append((["version", "--json"], config, {}))
 host = {"schema": "airship/host/v1", "self": "box-b", "controller": "box-a", "host": {"permission_mode": "ask"}, "inventory": {"box-a": {"ssh": "fixture-controller", "permission_mode": "ask"}}, "settings": {"framework": "none"}, "airship_version": "1.0.0"}
@@ -123,6 +128,9 @@ for args, config, extra_env in cases:
         result = subprocess.run([*prefix, sys.executable, "-m", "airship", *args], cwd=sys.argv[1], env=env,
                                 stdin=subprocess.DEVNULL, capture_output=True, text=True,
                                 timeout=15, start_new_session=True)
+        if args[0] == "guide" and result.returncode == 0:
+            results.append({"args": args, "config": config, "exit": 0, "envelope": json.loads(result.stdout)})
+            continue
         candidate = subprocess.run([*prefix, sys.argv[2], *args], cwd=sys.argv[1], env=env,
                                    stdin=subprocess.DEVNULL, capture_output=True, text=True,
                                    timeout=15, start_new_session=True)
