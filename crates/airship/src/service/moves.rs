@@ -662,7 +662,7 @@ async fn effect(
                 .get(&saved.spec.runtime)
                 .ok_or_else(|| error("runtime_not_installed", "runtime adapter unavailable"))?
                 .clone();
-            let config = runtime.read_adapter().config_home(&saved.spec.launch.env);
+            let config = runtime.read_adapter().config_home(&BTreeMap::new());
             let workspace_copy = workspace.clone();
             tokio::task::spawn_blocking(move || {
                 moves::session::directory(
@@ -831,6 +831,22 @@ async fn launch_unit(
             .to_string();
         spec.launch.cwd = spec.cwd.clone();
     }
+    if source.binding.source != source.binding.destination && !rollback {
+        let raw = airship_engine::config::document::Document::load(&service.home)?.resolved(
+            Some(&service.host),
+            &std::env::var("USER").unwrap_or_default(),
+            &service.home,
+        )?;
+        let mode = raw["hosts"][&service.host]["permissions"]
+            .as_str()
+            .unwrap_or("ask");
+        spec.permissions = mode.into();
+        spec.permission_override = None;
+        spec.launch.permission = mode.into();
+        spec.socket = context_socket(service)?;
+        spec.launch.env.remove("HOME");
+        spec.launch.env.remove("AIRSHIP_HOME");
+    }
     spec.launch.prompt = None;
     spec.launch.resume_id = saved.session_id.clone();
     spec.launch.session_id = saved.session_id.clone();
@@ -914,6 +930,21 @@ async fn transition(
         launch_id: launch,
         evidence,
     };
+    if current.role == Role::Destination && current.binding.destination != service.host {
+        let source = record(service, &current.binding.id, Role::Source).await?;
+        if phase == moves::Phase::Transfer {
+            transfer(service, &source).await?;
+        }
+        remote(
+            service,
+            &source,
+            phase_command(phase, current.role),
+            json!({"step":step}),
+            None,
+        )
+        .await?;
+        return Ok(());
+    }
     let Reply::Attempt { attempt, replay } =
         moves::request(&service.writer, Request::Intent(Box::new(step)))
             .await
@@ -1000,22 +1031,40 @@ async fn advance(service: &Service, id: &str) -> Result<(), ErrorRecord> {
                 slots: host["slots"].as_u64().unwrap_or(2),
                 heavy_slots: host["heavy_slots"].as_u64().unwrap_or(1),
             };
-            match moves::request(&service.writer, Request::Create(Box::new(create)))
-                .await
-                .map_err(failure)?
-            {
-                Reply::Record(record) => *record,
-                _ => return Err(error("internal", "destination recovery response missing")),
+            if source.binding.destination != service.host {
+                remote(
+                    service,
+                    &source,
+                    CommandId::InternalMoveReserve,
+                    json!({"create":create}),
+                    None,
+                )
+                .await?
+            } else {
+                match moves::request(&service.writer, Request::Create(Box::new(create)))
+                    .await
+                    .map_err(failure)?
+                {
+                    Reply::Record(record) => *record,
+                    _ => return Err(error("internal", "destination recovery response missing")),
+                }
             }
         }
         None => return Ok(()),
     };
-    if source.binding.source != service.host || source.binding.destination != service.host {
-        return Err(error(
-            "not_implemented",
-            "cross-host move bodies are unavailable",
-        ));
-    }
+    let destination =
+        if source.binding.source == service.host && source.binding.destination != service.host {
+            remote(
+                service,
+                &source,
+                CommandId::InternalMoveReserve,
+                json!({}),
+                None,
+            )
+            .await?
+        } else {
+            destination
+        };
     if let Some(attempt) = view.attempts.into_iter().find(|attempt| {
         matches!(
             attempt.outcome,
@@ -1024,9 +1073,10 @@ async fn advance(service: &Service, id: &str) -> Result<(), ErrorRecord> {
     }) {
         return resolve_effect(service, attempt, true).await;
     }
-    if destination
-        .expires
-        .is_some_and(|expires| expires < SystemClock.now().saturating_add(3600))
+    if destination.binding.destination == service.host
+        && destination
+            .expires
+            .is_some_and(|expires| expires < SystemClock.now().saturating_add(3600))
         && !destination.state.terminal()
     {
         moves::request(
@@ -1041,6 +1091,12 @@ async fn advance(service: &Service, id: &str) -> Result<(), ErrorRecord> {
         )
         .await
         .map_err(failure)?;
+        return Ok(());
+    }
+    if source.binding.source != service.host
+        && source.state != State::Committing
+        && source.state != State::Released
+    {
         return Ok(());
     }
     match source.state {
@@ -1154,6 +1210,7 @@ async fn advance(service: &Service, id: &str) -> Result<(), ErrorRecord> {
             )
             .await
         }
+        State::Starting if destination.binding.destination != service.host => Ok(()),
         State::Starting => {
             transition(
                 service,
@@ -1165,6 +1222,7 @@ async fn advance(service: &Service, id: &str) -> Result<(), ErrorRecord> {
             )
             .await
         }
+        State::Verified if destination.binding.destination != service.host => Ok(()),
         State::Verified => {
             use std::os::unix::fs::MetadataExt;
             let saved = unit(service, &source.binding.unit).await?;
@@ -1202,6 +1260,11 @@ async fn advance(service: &Service, id: &str) -> Result<(), ErrorRecord> {
                 None,
             )
             .await
+        }
+        State::Live
+            if source.state == State::Committing && source.binding.source != service.host =>
+        {
+            Ok(())
         }
         State::Live if source.state == State::Committing => {
             let proof = moves::DestinationProof {
@@ -1245,16 +1308,24 @@ async fn advance(service: &Service, id: &str) -> Result<(), ErrorRecord> {
 
 pub(super) async fn poll(service: &Service) -> Result<(), ErrorRecord> {
     let Reply::Records(records) =
-        moves::request(&service.writer, Request::List { active_only: true })
+        moves::request(&service.writer, Request::List { active_only: false })
             .await
             .map_err(failure)?
     else {
         return Err(error("internal", "unexpected move job list"));
     };
-    let ids: std::collections::BTreeSet<_> = records
-        .into_iter()
-        .map(|record| record.binding.id)
-        .collect();
+    let mut ids = std::collections::BTreeSet::new();
+    for record in records {
+        if !record.state.terminal()
+            || record.state == State::Released
+                && view(service, &record.binding.id)
+                    .await?
+                    .destination
+                    .is_some_and(|peer| peer.state != State::Committed)
+        {
+            ids.insert(record.binding.id);
+        }
+    }
     for id in ids.into_iter().take(16) {
         let _ = advance(service, &id).await;
     }
@@ -1354,11 +1425,8 @@ async fn preflight(
         .find(|unit| unit.closed.is_none() && (unit.name == name || unit.id == name))
         .ok_or_else(|| error("unit_not_found", "move target is unavailable"))?;
     let destination = text(invocation, "to");
-    if !matches!(destination, "auto" | "all") && destination != service.host {
-        return Err(error(
-            "not_implemented",
-            "cross-host bulk move transport is unavailable; source is untouched",
-        ));
+    if !matches!(destination, "auto" | "all") {
+        destination_generation(service, destination).await?;
     }
     if service.home.starts_with(Path::new(&saved.spec.cwd)) {
         return Err(error(
@@ -1411,7 +1479,8 @@ async fn preflight(
             "session sidecars contain omitted symlinks",
         ));
     }
-    let report = json!({"schema":"airship/move-check/v1","unit":saved.name,"from":service.host,"to":service.host,"verdict":if ready {"ok"} else {"wait"},"checks":[{"id":"session.id","level":"pass","title":"Exact native session is available"},{"id":"dest.same_host","level":"info","title":"Both move roles use this service"},{"id":"ws.source_kept","level":"info","title":"Source workspace is retained"},{"id":"shared.idle","level":if ready {"pass"} else {"wait"},"title":if ready {"Ready for freeze"} else {"Waiting for idle"}}],"session":{"id":reference.id,"strategy":strategy.strategy},"warnings":reference.warnings});
+    let selected = selected_destination(service, invocation, &saved).await?;
+    let report = json!({"schema":"airship/move-check/v1","unit":saved.name,"from":service.host,"to":selected,"verdict":if ready {"ok"} else {"wait"},"checks":[{"id":"session.id","level":"pass","title":"Exact native session is available"},{"id":"dest.same_host","level":"info","title":"Both move roles use this service"},{"id":"ws.source_kept","level":"info","title":"Source workspace is retained"},{"id":"shared.idle","level":if ready {"pass"} else {"wait"},"title":if ready {"Ready for freeze"} else {"Waiting for idle"}}],"session":{"id":reference.id,"strategy":strategy.strategy},"warnings":reference.warnings});
     Ok((saved, reference, identity, report))
 }
 
@@ -1492,13 +1561,15 @@ async fn mutate(
                     epoch: 1,
                     beat: SystemClock.now(),
                 };
+                let destination = selected_destination(service, invocation, &saved).await?;
+                let generation = destination_generation(service, &destination).await?;
                 let binding = moves::Binding {
                     id: id.clone(),
                     unit: saved.id.clone(),
                     source: service.host.clone(),
-                    destination: service.host.clone(),
+                    destination,
                     source_generation: service.generation.clone(),
-                    destination_generation: service.generation.clone(),
+                    destination_generation: generation,
                     source_launch: saved.launch_id.clone(),
                 };
                 let spec = json!({"unit":saved,"session_ref":reference,"process_identity":identity,"session_id":saved.session_id,"request":request,"principal":principal,"launch_id":key.random});
@@ -1518,12 +1589,23 @@ async fn mutate(
                     .await
                     .map_err(failure)?;
                 create.role = Role::Destination;
-                if let Err(failed) =
-                    moves::request(&service.writer, Request::Create(Box::new(create))).await
-                {
-                    let source = record(service, &id, Role::Source).await?;
-                    cancel_source(service, &source).await?;
-                    return Err(failure(failed));
+                let source = record(service, &id, Role::Source).await?;
+                if source.binding.destination == service.host {
+                    if let Err(failed) =
+                        moves::request(&service.writer, Request::Create(Box::new(create))).await
+                    {
+                        cancel_source(service, &source).await?;
+                        return Err(failure(failed));
+                    }
+                } else {
+                    remote(
+                        service,
+                        &source,
+                        CommandId::InternalMoveReserve,
+                        json!({"create":create}),
+                        None,
+                    )
+                    .await?;
                 }
             }
             Err(failure) => return Err(failure),
@@ -1608,6 +1690,18 @@ async fn pure_transition(
         launch_id: None,
         evidence: evidence.clone(),
     };
+    if record.role == Role::Destination && record.binding.destination != service.host {
+        let source = self::record(service, &record.binding.id, Role::Source).await?;
+        remote(
+            service,
+            &source,
+            phase_command(phase, record.role),
+            json!({"step":step}),
+            None,
+        )
+        .await?;
+        return Ok(());
+    }
     moves::request(&service.writer, Request::Intent(Box::new(step.clone())))
         .await
         .map_err(failure)?;
@@ -1990,4 +2084,190 @@ fn phase_command(phase: moves::Phase, role: Role) -> CommandId {
         Phase::Finalize if role == Role::Source => CommandId::InternalMoveCancel,
         Phase::Finalize => CommandId::InternalMoveFinalize,
     }
+}
+
+async fn remote(
+    service: &Service,
+    source: &Record,
+    command: CommandId,
+    mut payload: Value,
+    chunk: Option<airship_engine::transport::move_scope::Chunk>,
+) -> Result<Record, ErrorRecord> {
+    use airship_engine::transport::move_scope::Body;
+    let mut caller = identity::move_job(&service.writer, &source.binding.id, Role::Destination)
+        .await
+        .map_err(|e| error(e.code(), e.to_string()))?;
+    let Principal::MoveJob { scope } = caller.principal() else {
+        return Err(error("delegation_invalid", "move principal missing"));
+    };
+    payload["controller"] = json!(source);
+    let body = serde_json::to_string(&Body {
+        scope: scope.clone(),
+        payload,
+        chunk,
+    })
+    .map_err(|e| error("internal", e.to_string()))?;
+    let hash = airship_engine::operations::hash(format!("{}:{body}", command.wire()).as_bytes());
+    let invocation = Invocation {
+        command,
+        arguments: json!({"id":source.binding.id})
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
+        options: Default::default(),
+    };
+    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+    let forward = super::bridge::forward(
+        service,
+        &mut caller,
+        invocation,
+        airship_protocol::ipc::RequestKey {
+            random: hash[..32].into(),
+            issued_at: source.created,
+        },
+        &source.binding.destination,
+        Some(body),
+        tx,
+    );
+    tokio::pin!(forward);
+    let reply = loop {
+        tokio::select! {
+            result = &mut forward => break result?,
+            message = rx.recv() => if let Some((_,ack)) = message { let _ = ack.send(()); },
+        }
+    };
+    let Message::Reply { envelope, .. } = reply else {
+        return Err(error("delegation_invalid", "move host receipt missing"));
+    };
+    if let Some(failure) = envelope.error {
+        return Err(failure);
+    }
+    let peer: Record = serde_json::from_value(envelope.data["record"].clone())
+        .map_err(|_| error("delegation_invalid", "invalid move host receipt"))?;
+    if peer.role != Role::Destination || peer.binding != source.binding {
+        return Err(error(
+            "delegation_invalid",
+            "move host receipt binding differs",
+        ));
+    }
+    moves::request(&service.writer, Request::Peer(Box::new(peer.clone())))
+        .await
+        .map_err(failure)?;
+    Ok(peer)
+}
+
+async fn transfer(service: &Service, source: &Record) -> Result<(), ErrorRecord> {
+    use airship_engine::transport::move_scope::Chunk;
+    let bundle = artifact(service, &source.binding.id, "bundle")?;
+    for path in moves::transfer::files(&bundle).map_err(adapter_error)? {
+        let bytes = moves::session::read(&bundle, &path).map_err(adapter_error)?;
+        if bytes.is_empty() {
+            remote(
+                service,
+                source,
+                CommandId::InternalMoveRecv,
+                json!({"path":path}),
+                Some(Chunk {
+                    offset: 0,
+                    total: 0,
+                    sha256: airship_engine::operations::hash(&[]),
+                    bytes: Vec::new(),
+                }),
+            )
+            .await?;
+        }
+        for (index, bytes_part) in bytes.chunks(128 * 1024).enumerate() {
+            remote(
+                service,
+                source,
+                CommandId::InternalMoveRecv,
+                json!({"path":path}),
+                Some(Chunk {
+                    offset: (index * 128 * 1024) as u64,
+                    total: bytes.len() as u64,
+                    sha256: airship_engine::operations::hash(bytes_part),
+                    bytes: bytes_part.to_vec(),
+                }),
+            )
+            .await?;
+        }
+    }
+    Ok(())
+}
+
+async fn destination_generation(
+    service: &Service,
+    destination: &str,
+) -> Result<String, ErrorRecord> {
+    use airship_engine::transport::inventory::{self, Reply, Request};
+    if destination == service.host {
+        return Ok(service.generation.clone());
+    }
+    let Reply::Context(Some(context)) = inventory::request(&service.writer, Request::Open)
+        .await
+        .map_err(storage_error)?
+    else {
+        return Err(error("delegation_invalid", "peer service is not enrolled"));
+    };
+    Ok(context
+        .trust
+        .enrollment(destination)
+        .map_err(|e| error(e.code(), e.to_string()))?
+        .endpoint
+        .generation)
+}
+
+fn context_socket(service: &Service) -> Result<String, ErrorRecord> {
+    Ok(service
+        .units
+        .as_ref()
+        .ok_or_else(|| error("internal", "unit context unavailable"))?
+        .launcher
+        .paths
+        .home()
+        .join("run/service.sock")
+        .display()
+        .to_string())
+}
+
+async fn selected_destination(
+    service: &Service,
+    invocation: &Invocation,
+    saved: &airship_engine::units::Unit,
+) -> Result<String, ErrorRecord> {
+    let destination = text(invocation, "to");
+    if !matches!(destination, "auto" | "all" | "") {
+        return Ok(destination.into());
+    }
+    let document = airship_engine::config::document::Document::load(&service.home)?;
+    let hosts = document.raw["hosts"]
+        .as_object()
+        .ok_or_else(|| error("no_capacity", "host inventory unavailable"))?;
+    let mut candidates: Vec<_> = hosts
+        .iter()
+        .filter(|(name, host)| {
+            *name != &service.host
+                && host["enabled"] != false
+                && host["evacuate_target"] != false
+                && host["accepts"].as_array().is_none_or(|roles| {
+                    roles
+                        .iter()
+                        .any(|role| role == &saved.spec.role || role == "all")
+                })
+        })
+        .map(|(name, host)| (host["slots"].as_u64().unwrap_or(2), name.clone()))
+        .collect();
+    candidates.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    for (_, candidate) in candidates {
+        if destination_generation(service, &candidate).await.is_ok() {
+            return Ok(candidate);
+        }
+    }
+    if destination == "all" {
+        return Ok(service.host.clone());
+    }
+    Err(error(
+        "no_capacity",
+        "no enrolled destination accepts this unit",
+    ))
 }

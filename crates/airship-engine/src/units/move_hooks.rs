@@ -242,3 +242,74 @@ pub async fn moving(writer: &crate::storage::Writer, unit: &str) -> Result<bool>
             && !record.state.terminal()
     }))
 }
+
+pub(crate) fn import_move(
+    transaction: &rusqlite::Transaction<'_>,
+    source: &crate::moves::Record,
+    destination: &crate::moves::Record,
+    now: u64,
+) -> Result<()> {
+    let exists: bool = transaction.query_row(
+        "SELECT EXISTS(SELECT 1 FROM units WHERE id=?1)",
+        [&source.binding.unit],
+        |row| row.get(0),
+    )?;
+    if exists {
+        return Ok(());
+    }
+    let mut unit: super::Unit = serde_json::from_value(source.spec["unit"].clone())?;
+    if unit.id != source.binding.unit || unit.launch_id != source.binding.source_launch {
+        return Err(Error::Refused);
+    }
+    unit.name = destination.name.clone();
+    unit.host = destination.binding.destination.clone();
+    unit.pane = None;
+    unit.phase = "stopped".into();
+    unit.closed = None;
+    unit.operation_id = format!(
+        "op-{}",
+        crate::operations::hash(source.binding.id.as_bytes())
+    );
+    let payload = serde_json::to_vec(&unit)?;
+    transaction.execute("INSERT INTO operations(generation,id,request_key,issued_at,principal_key,payload_hash,payload,kind,phase,outcome,revision,result,created_at,updated_at,policy_revision) SELECT generation,?1,?1,?2,'move_job',?3,?4,'move_import','succeeded','confirmed',1,'{}',?2,?2,policy_revision FROM meta WHERE singleton=1",params![unit.operation_id,db(now)?,crate::operations::hash(&payload),payload])?;
+    transaction.execute(
+        "INSERT INTO units VALUES(?1,?2,?3,?4,?5,?6,NULL,'stopped',NULL,1,?7,NULL,?8)",
+        params![
+            unit.id,
+            unit.name,
+            unit.host,
+            serde_json::to_string(&unit.spec)?,
+            unit.launch_id,
+            unit.session_id,
+            db(now)?,
+            unit.operation_id
+        ],
+    )?;
+    transaction.execute("INSERT INTO unit_launches(id,operation_id,unit_id,phase,created_at) VALUES(?1,?2,?3,'released',?4)",params![unit.launch_id,unit.operation_id,unit.id,db(now)?])?;
+    transaction.execute(
+        "INSERT INTO unit_launch_specs VALUES(?1,?2)",
+        params![unit.launch_id, serde_json::to_string(&unit.spec)?],
+    )?;
+    transaction.execute(
+        "INSERT INTO move_unit_leases VALUES(?1,?2,?3,'destination',1)",
+        params![unit.id, source.binding.id, unit.launch_id],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn release_source(
+    transaction: &rusqlite::Transaction<'_>,
+    record: &crate::moves::Record,
+    now: u64,
+) -> Result<()> {
+    if record.binding.source == record.binding.destination {
+        return Ok(());
+    }
+    transaction.execute("INSERT OR IGNORE INTO unit_history SELECT ?1,id,launch_id,name,host,json_extract(spec,'$.role'),json_extract(spec,'$.runtime'),json_extract(spec,'$.cwd'),session_id,started,?2,json_extract(spec,'$.model'),json_extract(spec,'$.tags') FROM units WHERE id=?3 AND launch_id=?4",params![format!("moved-{}",record.binding.id),db(now)?,record.binding.unit,record.binding.source_launch])?;
+    transaction.execute("UPDATE units SET phase='closed',closed=?1,diagnostic=?2,revision=revision+1 WHERE id=?3 AND launch_id=?4 AND phase='stopped'",params![db(now)?,format!("moved to {}",record.binding.destination),record.binding.unit,record.binding.source_launch])?;
+    transaction.execute(
+        "DELETE FROM unit_reservations WHERE unit_id=?1",
+        [&record.binding.unit],
+    )?;
+    Ok(())
+}

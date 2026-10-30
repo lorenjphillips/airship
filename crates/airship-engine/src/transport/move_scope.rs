@@ -160,7 +160,7 @@ pub fn admit(request: &DelegatedRequest) -> Result<Body> {
         if !matches!(
             request.invocation.command,
             CommandId::InternalMoveSend | CommandId::InternalMoveRecv
-        ) || chunk.bytes.is_empty()
+        ) || (chunk.bytes.is_empty() && (chunk.total != 0 || chunk.offset != 0))
             || chunk.bytes.len() > 128 * 1024
             || chunk.total > 500 * 1024 * 1024
             || chunk

@@ -652,9 +652,9 @@ pub(crate) fn apply(connection: &mut Connection, request: Request, wall: u64) ->
             rollback,
             spec,
         } => {
-            let source = read(&transaction, &id, Role::Source)?;
+            let source = authoritative(&transaction, &id, Role::Source)?;
             check_owner(&source, &driver)?;
-            let destination = read(&transaction, &id, Role::Destination)?;
+            let destination = authoritative(&transaction, &id, Role::Destination)?;
             let (name, allowed) = if rollback {
                 (
                     &source.name,
@@ -670,11 +670,13 @@ pub(crate) fn apply(connection: &mut Connection, request: Request, wall: u64) ->
                 )
             };
             if !allowed
-                || source.binding.source != source.binding.destination
                 || spec.launch.prompt.is_some()
                 || spec.launch.session_id != source.spec["session_id"].as_str().map(String::from)
             {
                 return Err(Error::Refused);
+            }
+            if !rollback && source.binding.source != source.binding.destination {
+                crate::units::move_hooks::import_move(&transaction, &source, &destination, now)?;
             }
             let (unit, launch) = crate::units::move_hooks::move_launch(
                 &transaction,
@@ -704,7 +706,7 @@ pub(crate) fn apply(connection: &mut Connection, request: Request, wall: u64) ->
             driver,
             restore,
         } => {
-            let source = read(&transaction, &id, Role::Source)?;
+            let source = authoritative(&transaction, &id, Role::Source)?;
             check_owner(&source, &driver)?;
             crate::units::move_hooks::decisions(
                 &transaction,
@@ -903,6 +905,9 @@ pub(crate) fn apply(connection: &mut Connection, request: Request, wall: u64) ->
                     renew(&transaction, &mut record, now)?;
                 }
                 if record.state.terminal() {
+                    if record.state == State::Released {
+                        crate::units::move_hooks::release_source(&transaction, &record, now)?;
+                    }
                     transaction.execute(
                         "DELETE FROM move_unit_leases WHERE move_id=?1 AND role=?2",
                         params![key.move_id, key.role.key()],
