@@ -194,7 +194,8 @@ pub(super) async fn dispatch(
                     Err(failure) if failure.code == "no_capacity" => {
                         let mut local = invocation.clone();
                         local.arguments.insert("to".into(), json!(service.host));
-                        let (_, _, _, mut report) = preflight(service, caller, &local).await?;
+                        let (_, _, _, mut report) =
+                            Box::pin(preflight(service, caller, &local)).await?;
                         let mut checks: Vec<_> = report["checks"]
                             .as_array()
                             .into_iter()
@@ -219,7 +220,7 @@ pub(super) async fn dispatch(
                 };
             let mut resolved = invocation.clone();
             resolved.arguments.insert("to".into(), json!(destination));
-            let (_, _, _, mut report) = preflight(service, caller, &resolved).await?;
+            let (_, _, _, mut report) = Box::pin(preflight(service, caller, &resolved)).await?;
             report["considered"] = considered;
             return Ok((report, None));
         }
@@ -233,7 +234,7 @@ pub(super) async fn dispatch(
             {
                 let mut resolved = invocation.clone();
                 resolved.arguments.insert("to".into(), json!(destination));
-                let (_, _, _, report) = preflight(service, caller, &resolved).await?;
+                let (_, _, _, report) = Box::pin(preflight(service, caller, &resolved)).await?;
                 if source.is_null() {
                     source = json!({"checks":report["checks"].as_array().into_iter().flatten().filter(|check| matches!(check["area"].as_str(),Some("unit"|"git"|"ws"|"shared"))).cloned().collect::<Vec<_>>()});
                 }
@@ -242,7 +243,7 @@ pub(super) async fn dispatch(
             if source.is_null() {
                 let mut local = invocation.clone();
                 local.arguments.insert("to".into(), json!(service.host));
-                let (_, _, _, report) = preflight(service, caller, &local).await?;
+                let (_, _, _, report) = Box::pin(preflight(service, caller, &local)).await?;
                 source = json!({"checks":report["checks"].as_array().into_iter().flatten().filter(|check|matches!(check["area"].as_str(),Some("unit"|"git"|"ws"|"shared"))).cloned().collect::<Vec<_>>()});
             }
             return Ok((
@@ -250,7 +251,7 @@ pub(super) async fn dispatch(
                 None,
             ));
         }
-        let (_, _, _, report) = preflight(service, caller, invocation).await?;
+        let (_, _, _, report) = Box::pin(preflight(service, caller, invocation)).await?;
         return Ok((report, None));
     }
     if invocation.command == CommandId::MoveWait {
@@ -299,6 +300,53 @@ mod tests {
     use super::*;
     use airship_engine::moves::{Binding, Driver, Phase};
 
+    #[test]
+    fn move_futures_fit_the_stack_budget() {
+        fn size<'a, F: std::future::Future>(
+            _: impl FnOnce(&'a Service, &'a mut VerifiedCaller, &'a Invocation) -> F,
+        ) -> usize {
+            std::mem::size_of::<F>()
+        }
+        fn record_size<'a, F: std::future::Future>(
+            _: impl FnOnce(&'a Service, &'a Record) -> F,
+        ) -> usize {
+            std::mem::size_of::<F>()
+        }
+        fn effect_size<'a, F: std::future::Future>(
+            _: impl FnOnce(&'a Service, &'a Record, &'a moves::Step) -> F,
+        ) -> usize {
+            std::mem::size_of::<F>()
+        }
+        let sizes = [
+            ("preflight", size(preflight)),
+            ("dispatch", size(|s, c, i| dispatch(s, c, i, None, None))),
+            ("mutate", size(|s, c, i| mutate(s, c, i, None))),
+            (
+                "host_operation",
+                size(|s, c, i| host_operation(s, c, i, None)),
+            ),
+            ("precopy", record_size(precopy)),
+            ("transfer", record_size(transfer)),
+            (
+                "effect",
+                effect_size(|s, r, step| effect(s, r, r, step, false)),
+            ),
+            ("advance", record_size(|s, r| advance(s, &r.binding.id))),
+            ("poll", record_size(|s, _| poll(s))),
+            (
+                "remote_data",
+                record_size(|s, r| {
+                    remote_data(s, r, CommandId::InternalMoveRecv, Value::Null, None)
+                }),
+            ),
+        ];
+        for (name, bytes) in sizes {
+            println!("{name}: {bytes} bytes");
+        }
+        for (name, bytes) in sizes {
+            assert!(bytes < 32 * 1024, "{name} future uses {bytes} bytes");
+        }
+    }
     fn record(state: State) -> Record {
         Record {
             binding: Binding {
@@ -661,7 +709,7 @@ async fn effect(
         .ok_or_else(|| error("internal", "unit context unavailable"))?;
     match step.key.phase {
         Phase::Quiesce if matches!(step.evidence, Evidence::GoPrepared { .. }) => {
-            precopy(service, source).await?;
+            Box::pin(precopy(service, source)).await?;
             let receipt = deliver(service, source, step, replay).await?;
             Ok(Evidence::Delivered {
                 attempt: format!("handoff-{id}"),
@@ -670,7 +718,7 @@ async fn effect(
         }
         Phase::Quiesce => {
             let saved = unit(service, &source.binding.unit).await?;
-            precopy(service, source).await?;
+            Box::pin(precopy(service, source)).await?;
             if saved.spec.runner.is_some() {
                 airship_engine::units::steps::hold(
                     &service.writer,
@@ -1257,12 +1305,12 @@ async fn launch_unit(
             "",
             &service.home,
         )?;
-        apply_landing_options(
+        Box::pin(apply_landing_options(
             service,
             &raw,
             &mut spec,
             &source.spec["request"]["arguments"],
-        )
+        ))
         .await?;
         let old_cwd = saved.spec.cwd.as_str();
         let new_cwd = spec.cwd.clone();
@@ -2452,13 +2500,13 @@ async fn preflight(
         &service.home,
     )?;
     use moves::options::{check, complete_checks, context_check, runtime_check, version_check};
-    let runtime_facts = destination_facts(
+    let runtime_facts = Box::pin(destination_facts(
         service,
         caller,
         &selected,
         CommandId::ModelsLs,
         json!({"runtime":saved.spec.runtime,"all":true,"refresh":flag(invocation,"fresh")}),
-    )
+    ))
     .await;
     let projection = super::observations::projection(service, &saved).await?;
     let observed_tokens = projection.data["ctx_tokens"]
@@ -2733,13 +2781,13 @@ async fn preflight(
         },
         "",
     ));
-    let facts = destination_facts(
+    let facts = Box::pin(destination_facts(
         service,
         caller,
         &selected,
         CommandId::Status,
         json!({"brief":true}),
-    )
+    ))
     .await;
     let host = &raw["hosts"][&selected];
     match facts {
@@ -3234,7 +3282,7 @@ async fn mutate(
             Err(missing) if missing.code == "move_not_found" => {
                 test_fault(service, &id, moves::Phase::Preflight, "before")?;
                 let (saved, reference, identity, report) =
-                    preflight(service, caller, invocation).await?;
+                    Box::pin(preflight(service, caller, invocation)).await?;
                 test_fault(service, &id, moves::Phase::Preflight, "after")?;
                 if invocation.options.get("dry_run") == Some(&Value::Bool(true)) {
                     return Ok((report, None));
@@ -4259,7 +4307,7 @@ async fn remote(
     payload: Value,
     chunk: Option<airship_engine::transport::move_scope::Chunk>,
 ) -> Result<Record, ErrorRecord> {
-    remote_data(service, source, command, payload, chunk)
+    Box::pin(remote_data(service, source, command, payload, chunk))
         .await
         .map(|(record, _)| record)
 }
@@ -4295,7 +4343,7 @@ async fn remote_data(
         options: Default::default(),
     };
     let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-    let forward = super::bridge::forward(
+    let mut forward = Box::pin(super::bridge::forward(
         service,
         &mut caller,
         invocation,
@@ -4306,8 +4354,7 @@ async fn remote_data(
         &source.binding.destination,
         Some(body),
         tx,
-    );
-    tokio::pin!(forward);
+    ));
     let reply = loop {
         tokio::select! {
             result = &mut forward => break result,
@@ -4371,7 +4418,7 @@ async fn precopy(service: &Service, source: &Record) -> Result<(), ErrorRecord> 
     })
     .await
     .map_err(|e| error("internal", e.to_string()))??;
-    stage_precopy(service, source, &cache).await?;
+    Box::pin(stage_precopy(service, source, &cache)).await?;
     Ok(())
 }
 
@@ -4443,13 +4490,13 @@ async fn transfer(service: &Service, source: &Record) -> Result<(), ErrorRecord>
     use airship_engine::transport::move_scope::Chunk;
     let bundle = artifact(service, &source.binding.id, "bundle")?;
     let inventory = moves::transfer::inventory(&bundle).map_err(adapter_error)?;
-    let (_, reply) = remote_data(
+    let (_, reply) = Box::pin(remote_data(
         service,
         source,
         CommandId::InternalMoveRecv,
         json!({"inventory":inventory}),
         None,
-    )
+    ))
     .await?;
     let missing: Vec<moves::transfer::Missing> =
         serde_json::from_value(reply["missing"].clone())
@@ -4494,13 +4541,13 @@ async fn transfer(service: &Service, source: &Record) -> Result<(), ErrorRecord>
         .await?;
     }
     if !missing.is_empty() {
-        let (_, reply) = remote_data(
+        let (_, reply) = Box::pin(remote_data(
             service,
             source,
             CommandId::InternalMoveRecv,
             json!({"inventory":inventory}),
             None,
-        )
+        ))
         .await?;
         let remaining: Vec<moves::transfer::Missing> =
             serde_json::from_value(reply["missing"].clone())
