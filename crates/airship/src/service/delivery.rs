@@ -234,19 +234,9 @@ pub async fn dispatch(
             .arguments
             .get("wait")
             .is_some_and(|value| !value.is_null());
-        let seconds = invocation
-            .arguments
-            .get("wait")
-            .and_then(|value| {
-                value
-                    .as_str()
-                    .map(str::to_owned)
-                    .or_else(|| value.as_u64().map(|number| number.to_string()))
-            })
-            .and_then(|text| text.strip_suffix('s').unwrap_or(&text).parse::<u64>().ok())
-            .unwrap_or(0)
-            .min(86400);
-        let until = tokio::time::Instant::now() + Duration::from_secs(seconds);
+        let duration =
+            delivery::wait_duration(invocation.arguments.get("wait")).map_err(storage_error)?;
+        let until = tokio::time::Instant::now() + duration;
         loop {
             let decision = decisions(service)
                 .await?
@@ -390,38 +380,54 @@ pub async fn dispatch(
             }
             let text = text(invocation, "text").to_owned();
             delivery::forbid_forgery(&text).map_err(storage_error)?;
-            let mut attachments = Vec::new();
-            for path in strings(invocation, "attach") {
-                attachments.push(
-                    attachments::local(Path::new(&path), &service.host, None)
-                        .map_err(storage_error)?,
-                );
+            let paths = strings(invocation, "attach");
+            let ranges = strings(invocation, "attach_range");
+            let descriptors = strings(invocation, "attachment");
+            if paths.len() + ranges.len() + descriptors.len() > 10 {
+                return Err(error(
+                    "attachment_too_large",
+                    "at most ten attachments are allowed",
+                ));
             }
-            for range in strings(invocation, "attach_range") {
-                let mut parts = range.rsplitn(3, ':');
-                let end = parts
-                    .next()
-                    .and_then(|part| part.parse::<u64>().ok())
-                    .ok_or_else(|| error("attachment_range_invalid", "invalid range"))?;
-                let start = parts
-                    .next()
-                    .and_then(|part| part.parse::<u64>().ok())
-                    .ok_or_else(|| error("attachment_range_invalid", "invalid range"))?;
-                let path = parts
-                    .next()
-                    .ok_or_else(|| error("attachment_range_invalid", "invalid range"))?;
-                attachments.push(
-                    attachments::local(Path::new(path), &service.host, Some((start, end)))
-                        .map_err(storage_error)?,
-                );
-            }
-            for descriptor in strings(invocation, "attachment") {
-                attachments.push(
-                    serde_json::from_str(&descriptor)
-                        .map_err(|_| error("invalid_value", "invalid attachment descriptor"))?,
-                );
-            }
-            attachments::validate(&attachments, &service.host).map_err(storage_error)?;
+            let host = service.host.clone();
+            let attachments = tokio::task::spawn_blocking(
+                move || -> Result<Vec<attachments::Attachment>, ErrorRecord> {
+                    let mut attachments = Vec::new();
+                    for path in paths {
+                        attachments.push(
+                            attachments::local(Path::new(&path), &host, None)
+                                .map_err(storage_error)?,
+                        );
+                    }
+                    for range in ranges {
+                        let mut parts = range.rsplitn(3, ':');
+                        let end = parts
+                            .next()
+                            .and_then(|part| part.parse::<u64>().ok())
+                            .ok_or_else(|| error("attachment_range_invalid", "invalid range"))?;
+                        let start = parts
+                            .next()
+                            .and_then(|part| part.parse::<u64>().ok())
+                            .ok_or_else(|| error("attachment_range_invalid", "invalid range"))?;
+                        let path = parts
+                            .next()
+                            .ok_or_else(|| error("attachment_range_invalid", "invalid range"))?;
+                        attachments.push(
+                            attachments::local(Path::new(path), &host, Some((start, end)))
+                                .map_err(storage_error)?,
+                        );
+                    }
+                    for descriptor in descriptors {
+                        attachments.push(serde_json::from_str(&descriptor).map_err(|_| {
+                            error("invalid_value", "invalid attachment descriptor")
+                        })?);
+                    }
+                    attachments::validate(&attachments, &host).map_err(storage_error)?;
+                    Ok(attachments)
+                },
+            )
+            .await
+            .map_err(|_| error("internal", "attachment inspection failed"))??;
             let reason = match gate(service, unit).await {
                 Ok((reason, _)) => reason,
                 Err(failure)
@@ -1030,8 +1036,17 @@ pub async fn flush(service: &Service, unit: &Unit) -> Result<(), ErrorRecord> {
         if message.status != "pending" {
             return Ok(());
         }
-        let retained = match attachments::validate(&message.attachments, &service.host) {
-            Ok(retained) => retained,
+        let paths = context.launcher.paths.clone();
+        let selected = message.attachments.clone();
+        let host = service.host.clone();
+        let snapshots = tokio::task::spawn_blocking(move || {
+            let retained = attachments::validate(&selected, &host)?;
+            attachments::snapshots(&paths, &selected, retained)
+        })
+        .await
+        .map_err(|_| error("internal", "attachment snapshot failed"))?;
+        let snapshots = match snapshots {
+            Ok(snapshots) => snapshots,
             Err(failure) => {
                 let failure = storage_error(failure);
                 request(
@@ -1046,9 +1061,6 @@ pub async fn flush(service: &Service, unit: &Unit) -> Result<(), ErrorRecord> {
                 return Ok(());
             }
         };
-        let snapshots =
-            attachments::snapshots(&context.launcher.paths, &message.attachments, retained)
-                .map_err(storage_error)?;
         let native = adapter(service, &unit)?.attachment_text(&message.text, &snapshots);
         let Some(attempt) = make_intent(
             service,
@@ -1198,7 +1210,14 @@ async fn run_control(
     if !prior.is_null() {
         let prior: controls::Step = serde_json::from_value(prior)
             .map_err(|_| error("internal", "invalid control receipt"))?;
-        if prior.confirmed && matches!(prior.key.as_str(), "Enter" | "Escape") {
+        let (_, frame, observed) = control_frame(service, &unit).await?;
+        let closed = if kind == "dialog" {
+            observed.blocked.is_none()
+        } else {
+            observed.turn_active == Some(false)
+                || adapter(service, &unit)?.interrupt_complete(&frame)
+        };
+        if prior.confirmed && closed && matches!(prior.key.as_str(), "Enter" | "Escape") {
             return Ok(
                 json!({"unit":unit.name,"result":if kind=="dialog"{"chosen"}else{"interrupted"},"chose":choice,"cleared":true}),
             );

@@ -177,12 +177,32 @@ pub async fn run(home: &Path, config: &Config, dry_run: bool) -> Result<Value, E
     }
     let paths =
         Paths::resolve(home, own.identity.uid).map_err(|e| error("internal", e.to_string()))?;
+    let decision_config = units::raw_config(home)?;
+    let decision_limit = |key: &str, default: u32| -> Result<u32, ErrorRecord> {
+        decision_config["decisions"]
+            .get(key)
+            .map_or(Ok(default), |value| {
+                value
+                    .as_u64()
+                    .and_then(|value| u32::try_from(value).ok())
+                    .ok_or_else(|| {
+                        error(
+                            "config_invalid",
+                            "decision limit must be an unsigned integer",
+                        )
+                    })
+            })
+    };
+    let decision_limits = DecisionLimits {
+        max_open: decision_limit("max_open", 5)?,
+        max_open_external: decision_limit("max_open_external", 20)?,
+    };
     let writer = Arc::new(
         Writer::open(
             paths.clone(),
             config.host.clone(),
             Arc::new(SystemClock),
-            DecisionLimits::default(),
+            decision_limits,
         )
         .map_err(storage_error)?,
     );
@@ -1404,7 +1424,17 @@ pub fn empty_host(host: &str, decisions: Vec<Value>, brief: bool) -> Value {
 fn host_status(status: &Status, brief: bool) -> Value {
     empty_host(
         &status.host_identity,
-        status.decisions.iter().map(public_decision).collect(),
+        status
+            .decisions
+            .iter()
+            .filter(|decision| {
+                matches!(
+                    decision.status.as_str(),
+                    "open" | "moving" | "delivery_unknown"
+                )
+            })
+            .map(public_decision)
+            .collect(),
         brief,
     )
 }

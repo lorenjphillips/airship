@@ -763,6 +763,7 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
         polled["decision"]["delivered_via"] == "poll",
         "external polling receipt missing",
     )?;
+    fs::write(root.join("delivery-passed"), "passed")?;
     println!("delivery executable scenario passed");
     Ok(())
 }

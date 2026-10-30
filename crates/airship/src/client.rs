@@ -92,6 +92,15 @@ pub async fn status(home: &Path, host: &str) -> Result<Value, ErrorRecord> {
 
 pub async fn request(home: &Path, invocation: Invocation) -> Result<Value, ErrorRecord> {
     let secret_input = provider_input(&invocation, &mut io::stdin().lock())?;
+    let waited_decision = invocation.command == CommandId::DecisionsGet;
+    let response_timeout = if waited_decision {
+        airship_engine::delivery::wait_duration(invocation.arguments.get("wait"))
+            .map_err(service::storage_error)?
+            .max(Duration::from_secs(25))
+            + Duration::from_secs(5)
+    } else {
+        Duration::from_secs(30)
+    };
     let (mut stream, generation, _) = connect(home).await?;
     let key = RequestKey::generate(service::now()).map_err(service::storage_error)?;
     wire::send(
@@ -112,8 +121,7 @@ pub async fn request(home: &Path, invocation: Invocation) -> Result<Value, Error
     .map_err(|_| unavailable())?;
     let mut accepted = None;
     loop {
-        let message =
-            tokio::time::timeout(Duration::from_secs(30), wire::receive(&mut stream)).await;
+        let message = tokio::time::timeout(response_timeout, wire::receive(&mut stream)).await;
         match message {
             Ok(Ok(Message::Accepted { operation_id, .. })) => {
                 eprintln!("operation: {}", operation_id.as_str());
@@ -129,6 +137,9 @@ pub async fn request(home: &Path, invocation: Invocation) -> Result<Value, Error
                 };
             }
             _ => {
+                if waited_decision {
+                    return Err(unavailable());
+                }
                 let mut failure = error(
                     "operation_outcome_unknown",
                     "connection ended before a result was received",
@@ -338,18 +349,15 @@ pub fn run(
             if stdin {
                 io::stdin()
                     .lock()
-                    .take(4 * 1024 * 1024 + 1)
+                    .take(16 * 1024 * 1024 + 1)
                     .read_to_string(&mut text)
             } else {
                 std::fs::File::open(path.as_deref().unwrap_or_default())
-                    .and_then(|file| file.take(4 * 1024 * 1024 + 1).read_to_string(&mut text))
+                    .and_then(|file| file.take(16 * 1024 * 1024 + 1).read_to_string(&mut text))
             }
             .map_err(|_| error("invalid_value", "message input unavailable"))?;
-            if text.len() > 4 * 1024 * 1024 {
-                return Err(error(
-                    "content_too_large",
-                    "message input exceeds service bound",
-                ));
+            if text.len() > 16 * 1024 * 1024 {
+                return Err(error("content_too_large", "message input exceeds 16 MiB"));
             }
             invocation.arguments.remove("file");
             invocation.arguments.remove("stdin");

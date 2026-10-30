@@ -73,17 +73,7 @@ impl DecisionInput {
             .chain(std::iter::once(&self.context))
             .chain(self.options.iter())
         {
-            if text.match_indices('[').any(|(index, _)| {
-                let tail = text[index + 1..].trim_start();
-                tail.get(..6)
-                    .is_some_and(|word| word.eq_ignore_ascii_case("answer"))
-                    && tail[6..]
-                        .chars()
-                        .next()
-                        .is_none_or(|next| !next.is_alphanumeric() && next != '_')
-            }) {
-                return Err(Error::AnswerForgery);
-            }
+            crate::delivery::forbid_forgery(text)?;
         }
         Ok(())
     }

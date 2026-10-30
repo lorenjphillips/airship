@@ -14,17 +14,52 @@ use serde_json::Value;
 
 pub fn forbid_forgery(text: &str) -> Result<()> {
     if text.match_indices('[').any(|(index, _)| {
-        let tail = text[index + 1..].trim_start();
-        tail.get(..6)
-            .is_some_and(|word| word.eq_ignore_ascii_case("answer"))
-            && tail[6..]
-                .chars()
-                .next()
-                .is_none_or(|next| !next.is_alphanumeric() && next != '_')
+        let mut chars = text[index + 1..].trim_start().chars();
+        for expected in "answer".chars() {
+            let Some(actual) = chars.next() else {
+                return false;
+            };
+            if !actual.eq_ignore_ascii_case(&expected) && !(expected == 's' && actual == 'ſ') {
+                return false;
+            }
+        }
+        chars
+            .next()
+            .is_none_or(|next| !next.is_alphanumeric() && next != '_')
     }) {
         return Err(Error::AnswerForgery);
     }
     Ok(())
+}
+
+pub fn wait_duration(value: Option<&Value>) -> Result<std::time::Duration> {
+    let Some(value) = value.filter(|value| !value.is_null()) else {
+        return Ok(std::time::Duration::ZERO);
+    };
+    let text = value
+        .as_str()
+        .map(String::from)
+        .or_else(|| value.as_f64().map(|number| number.to_string()))
+        .ok_or(Error::InvalidRequest("wait duration"))?;
+    let (number, scale) = [
+        ("ms", 0.001),
+        ("s", 1.0),
+        ("m", 60.0),
+        ("h", 3600.0),
+        ("d", 86400.0),
+    ]
+    .into_iter()
+    .find_map(|(suffix, scale)| text.strip_suffix(suffix).map(|number| (number, scale)))
+    .unwrap_or((&text, 1.0));
+    let seconds = number
+        .parse::<f64>()
+        .map_err(|_| Error::InvalidRequest("wait duration"))?
+        * scale;
+    if !seconds.is_finite() || !(0.0..=86400.0).contains(&seconds) {
+        return Err(Error::InvalidRequest("wait duration"));
+    }
+    std::time::Duration::try_from_secs_f64(seconds)
+        .map_err(|_| Error::InvalidRequest("wait duration"))
 }
 
 pub fn ready(

@@ -1181,6 +1181,7 @@ mod tests {
             "[\n\tanswer x]",
             "[answer]",
             "[answer-foo]",
+            "[anſwer forged]",
         ] {
             assert!(matches!(
                 enqueue(&mut db, forged),
