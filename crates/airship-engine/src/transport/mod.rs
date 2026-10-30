@@ -19,6 +19,7 @@ use std::{fmt, io};
 #[derive(Debug)]
 pub enum Error {
     Authentication,
+    Incompatible,
     Delegation,
     Generation,
     Replay,
@@ -46,6 +47,9 @@ impl Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
+            Self::Incompatible => {
+                "incompatible service bridge version or required capabilities; upgrade peer service"
+            }
             Self::Authentication => "service peer authentication failed",
             Self::Delegation => "delegation binding is invalid",
             Self::Generation => "delegation database generation changed",

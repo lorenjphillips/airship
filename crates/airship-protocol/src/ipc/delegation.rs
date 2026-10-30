@@ -163,6 +163,8 @@ pub enum ChannelMessage {
     },
     ChannelHello {
         binding: ChannelBinding,
+        supported_minor: Vec<u32>,
+        capabilities: Vec<String>,
     },
     DelegatedRequest {
         request: Box<DelegatedRequest>,

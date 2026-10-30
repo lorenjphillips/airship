@@ -84,6 +84,7 @@ pub struct AuthenticatedChannel<S> {
     binding: ChannelBinding,
     outbound: bool,
     sequence: u64,
+    capabilities: Vec<String>,
     _permit: Option<OwnedSemaphorePermit>,
 }
 
@@ -124,14 +125,28 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AuthenticatedChannel<S> {
                 return Err(Error::Authentication);
             }
             let mut stream = TlsStream::Client(tls);
-            let ChannelMessage::ChannelHello { binding } = receive(&mut stream).await? else {
+            let ChannelMessage::ChannelHello {
+                binding,
+                supported_minor,
+                capabilities,
+            } = receive(&mut stream)
+                .await
+                .map_err(|_| Error::Incompatible)?
+            else {
                 return Err(Error::Delegation);
             };
+            let (minor, capabilities) = ipc::negotiate_channel(&supported_minor, &capabilities)
+                .ok_or(Error::Incompatible)?;
+            if minor != binding.minor {
+                return Err(Error::Incompatible);
+            }
             authority.check_binding(&binding, true)?;
             send(
                 &mut stream,
                 ChannelMessage::ChannelHello {
                     binding: binding.clone(),
+                    supported_minor: ipc::CHANNEL_MINORS.to_vec(),
+                    capabilities: capabilities.clone(),
                 },
             )
             .await?;
@@ -141,6 +156,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AuthenticatedChannel<S> {
                 binding,
                 outbound: true,
                 sequence: 0,
+                capabilities,
                 _permit: Some(permit),
             })
         };
@@ -240,14 +256,29 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AuthenticatedChannel<S> {
                     &mut stream,
                     ChannelMessage::ChannelHello {
                         binding: binding.clone(),
+                        supported_minor: ipc::CHANNEL_MINORS.to_vec(),
+                        capabilities: ipc::CHANNEL_CAPABILITIES
+                            .iter()
+                            .map(|value| (*value).into())
+                            .collect(),
                     },
                 )
                 .await?;
-                let ChannelMessage::ChannelHello { binding: received } =
-                    receive(&mut stream).await?
+                let ChannelMessage::ChannelHello {
+                    binding: received,
+                    supported_minor,
+                    capabilities,
+                } = receive(&mut stream)
+                    .await
+                    .map_err(|_| Error::Incompatible)?
                 else {
                     return Err(Error::Delegation);
                 };
+                let (minor, negotiated) = ipc::negotiate_channel(&supported_minor, &capabilities)
+                    .ok_or(Error::Incompatible)?;
+                if minor != binding.minor || negotiated != capabilities {
+                    return Err(Error::Incompatible);
+                }
                 if received != binding {
                     return Err(Error::Delegation);
                 }
@@ -258,6 +289,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AuthenticatedChannel<S> {
                     binding,
                     outbound: false,
                     sequence: 0,
+                    capabilities,
                     _permit: Some(permit),
                 })
             })
@@ -267,6 +299,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AuthenticatedChannel<S> {
             .await
             .map_err(|_| Error::Deadline)
             .and_then(|value| value)
+    }
+
+    pub fn capabilities(&self) -> &[String] {
+        &self.capabilities
     }
 
     pub fn binding(&self) -> &ChannelBinding {

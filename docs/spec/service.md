@@ -842,3 +842,8 @@ The dirty-path set is bounded to 1024 paths; watcher errors and rescan hints inv
 observation timing and request reconciliation. Watched transcripts reconcile every 30 seconds;
 unavailable watchers and unresolved transcript paths fall back to one-second observation.
 Notifications never establish session ownership or replace native process/file evidence.
+
+Authenticated bridge Hello exchanges supported private protocol minors and capability names.
+Peers select the highest common minor and intersect capabilities; delegation-v1 is required.
+The current bridge advertises delegation-v1, multiplex-v1 and bulk-v1. Missing required
+capabilities or incompatible versions refuse before request admission with an upgrade remedy.
