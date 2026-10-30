@@ -104,6 +104,9 @@ pub struct TranscriptEvent {
 }
 
 pub trait Runtime: RuntimeRead {
+    fn allocate_session(&self) -> Result<Option<String>, AdapterError> {
+        Ok(None)
+    }
     fn launch(&self, spec: &LaunchSpec) -> Result<LaunchPlan, AdapterError>;
     fn resume(&self, spec: &LaunchSpec) -> Result<LaunchPlan, AdapterError>;
     fn parse_exec_line(&self, line: &str) -> Option<ExecEvent>;

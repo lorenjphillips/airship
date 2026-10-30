@@ -504,6 +504,7 @@ fn runner_steps_preserve_session_and_fence_launch_key_and_completion() -> Result
         inspect: InspectionScope::Unit(unit.id.clone()),
     };
     let intent = Step {
+        execution: None,
         revision: 0,
         unit_id: unit.id.clone(),
         launch_id: unit.launch_id.clone(),
@@ -940,5 +941,131 @@ fn immutable_target_is_checked_inside_acceptance() -> Result<()> {
         apply(&mut connection, Request::Begin(Box::new(request)), 1002),
         Ok(Reply::Accepted { .. })
     ));
+    Ok(())
+}
+
+#[test]
+fn pending_runner_session_binds_once_and_fences_spawn_claims() -> Result<()> {
+    use super::super::steps::{self, Step};
+    let mut connection = database()?;
+    let mut request = begin_request("pending")?;
+    request.spec.as_mut().ok_or(Error::Closed)?.runner = Some(Runner {
+        argv: vec!["/fixture/runner".into()],
+        directory: "/fixture".into(),
+        specification: serde_json::json!({}),
+        login_shell: None,
+        failure: None,
+    });
+    let Reply::Accepted { unit, .. } =
+        apply(&mut connection, Request::Begin(Box::new(request)), 1000)?
+    else {
+        return Err(Error::Closed);
+    };
+    connection.execute("UPDATE units SET phase='live' WHERE id=?1", [&unit.id])?;
+    let authorization = Authorization {
+        principal_key: format!("unit:{}:{}", unit.id, unit.launch_id),
+        asker_key: format!("unit:{}", unit.id),
+        policy_revision: 0,
+        inspect: InspectionScope::Unit(unit.id.clone()),
+    };
+    let intent = Step {
+        revision: 0,
+        unit_id: unit.id.clone(),
+        launch_id: unit.launch_id.clone(),
+        key: "agent".into(),
+        session_id: String::new(),
+        runtime: "fixture".into(),
+        provider: None,
+        phase: "intent".into(),
+        result: None,
+        execution: None,
+    };
+    let pending = steps::apply(
+        &mut connection,
+        steps::Request::Begin {
+            authorization: authorization.clone(),
+            step: intent.clone(),
+            again: false,
+        },
+        1001,
+    )?
+    .ok_or(Error::Closed)?;
+    assert!(pending.session_id.is_empty());
+    let retry = steps::apply(
+        &mut connection,
+        steps::Request::Begin {
+            authorization: authorization.clone(),
+            step: intent,
+            again: true,
+        },
+        1002,
+    )?
+    .ok_or(Error::Closed)?;
+    assert_eq!(retry.revision, pending.revision);
+    let running = steps::apply(
+        &mut connection,
+        steps::Request::Transition {
+            authorization: authorization.clone(),
+            unit: unit.id.clone(),
+            launch: unit.launch_id.clone(),
+            key: "agent".into(),
+            revision: pending.revision,
+            phase: "running".into(),
+            result: None,
+        },
+        1003,
+    )?
+    .ok_or(Error::Closed)?;
+    let bind = |revision, session: &str| steps::Request::Bind {
+        authorization: authorization.clone(),
+        unit: unit.id.clone(),
+        launch: unit.launch_id.clone(),
+        key: "agent".into(),
+        revision,
+        session: session.into(),
+    };
+    let bound = steps::apply(
+        &mut connection,
+        bind(running.revision, "native-session"),
+        1004,
+    )?
+    .ok_or(Error::Closed)?;
+    assert_eq!(bound.session_id, "native-session");
+    assert!(matches!(
+        steps::apply(&mut connection, bind(bound.revision, "substitute"), 1005),
+        Err(Error::Refused)
+    ));
+    let execution = super::super::step_exec::Execution {
+        id: "a".repeat(32),
+        directory: "/fixture/step".into(),
+        window: format!("step-{}", "a".repeat(32)),
+        pane: None,
+        client: None,
+        root: None,
+        members: Vec::new(),
+        stopped: false,
+        dispatching: false,
+    };
+    let claim = |revision| steps::Request::Execution {
+        unit: unit.id.clone(),
+        launch: unit.launch_id.clone(),
+        key: "agent".into(),
+        revision,
+        execution: execution.clone(),
+    };
+    let claimed =
+        steps::apply(&mut connection, claim(bound.revision), 1006)?.ok_or(Error::Closed)?;
+    assert!(matches!(
+        steps::apply(&mut connection, claim(bound.revision), 1007),
+        Err(Error::RevisionChanged)
+    ));
+    let recovered = steps::apply(
+        &mut connection,
+        steps::Request::Current { unit: unit.id },
+        1008,
+    )?
+    .ok_or(Error::Closed)?;
+    assert_eq!(recovered.revision, claimed.revision);
+    assert_eq!(recovered.execution.ok_or(Error::Closed)?.id, execution.id);
     Ok(())
 }

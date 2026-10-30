@@ -205,6 +205,19 @@ impl Claude {
 }
 
 impl Runtime for Claude {
+    fn allocate_session(&self) -> Result<Option<String>, AdapterError> {
+        let hex = crate::operations::random_hex(16)
+            .map_err(|_| error("internal", "session allocation failed"))?;
+        Ok(Some(format!(
+            "{}-{}-{}-{}-{}",
+            &hex[..8],
+            &hex[8..12],
+            &hex[12..16],
+            &hex[16..20],
+            &hex[20..]
+        )))
+    }
+
     fn launch(&self, spec: &LaunchSpec) -> Result<LaunchPlan, AdapterError> {
         self.plan(spec, false)
     }

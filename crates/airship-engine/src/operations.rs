@@ -265,7 +265,6 @@ pub fn authorize_runner<'a>(
         || target_unit != current.unit_id
         || !current.unfinished
         || current.key.is_empty()
-        || current.session_id.is_empty()
         || caller.restrictions().read_only
     {
         return Err(Error::Refused);

@@ -14,6 +14,8 @@ pub struct Step {
     pub provider: Option<String>,
     pub phase: String,
     pub result: Option<Value>,
+    #[serde(default)]
+    pub execution: Option<super::step_exec::Execution>,
 }
 impl Step {
     pub fn authority(&self) -> RunnerStep {
@@ -34,6 +36,24 @@ pub enum Request {
         unit: String,
         key: String,
     },
+    Current {
+        unit: String,
+    },
+    Execution {
+        unit: String,
+        launch: String,
+        key: String,
+        revision: u64,
+        execution: super::step_exec::Execution,
+    },
+    Bind {
+        authorization: Authorization,
+        unit: String,
+        launch: String,
+        key: String,
+        revision: u64,
+        session: String,
+    },
     Begin {
         authorization: Authorization,
         step: Step,
@@ -51,11 +71,20 @@ pub enum Request {
 }
 impl Request {
     pub(super) fn changes_state(&self) -> bool {
-        !matches!(self, Self::Read { .. })
+        !matches!(self, Self::Read { .. } | Self::Current { .. })
     }
     pub(super) fn bytes(&self) -> Result<usize> {
         Ok(match self {
             Self::Read { unit, key } => unit.len() + key.len(),
+            Self::Current { unit } => unit.len(),
+            Self::Execution { execution, .. } => serde_json::to_vec(execution)?.len() + 4096,
+            Self::Bind {
+                unit,
+                launch,
+                key,
+                session,
+                ..
+            } => unit.len() + launch.len() + key.len() + session.len() + 4096,
             Self::Begin { step, .. } => serde_json::to_vec(step)?.len() + 4096,
             Self::Transition {
                 unit,
@@ -164,6 +193,12 @@ pub(super) fn apply(
     if let Request::Read { unit, key } = &request {
         return read(connection, unit, key);
     }
+    if let Request::Current { unit } = &request {
+        let payload: Option<String> = connection.query_row("SELECT payload FROM runner_steps s WHERE unit=?1 AND unfinished=1 AND revision=(SELECT max(revision) FROM runner_steps WHERE unit=s.unit AND key=s.key) LIMIT 1", [unit], |row| row.get(0)).optional()?;
+        return payload
+            .map(|value| serde_json::from_str(&value).map_err(Error::from))
+            .transpose();
+    }
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let result = match request {
         Request::Begin {
@@ -174,7 +209,6 @@ pub(super) fn apply(
             authorize(&transaction, &authorization, &step.unit_id, &step.launch_id)?;
             if step.key.is_empty()
                 || step.key.len() > 256
-                || step.session_id.is_empty()
                 || step.session_id.len() > 256
                 || step.runtime.is_empty()
                 || step.runtime.len() > 64
@@ -183,6 +217,7 @@ pub(super) fn apply(
                     .as_ref()
                     .is_some_and(|value| value.len() > 256)
                 || step.phase != "intent"
+                || step.execution.is_some()
                 || step.result.is_some()
                 || step.revision != 0
             {
@@ -247,7 +282,85 @@ pub(super) fn apply(
             append(&transaction, &saved, now)?;
             saved
         }
-        Request::Read { .. } => return Err(Error::InvalidRequest("runner_request")),
+        Request::Bind {
+            authorization,
+            unit,
+            launch,
+            key,
+            revision,
+            session,
+        } => {
+            authorize(&transaction, &authorization, &unit, &launch)?;
+            let mut saved = read(&transaction, &unit, &key)?.ok_or(Error::NotFound)?;
+            if saved.revision != revision || saved.launch_id != launch {
+                return Err(Error::RevisionChanged);
+            }
+            if saved.phase != "running"
+                || !saved.session_id.is_empty()
+                || session.is_empty()
+                || session.len() > 256
+                || session.contains(['/', '\\', '\0'])
+                || session == "."
+                || session == ".."
+            {
+                return Err(Error::Refused);
+            }
+            saved.session_id = session;
+            saved.revision = saved.revision.checked_add(1).ok_or(Error::StoreBusy)?;
+            append(&transaction, &saved, now)?;
+            saved
+        }
+        Request::Execution {
+            unit,
+            launch,
+            key,
+            revision,
+            execution,
+        } => {
+            super::move_hooks::require_available(&transaction, &unit)?;
+            let mut saved = read(&transaction, &unit, &key)?.ok_or(Error::NotFound)?;
+            if saved.launch_id != launch
+                || saved.revision != revision
+                || !matches!(saved.phase.as_str(), "intent" | "running" | "unfinished")
+            {
+                return Err(Error::RevisionChanged);
+            }
+            let current: bool=transaction.query_row("SELECT EXISTS(SELECT 1 FROM units WHERE id=?1 AND launch_id=?2 AND closed IS NULL AND phase IN ('live','stop_intent','restart_intent'))",params![unit,launch],|row|row.get(0))?;
+            if !current {
+                return Err(Error::Refused);
+            }
+            if let Some(prior) = &saved.execution {
+                if !prior.stopped
+                    && (prior.id != execution.id
+                        || prior.directory != execution.directory
+                        || prior.window != execution.window
+                        || prior
+                            .root
+                            .as_ref()
+                            .is_some_and(|root| Some(root) != execution.root.as_ref())
+                        || prior
+                            .client
+                            .as_ref()
+                            .is_some_and(|client| Some(client) != execution.client.as_ref()))
+                {
+                    return Err(Error::Refused);
+                }
+            }
+            if execution.id.len() != 32
+                || !execution.id.bytes().all(|byte| byte.is_ascii_hexdigit())
+                || execution.window != format!("step-{}", execution.id)
+                || serde_json::to_vec(&execution)?.len() > 1024 * 1024
+            {
+                return Err(Error::InvalidRequest("step_execution"));
+            }
+            saved.execution = Some(execution);
+            saved.revision = saved.revision.checked_add(1).ok_or(Error::StoreBusy)?;
+            append(&transaction, &saved, now)?;
+            saved
+        }
+        Request::Read { .. } | Request::Current { .. } => {
+            return Err(Error::InvalidRequest("runner_request"));
+        }
     };
     transaction.execute(
         "UPDATE meta SET clock_floor=?1 WHERE singleton=1",

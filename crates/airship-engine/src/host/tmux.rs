@@ -486,6 +486,70 @@ impl ManagedServer {
         args.extend(exec_args(argv));
         Ok(args)
     }
+    pub fn new_step_window_recorded(
+        &self,
+        parent: &OwnedPane,
+        window: &str,
+        argv: &[String],
+        record: impl FnOnce(ProcessIdentity) -> Result<()>,
+    ) -> Result<()> {
+        self.verify(parent)?;
+        token(window)?;
+        if !window.starts_with("step-") || argv.is_empty() {
+            return Err(Error::Invalid("invalid step window"));
+        }
+        if self
+            .read()
+            .panes()?
+            .iter()
+            .any(|pane| pane.session == parent.unit && pane.window == window)
+        {
+            return Err(Error::IdentityChanged);
+        }
+        let mut args = vec![
+            "-N".into(),
+            "new-window".into(),
+            "-d".into(),
+            "-t".into(),
+            format!("={}", parent.unit),
+            "-n".into(),
+            window.into(),
+            "-e".into(),
+            format!("AIRSHIP_LAUNCH={}", parent.launch),
+        ];
+        args.extend(exec_args(argv));
+        command::run_recorded(&self.0, &args, record).map(|_| ())
+    }
+    pub fn close_step_window(
+        &self,
+        pane: &str,
+        unit: &str,
+        launch: &str,
+        window: &str,
+    ) -> Result<()> {
+        pane_id(pane)?;
+        token(unit)?;
+        token(launch)?;
+        token(window)?;
+        let row = self
+            .read()
+            .panes()?
+            .into_iter()
+            .find(|row| row.id == pane)
+            .ok_or(Error::IdentityChanged)?;
+        if !row.dead
+            || row.session != unit
+            || row.launch != launch
+            || row.window != window
+            || !window.starts_with("step-")
+            || self.launch_receipt(unit)? != launch
+        {
+            return Err(Error::IdentityChanged);
+        }
+        self.0
+            .invoke(vec!["kill-window".into(), "-t".into(), pane.into()])
+            .map(|_| ())
+    }
     pub fn publish_host_tag(&self, pane: &str, unit: &str, launch: &str, host: &str) -> Result<()> {
         pane_id(pane)?;
         token(unit)?;

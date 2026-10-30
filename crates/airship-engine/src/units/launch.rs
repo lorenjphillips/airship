@@ -326,6 +326,11 @@ impl Launcher {
         let Reply::VerificationRoots(current) = self.request(Request::VerificationRoots)? else {
             return Err(storage::Error::Closed);
         };
+        let Reply::Snapshot(snapshot) = self.request(Request::Read)? else {
+            return Err(storage::Error::Closed);
+        };
+        let mut current = current;
+        current.extend(super::step_exec::verification_roots(self, &snapshot.units)?);
         *roots = current;
         Ok(roots.clone())
     }
@@ -399,7 +404,13 @@ impl Launcher {
         let rows = self.server.read().panes().map_err(failure)?;
         let matches: Vec<_> = rows
             .iter()
-            .filter(|pane| pane.session == unit.name)
+            .filter(|pane| {
+                pane.session == unit.name
+                    && unit
+                        .pane
+                        .as_ref()
+                        .map_or_else(|| !pane.window.starts_with("step-"), |id| id == &pane.id)
+            })
             .collect();
         if matches.len() != 1 {
             return Err(storage::Error::RevisionChanged);
@@ -590,6 +601,7 @@ impl Launcher {
                 .any(|launch| launch.id == unit.launch_id && launch.phase == "not_attempted"))
     }
     pub fn stop(&self, unit: &Unit) -> storage::Result<()> {
+        super::step_exec::stop(self, unit)?;
         if self.unattempted(unit)? {
             return self.mark(unit, "stopped", None);
         }
@@ -658,6 +670,7 @@ impl Launcher {
         outcome
     }
     pub fn close(&self, unit: &Unit) -> storage::Result<()> {
+        super::step_exec::stop(self, unit)?;
         if self.unattempted(unit)? {
             return self.mark(unit, "closed", None);
         }
