@@ -285,3 +285,72 @@ fn queue(connection: &mut Connection, change: Change, now: u64) -> Result<Reply>
     transaction.commit()?;
     Ok(Reply::Queued { operation, result })
 }
+
+pub(crate) fn queue_host_permissions(
+    transaction: &rusqlite::Transaction<'_>,
+    authorization: &Authorization,
+    generation: &str,
+    operation: &str,
+    mode: crate::config::permissions::Mode,
+    apply: &str,
+    now: u64,
+) -> Result<()> {
+    let rows = transaction.prepare("SELECT id,launch_id,session_id,revision,spec FROM units WHERE closed IS NULL AND phase='live'")?.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?, unsigned(r, 3)?, r.get::<_, String>(4)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    for (unit, launch, session, revision, bytes) in rows {
+        crate::units::move_hooks::require_available(transaction, &unit)?;
+        let previous = read(transaction, &unit)?;
+        if previous
+            .as_ref()
+            .is_some_and(|p| !p.applied && p.operation.is_some())
+        {
+            return Err(Error::StoreBusy);
+        }
+        let mut spec: Spec = previous
+            .as_ref()
+            .filter(|p| !p.applied)
+            .map(|p| p.spec.clone())
+            .unwrap_or(serde_json::from_str(&bytes)?);
+        let requested = spec
+            .permission_override
+            .as_deref()
+            .map(crate::config::permissions::Mode::parse)
+            .transpose()
+            .map_err(|_| Error::InvalidRequest("permission override"))?;
+        let effective = requested.map_or(mode, |requested| requested.min(mode));
+        if spec.permissions == effective.name() && previous.as_ref().is_none_or(|p| p.applied) {
+            continue;
+        }
+        spec.permissions = effective.name().into();
+        spec.launch.permission = effective.name().into();
+        spec.launch.prompt = None;
+        let pending = Pending {
+            fence: Fence {
+                unit: unit.clone(),
+                launch,
+                session,
+                unit_revision: revision,
+                revision: 0,
+            },
+            generation: generation.into(),
+            key: RequestKey::generate(now)?,
+            restart_key: RequestKey::generate(now)?,
+            replacement_launch: random_hex(16)?,
+            limits: serde_json::to_value(&spec.inputs)?,
+            spec,
+            apply: apply.into(),
+            operation: None,
+            applied: false,
+            applied_launch: None,
+            armed: true,
+            revision: 1,
+            principal: authorization.principal_key.clone(),
+            asker: authorization.asker_key.clone(),
+            scope: "external".into(),
+            scope_unit: None,
+            policy_revision: authorization.policy_revision,
+        };
+        transaction.execute("INSERT INTO runtime_pending_policy VALUES(?1,?2) ON CONFLICT(unit) DO UPDATE SET payload=excluded.payload", params![unit,serde_json::to_string(&pending)?])?;
+        transaction.execute("INSERT INTO events(transaction_id,kind,entity_id,revision,visibility,payload,created_at) VALUES(?1,'runtime.policy_pending',?2,?3,'public',?4,?5)", params![operation,unit,db(revision)?,json!({"apply":apply,"permissions":effective}).to_string(),db(now)?])?;
+    }
+    Ok(())
+}

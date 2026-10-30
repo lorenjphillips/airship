@@ -70,6 +70,18 @@ impl Request {
 pub struct State {
     pub scheduler: bool,
     pub outside: Vec<Registration>,
+    #[serde(default)]
+    pub(crate) mutation: Option<Mutation>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct Mutation {
+    operation: String,
+    principal: String,
+    asker: String,
+    policy_revision: u64,
+    generation: String,
+    transitions: Vec<crate::config::permissions::Transition>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -239,11 +251,7 @@ fn validate(
             dry_run,
         }
         .external_plan(&[])?;
-        if from != to && !dry_run {
-            return Err(ErrorRecord::not_implemented(
-                "audited installation permission change",
-            ));
-        }
+        document.raw["hosts"][host]["permissions"]["mode"] = json!(to);
     }
     document::validate(&document.raw)?;
     Ok(document)

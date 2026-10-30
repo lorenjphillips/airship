@@ -399,6 +399,7 @@ pub enum DbRequest {
     Uninstall(crate::install::uninstall::Request),
     Secrets(crate::secrets::Request),
     ConfigWrite(crate::config::write::Request),
+    ConfigControl(crate::config::control::Request),
     Moves(crate::moves::Request),
     Delivery(crate::delivery::Request),
     Transport(crate::transport::inventory::Request),
@@ -444,6 +445,7 @@ pub enum DbReply {
     ),
     Installed(std::result::Result<serde_json::Value, airship_protocol::public::ErrorRecord>),
     Secrets(serde_json::Value),
+    ConfigControlled(serde_json::Value),
     ConfigWritten(std::result::Result<serde_json::Value, airship_protocol::public::ErrorRecord>),
     Moves(crate::moves::Reply),
     Delivery(crate::delivery::Reply),
@@ -553,6 +555,7 @@ impl RequestCharge {
                 DbRequest::Transport(request) => request.bytes()?,
                 DbRequest::Framework(request) => request.bytes()?,
                 DbRequest::ConfigWrite(request) => crate::config::write::bytes(request)?,
+                DbRequest::ConfigControl(request) => request.bytes(),
                 DbRequest::Units(request) => request.bytes()?,
                 DbRequest::Observations(request) => request.bytes()?,
                 DbRequest::CreateDecision(request) | DbRequest::ValidateDecision(request) => {
@@ -981,6 +984,7 @@ impl Database {
         transaction.execute_batch(crate::units::store::SCHEMA)?;
         transaction.execute_batch(crate::units::move_hooks::SCHEMA)?;
         transaction.execute_batch(crate::config::write::SCHEMA)?;
+        transaction.execute_batch(crate::config::permissions::SCHEMA)?;
         transaction.execute_batch(crate::runtimes::providers::SCHEMA)?;
         transaction.execute_batch(crate::runtimes::roster::CACHE_SCHEMA)?;
         transaction.execute_batch(crate::install::SCHEMA)?;
@@ -1301,6 +1305,17 @@ impl Database {
                 for subscriber in self.subscribers.iter().filter_map(Weak::upgrade) {
                     subscriber.invalidate();
                 }
+                reply.send(result);
+            }
+            DbRequest::ConfigControl(request) => {
+                let result = crate::config::control::apply(
+                    &mut self.connection,
+                    &self.paths,
+                    &self._owner,
+                    request,
+                    self.clock.now(),
+                )
+                .map(DbReply::ConfigControlled);
                 reply.send(result);
             }
             DbRequest::ConfigWrite(request) => {

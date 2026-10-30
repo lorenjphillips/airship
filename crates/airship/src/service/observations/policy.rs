@@ -183,7 +183,9 @@ pub async fn apply(service: &Service, unit: &Unit) -> Result<(), ErrorRecord> {
         .map_err(storage_error)?;
         return Ok(());
     }
-    if pending.spec.model == unit.spec.model
+    if pending.spec.permissions == unit.spec.permissions
+        && pending.spec.launch.permission == unit.spec.launch.permission
+        && pending.spec.model == unit.spec.model
         && pending.spec.effort == unit.spec.effort
         && service
             .units
@@ -244,8 +246,9 @@ pub async fn apply(service: &Service, unit: &Unit) -> Result<(), ErrorRecord> {
                 .get(&unit.spec.runtime)
                 .map(|runtime| runtime.read_adapter());
             let home = service.home.clone();
+            let apply_mode = pending.apply.clone();
             let Some(raw) = tokio::task::spawn_blocking(move || {
-                if resumable(&projection, &saved, adapter) {
+                if resumable(&projection, &saved, adapter, &apply_mode) {
                     super::super::units::raw_config(&home).map(Some)
                 } else {
                     Ok(None)
@@ -331,6 +334,7 @@ fn resumable(
     projection: &Projection,
     unit: &Unit,
     adapter: Option<airship_engine::runtimes::ReadAdapter>,
+    apply: &str,
 ) -> bool {
     use std::io::Read;
     if unit.phase != "live"
@@ -348,7 +352,8 @@ fn resumable(
         return false;
     };
     if observation.session_id != unit.session_id
-        || !adapter.is_some_and(|adapter| adapter.ready(&observation, &projection.data))
+        || (apply != "now"
+            && !adapter.is_some_and(|adapter| adapter.ready(&observation, &projection.data)))
     {
         return false;
     }

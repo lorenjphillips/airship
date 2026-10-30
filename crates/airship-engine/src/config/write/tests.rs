@@ -438,3 +438,133 @@ fn model_batch_publishes_once_and_rejects_partial_validation() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn permission_change_confirms_audits_and_replays_once() -> TestResult {
+    let fixture = Fixture::new()?;
+    let writer = fixture.writer()?;
+    let mut request = fixture.request(&writer, None)?;
+    request.action = Action::Permissions {
+        id: "local".into(),
+        mode: "unattended".into(),
+        confirmation: None,
+        apply: None,
+    };
+    let DbReply::ConfigWritten(result) = writer.submit_blocking(DbRequest::ConfigWrite(request))?
+    else {
+        return Err("unexpected reply".into());
+    };
+    assert_eq!(result.err().map(|e| e.code), Some("host_not_found".into()));
+    fs::write(
+        fixture.paths.home().join("config.json"),
+        br#"{"self":"local","hosts":{"local":{}}}"#,
+    )?;
+    let mut request = fixture.request(&writer, None)?;
+    request.action = Action::Permissions {
+        id: "local".into(),
+        mode: "unattended".into(),
+        confirmation: None,
+        apply: None,
+    };
+    let DbReply::ConfigWritten(result) = writer.submit_blocking(DbRequest::ConfigWrite(request))?
+    else {
+        return Err("unexpected reply".into());
+    };
+    assert_eq!(
+        result.err().map(|e| e.code),
+        Some("confirmation_required".into())
+    );
+    let mut request = fixture.request(&writer, None)?;
+    let key = request.key.clone();
+    let action = Action::Permissions {
+        id: "local".into(),
+        mode: "unattended".into(),
+        confirmation: Some("unattended local".into()),
+        apply: None,
+    };
+    request.action = action.clone();
+    apply(&writer, request)?;
+    let mut request = fixture.request(&writer, None)?;
+    request.key = key;
+    request.action = action;
+    apply(&writer, request)?;
+    let connection = rusqlite::Connection::open_with_flags(
+        fixture.paths.database(),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?;
+    let count: i64 =
+        connection.query_row("SELECT count(*) FROM permission_audit", [], |r| r.get(0))?;
+    assert_eq!(count, 1);
+    let phase: String =
+        connection.query_row("SELECT phase FROM permission_notifications", [], |r| {
+            r.get(0)
+        })?;
+    assert_eq!(phase, "pending");
+    assert_eq!(
+        Document::load(fixture.paths.home())
+            .map_err(|e| e.message)?
+            .raw["hosts"]["local"]["permissions"]["mode"],
+        "unattended"
+    );
+    let mut request = fixture.request(&writer, None)?;
+    request.authorization.inspect = InspectionScope::Unit("fixture-unit".into());
+    request.action = Action::Permissions {
+        id: "local".into(),
+        mode: "ask".into(),
+        confirmation: None,
+        apply: None,
+    };
+    assert!(matches!(
+        writer.submit_blocking(DbRequest::ConfigWrite(request)),
+        Err(storage::Error::Refused)
+    ));
+    Ok(())
+}
+
+#[test]
+fn permission_dry_run_and_notification_attempt_are_durable() -> TestResult {
+    let fixture = Fixture::new()?;
+    let writer = fixture.writer()?;
+    fs::write(
+        fixture.paths.home().join("config.json"),
+        br#"{"self":"local","hosts":{"local":{}}}"#,
+    )?;
+    let before = fs::read(fixture.paths.home().join("config.json"))?;
+    let mut request = fixture.request(&writer, None)?;
+    request.dry_run = true;
+    request.action = Action::Permissions {
+        id: "local".into(),
+        mode: "auto".into(),
+        confirmation: None,
+        apply: Some("idle".into()),
+    };
+    assert_eq!(apply(&writer, request)?["dry_run"], true);
+    assert_eq!(fs::read(fixture.paths.home().join("config.json"))?, before);
+    let mut request = fixture.request(&writer, None)?;
+    request.action = Action::Permissions {
+        id: "local".into(),
+        mode: "auto".into(),
+        confirmation: Some("auto local".into()),
+        apply: Some("idle".into()),
+    };
+    apply(&writer, request)?;
+    let DbReply::ConfigControlled(notice) = writer.submit_blocking(DbRequest::ConfigControl(
+        super::super::control::Request::Notification,
+    ))?
+    else {
+        return Err("unexpected reply".into());
+    };
+    assert!(
+        notice["message"]
+            .as_str()
+            .is_some_and(|s| s.contains("Auto-review"))
+    );
+    let DbReply::ConfigControlled(notice) = writer.submit_blocking(DbRequest::ConfigControl(
+        super::super::control::Request::Notification,
+    ))?
+    else {
+        return Err("unexpected reply".into());
+    };
+    assert!(notice.is_null());
+    Ok(())
+}

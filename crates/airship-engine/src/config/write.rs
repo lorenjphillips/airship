@@ -36,6 +36,12 @@ pub enum Action {
     Push {
         host: Option<String>,
     },
+    Permissions {
+        id: String,
+        mode: String,
+        confirmation: Option<String>,
+        apply: Option<String>,
+    },
     Host {
         action: HostAction,
         id: String,
@@ -66,6 +72,7 @@ CREATE TABLE IF NOT EXISTS config_publications(operation TEXT PRIMARY KEY REFERE
 CREATE UNIQUE INDEX IF NOT EXISTS config_publication_pending ON config_publications(phase) WHERE phase='intent';
 CREATE TABLE IF NOT EXISTS config_host_publications(operation TEXT NOT NULL REFERENCES operations(id) ON DELETE CASCADE,host TEXT NOT NULL,before_hash TEXT NOT NULL,content TEXT NOT NULL,digest TEXT NOT NULL,local INTEGER NOT NULL,PRIMARY KEY(operation,host));
 CREATE TABLE IF NOT EXISTS config_host_push(host TEXT PRIMARY KEY,digest TEXT NOT NULL,pushed_at INTEGER,stale INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS config_permission_intents(operation TEXT PRIMARY KEY REFERENCES operations(id),content TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS config_saved(singleton INTEGER PRIMARY KEY CHECK(singleton=1),revision INTEGER NOT NULL,content TEXT NOT NULL,digest TEXT NOT NULL);
 ";
 
@@ -172,6 +179,7 @@ struct Prepared {
     content: String,
     write_config: bool,
     hosts: Vec<(String, String, String, String, bool)>,
+    transitions: Vec<super::permissions::Transition>,
 }
 
 fn prepare(
@@ -179,6 +187,7 @@ fn prepare(
     action: &Action,
     now: u64,
     applied: &Value,
+    dry_run: bool,
 ) -> Result<Prepared, ErrorRecord> {
     let before = source_hash(
         &source(&paths.home().join("config.json"))
@@ -242,6 +251,37 @@ fn prepare(
                     document.changed(&edit.key, edit.value.clone(), edit.host.as_deref())?;
             }
             (true, first.host.as_deref())
+        }
+        Action::Permissions {
+            id,
+            mode,
+            confirmation,
+            apply,
+        } => {
+            if document.raw["hosts"].get(id).is_none() {
+                return Err(document::error("host_not_found", "unknown inventory host"));
+            }
+            let from = super::permissions::Mode::parse(
+                applied["hosts"][id]["permissions"]["mode"]
+                    .as_str()
+                    .unwrap_or(
+                        document.raw["hosts"][id]["permissions"]["mode"]
+                            .as_str()
+                            .unwrap_or("ask"),
+                    ),
+            )?;
+            let to = super::permissions::Mode::parse(mode)?;
+            super::permissions::Change {
+                host: id,
+                from,
+                to,
+                apply: apply.as_deref(),
+                confirmation: confirmation.as_deref(),
+                dry_run,
+            }
+            .external_plan(&[])?;
+            document.raw["hosts"][id]["permissions"]["mode"] = json!(mode);
+            (true, Some(id.as_str()))
         }
         Action::Push { host } => (false, host.as_deref().filter(|host| *host != "all")),
         Action::Host { action, id, fields } => {
@@ -322,6 +362,7 @@ fn prepare(
         return Err(document::error("host_not_found", "unknown push host"));
     }
     let mut hosts = Vec::new();
+    let mut transitions = Vec::new();
     let mut host_bytes = 0usize;
     for (id, _) in resolved["hosts"]
         .as_object()
@@ -334,18 +375,38 @@ fn prepare(
             return Err(ErrorRecord::not_implemented("remote config push"));
         }
         let host_document = document.host_document(id, now, &operator, paths.home())?;
-        if local {
-            let old_mode = applied["hosts"][id]["permissions"]["mode"]
+        let old_mode = super::permissions::Mode::parse(
+            applied["hosts"][id]["permissions"]["mode"]
                 .as_str()
-                .unwrap_or("ask");
-            let new_mode = host_document["host"]["permissions"]["mode"]
+                .unwrap_or("ask"),
+        )?;
+        let new_mode = super::permissions::Mode::parse(
+            host_document["host"]["permissions"]["mode"]
                 .as_str()
-                .unwrap_or("ask");
-            if old_mode != new_mode {
-                return Err(ErrorRecord::not_implemented(
-                    "audited host permission apply",
-                ));
+                .unwrap_or("ask"),
+        )?;
+        if old_mode != new_mode {
+            let apply = match action {
+                Action::Permissions { apply, .. } => apply.as_deref(),
+                _ => None,
             }
+            .unwrap_or(if new_mode < old_mode {
+                "idle"
+            } else {
+                "next-restart"
+            });
+            transitions.push(super::permissions::Transition {
+                host: id.clone(),
+                from: old_mode,
+                to: new_mode,
+                apply: apply.into(),
+                changed_by: if matches!(action, Action::Permissions { .. }) {
+                    "operator (cli)"
+                } else {
+                    "file-edit"
+                }
+                .into(),
+            });
         }
         let previous = if local {
             source_hash(
@@ -396,6 +457,7 @@ fn prepare(
         content,
         write_config,
         hosts,
+        transitions,
     })
 }
 
@@ -413,6 +475,7 @@ pub(crate) fn apply(
         Action::Edit(_) => "config unset",
         Action::Batch(_) => "config set",
         Action::Push { .. } => "config push",
+        Action::Permissions { .. } => "host set",
         Action::Host { action, .. } => match action {
             HostAction::Add => "host add",
             HostAction::Set => "host set",
@@ -436,6 +499,14 @@ pub(crate) fn apply(
             )));
         }
     }
+    if matches!(&request.action, Action::Permissions { .. })
+        && !matches!(
+            request.authorization.inspect,
+            crate::operations::InspectionScope::External
+        )
+    {
+        return Err(storage::Error::Refused);
+    }
     let prepared = if existing.is_none() {
         let applied: Option<String> = connection
             .query_row(
@@ -448,13 +519,24 @@ pub(crate) fn apply(
             .map(|content| serde_json::from_str(&content))
             .transpose()?
             .unwrap_or(Value::Null);
-        match prepare(paths, &request.action, now, &applied) {
+        match prepare(paths, &request.action, now, &applied, request.dry_run) {
             Ok(prepared) => Some(prepared),
             Err(error) => return Ok(Err(error)),
         }
     } else {
         None
     };
+    if prepared.as_ref().is_some_and(|p| !p.transitions.is_empty())
+        && matches!(
+            crate::moves::store::apply(connection, crate::moves::Request::Active, now)?,
+            crate::moves::Reply::Active(true)
+        )
+    {
+        return Ok(Err(document::error(
+            "move_in_progress",
+            "resolve active moves before changing host permissions",
+        )));
+    }
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let (generation, policy, current_host): (String, u64, String) = transaction.query_row(
         "SELECT generation,policy_revision,host_identity FROM meta WHERE singleton=1",
@@ -503,6 +585,14 @@ pub(crate) fn apply(
             return Err(storage::Error::StoreBusy);
         }
         let prepared = prepared.ok_or(storage::Error::RevisionChanged)?;
+        if !prepared.transitions.is_empty()
+            && !matches!(
+                request.authorization.inspect,
+                crate::operations::InspectionScope::External
+            )
+        {
+            return Err(storage::Error::Refused);
+        }
         let raw: Value = serde_json::from_str(&prepared.content)?;
         if raw["self"].as_str().unwrap_or("local") != current_host {
             return Ok(Err(document::error(
@@ -512,11 +602,22 @@ pub(crate) fn apply(
         }
         if request.dry_run {
             return Ok(Ok(
-                json!({"dry_run":true,"config":raw,"hosts":prepared.hosts.iter().map(|host| &host.0).collect::<Vec<_>>()}),
+                json!({"dry_run":true,"config":raw,"hosts":prepared.hosts.iter().map(|host| &host.0).collect::<Vec<_>>(),"permissions":prepared.transitions}),
             ));
         }
         let operation = format!("op-{}", random_hex(16)?);
         transaction.execute("INSERT INTO operations(generation,id,request_key,issued_at,principal_key,payload_hash,payload,kind,phase,outcome,revision,created_at,updated_at,policy_revision) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,'publishing','unknown',1,?9,?9,?10)", params![generation,operation,request.key.random,db(request.key.issued_at)?,request.authorization.principal_key,payload_hash,payload,command,db(now)?,db(policy)?])?;
+        for change in &prepared.transitions {
+            let _ = super::permissions::units(&transaction, &change.host)?;
+            let pending: bool = transaction.query_row("SELECT EXISTS(SELECT 1 FROM runtime_pending_policy WHERE json_extract(payload,'$.applied')=0 AND json_extract(payload,'$.operation') IS NOT NULL)", [], |r| r.get(0))?;
+            if pending {
+                return Err(storage::Error::StoreBusy);
+            }
+        }
+        transaction.execute(
+            "INSERT INTO config_permission_intents VALUES(?1,?2)",
+            params![operation, serde_json::to_string(&prepared.transitions)?],
+        )?;
         transaction.execute(
             "INSERT INTO config_publications VALUES(?1,?2,?3,?4,'intent',?5)",
             params![
@@ -580,7 +681,7 @@ pub(crate) fn apply(
         Action::Edit(edit) => json!({"key":edit.key,"value":edit.value}),
         Action::Batch(edits) => json!({"edits":edits}),
         Action::Push { .. } => json!({}),
-        Action::Host { id, .. } => json!({"id":id}),
+        Action::Host { id, .. } | Action::Permissions { id, .. } => json!({"id":id}),
     };
     data["revision"] = json!(revision);
     data["pushed"] = json!(pushed);
@@ -610,6 +711,26 @@ pub(crate) fn apply(
     } = &request.action
     {
         transaction.execute("DELETE FROM config_host_push WHERE host=?1", [id])?;
+    }
+    let permission_intents: Option<String> = transaction
+        .query_row(
+            "SELECT content FROM config_permission_intents WHERE operation=?1",
+            [&operation],
+            |r| r.get(0),
+        )
+        .optional()?;
+    for change in serde_json::from_str::<Vec<super::permissions::Transition>>(
+        permission_intents.as_deref().unwrap_or("[]"),
+    )? {
+        super::permissions::record(
+            &transaction,
+            &change,
+            &request.authorization,
+            &request.generation,
+            &operation,
+            command,
+            now,
+        )?;
     }
     transaction.execute("INSERT INTO config_saved VALUES(1,?1,?2,?3) ON CONFLICT(singleton) DO UPDATE SET revision=excluded.revision,content=excluded.content,digest=excluded.digest", params![db(revision)?,content,hash(content.as_bytes())])?;
     transaction.execute(

@@ -398,6 +398,14 @@ Permission mode on box-a: ASKS FIRST
 
 ### 6.6 Audit, notifications, hand edits
 
+Native permission publication commits audit, notification intent and pending unit permission
+replacement with its configuration receipt. Host changes use the existing pending-policy and
+same-session restart machinery, preserving stricter unit overrides. A live context-only apply
+shortcut must also compare both saved and launch permission modes. Native desktop delivery
+claims one durable notification attempt before invoking the platform notifier. An interrupted
+or failed attempt remains unknown and never automatically repeats. Test service guards leave
+notifications pending without invoking a desktop notifier.
+
 - SQLite audit records: `{ts, command, args, caller: {kind: unit|external, unit?, client, tty?, ssh_client?}, host, from, to, result}` (the `cli.md` §4.2 shape; `from`/`to` only for permission changes). They are committed on the controller and, through authenticated _host apply delegation, on the target host. `changed_by` in the permission record is a display string: `operator (cli)`, `operator (app)` or `file-edit`.
 - Every mode change notifies on the app and on the desktop notifier: "box-a permission mode changed to Full Access (by operator via cli)".
 - **Hand edits.** `config push` and `host deploy` compare each host's mode with the last pushed mode in the service host-push table.

@@ -259,3 +259,31 @@ fn uninstall_removes_only_tracked_terminal_file_and_checks_directory_identity() 
     assert_eq!(fs::read(unrelated)?, b"retained");
     Ok(())
 }
+
+#[test]
+fn init_permission_change_records_audit_with_framework_publication() -> TestResult {
+    let fixture = Fixture::new()?;
+    let writer = fixture.writer()?;
+    let mut request = fixture.request();
+    request.options.permissions = Some("unattended".into());
+    assert!(apply(&writer, request).is_err());
+    assert!(!fixture.paths.home().join("config.json").exists());
+    let mut request = fixture.request();
+    request.options.permissions = Some("unattended".into());
+    request.options.confirmation = Some("unattended box-a".into());
+    apply(&writer, request)?;
+    let connection = rusqlite::Connection::open_with_flags(
+        fixture.paths.database(),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?;
+    let count: i64 =
+        connection.query_row("SELECT count(*) FROM permission_audit", [], |r| r.get(0))?;
+    assert_eq!(count, 1);
+    assert_eq!(
+        Document::load(fixture.paths.home())
+            .map_err(|e| e.message)?
+            .raw["hosts"]["box-a"]["permissions"]["mode"],
+        "unattended"
+    );
+    Ok(())
+}

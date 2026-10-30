@@ -178,9 +178,57 @@ pub(crate) fn apply(
             kind: "framework",
         });
     }
+    let generation: String =
+        connection.query_row("SELECT generation FROM meta WHERE singleton=1", [], |r| {
+            r.get(0)
+        })?;
+    let old_mode: Option<String> = connection
+        .query_row(
+            "SELECT mode FROM permission_state WHERE host=?1",
+            [&host],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let old_mode = crate::config::permissions::Mode::parse(old_mode.as_deref().unwrap_or("ask"))
+        .map_err(|_| storage::Error::InvalidRequest("permission mode"))?;
+    let new_mode = crate::config::permissions::Mode::parse(
+        document.raw["hosts"][&host]["permissions"]["mode"]
+            .as_str()
+            .unwrap_or("ask"),
+    )
+    .map_err(|_| storage::Error::InvalidRequest("permission mode"))?;
+    let transitions = if old_mode != new_mode {
+        vec![crate::config::permissions::Transition {
+            host: host.clone(),
+            from: old_mode,
+            to: new_mode,
+            apply: if new_mode < old_mode {
+                "idle"
+            } else {
+                "next-restart"
+            }
+            .into(),
+            changed_by: if request.options.permissions.is_some() {
+                "operator (cli)"
+            } else {
+                "file-edit"
+            }
+            .into(),
+        }]
+    } else {
+        Vec::new()
+    };
     let mut state = State {
         scheduler,
         outside: saved.map_or_else(Vec::new, |s| s.outside),
+        mutation: Some(Mutation {
+            operation: format!("op-{}", random_hex(16)?),
+            principal: request.authorization.principal_key.clone(),
+            asker: request.authorization.asker_key.clone(),
+            policy_revision: revision,
+            generation,
+            transitions,
+        }),
     };
     for resource in request.terminfo {
         if !["x/xterm-ghostty", "78/xterm-ghostty"].contains(&resource.path.as_str())
@@ -349,7 +397,33 @@ pub(crate) fn recover(
         }
     }
     owner.validate()?;
+    let state: State = serde_json::from_str(&batch)?;
+    let document = Document::load(paths.home())
+        .map_err(|_| storage::Error::InvalidRequest("installed config"))?;
+    let config = serde_json::to_string_pretty(&document.raw)?;
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if let Some(mutation) = &state.mutation {
+        let authorization = Authorization {
+            principal_key: mutation.principal.clone(),
+            asker_key: mutation.asker.clone(),
+            policy_revision: mutation.policy_revision,
+            inspect: crate::operations::InspectionScope::External,
+        };
+        for change in &mutation.transitions {
+            crate::config::permissions::record(
+                &transaction,
+                change,
+                &authorization,
+                &mutation.generation,
+                &mutation.operation,
+                "init",
+                now,
+            )?;
+        }
+    }
+    if document.controller {
+        transaction.execute("INSERT INTO config_saved VALUES(1,1,?1,?2) ON CONFLICT(singleton) DO UPDATE SET revision=revision+1,content=excluded.content,digest=excluded.digest", params![config,hash(config.as_bytes())])?;
+    }
     transaction.execute(
         "UPDATE install_effects SET phase='applied',content=x'' WHERE phase='intent'",
         [],

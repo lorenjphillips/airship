@@ -42,9 +42,11 @@ pub async fn dispatch(
         CommandId::HostAdd | CommandId::HostSet | CommandId::HostRm => {
             if invocation.arguments.contains_key("permissions") {
                 external(caller)?;
-                return Err(ErrorRecord::not_implemented(
-                    "audited host permission apply",
-                ));
+                let mode = text(invocation, "permissions");
+                if invocation.command != CommandId::HostSet {
+                    return Err(error("invalid_value", "use host set for permissions"));
+                }
+                return permission(service, caller, invocation, key, mode).await;
             }
             if flag(invocation, "uninstall") {
                 external(caller)?;
@@ -130,4 +132,149 @@ pub async fn dispatch(
         DbReply::ConfigWritten(result) => Ok((result?, None)),
         _ => Err(error("internal", "unexpected configuration writer reply")),
     }
+}
+
+async fn permission(
+    service: &Service,
+    caller: &VerifiedCaller,
+    invocation: &Invocation,
+    key: airship_protocol::ipc::RequestKey,
+    mode: &str,
+) -> DispatchResult {
+    let action = Action::Permissions {
+        id: text(invocation, "id").into(),
+        mode: mode.into(),
+        confirmation: invocation
+            .arguments
+            .get("confirm")
+            .and_then(Value::as_str)
+            .map(String::from),
+        apply: invocation
+            .arguments
+            .get("apply")
+            .and_then(Value::as_str)
+            .map(String::from),
+    };
+    let reply = service
+        .writer
+        .submit(DbRequest::ConfigWrite(Request {
+            authorization: Authorization::for_caller(caller, false, None)
+                .map_err(storage_error)?
+                .at_policy(framework::policy(service).await?),
+            generation: service.generation.clone(),
+            key: RequestKey {
+                random: key.random,
+                issued_at: key.issued_at,
+            },
+            action,
+            dry_run: invocation.options.get("dry_run") == Some(&json!(true)),
+        }))
+        .await
+        .map_err(storage_error)?;
+    match reply {
+        DbReply::ConfigWritten(result) => Ok((result?, None)),
+        _ => Err(error("internal", "unexpected permission reply")),
+    }
+}
+
+async fn control(
+    service: &Service,
+    request: airship_engine::config::control::Request,
+) -> Result<Value, ErrorRecord> {
+    match service
+        .writer
+        .submit(DbRequest::ConfigControl(request))
+        .await
+        .map_err(storage_error)?
+    {
+        DbReply::ConfigControlled(data) => Ok(data),
+        _ => Err(error("internal", "unexpected configuration control reply")),
+    }
+}
+pub(super) async fn show(service: &Service, invocation: &Invocation) -> DispatchResult {
+    let id = text(invocation, "id");
+    let mut data = control(
+        service,
+        airship_engine::config::control::Request::Show(id.into()),
+    )
+    .await
+    .map_err(|e| {
+        if e.code == "operation_not_found" {
+            error("host_not_found", "unknown inventory host")
+        } else {
+            e
+        }
+    })?;
+    let adapter = airship_engine::runtimes::claude::Claude {
+        capabilities: Default::default(),
+        efforts: Vec::new(),
+        effort_source: airship_engine::runtimes::claude::EffortSource::Explicit,
+        hook_command: Vec::new(),
+        statusline_settings: Value::Null,
+    };
+    let other = airship_engine::runtimes::codex::Codex::default();
+    let mut flags = json!({});
+    for mode in ["ask", "auto", "unattended"] {
+        flags["claude"][mode] = adapter
+            .permission_argv(mode, false)
+            .map(|v| json!(v))
+            .unwrap_or(Value::Null);
+        flags["codex"][mode] = other
+            .permission_argv(mode, false)
+            .map(|v| json!(v))
+            .unwrap_or(Value::Null);
+    }
+    data["permissions"]["flags"] = flags;
+    Ok((data, None))
+}
+pub(super) async fn notify(service: &Service) -> Result<(), ErrorRecord> {
+    if std::env::var("AIRSHIP_TEST_NO_SERVICES").as_deref() == Ok("1")
+        || std::env::var("AIRSHIP_TEST").as_deref() == Ok("1")
+    {
+        return Ok(());
+    }
+    let raw = units::raw_config(&service.home)?;
+    if raw["notify"]["desktop"] == false {
+        return Ok(());
+    }
+    let notice = control(
+        service,
+        airship_engine::config::control::Request::Notification,
+    )
+    .await?;
+    if notice.is_null() {
+        return Ok(());
+    }
+    let message = notice["message"].as_str().unwrap_or_default().to_owned();
+    let delivered = tokio::task::spawn_blocking(move || {
+        use std::process::{Command, Stdio};
+        let mut command = if cfg!(target_os="macos") {
+            let mut command = Command::new("/usr/bin/osascript");
+            command.args(["-e", "on run argv\ndisplay notification (item 1 of argv) with title \"Airship\"\nend run", "--", &message]);
+            command
+        } else {
+            let mut command = Command::new("/usr/bin/notify-send");
+            command.args(["Airship", &message]);
+            command
+        };
+        let Ok(mut child) = command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() else { return false; };
+        let deadline = std::time::Instant::now()+Duration::from_secs(5);
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => return status.success(),
+                Ok(None) if std::time::Instant::now()<deadline => std::thread::sleep(Duration::from_millis(10)),
+                _ => { let _=child.kill(); let _=child.wait(); return false; }
+            }
+        }
+    }).await.map_err(|e| error("internal", e.to_string()))?;
+    control(
+        service,
+        airship_engine::config::control::Request::NotificationFinished {
+            operation: notice["operation"].as_str().unwrap_or_default().into(),
+            host: notice["host"].as_str().unwrap_or_default().into(),
+            delivered,
+        },
+    )
+    .await?;
+    Ok(())
 }

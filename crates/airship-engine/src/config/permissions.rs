@@ -317,3 +317,97 @@ mod tests {
         Ok(())
     }
 }
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct Transition {
+    pub host: String,
+    pub from: Mode,
+    pub to: Mode,
+    pub apply: String,
+    pub changed_by: String,
+}
+
+pub(crate) const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS permission_audit(operation TEXT NOT NULL,host TEXT NOT NULL,content TEXT NOT NULL,created_at INTEGER NOT NULL,PRIMARY KEY(operation,host));
+CREATE TABLE IF NOT EXISTS permission_notifications(operation TEXT NOT NULL,host TEXT NOT NULL,message TEXT NOT NULL,phase TEXT NOT NULL,PRIMARY KEY(operation,host));
+CREATE TABLE IF NOT EXISTS permission_state(host TEXT PRIMARY KEY,mode TEXT NOT NULL,changed_by TEXT NOT NULL,changed_at INTEGER NOT NULL);
+";
+
+pub(crate) fn units(
+    connection: &rusqlite::Connection,
+    host: &str,
+) -> crate::storage::Result<Vec<PolicyUnit>> {
+    let specs = connection
+        .prepare("SELECT name,spec FROM units WHERE host=?1 AND closed IS NULL")?
+        .query_map([host], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    specs
+        .into_iter()
+        .map(|(name, bytes)| {
+            let spec: crate::units::Spec = serde_json::from_str(&bytes)?;
+            let mode = Mode::parse(&spec.permissions)
+                .map_err(|_| crate::storage::Error::InvalidRequest("permission mode"))?;
+            Ok(PolicyUnit {
+                id: format!("{host}:{name}"),
+                mode,
+                adopted_in_place: false,
+            })
+        })
+        .collect()
+}
+
+pub(crate) fn record(
+    transaction: &rusqlite::Transaction<'_>,
+    change: &Transition,
+    authorization: &crate::operations::Authorization,
+    generation: &str,
+    operation: &str,
+    command: &str,
+    now: u64,
+) -> crate::storage::Result<()> {
+    use rusqlite::params;
+    let current_host: String = transaction.query_row(
+        "SELECT host_identity FROM meta WHERE singleton=1",
+        [],
+        |r| r.get(0),
+    )?;
+    let audit = json!({"ts":now,"command":command,"args":{"permissions":change.to,"apply":change.apply},"caller":{"kind":"external","client":"cli","principal":authorization.principal_key},"host":change.host,"from":change.from,"to":change.to,"result":"changed","changed_by":change.changed_by});
+    let inserted = transaction.execute(
+        "INSERT OR IGNORE INTO permission_audit VALUES(?1,?2,?3,?4)",
+        params![
+            operation,
+            change.host,
+            audit.to_string(),
+            crate::storage::db(now)?
+        ],
+    )?;
+    if inserted == 0 {
+        return Ok(());
+    }
+    let message = format!(
+        "{} permission mode changed to {} (by {})",
+        change.host,
+        change.to.label(),
+        change.changed_by
+    );
+    transaction.execute(
+        "INSERT INTO permission_notifications VALUES(?1,?2,?3,'pending')",
+        params![operation, change.host, message],
+    )?;
+    transaction.execute("INSERT INTO permission_state VALUES(?1,?2,?3,?4) ON CONFLICT(host) DO UPDATE SET mode=excluded.mode,changed_by=excluded.changed_by,changed_at=excluded.changed_at", params![change.host,change.to.name(),change.changed_by,crate::storage::db(now)?])?;
+    transaction.execute("INSERT INTO events(transaction_id,kind,entity_id,revision,visibility,payload,created_at) VALUES(?1,'permissions.changed',?2,1,'public',?3,?4)", params![operation,change.host,json!({"host":change.host,"from":change.from,"to":change.to,"message":message}).to_string(),crate::storage::db(now)?])?;
+    if change.host == current_host {
+        crate::observations::policy::queue_host_permissions(
+            transaction,
+            authorization,
+            generation,
+            operation,
+            change.to,
+            &change.apply,
+            now,
+        )?;
+    }
+    Ok(())
+}
