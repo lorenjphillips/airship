@@ -67,16 +67,20 @@ mod tests {
     use super::*;
     #[test]
     fn empty_framework_composition_is_read_only() -> Result<(), Box<dyn std::error::Error>> {
-        let loader = crate::framework::Loader::new(Path::new("/synthetic/absent"));
-        let framework = loader.active("missing", &Value::Null);
-        let input = context(
-            &framework,
-            &json!({}),
-            "sample",
-            Path::new("/synthetic/absent"),
-        );
-        let brief = compose(&framework, "sample", "agent", &input)?;
-        assert!(brief.contains("sample"));
-        Ok(())
+        let root = std::env::temp_dir().join(format!(
+            "airship-brief-{}",
+            crate::operations::random_hex(16)?
+        ));
+        std::fs::create_dir(&root)?;
+        let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+            let loader = crate::framework::Loader::new(&root);
+            let framework = loader.active("missing", &Value::Null);
+            let input = context(&framework, &json!({}), "sample", &root);
+            let brief = compose(&framework, "sample", "agent", &input)?;
+            assert!(brief.contains("sample"));
+            Ok(())
+        })();
+        std::fs::remove_dir_all(&root)?;
+        result
     }
 }

@@ -748,3 +748,83 @@ pub(super) fn synchronized(home: &Path, name: &str) -> Result<Option<PathBuf>, F
     }
     Ok(Some(home.join(path)))
 }
+
+#[cfg(test)]
+mod sync_tests {
+    use super::*;
+    #[test]
+    fn synchronized_chain_retains_inherited_assets_and_source_aliases()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = std::env::temp_dir().join(format!(
+            "airship-framework-chain-{}",
+            crate::operations::random_hex(16)?
+        ));
+        fs::create_dir(&root)?;
+        let root = root.canonicalize()?;
+        let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+            let paths = Paths::resolve(&root, fs::metadata(&root)?.uid())?;
+            let owner = paths.acquire_owner()?;
+            fs::write(root.join("host.json"), b"{}")?;
+            let parent = json!({"api":1,"name":"base","version":"1.0.0","summary":"Synthetic parent","requires_core":">=1.0,<2","brief":{"sections":[{"id":"rules","file":"rules.md","for":["agent"]}]}});
+            let child = json!({"api":1,"name":"child","version":"1.0.0","summary":"Synthetic child","requires_core":">=1.0,<2","extends":"/synthetic/base"});
+            let sync = Sync {
+                active: "/synthetic/child".into(),
+                entries: vec![
+                    ChainEntry {
+                        name: "base".into(),
+                        source: "/synthetic/base".into(),
+                        builtin: false,
+                        files: BTreeMap::from([
+                            (
+                                "framework.json".into(),
+                                File {
+                                    bytes: serde_json::to_vec(&parent)?,
+                                    executable: false,
+                                },
+                            ),
+                            (
+                                "rules.md".into(),
+                                File {
+                                    bytes: b"Hello {{unit.name}}".to_vec(),
+                                    executable: false,
+                                },
+                            ),
+                        ]),
+                    },
+                    ChainEntry {
+                        name: "child".into(),
+                        source: "/synthetic/child".into(),
+                        builtin: false,
+                        files: BTreeMap::from([(
+                            "framework.json".into(),
+                            File {
+                                bytes: serde_json::to_vec(&child)?,
+                                executable: false,
+                            },
+                        )]),
+                    },
+                ],
+            };
+            publish_sync(&paths, &owner, "synthetic-sync", &sync)?;
+            let framework = Loader::new(paths.home()).load(&sync.active, &Value::Null)?;
+            let identity = framework.identity.clone();
+            assert_eq!(
+                framework
+                    .read_text("/brief/sections/0/file")?
+                    .ok_or("asset")?,
+                "Hello {{unit.name}}"
+            );
+            publish_sync(&paths, &owner, "synthetic-sync", &sync)?;
+            assert_eq!(
+                Loader::new(paths.home())
+                    .load("child", &Value::Null)?
+                    .identity,
+                identity
+            );
+            assert_eq!(framework.chain.len(), 2);
+            Ok(())
+        })();
+        fs::remove_dir_all(&root)?;
+        result
+    }
+}

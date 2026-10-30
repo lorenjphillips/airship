@@ -1104,7 +1104,14 @@ async fn dispatch_secret(
     let result = dispatch_inner(service, caller, invocation, key, input, secret_input).await;
     let mut reply = DispatchReply::from_result(result)?;
     if framework_cmds::is_read(invocation.command) {
-        reply.warnings = framework_cmds::warnings(&service.home, &service.host, invocation);
+        let home = service.home.clone();
+        let host = service.host.clone();
+        let invocation = invocation.clone();
+        reply.warnings = tokio::task::spawn_blocking(move || {
+            framework_cmds::warnings(&home, &host, &invocation)
+        })
+        .await
+        .map_err(|failure| error("internal", failure.to_string()))?;
     }
     Ok(reply)
 }

@@ -237,6 +237,24 @@ fn prepare(
     }
     let (write_config, selected) = match action {
         Action::Framework(publication) => {
+            if !["framework use", "framework new", "framework eject"]
+                .contains(&publication.command.as_str())
+            {
+                return Err(document::error(
+                    "bad_args",
+                    "invalid framework publication operation",
+                ));
+            }
+            if let Some(active) = &publication.select {
+                crate::framework::publish::sync_directories(
+                    paths.home(),
+                    &crate::framework::publish::Sync {
+                        active: active.clone(),
+                        entries: publication.chain.clone(),
+                    },
+                )
+                .map_err(|failure| document::error(&failure.code, failure.message))?;
+            }
             for directory in &publication.directories {
                 crate::framework::publish::validate_directory(directory)
                     .map_err(|failure| document::error(&failure.code, failure.message))?;

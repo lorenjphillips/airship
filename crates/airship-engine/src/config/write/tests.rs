@@ -626,3 +626,76 @@ fn remote_publications_remain_retryable_until_exact_digest_acknowledgement() -> 
     assert_eq!(rows, json!([]));
     Ok(())
 }
+
+#[test]
+fn framework_publication_recovers_once_and_replays_with_current_policy() -> TestResult {
+    use crate::framework::{
+        jobs,
+        publish::{Directory, File, Publication},
+    };
+    for cutpoint in [
+        Cutpoint::Intent,
+        Cutpoint::ConfigPublished,
+        Cutpoint::Published,
+    ] {
+        let fixture = Fixture::new()?;
+        let writer = fixture.writer()?;
+        let manifest = json!({"api":1,"name":"sample","version":"0.1.0","summary":"Synthetic framework","requires_core":">=1.0,<2"});
+        let directory = Directory {
+            path: fixture.paths.home().join("frameworks/sample"),
+            files: std::collections::BTreeMap::from([(
+                "framework.json".into(),
+                File {
+                    bytes: serde_json::to_vec(&manifest)?,
+                    executable: false,
+                },
+            )]),
+        };
+        let publication = Publication {
+            input: json!({"command":"framework new","name":"sample"}),
+            command: "framework new".into(),
+            directories: vec![directory.clone()],
+            chain: Vec::new(),
+            select: None,
+            host: None,
+            result: json!({"path":directory.path}),
+        };
+        let mut request = fixture.request(&writer, None)?;
+        request.action = Action::Framework(publication.clone());
+        request.dry_run = true;
+        assert_eq!(apply(&writer, request)?["dry_run"], true);
+        assert!(!directory.path.exists());
+        let mut request = fixture.request(&writer, None)?;
+        let key = request.key.clone();
+        request.action = Action::Framework(publication.clone());
+        request.cutpoint = Some(cutpoint);
+        assert!(matches!(
+            writer.submit_blocking(DbRequest::ConfigWrite(request)),
+            Err(storage::Error::Closed)
+        ));
+        drop(writer);
+        let writer = fixture.writer()?;
+        assert_eq!(
+            fs::read(directory.path.join("framework.json"))?,
+            directory.files["framework.json"].bytes
+        );
+        let DbReply::Framework(jobs::Reply::Policy(policy)) =
+            writer.submit_blocking(DbRequest::Framework(jobs::Request::Policy))?
+        else {
+            return Err("policy".into());
+        };
+        assert_eq!(policy, 1);
+        let mut retry = fixture.request(&writer, None)?;
+        retry.key = key;
+        retry.authorization.policy_revision = policy;
+        retry.action = Action::Framework(publication);
+        assert_eq!(apply(&writer, retry)?["revision"], 1);
+        let DbReply::Framework(jobs::Reply::Policy(after)) =
+            writer.submit_blocking(DbRequest::Framework(jobs::Request::Policy))?
+        else {
+            return Err("policy".into());
+        };
+        assert_eq!(after, policy);
+    }
+    Ok(())
+}

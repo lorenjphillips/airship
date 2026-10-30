@@ -122,8 +122,8 @@ fn read(home: &Path, host: &str, invocation: &Invocation) -> Result<Value, Error
                 .is_some_and(|value| !value.is_null())
             {
                 return Err(error(
-                    "not_implemented",
-                    "framework settings writes require a service writer configuration operation",
+                    "bad_args",
+                    "framework settings writes require writer dispatch",
                 ));
             }
             if invocation.options.get("dry_run") == Some(&Value::Bool(true)) {
@@ -291,12 +291,9 @@ fn read(home: &Path, host: &str, invocation: &Invocation) -> Result<Value, Error
                 json!({"identity":framework.identity,"resolved":resolved,"readme":readme(&framework)?}),
             )
         }
-        CommandId::FrameworkUse | CommandId::FrameworkNew | CommandId::FrameworkEject => {
-            Err(error(
-                "not_implemented",
-                "framework mutations require writer dispatch",
-            ))
-        }
+        CommandId::FrameworkUse | CommandId::FrameworkNew | CommandId::FrameworkEject => Err(
+            error("bad_args", "framework mutations require writer dispatch"),
+        ),
         _ => Err(error("bad_args", "unknown framework command")),
     }
 }
@@ -472,7 +469,7 @@ mod tests {
                     .err()
                     .ok_or("expected failure")?
                     .code,
-                "not_implemented"
+                "bad_args"
             );
         }
         assert!(!fixture.0.join("frameworks").exists());
