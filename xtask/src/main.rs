@@ -4,10 +4,18 @@ use std::process::ExitCode;
 
 #[cfg(target_os = "macos")]
 mod bench;
+#[cfg(target_os = "macos")]
+mod contract;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
+        #[cfg(target_os = "macos")]
+        Some("contract") => contract::run(&args[1..]),
+        #[cfg(not(target_os = "macos"))]
+        Some("contract") => Err(std::io::Error::other(
+            "contract is macOS-only for now; Linux contract checks are pending",
+        )),
         Some("test-safety") if args.len() == 1 => xtask::safety::run_suite(),
         Some("safety-launch") => xtask::safety::launch(&args[1..]),
         Some("safety-helper") => xtask::safety::helper(&args[1..]),
