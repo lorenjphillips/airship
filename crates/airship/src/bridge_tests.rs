@@ -196,6 +196,7 @@ async fn make(home: &Path, host: &str) -> TestResult<Arc<Service>> {
         maintenance: std::sync::atomic::AtomicBool::new(false),
         maintenance_owner: false,
         identity_maintenance: std::sync::atomic::AtomicBool::new(false),
+        upgrade_maintenance: std::sync::atomic::AtomicBool::new(false),
         config_retry: std::sync::atomic::AtomicBool::new(false),
         uninstall: std::sync::Mutex::new(None),
     }))
