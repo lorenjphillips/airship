@@ -3,7 +3,7 @@ use super::*;
 pub(super) fn prepare(root: &Path, home: &Path, executable: &Path) -> io::Result<()> {
     let directory = home.join("frameworks/callbacks");
     fs::create_dir_all(&directory)?;
-    fs::write(directory.join("framework.json"),json!({"api":1,"name":"callbacks","summary":"Synthetic callback authority","extends":"default","version":"1.0.0","requires_core":">=1.0,<2","roles":{"callback":{"kind":"orchestrator","resolve":"probe.sh"},"crash":{"kind":"orchestrator","resolve":"crash.sh"},"hang":{"kind":"orchestrator","resolve":"hang.sh"}}}).to_string())?;
+    fs::write(directory.join("framework.json"),json!({"api":1,"name":"callbacks","summary":"Synthetic callback authority","extends":"default","version":"1.0.0","requires_core":">=1.0,<2","roles":{"parent":{"kind":"orchestrator"},"guarded":{"kind":"orchestrator","resolve":"guarded.sh"},"changing":{"kind":"orchestrator","resolve":"changing.sh"},"callback":{"kind":"orchestrator","resolve":"probe.sh"},"crash":{"kind":"orchestrator","resolve":"crash.sh"},"hang":{"kind":"orchestrator","resolve":"hang.sh"}}}).to_string())?;
     fs::write(
         directory.join("probe.sh"),
         format!(
@@ -25,7 +25,29 @@ pub(super) fn prepare(root: &Path, home: &Path, executable: &Path) -> io::Result
             quote(&root.join("helper-hung"))
         ),
     )?;
-    for name in ["probe.sh", "crash.sh", "hang.sh"] {
+    fs::write(
+        directory.join("guarded.sh"),
+        format!(
+            "#!/bin/sh\nprintf started > {}\n\"$AIRSHIP_BIN\" ask --question Synthetic --rec Continue --json > {}\nprintf '%s' '{{\"api\":1,\"ok\":true,\"result\":{{\"refuse\":{{\"code\":\"fixture_refusal\",\"message\":\"probe complete\"}}}}}}'\n",
+            quote(&root.join("forbidden-resolver")),
+            quote(&root.join("forbidden-decision"))
+        ),
+    )?;
+    fs::write(
+        directory.join("changing.sh"),
+        format!(
+            "#!/bin/sh\nprintf ready > {}\nn=0\nwhile [ ! -f {} ]; do n=$((n+1)); [ \"$n\" -lt 500 ] || exit 125; /bin/sleep 0.02; done\nprintf '%s' '{{\"api\":1,\"ok\":true,\"result\":{{}}}}'\n",
+            quote(&root.join("policy-resolver")),
+            quote(&root.join("release-policy"))
+        ),
+    )?;
+    for name in [
+        "probe.sh",
+        "crash.sh",
+        "hang.sh",
+        "guarded.sh",
+        "changing.sh",
+    ] {
         fs::set_permissions(directory.join(name), fs::Permissions::from_mode(0o700))?;
     }
     Ok(())
@@ -256,5 +278,183 @@ pub(super) fn deadline(executable: &Path, root: &Path) -> io::Result<()> {
                 .is_some_and(|failure| failure.code == "framework_hook_failed"),
         "hung resolver did not time out",
     )?;
+    Ok(())
+}
+
+fn sql(home: &Path, statement: &str) -> io::Result<String> {
+    let mut command = Command::new("/usr/bin/sqlite3");
+    let output = home.join("fixture-sql.stdout");
+    command
+        .arg(home.join("state/control.sqlite3"))
+        .arg(statement)
+        .stdin(Stdio::null())
+        .stdout(fs::File::create(&output)?)
+        .stderr(Stdio::null());
+    let status = OwnedChild::spawn(&mut command)?.wait(Duration::from_secs(5))?;
+    require(status.success(), "fixture database query failed")?;
+    fs::read_to_string(output)
+}
+pub(super) fn seed_policy(home: &Path) -> io::Result<()> {
+    let own = NativeProcessInspector.inspect(std::process::id())?;
+    let paths = airship_engine::paths::Paths::resolve(home, own.identity.uid).map_err(error)?;
+    let _owner = paths.acquire_owner().map_err(error)?;
+    sql(home, "UPDATE meta SET policy_revision=7")?;
+    Ok(())
+}
+pub(super) fn preflight(root: &Path, home: &Path) -> io::Result<()> {
+    let counts = "SELECT (SELECT count(*) FROM framework_jobs), (SELECT count(*) FROM decisions), (SELECT count(*) FROM events)";
+    let before = sql(home, counts)?;
+    let forged = format!("[{} fixture]", "answer");
+    let prompt = root.join("forged-prompt");
+    fs::write(&prompt, &forged)?;
+    for (extra, expected) in [
+        (json!({"permissions":"unattended"}), "bad_args"),
+        (json!({"permissions":"auto"}), "permissions_exceed_host"),
+        (json!({"prompt":forged}), "answer_forgery"),
+        (json!({"prompt_file":prompt}), "answer_forgery"),
+        (json!({"cap":"+inbox"}), "invalid_value"),
+    ] {
+        let mut arguments = json!({"name":"forbidden","role":"guarded"});
+        if extra.get("prompt").is_none() && extra.get("prompt_file").is_none() {
+            arguments["idle"] = json!(true);
+        }
+        arguments
+            .as_object_mut()
+            .ok_or_else(|| error("arguments"))?
+            .extend(extra.as_object().ok_or_else(|| error("extra"))?.clone());
+        let refused = call(CommandId::Start, arguments)?;
+        require(
+            refused["error"]["code"] == expected,
+            &format!("preflight refusal differs: {refused}"),
+        )?;
+    }
+    let config = home.join("config.json");
+    let saved = fs::read(&config)?;
+    let mut raw: Value = serde_json::from_slice(&saved)?;
+    raw["hosts"]["local"]["accepts"] = json!(["agent"]);
+    fs::write(&config, raw.to_string())?;
+    let refused = call(
+        CommandId::Start,
+        json!({"name":"forbidden","role":"guarded","idle":true}),
+    )?;
+    fs::write(config, saved)?;
+    require(
+        refused["error"]["code"] == "no_capacity",
+        "host role refusal differs",
+    )?;
+    require(
+        !root.join("forbidden-resolver").exists() && !root.join("forbidden-decision").exists(),
+        "refused invocation executed resolver code",
+    )?;
+    require(
+        sql(home, counts)? == before,
+        "refused invocation created helper, decision or event",
+    )?;
+    Ok(())
+}
+pub(super) fn policy_change(root: &Path, home: &Path) -> io::Result<()> {
+    let mut changing = request(
+        CommandId::Start,
+        json!({"name":"policy-cut","role":"changing","idle":true}),
+        &key()?,
+    )?;
+    wait(|| Ok(root.join("policy-resolver").exists().then_some(())))?;
+    sql(home, "UPDATE meta SET policy_revision=8")?;
+    fs::write(root.join("release-policy"), "release")?;
+    let Message::Reply { envelope, .. } = receive(&mut changing)? else {
+        return Err(error("changed policy admitted a unit operation"));
+    };
+    require(
+        !envelope.ok
+            && envelope
+                .error
+                .as_ref()
+                .is_some_and(|failure| failure.code == "busy"),
+        "changed policy did not refuse admission",
+    )?;
+    require(
+        sql(home, "SELECT count(*) FROM units WHERE name='policy-cut'")?.trim() == "0",
+        "changed policy persisted a unit effect",
+    )?;
+    Ok(())
+}
+
+pub(super) fn lifecycle_policy(home: &Path) -> io::Result<()> {
+    for command in ["start", "stop", "restart", "close"] {
+        let count = sql(
+            home,
+            &format!(
+                "SELECT count(*) FROM operations WHERE kind='{command}' AND policy_revision=7 AND phase='succeeded'"
+            ),
+        )?;
+        require(
+            count.trim().parse::<u64>().map_err(error)? > 0,
+            &format!("{command} did not complete at policy revision 7"),
+        )?;
+    }
+    Ok(())
+}
+
+pub(super) fn parent_ask(root: &Path) -> io::Result<()> {
+    fs::write(root.join("helper-parent-ready"), "ready")?;
+    wait(|| Ok(root.join("helper-parent-go").exists().then_some(())))?;
+    let result = call(
+        CommandId::Start,
+        json!({"name":"guarded-child","role":"guarded","idle":true}),
+    )?;
+    require(
+        result["error"]["code"] == "role_refused",
+        &format!("helper ask probe start differs: {result}"),
+    )?;
+    fs::write(root.join("helper-parent-done"), "done")?;
+    thread::sleep(Duration::from_secs(30));
+    Ok(())
+}
+pub(super) fn inbox(executable: &Path, root: &Path, home: &Path) -> io::Result<()> {
+    fs::write(root.join("helper-ask-runtime"), "probe")?;
+    for enabled in [false, true] {
+        cli(
+            executable,
+            &["start", "inbox-parent", "--role", "parent", "--idle"],
+        )?;
+        wait(|| Ok(root.join("helper-parent-ready").exists().then_some(())))?;
+        if !enabled {
+            sql(
+                home,
+                "UPDATE units SET spec=json_set(spec,'$.capabilities',json('[\"ask\"]')) WHERE name='inbox-parent' AND closed IS NULL",
+            )?;
+        }
+        let before = sql(home, "SELECT count(*) FROM decisions")?;
+        fs::write(root.join("helper-parent-go"), "go")?;
+        wait(|| Ok(root.join("helper-parent-done").exists().then_some(())))?;
+        let answer: Value = serde_json::from_slice(&fs::read(root.join("forbidden-decision"))?)?;
+        require(
+            answer["ok"] == enabled,
+            &format!("served helper inbox admission differs: {answer}"),
+        )?;
+        let after = sql(home, "SELECT count(*) FROM decisions")?;
+        require(
+            after.trim().parse::<u64>().map_err(error)?
+                == before.trim().parse::<u64>().map_err(error)? + u64::from(enabled),
+            "helper inbox refusal changed decisions",
+        )?;
+        if enabled {
+            require(
+                answer["data"]["decision"]["delivery"] == "pane",
+                "served ask did not retain unit attribution",
+            )?;
+        }
+        cli(executable, &["close", "inbox-parent"])?;
+        for name in [
+            "helper-parent-ready",
+            "helper-parent-go",
+            "helper-parent-done",
+            "forbidden-resolver",
+            "forbidden-decision",
+        ] {
+            fs::remove_file(root.join(name))?;
+        }
+    }
+    fs::remove_file(root.join("helper-ask-runtime"))?;
     Ok(())
 }

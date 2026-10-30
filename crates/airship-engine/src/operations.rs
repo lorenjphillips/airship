@@ -200,10 +200,9 @@ pub fn authorize_callback<'a>(
             let restrictions = caller.restrictions();
             if restrictions.oneshot
                 || restrictions.read_only
-                || restrictions
-                    .capabilities
-                    .as_ref()
-                    .is_some_and(|caps| !caps.contains("ask"))
+                || restrictions.capabilities.as_ref().is_some_and(|caps| {
+                    !caps.contains("ask") || (scope.served.is_some() && !caps.contains("inbox"))
+                })
                 || invocation
                     .arguments
                     .get("as_")

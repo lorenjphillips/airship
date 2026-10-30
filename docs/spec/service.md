@@ -92,7 +92,9 @@ Helper callbacks never invoke operator-only commands, permission/provider/config
 underscore helpers, moves, start, or stop of other units. Their allowed list is exhaustive; they
 cannot start/stop even their served unit through an omitted operation. A queued send cannot skip
 normal forgery/capability/attachment/queue checks. Ask attribution does not let a helper bypass
-its served unit's oneshot/inbox/ask-cap restrictions or change the immutable parent.
+its served unit's oneshot/inbox/ask-cap restrictions or change the immutable parent. Decision
+admission rereads the served unit's current specification and requires both inbox and ask
+capabilities alongside the oneshot restriction.
 
 Service dispatch persists a helper job intent, starts an owned child behind a release barrier,
 and waits for that shell's readiness acknowledgement before sampling its native identity. The
@@ -309,7 +311,13 @@ capacity; new rows cannot exceed the hard cap. The separate 1,024 nonterminal ad
 still applies. Clock rollback/restart tests must cover expiry and tombstone pruning together.
 
 Unit admission first looks up the request key, principal and canonical typed payload before
-resolving mutable files, configuration or adapters. Begin persists the resolved launch input and
+resolving mutable files, configuration or adapters. Before executable role resolution or helper
+job creation, enforce caller read-only restrictions, host role acceptance, host permission ceiling,
+reserved-answer prompt checks and requested capability rules. Resolver-dependent fields still
+require validation after resolution. Retain the verified policy revision through resolution and
+rebuild Begin authorization at that revision after caller revalidation; compare it again inside
+the admission transaction. A policy change during resolution refuses before a unit effect.
+Begin persists the resolved launch input and
 a concrete lifecycle job atomically with the operation and event. Its accepted phase permits no
 effect. After writing Accepted to the client connection, the service commits ready, then runs
 the job independently of that connection. Recovery resumes ready/prepared jobs, re-verifies

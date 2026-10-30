@@ -320,6 +320,28 @@ fn hook_cases() -> std::result::Result<(), Box<dyn std::error::Error>> {
         Duration::from_secs(1),
     )
     .map_err(|failure| format!("{:?}", failure))?;
+    write("exec 0<&-\nprintf '%s' '{\"api\":1,\"ok\":true,\"result\":{\"unread\":true}}'")?;
+    let unread = json!({"api":1,"input":{"large":"x".repeat(768 * 1024)}});
+    let reply = dispatch(
+        &entry,
+        "describe",
+        &unread,
+        &context,
+        Duration::from_secs(2),
+    )
+    .map_err(|failure| failure.failure)?;
+    assert_eq!(reply.response["result"]["unread"], true);
+    write("exec 0<&-\nexit 7")?;
+    assert!(
+        dispatch(
+            &entry,
+            "describe",
+            &unread,
+            &context,
+            Duration::from_secs(2)
+        )
+        .is_err()
+    );
     for script in [
         "printf 'crashed\\n' >&2; exit 1",
         "printf 'garbage'",

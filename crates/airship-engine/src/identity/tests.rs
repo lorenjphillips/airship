@@ -1025,6 +1025,10 @@ fn helper_scope_is_kernel_bound_and_exhaustive() -> Result<(), Box<dyn std::erro
             ..Default::default()
         },
         Restrictions {
+            capabilities: Some(["ask".into()].into()),
+            ..Default::default()
+        },
+        Restrictions {
             capabilities: Some(["inbox".into()].into()),
             ..Default::default()
         },

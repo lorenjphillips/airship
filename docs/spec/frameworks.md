@@ -405,7 +405,9 @@ Every resolved entry carries provenance (`"$from": "default@1.0.0"`), shown by
   back into the CLI has restricted helper/job authority, cannot impersonate a unit and cannot gain operator authority. The service records helper process roots; cleared identity environment is not authority. No DB transaction or unit claim is held while awaiting hooks, so synchronous read/ask callbacks cannot deadlock the original request. Ask is attributed to the served unit (preserving caps/ask restrictions), or to the framework label for a unit-less job; see the table below.
 - stdout: exactly one JSON object, ≤ 1 MB. stderr is appended to
   `$AIRSHIP_HOME/logs/framework.log`; its last 20 lines go into error details.
-- Success is exit 0 with `"ok": true`. Anything else is failure (§6.5).
+- Success is exit 0 with `"ok": true`. A hook may close stdin before consuming the complete request;
+  a broken pipe from the request writer does not fail an otherwise successful response. Other
+  write failures, deadlines, cancellation and unsuccessful exits retain their failure behavior (§6.5).
 - `"dry_run": true` means no side effects; `validate --deep` relies on it.
 
 #### Callback and runner authority

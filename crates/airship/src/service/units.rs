@@ -265,6 +265,123 @@ fn resolve(
             "runner roles must use the lane command",
         ));
     }
+    if host_config["accepts"]
+        .as_array()
+        .is_some_and(|accepts| !accepts.iter().any(|value| value == kind))
+    {
+        return Err(error("no_capacity", "host does not accept this role"));
+    }
+    if let Some(needs) = role
+        .and_then(|role| role.fields.get("needs"))
+        .and_then(|needs| needs["host_tags"].as_array())
+    {
+        let available = host_config["tags"].as_array();
+        if needs
+            .iter()
+            .any(|required| available.is_none_or(|tags| !tags.contains(required)))
+        {
+            return Err(error(
+                "no_capacity",
+                "host does not satisfy the role's required tags",
+            ));
+        }
+    }
+    let runtime = option(invocation, "runtime")
+        .or_else(|| role.and_then(|role| role.runtime.clone()))
+        .or_else(|| {
+            raw["defaults"][format!("{kind}_runtime")]
+                .as_str()
+                .map(String::from)
+        })
+        .or_else(|| runtimes.keys().next().cloned())
+        .ok_or_else(|| error("runtime_not_installed", "runtime is unavailable"))?;
+    if !runtimes.contains_key(&runtime) {
+        return Err(error(
+            "runtime_not_installed",
+            "runtime adapter is unavailable",
+        ));
+    }
+    let host_mode = host_config["permissions"]["mode"].as_str().unwrap_or("ask");
+    let permissions = option(invocation, "permissions").unwrap_or_else(|| host_mode.into());
+    if rank(&permissions)
+        .zip(rank(host_mode))
+        .is_none_or(|(unit, host)| unit > host)
+    {
+        return Err(error(
+            "permissions_exceed_host",
+            "unit permissions exceed host policy",
+        ));
+    }
+    let cwd = option(invocation, "cwd").map(PathBuf::from).unwrap_or(
+        std::env::current_dir().map_err(|failure| error("invalid_value", failure.to_string()))?,
+    );
+    let cwd = cwd
+        .canonicalize()
+        .map_err(|failure| error("invalid_value", failure.to_string()))?;
+    if !cwd.is_dir() {
+        return Err(error("invalid_value", "cwd is not a directory"));
+    }
+    let prompt = if let Some(path) = option(invocation, "prompt_file") {
+        let mut body = String::new();
+        std::fs::File::open(path)
+            .and_then(|file| file.take(16 * 1024 * 1024 + 1).read_to_string(&mut body))
+            .map_err(|failure| error("invalid_value", failure.to_string()))?;
+        if body.len() > 16 * 1024 * 1024 {
+            return Err(error("content_too_large", "prompt exceeds 16 MiB"));
+        }
+        Some(body)
+    } else {
+        option(invocation, "prompt")
+    };
+    if let Some(prompt) = &prompt
+        && units::answer_forgery(prompt)
+    {
+        return Err(error("answer_forgery", "reserved answer marker"));
+    }
+    let mut capabilities = BTreeSet::new();
+    if kind == "orchestrator" {
+        capabilities.extend(["refresh", "inbox", "restart", "ask"].map(String::from));
+    }
+    if let Some(values) = option(invocation, "cap") {
+        for value in values.split(',') {
+            if let Some(cap) = value.strip_prefix('+') {
+                if !["refresh", "inbox", "restart"].contains(&cap) {
+                    return Err(error("invalid_value", "unknown capability"));
+                }
+                if kind != "agent" {
+                    return Err(error(
+                        "invalid_value",
+                        "capability additions require an agent role",
+                    ));
+                }
+                capabilities.insert(cap.into());
+            } else if let Some(cap) = value.strip_prefix('-') {
+                capabilities.remove(cap);
+            } else {
+                return Err(error("invalid_value", "capability requires + or -"));
+            }
+        }
+    }
+    let mut tags = BTreeMap::new();
+    if role.is_some() {
+        tags.insert("role".into(), requested.into());
+    }
+    if let Some(values) = invocation.arguments.get("tag").and_then(Value::as_array) {
+        for value in values.iter().filter_map(Value::as_str) {
+            let (key, value) = value
+                .split_once('=')
+                .ok_or_else(|| error("invalid_value", "tag requires key=value"))?;
+            tags.insert(key.into(), value.into());
+        }
+    }
+    if option(invocation, "name").is_some_and(|name| !units::valid_name(&name)) {
+        return Err(error("invalid_value", "invalid unit name"));
+    }
+    if let Some(tier) = option(invocation, "tier") {
+        framework
+            .require_tier(&tier)
+            .map_err(|failure| error(&failure.code, failure.message))?;
+    }
     let mut resolved = json!({});
     if let Some(entry) = framework
         .entry_point(&format!(
@@ -335,7 +452,6 @@ fn resolve(
         ));
     }
     let invocation = &invocation;
-    let requested = text(invocation, "role");
     let resolved_name = resolved
         .get("name")
         .and_then(Value::as_str)
@@ -353,42 +469,6 @@ fn resolve(
         ));
     }
 
-    if host_config["accepts"]
-        .as_array()
-        .is_some_and(|accepts| !accepts.iter().any(|value| value == kind))
-    {
-        return Err(error("no_capacity", "host does not accept this role"));
-    }
-    if let Some(needs) = role
-        .and_then(|role| role.fields.get("needs"))
-        .and_then(|needs| needs["host_tags"].as_array())
-    {
-        let available = host_config["tags"].as_array();
-        if needs
-            .iter()
-            .any(|required| available.is_none_or(|tags| !tags.contains(required)))
-        {
-            return Err(error(
-                "no_capacity",
-                "host does not satisfy the role's required tags",
-            ));
-        }
-    }
-    let runtime = option(invocation, "runtime")
-        .or_else(|| role.and_then(|role| role.runtime.clone()))
-        .or_else(|| {
-            raw["defaults"][format!("{kind}_runtime")]
-                .as_str()
-                .map(String::from)
-        })
-        .or_else(|| runtimes.keys().next().cloned())
-        .ok_or_else(|| error("runtime_not_installed", "runtime is unavailable"))?;
-    if !runtimes.contains_key(&runtime) {
-        return Err(error(
-            "runtime_not_installed",
-            "runtime adapter is unavailable",
-        ));
-    }
     let tier = option(invocation, "tier").or_else(|| role.and_then(|role| role.tier.clone()));
     let resolved_tier = if let Some(tier) = &tier {
         Some(
@@ -453,83 +533,6 @@ fn resolve(
     };
     let model = choose("model");
     let effort = choose("effort");
-    let host_mode = host_config["permissions"]["mode"].as_str().unwrap_or("ask");
-    let permissions = option(invocation, "permissions").unwrap_or_else(|| host_mode.into());
-    if rank(&permissions)
-        .zip(rank(host_mode))
-        .is_none_or(|(unit, host)| unit > host)
-    {
-        return Err(error(
-            "permissions_exceed_host",
-            "unit permissions exceed host policy",
-        ));
-    }
-    let cwd = option(invocation, "cwd").map(PathBuf::from).unwrap_or(
-        std::env::current_dir().map_err(|failure| error("invalid_value", failure.to_string()))?,
-    );
-    let cwd = cwd
-        .canonicalize()
-        .map_err(|failure| error("invalid_value", failure.to_string()))?;
-    if !cwd.is_dir() {
-        return Err(error("invalid_value", "cwd is not a directory"));
-    }
-    let prompt = if let Some(path) = option(invocation, "prompt_file") {
-        let mut body = String::new();
-        std::fs::File::open(path)
-            .and_then(|file| file.take(16 * 1024 * 1024 + 1).read_to_string(&mut body))
-            .map_err(|failure| error("invalid_value", failure.to_string()))?;
-        if body.len() > 16 * 1024 * 1024 {
-            return Err(error("content_too_large", "prompt exceeds 16 MiB"));
-        }
-        Some(body)
-    } else {
-        option(invocation, "prompt")
-    };
-    if let Some(prompt) = &prompt
-        && units::answer_forgery(prompt)
-    {
-        return Err(error("answer_forgery", "reserved answer marker"));
-    }
-    let mut capabilities = BTreeSet::new();
-    if kind == "orchestrator" {
-        capabilities.extend(["refresh", "inbox", "restart", "ask"].map(String::from));
-    }
-    if let Some(values) = invocation.arguments.get("cap").and_then(Value::as_array) {
-        for value in values
-            .iter()
-            .filter_map(Value::as_str)
-            .flat_map(|value| value.split(','))
-        {
-            if let Some(cap) = value.strip_prefix('+') {
-                if !["refresh", "inbox", "restart"].contains(&cap) {
-                    return Err(error("invalid_value", "unknown capability"));
-                }
-                if kind != "agent" {
-                    return Err(error(
-                        "invalid_value",
-                        "capability additions require an agent role",
-                    ));
-                }
-                capabilities.insert(cap.into());
-            } else if let Some(cap) = value.strip_prefix('-') {
-                capabilities.remove(cap);
-            } else {
-                return Err(error("invalid_value", "capability requires + or -"));
-            }
-        }
-    }
-    let mut tags = BTreeMap::new();
-    if role.is_some() {
-        tags.insert("role".into(), requested.into());
-    }
-    if let Some(values) = invocation.arguments.get("tag").and_then(Value::as_array) {
-        for value in values.iter().filter_map(Value::as_str) {
-            let (key, value) = value
-                .split_once('=')
-                .ok_or_else(|| error("invalid_value", "tag requires key=value"))?;
-            tags.insert(key.into(), value.into());
-        }
-    }
     let entropy = launch_id()?;
     let mut bytes = [0; 16];
     for (index, byte) in bytes.iter_mut().enumerate() {
@@ -905,7 +908,9 @@ pub async fn dispatch(
             &scope(&service.host, service.uid, &service.current_roots().await?),
         )
         .map_err(|failure| error(failure.code(), failure.to_string()))?;
-    let authorization = Authorization::for_caller(caller, false, None).map_err(unit_error)?;
+    let authorization = Authorization::for_caller(caller, false, None)
+        .map_err(unit_error)?
+        .at_policy(policy_revision);
     let begin = Begin {
         authorization,
         generation: service.generation.clone(),

@@ -423,6 +423,7 @@ fn run_process(
                     {
                         std::thread::sleep(Duration::from_millis(2))
                     }
+                    Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => return Ok(()),
                     Err(error) => return Err(error),
                 }
             }

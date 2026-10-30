@@ -403,10 +403,9 @@ pub(crate) fn check_decision(
     let root: LaunchRoot = serde_json::from_str(&root)?;
     if root.oneshot
         || root.read_only
-        || root
-            .capabilities
-            .as_ref()
-            .is_some_and(|caps| !caps.contains("ask"))
+        || root.capabilities.as_ref().is_some_and(|caps| {
+            !caps.contains("ask") || (scope.served.is_some() && !caps.contains("inbox"))
+        })
     {
         return Err(Error::Refused);
     }
@@ -417,7 +416,10 @@ pub(crate) fn check_decision(
                     row.get(0)
                 })?;
             let spec: crate::units::Spec = serde_json::from_str(&spec)?;
-            if spec.oneshot || !spec.capabilities.contains("ask") {
+            if spec.oneshot
+                || !spec.capabilities.contains("ask")
+                || !spec.capabilities.contains("inbox")
+            {
                 return Err(Error::Refused);
             }
         }

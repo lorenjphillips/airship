@@ -281,3 +281,74 @@ fn admission_rejects_expired_keys_and_helper_decisions_cannot_reattribute() -> R
     assert!(check_decision(&connection, &auth, &asker, 1003).is_err());
     Ok(())
 }
+
+#[test]
+fn served_helper_ask_requires_current_inbox_and_ask_capabilities() -> Result<()> {
+    use crate::{
+        decisions::Asker,
+        identity::ServedUnit,
+        operations::{Authorization, InspectionScope},
+    };
+    let mut connection = database()?;
+    let mut spec: crate::units::Spec = serde_json::from_value(serde_json::json!({
+        "role":"orchestrator","runtime":"fixture","cwd":"/fixture","tier":null,
+        "weight":null,"model":null,"effort":null,"permissions":"ask","framework":"fixture",
+        "parent":null,"tags":{},"capabilities":["ask","inbox"],"oneshot":false,
+        "launch":{"unit":"served","cwd":"/fixture","unit_dir":"/fixture/unit","mode":"tui",
+            "model":null,"effort":null,"permission":"ask","allow":[],"brief":null,
+            "prompt":null,"session_id":"fixture-session","resume_id":null,"skills_dir":null,
+            "extra_dirs":[],"env":{}}
+    }))?;
+    connection.execute("INSERT INTO units VALUES('served','served','local',?1,'launch',NULL,NULL,'running',NULL,1,1000,NULL,'operation')",[serde_json::to_string(&spec)?])?;
+    let mut intent = intent("served-job", "role.resolve");
+    intent.scope.served = Some(ServedUnit {
+        unit_id: "served".into(),
+        launch_id: "launch".into(),
+        parent: None,
+    });
+    apply(&mut connection, Request::Begin(intent), 1000)?;
+    let mut root = root();
+    root.capabilities = Some(["ask".into(), "inbox".into()].into());
+    apply(
+        &mut connection,
+        Request::Bind {
+            job: "served-job".into(),
+            root: root.clone(),
+        },
+        1001,
+    )?;
+    let authorization = Authorization {
+        principal_key: "helper:served-job".into(),
+        asker_key: "unit:served".into(),
+        policy_revision: 7,
+        inspect: InspectionScope::Unverified,
+    };
+    let asker = Asker::Unit {
+        unit: "served".into(),
+    };
+    check_decision(&connection, &authorization, &asker, 1001)?;
+    for (oneshot, capabilities) in [
+        (false, ["ask"].as_slice()),
+        (false, ["inbox"].as_slice()),
+        (true, ["ask", "inbox"].as_slice()),
+        (false, ["ask", "inbox"].as_slice()),
+    ] {
+        spec.oneshot = oneshot;
+        spec.capabilities = capabilities.iter().map(|cap| String::from(*cap)).collect();
+        connection.execute(
+            "UPDATE units SET spec=?1 WHERE id='served'",
+            [serde_json::to_string(&spec)?],
+        )?;
+        assert_eq!(
+            check_decision(&connection, &authorization, &asker, 1002).is_ok(),
+            !oneshot && capabilities.contains(&"ask") && capabilities.contains(&"inbox")
+        );
+    }
+    root.capabilities = Some(["ask".into()].into());
+    connection.execute(
+        "UPDATE framework_jobs SET root=?1 WHERE id='served-job'",
+        [serde_json::to_string(&root)?],
+    )?;
+    assert!(check_decision(&connection, &authorization, &asker, 1003).is_err());
+    Ok(())
+}

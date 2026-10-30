@@ -200,9 +200,16 @@ pub fn run_suite() -> io::Result<()> {
         "/usr/bin/env".into(),
         "/bin/sleep".into(),
         "/bin/cat".into(),
+        "/usr/bin/sqlite3".into(),
     ])?;
     callbacks::prepare(fixture.root(), &fixture.root().join("home/.airship"), &exe)?;
-    for name in ["probe.sh", "crash.sh", "hang.sh"] {
+    for name in [
+        "probe.sh",
+        "crash.sh",
+        "hang.sh",
+        "guarded.sh",
+        "changing.sh",
+    ] {
         fixture.allow_fixture_executable(
             &fixture
                 .root()
@@ -214,7 +221,10 @@ pub fn run_suite() -> io::Result<()> {
     fs::write(
         &shim,
         format!(
-            "#!/bin/sh\nif [ -f {} ]; then exec {} units-scenario --orphan-runtime {}; fi\nif [ -f {} ]; then AIRSHIP_TEST_CLIENT={} exec {} units-scenario --authority-probe {}; fi\nexec {} --scenario {} \"$@\"\n",
+            "#!/bin/sh\nif [ -f {} ]; then exec {} units-scenario --helper-parent-ask {}; fi\nif [ -f {} ]; then exec {} units-scenario --orphan-runtime {}; fi\nif [ -f {} ]; then AIRSHIP_TEST_CLIENT={} exec {} units-scenario --authority-probe {}; fi\nexec {} --scenario {} \"$@\"\n",
+            quote(&fixture.root().join("helper-ask-runtime")),
+            quote(&exe),
+            quote(fixture.root()),
             quote(&fixture.root().join("orphan-runtime")),
             quote(&exe),
             quote(fixture.root()),
@@ -371,6 +381,11 @@ fn service(executable: &Path, root: &Path) -> io::Result<OwnedChild> {
     Ok(child)
 }
 pub fn scenario(args: &[String]) -> io::Result<()> {
+    if args.first().map(String::as_str) == Some("--helper-parent-ask") {
+        return callbacks::parent_ask(Path::new(
+            args.get(1).ok_or_else(|| error("helper parent root"))?,
+        ));
+    }
     if args.first().map(String::as_str) == Some("--callback-probe") {
         return callbacks::probe(Path::new(
             args.get(1).ok_or_else(|| error("callback root"))?,
@@ -492,6 +507,14 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
         .managed(Hosting::Unregistered);
     callbacks::prepare(root, &airship_home, &std::env::current_exe()?)?;
     let mut daemon = service(&airship, root)?;
+    cli(&airship, &["service", "stop", "--operator"])?;
+    require(
+        daemon.wait(Duration::from_secs(10))?.success(),
+        "fixture service stop failed",
+    )?;
+    callbacks::seed_policy(&airship_home)?;
+    daemon = service(&airship, root)?;
+    callbacks::preflight(root, &airship_home)?;
     callbacks::deadline(&airship, root)?;
     fs::write(root.join("pause-spawn"), "hold")?;
     let prompt = home.join("prompt.txt");
@@ -711,6 +734,9 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
             .is_some_and(|records| records.len() == 2),
         "history rows were lost",
     )?;
+    callbacks::lifecycle_policy(&airship_home)?;
+    callbacks::policy_change(root, &airship_home)?;
+    callbacks::inbox(&airship, root, &airship_home)?;
     fs::write(root.join("pause-spawn"), "hold")?;
     let mut receipt_rpc = request(
         CommandId::Start,
