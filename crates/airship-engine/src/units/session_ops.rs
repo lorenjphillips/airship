@@ -14,6 +14,12 @@ pub struct State {
     pub in_place: bool,
     pub origin: Option<String>,
     pub refresh: Option<String>,
+    #[serde(default)]
+    pub exited_seen: Option<u64>,
+    #[serde(default)]
+    pub restart_times: Vec<u64>,
+    #[serde(default)]
+    pub restart_launch: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -40,8 +46,17 @@ pub struct Mutation {
 #[derive(Clone, Debug)]
 pub enum Request {
     Read(String),
+    Health {
+        unit: String,
+        launch: String,
+        revision: u64,
+        state: State,
+    },
     Mutate(Box<Mutation>),
-    Finish { operation: String, result: Value },
+    Finish {
+        operation: String,
+        result: Value,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -63,6 +78,9 @@ impl Request {
     pub(super) fn bytes(&self) -> Result<usize> {
         Ok(match self {
             Self::Read(unit) => unit.len(),
+            Self::Health { unit, state, .. } => {
+                unit.len() + serde_json::to_vec(state)?.len() + 4096
+            }
             Self::Mutate(mutation) => {
                 serde_json::to_vec(&mutation.payload)?.len()
                     + serde_json::to_vec(&mutation.action)?.len()
@@ -157,6 +175,25 @@ pub(super) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
     }
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let reply = match request {
+        Request::Health {
+            unit,
+            launch,
+            revision,
+            state: next,
+        } => {
+            super::move_hooks::require_available(&transaction, &unit)?;
+            let valid: bool=transaction.query_row("SELECT EXISTS(SELECT 1 FROM units WHERE id=?1 AND launch_id=?2 AND revision=?3 AND closed IS NULL)",params![unit,launch,db(revision)?],|row|row.get(0))?;
+            if !valid {
+                return Err(Error::RevisionChanged);
+            }
+            let mut saved = state(&transaction, &unit)?;
+            saved.exited_seen = next.exited_seen;
+            saved.restart_times = next.restart_times;
+            saved.restart_launch = next.restart_launch;
+            transaction.execute("INSERT INTO unit_session_state VALUES(?1,?2) ON CONFLICT(unit) DO UPDATE SET payload=excluded.payload",params![unit,serde_json::to_string(&saved)?])?;
+            changed(&transaction, &unit, now)?;
+            Reply::State(saved)
+        }
         Request::Mutate(mutation) => {
             let payload = serde_json::to_vec(&(
                 &mutation.command,
@@ -192,6 +229,7 @@ pub(super) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
             if payload.len() > 1024 * 1024 {
                 return Err(Error::StoreBusy);
             }
+            let mut prior_phase = None;
             if let Some(id) = &mutation.unit {
                 let unit = super::store::snapshot(&transaction)?
                     .units
@@ -204,6 +242,7 @@ pub(super) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
                 {
                     return Err(Error::RevisionChanged);
                 }
+                prior_phase = Some(unit.phase.clone());
                 let pending: bool = transaction.query_row("SELECT EXISTS(SELECT 1 FROM unit_session_intents i JOIN operations o ON o.id=i.operation WHERE i.unit=?1 AND o.phase<>'succeeded')", [id], |row| row.get(0))?;
                 if pending {
                     return Err(Error::InvalidRequest("session_outcome_unknown"));
@@ -267,9 +306,14 @@ pub(super) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
                     params![
                         operation,
                         mutation.unit,
-                        db(mutation.revision)?,
-                        serde_json::to_string(&mutation.action)?
+                        db(mutation.revision.saturating_add(1))?,
+                        serde_json::json!({"action":mutation.action,"phase":prior_phase})
+                            .to_string()
                     ],
+                )?;
+                transaction.execute(
+                    "UPDATE units SET phase='session_intent',revision=revision+1 WHERE id=?1",
+                    [mutation.unit.as_deref().ok_or(Error::NotFound)?],
                 )?;
                 Reply::Intent(operation)
             }
@@ -284,12 +328,15 @@ pub(super) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
             if revision != current {
                 return Err(Error::RevisionChanged);
             }
-            apply_action(
-                &transaction,
-                Some(&unit),
-                serde_json::from_str(&action)?,
-                now,
-            )?;
+            let saved: Value = serde_json::from_str(&action)?;
+            let action: Action = serde_json::from_value(saved["action"].clone())?;
+            if !matches!(action, Action::Release) {
+                transaction.execute(
+                    "UPDATE units SET phase=?1 WHERE id=?2",
+                    params![saved["phase"].as_str().ok_or(Error::Closed)?, unit],
+                )?;
+            }
+            apply_action(&transaction, Some(&unit), action, now)?;
             transaction.execute("UPDATE operations SET phase='succeeded',outcome='succeeded',result=?1,updated_at=?2,revision=revision+1 WHERE id=?3", params![serde_json::json!({"command":command,"result":result}).to_string(),db(now)?,operation])?;
             Reply::Complete { operation, result }
         }

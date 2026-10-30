@@ -280,6 +280,7 @@ pub async fn run(home: &Path, config: &Config, dry_run: bool) -> Result<Value, E
     let periodic_service = service.clone();
     let mut periodic_stop = service.stop.subscribe();
     let mut periodic = tokio::spawn(async move {
+        let mut last_health = tokio::time::Instant::now();
         loop {
             match race(
                 periodic_stop.changed(),
@@ -317,6 +318,10 @@ pub async fn run(home: &Path, config: &Config, dry_run: bool) -> Result<Value, E
                             crate::redacted::RuntimeFailure::Observation,
                             &failure,
                         );
+                    }
+                    if last_health.elapsed() >= Duration::from_secs(60) {
+                        last_health = tokio::time::Instant::now();
+                        let _ = session_cmds::health(&periodic_service, false, false).await;
                     }
                 }
             }
@@ -1159,6 +1164,7 @@ async fn dispatch_secret(
             | CommandId::Restart
             | CommandId::Close
             | CommandId::Rename
+            | CommandId::Tick
             | CommandId::Reap
             | CommandId::LaneStop
             | CommandId::LaneReap
@@ -1254,6 +1260,7 @@ async fn dispatch_secret(
             | CommandId::Release
             | CommandId::HistoryForget
             | CommandId::HistoryResume
+            | CommandId::Tick
             | CommandId::Reap
             | CommandId::LaneLs
             | CommandId::LaneStop

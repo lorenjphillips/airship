@@ -105,6 +105,17 @@ pub async fn dispatch(
             return reap(service, caller, invocation, key).await;
         }
         CommandId::HistoryResume => return resume(service, caller, invocation, key).await,
+        CommandId::Tick => {
+            return Ok((
+                health(
+                    service,
+                    flag(invocation, "fast"),
+                    invocation.options.get("dry_run") == Some(&Value::Bool(true)),
+                )
+                .await?,
+                None,
+            ));
+        }
         _ => {}
     }
     let context = service
@@ -523,6 +534,7 @@ async fn reap(
             };
             let (_, receipt) = units::dispatch(service, caller, &close, Some(child)).await?;
             if let Some(operation) = receipt.and_then(|receipt| receipt.job) {
+                arm_unit_job(service, &operation).await?;
                 units::run_job(service, &operation).await?;
             }
         }
@@ -533,4 +545,153 @@ async fn reap(
 
 fn session_key(parent: &str, unit: &str) -> String {
     session_ops::child_key(parent, unit)
+}
+
+async fn arm_unit_job(service: &Service, operation: &str) -> Result<(), ErrorRecord> {
+    if units::snapshot(service)
+        .await?
+        .jobs
+        .iter()
+        .any(|job| job.operation == operation && job.phase == "accepted")
+    {
+        engine_units::request(
+            &service.writer,
+            engine_units::Request::JobPhase {
+                operation: operation.into(),
+                from: "accepted".into(),
+                phase: "ready".into(),
+            },
+        )
+        .await
+        .map_err(failure)?;
+    }
+    Ok(())
+}
+
+fn service_caller(service: &Service) -> Result<VerifiedCaller, ErrorRecord> {
+    let current = NativeProcessInspector
+        .inspect(std::process::id())
+        .map_err(|e| error("caller_unverified", e.to_string()))?;
+    identity::verify_local(
+        PeerCredentials {
+            uid: current.identity.uid,
+            gid: current.gid,
+            pid: Some(current.identity.pid),
+        },
+        &NativeProcessInspector,
+        &scope(&service.host, service.uid, &[]),
+    )
+    .map_err(|e| error(e.code(), e.to_string()))
+}
+
+pub(super) async fn health(
+    service: &Service,
+    fast: bool,
+    dry_run: bool,
+) -> Result<Value, ErrorRecord> {
+    if !dry_run {
+        super::observations::poll(service).await?;
+        units::reconcile(service).await?;
+        delivery::reconcile_all(service).await?;
+        delivery::poll(service).await?;
+    }
+    let context = service
+        .units
+        .as_ref()
+        .ok_or_else(|| error("internal", "unit context unavailable"))?;
+    let panes = context
+        .launcher
+        .server
+        .read()
+        .on_blocking_pool(|server| server.panes())
+        .await
+        .map_err(|e| error("internal", e.to_string()))?;
+    let raw = units::raw_config(context.launcher.paths.home())?;
+    let policy = airship_engine::tick::Policy {
+        restart_after: raw["tick"]["restart_after_minutes"]
+            .as_u64()
+            .unwrap_or(30)
+            .saturating_mul(60),
+        max_restarts: raw["tick"]["max_restarts"].as_u64().unwrap_or(3).min(100) as usize,
+        ..Default::default()
+    };
+    let mut actions = Vec::new();
+    for unit in units::snapshot(service)
+        .await?
+        .units
+        .into_iter()
+        .filter(|unit| unit.closed.is_none())
+    {
+        let original = state(service, &unit.id).await?;
+        let mut public = engine_units::public_unit(&unit);
+        super::moves::decorate(service, &unit, &mut public).await?;
+        let moving = !public["move"].is_null()
+            && !matches!(
+                public["move"]["state"].as_str(),
+                Some("done" | "rolled_back")
+            );
+        let dead = unit.phase == "stopped"
+            || !panes.iter().any(|pane| {
+                Some(&pane.id) == unit.pane.as_ref()
+                    && pane.unit == unit.name
+                    && pane.launch == unit.launch_id
+                    && !pane.dead
+            });
+        let (action, next) =
+            airship_engine::tick::plan(&unit, &original, dead, moving, now(), fast, policy);
+        let target = format!("{}:{}", unit.host, unit.name);
+        actions.push(json!({"unit":target,"step":"health","result":action,"dry_run":dry_run}));
+        if dry_run || moving {
+            continue;
+        }
+        if serde_json::to_value(&original).map_err(|e| error("internal", e.to_string()))?
+            != serde_json::to_value(&next).map_err(|e| error("internal", e.to_string()))?
+        {
+            session_ops::request(
+                &service.writer,
+                Request::Health {
+                    unit: unit.id.clone(),
+                    launch: unit.launch_id.clone(),
+                    revision: unit.revision,
+                    state: next.clone(),
+                },
+            )
+            .await
+            .map_err(failure)?;
+        }
+        if action == airship_engine::tick::Action::Restart {
+            let mut caller = service_caller(service)?;
+            let invocation = Invocation {
+                command: CommandId::Restart,
+                arguments: json!({"target":target})
+                    .as_object()
+                    .cloned()
+                    .ok_or_else(|| error("internal", "restart arguments unavailable"))?,
+                options: Default::default(),
+            };
+            let key = RequestKey::generate(now()).map_err(failure)?;
+            let result = units::dispatch(
+                service,
+                &mut caller,
+                &invocation,
+                Some(airship_protocol::ipc::RequestKey {
+                    random: key.random,
+                    issued_at: key.issued_at,
+                }),
+            )
+            .await;
+            match result {
+                Ok((_, Some(receipt))) => {
+                    if let Some(operation) = receipt.job {
+                        arm_unit_job(service, &operation).await?;
+                        units::run_job(service, &operation).await?;
+                    }
+                }
+                Ok(_) => {}
+                Err(error) => actions
+                    .push(json!({"unit":target,"step":"restart","result":"failed","error":error})),
+            }
+        }
+    }
+    Ok(json!({"actions":actions}))
 }

@@ -1,0 +1,135 @@
+use crate::units::{Unit, session_ops::State};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug)]
+pub struct Policy {
+    pub restart_after: u64,
+    pub max_restarts: usize,
+    pub restart_window: u64,
+}
+impl Default for Policy {
+    fn default() -> Self {
+        Self {
+            restart_after: 1800,
+            max_restarts: 3,
+            restart_window: 21600,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Action {
+    Moving,
+    Refreshing,
+    Live,
+    Stopped,
+    Waiting,
+    Giveup,
+    Restart,
+}
+
+pub fn plan(
+    unit: &Unit,
+    state: &State,
+    dead: bool,
+    moving: bool,
+    now: u64,
+    fast: bool,
+    policy: Policy,
+) -> (Action, State) {
+    let mut next = state.clone();
+    if moving {
+        return (Action::Moving, next);
+    }
+    if state
+        .refresh
+        .as_ref()
+        .is_some_and(|phase| !phase.is_empty())
+    {
+        return (Action::Refreshing, next);
+    }
+    if !dead {
+        next.exited_seen = None;
+        if state.restart_launch.as_deref() != Some(unit.launch_id.as_str()) {
+            next.restart_times.clear();
+            next.restart_launch = None;
+        }
+        return (Action::Live, next);
+    }
+    if fast || state.disabled || state.in_place || !unit.spec.capabilities.contains("restart") {
+        return (Action::Stopped, next);
+    }
+    next.restart_times
+        .retain(|time| time.saturating_add(policy.restart_window) > now);
+    if next.restart_times.len() >= policy.max_restarts {
+        return (Action::Giveup, next);
+    }
+    let seen = *next.exited_seen.get_or_insert(now);
+    if now < seen.saturating_add(policy.restart_after) {
+        return (Action::Waiting, next);
+    }
+    if !matches!(unit.phase.as_str(), "live" | "stopped") {
+        return (Action::Waiting, next);
+    }
+    next.restart_times.push(now);
+    next.restart_launch = Some(unit.launch_id.clone());
+    next.exited_seen = None;
+    (Action::Restart, next)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn unit() -> Result<Unit, serde_json::Error> {
+        serde_json::from_value(
+            serde_json::json!({"id":"fixture-unit","name":"fixture","host":"local","spec":{"role":"agent","runtime":"fixture","cwd":"/fixture","tier":null,"weight":null,"model":null,"effort":null,"permissions":"ask","framework":"none","parent":null,"tags":{},"capabilities":["restart"],"oneshot":false,"launch":{"unit":"fixture","cwd":"/fixture","unit_dir":"/fixture/unit","mode":"tui","model":null,"effort":null,"permission":"ask","allow":[],"brief":null,"prompt":null,"session_id":"fixture-session","resume_id":null,"skills_dir":null,"extra_dirs":[],"env":{}}},"launch_id":"fixture-launch","session_id":"fixture-session","pane":"%1","phase":"live","diagnostic":null,"revision":1,"started":1,"closed":null,"operation_id":"fixture-operation"}),
+        )
+    }
+    #[test]
+    fn restart_waits_and_obeys_limit_and_suppression() -> Result<(), serde_json::Error> {
+        let unit = unit()?;
+        let policy = Policy {
+            restart_after: 10,
+            max_restarts: 1,
+            restart_window: 100,
+        };
+        let (action, state) = plan(&unit, &State::default(), true, false, 10, false, policy);
+        assert_eq!(action, Action::Waiting);
+        assert_eq!(
+            plan(&unit, &state, true, false, 19, false, policy).0,
+            Action::Waiting
+        );
+        let (action, state) = plan(&unit, &state, true, false, 20, false, policy);
+        assert_eq!(action, Action::Restart);
+        assert_eq!(
+            plan(&unit, &state, true, false, 21, false, policy).0,
+            Action::Giveup
+        );
+        assert_eq!(
+            plan(&unit, &state, true, true, 21, false, policy).0,
+            Action::Moving
+        );
+        assert_eq!(
+            plan(
+                &unit,
+                &State {
+                    disabled: true,
+                    ..Default::default()
+                },
+                true,
+                false,
+                100,
+                false,
+                policy
+            )
+            .0,
+            Action::Stopped
+        );
+        assert_eq!(
+            plan(&unit, &State::default(), true, false, 100, true, policy).0,
+            Action::Stopped
+        );
+        Ok(())
+    }
+}
