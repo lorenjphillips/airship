@@ -1,5 +1,7 @@
 use airship_engine::framework::{EntryPoint, Failure, hooks};
 use airship_framework_default::native::{self, Host, Output};
+use nix::sys::signal::{Signal, killpg};
+use nix::unistd::Pid;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
@@ -238,18 +240,11 @@ impl Host for ProcessHost {
         let deadline = self
             .deadline
             .map_or(command_deadline, |deadline| deadline.min(command_deadline));
-        let child_id = child.id();
-        let stop_group = |signal: &str| {
-            #[cfg(target_os = "linux")]
-            let kill = "kill";
-            #[cfg(not(target_os = "linux"))]
-            let kill = "/bin/kill";
-            let _ = Command::new(kill)
-                .args([signal, "--", &format!("-{child_id}")])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
+        let group = i32::try_from(child.id())
+            .map(Pid::from_raw)
+            .map_err(|e| e.to_string())?;
+        let stop_group = |signal: Signal| {
+            let _ = killpg(group, signal);
         };
         let outcome = loop {
             let oversized = ["stdout", "stderr"]
@@ -270,9 +265,9 @@ impl Host for ProcessHost {
             }
             std::thread::sleep(Duration::from_millis(5));
         };
-        stop_group("-TERM");
+        stop_group(Signal::SIGTERM);
         std::thread::sleep(Duration::from_millis(25));
-        stop_group("-KILL");
+        stop_group(Signal::SIGKILL);
         let _ = child.wait();
         let code = outcome?;
         Ok(Output {
