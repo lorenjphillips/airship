@@ -253,6 +253,7 @@ pub(crate) fn prepare(
             now,
         )? {
             Ok(_) => {}
+            Err(failure) if failure.code == "partial" && failure.details["id"] == id => {}
             Err(failure) => return Ok(json!({"error":failure})),
         }
     }
@@ -400,7 +401,10 @@ mod completion_tests {
             else {
                 return Err("inventory write missing".into());
             };
-            result.map_err(|e| e.message)?;
+            if let Err(failure) = result {
+                assert_eq!(failure.code, "partial");
+                assert_eq!(failure.details["id"], "box-b");
+            }
         }
         assert!(
             writer
@@ -432,6 +436,17 @@ mod completion_tests {
             return Err("prepare missing".into());
         };
         assert!(first["error"].is_null());
+        let DbReply::ConfigControlled(pending) = writer.submit_blocking(
+            DbRequest::ConfigControl(crate::config::control::Request::PendingPush),
+        )?
+        else {
+            return Err("pending publication missing".into());
+        };
+        assert!(
+            pending
+                .as_array()
+                .is_some_and(|rows| rows.iter().any(|row| row["host"] == "box-b"))
+        );
         let mut second_operator = authorization(true);
         second_operator.principal_key = "external:box-a:other-fixture".into();
         let DbReply::ConfigControlled(retry) =

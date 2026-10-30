@@ -398,7 +398,12 @@ fn injected_manager_registers_tracked_definitions_after_bootstrap_releases_owner
             .ok_or("tmux definition")?
             .path,
     )?;
-    assert!(contents.contains(&crate::units::socket_name(&fixture.paths)));
+    let (flag, value) = match socket(&fixture.paths, &fixture.root).map_err(|e| e.message)? {
+        crate::host::tmux::Socket::Name(name) => ("-L", name),
+        crate::host::tmux::Socket::Path(path) => ("-S", path.display().to_string()),
+    };
+    assert!(contents.contains(flag));
+    assert!(contents.contains(&value));
     Ok(())
 }
 

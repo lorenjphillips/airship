@@ -285,6 +285,7 @@ mod tests {
         for applied in [true, false] {
             let root = std::env::temp_dir().join(format!("airship-rehost-{}", random_hex(16)?));
             fs::create_dir(&root)?;
+            let root = root.canonicalize()?;
             let outcome = (|| -> Result<(), Box<dyn std::error::Error>> {
                 let paths = Paths::resolve(&root.join("home"), fs::metadata(&root)?.uid())?;
                 let writer = Writer::open(

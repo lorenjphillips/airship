@@ -154,6 +154,7 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let root = std::env::temp_dir().join(format!("airship-skills-{}", random_hex(16)?));
         fs::create_dir(&root)?;
+        let root = root.canonicalize()?;
         let result = (|| -> Result<(), Box<dyn std::error::Error>> {
             let paths = Paths::resolve(&root.join("home"), fs::metadata(&root)?.uid())?;
             let writer = Writer::open(
