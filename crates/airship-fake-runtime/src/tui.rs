@@ -587,7 +587,32 @@ impl Tui {
                         ]
                     } else {
                         let mut argv = vec!["lane".into()];
-                        argv.extend(words(arg)?);
+                        let words = words(arg)?;
+                        let framework = std::env::var("AIRSHIP_FRAMEWORK").ok().or_else(|| {
+                            let home = std::env::var_os("AIRSHIP_HOME").map(PathBuf::from)?;
+                            let path = if home.join("config.json").exists() {
+                                home.join("config.json")
+                            } else {
+                                home.join("host.json")
+                            };
+                            let value = fs::read(path)
+                                .ok()
+                                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())?;
+                            value["framework"]
+                                .as_str()
+                                .or_else(|| value["settings"]["framework"].as_str())
+                                .map(str::to_owned)
+                        });
+                        if framework.as_deref() == Some("none")
+                            && words.first().is_some_and(|word| word != "run")
+                        {
+                            argv.push("run".into());
+                            argv.push(words[0].clone());
+                            argv.push("--".into());
+                            argv.extend(words.into_iter().skip(1));
+                        } else {
+                            argv.extend(words);
+                        }
                         argv
                     };
                     let mut child = Command::new(binary)
