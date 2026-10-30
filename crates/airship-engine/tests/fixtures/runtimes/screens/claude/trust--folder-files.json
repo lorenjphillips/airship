@@ -1,0 +1,3 @@
+{
+  "screen": "Do you trust the files in this folder?\n\n/fixture/project\n\nThis folder contains files that the runtime can read.\nReview the files before continuing.\nOnly continue if you trust their contents.\nYour choice applies to this directory.\n\n\u276f 1. Yes, I trust this folder\n  2. No, exit\nEnter to confirm \u00b7 Esc to cancel\nSecurity guide: review the files before granting access.\n"
+}

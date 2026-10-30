@@ -247,10 +247,10 @@ pub fn detect(frame: &str, now: i64) -> Option<Blocked> {
         return Some(block("login", errors.join("\n"), Vec::new(), now));
     }
     let region = menu(&lines);
-    let tail = if region.is_empty() {
+    let tail = if composer(&lines) {
         &lines[lines.len().saturating_sub(4)..]
     } else {
-        region
+        &lines
     };
     for kind in ["login", "trust", "picker"] {
         let matched: Vec<_> = tail
@@ -272,6 +272,7 @@ pub fn detect(frame: &str, now: i64) -> Option<Blocked> {
                     .any(|p| s.starts_with(p)),
                     "trust" => {
                         s.starts_with("trust this folder?")
+                            || s.starts_with("do you trust the files in this folder")
                             || s.starts_with("do you trust this directory")
                             || s.starts_with("do you trust the contents of this directory")
                     }
@@ -465,5 +466,48 @@ fn truthy(value: &Value) -> bool {
         Value::Object(m) => !m.is_empty(),
         Value::Number(n) => n.as_f64() != Some(0.0),
         _ => true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blocking_screens_override_working_evidence() -> Result<(), Box<dyn std::error::Error>> {
+        for (fixture, kind) in [
+            ("trust--folder-files", "trust"),
+            ("login", "login"),
+            ("picker", "picker"),
+        ] {
+            let fixture: Value = serde_json::from_str(&std::fs::read_to_string(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+                    "tests/fixtures/runtimes/screens/codex/{fixture}.json"
+                )),
+            )?)?;
+            let frame = fixture["screen"].as_str().ok_or("screen missing")?;
+            let observation = observe(
+                &PaneEvidence {
+                    frame,
+                    running: true,
+                    binding: None,
+                    rollout: None,
+                    recent: true,
+                    now: 100,
+                },
+                &serde_json::json!({"state":"working","session_id":"fixture-session"}),
+            );
+            assert_eq!(observation.activity, "needs_you", "{kind}");
+            let blocked = observation.blocked.ok_or("block missing")?;
+            assert_eq!(blocked.kind, kind);
+            assert_eq!(observation.reason, blocked.text);
+            assert!(!observation.reason.is_empty());
+            assert_ne!(observation.turn_active, Some(true));
+            if kind == "trust" {
+                assert_eq!(observation.reason, "Do you trust the files in this folder?");
+                assert!(detect(&format!("{frame}\n❯ "), 100).is_none());
+            }
+        }
+        Ok(())
     }
 }

@@ -1167,6 +1167,9 @@
         "reason": {
           "type": "string"
         },
+        "wait_reason": {
+          "type": ["string", "null"]
+        },
         "since": {
           "type": [
             "integer",

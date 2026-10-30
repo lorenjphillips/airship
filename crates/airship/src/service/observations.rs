@@ -399,7 +399,12 @@ pub async fn hook(
         };
         projection.data["observation"] = json!({"activity":activity,"reason":"","session_id":session,"since":now(),"turn_active":activity=="working","transcript":projection.data["transcript"],"ctx_tokens":projection.data["ctx_tokens"],"last_message":projection.data["last_message"],"blocked":null,"draft":""});
     }
-    if event == "Notification" && projection.data["state"] == "waiting" {
+    if event != "StatusLine"
+        && matches!(
+            projection.data["state"].as_str(),
+            Some("waiting" | "working" | "compacting")
+        )
+    {
         let server = super::session_cmds::server(service, &unit).await?;
         if let Some(pane) = unit.pane.clone()
             && let Ok(frame) = server
@@ -413,6 +418,11 @@ pub async fn hook(
                 projection.data["observation"].clone(),
             ) {
                 adapter.delivery_screen(&frame, &mut observed, now() as i64);
+                if let Some(blocked) = &observed.blocked {
+                    observed.activity = "needs_you".into();
+                    observed.reason = blocked.text.clone();
+                    observed.turn_active = Some(false);
+                }
                 projection.data["observation"] =
                     serde_json::to_value(observed).map_err(|e| error("internal", e.to_string()))?;
             }

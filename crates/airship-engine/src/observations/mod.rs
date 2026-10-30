@@ -102,6 +102,7 @@ pub async fn request(writer: &storage::Writer, mut request: Request) -> storage:
 
 pub fn public_unit(unit: &crate::units::Unit, projection: Option<&Projection>) -> Value {
     let mut value = crate::units::public_unit(unit);
+    value["wait_reason"] = Value::Null;
     if unit.phase == "launch_unknown" {
         value["activity"] = serde_json::json!("unknown");
         value["reason"] = serde_json::json!(unit.diagnostic.as_deref().unwrap_or_default());
@@ -144,8 +145,91 @@ pub fn public_unit(unit: &crate::units::Unit, projection: Option<&Projection>) -
         value["observation_diagnostic"] = projection.data["diagnostic"].clone();
         value["observation_complete"] = projection.data["complete"].clone();
     }
+    if !matches!(
+        value["activity"].as_str(),
+        Some("stopped" | "done" | "failed" | "refreshing" | "moving")
+    ) && matches!(
+        value["blocked"]["kind"].as_str(),
+        Some("trust" | "login" | "picker" | "bypass_confirm" | "permission" | "question")
+    ) {
+        value["activity"] = serde_json::json!("needs_you");
+        value["reason"] = value["blocked"]["text"].clone();
+        value["turn_active"] = serde_json::json!(false);
+    }
     if unit.phase == "stopped" {
         value["activity"] = serde_json::json!("stopped");
     }
+    value["wait_reason"] = if value["activity"] == "needs_you" {
+        value["reason"].clone()
+    } else {
+        Value::Null
+    };
     value
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn blocking_screen_projects_attention_and_wait_reason() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let unit: crate::units::Unit = serde_json::from_value(json!({
+            "id":"fixture-unit", "name":"sample", "host":"fixture-host",
+            "launch_id":"fixture-launch", "session_id":null, "pane":"%1",
+            "phase":"live", "diagnostic":null, "revision":1, "started":0,
+            "closed":null, "operation_id":"fixture-operation",
+            "spec":{
+                "role":"agent", "runtime":"claude", "cwd":"/fixture",
+                "tier":null, "weight":null, "model":null, "effort":null,
+                "permissions":"ask", "framework":"fixture", "parent":null,
+                "tags":{}, "capabilities":[], "oneshot":false,
+                "launch":{
+                    "unit":"sample", "cwd":"/fixture", "unit_dir":"/fixture/unit",
+                    "mode":"tui", "permission":"ask", "allow":[], "extra_dirs":[], "env":{}
+                }
+            }
+        }))?;
+        for kind in [
+            "trust",
+            "login",
+            "picker",
+            "bypass_confirm",
+            "permission",
+            "question",
+        ] {
+            let reason = format!("{kind} prompt requires attention");
+            let mut projection = Projection {
+                fence: Fence {
+                    unit: unit.id.clone(),
+                    launch: unit.launch_id.clone(),
+                    session: None,
+                    unit_revision: 1,
+                    revision: 1,
+                },
+                runtime: "claude".into(),
+                data: json!({"observation":{
+                    "activity":"working", "reason":"", "turn_active":true,
+                    "blocked":{"kind":kind,"text":reason,"source":"screen"}
+                }}),
+            };
+            let public = public_unit(&unit, Some(&projection));
+            assert_eq!(public["activity"], "needs_you");
+            assert_eq!(public["reason"], reason);
+            assert_eq!(public["wait_reason"], reason);
+            assert_eq!(public["turn_active"], false);
+            let mut stopped = unit.clone();
+            stopped.phase = "stopped".into();
+            assert_eq!(
+                public_unit(&stopped, Some(&projection))["activity"],
+                "stopped"
+            );
+            assert!(public_unit(&stopped, Some(&projection))["wait_reason"].is_null());
+            projection.data["observation"] =
+                json!({"activity":"working","reason":"","blocked":null});
+            assert!(public_unit(&unit, Some(&projection))["wait_reason"].is_null());
+        }
+        Ok(())
+    }
 }
