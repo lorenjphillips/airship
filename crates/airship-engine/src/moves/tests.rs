@@ -1161,7 +1161,7 @@ fn every_cutover_transition_retains_unknown_intent_across_database_reopen() -> T
                 resolve(&mut connection, &step, Outcome::Unknown, Evidence::None)?;
             }
             let path = root.join(format!("phase-{cut}-{after_receipt}.sqlite"));
-            connection.backup(rusqlite::DatabaseName::Main, &path, None)?;
+            connection.backup("main", &path, rusqlite::backup::NO_PROGRESS)?;
             drop(connection);
             let mut reopened = Connection::open(&path)?;
             reopened.execute_batch("PRAGMA foreign_keys=ON")?;
