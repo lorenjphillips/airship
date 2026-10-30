@@ -25,6 +25,9 @@ esac
 "#,
     )?;
     fs::set_permissions(git, fs::Permissions::from_mode(0o700))?;
+    let shell = root.join("bin/sh");
+    fs::write(&shell, "#!/bin/sh\nexec /bin/sh \"$@\"\n")?;
+    fs::set_permissions(shell, fs::Permissions::from_mode(0o700))?;
     let script = r#"#!/bin/sh
 printf '%s\n' "$PWD" "$AIRSHIP_SPEC" "$AIRSHIP_UNIT" "$AIRSHIP_FRAMEWORK_DIR" "$AIRSHIP_MODE" "$AIRSHIP_RESUME" > "$AIRSHIP_UNIT_DIR/environment"
 "$AIRSHIP_BIN" whoami --json > "$AIRSHIP_UNIT_DIR/identity.tmp" || exit 125

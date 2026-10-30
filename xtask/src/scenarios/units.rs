@@ -252,7 +252,9 @@ pub fn run_suite() -> io::Result<()> {
                 .join(name),
         )?;
     }
-    fixture.allow_fixture_executable(&fixture.root().join("bin/git"))?;
+    for tool in ["git", "sh"] {
+        fixture.allow_fixture_executable(&fixture.root().join("bin").join(tool))?;
+    }
     let codex = fixture.root().join("bin/codex");
     fs::write(
         &codex,
