@@ -818,10 +818,18 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
         answered["delivery"] == "poll",
         "external answer was routed to pane",
     )?;
-    let dry = cli(executable, &["decisions", "get", id, "--dry-run"])?;
+    let dry = envelope(executable, &["decisions", "get", id, "--dry-run"])?;
     require(
-        dry["decision"]["delivered"] == false,
-        "dry decision read marked delivery",
+        dry["error"]["code"] == "bad_args",
+        "read command accepted dry-run",
+    )?;
+    let listed = cli(executable, &["decisions", "ls", "--status", "all"])?;
+    require(
+        listed["decisions"].as_array().is_some_and(|rows| {
+            rows.iter()
+                .any(|row| row["id"] == id && row["delivered"] == false)
+        }),
+        "rejected dry decision read marked delivery",
     )?;
     let polled = cli(executable, &["decisions", "get", id, "--wait", "1"])?;
     require(

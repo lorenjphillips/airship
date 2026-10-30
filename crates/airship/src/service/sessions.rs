@@ -26,6 +26,7 @@ fn positive(invocation: &Invocation, name: &str, default: usize) -> Result<usize
         None => Ok(default),
         Some(value) => value
             .as_u64()
+            .or_else(|| value.as_str().and_then(|value| value.parse().ok()))
             .and_then(|value| usize::try_from(value).ok())
             .filter(|value| *value > 0)
             .ok_or_else(|| error("invalid_value", format!("{name} must be positive"))),
@@ -312,6 +313,33 @@ pub(super) fn aggregate_search(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn positive_limits_accept_catalog_strings_and_reject_invalid_values() -> Result<(), ErrorRecord>
+    {
+        let mut invocation = Invocation {
+            command: CommandId::Transcript,
+            arguments: Default::default(),
+            options: Default::default(),
+        };
+        assert_eq!(positive(&invocation, "tail", 200)?, 200);
+        for value in [json!("1"), json!(1)] {
+            invocation.arguments.insert("tail".into(), value);
+            assert_eq!(positive(&invocation, "tail", 200)?, 1);
+        }
+        for value in [
+            json!("0"),
+            json!("-1"),
+            json!("1.5"),
+            json!("unknown"),
+            json!(0),
+            json!(1.5),
+        ] {
+            invocation.arguments.insert("tail".into(), value);
+            assert!(positive(&invocation, "tail", 200).is_err());
+        }
+        Ok(())
+    }
     use std::collections::BTreeMap;
 
     fn invocation() -> Invocation {
