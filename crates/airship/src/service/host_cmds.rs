@@ -94,7 +94,9 @@ async fn remote_body(
     mut invocation: Invocation,
     body: Option<String>,
 ) -> Result<Envelope, ErrorRecord> {
-    invocation.options.insert("host".into(), json!(host));
+    if invocation.command != CommandId::InternalHostApply {
+        invocation.options.insert("host".into(), json!(host));
+    }
     let key = airship_engine::operations::RequestKey::generate(SystemClock.now())
         .map_err(storage_error)?;
     let key = airship_protocol::ipc::RequestKey {
@@ -1065,9 +1067,11 @@ async fn deployment_publication(
         .await
         .map_err(storage_error)?;
     match reply {
-        DbReply::ConfigWritten(result) => {
-            result?;
-        }
+        DbReply::ConfigWritten(result) => match result {
+            Ok(_) => {}
+            Err(failure) if failure.code == "partial" => {}
+            Err(failure) => return Err(failure),
+        },
         _ => return Err(error("internal", "unexpected deployment publication reply")),
     }
     let reply = service
