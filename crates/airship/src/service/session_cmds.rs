@@ -799,7 +799,31 @@ pub(super) async fn health(
             }
         }
     }
-    Ok(json!({"actions":actions}))
+    if !dry_run && !fast {
+        super::moves::poll(service).await?;
+        airship_engine::notifications::request(
+            &service.writer,
+            airship_engine::notifications::Request::Maintain {
+                decision_days: raw["decisions"]["keep_days"].as_u64().unwrap_or(90),
+            },
+        )
+        .await
+        .map_err(storage_error)?;
+    }
+    Ok(json!({"host":service.host,"fast":fast,"actions":actions}))
+}
+
+pub(super) async fn notification_status(service: &Service) -> Result<Value, ErrorRecord> {
+    match airship_engine::notifications::request(
+        &service.writer,
+        airship_engine::notifications::Request::Read { after: 0 },
+    )
+    .await
+    .map_err(storage_error)?
+    {
+        airship_engine::notifications::Reply::Events(events) => Ok(json!(events)),
+        _ => Err(error("internal", "notification projection unavailable")),
+    }
 }
 
 fn framework_for(

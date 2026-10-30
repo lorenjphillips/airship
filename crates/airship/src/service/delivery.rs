@@ -1794,6 +1794,7 @@ pub(super) async fn host_status(
 ) -> Result<Value, ErrorRecord> {
     let mut data = super::host_status(status, brief);
     super::placement::publish(service, &mut data).await?;
+    data["events"] = super::session_cmds::notification_status(service).await?;
     if !brief {
         let mut attention = Vec::new();
         for decision in &status.decisions {

@@ -134,6 +134,7 @@ pub(crate) fn migration_create(
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     transaction.execute_batch(SCHEMA)?;
     transaction.execute_batch(crate::units::store::SCHEMA)?;
+    transaction.execute_batch(crate::notifications::SCHEMA)?;
     transaction.execute_batch(crate::config::write::SCHEMA)?;
     transaction.execute_batch(crate::moves::store::SCHEMA)?;
     transaction.execute_batch(crate::framework::jobs::SCHEMA)?;

@@ -87,6 +87,17 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
                 return Err(Error::RevisionChanged);
             }
             crate::sessions::observe(&transaction, &projection, now)?;
+            let name: String = transaction.query_row(
+                "SELECT name FROM units WHERE id=?1",
+                [&fence.unit],
+                |row| row.get(0),
+            )?;
+            crate::notifications::blocked(
+                &transaction,
+                &name,
+                &projection.data["observation"]["blocked"],
+                now,
+            )?;
             let saved = read(&transaction, &fence.unit)?;
             let current = saved.as_ref().filter(|saved| {
                 saved.fence.launch == fence.launch && saved.fence.session == fence.session
@@ -153,6 +164,7 @@ mod tests {
         db.execute_batch(crate::units::store::SCHEMA)?;
         db.execute_batch(crate::units::move_hooks::SCHEMA)?;
         db.execute_batch(SCHEMA)?;
+        db.execute_batch(crate::notifications::SCHEMA)?;
         db.execute(
             "INSERT INTO meta VALUES(1,2,'local','generation',0,0,0,1000,0)",
             [],

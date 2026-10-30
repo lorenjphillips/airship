@@ -410,6 +410,7 @@ pub enum DbRequest {
     Delivery(crate::delivery::Request),
     Transport(crate::transport::inventory::Request),
     Framework(crate::framework::jobs::Request),
+    Notifications(crate::notifications::Request),
     Observations(crate::observations::Request),
     Units(crate::units::Request),
     Sessions(crate::sessions::Request),
@@ -464,6 +465,7 @@ pub enum DbReply {
     Delivery(crate::delivery::Reply),
     Transport(crate::transport::inventory::Reply),
     Framework(crate::framework::jobs::Reply),
+    Notifications(crate::notifications::Reply),
     Observations(crate::observations::Reply),
     Units(crate::units::Reply),
     Sessions(serde_json::Value),
@@ -576,6 +578,7 @@ impl RequestCharge {
                 DbRequest::ConfigControl(request) => request.bytes(),
                 DbRequest::HostApply(request) => request.bytes()?,
                 DbRequest::Units(request) => request.bytes()?,
+                DbRequest::Notifications(request) => request.bytes()?,
                 DbRequest::Observations(request) => request.bytes()?,
                 DbRequest::Sessions(request) => request.bytes()?,
                 DbRequest::CreateDecision(request) | DbRequest::ValidateDecision(request) => {
@@ -1007,6 +1010,7 @@ impl Database {
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         transaction.execute_batch(SCHEMA)?;
         transaction.execute_batch(crate::units::store::SCHEMA)?;
+        transaction.execute_batch(crate::notifications::SCHEMA)?;
         transaction.execute_batch(crate::units::move_hooks::SCHEMA)?;
         transaction.execute_batch(crate::config::write::SCHEMA)?;
         transaction.execute_batch(crate::config::host_apply::SCHEMA)?;
@@ -1348,6 +1352,17 @@ impl Database {
                     )
                     .map(DbReply::Sessions)
                 })();
+                reply.send(result);
+            }
+            DbRequest::Notifications(request) => {
+                let result =
+                    crate::notifications::apply(&mut self.connection, request, self.clock.now())
+                        .map(DbReply::Notifications);
+                if result.is_ok() {
+                    for subscriber in self.subscribers.iter().filter_map(Weak::upgrade) {
+                        subscriber.invalidate();
+                    }
+                }
                 reply.send(result);
             }
             DbRequest::Observations(request) => {
@@ -1839,6 +1854,22 @@ impl Database {
                 params![id, action.to_string()],
             )?;
         }
+        crate::notifications::emit(
+            &transaction,
+            &crate::notifications::Event {
+                kind: "decision".into(),
+                level: "normal".into(),
+                unit: match &decision.input.asker {
+                    Asker::Unit { unit } => Some(unit.clone()),
+                    _ => None,
+                },
+                title: "Decision requested".into(),
+                body: decision.input.question.clone(),
+                key: format!("decision:{id}"),
+                data: serde_json::json!({"id":id}),
+            },
+            now,
+        )?;
         let payload = "{\"status\":\"open\"}";
         transaction.execute("INSERT INTO events(transaction_id,kind,entity_id,revision,visibility,payload,created_at) VALUES(?1,'decision.created',?2,1,'public',?3,?4)", params![transaction_id,id,payload,db(now)?])?;
         let seq =
