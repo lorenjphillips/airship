@@ -37,7 +37,8 @@ if [ "$AIRSHIP_UNIT" = "step-fixture" ]; then
  "$AIRSHIP_BIN" _provider-exec fixture --key agent -- codex >/dev/null 2>&1 && exit 125
  "$AIRSHIP_BIN" _finish another-runner --json >/dev/null 2>&1 && exit 125
  printf '{"status":"done","summary":"synthetic runner completed"}' > "$AIRSHIP_UNIT_DIR/result.json"
- "$AIRSHIP_BIN" _finish "$AIRSHIP_UNIT" --json > "$AIRSHIP_UNIT_DIR/finish-reply.json" || exit 125
+ "$AIRSHIP_BIN" _finish "$AIRSHIP_UNIT" --json > "$AIRSHIP_UNIT_DIR/finish-reply.tmp" || exit 125
+ /bin/mv "$AIRSHIP_UNIT_DIR/finish-reply.tmp" "$AIRSHIP_UNIT_DIR/finish-reply.json" || exit 125
 fi
 if [ ! -f "$AIRSHIP_UNIT_DIR/runner.json" ]; then
  printf '{"completed":["prepare"]}' > "$AIRSHIP_UNIT_DIR/runner.json"
