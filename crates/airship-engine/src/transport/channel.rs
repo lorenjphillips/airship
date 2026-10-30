@@ -10,17 +10,24 @@ use airship_protocol::ipc::{
 use rustls::{ClientConfig, ServerConfig, server::WebPkiClientVerifier};
 use sha2::{Digest, Sha256};
 use std::{
-    sync::Arc,
+    collections::BTreeMap,
+    pin::Pin,
+    sync::{Arc, Mutex as StdMutex},
     time::{Duration, Instant},
 };
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
-    sync::{OwnedSemaphorePermit, Semaphore},
+    sync::{Mutex, OwnedSemaphorePermit, Semaphore, mpsc},
 };
 use tokio_rustls::{TlsAcceptor, TlsConnector, TlsStream};
 
 #[derive(Clone)]
-pub struct ChannelPool(Arc<Semaphore>);
+pub struct ChannelPool {
+    channels: Arc<Semaphore>,
+    pub(crate) peers: Arc<super::ssh::PeerBridges>,
+    control_requests: Arc<Semaphore>,
+    bulk_requests: Arc<Semaphore>,
+}
 
 impl Default for ChannelPool {
     fn default() -> Self {
@@ -29,10 +36,15 @@ impl Default for ChannelPool {
 }
 impl ChannelPool {
     pub fn new() -> Self {
-        Self(Arc::new(Semaphore::new(8)))
+        Self {
+            channels: Arc::new(Semaphore::new(8)),
+            peers: Arc::new(Mutex::new(BTreeMap::new())),
+            control_requests: Arc::new(Semaphore::new(32)),
+            bulk_requests: Arc::new(Semaphore::new(2)),
+        }
     }
     fn reserve(&self) -> Result<OwnedSemaphorePermit> {
-        self.0
+        self.channels
             .clone()
             .try_acquire_owned()
             .map_err(|_| Error::Capacity)
@@ -85,6 +97,7 @@ pub struct AuthenticatedChannel<S> {
     outbound: bool,
     sequence: u64,
     capabilities: Vec<String>,
+    request_capacity: Arc<Semaphore>,
     _permit: Option<OwnedSemaphorePermit>,
 }
 
@@ -118,7 +131,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AuthenticatedChannel<S> {
             let tls = TlsConnector::from(Arc::new(config))
                 .connect(server_name(peer)?, stream)
                 .await
-                .map_err(|_| Error::Authentication)?;
+                .map_err(handshake_error)?;
             if tls.get_ref().1.peer_certificates() != Some(&[authority.certificate()][..])
                 || tls.get_ref().1.alpn_protocol() != Some(ipc::PROTOCOL.as_bytes())
             {
@@ -157,6 +170,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AuthenticatedChannel<S> {
                 outbound: true,
                 sequence: 0,
                 capabilities,
+                request_capacity: pool.control_requests.clone(),
                 _permit: Some(permit),
             })
         };
@@ -232,7 +246,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AuthenticatedChannel<S> {
             let tls = TlsAcceptor::from(Arc::new(config))
                 .accept(stream)
                 .await
-                .map_err(|_| Error::Authentication)?;
+                .map_err(handshake_error)?;
             if tls.get_ref().1.alpn_protocol() != Some(ipc::PROTOCOL.as_bytes()) {
                 return Err(Error::Authentication);
             }
@@ -276,7 +290,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AuthenticatedChannel<S> {
                 };
                 let (minor, negotiated) = ipc::negotiate_channel(&supported_minor, &capabilities)
                     .ok_or(Error::Incompatible)?;
-                if minor != binding.minor || negotiated != capabilities {
+                if minor != binding.minor {
                     return Err(Error::Incompatible);
                 }
                 if received != binding {
@@ -289,7 +303,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AuthenticatedChannel<S> {
                     binding,
                     outbound: false,
                     sequence: 0,
-                    capabilities,
+                    capabilities: negotiated,
+                    request_capacity: pool.control_requests.clone(),
                     _permit: Some(permit),
                 })
             })
@@ -352,6 +367,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AuthenticatedChannel<S> {
         F: FnMut(Message) -> Fut,
         Fut: std::future::Future<Output = Result<()>>,
     {
+        if !self
+            .capabilities
+            .iter()
+            .any(|capability| capability == "bulk-v1")
+        {
+            return Err(Error::Incompatible);
+        }
         if request.invocation.command != airship_protocol::CommandId::InternalUpload
             || request.body.as_deref()
                 != Some(
@@ -384,49 +406,15 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AuthenticatedChannel<S> {
             return Err(Error::Delegation);
         }
         self.authority.check_binding(&self.binding, true)?;
-        let remaining_ms =
-            u64::try_from(request.remaining.as_millis()).map_err(|_| Error::Deadline)?;
-        if remaining_ms == 0 || remaining_ms > 30000 {
-            return Err(Error::Deadline);
-        }
-        let caller = if matches!(
-            caller.verification_evidence(),
-            crate::identity::VerificationEvidence::Delegated(_)
-        ) {
-            super::doctor_scope::forward_binding(caller, &self.binding, &request)?
-        } else {
-            caller
-                .delegation_binding(&self.binding.origin.identity.host, request.policy_revision)
-                .map_err(|_| Error::Delegation)?
-        };
+        let remaining = request.remaining;
         let sequence = self.sequence.checked_add(1).ok_or(Error::Replay)?;
-        let mut delegated = DelegatedRequest {
-            binding: self.binding.clone(),
-            sequence,
-            scope: request.scope,
-            remaining_ms,
-            hop_count: 1,
-            caller,
-            request_key: request.request_key,
-            invocation: request.invocation,
-            body: request.body,
-            request_hash: String::new(),
-        };
-        validate_scope(&delegated)?;
-        delegated.request_hash = request_hash(&delegated)?;
-        ipc::bulk::Plan::new(
-            serde_json::to_value(ChannelRecord::new(ChannelMessage::DelegatedRequest {
-                request: Box::new(delegated.clone()),
-            }))
-            .map_err(|_| Error::Codec)?,
-        )
-        .map_err(|_| Error::Codec)?;
+        let delegated = prepare_request(&self.binding, sequence, request, caller)?;
         self.sequence = sequence;
         let expected_id = delegated.request_key.random.clone();
         let expected_command = delegated.invocation.command.wire();
         let expected_host = self.binding.destination.identity.host.clone();
         let result = tokio::time::timeout(
-            request.remaining,
+            remaining,
             guard(&self.authority, async {
                 if let Some((content, source)) = upload {
                     let stream = self.stream.as_mut().ok_or(Error::Revoked)?;
@@ -641,6 +629,396 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AuthenticatedChannel<S> {
     }
 }
 
+type ChannelWriter = Pin<Box<dyn AsyncWrite + Send>>;
+
+struct Sending {
+    writer: ChannelWriter,
+    sequence: u64,
+}
+
+struct MultiplexedState {
+    authority: ChannelAuthority,
+    binding: ChannelBinding,
+    sending: Mutex<Sending>,
+    pending: StdMutex<BTreeMap<u64, mpsc::Sender<Message>>>,
+    capacity: Arc<Semaphore>,
+    global_capacity: Arc<Semaphore>,
+    issued: std::sync::atomic::AtomicU64,
+    _permit: Option<OwnedSemaphorePermit>,
+}
+
+impl Drop for MultiplexedState {
+    fn drop(&mut self) {
+        self.authority.close();
+    }
+}
+
+#[derive(Clone)]
+pub struct MultiplexedChannel(Arc<MultiplexedState>);
+
+struct PendingRequest {
+    state: Arc<MultiplexedState>,
+    sequence: u64,
+    written: bool,
+}
+impl Drop for PendingRequest {
+    fn drop(&mut self) {
+        if !self.written {
+            self.state.authority.close();
+        }
+        if let Ok(mut pending) = self.state.pending.lock() {
+            pending.remove(&self.sequence);
+        }
+    }
+}
+
+pub struct ChannelRequests<S> {
+    channel: AuthenticatedChannel<S>,
+    reader: tokio::io::ReadHalf<TlsStream<S>>,
+}
+
+#[derive(Clone)]
+pub struct ChannelResponder {
+    writer: Arc<Mutex<ChannelWriter>>,
+    authority: ChannelAuthority,
+    binding: ChannelBinding,
+}
+
+impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> AuthenticatedChannel<S> {
+    pub fn multiplex(self) -> Result<MultiplexedChannel> {
+        self.multiplex_bounded(8)
+    }
+
+    pub(crate) fn multiplex_bulk(mut self, pool: &ChannelPool) -> Result<MultiplexedChannel> {
+        self.request_capacity = pool.bulk_requests.clone();
+        self.multiplex_bounded(1)
+    }
+
+    fn multiplex_bounded(mut self, limit: usize) -> Result<MultiplexedChannel> {
+        if !self.outbound
+            || !self
+                .capabilities
+                .iter()
+                .any(|capability| capability == "multiplex-v1")
+        {
+            return Err(Error::Incompatible);
+        }
+        let runtime = tokio::runtime::Handle::try_current().map_err(|_| Error::Identity)?;
+        let (mut reader, writer) = tokio::io::split(self.stream.take().ok_or(Error::Revoked)?);
+        let state = Arc::new(MultiplexedState {
+            authority: self.authority.clone(),
+            binding: self.binding.clone(),
+            sending: Mutex::new(Sending {
+                writer: Box::pin(writer),
+                sequence: self.sequence,
+            }),
+            pending: StdMutex::new(BTreeMap::new()),
+            capacity: Arc::new(Semaphore::new(limit)),
+            global_capacity: self.request_capacity.clone(),
+            issued: std::sync::atomic::AtomicU64::new(self.sequence),
+            _permit: self._permit.take(),
+        });
+        let weak = Arc::downgrade(&state);
+        runtime.spawn(async move {
+            loop {
+                let message = guard(&self.authority, receive(&mut reader)).await;
+                let Some(state) = weak.upgrade() else {
+                    break;
+                };
+                let Ok(ChannelMessage::DelegatedReply { sequence, response }) = message else {
+                    break;
+                };
+                let Ok(number) = sequence.parse::<u64>() else {
+                    break;
+                };
+                if number == 0
+                    || number.to_string() != sequence
+                    || number > state.issued.load(std::sync::atomic::Ordering::Acquire)
+                {
+                    break;
+                }
+                let sequence = number;
+                let terminal = matches!(response.as_ref(), Message::Reply { .. });
+                if !terminal && !matches!(response.as_ref(), Message::Accepted { .. }) {
+                    break;
+                }
+                let sender = match state.pending.lock() {
+                    Ok(mut pending) => {
+                        if terminal {
+                            pending.remove(&sequence)
+                        } else {
+                            pending.get(&sequence).cloned()
+                        }
+                    }
+                    Err(_) => break,
+                };
+                if let Some(sender) = sender {
+                    match sender.try_send(*response) {
+                        Ok(()) | Err(mpsc::error::TrySendError::Closed(_)) => {}
+                        Err(mpsc::error::TrySendError::Full(_)) => break,
+                    }
+                }
+            }
+            self.authority.close();
+            if let Some(state) = weak.upgrade() {
+                if let Ok(mut pending) = state.pending.lock() {
+                    pending.clear();
+                }
+            }
+        });
+        Ok(MultiplexedChannel(state))
+    }
+
+    pub fn requests(mut self) -> Result<(ChannelRequests<S>, ChannelResponder)> {
+        if self.outbound
+            || !self
+                .capabilities
+                .iter()
+                .any(|capability| capability == "multiplex-v1")
+        {
+            return Err(Error::Incompatible);
+        }
+        let (reader, writer) = tokio::io::split(self.stream.take().ok_or(Error::Revoked)?);
+        let responder = ChannelResponder {
+            writer: Arc::new(Mutex::new(Box::pin(writer))),
+            authority: self.authority.clone(),
+            binding: self.binding.clone(),
+        };
+        Ok((
+            ChannelRequests {
+                channel: self,
+                reader,
+            },
+            responder,
+        ))
+    }
+}
+
+impl<S: AsyncRead + AsyncWrite + Unpin> ChannelRequests<S> {
+    pub async fn receive(&mut self) -> Result<DelegatedCaller> {
+        let (message, charge) =
+            guard(&self.channel.authority, receive_charged(&mut self.reader)).await?;
+        let ChannelMessage::DelegatedRequest { request } = message else {
+            self.channel.close();
+            return Err(Error::Delegation);
+        };
+        let mut caller = self.channel.admit(*request)?;
+        caller._bulk = charge;
+        Ok(caller)
+    }
+}
+
+impl ChannelResponder {
+    pub async fn respond(&self, admitted: &DelegatedCaller, response: Message) -> Result<()> {
+        if admitted.request.binding != self.binding
+            || !matches!(response, Message::Reply { .. } | Message::Accepted { .. })
+        {
+            return Err(Error::Delegation);
+        }
+        let result = tokio::time::timeout(
+            admitted.expires.saturating_duration_since(Instant::now()),
+            guard(&self.authority, async {
+                let mut writer = self.writer.lock().await;
+                let mut delivery = FrameDelivery {
+                    authority: &self.authority,
+                    complete: false,
+                };
+                send(
+                    &mut *writer,
+                    ChannelMessage::DelegatedReply {
+                        sequence: admitted.request.sequence.to_string(),
+                        response: Box::new(response),
+                    },
+                )
+                .await?;
+                delivery.complete = true;
+                Ok(())
+            }),
+        )
+        .await
+        .map_err(|_| Error::Deadline)
+        .and_then(|result| result);
+        if result.is_err() {
+            self.authority.close();
+        }
+        result
+    }
+}
+
+struct FrameDelivery<'a> {
+    authority: &'a ChannelAuthority,
+    complete: bool,
+}
+impl Drop for FrameDelivery<'_> {
+    fn drop(&mut self) {
+        if !self.complete {
+            self.authority.close();
+        }
+    }
+}
+
+impl MultiplexedChannel {
+    pub fn revalidate(&self) -> Result<()> {
+        self.0.authority.check_binding(&self.0.binding, true)
+    }
+
+    pub async fn forward(
+        &self,
+        request: ForwardRequest,
+        caller: &VerifiedCaller,
+    ) -> Result<Message> {
+        self.forward_observed(request, caller, |_| async { Ok(()) })
+            .await
+    }
+
+    pub async fn forward_observed<F, Fut>(
+        &self,
+        request: ForwardRequest,
+        caller: &VerifiedCaller,
+        mut accepted: F,
+    ) -> Result<Message>
+    where
+        F: FnMut(Message) -> Fut,
+        Fut: std::future::Future<Output = Result<()>>,
+    {
+        self.revalidate()?;
+        let _permit = self
+            .0
+            .capacity
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| Error::Capacity)?;
+        let _global = self
+            .0
+            .global_capacity
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| Error::Capacity)?;
+        let timeout = request.remaining;
+        if timeout.is_zero() || timeout > Duration::from_secs(30) {
+            return Err(Error::Deadline);
+        }
+        let expires = Instant::now().checked_add(timeout).ok_or(Error::Deadline)?;
+        let id = request.request_key.random.clone();
+        let command = request.invocation.command.wire();
+        let host = &self.0.binding.destination.identity.host;
+        tokio::time::timeout(
+            timeout,
+            guard(&self.0.authority, async {
+                let (tx, mut rx) = mpsc::channel(4);
+                let mut sending = self.0.sending.lock().await;
+                let sequence = sending.sequence.checked_add(1).ok_or(Error::Replay)?;
+                let mut request = request;
+                request.remaining = expires.saturating_duration_since(Instant::now());
+                let delegated = prepare_request(&self.0.binding, sequence, request, caller)?;
+                self.0
+                    .pending
+                    .lock()
+                    .map_err(|_| Error::Revoked)?
+                    .insert(sequence, tx);
+                let mut pending = PendingRequest {
+                    state: self.0.clone(),
+                    sequence,
+                    written: false,
+                };
+                sending.sequence = sequence;
+                self.0
+                    .issued
+                    .store(sequence, std::sync::atomic::Ordering::Release);
+                if send(
+                    &mut sending.writer,
+                    ChannelMessage::DelegatedRequest {
+                        request: Box::new(delegated),
+                    },
+                )
+                .await
+                .is_err()
+                {
+                    self.0.authority.close();
+                    return Err(Error::OutcomeUnknown);
+                }
+                pending.written = true;
+                drop(sending);
+                loop {
+                    match rx.recv().await.ok_or(Error::OutcomeUnknown)? {
+                        ref response @ Message::Accepted {
+                            id: ref received, ..
+                        } if received == &id => accepted(response.clone()).await?,
+                        ref response @ Message::Reply {
+                            id: ref received,
+                            exit,
+                            ref envelope,
+                            ..
+                        } if received == &id
+                            && envelope.command == command
+                            && &envelope.host == host
+                            && exit == envelope.exit_code()
+                            && envelope.schema == airship_protocol::SCHEMA
+                            && envelope.ok == envelope.error.is_none() =>
+                        {
+                            return Ok(response.clone());
+                        }
+                        _ => {
+                            self.0.authority.close();
+                            return Err(Error::OutcomeUnknown);
+                        }
+                    }
+                }
+            }),
+        )
+        .await
+        .map_err(|_| Error::OutcomeUnknown)?
+        .map_err(|error| match error {
+            Error::Capacity | Error::Delegation | Error::Replay => error,
+            _ => Error::OutcomeUnknown,
+        })
+    }
+}
+
+fn prepare_request(
+    binding: &ChannelBinding,
+    sequence: u64,
+    request: ForwardRequest,
+    caller: &VerifiedCaller,
+) -> Result<DelegatedRequest> {
+    let remaining_ms = u64::try_from(request.remaining.as_millis()).map_err(|_| Error::Deadline)?;
+    if remaining_ms == 0 || remaining_ms > 30000 {
+        return Err(Error::Deadline);
+    }
+    let caller = if matches!(
+        caller.verification_evidence(),
+        crate::identity::VerificationEvidence::Delegated(_)
+    ) {
+        super::doctor_scope::forward_binding(caller, &binding, &request)?
+    } else {
+        caller
+            .delegation_binding(&binding.origin.identity.host, request.policy_revision)
+            .map_err(|_| Error::Delegation)?
+    };
+    let mut delegated = DelegatedRequest {
+        binding: binding.clone(),
+        sequence,
+        scope: request.scope,
+        remaining_ms,
+        hop_count: 1,
+        caller,
+        request_key: request.request_key,
+        invocation: request.invocation,
+        body: request.body,
+        request_hash: String::new(),
+    };
+    validate_scope(&delegated)?;
+    delegated.request_hash = request_hash(&delegated)?;
+    ipc::bulk::Plan::new(
+        serde_json::to_value(ChannelRecord::new(ChannelMessage::DelegatedRequest {
+            request: Box::new(delegated.clone()),
+        }))
+        .map_err(|_| Error::Codec)?,
+    )
+    .map_err(|_| Error::Codec)?;
+    Ok(delegated)
+}
+
 fn validate_scope(request: &DelegatedRequest) -> Result<()> {
     if matches!(
         request.caller.principal,
@@ -713,6 +1091,19 @@ pub fn request_hash(request: &DelegatedRequest) -> Result<String> {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect())
+}
+
+fn handshake_error(error: std::io::Error) -> Error {
+    match error
+        .get_ref()
+        .and_then(|error| error.downcast_ref::<rustls::Error>())
+    {
+        Some(
+            rustls::Error::NoApplicationProtocol
+            | rustls::Error::AlertReceived(rustls::AlertDescription::NoApplicationProtocol),
+        ) => Error::Incompatible,
+        _ => Error::Authentication,
+    }
 }
 
 async fn receive_frame(stream: &mut (impl AsyncRead + Unpin)) -> Result<ChannelMessage> {

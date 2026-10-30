@@ -351,12 +351,15 @@ fn cli_two_homes_and_live_trust() -> TestResult {
         let lookup_binary=binary.clone(); let lookup_home=a.home.clone();
         let local_first=tokio::task::spawn_blocking(move ||cli(&lookup_binary,&lookup_home,&["decisions","get",&decision_id])).await??;
         assert!(local_first.ok,"{local_first:?}"); assert_eq!(local_first.host,"box-a");
+        b.stop.send_replace(true);
+        tokio::time::sleep(Duration::from_millis(20)).await;
         fs::write(root.join("down-box-b"),b"unavailable")?;
         let unavailable=call(vec!["status","--brief","--host","all"]).await??;
         assert_eq!(unavailable.exit_code(),8);
         assert_eq!(unavailable.data["hosts"].as_array().ok_or("unavailable hosts")?.iter().filter(|host|host["reachable"]==true).count(),1);
         assert!(unavailable.data["hosts"].as_array().ok_or("unavailable hosts")?.iter().any(|host|host["id"]=="box-b" && host["reachable"]==false && host["error"].is_object()));
         fs::remove_file(root.join("down-box-b"))?;
+        b.stop.send_replace(false);
         assert!(root.join("ssh-used").is_file());
         let helper=callback(&a,&binary,&xtask,&root,0,&["whoami","--host","box-b"]).await?;
         assert!(helper.ok,"{helper:?}"); assert_eq!(helper.data["callback"]["scope"]["framework_label"],"framework:sample"); assert_eq!(helper.data["may"]["ask"],false); assert_eq!(helper.data["may"]["send"],false);

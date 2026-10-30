@@ -899,6 +899,10 @@ async fn connection(mut stream: UnixStream, service: Arc<Service>) -> io::Result
 }
 
 enum ReplySink<'a> {
+    Multiplexed(
+        &'a airship_engine::transport::ChannelResponder,
+        &'a airship_engine::transport::DelegatedCaller,
+    ),
     Local(&'a mut UnixStream),
     Fanout {
         accepted: &'a tokio::sync::mpsc::Sender<(Message, tokio::sync::oneshot::Sender<()>)>,
@@ -950,6 +954,10 @@ impl ReplySink<'_> {
                 }
                 _ => Err(io::Error::other("invalid fan-out response")),
             },
+            Self::Multiplexed(channel, request) => channel
+                .respond(request, message)
+                .await
+                .map_err(io::Error::other),
             Self::Delegated(channel, request) => channel
                 .respond(request, message)
                 .await

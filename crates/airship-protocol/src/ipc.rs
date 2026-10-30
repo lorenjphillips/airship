@@ -48,6 +48,33 @@ mod negotiation_tests {
     use super::*;
 
     #[test]
+    fn negotiated_hello_passes_authenticated_codec() -> Result<(), Box<dyn std::error::Error>> {
+        let endpoint = |host: &str| Endpoint {
+            identity: HostHome {
+                host: host.into(),
+                home: format!("/fixture/{host}"),
+            },
+            generation: "fixture-generation".into(),
+        };
+        let record = ChannelRecord::new(ChannelMessage::ChannelHello {
+            binding: ChannelBinding {
+                origin: endpoint("box-a"),
+                destination: endpoint("box-b"),
+                connection_id: "a".repeat(32),
+                minor: 0,
+            },
+            supported_minor: CHANNEL_MINORS.to_vec(),
+            capabilities: CHANNEL_CAPABILITIES
+                .iter()
+                .map(|value| (*value).into())
+                .collect(),
+        });
+        let bytes = encode_authenticated(&record)?;
+        assert_eq!(decode_authenticated_payload(&bytes[4..])?, record);
+        Ok(())
+    }
+
+    #[test]
     fn intersects_versions_and_capabilities() {
         assert_eq!(
             negotiate_channel(

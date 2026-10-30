@@ -145,49 +145,130 @@ pub(super) async fn inbound(stream: UnixStream, service: Arc<Service>) -> io::Re
             .await?;
             continue;
         }
-        let invocation = &delegated.invocation;
-        let result = match admit_target(&service, delegated).await {
-            Ok(invocation) => {
-                let provider = matches!(
-                    invocation.command,
-                    CommandId::ProvidersAdd | CommandId::ProvidersKey
-                );
-                let secret = if provider {
-                    transport::provider_input::decode(&invocation, delegated.body.as_deref())
-                        .map_err(failure)
-                } else {
-                    Ok(None)
+        let (mut requests, responder) = channel.requests().map_err(io::Error::other)?;
+        let capacity = Arc::new(Semaphore::new(8));
+        let first_permit = capacity
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(io::Error::other)?;
+        let (received, mut incoming) = tokio::sync::mpsc::channel(8);
+        let mut reader = JoinSet::new();
+        reader.spawn(async move {
+            loop {
+                let Ok(permit) = capacity.clone().acquire_owned().await else {
+                    break;
                 };
-                match secret {
-                    Ok(secret) => {
-                        dispatch_secret(
-                            &service,
-                            &mut caller,
-                            &invocation,
-                            Some(delegated.request_key.clone()),
-                            if provider {
-                                None
-                            } else {
-                                delegated.body.as_deref()
-                            },
-                            secret,
-                        )
-                        .await
-                    }
-                    Err(failure) => Err(failure),
+                let request = requests.receive().await;
+                let ended = request.is_err();
+                if received.send((request, permit)).await.is_err() || ended {
+                    break;
                 }
             }
-            Err(failure) => Err(failure),
-        };
-        finish(
-            &service,
-            result,
-            delegated.request_key.random.clone(),
-            invocation.command.wire(),
-            &mut ReplySink::Delegated(&mut channel, &request),
-        )
-        .await?;
+        });
+        let mut tasks = JoinSet::new();
+        let mut next = Some((Ok(request), first_permit));
+        loop {
+            while tasks.len() >= 8 {
+                let result = tasks
+                    .join_next()
+                    .await
+                    .ok_or_else(|| io::Error::other("bridge tasks unavailable"))?;
+                result.map_err(io::Error::other)??;
+            }
+            let (request, connection_permit) = if let Some(request) = next.take() {
+                request
+            } else if tasks.is_empty() {
+                match race(shutdown.changed(), incoming.recv()).await {
+                    Left(_) => return Ok(()),
+                    Right(Some(request)) => request,
+                    Right(None) => return Ok(()),
+                }
+            } else {
+                match race(shutdown.changed(), race(tasks.join_next(), incoming.recv())).await {
+                    Left(_) => return Ok(()),
+                    Right(Left(Some(result))) => {
+                        result.map_err(io::Error::other)??;
+                        continue;
+                    }
+                    Right(Left(None)) => continue,
+                    Right(Right(Some(request))) => request,
+                    Right(Right(None)) => return Ok(()),
+                }
+            };
+            let request = request.map_err(io::Error::other)?;
+            let permit = service
+                .ingress
+                .clone()
+                .try_acquire_owned()
+                .map_err(|_| io::Error::other("bridge request capacity exhausted"))?;
+            let service = service.clone();
+            let responder = responder.clone();
+            tasks.spawn(async move {
+                let _permit = permit;
+                let _connection_permit = connection_permit;
+                execute_request(
+                    &service,
+                    &request,
+                    &mut ReplySink::Multiplexed(&responder, &request),
+                )
+                .await
+            });
+        }
     }
+}
+
+async fn execute_request(
+    service: &Arc<Service>,
+    request: &transport::DelegatedCaller,
+    sink: &mut ReplySink<'_>,
+) -> io::Result<()> {
+    let mut caller =
+        identity::verify_delegate(request, &Restrictions::default()).map_err(io::Error::other)?;
+    let delegated = request.request();
+    let invocation = &delegated.invocation;
+    let result = match admit_target(&service, delegated).await {
+        Ok(invocation) => {
+            let provider = matches!(
+                invocation.command,
+                CommandId::ProvidersAdd | CommandId::ProvidersKey
+            );
+            let secret = if provider {
+                transport::provider_input::decode(&invocation, delegated.body.as_deref())
+                    .map_err(failure)
+            } else {
+                Ok(None)
+            };
+            match secret {
+                Ok(secret) => {
+                    dispatch_secret(
+                        &service,
+                        &mut caller,
+                        &invocation,
+                        Some(delegated.request_key.clone()),
+                        if provider {
+                            None
+                        } else {
+                            delegated.body.as_deref()
+                        },
+                        secret,
+                    )
+                    .await
+                }
+                Err(failure) => Err(failure),
+            }
+        }
+        Err(failure) => Err(failure),
+    };
+    finish(
+        &service,
+        result,
+        delegated.request_key.random.clone(),
+        invocation.command.wire(),
+        sink,
+    )
+    .await?;
+    Ok(())
 }
 
 async fn admit_target(
@@ -319,15 +400,49 @@ fn ssh(home: &Path, host: &str, peer: &transport::Enrollment) -> Result<SshRoute
 async fn connect_remote(
     service: &Service,
     host: &str,
-) -> Result<AuthenticatedChannel<transport::ssh::SshStream>, ErrorRecord> {
-    connect_with_context(service, host, context(service).await?).await
+) -> Result<transport::MultiplexedChannel, ErrorRecord> {
+    connect_with_context(service, host, context(service).await?, false).await
 }
 
 async fn connect_with_context(
     service: &Service,
     host: &str,
     context: Context,
+    bulk: bool,
+) -> Result<transport::MultiplexedChannel, ErrorRecord> {
+    let peer = context.trust.enrollment(host).map_err(failure)?;
+    ssh(&service.home, host, &peer)?
+        .connect_persistent(
+            &context.identity,
+            &context.trust,
+            &peer.endpoint.identity,
+            &context.pool,
+            bulk,
+        )
+        .await
+        .map_err(failure)
+}
+
+fn bulk_request(invocation: &Invocation, body: Option<&str>) -> bool {
+    body.is_some_and(|body| body.len() > 32768)
+        || matches!(
+            invocation.command,
+            CommandId::Peek
+                | CommandId::Transcript
+                | CommandId::Search
+                | CommandId::InternalMoveExport
+                | CommandId::InternalMoveSend
+                | CommandId::InternalMoveRecv
+                | CommandId::InternalMovePrepare
+                | CommandId::InternalUpload
+        )
+}
+
+async fn connect_upload(
+    service: &Service,
+    host: &str,
 ) -> Result<AuthenticatedChannel<transport::ssh::SshStream>, ErrorRecord> {
+    let context = context(service).await?;
     let peer = context.trust.enrollment(host).map_err(failure)?;
     let stream = ssh(&service.home, host, &peer)?
         .spawn_in_home(Path::new(&peer.endpoint.identity.home))
@@ -390,11 +505,17 @@ pub(super) async fn forward_with_context(
             "replacement identity is scoped to controller migration",
         ));
     }
-    let mut channel = if let Some(context) = alternate {
-        connect_with_context(service, host, context).await?
-    } else {
-        connect_remote(service, host).await?
-    };
+    let bulk = bulk_request(&invocation, body.as_deref());
+    let channel = connect_with_context(
+        service,
+        host,
+        match alternate {
+            Some(context) => context,
+            None => context(service).await?,
+        },
+        bulk,
+    )
+    .await?;
     if matches!(caller.principal(), Principal::MoveJob { .. }) {
         identity::revalidate_move_job(&service.writer, caller, invocation.command, body.as_deref())
             .await
@@ -967,7 +1088,7 @@ pub(super) async fn upload(
                 .map_err(|e| error("internal", e.to_string()))?,
         };
         revalidate(service, caller, &invocation).await?;
-        let mut channel = connect_remote(service, host).await?;
+        let mut channel = connect_upload(service, host).await?;
         revalidate(service, caller, &invocation).await?;
         file.rewind()
             .map_err(|e| error("internal", e.to_string()))?;

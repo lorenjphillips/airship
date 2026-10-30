@@ -845,9 +845,12 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
             .lock()
             .map_err(|_| error("internal", "file watcher state unavailable"))?;
         if let Some(path) = turn.observation.transcript.as_ref() {
-            files
-                .transcripts
-                .insert(unit.launch_id.clone(), PathBuf::from(path));
+            let path = PathBuf::from(path);
+            if files.transcripts.get(&unit.launch_id) != Some(&path) {
+                files.transcripts.insert(unit.launch_id.clone(), path);
+                files.checked.remove(&unit.launch_id);
+                context.observers.changed.notify_one();
+            }
         }
         if files
             .changes

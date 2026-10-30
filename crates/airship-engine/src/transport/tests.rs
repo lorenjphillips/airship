@@ -847,6 +847,7 @@ fn unknown_wrong_cert_home_and_expired_anchor_refused() -> TestResult {
 fn idle_handshake_deadline_raw_json_and_eight_channel_bound() -> TestResult {
     run(async {
         let homes = Homes::new()?;
+        multiplexed_routing(&homes).await?;
         let pool = ChannelPool::new();
         let mut channels = Vec::new();
         for _ in 0..8 {
@@ -1222,4 +1223,95 @@ fn bulk_text_and_binary_upload_remain_bound_to_the_authenticated_request() -> Te
         task.await??;
         Ok(())
     })
+}
+
+async fn multiplexed_routing(homes: &Homes) -> TestResult {
+    let (origin, destination) = homes.pair().await?;
+    let origin = origin.multiplex()?;
+    let (mut incoming, responder) = destination.requests()?;
+    let (first_seen, seen) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(async move {
+        let first = incoming.receive().await?;
+        let _ = first_seen.send(());
+        let second = incoming.receive().await?;
+        let verified = identity::verify_delegate(&second, &Restrictions::default())?;
+        assert!(matches!(
+            verified.principal(),
+            identity::Principal::Unit { .. }
+        ));
+        for request in [&second, &first] {
+            responder
+                .respond(
+                    request,
+                    Message::Reply {
+                        id: request.request().request_key.random.clone(),
+                        exit: 0,
+                        envelope: Envelope::success(
+                            "status",
+                            "box-b",
+                            serde_json::json!({"sequence":request.request().sequence}),
+                        ),
+                        operation_id: None,
+                    },
+                )
+                .await?;
+        }
+        let third = incoming.receive().await?;
+        responder
+            .respond(
+                &third,
+                Message::Reply {
+                    id: third.request().request_key.random.clone(),
+                    exit: 0,
+                    envelope: Envelope::success(
+                        "status",
+                        "box-b",
+                        serde_json::json!({"sequence":third.request().sequence}),
+                    ),
+                    operation_id: None,
+                },
+            )
+            .await?;
+        let _waiting = incoming.receive().await?;
+        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+    });
+    let request = |digit: &str| ForwardRequest {
+        invocation: invocation(),
+        body: None,
+        request_key: RequestKey {
+            random: digit.repeat(32),
+            issued_at: 1,
+        },
+        scope: TargetScope {
+            host: "box-b".into(),
+            unit: None,
+        },
+        remaining: Duration::from_secs(5),
+        policy_revision: 0,
+    };
+    let first_caller = caller(false)?;
+    let second_caller = caller(true)?;
+    let first_origin = origin.clone();
+    let first_request = request("a");
+    let first =
+        tokio::spawn(async move { first_origin.forward(first_request, &first_caller).await });
+    seen.await?;
+    let second = origin.forward(request("b"), &second_caller).await;
+    let first = first.await?;
+    let first_caller = caller(false)?;
+    assert!(
+        matches!(first?, Message::Reply { ref envelope, .. } if envelope.data["sequence"] == 1)
+    );
+    assert!(
+        matches!(second?, Message::Reply { ref envelope, .. } if envelope.data["sequence"] == 2)
+    );
+    assert!(
+        matches!(origin.forward(request("c"), &first_caller).await?, Message::Reply { ref envelope, .. } if envelope.data["sequence"] == 3)
+    );
+    assert!(matches!(
+        origin.forward(request("d"), &first_caller).await,
+        Err(Error::OutcomeUnknown)
+    ));
+    server.await??;
+    Ok(())
 }

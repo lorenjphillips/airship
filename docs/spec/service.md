@@ -847,3 +847,13 @@ Authenticated bridge Hello exchanges supported private protocol minors and capab
 Peers select the highest common minor and intersect capabilities; delegation-v1 is required.
 The current bridge advertises delegation-v1, multiplex-v1 and bulk-v1. Missing required
 capabilities or incompatible versions refuse before request admission with an upgrade remedy.
+
+The origin retains one framed SSH/TLS control bridge per peer and a separate bridge for
+transcript, terminal, search and move bundle traffic. Binary uploads use dedicated channels.
+Sequence numbers route concurrent replies without changing durable request keys or caller
+bindings. Each bridge admits at most eight in-flight requests, with 32 control requests
+globally at the origin. Bulk admission has its own two-request global budget and one request
+per peer. Reads are driven independently of dispatch and reply writes preserve whole-frame ordering. A disconnect marks pending
+requests unknown, never replays them, and delays the next connection attempt exponentially
+from one second to 30 seconds with jitter. Thirty seconds of stable connection resets backoff.
+Trust changes invalidate cached channels and all admitted callers retain channel fencing.

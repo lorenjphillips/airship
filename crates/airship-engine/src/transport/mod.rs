@@ -9,7 +9,8 @@ pub mod ssh;
 mod trust;
 
 pub use channel::{
-    AuthenticatedChannel, ChannelPool, DelegatedCaller, ForwardRequest, request_hash,
+    AuthenticatedChannel, ChannelPool, ChannelRequests, ChannelResponder, DelegatedCaller,
+    ForwardRequest, MultiplexedChannel, request_hash,
 };
 pub use identity::{ServiceIdentity, server_name};
 pub use trust::{ChannelAuthority, Enrollment, TrustStore};
