@@ -48,7 +48,7 @@ pub(super) async fn dispatch(
             .at_policy(framework::policy(service).await?),
             path,
             identity,
-            dry_run: flag(invocation, "dry_run"),
+            dry_run: invocation.options.get("dry_run") == Some(&Value::Bool(true)),
         }
     };
     match service

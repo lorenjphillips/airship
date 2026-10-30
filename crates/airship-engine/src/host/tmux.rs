@@ -228,6 +228,20 @@ impl ForeignServer {
             ])
             .and_then(|s| format::sessions(&s))
     }
+    pub fn server_pid(&self) -> Result<Option<u32>> {
+        let value = command::run(
+            &self.0,
+            &["display-message".into(), "-p".into(), "#{pid}".into()],
+        )?;
+        value
+            .trim()
+            .parse::<u32>()
+            .map(Some)
+            .map_err(|_| Error::Invalid("invalid server PID"))
+    }
+    pub fn version(&self) -> Result<String> {
+        command::run(&self.0, &["-V".into()]).map(|value| value.trim().to_owned())
+    }
     pub fn running(&self) -> Result<bool> {
         match self.sessions() {
             Ok(_) => Ok(true),

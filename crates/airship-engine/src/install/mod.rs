@@ -340,3 +340,11 @@ pub fn registered_hosting(
 
 #[cfg(test)]
 mod tests;
+
+pub fn external_source(path: &Path, uid: u32) -> storage::Result<Option<Vec<u8>>> {
+    publish::source(path, uid)
+}
+
+pub fn external_parents(path: &Path, create: bool) -> storage::Result<()> {
+    publish::parents(path, create)
+}

@@ -393,6 +393,7 @@ fn list_operations(
 }
 
 pub enum DbRequest {
+    Server(crate::server::Request),
     Repos(crate::repos::Request),
     SignIn(crate::runtimes::signin::Request),
     RuntimeCache(crate::runtimes::roster::CacheRequest),
@@ -433,6 +434,7 @@ pub enum DbRequest {
 }
 
 pub enum DbReply {
+    Server(std::result::Result<serde_json::Value, airship_protocol::public::ErrorRecord>),
     Repos(serde_json::Value),
     SignIn(
         std::result::Result<crate::runtimes::signin::Reply, airship_protocol::public::ErrorRecord>,
@@ -553,6 +555,7 @@ impl RequestCharge {
         };
         let bytes = 1024
             + match request {
+                DbRequest::Server(request) => request.bytes()?,
                 DbRequest::Repos(request) => request.bytes()?,
                 DbRequest::SignIn(request) => crate::runtimes::signin::bytes(request)?,
                 DbRequest::RuntimeCache(request) => crate::runtimes::roster::cache_bytes(request)?,
@@ -1001,6 +1004,7 @@ impl Database {
         transaction.execute_batch(crate::runtimes::providers::SCHEMA)?;
         transaction.execute_batch(crate::runtimes::roster::CACHE_SCHEMA)?;
         transaction.execute_batch(crate::runtimes::signin::SCHEMA)?;
+        transaction.execute_batch(crate::server::SCHEMA)?;
         transaction.execute_batch(crate::repos::SCHEMA)?;
         transaction.execute_batch(crate::install::SCHEMA)?;
         transaction.execute_batch(crate::install::uninstall::SCHEMA)?;
@@ -1052,6 +1056,7 @@ impl Database {
         paths.prepare_database()?;
         crate::config::write::recover(&mut connection, &paths, &owner, clock.now())?;
         crate::install::recover(&mut connection, &paths, &owner, clock.now())?;
+        crate::server::recover(&mut connection, &paths, &owner, clock.now())?;
         crate::config::host_apply::recover(&mut connection, &paths, &owner, clock.now())?;
         let readers = vec![Reader::open(&paths)?, Reader::open(&paths)?];
         let watchdog = Watchdog::new(
@@ -1349,6 +1354,20 @@ impl Database {
                     self.clock.now(),
                 )
                 .map(DbReply::HostApplied);
+                reply.send(result);
+            }
+            DbRequest::Server(request) => {
+                let result = crate::server::apply(
+                    &mut self.connection,
+                    &self.paths,
+                    &self._owner,
+                    request,
+                    self.clock.now(),
+                )
+                .map(DbReply::Server);
+                for subscriber in self.subscribers.iter().filter_map(Weak::upgrade) {
+                    subscriber.invalidate();
+                }
                 reply.send(result);
             }
             DbRequest::Repos(request) => {

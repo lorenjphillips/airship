@@ -11,6 +11,7 @@ mod moves;
 mod observations;
 mod repo_cmds;
 mod runtime_cmds;
+mod server_cmds;
 mod terminal;
 mod units;
 use crate::async_util::{
@@ -1122,6 +1123,11 @@ async fn dispatch_secret(
             | CommandId::ConfigUnset
             | CommandId::ConfigPush
             | CommandId::Ask
+            | CommandId::ServerEnsure
+            | CommandId::ServerRehost
+            | CommandId::SkillInstall
+            | CommandId::Tour
+            | CommandId::MobileServe
             | CommandId::RepoTrust
             | CommandId::RepoUntrust
             | CommandId::ServiceStop
@@ -1186,6 +1192,17 @@ async fn dispatch_secret(
     }
     if invocation.command == CommandId::InternalHostApply {
         return config::apply_host(service, caller, invocation, key, input).await;
+    }
+    if matches!(
+        invocation.command,
+        CommandId::ServerStatus
+            | CommandId::ServerEnsure
+            | CommandId::ServerRehost
+            | CommandId::SkillInstall
+            | CommandId::Tour
+            | CommandId::MobileServe
+    ) {
+        return server_cmds::dispatch(service, caller, invocation).await;
     }
     if invocation.command == CommandId::Uninstall {
         return install::uninstall(service, caller, invocation).await;
@@ -1370,30 +1387,7 @@ async fn dispatch_secret(
             json!({"hosts": [host_status(&status, flag(invocation, "brief"))]})
         }
         CommandId::Whoami => public_whoami(caller, &service.host)?,
-        CommandId::Guide => {
-            let commands = catalog::COMMANDS
-                .iter()
-                .filter(|spec| {
-                    if matches!(caller.principal(), Principal::Helper { .. }) {
-                        airship_engine::operations::authorize_callback(
-                            caller,
-                            &Invocation {
-                                command: spec.id,
-                                arguments: Default::default(),
-                                options: Default::default(),
-                            },
-                            None,
-                        )
-                        .is_ok()
-                    } else {
-                        spec.agent_safe
-                    }
-                })
-                .map(|spec| format!("- airship {}: {}", spec.path.join(" "), spec.summary))
-                .collect::<Vec<_>>()
-                .join("\n");
-            json!({"for":text(invocation,"for_"),"format":text(invocation,"format"),"text":format!("Airship manages units on configured hosts.\n\nCaller: {}\n\n{commands}\n\nUse airship send for managed input. Never answer decisions from callbacks.\nInspect airship commands --json and airship help for command contracts.",public_whoami(caller,&service.host)?),"generated_from":{"version":env!("CARGO_PKG_VERSION"),"framework":service.units.as_ref().map(|context|&context.framework)}})
-        }
+        CommandId::Guide => server_cmds::guide(service, caller, invocation)?,
         CommandId::Ask => {
             if caller.restrictions().oneshot {
                 return Err(error("lane_cannot_ask", "oneshot units cannot ask"));
