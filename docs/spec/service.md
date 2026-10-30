@@ -725,3 +725,8 @@ snapshot and refuses concurrent trust changes. Local configuration publication t
 the existing stable-ID migration and commits the rotation. Pending rotation fences unrelated
 writer mutations and periodic jobs, including across service restart. Offline enrolled rename
 requires the foreground service so the CLI never assumes service-channel identity.
+
+For approval deployments, the writer rechecks the exact open proposal revision and host identity
+in the transaction that persists copy/enrollment intent. A later successful inventory removal or
+replacement invalidates the proposal's original host-add ownership proof, even if the new entry
+reuses the same SSH alias. SSH routing is reread after discovery before accepting that intent.

@@ -223,7 +223,8 @@ pub async fn dispatch(
             if invocation.command == CommandId::HostAdd && !flag(invocation, "no_deploy") {
                 let id = text(invocation, "id");
                 let deployed =
-                    super::host_cmds::deploy_one(service, caller, id, key.clone(), false).await?;
+                    super::host_cmds::deploy_one(service, caller, id, key.clone(), false, None)
+                        .await?;
                 let mut check = Invocation {
                     command: CommandId::HostCheck,
                     arguments: Default::default(),

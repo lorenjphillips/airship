@@ -216,6 +216,10 @@ pub(crate) fn prepare(
     let document = Document::load(paths.home())
         .map_err(|_| storage::Error::InvalidRequest("host inventory"))?;
     if document.raw["hosts"].get(id).is_some() {
+        let latest:Option<String>=connection.query_row("SELECT request_key FROM operations WHERE generation=?1 AND kind IN ('host add','host rm') AND phase='succeeded' AND json_extract(CAST(payload AS TEXT),'$.Host.id')=?2 ORDER BY rowid DESC LIMIT 1",params![generation,id],|row|row.get(0)).optional()?;
+        if latest.as_deref() != Some(inventory_key.as_str()) {
+            return Err(storage::Error::Refused);
+        }
         if saved
             .as_ref()
             .is_none_or(|(digest, kind)| kind != "host add" || *digest != inventory_digest)
@@ -351,6 +355,60 @@ mod completion_tests {
                     generation,
                     decision: decision.id,
                     revision: decision.revision
+                }))
+                .is_err()
+        );
+        drop(writer);
+        Ok(())
+    }
+
+    #[test]
+    fn approval_retry_refuses_a_removed_and_recreated_inventory_entry() -> TestResult {
+        use crate::config::write::{self, Action, HostAction};
+        let fixture = Fixture::new(false)?;
+        let writer = fixture.writer()?;
+        let (generation, decision) = create(&writer)?;
+        let DbReply::ConfigControlled(prepared) =
+            writer.submit_blocking(DbRequest::HostProposalPrepare(Prepare {
+                authorization: authorization(true),
+                generation: generation.clone(),
+                decision: decision.id.clone(),
+                revision: decision.revision,
+            }))?
+        else {
+            return Err("prepare missing".into());
+        };
+        for action in [HostAction::Remove { force: true }, HostAction::Add] {
+            let fields = if matches!(action, HostAction::Add) {
+                serde_json::Map::from_iter([("ssh".into(), json!("box-b"))])
+            } else {
+                Default::default()
+            };
+            let DbReply::ConfigWritten(result) =
+                writer.submit_blocking(DbRequest::ConfigWrite(write::Request {
+                    authorization: authorization(false),
+                    generation: generation.clone(),
+                    key: RequestKey::generate(SystemClock.now())?,
+                    action: Action::Host {
+                        action,
+                        id: "box-b".into(),
+                        fields,
+                    },
+                    dry_run: false,
+                    cutpoint: None,
+                }))?
+            else {
+                return Err("inventory write missing".into());
+            };
+            result.map_err(|e| e.message)?;
+        }
+        assert!(
+            writer
+                .submit_blocking(DbRequest::HostProposalPrepare(Prepare {
+                    authorization: authorization(true),
+                    generation,
+                    decision: decision.id,
+                    revision: prepared["revision"].as_u64().ok_or("revision missing")?
                 }))
                 .is_err()
         );

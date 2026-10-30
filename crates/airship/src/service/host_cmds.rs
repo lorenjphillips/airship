@@ -585,7 +585,20 @@ async fn approve(
         let host = action["host_id"]
             .as_str()
             .ok_or_else(|| error("invalid_value", "proposal has no host identity"))?;
-        let deployed = deploy_one(service, caller, host, key.clone(), false).await?;
+        let deployed = deploy_one(
+            service,
+            caller,
+            host,
+            key.clone(),
+            false,
+            Some((
+                id,
+                prepared["revision"]
+                    .as_u64()
+                    .ok_or_else(|| error("internal", "approval revision missing"))?,
+            )),
+        )
+        .await?;
         let report = remote(service, caller, host, invocation(CommandId::Doctor))
             .await
             .and_then(answered)?;
@@ -924,6 +937,7 @@ pub(super) async fn deploy_one(
     id: &str,
     key: airship_protocol::ipc::RequestKey,
     dry_run: bool,
+    proposal: Option<(&str, u64)>,
 ) -> Result<Value, ErrorRecord> {
     use airship_engine::{
         host::deploy,
@@ -1017,6 +1031,12 @@ pub(super) async fn deploy_one(
     .map_err(|_| error("internal", "artifact discovery task failed"))??;
     revalidate_mutation(service, caller).await?;
     authorized_deployment(caller)?;
+    if Document::load(&service.home)?.raw["hosts"][id]["ssh"] != alias {
+        return Err(error(
+            "preflight_failed",
+            "host SSH route changed during deployment discovery",
+        ));
+    }
     let mut body = deployment_publication(service, caller, id).await?;
     let bootstrap = deploy::Bootstrap {
         schema: "airship/bootstrap/v1".into(),
@@ -1048,6 +1068,7 @@ pub(super) async fn deploy_one(
             alias,
             artifact: artifact.sha256.clone(),
             bootstrap,
+            proposal: proposal.map(|(id, revision)| (id.to_owned(), revision)),
         }),
     )
     .await
@@ -1155,7 +1176,16 @@ async fn deploy(
         if !config_host(service, &id)? {
             return Err(error("host_not_found", "host is absent from inventory"));
         }
-        match deploy_one(service, caller, &id, key.clone(), flag(request, "dry_run")).await {
+        match deploy_one(
+            service,
+            caller,
+            &id,
+            key.clone(),
+            flag(request, "dry_run"),
+            None,
+        )
+        .await
+        {
             Ok(data) => {
                 hosts.insert(id, data);
             }

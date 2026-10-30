@@ -530,6 +530,18 @@ impl Bootstrap {
                 .as_str()
                 .unwrap_or("ask")
                 != "ask"
+            || !Path::new(&self.controller.endpoint.identity.home).is_absolute()
+            || !crate::config::valid_id(&self.controller.endpoint.identity.host)
+            || document["inventory"]
+                .get(&self.controller.endpoint.identity.host)
+                .is_none()
+            || self.peers.iter().any(|peer| {
+                !Path::new(&peer.endpoint.identity.home).is_absolute()
+                    || peer.endpoint.generation.is_empty()
+                    || document["inventory"]
+                        .get(&peer.endpoint.identity.host)
+                        .is_none()
+            })
             || self.peers.len() > 64
             || document["digest"]
                 != crate::config::document::digest(
@@ -625,6 +637,7 @@ pub struct Intent {
     pub alias: String,
     pub artifact: String,
     pub bootstrap: Bootstrap,
+    pub proposal: Option<(String, u64)>,
 }
 
 pub struct Finished {
@@ -660,6 +673,14 @@ pub(crate) fn intent(
         return Err(storage::Error::RevisionChanged);
     }
     request.key.validate(now)?;
+    if let Some((decision, expected)) = &request.proposal {
+        let current: Option<(String,u64,String)> = tx.query_row("SELECT d.status,d.revision,json_extract(a.content,'$.host_id') FROM decisions d JOIN decision_actions a ON a.decision=d.id WHERE d.id=?1",[decision],|row|Ok((row.get(0)?,unsigned(row,1)?,row.get(2)?))).optional()?;
+        if current.as_ref().is_none_or(|(status, revision, host)| {
+            status != "open" || revision != expected || host != &request.host
+        }) {
+            return Err(storage::Error::RevisionChanged);
+        }
+    }
     let previous: Option<(String, String, String)> = tx
         .query_row(
             "SELECT alias,home,bootstrap FROM host_deploy_intents WHERE host=?1",
@@ -676,7 +697,7 @@ pub(crate) fn intent(
         request.bootstrap
     };
     let payload = serde_json::to_vec(
-        &serde_json::json!({"host":request.host,"alias":request.alias,"artifact":request.artifact,"bootstrap":bootstrap}),
+        &serde_json::json!({"host":request.host,"alias":request.alias,"artifact":request.artifact,"bootstrap":bootstrap,"proposal":request.proposal}),
     )?;
     let previous: Option<(String,String,String,Option<String>)> = tx.query_row("SELECT id,principal_key,payload_hash,result FROM operations WHERE generation=?1 AND request_key=?2", params![generation,request.key.random], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?))).optional()?;
     if let Some((operation, principal, digest, result)) = previous {
@@ -912,7 +933,19 @@ mod enrollment_tests {
             alias: alias.into(),
             artifact: "a".repeat(64),
             bootstrap: fixture.payload.clone(),
+            proposal: None,
         };
+        let mut denied = make("box-c");
+        denied.proposal = Some(("missing-proposal".into(), 1));
+        assert!(
+            writer
+                .submit_blocking(DbRequest::Transport(Request::DeployIntent(denied)))
+                .is_err()
+        );
+        let DbReply::Status(after) = writer.submit_blocking(DbRequest::ReadStatus)? else {
+            return Err("missing status".into());
+        };
+        assert_eq!(after.cursor, status.cursor);
         let DbReply::Transport(Reply::Deployment(intent)) =
             writer.submit_blocking(DbRequest::Transport(Request::DeployIntent(make("box-c"))))?
         else {
