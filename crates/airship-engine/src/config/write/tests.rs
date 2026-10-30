@@ -1,0 +1,286 @@
+use super::*;
+use crate::{
+    decisions::DecisionLimits,
+    operations::InspectionScope,
+    storage::{DbReply, DbRequest, SystemClock, Writer},
+};
+use std::{
+    os::unix::fs::{MetadataExt, symlink},
+    path::PathBuf,
+    sync::Arc,
+};
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+struct Fixture {
+    root: PathBuf,
+    paths: Paths,
+}
+impl Fixture {
+    fn new() -> Result<Self, Box<dyn std::error::Error>> {
+        let root = std::env::temp_dir().join(format!("airship-config-write-{}", random_hex(16)?));
+        fs::create_dir(&root)?;
+        let paths = Paths::resolve(&root.join("home"), fs::metadata(&root)?.uid())?;
+        Ok(Self { root, paths })
+    }
+    fn writer(&self) -> storage::Result<Writer> {
+        Writer::open(
+            self.paths.clone(),
+            "local".into(),
+            Arc::new(SystemClock),
+            DecisionLimits::default(),
+        )
+    }
+    fn request(
+        &self,
+        writer: &Writer,
+        value: Option<Value>,
+    ) -> Result<Request, Box<dyn std::error::Error>> {
+        let DbReply::Status(status) = writer.submit_blocking(DbRequest::ReadStatus)? else {
+            return Err("unexpected status".into());
+        };
+        Ok(Request {
+            authorization: Authorization {
+                principal_key: "external:fixture".into(),
+                asker_key: "fixture".into(),
+                policy_revision: 0,
+                inspect: InspectionScope::External,
+            },
+            generation: status.cursor.generation,
+            key: RequestKey::generate(crate::storage::Clock::now(&SystemClock))?,
+            action: Action::Edit(Edit {
+                key: "operator".into(),
+                value,
+                host: None,
+            }),
+            dry_run: false,
+            cutpoint: None,
+        })
+    }
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+fn apply(writer: &Writer, request: Request) -> Result<Value, Box<dyn std::error::Error>> {
+    let DbReply::ConfigWritten(result) = writer.submit_blocking(DbRequest::ConfigWrite(request))?
+    else {
+        return Err("unexpected reply".into());
+    };
+    result.map_err(|error| format!("{}: {}", error.code, error.message).into())
+}
+
+#[test]
+fn writer_saves_replays_and_unsets_with_one_owner() -> TestResult {
+    let fixture = Fixture::new()?;
+    let writer = fixture.writer()?;
+    let request = fixture.request(&writer, Some(json!("fixture-operator")))?;
+    let key = request.key.clone();
+    let result = apply(&writer, request)?;
+    assert_eq!(result["revision"], 1);
+    assert!(matches!(
+        fixture.writer(),
+        Err(storage::Error::Paths(crate::paths::Error::OwnerBusy))
+    ));
+    let mut replay = fixture.request(&writer, Some(json!("fixture-operator")))?;
+    replay.key = key.clone();
+    assert_eq!(apply(&writer, replay)?, result);
+    let mut conflict = fixture.request(&writer, None)?;
+    conflict.key = key;
+    assert!(matches!(
+        writer.submit_blocking(DbRequest::ConfigWrite(conflict)),
+        Err(storage::Error::IdempotencyConflict(_))
+    ));
+    let result = apply(&writer, fixture.request(&writer, None)?)?;
+    assert_eq!(result["revision"], 2);
+    assert!(
+        document::read(&fixture.paths.home().join("config.json"))
+            .map_err(|error| error.message)?
+            .get("operator")
+            .is_none()
+    );
+    let metadata = fs::metadata(fixture.paths.home().join("config.json"))?;
+    assert_eq!(metadata.mode() & 0o777, 0o600);
+    drop(writer);
+    let writer = fixture.writer()?;
+    assert_eq!(
+        apply(&writer, fixture.request(&writer, Some(json!("next")))?)?["revision"],
+        3
+    );
+    Ok(())
+}
+
+#[test]
+fn dry_run_validation_protection_and_worker_refusal_have_no_writes() -> TestResult {
+    let fixture = Fixture::new()?;
+    let writer = fixture.writer()?;
+    let before = match writer.submit_blocking(DbRequest::ReadStatus)? {
+        DbReply::Status(status) => status.cursor,
+        _ => return Err("unexpected status".into()),
+    };
+    let mut request = fixture.request(&writer, Some(json!("fixture")))?;
+    request.dry_run = true;
+    assert_eq!(apply(&writer, request)?["dry_run"], true);
+    for (key, expected) in [
+        ("no_such_key", "unknown_key"),
+        ("hosts.local.permissions.mode", "protected_key"),
+    ] {
+        let mut request = fixture.request(&writer, Some(json!("ask")))?;
+        if let Action::Edit(edit) = &mut request.action {
+            edit.key = key.into();
+        }
+        let DbReply::ConfigWritten(Err(error)) =
+            writer.submit_blocking(DbRequest::ConfigWrite(request))?
+        else {
+            return Err("expected domain refusal".into());
+        };
+        assert_eq!(error.code, expected);
+    }
+    assert!(!fixture.paths.home().join("config.json").exists());
+    let DbReply::Status(after) = writer.submit_blocking(DbRequest::ReadStatus)? else {
+        return Err("unexpected status".into());
+    };
+    assert_eq!(before, after.cursor);
+    drop(writer);
+    fs::write(fixture.paths.home().join("host.json"), "{}")?;
+    let writer = fixture.writer()?;
+    let DbReply::ConfigWritten(Err(error)) = writer.submit_blocking(DbRequest::ConfigWrite(
+        fixture.request(&writer, Some(json!("fixture")))?,
+    ))?
+    else {
+        return Err("expected invalid host document".into());
+    };
+    assert_eq!(error.code, "config_invalid");
+    Ok(())
+}
+
+#[test]
+fn publication_reconciles_receipt_and_preserves_intervening_edit() -> TestResult {
+    let fixture = Fixture::new()?;
+    let owner = fixture.paths.acquire_owner()?;
+    let path = fixture.paths.home().join("config.json");
+    publish(&fixture.paths, &owner, "fixture", "absent", "{}\n")?;
+    publish(&fixture.paths, &owner, "fixture", "absent", "{}\n")?;
+    fs::write(&path, "{\"operator\":\"edited\"}\n")?;
+    assert!(matches!(
+        publish(&fixture.paths, &owner, "fixture", "absent", "{}\n"),
+        Err(storage::Error::RevisionChanged)
+    ));
+    assert_eq!(fs::read_to_string(&path)?, "{\"operator\":\"edited\"}\n");
+    fs::remove_file(&path)?;
+    let unrelated = fixture.root.join("unrelated");
+    fs::write(&unrelated, "untouched")?;
+    symlink(&unrelated, &path)?;
+    assert!(publish(&fixture.paths, &owner, "fixture", "absent", "{}\n").is_err());
+    assert_eq!(fs::read_to_string(unrelated)?, "untouched");
+    Ok(())
+}
+
+#[test]
+fn explicit_retry_reconciles_both_crash_boundaries() -> TestResult {
+    for cutpoint in [Cutpoint::Intent, Cutpoint::Published] {
+        let fixture = Fixture::new()?;
+        let writer = fixture.writer()?;
+        let mut request = fixture.request(&writer, Some(json!("fixture")))?;
+        let key = request.key.clone();
+        request.cutpoint = Some(cutpoint);
+        assert!(matches!(
+            writer.submit_blocking(DbRequest::ConfigWrite(request)),
+            Err(storage::Error::Closed)
+        ));
+        assert_eq!(
+            fixture.paths.home().join("config.json").exists(),
+            cutpoint == Cutpoint::Published
+        );
+        drop(writer);
+        let writer = fixture.writer()?;
+        assert!(matches!(
+            writer.submit_blocking(DbRequest::ConfigWrite(
+                fixture.request(&writer, Some(json!("new")))?
+            )),
+            Err(storage::Error::StoreBusy)
+        ));
+        let mut retry = fixture.request(&writer, Some(json!("fixture")))?;
+        retry.key = key;
+        assert_eq!(apply(&writer, retry)?["revision"], 1);
+    }
+    Ok(())
+}
+
+#[test]
+fn local_push_preserves_hand_edits_and_publishes_validated_document() -> TestResult {
+    let fixture = Fixture::new()?;
+    let writer = fixture.writer()?;
+    let source = "{ \"operator\": \"hand-edited\" }\n";
+    fs::write(fixture.paths.home().join("config.json"), source)?;
+    let mut request = fixture.request(&writer, None)?;
+    request.action = Action::Push {
+        host: Some("local".into()),
+    };
+    let result = apply(&writer, request)?;
+    assert_eq!(result["pushed"], json!(["local"]));
+    assert_eq!(
+        fs::read_to_string(fixture.paths.home().join("config.json"))?,
+        source
+    );
+    let host =
+        document::read(&fixture.paths.home().join("host.json")).map_err(|error| error.message)?;
+    assert_eq!(host["settings"]["operator"], "hand-edited");
+    assert_eq!(
+        host["digest"],
+        document::digest(
+            &json!({"host":host["host"],"inventory":host["inventory"],"settings":host["settings"]})
+        )
+        .map_err(|error| error.message)?
+    );
+    Ok(())
+}
+
+#[test]
+fn remote_targets_are_durably_stale_and_partial_replays_do_not_republish() -> TestResult {
+    let fixture = Fixture::new()?;
+    fs::write(
+        fixture.paths.home().join("config.json"),
+        serde_json::to_vec(
+            &json!({"self":"local","hosts":{"local":{},"worker":{"ssh":"fixture"}}}),
+        )?,
+    )?;
+    let writer = fixture.writer()?;
+    let request = fixture.request(&writer, Some(json!("fixture")))?;
+    let key = request.key.clone();
+    let DbReply::ConfigWritten(Err(error)) =
+        writer.submit_blocking(DbRequest::ConfigWrite(request))?
+    else {
+        return Err("expected partial".into());
+    };
+    assert_eq!(error.code, "partial");
+    assert_eq!(error.details["stale"], json!(["worker"]));
+    let host_bytes = fs::read(fixture.paths.home().join("host.json"))?;
+    let mut request = fixture.request(&writer, Some(json!("fixture")))?;
+    request.key = key;
+    let DbReply::ConfigWritten(Err(replayed)) =
+        writer.submit_blocking(DbRequest::ConfigWrite(request))?
+    else {
+        return Err("expected partial replay".into());
+    };
+    assert_eq!(replayed.details, error.details);
+    assert_eq!(
+        fs::read(fixture.paths.home().join("host.json"))?,
+        host_bytes
+    );
+    let db = Connection::open_with_flags(
+        fixture.paths.database(),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?;
+    assert_eq!(
+        db.query_row(
+            "SELECT stale FROM config_host_push WHERE host='worker'",
+            [],
+            |row| row.get::<_, i64>(0)
+        )?,
+        1
+    );
+    Ok(())
+}

@@ -1,0 +1,453 @@
+use super::document::{self, Document};
+use crate::{
+    operations::{Authorization, RequestKey, hash, random_hex},
+    paths::{OwnerLock, Paths},
+    storage::{self, db, unsigned},
+};
+use airship_protocol::public::ErrorRecord;
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::{Read, Write},
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    path::Path,
+};
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Edit {
+    pub key: String,
+    pub value: Option<Value>,
+    pub host: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum Action {
+    Edit(Edit),
+    Push { host: Option<String> },
+}
+
+pub struct Request {
+    pub authorization: Authorization,
+    pub generation: String,
+    pub key: RequestKey,
+    pub action: Action,
+    pub dry_run: bool,
+    #[cfg(test)]
+    pub(crate) cutpoint: Option<Cutpoint>,
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Cutpoint {
+    Intent,
+    Published,
+}
+
+pub(crate) const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS config_publications(operation TEXT PRIMARY KEY REFERENCES operations(id) ON DELETE CASCADE,before_hash TEXT NOT NULL,content TEXT NOT NULL,content_hash TEXT NOT NULL,phase TEXT NOT NULL CHECK(phase IN ('intent','applied')),write_config INTEGER NOT NULL);
+CREATE UNIQUE INDEX IF NOT EXISTS config_publication_pending ON config_publications(phase) WHERE phase='intent';
+CREATE TABLE IF NOT EXISTS config_host_publications(operation TEXT NOT NULL REFERENCES operations(id) ON DELETE CASCADE,host TEXT NOT NULL,before_hash TEXT NOT NULL,content TEXT NOT NULL,digest TEXT NOT NULL,local INTEGER NOT NULL,PRIMARY KEY(operation,host));
+CREATE TABLE IF NOT EXISTS config_host_push(host TEXT PRIMARY KEY,digest TEXT NOT NULL,pushed_at INTEGER,stale INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS config_saved(singleton INTEGER PRIMARY KEY CHECK(singleton=1),revision INTEGER NOT NULL,content TEXT NOT NULL,digest TEXT NOT NULL);
+";
+
+pub(crate) fn bytes(request: &Request) -> storage::Result<usize> {
+    let bytes = serde_json::to_vec(&request.action)?.len()
+        + request.generation.len()
+        + request.authorization.principal_key.len()
+        + request.key.random.len();
+    if bytes > 1024 * 1024 {
+        return Err(storage::Error::InvalidRequest("payload"));
+    }
+    Ok(bytes)
+}
+
+fn source(path: &Path) -> storage::Result<Option<Vec<u8>>> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    if !metadata.is_file()
+        || metadata.file_type().is_symlink()
+        || metadata.nlink() != 1
+        || metadata.len() > 1024 * 1024
+    {
+        return Err(storage::Error::InvalidRequest("config_file"));
+    }
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
+        .open(path)?;
+    let opened = file.metadata()?;
+    if opened.dev() != metadata.dev() || opened.ino() != metadata.ino() {
+        return Err(storage::Error::RevisionChanged);
+    }
+    let mut bytes = Vec::new();
+    file.take(1024 * 1024 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > 1024 * 1024 {
+        return Err(storage::Error::InvalidRequest("payload"));
+    }
+    Ok(Some(bytes))
+}
+
+fn source_hash(bytes: &Option<Vec<u8>>) -> String {
+    bytes
+        .as_ref()
+        .map_or_else(|| "absent".into(), |bytes| hash(bytes))
+}
+
+fn publish(
+    paths: &Paths,
+    owner: &OwnerLock,
+    operation: &str,
+    before: &str,
+    content: &str,
+) -> storage::Result<()> {
+    publish_file(paths, owner, "config.json", operation, before, content)
+}
+
+fn publish_file(
+    paths: &Paths,
+    owner: &OwnerLock,
+    name: &str,
+    operation: &str,
+    before: &str,
+    content: &str,
+) -> storage::Result<()> {
+    owner.validate()?;
+    let path = paths.home().join(name);
+    let current = source_hash(&source(&path)?);
+    if current == hash(content.as_bytes()) {
+        return Ok(());
+    }
+    if current != before {
+        return Err(storage::Error::RevisionChanged);
+    }
+    let temporary = paths
+        .home()
+        .join(format!(".config-{operation}-{}", random_hex(8)?));
+    let result = (|| {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&temporary)?;
+        file.write_all(content.as_bytes())?;
+        file.sync_all()?;
+        owner.validate()?;
+        if source_hash(&source(&path)?) != before {
+            return Err(storage::Error::RevisionChanged);
+        }
+        fs::rename(&temporary, &path)?;
+        fs::File::open(paths.home())?.sync_all()?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result
+}
+
+struct Prepared {
+    before: String,
+    content: String,
+    write_config: bool,
+    hosts: Vec<(String, String, String, String, bool)>,
+    result: Value,
+}
+
+fn prepare(paths: &Paths, action: &Action, now: u64) -> Result<Prepared, ErrorRecord> {
+    let before = source_hash(
+        &source(&paths.home().join("config.json"))
+            .map_err(|e| document::error("config_invalid", e.to_string()))?,
+    );
+    let mut document = Document::load(paths.home())?;
+    if !document.controller {
+        return Err(document::error(
+            "not_controller",
+            "configuration changes require the controller",
+        ));
+    }
+    let (write_config, selected, result) = match action {
+        Action::Edit(edit) => {
+            if edit.host.as_ref().is_some_and(|host| {
+                document.raw["hosts"].get(host).is_none()
+                    && !(host == "local" && document.raw.get("hosts").is_none())
+            }) {
+                return Err(document::error("host_not_found", "unknown host overlay"));
+            }
+            document.raw = document.changed(&edit.key, edit.value.clone(), edit.host.as_deref())?;
+            (
+                true,
+                edit.host.as_deref(),
+                json!({"key":edit.key,"value":edit.value}),
+            )
+        }
+        Action::Push { host } => (
+            false,
+            host.as_deref().filter(|host| *host != "all"),
+            json!({}),
+        ),
+    };
+    let operator = std::env::var("USER").unwrap_or_default();
+    let resolved = document.resolved(None, &operator, paths.home())?;
+    let current_host = resolved["self"].as_str().unwrap_or("local");
+    if selected.is_some_and(|host| resolved["hosts"].get(host).is_none()) {
+        return Err(document::error("host_not_found", "unknown push host"));
+    }
+    let mut hosts = Vec::new();
+    for (id, _) in resolved["hosts"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(id, _)| selected.is_none_or(|host| host == id.as_str()))
+    {
+        let local = id == current_host;
+        if !local && matches!(action, Action::Push { .. }) {
+            return Err(ErrorRecord::not_implemented("remote config push"));
+        }
+        let host_document = document.host_document(id, now, &operator, paths.home())?;
+        if local {
+            let previous = document::read(&paths.home().join("host.json"))?;
+            let old_mode = previous["host"]["permissions"]["mode"]
+                .as_str()
+                .unwrap_or("ask");
+            let new_mode = host_document["host"]["permissions"]["mode"]
+                .as_str()
+                .unwrap_or("ask");
+            if old_mode != new_mode {
+                return Err(ErrorRecord::not_implemented(
+                    "audited host permission apply",
+                ));
+            }
+        }
+        let previous = if local {
+            source_hash(
+                &source(&paths.home().join("host.json"))
+                    .map_err(|e| document::error("config_invalid", e.to_string()))?,
+            )
+        } else {
+            "absent".into()
+        };
+        hosts.push((
+            id.clone(),
+            previous,
+            serde_json::to_string_pretty(&host_document)
+                .map_err(|e| document::error("internal", e.to_string()))?,
+            host_document["digest"].as_str().unwrap_or_default().into(),
+            local,
+        ));
+    }
+    let mut content = serde_json::to_string_pretty(&document.raw)
+        .map_err(|e| document::error("internal", e.to_string()))?;
+    content.push('\n');
+    if content.len() > 1024 * 1024 {
+        return Err(document::error(
+            "invalid_value",
+            "configuration exceeds the size limit",
+        ));
+    }
+    if source_hash(
+        &source(&paths.home().join("config.json"))
+            .map_err(|e| document::error("config_invalid", e.to_string()))?,
+    ) != before
+    {
+        return Err(document::error(
+            "store_busy",
+            "configuration changed while preparing publication",
+        ));
+    }
+    Ok(Prepared {
+        before,
+        content,
+        write_config,
+        hosts,
+        result,
+    })
+}
+
+pub(crate) fn apply(
+    connection: &mut Connection,
+    paths: &Paths,
+    owner: &OwnerLock,
+    request: Request,
+    now: u64,
+) -> storage::Result<Result<Value, ErrorRecord>> {
+    owner.validate()?;
+    let payload = serde_json::to_string(&request.action)?;
+    let command = match &request.action {
+        Action::Edit(edit) if edit.value.is_some() => "config set",
+        Action::Edit(_) => "config unset",
+        Action::Push { .. } => "config push",
+    };
+    let payload_hash = hash(payload.as_bytes());
+    let existing: Option<(String,String,String,Option<String>)> = connection.query_row("SELECT id,principal_key,payload_hash,result FROM operations WHERE generation=?1 AND request_key=?2", params![request.generation,request.key.random], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?))).optional()?;
+    let prepared = if existing.is_none() {
+        match prepare(paths, &request.action, now) {
+            Ok(prepared) => Some(prepared),
+            Err(error) => return Ok(Err(error)),
+        }
+    } else {
+        None
+    };
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let (generation, policy, current_host): (String, u64, String) = transaction.query_row(
+        "SELECT generation,policy_revision,host_identity FROM meta WHERE singleton=1",
+        [],
+        |row| Ok((row.get(0)?, unsigned(row, 1)?, row.get(2)?)),
+    )?;
+    if generation != request.generation {
+        return Err(storage::Error::IdempotencyConflict("generation"));
+    }
+    if request.authorization.policy_revision != policy {
+        return Err(storage::Error::RevisionChanged);
+    }
+    if matches!(
+        request.authorization.inspect,
+        crate::operations::InspectionScope::Unverified
+    ) {
+        return Err(storage::Error::Refused);
+    }
+    let operation = if let Some((operation, principal, saved_hash, result)) = existing {
+        if principal != request.authorization.principal_key || saved_hash != payload_hash {
+            return Err(storage::Error::IdempotencyConflict("payload_or_principal"));
+        }
+        if let Some(result) = result {
+            return Ok(serde_json::from_str(&result)?);
+        }
+        if request.dry_run {
+            return Ok(Ok(json!({"dry_run":true,"pending":true})));
+        }
+        operation
+    } else {
+        request.key.validate(now)?;
+        let operations: u64 =
+            transaction.query_row("SELECT count(*) FROM operations", [], |row| {
+                unsigned(row, 0)
+            })?;
+        if operations >= 180000 {
+            return Err(storage::Error::StoreBusy);
+        }
+        let pending: bool = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM config_publications WHERE phase='intent')",
+            [],
+            |row| row.get(0),
+        )?;
+        if pending {
+            return Err(storage::Error::StoreBusy);
+        }
+        let prepared = prepared.ok_or(storage::Error::RevisionChanged)?;
+        let raw: Value = serde_json::from_str(&prepared.content)?;
+        if raw["self"].as_str().unwrap_or("local") != current_host {
+            return Ok(Err(document::error(
+                "invalid_value",
+                "controller identity changes require init migration",
+            )));
+        }
+        if request.dry_run {
+            return Ok(Ok(
+                json!({"dry_run":true,"config":raw,"hosts":prepared.hosts.iter().map(|host| &host.0).collect::<Vec<_>>()}),
+            ));
+        }
+        let operation = format!("op-{}", random_hex(16)?);
+        transaction.execute("INSERT INTO operations(generation,id,request_key,issued_at,principal_key,payload_hash,payload,kind,phase,outcome,revision,created_at,updated_at,policy_revision) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,'publishing','unknown',1,?9,?9,?10)", params![generation,operation,request.key.random,db(request.key.issued_at)?,request.authorization.principal_key,payload_hash,payload,command,db(now)?,db(policy)?])?;
+        transaction.execute(
+            "INSERT INTO config_publications VALUES(?1,?2,?3,?4,'intent',?5)",
+            params![
+                operation,
+                prepared.before,
+                prepared.content,
+                hash(prepared.content.as_bytes()),
+                prepared.write_config
+            ],
+        )?;
+        for (id, before, content, digest, local) in prepared.hosts {
+            transaction.execute(
+                "INSERT INTO config_host_publications VALUES(?1,?2,?3,?4,?5,?6)",
+                params![operation, id, before, content, digest, local],
+            )?;
+            transaction.execute("INSERT INTO config_host_push(host,digest,stale) VALUES(?1,?2,1) ON CONFLICT(host) DO UPDATE SET digest=excluded.digest,stale=1", params![id,digest])?;
+        }
+        transaction.execute("INSERT INTO events(transaction_id,kind,entity_id,revision,visibility,payload,created_at) VALUES(?1,'config.publication_intent',?1,1,'public',?2,?3)", params![operation,serde_json::to_string(&prepared.result)?,db(now)?])?;
+        operation
+    };
+    transaction.commit()?;
+    let (before, content, write_config): (String, String, bool) = connection.query_row("SELECT before_hash,content,write_config FROM config_publications WHERE operation=?1 AND phase='intent'", [&operation], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?)))?;
+    #[cfg(test)]
+    if request.cutpoint == Some(Cutpoint::Intent) {
+        return Err(storage::Error::Closed);
+    }
+    if write_config {
+        publish(paths, owner, &operation, &before, &content)?;
+    }
+    let hosts = connection.prepare("SELECT host,before_hash,content,digest,local FROM config_host_publications WHERE operation=?1 ORDER BY host")?.query_map([&operation], |row| Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,String>(2)?,row.get::<_,String>(3)?,row.get::<_,bool>(4)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    for (_, before, content, _, local) in &hosts {
+        if *local {
+            publish_file(paths, owner, "host.json", &operation, before, content)?;
+        }
+    }
+    #[cfg(test)]
+    if request.cutpoint == Some(Cutpoint::Published) {
+        return Err(storage::Error::Closed);
+    }
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let revision: u64 = transaction.query_row(
+        "SELECT COALESCE((SELECT revision FROM config_saved WHERE singleton=1),0)+1",
+        [],
+        |row| unsigned(row, 0),
+    )?;
+    let stale = hosts
+        .iter()
+        .filter(|host| !host.4)
+        .map(|host| host.0.clone())
+        .collect::<Vec<_>>();
+    let pushed = hosts
+        .iter()
+        .filter(|host| host.4)
+        .map(|host| host.0.clone())
+        .collect::<Vec<_>>();
+    let mut data = match &request.action {
+        Action::Edit(edit) => json!({"key":edit.key,"value":edit.value}),
+        Action::Push { .. } => json!({}),
+    };
+    data["revision"] = json!(revision);
+    data["pushed"] = json!(pushed);
+    data["stale"] = json!(stale);
+    let result: Result<Value, ErrorRecord> = if stale.is_empty() {
+        Ok(data)
+    } else {
+        let mut error = document::error(
+            "partial",
+            "configuration saved; remote host publication is pending",
+        );
+        error.details = data;
+        Err(error)
+    };
+    for (id, _, _, _, local) in &hosts {
+        if *local {
+            transaction.execute(
+                "UPDATE config_host_push SET stale=0,pushed_at=?2 WHERE host=?1",
+                params![id, db(now)?],
+            )?;
+        }
+    }
+    transaction.execute("INSERT INTO config_saved VALUES(1,?1,?2,?3) ON CONFLICT(singleton) DO UPDATE SET revision=excluded.revision,content=excluded.content,digest=excluded.digest", params![db(revision)?,content,hash(content.as_bytes())])?;
+    transaction.execute(
+        "UPDATE config_publications SET phase='applied',content='' WHERE operation=?1",
+        [&operation],
+    )?;
+    transaction.execute(
+        "UPDATE config_host_publications SET content='' WHERE operation=?1",
+        [&operation],
+    )?;
+    transaction.execute("UPDATE operations SET phase='succeeded',outcome='succeeded',revision=2,result=?2,updated_at=?3 WHERE id=?1", params![operation,serde_json::to_string(&result)?,db(now)?])?;
+    transaction.execute("INSERT INTO events(transaction_id,kind,entity_id,revision,visibility,payload,created_at) VALUES(?1,'config.saved','config',?2,'public','{}',?3)", params![operation,db(revision)?,db(now)?])?;
+    transaction.commit()?;
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests;

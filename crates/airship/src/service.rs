@@ -1,3 +1,4 @@
+mod config;
 mod framework;
 mod observations;
 mod units;
@@ -745,7 +746,13 @@ async fn dispatch(
         .get("host")
         .and_then(Value::as_str)
         .is_some_and(|host| host != service.host)
-        && invocation.command != CommandId::ConfigGet
+        && !matches!(
+            invocation.command,
+            CommandId::ConfigGet
+                | CommandId::ConfigSet
+                | CommandId::ConfigUnset
+                | CommandId::ConfigPush
+        )
     {
         return Err(error(
             "host_not_found",
@@ -820,7 +827,10 @@ async fn dispatch(
     }
     let mutation = matches!(
         invocation.command,
-        CommandId::Ask
+        CommandId::ConfigSet
+            | CommandId::ConfigUnset
+            | CommandId::ConfigPush
+            | CommandId::Ask
             | CommandId::ServiceStop
             | CommandId::Answer
             | CommandId::Start
@@ -860,6 +870,12 @@ async fn dispatch(
             .inspect_err(|failure| {
                 crate::redacted::record(crate::redacted::RuntimeFailure::Hook, failure);
             });
+    }
+    if matches!(
+        invocation.command,
+        CommandId::ConfigSet | CommandId::ConfigUnset | CommandId::ConfigPush
+    ) {
+        return config::dispatch(service, caller, invocation, key).await;
     }
     let result = match invocation.command {
         CommandId::ConfigGet | CommandId::ConfigValidate | CommandId::HostLs => {

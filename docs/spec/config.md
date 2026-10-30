@@ -752,3 +752,5 @@ cross-filesystem transaction. Exported installation records retain the documente
 shape and digest-based ownership protections. Service.md §§5–8 owns lifecycle, transactions,
 migration prerequisites and downgrade refusal. After offline Rust acceptance, restart stopped
 units only on their same native session IDs. No unknown legacy delivery is imported as pending.
+
+Native config publication stores the originating request key, file preimage digest, replacement bytes and a receipt in the service writer. An explicit retry reconciles the same publication; a different request refuses while an intent remains unfinished. A changed preimage is preserved and reported rather than overwritten. Local push validates and publishes host.json through the same ownership boundary. Until authenticated remote publication is composed, explicit remote push refuses with not_implemented; config edits retain remote digests as stale and report partial after saving the controller document. Permission-mode changes through a hand-edited document refuse until audited policy application is available.

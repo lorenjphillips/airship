@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 pub mod document;
 pub mod models;
 pub mod permissions;
+pub mod write;
 
 #[cfg(test)]
 mod tests;

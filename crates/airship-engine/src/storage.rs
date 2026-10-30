@@ -388,6 +388,7 @@ fn list_operations(
 }
 
 pub enum DbRequest {
+    ConfigWrite(crate::config::write::Request),
     Framework(crate::framework::jobs::Request),
     Observations(crate::observations::Request),
     Units(crate::units::Request),
@@ -415,6 +416,7 @@ pub enum DbRequest {
 }
 
 pub enum DbReply {
+    ConfigWritten(std::result::Result<serde_json::Value, airship_protocol::public::ErrorRecord>),
     Framework(crate::framework::jobs::Reply),
     Observations(crate::observations::Reply),
     Units(crate::units::Reply),
@@ -511,6 +513,7 @@ impl RequestCharge {
         let bytes = 1024
             + match request {
                 DbRequest::Framework(request) => request.bytes()?,
+                DbRequest::ConfigWrite(request) => crate::config::write::bytes(request)?,
                 DbRequest::Units(request) => request.bytes()?,
                 DbRequest::Observations(request) => request.bytes()?,
                 DbRequest::CreateDecision(request) | DbRequest::ValidateDecision(request) => {
@@ -917,6 +920,7 @@ impl Database {
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         transaction.execute_batch(SCHEMA)?;
         transaction.execute_batch(crate::units::store::SCHEMA)?;
+        transaction.execute_batch(crate::config::write::SCHEMA)?;
         transaction.execute_batch(crate::framework::jobs::SCHEMA)?;
         transaction.execute_batch(crate::observations::store::SCHEMA)?;
         let existing: Option<(u64, String)> = transaction
@@ -1066,6 +1070,33 @@ impl Database {
                     for subscriber in self.subscribers.iter().filter_map(Weak::upgrade) {
                         subscriber.invalidate();
                     }
+                }
+                reply.send(result);
+            }
+            DbRequest::ConfigWrite(request) => {
+                let result = (|| {
+                    self.reconcile_commit()?;
+                    self.checkpoint_if_due(4 * 1024 * 1024)?;
+                    if self.outstanding_wal_bytes.saturating_add(4 * 1024 * 1024) > 64 * 1024 * 1024
+                    {
+                        return Err(Error::StoreBusy);
+                    }
+                    let floor = self.connection.query_row(
+                        "SELECT clock_floor FROM meta WHERE singleton=1",
+                        [],
+                        |row| unsigned(row, 0),
+                    )?;
+                    crate::config::write::apply(
+                        &mut self.connection,
+                        &self.paths,
+                        &self._owner,
+                        request,
+                        self.clock.now().max(floor),
+                    )
+                    .map(DbReply::ConfigWritten)
+                })();
+                for subscriber in self.subscribers.iter().filter_map(Weak::upgrade) {
+                    subscriber.invalidate();
                 }
                 reply.send(result);
             }
