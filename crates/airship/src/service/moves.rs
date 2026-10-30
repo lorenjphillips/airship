@@ -3028,7 +3028,7 @@ async fn deliver(
         .as_ref()
         .ok_or_else(|| error("internal", "unit context unavailable"))?;
     let id = &source.binding.id;
-    let Evidence::GoPrepared {
+    let moves::Evidence::GoPrepared {
         launch,
         session,
         source: transcript,
