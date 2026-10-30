@@ -233,7 +233,7 @@ impl Smoke {
         wait(|| Ok(self.socket.exists()))?;
         let mut command = Command::new(&self.airship);
         command
-            .args(["service", "run"])
+            .args(["service", "run", "--json"])
             .env("SHELL", "/bin/sh")
             .stdin(Stdio::null())
             .stdout(fs::File::create(self.root.join("service.stdout"))?)
@@ -321,6 +321,13 @@ impl Smoke {
                 service.wait(Duration::from_secs(10))?.success(),
                 "foreground service stop failed",
             )?;
+            let text = fs::read_to_string(self.root.join("service.stdout"))?;
+            self.last = format!("step service exit argv [service, run, --json]\nenvelope {text}");
+            let envelope: airship_protocol::public::Envelope = serde_json::from_str(&text)?;
+            require(
+                envelope.schema == "airship/v1" && envelope.ok && envelope.error.is_none(),
+                "foreground service envelope failed",
+            )?;
             Ok(())
         })();
         if let Err(error) = &outcome {
@@ -386,8 +393,15 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
         serial: 0,
         last: String::new(),
     };
-    smoke
-        .exercise()
-        .map_err(|error| io::Error::other(format!("{error}\n{}", smoke.last)))?;
+    if let Err(error) = smoke.exercise() {
+        eprintln!(
+            "cutover failed: {error}\n{}\npane last 40 lines:\n{}",
+            smoke.last,
+            smoke
+                .pane()
+                .unwrap_or_else(|error| format!("pane unavailable: {error}"))
+        );
+        return Err(error);
+    }
     fs::write(smoke.root.join("cutover-passed"), "passed")
 }
