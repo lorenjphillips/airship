@@ -78,7 +78,7 @@ impl Change<'_> {
         self.external_plan(units)
     }
 
-    fn external_plan(&self, units: &[PolicyUnit]) -> Result<Value, ErrorRecord> {
+    pub(crate) fn external_plan(&self, units: &[PolicyUnit]) -> Result<Value, ErrorRecord> {
         if !super::valid_id(self.host) {
             return Err(super::document::error("invalid_value", "invalid host id"));
         }

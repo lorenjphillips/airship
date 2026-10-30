@@ -60,6 +60,7 @@ fn run(args: &[String]) -> std::io::Result<()> {
         Some("test-delivery-linux") if args.len() == 1 => xtask::scenarios::delivery::run_suite(),
         Some("delivery-scenario") => xtask::scenarios::delivery::scenario(&args[1..]),
         Some("test-config") if args.len() == 1 => config::run_suite(),
+        Some("test-install") if args.len() == 1 => config::run_install_suite(),
         Some("test-config-mutations") if args.len() == 1 => config::run_mutations_suite(),
         Some("config-scenario") => config::scenario(&args[1..]),
         Some("contract") => {

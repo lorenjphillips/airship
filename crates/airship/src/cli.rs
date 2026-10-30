@@ -798,6 +798,12 @@ fn framework_choices(name: &str, home: &Path) -> FrameworkChoices {
 pub fn invocation(spec: &CommandSpec, matches: &ArgMatches) -> airship_protocol::ipc::Invocation {
     let mut arguments = serde_json::Map::new();
     for arg in spec.args {
+        if spec.id == CommandId::Init
+            && ["framework", "permissions"].contains(&arg.name)
+            && matches.value_source(arg.name) == Some(clap::parser::ValueSource::DefaultValue)
+        {
+            continue;
+        }
         if arg.kind == ArgType::Bool {
             arguments.insert(arg.name.into(), json!(bool_arg(matches, arg.name)));
         } else {

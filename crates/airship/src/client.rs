@@ -407,6 +407,13 @@ pub fn run(
             }
         }
     }
+    if invocation.command == CommandId::Init {
+        let runtime = runtime()?;
+        if runtime.block_on(connect(home)).is_ok() {
+            return runtime.block_on(request(home, invocation));
+        }
+        return service::install::bootstrap(home, &invocation);
+    }
     let runtime = runtime()?;
     match invocation.command {
         CommandId::ServiceRun => runtime.block_on(service::run(

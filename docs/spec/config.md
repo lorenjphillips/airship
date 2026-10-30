@@ -541,7 +541,11 @@ kill tmux or units during service stop/restart/upgrade. Rehosting a running tmux
 deferred with rehost_pending/services_pending diagnostics; preserve authentication bootstrap.
 Edited owned definitions block replacement with a remedy; unrelated services remain untouched.
 `init --no-scheduler` suppresses native registration/start/removal and is preserved by bare init
-or deploy until explicit --scheduler. Foreground service run installs nothing. Test mode refuses
+or deploy until explicit --scheduler. Fresh native initialization acquires the same owner lock and writer as the foreground service,
+publishes bundled framework files and configuration through recoverable installation intents,
+and closes that writer before requesting service startup. Repeated initialization retains the
+persisted scheduler choice and preserves edited framework and service files.
+Foreground service run installs nothing. Test mode refuses
 all native manager mutation before effects, even with temporary HOME; managers are injected.
 Offline migration additionally refuses existing legacy scheduler entries, helpers, live runtimes,
 active moves and uncertain deliveries; service.md §8 owns cutover and the enabling rollback barrier.

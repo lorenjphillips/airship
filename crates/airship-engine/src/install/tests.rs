@@ -1,0 +1,153 @@
+use super::*;
+use crate::{
+    decisions::DecisionLimits,
+    operations::{InspectionScope, random_hex},
+    storage::{DbReply, DbRequest, SystemClock, Writer},
+};
+use std::{os::unix::fs::MetadataExt, sync::Arc};
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+struct Fixture {
+    root: PathBuf,
+    paths: Paths,
+}
+impl Fixture {
+    fn new() -> Result<Self, Box<dyn std::error::Error>> {
+        let root = std::env::temp_dir().join(format!("airship-install-{}", random_hex(16)?));
+        fs::create_dir(&root)?;
+        let paths = Paths::resolve(&root.join("airship"), fs::metadata(&root)?.uid())?;
+        Ok(Self { root, paths })
+    }
+    fn writer(&self) -> storage::Result<Writer> {
+        Writer::open(
+            self.paths.clone(),
+            "box-a".into(),
+            Arc::new(SystemClock),
+            DecisionLimits::default(),
+        )
+    }
+    fn request(&self) -> Request {
+        Request {
+            authorization: Authorization {
+                principal_key: "external:fixture".into(),
+                asker_key: "fixture".into(),
+                policy_revision: 0,
+                inspect: InspectionScope::External,
+            },
+            options: Options {
+                scheduler: Some(false),
+                ..Options::default()
+            },
+            resources: vec![Resource {
+                path: "fixture/framework.json".into(),
+                bytes: b"{}".to_vec(),
+                executable: false,
+            }],
+            user_home: self.root.clone(),
+            executable: "/fixture/bin/airship".into(),
+            dry_run: false,
+        }
+    }
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+fn apply(writer: &Writer, request: Request) -> Result<Value, Box<dyn std::error::Error>> {
+    match writer.submit_blocking(DbRequest::Install(request))? {
+        DbReply::Installed(result) => result.map_err(|e| e.message.into()),
+        _ => Err("unexpected reply".into()),
+    }
+}
+#[test]
+fn fresh_repeated_init_persists_choice_and_releases_owner() -> TestResult {
+    let fixture = Fixture::new()?;
+    let writer = fixture.writer()?;
+    assert_eq!(apply(&writer, fixture.request())?["scheduler"], false);
+    assert_eq!(
+        crate::config::Config::load(fixture.paths.home())
+            .map_err(|e| e.message)?
+            .host,
+        "box-a"
+    );
+    let config = fs::read(fixture.paths.home().join("config.json"))?;
+    let mut request = fixture.request();
+    request.options.scheduler = None;
+    assert_eq!(apply(&writer, request)?["scheduler"], false);
+    assert_eq!(fs::read(fixture.paths.home().join("config.json"))?, config);
+    assert_eq!(
+        fs::metadata(
+            fixture
+                .paths
+                .home()
+                .join("lib/frameworks/fixture/framework.json")
+        )?
+        .mode()
+            & 0o777,
+        0o600
+    );
+    assert!(!fixture.root.join("Library").exists());
+    drop(writer);
+    assert!(
+        !state(fixture.paths.home())?
+            .ok_or("missing state")?
+            .scheduler
+    );
+    drop(fixture.writer()?);
+    Ok(())
+}
+#[test]
+fn dry_run_lists_outside_files_without_bootstrapping() -> TestResult {
+    let fixture = Fixture::new()?;
+    let home = fixture.root.join("absent");
+    let preview =
+        preview(&home, "box-a", &Options::default(), &fixture.root, None).map_err(|e| e.message)?;
+    assert_eq!(
+        preview["files_outside_home"]
+            .as_array()
+            .ok_or("no files")?
+            .len(),
+        2
+    );
+    assert!(!home.exists());
+    let writer = fixture.writer()?;
+    let mut request = fixture.request();
+    request.dry_run = true;
+    apply(&writer, request)?;
+    assert!(!fixture.paths.home().join("config.json").exists());
+    assert!(!fixture.paths.home().join("lib").exists());
+    Ok(())
+}
+#[test]
+fn unowned_edited_and_symlink_resources_are_preserved() -> TestResult {
+    let fixture = Fixture::new()?;
+    let writer = fixture.writer()?;
+    apply(&writer, fixture.request())?;
+    let path = fixture
+        .paths
+        .home()
+        .join("lib/frameworks/fixture/framework.json");
+    fs::write(&path, b"edited")?;
+    assert!(apply(&writer, fixture.request()).is_err());
+    assert_eq!(fs::read(&path)?, b"edited");
+    fs::remove_file(&path)?;
+    std::os::unix::fs::symlink(fixture.root.join("unrelated"), &path)?;
+    assert!(apply(&writer, fixture.request()).is_err());
+    assert!(!fixture.root.join("unrelated").exists());
+    Ok(())
+}
+#[test]
+fn native_registration_and_unit_requests_fail_before_publication() -> TestResult {
+    let fixture = Fixture::new()?;
+    let writer = fixture.writer()?;
+    let mut request = fixture.request();
+    request.options.scheduler = Some(true);
+    assert!(writer.submit_blocking(DbRequest::Install(request)).is_err());
+    assert!(!fixture.paths.home().join("config.json").exists());
+    let mut request = fixture.request();
+    request.authorization.inspect = InspectionScope::Unit("box-a:unit".into());
+    assert!(writer.submit_blocking(DbRequest::Install(request)).is_err());
+    assert!(!fixture.paths.home().join("config.json").exists());
+    Ok(())
+}

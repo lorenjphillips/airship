@@ -142,9 +142,15 @@ pub fn initialize(
         paths.home().as_os_str().into(),
     )))
     .collect();
-    let server = Client::new(executable("tmux"), socket, environment)
-        .map_err(|failure| error("config_invalid", failure.to_string()))?
-        .managed(Hosting::Unregistered);
+    let registered = airship_engine::install::registered_hosting(&paths, socket.clone())
+        .map_err(storage_error)?;
+    let client = Client::new(executable("tmux"), socket, environment)
+        .map_err(|failure| error("config_invalid", failure.to_string()))?;
+    let server = if let Some(manager) = registered {
+        client.managed_with_hosting(Hosting::Registered(manager.owner), Arc::new(manager))
+    } else {
+        client.managed(Hosting::Unregistered)
+    };
     let adapter = Claude {
         capabilities: Capabilities::default(),
         efforts: Vec::new(),

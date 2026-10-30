@@ -2,6 +2,7 @@ mod config;
 mod delivery;
 mod framework;
 mod framework_cmds;
+pub(crate) mod install;
 mod moves;
 mod observations;
 mod runtime_cmds;
@@ -931,7 +932,8 @@ async fn dispatch_secret(
     }
     let mutation = matches!(
         invocation.command,
-        CommandId::HostAdd
+        CommandId::Init
+            | CommandId::HostAdd
             | CommandId::HostSet
             | CommandId::HostRm
             | CommandId::ConfigSet
@@ -974,6 +976,9 @@ async fn dispatch_secret(
                 &framework::roots(service).await?,
             )
             .map_err(|e| error(e.code(), e.to_string()))?;
+    }
+    if invocation.command == CommandId::Init {
+        return install::dispatch(service, caller, invocation).await;
     }
     if matches!(
         invocation.command,

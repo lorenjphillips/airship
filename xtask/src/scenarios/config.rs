@@ -17,22 +17,26 @@ fn require(value: bool, message: &str) -> io::Result<()> {
 }
 
 pub fn run_suite() -> io::Result<()> {
-    run_suite_mode(false)
+    run_suite_mode("reference")
 }
 
 pub fn run_mutations_suite() -> io::Result<()> {
-    run_suite_mode(true)
+    run_suite_mode("mutations")
 }
 
-fn run_suite_mode(mutations: bool) -> io::Result<()> {
+pub fn run_install_suite() -> io::Result<()> {
+    run_suite_mode("install")
+}
+
+fn run_suite_mode(mode: &str) -> io::Result<()> {
     let executable = std::env::current_exe()?.canonicalize()?;
     let binary = executable
         .parent()
         .ok_or_else(|| io::Error::other("binary directory missing"))?
         .join("airship")
         .canonicalize()?;
-    let (executables, argument) = if mutations {
-        (vec![binary.clone()], "--mutations".into())
+    let (executables, argument) = if mode != "reference" {
+        (vec![binary.clone()], format!("--{mode}").into())
     } else {
         let python = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
             .map(|path| path.join("python3.12"))
@@ -79,6 +83,9 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
         std::env::var("AIRSHIP_TEST_NO_SERVICES").as_deref() == Ok("1"),
         "service guard missing",
     )?;
+    if args[1] == "--install" {
+        return install_scenario(&args[0], &home);
+    }
     let mutations = args[1] == "--mutations";
     let mut config = json!({"self":"box-a","hosts":{"box-a":{},"box-b":{"ssh":"fixture-worker","slots":4,"context":{"claude":{"limit_pct":50}}}},"history":{"keep":12}});
     if mutations {
@@ -288,5 +295,71 @@ fn mutation_cases(binary: &str, home: &Path, before: &[u8]) -> io::Result<()> {
         "forced inventory removal retained worker",
     )?;
     capture(binary, &[], &["config", "push", "--host", "box-a"])?;
+    Ok(())
+}
+
+fn install_scenario(binary: &str, home: &Path) -> io::Result<()> {
+    let dry: Value = serde_json::from_slice(&capture(
+        binary,
+        &[],
+        &["init", "--no-scheduler", "--dry-run"],
+    )?)?;
+    require(dry["data"]["dry_run"] == true, "init dry run missing")?;
+    require(
+        !home.join("state/control.sqlite3").exists(),
+        "dry run opened writer",
+    )?;
+    require(!home.join("config.json").exists(), "dry run created config")?;
+    let initialized: Value =
+        serde_json::from_slice(&capture(binary, &[], &["init", "--no-scheduler"])?)?;
+    require(
+        initialized["data"]["scheduler"] == false,
+        "scheduler choice missing",
+    )?;
+    require(
+        home.join("lib/frameworks/default/framework.json").is_file(),
+        "framework missing",
+    )?;
+    let before = fs::read(home.join("config.json"))?;
+    capture(binary, &[], &["init"])?;
+    require(
+        fs::read(home.join("config.json"))? == before,
+        "repeat init changed config",
+    )?;
+    let child = Command::new(binary)
+        .args(["service", "run"])
+        .stdin(Stdio::null())
+        .stdout(fs::File::create(home.join("service.stdout"))?)
+        .stderr(fs::File::create(home.join("service.stderr"))?)
+        .spawn()?;
+    let identity = NativeProcessInspector.inspect(child.id())?.identity;
+    let mut service = ServiceChild { child, identity };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !home.join("run/service.sock").exists() {
+        require(
+            service.child.try_wait()?.is_none(),
+            "initialized service failed",
+        )?;
+        require(
+            Instant::now() < deadline,
+            "initialized service readiness deadline",
+        )?;
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let status: Value = serde_json::from_slice(&capture(binary, &[], &["service", "status"])?)?;
+    require(
+        status["data"]["running"] == true,
+        "initialized service unavailable",
+    )?;
+    capture(binary, &[], &["init"])?;
+    capture(binary, &[], &["service", "stop", "--operator"])?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while service.child.try_wait()?.is_none() {
+        require(
+            Instant::now() < deadline,
+            "initialized service shutdown deadline",
+        )?;
+        std::thread::sleep(Duration::from_millis(10));
+    }
     Ok(())
 }
