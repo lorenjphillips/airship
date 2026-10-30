@@ -426,7 +426,7 @@ pub(super) async fn route(
     id: &str,
     stream: &mut UnixStream,
 ) -> io::Result<bool> {
-    let invocation = match crate::cli::validate_invocation(invocation) {
+    let mut invocation = match crate::cli::validate_invocation(invocation) {
         Ok(invocation) => invocation,
         Err(failure) => {
             reply(
@@ -438,6 +438,7 @@ pub(super) async fn route(
             return Ok(true);
         }
     };
+    let automatic = invocation.options.get("host").and_then(Value::as_str) == Some("auto");
     let host = match routes::resolve(service, caller, &invocation).await {
         Ok(host) => host,
         Err(failure) => {
@@ -450,16 +451,26 @@ pub(super) async fn route(
             return Ok(true);
         }
     };
+    if automatic {
+        invocation.options.insert("host".into(), json!(host));
+    }
     if host == service.host {
+        if automatic {
+            let result = dispatch(service, caller, &invocation, key, None).await;
+            finish(
+                service,
+                result,
+                id.into(),
+                invocation.command.wire(),
+                &mut ReplySink::Local(stream),
+            )
+            .await?;
+            return Ok(true);
+        }
         return Ok(false);
     }
     let result = async {
         revalidate(service, caller, &invocation).await?;
-        if host == "auto" {
-            return Err(ErrorRecord::not_implemented(
-                "capacity-based host placement",
-            ));
-        }
         if host != "all" && !Config::load(&service.home)?.hosts.contains(&host) {
             return Err(error("host_not_found", "host is absent from the inventory"));
         }

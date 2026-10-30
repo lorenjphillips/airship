@@ -1184,6 +1184,11 @@ pub async fn dispatch(
     let authorization = Authorization::for_caller(caller, false, None)
         .map_err(unit_error)?
         .at_policy(policy_revision);
+    if command == "start"
+        && let Some(spec) = spec.as_ref()
+    {
+        super::placement::admit(service, &spec.role, spec.weight.as_deref()).await?;
+    }
     let begin = Begin {
         authorization,
         generation: service.generation.clone(),

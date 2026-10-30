@@ -129,6 +129,7 @@ pub enum SessionEvidence {
 
 #[derive(Clone, Debug)]
 pub enum Request {
+    Capacity,
     Session(Box<session_ops::Request>),
     Runner(Box<steps::Request>),
     Replay {
@@ -229,6 +230,11 @@ pub struct History {
 
 #[derive(Clone, Debug)]
 pub enum Reply {
+    Capacity {
+        used: u64,
+        reserved: u64,
+        heavy_used: u64,
+    },
     Session(session_ops::Reply),
     Runner(Option<steps::Step>),
     Missing,

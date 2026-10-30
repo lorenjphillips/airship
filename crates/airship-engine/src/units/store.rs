@@ -585,6 +585,18 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
                 .unwrap_or_else(|| serde_json::json!([])),
         ));
     }
+    if matches!(request, Request::Capacity) {
+        let (occupied, heavy_used) = super::move_hooks::capacity(connection, now)?;
+        let used: u64 = connection.query_row(
+            "SELECT count(*) FROM unit_reservations r JOIN units u ON u.id=r.unit_id WHERE u.phase='live' AND u.closed IS NULL",
+            [], |row| unsigned(row, 0),
+        )?;
+        return Ok(Reply::Capacity {
+            used,
+            reserved: occupied.saturating_sub(used),
+            heavy_used,
+        });
+    }
     if matches!(request, Request::Read) {
         return Ok(Reply::Snapshot(snapshot(connection)?));
     }
@@ -823,7 +835,7 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
             transaction.execute("UPDATE unit_jobs SET phase='finished' WHERE operation=?1",[&operation])?;
             event(&transaction, &unit, &saved.phase, now)?;
         }
-        Request::Session(_) | Request::Runner(_) | Request::Begin(_) | Request::VerificationRoots | Request::ReadStopEvidence {..} | Request::Replay { .. } | Request::JobResult { .. } | Request::Read => return Err(Error::InvalidRequest("request")),
+        Request::Capacity | Request::Session(_) | Request::Runner(_) | Request::Begin(_) | Request::VerificationRoots | Request::ReadStopEvidence {..} | Request::Replay { .. } | Request::JobResult { .. } | Request::Read => return Err(Error::InvalidRequest("request")),
     }
     transaction.commit()?;
     Ok(Reply::Updated)

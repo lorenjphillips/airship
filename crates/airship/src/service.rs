@@ -9,6 +9,7 @@ pub(crate) mod host_cmds;
 pub(crate) mod install;
 mod moves;
 mod observations;
+mod placement;
 mod repo_cmds;
 mod runners;
 mod runtime_cmds;

@@ -6,6 +6,15 @@ pub(super) async fn resolve(
     invocation: &Invocation,
 ) -> Result<String, ErrorRecord> {
     let selected = selection(service, invocation);
+    if selected == "auto"
+        && matches!(
+            invocation.command,
+            CommandId::Start | CommandId::Lane | CommandId::LaneRun
+        )
+    {
+        revalidate(service, caller, invocation).await?;
+        return super::placement::select(service, caller, invocation).await;
+    }
     let spec = catalog::COMMANDS
         .iter()
         .find(|spec| spec.id == invocation.command)
