@@ -1077,13 +1077,15 @@ pub(crate) fn apply(connection: &mut Connection, request: Request, wall: u64) ->
                 } else if outcome == Outcome::Failed || outcome == Outcome::Unknown {
                     record.failed_phase = Some(key.phase);
                     record.error = failure.clone();
-                    record.hint = Some(if outcome == Outcome::Failed
-                        && matches!(record.state, State::Leased | State::Quiescing)
-                    {
-                        "Fix the reported error and start a new move".into()
-                    } else {
-                        format!("airship move resume {}", key.move_id)
-                    });
+                    record.hint = Some(
+                        if outcome == Outcome::Failed
+                            && matches!(record.state, State::Leased | State::Quiescing)
+                        {
+                            "Fix the reported error and start a new move".into()
+                        } else {
+                            format!("airship move resume {}", key.move_id)
+                        },
+                    );
                 }
                 record.revision += 1;
                 record.driver.beat = now;

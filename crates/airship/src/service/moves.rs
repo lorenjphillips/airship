@@ -1475,8 +1475,14 @@ async fn advance(service: &Service, id: &str) -> Result<(), ErrorRecord> {
         .ok_or_else(|| error("move_not_found", "source move record missing"))?;
     if source.binding.source == service.host
         && source.failed_phase == Some(Phase::Quiesce)
-        && matches!(source.state, State::Leased | State::Quiescing | State::Cancelled)
-        && view.attempts.iter().any(|attempt| attempt.outcome == moves::Outcome::Failed)
+        && matches!(
+            source.state,
+            State::Leased | State::Quiescing | State::Cancelled
+        )
+        && view
+            .attempts
+            .iter()
+            .any(|attempt| attempt.outcome == moves::Outcome::Failed)
     {
         if source.state != State::Cancelled {
             cancel_source(service, &source).await?;
