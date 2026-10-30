@@ -11,6 +11,8 @@ use std::{
 
 mod command;
 mod format;
+mod teardown;
+pub use teardown::Teardown;
 #[path = "process/stop.rs"]
 mod process_stop;
 pub use format::{Pane, Session};

@@ -401,6 +401,7 @@ pub enum DbRequest {
     Providers(crate::runtimes::providers::Request),
     Install(crate::install::Request),
     Uninstall(crate::install::uninstall::Request),
+    UninstallHandoff,
     Secrets(crate::secrets::Request),
     ConfigWrite(crate::config::write::Request),
     ConfigControl(crate::config::control::Request),
@@ -610,7 +611,10 @@ impl RequestCharge {
                 } => authorization_bytes(authorization) + unit.as_ref().map_or(0, String::len),
                 DbRequest::RegisterLaunchRoot(root) => serde_json::to_vec(root)?.len(),
                 DbRequest::LoadLaunchRoots => 0,
-                DbRequest::ReadStatus | DbRequest::Maintain | DbRequest::RotateGeneration => 0,
+                DbRequest::ReadStatus
+                | DbRequest::Maintain
+                | DbRequest::RotateGeneration
+                | DbRequest::UninstallHandoff => 0,
             };
         pending
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
@@ -948,6 +952,8 @@ struct Database {
     #[cfg(test)]
     checkpoint_count: usize,
     uncertain_commit: Option<(String, String)>,
+    uninstall_pending: bool,
+    release_owner: bool,
     _owner: OwnerLock,
     #[cfg(test)]
     fault: Fault,
@@ -1060,10 +1066,13 @@ impl Database {
             )?;
         }
         paths.prepare_database()?;
-        crate::config::write::recover(&mut connection, &paths, &owner, clock.now())?;
-        crate::install::recover(&mut connection, &paths, &owner, clock.now())?;
-        crate::server::recover(&mut connection, &paths, &owner, clock.now())?;
-        crate::config::host_apply::recover(&mut connection, &paths, &owner, clock.now())?;
+        let uninstall_pending = crate::install::uninstall::pending(paths.home())?;
+        if !uninstall_pending {
+            crate::config::write::recover(&mut connection, &paths, &owner, clock.now())?;
+            crate::install::recover(&mut connection, &paths, &owner, clock.now())?;
+            crate::server::recover(&mut connection, &paths, &owner, clock.now())?;
+            crate::config::host_apply::recover(&mut connection, &paths, &owner, clock.now())?;
+        }
         let readers = vec![Reader::open(&paths)?, Reader::open(&paths)?];
         let watchdog = Watchdog::new(
             readers
@@ -1094,6 +1103,8 @@ impl Database {
             #[cfg(test)]
             checkpoint_count: 0,
             uncertain_commit: None,
+            uninstall_pending,
+            release_owner: false,
             _owner: owner,
             transport: None,
             #[cfg(test)]
@@ -1107,6 +1118,9 @@ impl Database {
                 Ok(envelope) => self.handle(envelope),
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 Err(mpsc::RecvTimeoutError::Timeout) => (),
+            }
+            if self.release_owner {
+                break;
             }
             if self.last_maintenance.elapsed() >= Duration::from_secs(30) {
                 let _ = self.maintain();
@@ -1130,6 +1144,30 @@ impl Database {
             reply.send(Err(error.into()));
             return;
         }
+        if self.uninstall_pending
+            && !matches!(
+                &request,
+                DbRequest::ReadStatus
+                    | DbRequest::LoadLaunchRoots
+                    | DbRequest::Maintain
+                    | DbRequest::Install(_)
+                    | DbRequest::UninstallHandoff
+                    | DbRequest::Units(
+                        crate::units::Request::Read | crate::units::Request::VerificationRoots
+                    )
+                    | DbRequest::Framework(
+                        crate::framework::jobs::Request::Policy
+                            | crate::framework::jobs::Request::Roots
+                    )
+                    | DbRequest::Transport(
+                        crate::transport::inventory::Request::Open
+                            | crate::transport::inventory::Request::List
+                    )
+            )
+        {
+            reply.send(Err(Error::StoreBusy));
+            return;
+        }
         if matches!(request, DbRequest::SnapshotAndSubscribe { .. })
             && let Err(error) = self.checkpoint_if_due(0)
         {
@@ -1139,6 +1177,18 @@ impl Database {
         let reader = &self.readers[self.reader_index];
         self.reader_index = (self.reader_index + 1) % self.readers.len();
         match request {
+            DbRequest::UninstallHandoff => {
+                let result = (|| {
+                    if !crate::install::uninstall::pending(self.paths.home())? {
+                        return Err(Error::Refused);
+                    }
+                    self.connection
+                        .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
+                    self.release_owner = true;
+                    Ok(DbReply::Maintained)
+                })();
+                reply.send(result);
+            }
             DbRequest::SignIn(request) => {
                 let result = (|| {
                     self.reconcile_commit()?;
@@ -1345,6 +1395,9 @@ impl Database {
                     self.clock.now(),
                 )
                 .map(DbReply::Uninstalled);
+                if matches!(&result, Ok(DbReply::Uninstalled(Ok((_, Some(_)))))) {
+                    self.uninstall_pending = true;
+                }
                 reply.send(result);
             }
             DbRequest::Install(request) => {
@@ -1360,6 +1413,10 @@ impl Database {
                     )
                     .map(DbReply::Installed)
                 })();
+                if matches!(&result, Ok(DbReply::Installed(Ok(_)))) {
+                    self.uninstall_pending =
+                        crate::install::uninstall::pending(self.paths.home()).unwrap_or(true);
+                }
                 for subscriber in self.subscribers.iter().filter_map(Weak::upgrade) {
                     subscriber.invalidate();
                 }
@@ -1984,6 +2041,9 @@ impl Database {
 
     fn maintain(&mut self) -> Result<()> {
         self._owner.validate()?;
+        if self.uninstall_pending {
+            return Ok(());
+        }
         self.reconcile_commit()?;
         loop {
             self._owner.validate()?;

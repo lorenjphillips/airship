@@ -24,6 +24,7 @@ pub enum Action {
     Start,
     Stop,
     Unregister,
+    Quiesce,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -255,6 +256,15 @@ impl NativeManager {
     pub fn apply(&self, action: Action) -> io::Result<()> {
         refuse_test_services()?;
         self.definition.validate()?;
+        if action == Action::Register && self.definition.backend == Backend::Launchd {
+            self.runner.run(
+                Path::new("/bin/launchctl"),
+                &[
+                    "enable".into(),
+                    format!("gui/{}/{}", self.definition.uid, self.definition.label).into(),
+                ],
+            )?;
+        }
         let (executable, arguments) = self.command(action);
         self.runner.run(&executable, &arguments)
     }
@@ -272,6 +282,7 @@ impl NativeManager {
                         definition.path.as_os_str().into(),
                     ],
                     Action::Start => vec!["kickstart".into(), service.into()],
+                    Action::Quiesce => vec!["disable".into(), service.into()],
                     Action::Stop | Action::Unregister => vec!["bootout".into(), service.into()],
                 };
                 ("/bin/launchctl".into(), args)
@@ -281,7 +292,7 @@ impl NativeManager {
                     Action::Register => "enable",
                     Action::Start => "start",
                     Action::Stop => "stop",
-                    Action::Unregister => "disable",
+                    Action::Unregister | Action::Quiesce => "disable",
                 };
                 (
                     "/usr/bin/systemctl".into(),
@@ -470,6 +481,7 @@ mod tests {
             Action::Start,
             Action::Stop,
             Action::Unregister,
+            Action::Quiesce,
         ] {
             assert_eq!(
                 manager.apply(action).err().map(|e| e.kind()),

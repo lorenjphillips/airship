@@ -107,6 +107,7 @@ struct Service {
     ingress: Arc<Semaphore>,
     jobs: tokio::sync::Mutex<JoinSet<()>>,
     maintenance: std::sync::atomic::AtomicBool,
+    maintenance_owner: bool,
     config_retry: std::sync::atomic::AtomicBool,
     uninstall: std::sync::Mutex<Option<airship_engine::install::uninstall::Plan>>,
 }
@@ -149,6 +150,15 @@ pub(crate) fn admit_run(
 }
 
 pub async fn run(home: &Path, config: &Config, dry_run: bool) -> Result<Value, ErrorRecord> {
+    run_inner(home, config, dry_run, false).await
+}
+
+pub(super) async fn run_inner(
+    home: &Path,
+    config: &Config,
+    dry_run: bool,
+    maintenance_owner: bool,
+) -> Result<Value, ErrorRecord> {
     let (own, roots) = admit_run(home, &config.host, &NativeProcessInspector)?;
     airship_engine::migrate::selector::admission(home, own.identity.uid).map_err(storage_error)?;
     if dry_run {
@@ -213,7 +223,9 @@ pub async fn run(home: &Path, config: &Config, dry_run: bool) -> Result<Value, E
         max_open: decision_limit("max_open", 5)?,
         max_open_external: decision_limit("max_open_external", 20)?,
     };
-    if airship_engine::install::uninstall::pending(paths.home()).map_err(storage_error)? {
+    if airship_engine::install::uninstall::pending(paths.home()).map_err(storage_error)?
+        != maintenance_owner
+    {
         return Err(error(
             "busy",
             "uninstall maintenance is pending; finish uninstall or explicitly initialize the retained home",
@@ -228,12 +240,14 @@ pub async fn run(home: &Path, config: &Config, dry_run: bool) -> Result<Value, E
         )
         .map_err(storage_error)?,
     );
-    airship_engine::framework::jobs::request(
-        &writer,
-        airship_engine::framework::jobs::Request::Recover,
-    )
-    .await
-    .map_err(storage_error)?;
+    if !maintenance_owner {
+        airship_engine::framework::jobs::request(
+            &writer,
+            airship_engine::framework::jobs::Request::Recover,
+        )
+        .await
+        .map_err(storage_error)?;
+    }
     let generation = match writer
         .submit(DbRequest::ReadStatus)
         .await
@@ -260,11 +274,13 @@ pub async fn run(home: &Path, config: &Config, dry_run: bool) -> Result<Value, E
         roots.clone(),
         config.framework.clone(),
     )?;
-    let reconciler = unit_context.launcher.clone();
-    tokio::task::spawn_blocking(move || reconciler.reconcile())
-        .await
-        .map_err(|failure| error("internal", failure.to_string()))?
-        .map_err(storage_error)?;
+    if !maintenance_owner {
+        let reconciler = unit_context.launcher.clone();
+        tokio::task::spawn_blocking(move || reconciler.reconcile())
+            .await
+            .map_err(|failure| error("internal", failure.to_string()))?
+            .map_err(storage_error)?;
+    }
     let service = Arc::new(Service {
         writer,
         home: paths.home().to_path_buf(),
@@ -275,7 +291,8 @@ pub async fn run(home: &Path, config: &Config, dry_run: bool) -> Result<Value, E
         generation: generation.clone(),
         ingress: Arc::new(Semaphore::new(8 * 1024 * 1024)),
         jobs: tokio::sync::Mutex::new(JoinSet::new()),
-        maintenance: std::sync::atomic::AtomicBool::new(false),
+        maintenance: std::sync::atomic::AtomicBool::new(maintenance_owner),
+        maintenance_owner,
         config_retry: std::sync::atomic::AtomicBool::new(false),
         uninstall: std::sync::Mutex::new(None),
         stop,
@@ -283,6 +300,7 @@ pub async fn run(home: &Path, config: &Config, dry_run: bool) -> Result<Value, E
     let periodic_service = service.clone();
     let mut periodic_stop = service.stop.subscribe();
     let mut periodic = tokio::spawn(async move {
+        let maintenance_deadline = tokio::time::Instant::now() + Duration::from_secs(30);
         let mut last_health = tokio::time::Instant::now();
         loop {
             match race(
@@ -297,6 +315,12 @@ pub async fn run(home: &Path, config: &Config, dry_run: bool) -> Result<Value, E
                         .maintenance
                         .load(std::sync::atomic::Ordering::Acquire)
                     {
+                        if periodic_service.maintenance_owner
+                            && tokio::time::Instant::now() >= maintenance_deadline
+                        {
+                            periodic_service.stop.send_replace(true);
+                            break;
+                        }
                         continue;
                     }
                     let _ = moves::poll(&periodic_service).await;
@@ -399,24 +423,22 @@ pub async fn run(home: &Path, config: &Config, dry_run: bool) -> Result<Value, E
         tasks.abort_all();
         while tasks.join_next().await.is_some() {}
     }
-    service
-        .writer
-        .submit(DbRequest::Maintain)
-        .await
-        .map_err(storage_error)?;
-    let pending_operations = units::snapshot(&service)
-        .await?
-        .jobs
-        .iter()
-        .filter(|job| job.phase != "finished")
-        .count();
-    let uninstall = service
-        .uninstall
-        .lock()
-        .map_err(|_| error("internal", "maintenance state unavailable"))?
-        .take();
+    let pending_operations = if maintenance_owner {
+        0
+    } else {
+        service
+            .writer
+            .submit(DbRequest::Maintain)
+            .await
+            .map_err(storage_error)?;
+        units::snapshot(&service)
+            .await?
+            .jobs
+            .iter()
+            .filter(|job| job.phase != "finished")
+            .count()
+    };
     drop(service);
-    let _ = uninstall;
     Ok(
         json!({"stopped_by": stopped_by, "generation": generation, "pending_operations": pending_operations}),
     )
@@ -1311,6 +1333,11 @@ async fn dispatch_inner(
                 .get("choose")
                 .is_some_and(|value| !value.is_null()));
     if mutation
+        && !(service.maintenance_owner
+            && matches!(
+                invocation.command,
+                CommandId::Uninstall | CommandId::InternalHostApply
+            ))
         && service
             .maintenance
             .load(std::sync::atomic::Ordering::Acquire)
@@ -2150,6 +2177,7 @@ mod tests {
             ingress: Arc::new(Semaphore::new(1024)),
             jobs: tokio::sync::Mutex::new(JoinSet::new()),
             maintenance: std::sync::atomic::AtomicBool::new(false),
+            maintenance_owner: false,
             config_retry: std::sync::atomic::AtomicBool::new(false),
             uninstall: std::sync::Mutex::new(None),
         };

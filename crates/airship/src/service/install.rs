@@ -295,6 +295,19 @@ pub(super) async fn uninstall(
         return Err(error("operator_only", "read-only caller cannot uninstall"));
     }
     let dry_run = invocation.options.get("dry_run") == Some(&json!(true));
+    if service.maintenance_owner && !dry_run {
+        service
+            .writer
+            .submit(DbRequest::UninstallHandoff)
+            .await
+            .map_err(storage_error)?;
+        let home = service.home.clone();
+        let result = tokio::task::spawn_blocking(move || finish_uninstall(&home))
+            .await
+            .map_err(|e| error("internal", e.to_string()))?;
+        service.stop.send_replace(true);
+        return result.map(|data| (data, None));
+    }
     let keep_data = flag(invocation, "keep_data");
     if let DbReply::Moves(airship_engine::moves::Reply::Active(true)) = service
         .writer
@@ -308,10 +321,16 @@ pub(super) async fn uninstall(
         ));
     }
     let snapshot = units::snapshot(service).await?;
+    let managed = snapshot
+        .units
+        .iter()
+        .filter(|u| u.closed.is_none())
+        .map(|u| (u.name.clone(), u.launch_id.clone()))
+        .collect::<Vec<_>>();
     let live = snapshot
         .units
         .into_iter()
-        .filter(|u| u.closed.is_none() && !["stopped", "closed"].contains(&u.phase.as_str()))
+        .filter(|u| u.closed.is_none())
         .collect::<Vec<_>>();
     if !live.is_empty() && !flag(invocation, "stop_units") {
         let mut failure = error(
@@ -346,6 +365,18 @@ pub(super) async fn uninstall(
             .as_ref()
             .ok_or_else(|| error("internal", "unit context unavailable"))?;
         let _guard = context.gate.lock().await;
+        let server = context.launcher.server.clone();
+        let uid = service.uid;
+        let tmux = if dry_run {
+            None
+        } else {
+            tokio::task::spawn_blocking(move || {
+                server.record_teardown(&managed, uid, &std::env::temp_dir())
+            })
+            .await
+            .map_err(|e| error("internal", e.to_string()))?
+            .map_err(|e| error("not_managed", e.to_string()))?
+        };
         for unit in live {
             let launcher = context.launcher.clone();
             tokio::task::spawn_blocking(move || launcher.close(&unit))
@@ -361,6 +392,7 @@ pub(super) async fn uninstall(
                     .at_policy(framework::policy(service).await?),
                 keep_data,
                 dry_run,
+                tmux,
             }))
             .await
             .map_err(storage_error)?;
@@ -373,6 +405,7 @@ pub(super) async fn uninstall(
                         .lock()
                         .map_err(|_| error("internal", "maintenance state unavailable"))? =
                         Some(plan);
+                    start_maintenance_owner(&service.home)?;
                     service.stop.send_replace(true);
                 }
                 Ok((data, None))
@@ -411,21 +444,70 @@ pub fn offline_uninstall(home: &Path, invocation: &Invocation) -> Result<Value, 
         )
         .map_err(storage_error)?;
     }
-    if flag(invocation, "stop_units") {
-        return Err(error(
-            "service_unavailable",
-            "start the foreground service to stop units before uninstalling",
-        ));
+    if install::uninstall::pending(home).map_err(storage_error)? {
+        return finish_uninstall(home);
     }
     let paths =
         Paths::resolve(home, own.identity.uid).map_err(|e| error("internal", e.to_string()))?;
-    let writer = Writer::open(
-        paths,
-        host,
-        Arc::new(SystemClock),
-        DecisionLimits::default(),
-    )
-    .map_err(storage_error)?;
+    let writer = Arc::new(
+        Writer::open(
+            paths.clone(),
+            host,
+            Arc::new(SystemClock),
+            DecisionLimits::default(),
+        )
+        .map_err(storage_error)?,
+    );
+    let context = units::initialize(
+        paths.clone(),
+        writer.clone(),
+        Arc::new(std::sync::RwLock::new(roots)),
+        Config::load(home)?.framework,
+    )?;
+    let snapshot = match writer
+        .submit_blocking(DbRequest::Units(airship_engine::units::Request::Read))
+        .map_err(storage_error)?
+    {
+        DbReply::Units(airship_engine::units::Reply::Snapshot(snapshot)) => snapshot,
+        _ => return Err(error("internal", "unexpected unit snapshot")),
+    };
+    let live = snapshot
+        .units
+        .iter()
+        .filter(|u| u.closed.is_none())
+        .collect::<Vec<_>>();
+    if !live.is_empty() && !flag(invocation, "stop_units") {
+        return Err(error(
+            "units_running",
+            "uninstall requires --stop-units while units exist",
+        ));
+    }
+    let managed = live
+        .iter()
+        .map(|u| (u.name.clone(), u.launch_id.clone()))
+        .collect::<Vec<_>>();
+    let tmux = if units::executable("tmux").is_file() {
+        context
+            .launcher
+            .server
+            .record_teardown(&managed, own.identity.uid, &std::env::temp_dir())
+            .map_err(|e| error("not_managed", e.to_string()))?
+    } else {
+        if install::state(home)
+            .map_err(storage_error)?
+            .is_some_and(|s| s.outside.iter().any(|r| r.label.contains("tmux")))
+        {
+            return Err(error(
+                "runtime_not_installed",
+                "tmux is needed to verify the installed server",
+            ));
+        }
+        None
+    };
+    for unit in live {
+        context.launcher.close(unit).map_err(storage_error)?;
+    }
+    drop(context);
     let policy = match writer
         .submit_blocking(DbRequest::Framework(
             airship_engine::framework::jobs::Request::Policy,
@@ -442,6 +524,7 @@ pub fn offline_uninstall(home: &Path, invocation: &Invocation) -> Result<Value, 
                 .at_policy(policy),
             keep_data: flag(invocation, "keep_data"),
             dry_run: invocation.options.get("dry_run") == Some(&json!(true)),
+            tmux,
         }))
         .map_err(storage_error)?;
     let (data, plan) = match reply {
@@ -470,6 +553,37 @@ pub fn finish_uninstall(home: &Path) -> Result<Value, ErrorRecord> {
                 std::thread::sleep(Duration::from_millis(25));
             }
             Err(failure) => return Err(storage_error(failure)),
+        }
+    }
+}
+
+fn start_maintenance_owner(home: &Path) -> Result<(), ErrorRecord> {
+    use std::process::{Command, Stdio};
+    let executable = std::env::current_exe().map_err(|e| error("internal", e.to_string()))?;
+    Command::new(executable)
+        .arg("_uninstall-owner")
+        .env("AIRSHIP_HOME", home)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| error("internal", e.to_string()))?;
+    Ok(())
+}
+
+pub fn maintenance_owner() -> Result<Value, ErrorRecord> {
+    let home = airship_engine::config::home();
+    let config = Config::load(&home)?;
+    let runtime = crate::client::runtime()?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        match runtime.block_on(super::run_inner(&home, &config, false, true)) {
+            Err(failure)
+                if failure.code == "store_busy" && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(25))
+            }
+            result => return result,
         }
     }
 }

@@ -73,9 +73,45 @@ pub async fn dispatch(
             }
             if flag(invocation, "uninstall") {
                 external(caller)?;
-                return Err(ErrorRecord::not_implemented(
-                    "host uninstall before removal",
-                ));
+                let id = text(invocation, "id");
+                if id == service.host {
+                    return Err(error("invalid_value", "cannot remove the controller"));
+                }
+                let body = json!({"schema":"airship/uninstall/v1","controller":service.host,"self":id,"keep_data":false,"stop_units":false});
+                let apply = Invocation {
+                    command: CommandId::InternalHostApply,
+                    arguments: Default::default(),
+                    options: invocation
+                        .options
+                        .iter()
+                        .filter(|(key, _)| key.as_str() == "dry_run")
+                        .map(|(k, v)| (k.clone(), v.clone()))
+                        .collect(),
+                };
+                let mut result =
+                    remote(service, caller, apply.clone(), id, Some(body.to_string())).await?;
+                if invocation.options.get("dry_run") != Some(&json!(true)) {
+                    let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
+                    while result["completed"] != true {
+                        if result["maintenance"] != true || tokio::time::Instant::now() >= deadline
+                        {
+                            return Err(error(
+                                "unreachable",
+                                "remote uninstall completion is unconfirmed; inventory retained",
+                            ));
+                        }
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        match remote(service, caller, apply.clone(), id, Some(body.to_string()))
+                            .await
+                        {
+                            Ok(data) => result = data,
+                            Err(failure)
+                                if ["unreachable", "service_unavailable", "busy", "store_busy"]
+                                    .contains(&failure.code.as_str()) => {}
+                            Err(failure) => return Err(failure),
+                        }
+                    }
+                }
             }
             let mut fields = serde_json::Map::new();
             for name in [
@@ -522,6 +558,33 @@ pub(super) async fn apply_host(
     let binding = evidence.binding();
     if binding.destination.identity.host != service.host {
         return Err(error("delegation_invalid", "delegated target mismatch"));
+    }
+    if let Some(body) = body.and_then(|body| serde_json::from_str::<Value>(body).ok()) {
+        if body["schema"] == "airship/uninstall/v1" {
+            let document = airship_engine::config::document::Document::load(&service.home)?;
+            let enrolled = airship_engine::config::document::read(&service.home.join("host.json"))?;
+            if document.controller
+                || body["controller"] != binding.origin.identity.host
+                || body["self"] != service.host
+                || enrolled["controller"] != binding.origin.identity.host
+            {
+                return Err(error(
+                    "delegation_invalid",
+                    "uninstall does not match enrolled controller and destination",
+                ));
+            }
+            let mut uninstall = Invocation {
+                command: CommandId::Uninstall,
+                arguments: Default::default(),
+                options: invocation.options.clone(),
+            };
+            for key in ["keep_data", "stop_units"] {
+                if body[key] == true {
+                    uninstall.arguments.insert(key.into(), json!(true));
+                }
+            }
+            return install::uninstall(service, caller, &uninstall).await;
+        }
     }
     let key = key.ok_or_else(|| error("bad_args", "host apply requires a request key"))?;
     super::framework_cmds::validate_sync(

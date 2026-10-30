@@ -612,3 +612,29 @@ installation; it cannot change settings, permission or scheduler options, rotate
 different controller. General privileged SSH calls retain the ordinary refusal. Existing service
 maintenance uses mutual TLS and delegated authority. Native test mode refuses the CLI's real
 bootstrap manager path before creating state; writer tests inject service managers independently.
+
+## Uninstall maintenance ownership
+
+Uninstall commits its exact deletion and terminal identities through the current writer, fences
+new writer mutations and periodic work, and drains connections and jobs. A private
+`_uninstall-owner` process resumes only an already committed maintenance intent after verified
+external-process admission. It starts no unit reconciliation or scheduled jobs. The registered
+service releases its lifetime lock before this independent maintenance process opens the store.
+The maintenance process exposes the existing authenticated private IPC and transport endpoints
+for the bounded completion request; it exits after thirty seconds without one.
+
+The completion request closes the maintenance writer and reacquires the same exclusive owner
+lock, retaining the accepted authenticated connection while performing cleanup. The transport
+identity and channel authority remain in memory until the final reply. Native tmux registration
+is quiesced before exact recorded server teardown, preventing an automatic replacement server.
+The service manager may then unregister the original host service without killing the
+maintenance process: launchd definitions abandon the original process group and systemd uses
+KillMode=process. Only the final maintenance reply proves completion. A missing final reply is
+unknown; remote inventory remains available for operator recovery and is never removed merely
+because preparation succeeded or the connection closed.
+
+The private `_host apply` uninstall body names the enrolled controller and destination. The
+worker checks these against the authenticated delegated channel and its applied host document.
+`host rm --uninstall` preserves the inventory until it receives completed=true. It does not infer
+unit-stop authorization from --force. No raw SSH request or environment value grants uninstall
+authority.

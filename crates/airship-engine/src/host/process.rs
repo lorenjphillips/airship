@@ -1,12 +1,12 @@
 use std::{io, path::PathBuf};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum NativeStartIdentity {
     LinuxTicks(u64),
     MacOs { seconds: u64, microseconds: u64 },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ProcessIdentity {
     pub boot_id: String,
     pub pid: u32,

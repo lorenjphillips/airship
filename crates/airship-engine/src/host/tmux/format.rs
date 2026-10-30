@@ -13,7 +13,7 @@ pub struct Pane {
     pub launch: String,
     pub activity_at: Option<u64>,
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Session {
     pub id: String,
     pub name: String,

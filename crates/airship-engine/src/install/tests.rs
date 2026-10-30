@@ -206,6 +206,7 @@ fn remove(
         },
         keep_data,
         dry_run,
+        tmux: None,
     }))? {
         DbReply::Uninstalled(result) => result.map_err(|e| e.message.into()),
         _ => Err("unexpected uninstall reply".into()),
@@ -426,5 +427,25 @@ fn uninstall_handoff_requires_writer_release_and_preserves_work() -> TestResult 
     assert_eq!(result["completed"], true);
     assert_eq!(fs::read(work.join("uncommitted"))?, b"retain unique work");
     assert!(!fixture.paths.database().exists());
+    Ok(())
+}
+
+#[test]
+fn uninstall_fences_writer_jobs_and_releases_owner_without_dropping_handle() -> TestResult {
+    let fixture = Fixture::new()?;
+    let writer = fixture.writer()?;
+    apply(&writer, fixture.request())?;
+    remove(&writer, true, false)?;
+    assert!(matches!(
+        writer.submit_blocking(DbRequest::RotateGeneration),
+        Err(storage::Error::StoreBusy)
+    ));
+    assert!(matches!(
+        writer.submit_blocking(DbRequest::UninstallHandoff)?,
+        DbReply::Maintained
+    ));
+    drop(writer);
+    let result = uninstall::complete(&fixture.paths, &manager::NativeServiceManager)?;
+    assert_eq!(result["completed"], true);
     Ok(())
 }

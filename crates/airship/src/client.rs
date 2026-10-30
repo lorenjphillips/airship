@@ -533,9 +533,9 @@ pub fn run(
     if invocation.command == CommandId::Uninstall {
         let runtime = runtime()?;
         if runtime.block_on(connect(home)).is_ok() {
-            let data = runtime.block_on(request(home, invocation))?;
+            let data = runtime.block_on(request(home, invocation.clone()))?;
             if data["maintenance"] == true {
-                return service::install::finish_uninstall(home);
+                return runtime.block_on(finish_uninstall_request(home, invocation));
             }
             return Ok(data);
         }
@@ -897,4 +897,28 @@ pub fn provider_exec(args: &[String]) -> Option<std::process::ExitCode> {
             )
         }
     })
+}
+
+async fn finish_uninstall_request(
+    home: &Path,
+    invocation: Invocation,
+) -> Result<Value, ErrorRecord> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
+    loop {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        match request(home, invocation.clone()).await {
+            Ok(data) if data["completed"] == true => return Ok(data),
+            Ok(_) => {}
+            Err(failure)
+                if ["service_unavailable", "busy", "store_busy"]
+                    .contains(&failure.code.as_str()) => {}
+            Err(failure) => return Err(failure),
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(error(
+                "service_unavailable",
+                "uninstall handoff pending; retry uninstall",
+            ));
+        }
+    }
 }

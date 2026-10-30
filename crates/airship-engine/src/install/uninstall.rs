@@ -39,6 +39,8 @@ impl Directory {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Plan {
     pub keep_data: bool,
+    #[serde(default)]
+    pub tmux: Option<crate::host::tmux::Teardown>,
     home: Directory,
     directories: Vec<Directory>,
     pub removed: Vec<PathBuf>,
@@ -51,6 +53,9 @@ impl Plan {
         self.home.verify()?;
         for directory in &self.directories {
             directory.verify()?;
+        }
+        if self.preserved_work.contains(&self.home.path) {
+            return Ok(());
         }
         if self.keep_data {
             for directory in &self.directories {
@@ -86,6 +91,7 @@ pub struct Request {
     pub authorization: Authorization,
     pub keep_data: bool,
     pub dry_run: bool,
+    pub tmux: Option<crate::host::tmux::Teardown>,
 }
 
 pub(crate) const SCHEMA: &str = "
@@ -163,6 +169,39 @@ pub(crate) fn apply(
             }
         }
     }
+    let document = Document::load(paths.home())
+        .map_err(|_| storage::Error::InvalidRequest("uninstall config"))?;
+    let host: String = connection.query_row(
+        "SELECT host_identity FROM meta WHERE singleton=1",
+        [],
+        |r| r.get(0),
+    )?;
+    let mut candidates = Vec::new();
+    if let Some(root) = document.raw["hosts"][&host]["worktree_root"].as_str() {
+        candidates.push(PathBuf::from(root));
+    }
+    let rows = connection
+        .prepare("SELECT json_extract(spec,'$.cwd') FROM units UNION SELECT cwd FROM unit_history")?
+        .query_map([], |r| r.get::<_, Option<String>>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    candidates.extend(rows.into_iter().flatten().map(PathBuf::from));
+    for path in candidates {
+        let path = match path.canonicalize() {
+            Ok(path) => path,
+            Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(failure) => return Err(failure.into()),
+        };
+        if let Ok(relative) = path.strip_prefix(paths.home()) {
+            let protected = relative
+                .components()
+                .next()
+                .map(|part| paths.home().join(part.as_os_str()))
+                .unwrap_or_else(|| paths.home().to_path_buf());
+            if protected.exists() && !preserved_work.contains(&protected) {
+                preserved_work.push(protected);
+            }
+        }
+    }
     let saved: Option<String> = connection
         .query_row(
             "SELECT content FROM installation WHERE singleton=1",
@@ -191,6 +230,7 @@ pub(crate) fn apply(
     }
     let plan = Plan {
         keep_data: request.keep_data,
+        tmux: request.tmux,
         home: Directory::capture(paths.home().to_path_buf())?
             .ok_or(storage::Error::RevisionChanged)?,
         directories: ["bin", "lib", "run"]
@@ -244,6 +284,28 @@ pub fn complete(paths: &Paths, manager: &dyn manager::ServiceManager) -> storage
         .collect::<Vec<_>>();
     if effects.iter().any(|r| r.label != "terminfo") {
         manager.preflight()?;
+    }
+    if let Some(tmux) = &plan.tmux {
+        tmux.verify_empty()
+            .map_err(|_| storage::Error::RevisionChanged)?;
+    }
+    for registration in effects.iter().filter(|r| r.label.contains("tmux")) {
+        let definition = manager::OwnedDefinition {
+            path: registration.path.clone(),
+            digest: registration.digest.clone(),
+            label: registration.label.clone(),
+            uid: plan.home.uid,
+            backend: if cfg!(target_os = "macos") {
+                manager::Backend::Launchd
+            } else {
+                manager::Backend::Systemd
+            },
+        };
+        definition.validate()?;
+        manager.request(definition, manager::Action::Quiesce)?;
+    }
+    if let Some(tmux) = &plan.tmux {
+        tmux.finish().map_err(|_| storage::Error::RevisionChanged)?;
     }
     let mut effects = effects;
     effects.sort_by_key(|r| r.label.contains("tmux"));
