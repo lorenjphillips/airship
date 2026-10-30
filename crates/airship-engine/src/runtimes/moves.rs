@@ -35,19 +35,20 @@ impl ReadAdapter {
                 return Ok(false);
             }
             if !records.is_empty() {
-                if input.expected_session.is_none()
-                    || records.iter().any(|record| {
-                        record["sessionId"].as_str() != input.expected_session
-                            || record["status"] != "idle"
-                    })
-                {
+                let Some(record) = records.iter().find(|record| {
+                    input.expected_session.is_some()
+                        && record["sessionId"].as_str() == input.expected_session
+                }) else {
+                    return Ok(false);
+                };
+                if record["status"] != "idle" {
                     return Ok(false);
                 }
                 let observation = super::claude::screen::observe(
                     &super::claude::screen::PaneEvidence {
                         frame: input.frame,
                         running: input.running,
-                        record: records.first(),
+                        record: Some(record),
                         records: &[],
                         recent: input.recent,
                         now: input.now,
@@ -75,12 +76,20 @@ impl ReadAdapter {
                 if !super::claude::session::valid_id(id) {
                     return Err(error("invalid exact session id"));
                 }
-                let selected = super::claude::session::discover_session(
-                    &config,
-                    &input.processes.iter().map(|p| p.pid).collect::<Vec<_>>(),
-                    input.pane,
-                    Some(id),
-                );
+                let mut pids: Vec<_> = input
+                    .processes
+                    .iter()
+                    .filter(|process| {
+                        super::claude::session::pid_session(&config, process.pid, input.pane)
+                            .is_some_and(|record| record["sessionId"].as_str() == Some(id))
+                    })
+                    .map(|process| process.pid)
+                    .collect();
+                if pids.is_empty() {
+                    pids.extend(input.processes.iter().map(|process| process.pid));
+                }
+                let selected =
+                    super::claude::session::discover_session(&config, &pids, input.pane, Some(id));
                 if selected.as_deref() != Some(id) {
                     return Err(error("ambiguous native session"));
                 }
@@ -386,6 +395,11 @@ mod tests {
         assert!(!ready(
             ReadAdapter::Codex,
             &json!({"complete":false,"observation":{"turn_active":false}}),
+            "› "
+        )?);
+        assert!(!ready(
+            ReadAdapter::Codex,
+            &json!({"complete":true,"observation":{"transcript":"fixture-rollout"}}),
             "› "
         )?);
         assert!(ready(ReadAdapter::Claude, &json!({"state":"waiting"}), "❯ ").is_err());

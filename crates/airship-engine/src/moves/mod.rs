@@ -146,6 +146,8 @@ pub struct FreezeProof {
     pub process_identity: String,
     pub source_stopped_at: u64,
     pub session_quiescent_at: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stopped_processes: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

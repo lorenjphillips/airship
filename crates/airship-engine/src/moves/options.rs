@@ -200,6 +200,14 @@ pub fn continuation(
     if args["when"] == "now" {
         lines.push("Your last turn was interrupted; re-run that step.".into());
     }
+    if let Some(proof) = source.freeze.as_ref()
+        && !proof.stopped_processes.is_empty()
+    {
+        lines.push(format!(
+            "These processes were stopped: {}.",
+            proof.stopped_processes.join(", ")
+        ));
+    }
     if old["model"].as_str() != model {
         lines.push(format!(
             "The model is now {}.",

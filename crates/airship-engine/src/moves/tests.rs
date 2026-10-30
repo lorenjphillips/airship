@@ -17,14 +17,28 @@ fn move_readiness_uses_bound_native_idle_and_retains_busy_draft_and_dialog_gates
     ));
     std::fs::create_dir(&root)?;
     std::fs::create_dir(root.join("sessions"))?;
-    let processes = [ProcessIdentity {
-        boot_id: "synthetic-boot".into(),
-        pid: 77,
-        start: NativeStartIdentity::LinuxTicks(1),
-        uid: 1000,
-    }];
+    let processes = [
+        ProcessIdentity {
+            boot_id: "synthetic-boot".into(),
+            pid: 77,
+            start: NativeStartIdentity::LinuxTicks(1),
+            uid: 1000,
+        },
+        ProcessIdentity {
+            boot_id: "synthetic-boot".into(),
+            pid: 78,
+            start: NativeStartIdentity::LinuxTicks(2),
+            uid: 1000,
+        },
+    ];
     let session = "87654321-4321-4321-8321-123456789abc";
     let path = root.join("sessions/77.json");
+    std::fs::write(
+        root.join("sessions/78.json"),
+        serde_json::to_vec(
+            &json!({"pid":78,"sessionId":"synthetic-subagent","status":"busy","tmux":{"pane":"%1"}}),
+        )?,
+    )?;
     let mut record = json!({"pid":77,"sessionId":session,"status":"idle","tmux":{"pane":"%1"}});
     let ready = |frame: &str| {
         ReadAdapter::Claude.move_ready(&ReadInput {
@@ -48,6 +62,45 @@ fn move_readiness_uses_bound_native_idle_and_retains_busy_draft_and_dialog_gates
     assert!(!ready(frame)?);
     std::fs::write(&path, serde_json::to_vec(&record)?)?;
     assert!(ready(frame)?);
+    let project = root
+        .join("projects")
+        .join(crate::runtimes::claude::session::project_key(&root).ok_or("fixture project")?);
+    std::fs::create_dir_all(&project)?;
+    let transcript = project.join(format!("{session}.jsonl"));
+    std::fs::write(
+        &transcript,
+        format!(
+            "{}\n",
+            json!({"sessionId":session,"type":"assistant","message":{"stop_reason":"end_turn"}})
+        ),
+    )?;
+    let state = json!({"observation":{"transcript":transcript}});
+    let input = ReadInput {
+        config: &root,
+        cwd: &root,
+        launch: "synthetic-launch",
+        pane: "%1",
+        pane_pid: 77,
+        processes: &processes,
+        opened: &[],
+        expected_session: Some(session),
+        frame,
+        running: true,
+        recent: true,
+        now: 1000,
+        state: &state,
+    };
+    let reference = ReadAdapter::Claude.session_ref(&input)?;
+    assert_eq!(reference.id.as_deref(), Some(session));
+    assert!(ReadAdapter::Claude.move_ready(&input)?);
+    std::fs::write(
+        &transcript,
+        format!(
+            "{}\n",
+            json!({"sessionId":session,"type":"user","message":{"content":"continue"}})
+        ),
+    )?;
+    assert!(!ReadAdapter::Claude.move_ready(&input)?);
     assert!(!ready("❯ unsent draft")?);
     assert!(ready("Do you want to proceed?\n❯ 1. Yes, proceed\n  2. No, cancel\nEnter to confirm · Esc to cancel").is_err());
     record["status"] = json!("busy");
@@ -192,7 +245,41 @@ fn freeze() -> FreezeProof {
         process_identity: "boot-test:ticks:17".into(),
         source_stopped_at: 1000,
         session_quiescent_at: 1001,
+        stopped_processes: vec![],
     }
+}
+
+#[test]
+fn stopped_background_children_travel_in_durable_freeze_and_resume_prompt() -> TestResult {
+    let mut connection = database()?;
+    setup(&mut connection)?;
+    advance(
+        &mut connection,
+        Role::Source,
+        Phase::Quiesce,
+        State::Quiescing,
+        Evidence::None,
+    )?;
+    let mut proof = freeze();
+    proof.stopped_processes = vec!["watcher (pid 77)".into(), "subagent (pid 78)".into()];
+    advance(
+        &mut connection,
+        Role::Source,
+        Phase::Freeze,
+        State::Frozen,
+        Evidence::Frozen(proof.clone()),
+    )?;
+    let source = record(&connection, Role::Source)?;
+    assert_eq!(source.freeze.as_ref(), Some(&proof));
+    let text = options::continuation(&source, "/fixture/work", None, &[]);
+    assert!(text.contains("These processes were stopped: watcher (pid 77), subagent (pid 78)."));
+    let legacy = json!({"launch":"launch-source","process_identity":"boot-test:ticks:17","source_stopped_at":1000,"session_quiescent_at":1001});
+    assert!(
+        serde_json::from_value::<FreezeProof>(legacy)?
+            .stopped_processes
+            .is_empty()
+    );
+    Ok(())
 }
 
 fn snapshot(connection: &mut Connection) -> Result<()> {

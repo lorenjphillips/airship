@@ -630,6 +630,39 @@ async fn effect(
         Phase::Fence | Phase::Finalize => Ok(step.evidence.clone()),
         Phase::Freeze => {
             let saved = unit(service, &source.binding.unit).await?;
+            let root = units::snapshot(service)
+                .await?
+                .launches
+                .into_iter()
+                .find(|launch| launch.id == saved.launch_id)
+                .and_then(|launch| launch.root)
+                .ok_or_else(|| error("preflight_failed", "freeze launch proof missing"))?;
+            let stopped_processes = tokio::task::spawn_blocking(move || {
+                let root = root.managed().map_err(storage_error)?.process;
+                let children = airship_engine::observations::process::descendants(&root)
+                    .map_err(|failure| error("preflight_failed", failure.to_string()))?;
+                let mut stopped = Vec::new();
+                for child in children.iter().filter(|child| **child != root) {
+                    let current = NativeProcessInspector
+                        .inspect(child.pid)
+                        .map_err(|failure| error("preflight_failed", failure.to_string()))?;
+                    if current.identity != *child {
+                        return Err(error("preflight_failed", "freeze child identity changed"));
+                    }
+                    stopped.push(format!(
+                        "{} (pid {})",
+                        current
+                            .executable
+                            .file_name()
+                            .and_then(|name| name.to_str())
+                            .unwrap_or("child"),
+                        child.pid
+                    ));
+                }
+                Ok::<_, ErrorRecord>(stopped)
+            })
+            .await
+            .map_err(|failure| error("internal", failure.to_string()))??;
             if !replay
                 && !source.spec["session_ref"]["id"].is_null()
                 && saved.spec.runner.is_none()
@@ -693,6 +726,7 @@ async fn effect(
                     process_identity: identity,
                     source_stopped_at: stopped,
                     session_quiescent_at: SystemClock.now(),
+                    stopped_processes,
                 })
             })
             .await

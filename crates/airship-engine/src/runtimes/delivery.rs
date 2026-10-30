@@ -29,7 +29,9 @@ impl ReadAdapter {
         }
         if matches!(self, Self::Codex) {
             let active = state["observation"]["turn_active"].as_bool();
-            return Ok(active.map(|active| active || state["complete"] != true));
+            return Ok(active
+                .map(|active| active || state["complete"] != true)
+                .or_else(|| state["observation"]["transcript"].as_str().map(|_| true)));
         }
         let Some(path) = state["observation"]["transcript"].as_str() else {
             return Ok(None);
@@ -84,7 +86,7 @@ impl ReadAdapter {
                 _ => {}
             }
         }
-        Ok(None)
+        Ok(Some(true))
     }
 
     pub fn retained_transcript(
