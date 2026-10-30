@@ -138,6 +138,19 @@ mod tests {
     }
 
     #[test]
+    fn hyperlinked_claude_login_output_yields_the_browser_url() {
+        let url = "https://claude.com/cai/oauth/authorize?code=true&client_id=fixture&response_type=code&redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback&scope=user%3Ainference&code_challenge=fixture&code_challenge_method=S256&state=fixture";
+        for end in ["\x07", "\x1b\\"] {
+            let output = format!(
+                "Opening browser to sign in\r\nIf the browser didn't open, visit: \x1b]8;;{url}{end}{url}\x1b]8;;{end}\r\nPaste code here if prompted > "
+            );
+            let progress = super::progress(ReadAdapter::Claude, output.as_bytes());
+            assert_eq!(progress.url.as_deref(), Some(url));
+            assert!(progress.manual_code && progress.input_required);
+        }
+    }
+
+    #[test]
     fn claude_credential_presence_does_not_prove_login_health() {
         assert_eq!(
             health_status(ReadAdapter::Claude, Some(0), br#"{"loggedIn":true}"#, b""),
@@ -303,6 +316,7 @@ fn official_url(adapter: ReadAdapter, url: &str) -> bool {
             };
             if ![
                 "https://claude.ai/oauth/authorize",
+                "https://claude.com/cai/oauth/authorize",
                 "https://console.anthropic.com/oauth/authorize",
                 "https://platform.claude.com/oauth/authorize",
             ]
@@ -333,6 +347,8 @@ fn official_url(adapter: ReadAdapter, url: &str) -> bool {
                                 "https%3a%2f%2fconsole.anthropic.com%2foauth%2fcode%2fcallback",
                                 "https://claude.ai/oauth/code/callback",
                                 "https%3a%2f%2fclaude.ai%2foauth%2fcode%2fcallback",
+                                "https://platform.claude.com/oauth/code/callback",
+                                "https%3a%2f%2fplatform.claude.com%2foauth%2fcode%2fcallback",
                             ]
                             .contains(&value.to_ascii_lowercase().as_str()))
                 })
@@ -346,18 +362,26 @@ pub fn progress(adapter: ReadAdapter, output: &[u8]) -> Progress {
     }
     let output = String::from_utf8_lossy(output);
     let mut clean = String::new();
-    let mut escape = false;
-    for ch in output.chars() {
-        if escape {
-            if ch.is_ascii_alphabetic() {
-                escape = false;
-            }
-            continue;
-        }
-        if ch == '\x1b' {
-            escape = true;
-        } else {
+    let mut chars = output.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch != '\x1b' {
             clean.push(ch);
+        } else if chars.peek() == Some(&']') {
+            while let Some(next) = chars.next() {
+                if next == '\x07' {
+                    break;
+                }
+                if next == '\x1b' {
+                    chars.next();
+                    break;
+                }
+            }
+        } else {
+            for next in chars.by_ref() {
+                if next.is_ascii_alphabetic() {
+                    break;
+                }
+            }
         }
     }
     let url = clean
