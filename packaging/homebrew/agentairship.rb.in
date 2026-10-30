@@ -1,20 +1,37 @@
 class Agentairship < Formula
   desc "Self-hosted control plane for agents on your own machines"
   homepage "@HOMEPAGE@"
-  url "@RELEASE_URL@/airship.pyz"
   version "@VERSION@"
-  sha256 "@SHA256@"
   license "MIT"
 
-  depends_on "python@3.12"
+  on_macos do
+    on_arm do
+      url "@RELEASE_URL@/airship-macos-arm64"
+      sha256 "@SHA_MACOS_ARM64@"
+    end
+    on_intel do
+      url "@RELEASE_URL@/airship-macos-x86_64"
+      sha256 "@SHA_MACOS_X86_64@"
+    end
+  end
+
+  on_linux do
+    on_arm do
+      url "@RELEASE_URL@/airship-linux-aarch64"
+      sha256 "@SHA_LINUX_AARCH64@"
+    end
+    on_intel do
+      url "@RELEASE_URL@/airship-linux-x86_64"
+      sha256 "@SHA_LINUX_X86_64@"
+    end
+  end
+
   depends_on "tmux"
 
   def install
-    libexec.install "airship.pyz"
-    (bin/"airship").write <<~SH
-      #!/bin/sh
-      exec #{Formula["python@3.12"].opt_bin}/python3.12 #{libexec}/airship.pyz "$@"
-    SH
+    native = Dir["airship-*"]
+    odie "Expected one native executable" unless native.length == 1
+    bin.install native.first => "airship"
   end
 
   def caveats

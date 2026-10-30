@@ -13,6 +13,7 @@ mod config;
 mod contract;
 #[path = "scenarios/hooks_linux.rs"]
 mod hooks;
+mod release;
 #[cfg(target_os = "linux")]
 #[path = "scenarios/service.rs"]
 mod service;
@@ -57,6 +58,7 @@ fn run(args: &[String]) -> std::io::Result<()> {
         )));
     }
     match args.first().map(String::as_str) {
+        Some("release") => release::run(&args[1..]),
         Some("test-delivery") if args.len() == 1 => {
             xtask::scenarios::delivery::run_suite()?;
             #[cfg(target_os = "macos")]

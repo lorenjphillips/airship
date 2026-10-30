@@ -1,63 +1,80 @@
 name: Release
-# A `v*` tag publishes a draft GitHub Release: airship.pyz, SHA256SUMS, install.sh, the signed and notarized
-# Airship-<version>.dmg, and the rendered Homebrew formula and cask. Tag builds refuse to continue unless the
-# six signing/notarization secrets are set. `workflow_dispatch` is a dry run: everything is built unsigned,
-# clearly labeled, kept as workflow artifacts and never attached to a release.
 on:
   push:
     tags: ['v*']
   workflow_dispatch:
     inputs:
       dry_run:
-        description: Build unsigned artifacts only (a dispatch never publishes; push a tag to release)
+        description: Build unsigned artifacts only
         type: boolean
         default: true
 permissions:
   contents: read
+env:
+  AIRSHIP_TEST_NO_SERVICES: '1'
+  CARGO_BUILD_JOBS: '2'
+  RUST_TEST_THREADS: '2'
 jobs:
   gate:
     uses: ./.github/workflows/ci.yml
-  cli:
+  version:
     needs: gate
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-      - uses: actions/setup-python@0b93645e9fea7318ecaed2b359559ac225c90a2b # v5.3.0
-        with:
-          python-version: '3.12'
-      - name: Resolve the release version (the tag must match airship.VERSION)
-        id: version
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - id: version
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
         run: |
-          version=$(python packaging/version.py)
+          version=$(cargo xtask release version)
           if [ "$GITHUB_EVENT_NAME" = push ]; then
-            make check-version TAG="$GITHUB_REF_NAME" PYTHON=python
-          elif [ "${{ inputs.dry_run }}" != true ]; then
-            echo "::error::a dispatched run is always a dry run; push a tag to publish" >&2; exit 1
+            cargo xtask release version --check "$GITHUB_REF_NAME"
+          elif [ "$DRY_RUN" != true ]; then
+            echo 'Dispatch builds must be dry runs' >&2
+            exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
-      - run: make release-artifacts PYTHON=python
-      - name: Render the CLI formula
-        run: |
-          python packaging/homebrew/render.py --version "${{ steps.version.outputs.version }}" --repo "$GITHUB_REPOSITORY" --pyz dist/airship.pyz --out dist
-      - uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882 # v4.4.3
+  cli:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            platform: linux-x86_64
+            targets: x86_64-unknown-linux-gnu
+          - os: ubuntu-24.04-arm
+            platform: linux-aarch64
+            targets: aarch64-unknown-linux-gnu
+          - os: macos-15
+            platform: macos-arm64
+            targets: aarch64-apple-darwin
+          - os: macos-15
+            platform: macos-x86_64
+            targets: x86_64-apple-darwin
+          - os: macos-15
+            platform: macos-universal
+            targets: aarch64-apple-darwin x86_64-apple-darwin
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - run: rustup target add ${{ matrix.targets }}
+      - run: cargo xtask release build ${{ matrix.platform }} dist
+      - uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882
         with:
-          name: airship-cli
-          path: |
-            dist/airship.pyz
-            dist/SHA256SUMS
-            dist/install.sh
-            dist/agentairship.rb
+          name: cli-${{ matrix.platform }}
+          path: dist/
           if-no-files-found: error
   mac-app:
-    needs: cli
+    needs: [version, cli]
     runs-on: macos-15
     timeout-minutes: 60
     env:
       SIGNED: ${{ github.event_name == 'push' }}
-      AIRSHIP_VERSION: ${{ needs.cli.outputs.version }}
+      AIRSHIP_VERSION: ${{ needs.version.outputs.version }}
       AIRSHIP_BUILD_NUMBER: ${{ github.run_number }}
       AIRSHIP_ARCHS: arm64 x86_64
       MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
@@ -67,49 +84,77 @@ jobs:
       NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
       NOTARY_KEY_P8_BASE64: ${{ secrets.NOTARY_KEY_P8_BASE64 }}
     steps:
-      - name: Refuse to publish an unsigned tagged release
+      - name: Require signing credentials on tags
         if: env.SIGNED == 'true'
         run: |
           for name in MACOS_CERT_P12_BASE64 MACOS_CERT_PASSWORD MACOS_SIGN_IDENTITY NOTARY_KEY_ID NOTARY_ISSUER_ID NOTARY_KEY_P8_BASE64; do
             eval "value=\${$name:-}"
-            if [ -z "$value" ]; then echo "::error::Refusing to publish an unsigned tagged release: $name is empty" >&2; exit 1; fi
+            if [ -z "$value" ]; then echo "Missing $name" >&2; exit 1; fi
           done
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-      - uses: actions/setup-python@0b93645e9fea7318ecaed2b359559ac225c90a2b # v5.3.0
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/download-artifact@fa0a91b85d4f404e444e00e005971372dc801d16
         with:
-          python-version: '3.12'
-      - uses: actions/download-artifact@fa0a91b85d4f404e444e00e005971372dc801d16 # v4.1.8
-        with:
-          name: airship-cli
+          name: cli-macos-universal
           path: dist
-      - name: Build and stage Airship.app around the published airship.pyz
-        run: AIRSHIP_APP_DEST="$RUNNER_TEMP/app" AIRSHIP_PYTHON=python AIRSHIP_CLI_DIST="$PWD/dist" app/build.sh --no-open --stage "$RUNNER_TEMP/app"
-      - name: Sign, notarize, staple and package (Developer ID)
+      - name: Stage the verified native binary and app
+        run: |
+          cargo xtask release stage macos-universal dist "$RUNNER_TEMP/cli"
+          AIRSHIP_APP_DEST="$RUNNER_TEMP/app" AIRSHIP_CLI_DIST="$RUNNER_TEMP/cli" app/build.sh --no-open --stage "$RUNNER_TEMP/app"
+      - name: Sign, notarize, staple and package
         if: env.SIGNED == 'true'
         run: |
           app/dist/sign.sh "$RUNNER_TEMP/app/Airship.app"
           app/dist/notarize.sh "$RUNNER_TEMP/app/Airship.app"
           app/dist/dmg.sh --out dist "$RUNNER_TEMP/app/Airship.app"
           app/dist/verify.sh --archs "$AIRSHIP_ARCHS" "dist/Airship-$AIRSHIP_VERSION.dmg"
-          python packaging/homebrew/render.py --version "$AIRSHIP_VERSION" --repo "$GITHUB_REPOSITORY" --dmg "dist/Airship-$AIRSHIP_VERSION.dmg" --out dist
-      - name: Package unsigned (dry run)
+          cargo xtask release cask "$GITHUB_REPOSITORY" dist dist
+      - name: Package unsigned dry run
         if: env.SIGNED != 'true'
         run: |
           app/dist/sign.sh --unsigned "$RUNNER_TEMP/app/Airship.app"
           app/dist/dmg.sh --unsigned --out dist "$RUNNER_TEMP/app/Airship.app"
           app/dist/verify.sh --unsigned --archs "$AIRSHIP_ARCHS" dist/Airship-unsigned.dmg
-      - name: Delete the temporary signing keychain
+      - name: Delete temporary signing keychain
         if: always()
         run: app/dist/sign.sh --cleanup
-      - uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882 # v4.4.3
+      - uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882
         with:
           name: airship-mac
           path: |
             dist/*.dmg
             dist/airship.rb
           if-no-files-found: error
-  publish:
+  assemble:
     needs: [cli, mac-app]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/download-artifact@fa0a91b85d4f404e444e00e005971372dc801d16
+        with:
+          pattern: cli-*
+          path: inputs
+      - uses: actions/download-artifact@fa0a91b85d4f404e444e00e005971372dc801d16
+        with:
+          name: airship-mac
+          path: dist
+      - name: Verify every job's input and render the CLI formula
+        run: |
+          for platform in linux-x86_64 linux-aarch64 macos-arm64 macos-x86_64 macos-universal; do
+            (cd "inputs/cli-$platform" && sha256sum -c SHA256SUMS)
+            cp "inputs/cli-$platform/airship-$platform" dist/
+            cmp install.sh "inputs/cli-$platform/install.sh"
+          done
+          cp install.sh dist/
+          cargo xtask release homebrew "$GITHUB_REPOSITORY" dist dist
+          cargo xtask release checksums dist
+      - uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882
+        with:
+          name: airship-release
+          path: dist/
+          if-no-files-found: error
+  publish:
+    needs: [version, assemble]
     if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -118,40 +163,30 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
-      VERSION: ${{ needs.cli.outputs.version }}
+      VERSION: ${{ needs.version.outputs.version }}
     steps:
-      - uses: actions/download-artifact@fa0a91b85d4f404e444e00e005971372dc801d16 # v4.1.8
+      - uses: actions/download-artifact@fa0a91b85d4f404e444e00e005971372dc801d16
         with:
-          name: airship-cli
+          name: airship-release
           path: release
-      - uses: actions/download-artifact@fa0a91b85d4f404e444e00e005971372dc801d16 # v4.1.8
-        with:
-          name: airship-mac
-          path: release
-      - name: Write SHA256SUMS for every asset
-        working-directory: release
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Verify all release checksums
+        run: cd release && sha256sum -c SHA256SUMS
+      - name: Create or update the draft release
         run: |
-          published=$(awk '$2 == "airship.pyz" { print $1 }' SHA256SUMS)
-          built=$(sha256sum airship.pyz | awk '{ print $1 }')
-          [ "$published" = "$built" ] || { echo "::error::airship.pyz checksum drifted between jobs" >&2; exit 1; }
-          sha256sum airship.pyz "Airship-$VERSION.dmg" install.sh agentairship.rb airship.rb > SHA256SUMS
-          cat SHA256SUMS
-      - name: Create the draft release
-        run: |
-          cat > notes.md <<EOF
+          cat > notes.md <<EOF_NOTES
           Airship $VERSION
 
-          - Airship-$VERSION.dmg: the Mac app (Apple silicon and Intel), Developer ID signed, notarized and stapled; the matching CLI is inside and installs on first run.
-          - airship.pyz + SHA256SUMS: the CLI zipapp (Python 3.12+). Install with \`curl -fsSL https://airship.party/install.sh | sh\`.
-          - install.sh: the installer the one-liner fetches.
-          - agentairship.rb / airship.rb: Homebrew formula (CLI) and cask (app) for the tap.
-          EOF
-          assets="release/airship.pyz release/SHA256SUMS release/install.sh release/Airship-$VERSION.dmg release/agentairship.rb release/airship.rb"
+          Native CLI binaries for macOS and Linux on Intel and Arm, plus a universal Mac binary.
+          Airship-$VERSION.dmg contains the signed, notarized Mac app and matching native CLI.
+          install.sh and SHA256SUMS support verified installation without Python.
+          agentairship.rb and airship.rb provide the Homebrew formula and app cask.
+          EOF_NOTES
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             [ "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)" = true ] || {
-              echo "::error::refusing to replace assets of a published release" >&2; exit 1;
+              echo 'Refusing to replace a published release' >&2; exit 1;
             }
-            gh release upload "$GITHUB_REF_NAME" --clobber $assets
+            gh release upload "$GITHUB_REF_NAME" --clobber release/*
           else
-            gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md $assets
+            gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md release/*
           fi

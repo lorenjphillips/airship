@@ -8,5 +8,5 @@ esac
 if [ -x "$root/bin/airship" ]; then
     exec "$root/bin/airship" "$@"
 fi
-printf '%s\n' 'airship is not installed. Install agentairship and run airship init.' >&2
+printf '%s\n' 'The native airship binary is not installed. Install agentairship and run airship init.' >&2
 exit 4
