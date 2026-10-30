@@ -178,7 +178,7 @@ pub async fn dispatch(
             authorization,
             generation: service.generation.clone(),
             key: RequestKey {
-                random: key.random,
+                random: key.random.clone(),
                 issued_at: key.issued_at,
             },
             action,
@@ -204,6 +204,21 @@ pub async fn dispatch(
                 Err(failure) if failure.code == "partial" => failure.details,
                 Err(failure) => return Err(failure),
             };
+            if invocation.command == CommandId::HostAdd && !flag(invocation, "no_deploy") {
+                let id = text(invocation, "id");
+                let deployed =
+                    super::host_cmds::deploy_one(service, caller, id, key.clone(), false).await?;
+                let mut check = Invocation {
+                    command: CommandId::HostCheck,
+                    arguments: Default::default(),
+                    options: Default::default(),
+                };
+                check.arguments.insert("id".into(), json!(id));
+                let (health, _) = super::host_cmds::dispatch(service, caller, &check, None).await?;
+                data["deployed"] = deployed["ok"].clone();
+                data["check"] = health["hosts"][id].clone();
+                return Ok((data, None));
+            }
             let (pushed, stale) = push_pending(service, caller, false).await?;
             data["remote_pushed"] = json!(pushed);
             data["stale"] = json!(stale);
@@ -613,7 +628,30 @@ pub(super) async fn apply_host(
         .await
         .map_err(storage_error)?;
     match reply {
-        DbReply::HostApplied(result) => Ok((result?, None)),
+        DbReply::HostApplied(result) => {
+            let data = result?;
+            if let Some(peers) = body
+                .and_then(|body| serde_json::from_str::<Value>(body).ok())
+                .and_then(|body| body.get("deployment_peers").cloned())
+            {
+                let peers = serde_json::from_value(peers).map_err(|_| {
+                    error(
+                        "delegation_invalid",
+                        "invalid deployment enrollment inventory",
+                    )
+                })?;
+                airship_engine::transport::inventory::request(
+                    &service.writer,
+                    airship_engine::transport::inventory::Request::EnrollPeers {
+                        controller: binding.origin.identity.clone(),
+                        peers,
+                    },
+                )
+                .await
+                .map_err(storage_error)?;
+            }
+            Ok((data, None))
+        }
         _ => Err(error("internal", "unexpected host apply reply")),
     }
 }

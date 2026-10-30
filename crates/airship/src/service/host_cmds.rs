@@ -546,21 +546,90 @@ async fn approve(
     let alias = action["ssh"]
         .as_str()
         .ok_or_else(|| error("invalid_value", "proposal has no SSH alias"))?;
-    let (checked, failure) = match preflight(service, alias).await {
-        Ok(report) if report["verdict"] == "fail" => {
+    let key = key.ok_or_else(|| error("bad_args", "machine approval requires a request key"))?;
+    let mut checked = None;
+    let outcome = async {
+        let report = preflight(service, alias).await?;
+        checked = Some(report.clone());
+        if report["verdict"] == "fail" {
             let mut failure = error(
                 "requirement_missing",
                 "machine prerequisites need attention",
             );
             failure.hint = Some(format!("airship host check --ssh {alias} --json"));
-            (Some(report), failure)
+            return Err(failure);
         }
-        Ok(report) => (Some(report), deployment_unavailable()),
-        Err(failure) => (None, failure),
+        revalidate_mutation(service, caller).await?;
+        authorized_deployment(caller)?;
+        let prepared = service
+            .writer
+            .submit(DbRequest::HostProposalPrepare(
+                airship_engine::doctor::proposals::Prepare {
+                    authorization: Authorization::for_caller(caller, true, None)
+                        .map_err(storage_error)?
+                        .at_policy(framework::policy(service).await?),
+                    generation: service.generation.clone(),
+                    decision: id.into(),
+                    revision: decision.revision,
+                },
+            ))
+            .await
+            .map_err(storage_error)?;
+        let DbReply::ConfigControlled(prepared) = prepared else {
+            return Err(error("internal", "unexpected approval inventory reply"));
+        };
+        if !prepared["error"].is_null() {
+            return Err(serde_json::from_value(prepared["error"].clone())
+                .map_err(|_| error("internal", "invalid inventory failure"))?);
+        }
+        let host = action["host_id"]
+            .as_str()
+            .ok_or_else(|| error("invalid_value", "proposal has no host identity"))?;
+        let deployed = deploy_one(service, caller, host, key.clone(), false).await?;
+        let report = remote(service, caller, host, invocation(CommandId::Doctor))
+            .await
+            .and_then(answered)?;
+        checked = Some(report.clone());
+        revalidate_mutation(service, caller).await?;
+        let (mut result, receipt) = super::delivery::admit(
+            service,
+            caller,
+            airship_engine::delivery::Action::HostApproved {
+                id: id.into(),
+                revision: prepared["revision"]
+                    .as_u64()
+                    .ok_or_else(|| error("internal", "approval revision is missing"))?,
+                inventory_key: prepared["inventory_key"]
+                    .as_str()
+                    .ok_or_else(|| error("internal", "approval inventory binding is missing"))?
+                    .into(),
+                check: report,
+            },
+            key.clone(),
+            false,
+            "cli",
+        )
+        .await?;
+        result["deployment"] = deployed;
+        Ok((result, receipt))
+    }
+    .await;
+    let failure = match outcome {
+        Ok(result) => return Ok(result),
+        Err(failure) => failure,
     };
-    let key = key.ok_or_else(|| error("bad_args", "machine approval requires a request key"))?;
     revalidate_mutation(service, caller).await?;
     external(caller)?;
+    let current = service
+        .status()
+        .await?
+        .decisions
+        .into_iter()
+        .find(|decision| decision.id == id)
+        .ok_or_else(|| error("decision_not_found", "machine proposal is unavailable"))?;
+    if current.status != "open" {
+        return Err(failure);
+    }
     let reply = service
         .writer
         .submit(DbRequest::HostProposalFailure(
@@ -574,7 +643,7 @@ async fn approve(
                     issued_at: key.issued_at,
                 },
                 decision: id.into(),
-                revision: decision.revision,
+                revision: current.revision,
                 failure: failure.clone(),
                 check: checked,
             },
@@ -587,16 +656,6 @@ async fn approve(
     let mut failure = failure;
     failure.details["data"] = data;
     Err(failure)
-}
-
-fn deployment_unavailable() -> ErrorRecord {
-    let mut failure = ErrorRecord::not_implemented(
-        "checksummed native artifact selection and initial authenticated host enrollment",
-    );
-    failure.hint = Some(
-        "native deployment requires the artifact resolver and bootstrap enrollment contract".into(),
-    );
-    failure
 }
 
 pub(super) async fn dispatch(
@@ -890,6 +949,12 @@ pub(super) async fn deploy_one(
     if dry_run {
         return Ok(json!({"dry_run":true,"host":id,"ssh":alias,"would_deploy":true}));
     }
+    if std::env::var("AIRSHIP_TEST_NO_SERVICES").as_deref() == Ok("1") {
+        return Err(error(
+            "invalid_value",
+            "native deployment tests require an injected runner",
+        ));
+    }
     let controller = match inventory::request(&service.writer, Request::InitializeIdentity)
         .await
         .map_err(storage_error)?
@@ -938,7 +1003,7 @@ pub(super) async fn deploy_one(
     .map_err(|_| error("internal", "artifact discovery task failed"))??;
     revalidate_mutation(service, caller).await?;
     authorized_deployment(caller)?;
-    let body = deployment_publication(service, caller, id).await?;
+    let mut body = deployment_publication(service, caller, id).await?;
     let bootstrap = deploy::Bootstrap {
         schema: "airship/bootstrap/v1".into(),
         home: target.home.clone(),
@@ -1007,6 +1072,13 @@ pub(super) async fn deploy_one(
                 Err(failure)=>return Err(failure),
             }
         }
+        let mut enrollments=Vec::new();
+        if let Reply::Identity(controller)=inventory::request(&service.writer,Request::InitializeIdentity).await.map_err(storage_error)? {enrollments.push(controller);}
+        let Reply::Inventory(records)=inventory::request(&service.writer,Request::List).await.map_err(storage_error)? else {return Err(error("internal","unexpected deployment peer inventory reply"));};
+        let mut latest=std::collections::BTreeMap::new();
+        for record in records {latest.insert(record.enrollment.endpoint.identity.clone(),record);}
+        enrollments.extend(latest.into_values().filter(|record|record.state!="revoked" && record.enrollment.endpoint.identity.host!=id).map(|record|record.enrollment));
+        body["deployment_peers"]=json!(enrollments);
         let applied=remote_body(service,caller,id,invocation(CommandId::InternalHostApply),Some(body.to_string())).await?;
         if !applied.ok {return Err(applied.error.unwrap_or_else(||error("delegation_invalid","worker omitted publication result")));}
         let mut init=invocation(CommandId::Init);

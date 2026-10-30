@@ -769,7 +769,7 @@ pub async fn dispatch(
     )
     .await
 }
-async fn admit(
+pub(super) async fn admit(
     service: &Service,
     caller: &VerifiedCaller,
     action: Action,
@@ -779,7 +779,10 @@ async fn admit(
 ) -> DispatchResult {
     let operator = matches!(
         action,
-        Action::Answer { .. } | Action::Resolve { .. } | Action::AnswerBatch { .. }
+        Action::Answer { .. }
+            | Action::HostApproved { .. }
+            | Action::Resolve { .. }
+            | Action::AnswerBatch { .. }
     ) || matches!(&action,Action::Control{kind,..} if kind=="dialog");
     let mutation = Mutation {
         authorization: Authorization::for_caller(caller, operator, None)
@@ -874,7 +877,7 @@ pub async fn run_job(service: &Service, operation: &str) -> Result<Value, ErrorR
                 }
             }
         }
-        Action::Answer { id, .. } => {
+        Action::Answer { id, .. } | Action::HostApproved { id, .. } => {
             let started = tokio::time::Instant::now();
             let saved = decisions(service)
                 .await?

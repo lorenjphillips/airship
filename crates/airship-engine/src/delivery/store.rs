@@ -115,7 +115,7 @@ fn pending(db: &Connection, unit: &str) -> Result<Vec<Decision>> {
         {
             continue;
         }
-        let armed: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM delivery_jobs j JOIN operations o ON o.id=j.operation JOIN meta m ON m.singleton=1 WHERE ((json_extract(j.action,'$.action')='answer' AND json_extract(j.action,'$.id')=?1) OR EXISTS(SELECT 1 FROM json_each(o.result,'$.answered') a WHERE CASE a.type WHEN 'text' THEN a.value WHEN 'object' THEN json_extract(a.value,'$.decision.id') END=?1)) AND armed=1 AND o.policy_revision=m.policy_revision)",[&decision.id],|row|row.get(0))?;
+        let armed: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM delivery_jobs j JOIN operations o ON o.id=j.operation JOIN meta m ON m.singleton=1 WHERE ((json_extract(j.action,'$.action') IN ('answer','host_approved') AND json_extract(j.action,'$.id')=?1) OR EXISTS(SELECT 1 FROM json_each(o.result,'$.answered') a WHERE CASE a.type WHEN 'text' THEN a.value WHEN 'object' THEN json_extract(a.value,'$.decision.id') END=?1)) AND armed=1 AND o.policy_revision=m.policy_revision)",[&decision.id],|row|row.get(0))?;
         if armed {
             result.push(decision);
         }
@@ -283,6 +283,46 @@ fn mutation(db: &mut Connection, mutation: Mutation, now: u64) -> Result<Reply> 
             }
             save_queue(&tx, &mut queue, now)?;
             serde_json::to_value(queue)?
+        }
+        Action::HostApproved {
+            id,
+            revision,
+            inventory_key,
+            check,
+        } => {
+            kind = "host approve";
+            operator(&authorization)?;
+            let saved = decision(&tx, id)?;
+            if saved.status != "open" || saved.revision != *revision {
+                return Err(Error::RevisionChanged);
+            }
+            let mut action = saved
+                .input
+                .action
+                .clone()
+                .ok_or(Error::InvalidRequest("machine proposal action"))?;
+            crate::doctor::proposals::validate(&action)?;
+            if action["deployment"]["inventory_key"] != *inventory_key
+                || serde_json::from_value::<crate::doctor::Report>(check.clone()).is_err()
+            {
+                return Err(Error::Refused);
+            }
+            action["check"] = check.clone();
+            if let Some(action) = action.as_object_mut() {
+                action.remove("error");
+            }
+            let answer = format!(
+                "Machine {} added. Health report: {}",
+                action["host_id"].as_str().unwrap_or_default(),
+                check
+            );
+            tx.execute(
+                "UPDATE decision_actions SET content=?2 WHERE decision=?1",
+                params![id, action.to_string()],
+            )?;
+            tx.execute("UPDATE decisions SET status='answered',answer=?1,answered_at=?2,answered_by=?4,updated_at=?2,revision=revision+1 WHERE id=?3",params![answer,integer(now)?,id,answered_by.as_ref().map(Value::to_string).unwrap_or_else(||json!({"kind":"operator","client":"cli","host":saved.host}).to_string())])?;
+            event(&tx, "decision.answered", id, saved.revision + 1, now)?;
+            json!({"decision":decision_public(&decision(&tx,id)?,now,None),"delivery":if saved.delivery=="poll" {"poll"} else {"queued"},"reason":"approved","host_id":action["host_id"],"check":check})
         }
         Action::Answer {
             id,

@@ -646,3 +646,18 @@ worker checks these against the authenticated delegated channel and its applied 
 `host rm --uninstall` preserves the inventory until it receives completed=true. It does not infer
 unit-stop authorization from --force. No raw SSH request or environment value grants uninstall
 authority.
+
+Deployment's authenticated `_host apply` may additionally carry public `deployment_peers` anchors.
+The worker accepts these only from its already enrolled controller, for hosts in the pushed
+inventory. Existing matching pins are unchanged; replacing, revoking or re-enrolling an existing
+pin is refused. Peer anchors use the normal append-only writer inventory and channel invalidation.
+Deploying all hosts distributes the complete enrolled peer set for terminal doctor mesh probes.
+
+Machine approval binds inventory creation to a deterministic request key derived from the proposal
+identity and exact host/SSH pair. A retry may use an existing inventory entry only when the original
+successful host-add operation proves that binding and the SSH route and Asks-first policy still
+match. Approval completion checks the decision revision and inventory binding, saves the final health
+report, clears a prior inline failure and answers through the normal durable delivery queue in one
+transaction. Failure leaves the decision open with its inline error. Rechecking authority inside
+one accepted host operation uses process/channel revalidation, without admitting a second request
+on the caller's single-mutation connection.

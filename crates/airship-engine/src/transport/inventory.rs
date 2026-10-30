@@ -24,6 +24,10 @@ pub struct PeerRecord {
 
 pub enum Request {
     InitializeIdentity,
+    EnrollPeers {
+        controller: HostHome,
+        peers: Vec<Enrollment>,
+    },
     DeployIntent(crate::host::deploy::Intent),
     DeployFinished(crate::host::deploy::Finished),
     Bootstrap(crate::host::deploy::Bootstrap),
@@ -37,6 +41,9 @@ pub enum Request {
 impl Request {
     pub(crate) fn bytes(&self) -> Result<usize> {
         let bytes = match self {
+            Self::EnrollPeers { controller, peers } => {
+                serde_json::to_vec(&(controller, peers))?.len()
+            }
             Self::DeployIntent(request) => serde_json::to_vec(&request.bootstrap)?.len() + 4096,
             Self::DeployFinished(request) => serde_json::to_vec(&request.result)?.len() + 4096,
             Self::Bootstrap(document) => serde_json::to_vec(document)?.len(),
@@ -156,6 +163,69 @@ pub(crate) fn apply(
     request: Request,
     now: u64,
 ) -> Result<Reply> {
+    if let Request::EnrollPeers { controller, peers } = request {
+        let document =
+            crate::config::document::Document::load(paths.home()).map_err(|_| Error::Refused)?;
+        if document.controller
+            || crate::config::document::read(&document.path).map_err(|_| Error::Refused)?["controller"]
+                != controller.host
+            || peers.len() > 64
+        {
+            return Err(Error::Refused);
+        }
+        open(connection, paths, runtime)?;
+        let enrolled = runtime
+            .as_ref()
+            .ok_or(Error::Refused)?
+            .trust
+            .enrollment(&controller.host)
+            .map_err(|_| Error::Refused)?;
+        if enrolled.endpoint.identity != controller {
+            return Err(Error::Refused);
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        let mut updates = Vec::new();
+        for peer in peers {
+            if !seen.insert(peer.endpoint.identity.host.clone())
+                || peer.endpoint.identity.host == document.raw["self"]
+                || document.raw["hosts"]
+                    .get(&peer.endpoint.identity.host)
+                    .is_none()
+            {
+                return Err(Error::Refused);
+            }
+            super::identity::verify_certificate(
+                &rustls::pki_types::CertificateDer::from(peer.certificate.clone()),
+                &peer.endpoint.identity,
+            )
+            .map_err(|_| Error::Refused)?;
+            let previous = records(connection, false)?
+                .into_iter()
+                .filter(|record| {
+                    record.enrollment.endpoint.identity.host == peer.endpoint.identity.host
+                })
+                .last();
+            match previous {
+                Some(record)
+                    if record.state != "revoked"
+                        && record.enrollment.endpoint == peer.endpoint
+                        && record.enrollment.certificate == peer.certificate => {}
+                Some(_) => return Err(Error::Refused),
+                None => updates.push(peer),
+            }
+        }
+        for peer in updates {
+            apply(
+                connection,
+                paths,
+                owner,
+                runtime,
+                Request::Enroll(peer),
+                now,
+            )?;
+        }
+        return Ok(Reply::Updated);
+    }
     if let Request::DeployIntent(request) = request {
         return crate::host::deploy::intent(connection, request, now).map(Reply::Deployment);
     }

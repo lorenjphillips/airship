@@ -582,7 +582,7 @@ pub fn bootstrap(
 ) -> Result<crate::transport::Enrollment, ErrorRecord> {
     payload.validate(Path::new(&target.home))?;
     let command = format!(
-        "AIRSHIP_HOME={} {} init --host-mode --json",
+        "PATH=\"$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\"; export PATH; AIRSHIP_HOME={} {} init --host-mode --json",
         quote(&target.home),
         quote(&format!("{}/bin/airship", target.home))
     );

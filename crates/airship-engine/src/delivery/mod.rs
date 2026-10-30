@@ -150,6 +150,12 @@ pub enum Action {
         revision: u64,
         ids: Vec<String>,
     },
+    HostApproved {
+        id: String,
+        revision: u64,
+        inventory_key: String,
+        check: Value,
+    },
     Answer {
         id: String,
         text: Option<String>,

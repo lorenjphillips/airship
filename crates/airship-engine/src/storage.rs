@@ -396,6 +396,7 @@ pub enum DbRequest {
     Server(crate::server::Request),
     Repos(crate::repos::Request),
     HostProposalFailure(crate::doctor::proposals::Failure),
+    HostProposalPrepare(crate::doctor::proposals::Prepare),
     SignIn(crate::runtimes::signin::Request),
     RuntimeCache(crate::runtimes::roster::CacheRequest),
     Providers(crate::runtimes::providers::Request),
@@ -570,6 +571,7 @@ impl RequestCharge {
                 DbRequest::Uninstall(request) => request.authorization.principal_key.len() + 1024,
                 DbRequest::Secrets(request) => crate::secrets::bytes(request)?,
                 DbRequest::HostProposalFailure(request) => request.bytes()?,
+                DbRequest::HostProposalPrepare(request) => request.bytes()?,
                 DbRequest::Moves(request) => request.bytes()?,
                 DbRequest::Delivery(request) => request.bytes()?,
                 DbRequest::Transport(request) => request.bytes()?,
@@ -1289,11 +1291,10 @@ impl Database {
                 reply.send(result);
             }
             DbRequest::Transport(request) => {
-                let changed = matches!(
+                let changed = !matches!(
                     &request,
-                    crate::transport::inventory::Request::Enroll(_)
-                        | crate::transport::inventory::Request::Rotate(_)
-                        | crate::transport::inventory::Request::Revoke(_)
+                    crate::transport::inventory::Request::Open
+                        | crate::transport::inventory::Request::List
                 );
                 let result = (|| {
                     self.reconcile_commit()?;
@@ -1607,6 +1608,25 @@ impl Database {
                     self.subscribers.push(subscriber);
                     let _ = registered_tx.send(());
                 }
+            }
+            DbRequest::HostProposalPrepare(request) => {
+                let result = (|| {
+                    self._owner.validate()?;
+                    self.reconcile_commit()?;
+                    self.checkpoint_if_due(4 * 1024 * 1024)?;
+                    crate::doctor::proposals::prepare(
+                        &mut self.connection,
+                        &self.paths,
+                        &self._owner,
+                        request,
+                        self.clock.now(),
+                    )
+                    .map(DbReply::ConfigControlled)
+                })();
+                for subscriber in self.subscribers.iter().filter_map(Weak::upgrade) {
+                    subscriber.invalidate();
+                }
+                reply.send(result);
             }
             DbRequest::HostProposalFailure(request) => {
                 let result = (|| {
