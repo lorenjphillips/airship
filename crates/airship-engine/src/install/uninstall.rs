@@ -165,51 +165,7 @@ pub(crate) fn apply(
             "resolve active moves before uninstalling",
         )));
     }
-    let mut preserved_work = Vec::new();
-    for name in ["worktrees", "moves"] {
-        let path = paths.home().join(name);
-        if let Some(directory) = Directory::capture(path.clone())? {
-            directory.verify()?;
-            if fs::read_dir(&path)?.next().is_some() {
-                preserved_work.push(path);
-            }
-        }
-    }
-    let document = Document::load(paths.home())
-        .map_err(|_| storage::Error::InvalidRequest("uninstall config"))?;
-    let host: String = connection.query_row(
-        "SELECT host_identity FROM meta WHERE singleton=1",
-        [],
-        |r| r.get(0),
-    )?;
-    let mut candidates = Vec::new();
-    if let Some(root) = document.raw["hosts"][&host]["worktree_root"].as_str() {
-        candidates.push(PathBuf::from(root));
-    }
-    let rows = connection
-        .prepare("SELECT json_extract(spec,'$.cwd') FROM units UNION SELECT cwd FROM unit_history")?
-        .query_map([], |r| r.get::<_, Option<String>>(0))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    candidates.extend(rows.into_iter().flatten().map(PathBuf::from));
-    for path in candidates {
-        let path = match path.canonicalize() {
-            Ok(path) => path,
-            Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(failure) => return Err(failure.into()),
-        };
-        if let Ok(relative) = path.strip_prefix(paths.home()) {
-            let protected = relative
-                .components()
-                .next()
-                .map(|part| paths.home().join(part.as_os_str()))
-                .unwrap_or_else(|| paths.home().to_path_buf());
-            if protected.exists() && !preserved_work.contains(&protected) {
-                preserved_work.push(protected);
-            }
-        } else if path.exists() && !preserved_work.contains(&path) {
-            preserved_work.push(path);
-        }
-    }
+    let preserved_work = preserved_work(connection, paths.home())?;
     let saved: Option<String> = connection
         .query_row(
             "SELECT content FROM installation WHERE singleton=1",
@@ -372,8 +328,57 @@ pub fn complete(paths: &Paths, manager: &dyn manager::ServiceManager) -> storage
     owner.validate()?;
     plan.finish()?;
     Ok(
-        json!({"completed":true,"keep_data":plan.keep_data,"files_outside_home":plan.removed,"kept":plan.kept,"preserved_work":plan.preserved_work}),
+        json!({"completed":true,"keep_data":plan.keep_data,"files_outside_home":plan.removed,"kept":plan.kept,"preserved_work":plan.preserved_work,"preservation_reason":"repository cleanliness and reachability are not proven; work and refs retained"}),
     )
+}
+
+fn preserved_work(connection: &Connection, home: &Path) -> storage::Result<Vec<PathBuf>> {
+    let mut preserved_work = Vec::new();
+    for name in ["worktrees", "moves"] {
+        let path = home.join(name);
+        if let Some(directory) = Directory::capture(path.clone())? {
+            directory.verify()?;
+            if fs::read_dir(&path)?.next().is_some() {
+                preserved_work.push(path);
+            }
+        }
+    }
+    let document =
+        Document::load(home).map_err(|_| storage::Error::InvalidRequest("uninstall config"))?;
+    let host: String = connection.query_row(
+        "SELECT host_identity FROM meta WHERE singleton=1",
+        [],
+        |r| r.get(0),
+    )?;
+    let mut candidates = Vec::new();
+    if let Some(root) = document.raw["hosts"][&host]["worktree_root"].as_str() {
+        candidates.push(PathBuf::from(root));
+    }
+    let rows = connection
+        .prepare("SELECT json_extract(spec,'$.cwd') FROM units UNION SELECT cwd FROM unit_history")?
+        .query_map([], |r| r.get::<_, Option<String>>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    candidates.extend(rows.into_iter().flatten().map(PathBuf::from));
+    for path in candidates {
+        let path = match path.canonicalize() {
+            Ok(path) => path,
+            Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(failure) => return Err(failure.into()),
+        };
+        if let Ok(relative) = path.strip_prefix(home) {
+            let protected = relative
+                .components()
+                .next()
+                .map(|part| home.join(part.as_os_str()))
+                .unwrap_or_else(|| home.to_path_buf());
+            if protected.exists() && !preserved_work.contains(&protected) {
+                preserved_work.push(protected);
+            }
+        } else if path.exists() && !preserved_work.contains(&path) {
+            preserved_work.push(path);
+        }
+    }
+    Ok(preserved_work)
 }
 
 fn verify_registration(
@@ -434,6 +439,6 @@ pub fn preview(
         )));
     }
     Ok(Ok(
-        json!({"dry_run":true,"keep_data":keep_data,"files_outside_home":super::state(home)?.map(|s| s.outside).unwrap_or_default(),"stop_units":live}),
+        json!({"dry_run":true,"keep_data":keep_data,"files_outside_home":super::state(home)?.map(|s| s.outside).unwrap_or_default(),"stop_units":live,"preserved_work":preserved_work(&connection,home)?,"preservation_reason":"repository cleanliness and reachability are not proven; work and refs retained"}),
     ))
 }

@@ -371,10 +371,9 @@ pub(super) async fn uninstall(
         return Err(failure);
     }
     if dry_run && !live.is_empty() {
-        return Ok((
-            json!({"dry_run":true,"keep_data":keep_data,"stop_units":live.iter().map(|u| &u.name).collect::<Vec<_>>(),"files_outside_home":install::state(&service.home).map_err(storage_error)?.map(|s| s.outside)}),
-            None,
-        ));
+        let preview = install::uninstall::preview(&service.home, keep_data, true)
+            .map_err(storage_error)??;
+        return Ok((preview, None));
     }
     if !dry_run
         && install::state(&service.home)

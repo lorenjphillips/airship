@@ -410,6 +410,13 @@ fn uninstall_handoff_requires_writer_release_and_preserves_work() -> TestResult 
     let work = fixture.paths.home().join("worktrees/fixture");
     fs::create_dir_all(&work)?;
     fs::write(work.join("uncommitted"), b"retain unique work")?;
+    let preview =
+        uninstall::preview(fixture.paths.home(), false, false)?.map_err(|error| error.message)?;
+    assert_eq!(
+        preview["preserved_work"],
+        json!([fixture.paths.home().join("worktrees")])
+    );
+    assert!(!uninstall::pending(fixture.paths.home())?);
     let (data, plan) = remove(&writer, false, false)?;
     assert_eq!(data["completed"], false);
     assert_eq!(
