@@ -158,9 +158,10 @@ fn native_failure_boundaries_contained() -> Result<(), Box<dyn std::error::Error
     fs::write(
         &profile,
         format!(
-            "(version 1)\n(deny default)\n(allow file-read* sysctl-read process-info* process-fork signal)\n(allow file-write* (subpath {}) (literal \"/dev/null\"))\n(allow process-exec (literal {}) (literal \"/bin/sh\") (literal \"/bin/bash\") (literal \"/bin/sleep\") (literal \"/bin/kill\") (literal \"/usr/bin/mkfifo\") (subpath {}))\n",
+            "(version 1)\n(deny default)\n(allow file-read* sysctl-read process-info* process-fork signal)\n(allow file-write* (subpath {}) (literal \"/dev/null\"))\n(allow process-exec (literal {}) (literal {}) (literal \"/bin/cat\") (literal \"/bin/sh\") (literal \"/bin/bash\") (literal \"/bin/sleep\") (literal \"/bin/kill\") (literal \"/usr/bin/mkfifo\") (subpath {}))\n",
             quote(&root)?,
             quote(&binary)?,
+            quote(Path::new(env!("CARGO_BIN_EXE_airship")))?,
             quote(&root)?
         ),
     )?;
@@ -202,7 +203,7 @@ fn native_failure_boundaries_contained() -> Result<(), Box<dyn std::error::Error
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn boundary_cases(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
     use airship::framework_builtin::dispatch;
     use airship_engine::framework::hooks::Context;
@@ -316,12 +317,15 @@ fn boundary_cases(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
         let pid = fs::read_to_string(root.join("child.pid"))?;
         let deadline = Instant::now() + Duration::from_secs(1);
         loop {
+            #[cfg(target_os = "macos")]
             let alive = std::process::Command::new("/bin/kill")
                 .args(["-0", pid.trim()])
                 .stdin(std::process::Stdio::null())
                 .output()?
                 .status
                 .success();
+            #[cfg(target_os = "linux")]
+            let alive = descendant_alive(pid.trim());
             if !alive {
                 break;
             }
@@ -363,11 +367,19 @@ fn boundary_cases(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
     }
     if root.join("child.pid").exists() {
         let pid: u32 = fs::read_to_string(root.join("child.pid"))?.parse()?;
+        #[cfg(target_os = "macos")]
         let gone = std::process::Command::new("/bin/kill")
             .args(["-0", &pid.to_string()])
             .stdin(std::process::Stdio::null())
             .output()?;
+        #[cfg(target_os = "linux")]
+        assert!(
+            !descendant_alive(&pid.to_string()),
+            "owned descendant remains live"
+        );
+        #[cfg(target_os = "macos")]
         assert!(!gone.status.success(), "owned descendant remains live");
+        #[cfg(target_os = "macos")]
         assert!(String::from_utf8_lossy(&gone.stderr).contains("No such process"));
     }
     for state in [json!(42), json!({"owner":42})] {
@@ -456,5 +468,330 @@ fn boundary_cases(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
         reply.response["result"]["host"]["chips"],
         Value::Array(vec![])
     );
+    recovery_cases(&root.join("recovery"))?;
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn descendant_alive(pid: &str) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+        stat.rsplit_once(") ")
+            .is_none_or(|(_, fields)| !fields.starts_with('Z'))
+    })
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires the offline Linux hook container leg"]
+fn native_failure_boundaries_contained() -> Result<(), Box<dyn std::error::Error>> {
+    let root = PathBuf::from(
+        std::env::var_os("AIRSHIP_BUILTIN_BOUNDARY_FIXTURE").ok_or("missing builtin fixture")?,
+    );
+    assert_eq!(
+        std::env::var("AIRSHIP_TEST_NO_SERVICES").as_deref(),
+        Ok("1")
+    );
+    boundary_cases(&root)?;
+    std::fs::write(
+        root.join("builtins-passed"),
+        "builtin boundary and recovery cases passed",
+    )?;
+    Ok(())
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn recovery_cases(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    use serde_json::{Value, json};
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+    fs::create_dir(root)?;
+    let read = |path: &Path| -> Result<Value, Box<dyn std::error::Error>> {
+        Ok(serde_json::from_slice(&fs::read(path)?)?)
+    };
+    let executable = |name: &str, body: &str| -> std::io::Result<()> {
+        let path = root.join(name);
+        fs::write(&path, format!("#!/bin/sh\nset -eu\n{body}\n"))?;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+    };
+    executable(
+        "git",
+        r#"
+printf 'git' >> "$FIXTURE_ROOT/calls"
+for arg in "$@"; do printf '\t%s' "$arg" >> "$FIXTURE_ROOT/calls"; done
+printf '\n' >> "$FIXTURE_ROOT/calls"
+case "$1" in
+rev-parse) printf 'base\n' ;;
+rev-list) printf '1\n' ;;
+branch) printf 'topic\n' ;;
+ls-remote) if [ -f "$FIXTURE_ROOT/remote-oid" ]; then printf '%s\trefs/heads/topic\n' "$(/bin/cat "$FIXTURE_ROOT/remote-oid")"; fi ;;
+push) printf base > "$FIXTURE_ROOT/remote-oid"; if [ "$EFFECT" != push-crash ]; then printf 'connection lost' >&2; exit 1; fi ;;
+esac
+"#,
+    )?;
+    executable(
+        "gh",
+        r#"
+printf 'gh' >> "$FIXTURE_ROOT/calls"
+for arg in "$@"; do printf '\t%s' "$arg" >> "$FIXTURE_ROOT/calls"; done
+printf '\n' >> "$FIXTURE_ROOT/calls"
+case "$1 $2" in
+'issue view') printf '{"title":"Synthetic","body":"Task","labels":[]}' ;;
+'pr view') printf '{"number":17,"title":"Synthetic","body":"Task","headRefName":"topic","baseRefName":"main"}' ;;
+'pr list') if [ "$4" = all ] && [ -f "$FIXTURE_ROOT/accepted-pr" ]; then /bin/cat "$FIXTURE_ROOT/accepted-pr"; else printf '[]'; fi ;;
+'label create') if [ "$RECOVER" = 0 ]; then exit 1; fi; if [ "$EFFECT" = label-existing ]; then printf 'Label already exists'; exit 1; fi ;;
+'pr create')
+/bin/cat "$AIRSHIP_UNIT_DIR/runner.json" > "$FIXTURE_ROOT/observed-intent"
+shift 2
+while [ "$#" -gt 0 ]; do
+if [ "$1" = --body ]; then shift; printf '%s' "$1" > "$FIXTURE_ROOT/accepted-body"; break; fi
+shift
+done
+case "$EFFECT" in pr-*) if [ "$EFFECT" != pr-merged-crash ] && [ "$RECOVER" = 0 ]; then exit 1; fi ;; esac
+printf 'https://forge.example/fixture/repo/pull/17\n' ;;
+'pr comment'|'pr review') printf posted > "$FIXTURE_ROOT/posted"; exit 1 ;;
+*) exit 3 ;;
+esac
+"#,
+    )?;
+    executable(
+        "airship",
+        r#"
+printf 'airship\t%s\n' "$1" >> "$FIXTURE_ROOT/calls"
+case "$1" in
+exec)
+while [ "$#" -gt 0 ]; do
+if [ "$1" = --last-message ]; then shift; printf 'SUMMARY:\nSynthetic change\n' > "$1"; fi
+shift
+done
+printf '{"ok":true,"data":{"denied":[]}}' ;;
+*) exit 3 ;;
+esac
+"#,
+    )?;
+    let invoke = |role: &str,
+                  effect: &str,
+                  recover: bool,
+                  unit: &Path|
+     -> Result<bool, Box<dyn std::error::Error>> {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_airship"))
+            .args(["--framework-builtin", &format!("default.{role}")])
+            .env_clear()
+            .env("HOME", root)
+            .env("AIRSHIP_HOME", root.join(".airship"))
+            .env("TMPDIR", root)
+            .env("AIRSHIP_TEST_NO_SERVICES", "1")
+            .env("AIRSHIP_TMUX_SOCKET", root.join("tmux.sock"))
+            .env("AIRSHIP_SERVICE_SOCKET", root.join("service.sock"))
+            .env("PATH", root)
+            .env("AIRSHIP_BIN", root.join("airship"))
+            .env("FIXTURE_ROOT", root)
+            .env("AIRSHIP_UNIT_DIR", unit)
+            .env("AIRSHIP_SPEC", unit.join("spec.json"))
+            .env("EFFECT", effect)
+            .env("RECOVER", if recover { "1" } else { "0" })
+            .current_dir(root)
+            .stdin(Stdio::null())
+            .stdout(fs::File::create(root.join("runner.stdout"))?)
+            .stderr(fs::File::create(root.join("runner.stderr"))?)
+            .spawn()?;
+        use airship_engine::host::process::{NativeProcessInspector, ProcessInspector};
+        let identity = NativeProcessInspector
+            .inspect(child.id())
+            .ok()
+            .map(|snapshot| snapshot.identity);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(status) = child.try_wait()? {
+                return Ok(status.success());
+            }
+            if Instant::now() >= deadline {
+                assert_eq!(
+                    Some(NativeProcessInspector.inspect(child.id())?.identity),
+                    identity
+                );
+                child.kill()?;
+                child.wait()?;
+                return Err(format!("recovery case {effect} timed out").into());
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let effects = [
+        "push-accepted-error",
+        "push-advanced",
+        "push-crash",
+        "push-advanced-resolve",
+        "pr-closed-error",
+        "pr-merged-crash",
+        "pr-absent",
+        "label-unknown",
+        "pr-open-error",
+        "pr-ambiguous",
+        "pr-truncated",
+        "label-existing",
+        "comment-unknown",
+        "review-unknown",
+    ];
+    for effect in effects {
+        for name in [
+            "calls",
+            "remote-oid",
+            "accepted-pr",
+            "accepted-body",
+            "observed-intent",
+            "posted",
+        ] {
+            let path = root.join(name);
+            if path.exists() {
+                fs::remove_file(path)?;
+            }
+        }
+        let unit = root.join(effect);
+        fs::create_dir(&unit)?;
+        fs::write(unit.join("prompt.md"), "Synthetic prompt")?;
+        let mut spec = json!({"name":"lane","cwd":root,"base":"base","branch":"topic","ref":"3","repo":{"remote":"fixture/repo"},"prompt_file":unit.join("prompt.md"),"settings":{}});
+        if effect.starts_with("label-") {
+            spec["parent"] = json!("owner");
+        }
+        fs::write(unit.join("spec.json"), serde_json::to_vec(&spec)?)?;
+        let role = match effect {
+            "push-advanced-resolve" | "comment-unknown" => "resolve",
+            "review-unknown" => "review",
+            _ => "build",
+        };
+        let _ = invoke(role, effect, false, &unit)?;
+        let mut state = read(&unit.join("runner.json"))?;
+        let mut marker = String::new();
+        if effect.starts_with("push-") {
+            assert_eq!(
+                state["push_intent"],
+                json!({"remote":"origin","ref":"refs/heads/topic","oid":"base","previous":""}),
+                "{effect}: {state}"
+            );
+            state["steps"]
+                .as_object_mut()
+                .ok_or("missing steps")?
+                .remove("push");
+            if effect.starts_with("push-advanced") {
+                fs::write(root.join("remote-oid"), "advanced")?;
+            }
+        } else if effect.starts_with("pr-") {
+            state["steps"]
+                .as_object_mut()
+                .ok_or("missing steps")?
+                .remove("pr");
+            let intent = &state["pr_intent"];
+            assert_eq!(intent["head"], "topic");
+            marker = intent["marker"].as_str().ok_or("missing marker")?.into();
+            let body = fs::read_to_string(root.join("accepted-body"))?;
+            assert!(body.contains(&marker));
+            if effect != "pr-absent" {
+                let record = json!({"number":17,"headRefName":"topic","state":if effect.contains("merged") {"MERGED"} else if effect.contains("open") {"OPEN"} else {"CLOSED"},"body":body});
+                let mut matches = vec![record.clone()];
+                if effect == "pr-ambiguous" {
+                    let mut other = record.clone();
+                    other["number"] = json!(18);
+                    matches.push(other);
+                }
+                if effect == "pr-truncated" {
+                    matches = (0..300)
+                        .map(|number| json!({"number":number,"body":"unrelated"}))
+                        .collect();
+                }
+                fs::write(root.join("accepted-pr"), serde_json::to_vec(&matches)?)?;
+            }
+        } else if effect.starts_with("label-") {
+            let steps = state["steps"].as_object_mut().ok_or("missing steps")?;
+            steps.remove("owner-label");
+            steps.remove("pr");
+            state
+                .as_object_mut()
+                .ok_or("missing state")?
+                .remove("pr_intent");
+            state["pending_delivery"] = json!({"step":"owner-label"});
+        } else {
+            let step = if role == "review" { "post" } else { "comment" };
+            assert_eq!(state["pending_delivery"]["step"], step);
+            assert!(state["steps"].get(step).is_none());
+            assert_eq!(fs::read_to_string(root.join("posted"))?, "posted");
+        }
+        fs::write(unit.join("runner.json"), serde_json::to_vec(&state)?)?;
+        let before = fs::read_to_string(root.join("calls"))?;
+        let success = invoke(role, effect, true, &unit)?;
+        let calls = fs::read_to_string(root.join("calls"))?;
+        let later = &calls[before.len()..];
+        assert!(
+            !later.contains("git\tpush") && !later.contains("git\tpull"),
+            "{effect}: {later}"
+        );
+        let retry = effect == "pr-absent" || effect.starts_with("label-");
+        assert_eq!(
+            later.matches("gh\tpr\tcreate").count(),
+            usize::from(retry),
+            "{effect}: {later}"
+        );
+        assert_eq!(
+            later.matches("gh\tlabel\tcreate").count(),
+            usize::from(effect.starts_with("label-")),
+            "{effect}: {later}"
+        );
+        let after = read(&unit.join("runner.json"))?;
+        if effect.starts_with("pr-") {
+            let listings: Vec<_> = later
+                .lines()
+                .filter(|line| line.starts_with("gh\tpr\tlist"))
+                .collect();
+            assert_eq!(listings.len(), 1);
+            assert!(
+                listings[0].contains("\t--state\tall\t")
+                    && listings[0].contains("\t--head\ttopic")
+                    && !listings[0].contains("--search")
+            );
+        }
+        if [
+            "pr-closed-error",
+            "pr-merged-crash",
+            "pr-open-error",
+            "pr-absent",
+            "label-unknown",
+            "label-existing",
+        ]
+        .contains(&effect)
+        {
+            assert_eq!(after["steps"]["pr"]["number"], 17, "{effect}: {after}");
+            assert!(success, "{effect}: {after}");
+        } else if effect.starts_with("push-") && !effect.starts_with("push-advanced") {
+            assert!(after["steps"].get("push").is_some());
+        } else {
+            assert!(!success, "{effect}");
+            assert!(
+                read(&unit.join("result.json"))?["summary"]
+                    .as_str()
+                    .ok_or("missing summary")?
+                    .contains("uncertain")
+            );
+        }
+        if effect == "pr-absent" {
+            assert_ne!(after["pr_intent"]["marker"], marker);
+            assert_eq!(
+                read(&root.join("observed-intent"))?["pr_intent"],
+                after["pr_intent"]
+            );
+        }
+        if effect.starts_with("label-") {
+            assert!(after.get("pending_delivery").is_none());
+            assert!(after["steps"].get("owner-label").is_some());
+        }
+        if effect.ends_with("-unknown") && !effect.starts_with("label-") {
+            assert!(
+                !later.contains("gh\tpr\tcomment")
+                    && !later.contains("gh\tpr\treview")
+                    && !later.contains("airship\texec")
+            );
+        }
+        eprintln!("native recovery {effect} PASS");
+    }
     Ok(())
 }

@@ -11,6 +11,8 @@ mod cargo_leg;
 #[path = "scenarios/config.rs"]
 mod config;
 mod contract;
+#[path = "scenarios/hooks_linux.rs"]
+mod hooks;
 #[cfg(target_os = "linux")]
 #[path = "scenarios/service.rs"]
 mod service;
@@ -112,6 +114,18 @@ fn run(args: &[String]) -> std::io::Result<()> {
         Some("test-tmux" | "test-tmux-linux") if args.len() == 1 => tmux::run_suite(),
         #[cfg(target_os = "linux")]
         Some("tmux-scenario") => tmux::scenario(&args[1..]),
+        Some("test-hooks") if args.len() == 1 => {
+            hooks::run_suite()?;
+            #[cfg(target_os = "macos")]
+            {
+                let evidence = xtask::safety::Fixture::new(&[])?;
+                cargo_leg::run("hooks", evidence.root())?;
+                evidence.cleanup()?;
+            }
+            Ok(())
+        }
+        #[cfg(target_os = "linux")]
+        Some("test-hooks-linux") if args.len() == 1 => hooks::run_suite(),
         Some("test-safety") if args.len() == 1 => xtask::safety::run_suite(),
         Some("test-identity") if args.len() == 1 => xtask::identity::run_suite(),
         Some("identity-parent") if args.len() == 2 => xtask::identity::parent(&args[1]),

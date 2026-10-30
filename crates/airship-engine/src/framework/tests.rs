@@ -280,7 +280,7 @@ fn hook_dispatch_contained() -> std::result::Result<(), Box<dyn std::error::Erro
     }
     Ok(())
 }
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn hook_cases() -> std::result::Result<(), Box<dyn std::error::Error>> {
     use hooks::{Context, dispatch};
     use std::os::unix::fs::PermissionsExt;
@@ -366,9 +366,17 @@ fn hook_cases() -> std::result::Result<(), Box<dyn std::error::Error>> {
     );
     assert!(start.elapsed() < Duration::from_secs(2));
     let descendant: i32 = fs::read_to_string(fixture.0.join("descendant.pid"))?.parse()?;
+    #[cfg(target_os = "macos")]
     let ended = || {
         libproc::libproc::proc_pid::pidinfo::<libproc::libproc::bsd_info::BSDInfo>(descendant, 0)
             .map_or(true, |info| info.pbi_status == 5)
+    };
+    #[cfg(target_os = "linux")]
+    let ended = || {
+        fs::read_to_string(format!("/proc/{descendant}/stat")).map_or(true, |stat| {
+            stat.rsplit_once(") ")
+                .is_some_and(|(_, fields)| fields.starts_with('Z'))
+        })
     };
     for _ in 0..100 {
         if ended() {
@@ -420,7 +428,7 @@ fn hook_cases() -> std::result::Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn detached_stdout() -> std::result::Result<(), Box<dyn std::error::Error>> {
     if std::env::var_os("AIRSHIP_HOOK").is_some() {
@@ -609,7 +617,7 @@ fn tick_interval_is_a_positive_integer() -> std::result::Result<(), Box<dyn std:
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn hook_review_cases() -> std::result::Result<(), Box<dyn std::error::Error>> {
     use hooks::{Context, dispatch};
     use std::time::{Duration, Instant};
@@ -759,5 +767,22 @@ fn hook_review_cases() -> std::result::Result<(), Box<dyn std::error::Error>> {
             Ok(())
         },
     )?;
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires the offline Linux hook container leg"]
+fn hook_dispatch_contained() -> std::result::Result<(), Box<dyn std::error::Error>> {
+    let root = PathBuf::from(
+        std::env::var_os("AIRSHIP_FRAMEWORK_HOOK_FIXTURE").ok_or("missing hook fixture")?,
+    );
+    assert_eq!(
+        std::env::var("AIRSHIP_TEST_NO_SERVICES").as_deref(),
+        Ok("1")
+    );
+    assert!(root.is_dir());
+    hook_cases()?;
+    fs::write(root.join("hooks-passed"), "framework hook cases passed")?;
     Ok(())
 }
