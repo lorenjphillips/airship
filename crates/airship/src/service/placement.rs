@@ -202,12 +202,9 @@ pub(super) async fn candidates(
             let probe = Invocation {
                 command: CommandId::Status,
                 arguments: Default::default(),
-                options: [
-                    ("host".into(), json!(host)),
-                    ("brief".into(), json!(true)),
-                ]
-                .into_iter()
-                .collect(),
+                options: [("host".into(), json!(host)), ("brief".into(), json!(true))]
+                    .into_iter()
+                    .collect(),
             };
             let key = RequestKey::generate(now()).map_err(storage_error)?;
             let (accepted, _unused) = tokio::sync::mpsc::channel(1);
