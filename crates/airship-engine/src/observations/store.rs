@@ -56,18 +56,30 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
             Ok(Reply::Events(events))
         }
         Request::Commit {
-            projection,
-            events,
-            retain,
+            mut projection,
+            mut events,
+            mut retain,
+            mut reset,
         } => {
-            let fence = &projection.fence;
+            if projection.data["continuation"] == true
+                || projection.data["reconciliation"] == true
+                || projection.data["degraded"].is_string()
+            {
+                projection.data["complete"] = json!(false);
+            }
+
             if !projection.data.is_object()
                 || serde_json::to_vec(&projection.data)?.len() > 512 * 1024
-                || events.len() > 1024
-                || retain.as_ref().is_some_and(|ids| ids.len() > 1024)
             {
                 return Err(Error::StoreBusy);
             }
+            if events.len() > 1024 || retain.as_ref().is_some_and(|ids| ids.len() > 1024) {
+                super::mark_bound(&mut projection.data);
+                events.clear();
+                retain = None;
+                reset = true;
+            }
+            let fence = &projection.fence;
             let transaction =
                 connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let valid: bool = transaction.query_row("SELECT EXISTS(SELECT 1 FROM units WHERE id=?1 AND launch_id=?2 AND session_id IS ?3 AND revision=?4 AND closed IS NULL AND phase IN ('live','stop_intent','restart_intent','stopped'))",params![fence.unit,fence.launch,fence.session,db(fence.unit_revision)?],|row|row.get(0))?;
@@ -84,6 +96,12 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
             let mut changed = current.is_none_or(|saved| {
                 saved.data != projection.data || saved.runtime != projection.runtime
             });
+            if reset {
+                changed |= transaction.execute(
+                    "DELETE FROM runtime_transcript_events WHERE unit=?1 AND launch=?2",
+                    params![fence.unit, fence.launch],
+                )? > 0;
+            }
             for event in events {
                 let payload = serde_json::to_string(&event)?;
                 changed |= transaction.execute("INSERT INTO runtime_transcript_events(unit,launch,id,payload,position) VALUES(?1,?2,?3,?4,(SELECT coalesce(max(position)+1,0) FROM runtime_transcript_events WHERE unit=?1 AND launch=?2)) ON CONFLICT(unit,launch,id) DO UPDATE SET payload=excluded.payload WHERE payload<>excluded.payload",params![fence.unit,fence.launch,event.id,payload])? > 0;
@@ -95,9 +113,15 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
                 let ids = serde_json::to_string(&retain)?;
                 changed |= transaction.execute("DELETE FROM runtime_transcript_events WHERE unit=?1 AND launch=?2 AND id NOT IN (SELECT value FROM json_each(?3))",params![fence.unit,fence.launch,ids])? > 0;
             }
-            let (count, bytes): (u64,u64) = transaction.query_row("SELECT count(*),coalesce(sum(length(CAST(payload AS BLOB))),0) FROM runtime_transcript_events WHERE unit=?1 AND launch=?2",params![fence.unit,fence.launch],|row|Ok((unsigned(row,0)?,unsigned(row,1)?)))?;
+            let (mut count, bytes): (u64,u64) = transaction.query_row("SELECT count(*),coalesce(sum(length(CAST(payload AS BLOB))),0) FROM runtime_transcript_events WHERE unit=?1 AND launch=?2",params![fence.unit,fence.launch],|row|Ok((unsigned(row,0)?,unsigned(row,1)?)))?;
             if count > 1024 || bytes > 4 * 1024 * 1024 {
-                return Err(Error::StoreBusy);
+                transaction.execute(
+                    "DELETE FROM runtime_transcript_events WHERE unit=?1 AND launch=?2",
+                    params![fence.unit, fence.launch],
+                )?;
+                super::mark_bound(&mut projection.data);
+                changed = true;
+                count = 0;
             }
             let revision = fence
                 .revision
@@ -159,6 +183,7 @@ mod tests {
                 tool: None,
             }],
             retain: Some(vec!["event".into()]),
+            reset: false,
         }
     }
     #[test]
@@ -294,6 +319,118 @@ mod tests {
         })();
         std::fs::remove_dir_all(root)?;
         result
+    }
+
+    fn batch(
+        revision: u64,
+        prefix: &str,
+        start: usize,
+        count: usize,
+        bytes: usize,
+        reset: bool,
+        complete: bool,
+    ) -> Request {
+        let mut request = commit(revision, "");
+        if let Request::Commit {
+            projection,
+            events,
+            retain,
+            reset: clear,
+        } = &mut request
+        {
+            *clear = reset;
+            projection.data = json!({"complete":complete,"reconciliation":!complete});
+            let template = events[0].clone();
+            *events = (start..start + count)
+                .map(|index| {
+                    let mut event = template.clone();
+                    event.id = format!("{prefix}-{index}");
+                    event.text = "x".repeat(bytes);
+                    event
+                })
+                .collect();
+            *retain = complete.then(|| (0..800).map(|index| format!("{prefix}-{index}")).collect());
+        }
+        request
+    }
+
+    #[test]
+    fn reset_replay_discards_obsolete_events_before_enforcing_both_bounds() -> Result<()> {
+        for bytes in [1, 4500] {
+            let mut db = database()?;
+            apply(&mut db, batch(0, "old", 0, 800, bytes, false, true), 1000)?;
+            apply(&mut db, batch(1, "new", 0, 300, bytes, true, false), 1001)?;
+            let saved = read(&db, "unit")?.ok_or(Error::Closed)?;
+            assert_eq!(saved.data["complete"], false);
+            let count: i64 = db.query_row(
+                "SELECT count(*) FROM runtime_transcript_events",
+                [],
+                |row| row.get(0),
+            )?;
+            assert_eq!(count, 300);
+            apply(&mut db, batch(2, "new", 300, 500, bytes, false, true), 1002)?;
+            let count: i64 = db.query_row(
+                "SELECT count(*) FROM runtime_transcript_events WHERE id LIKE 'new-%'",
+                [],
+                |row| row.get(0),
+            )?;
+            assert_eq!(count, 800);
+            assert_eq!(
+                read(&db, "unit")?.ok_or(Error::Closed)?.data["complete"],
+                true
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn full_bounded_snapshot_has_admission_space_for_projection_and_ids() -> Result<()> {
+        let mut request = batch(0, "new", 0, 800, 1, false, true);
+        if let Request::Commit { events, .. } = &mut request {
+            let used = events.iter().try_fold(0usize, |total, event| {
+                serde_json::to_vec(event).map(|bytes| total + bytes.len())
+            })?;
+            let extra = 4 * 1024 * 1024 - 128 - used;
+            for (index, event) in events.iter_mut().enumerate() {
+                event
+                    .text
+                    .push_str(&"x".repeat(extra / 800 + usize::from(index < extra % 800)));
+            }
+        }
+        assert!(request.bytes()? > 4 * 1024 * 1024);
+        let mut db = database()?;
+        apply(&mut db, request, 1000)?;
+        assert_eq!(
+            read(&db, "unit")?.ok_or(Error::Closed)?.data["complete"],
+            true
+        );
+        let bytes: i64 = db.query_row(
+            "SELECT sum(length(CAST(payload AS BLOB))) FROM runtime_transcript_events",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(bytes, 4 * 1024 * 1024 - 128);
+        Ok(())
+    }
+
+    #[test]
+    fn exhausted_store_commits_degraded_visibility_instead_of_stale_completeness() -> Result<()> {
+        for bytes in [1, 4500] {
+            let mut db = database()?;
+            apply(&mut db, batch(0, "old", 0, 800, bytes, false, true), 1000)?;
+            apply(&mut db, batch(1, "new", 0, 300, bytes, false, false), 1001)?;
+            let saved = read(&db, "unit")?.ok_or(Error::Closed)?;
+            assert_eq!(saved.data["complete"], false);
+            assert_eq!(saved.data["reconciliation"], true);
+            assert_eq!(saved.data["diagnostic"], "transcript store bound reached");
+            let count: i64 = db.query_row(
+                "SELECT count(*) FROM runtime_transcript_events",
+                [],
+                |row| row.get(0),
+            )?;
+            assert_eq!(count, 0);
+        }
+        Ok(())
     }
 
     #[test]

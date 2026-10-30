@@ -33,6 +33,7 @@ pub enum Request {
         projection: Box<Projection>,
         events: Vec<TranscriptEvent>,
         retain: Option<Vec<String>>,
+        reset: bool,
     },
 }
 
@@ -54,20 +55,42 @@ impl Request {
                 projection,
                 events,
                 retain,
+                ..
             } => {
                 serde_json::to_vec(projection)?.len()
                     + serde_json::to_vec(events)?.len()
                     + serde_json::to_vec(retain)?.len()
             }
         };
-        if bytes > 4 * 1024 * 1024 {
+        if bytes > 5 * 1024 * 1024 {
             return Err(storage::Error::StoreBusy);
         }
         Ok(bytes)
     }
 }
 
-pub async fn request(writer: &storage::Writer, request: Request) -> storage::Result<Reply> {
+pub(crate) fn mark_bound(data: &mut Value) {
+    data["complete"] = serde_json::json!(false);
+    data["reconciliation"] = serde_json::json!(true);
+    data["degraded"] = serde_json::json!("transcript store bound reached");
+    data["diagnostic"] = data["degraded"].clone();
+}
+
+pub async fn request(writer: &storage::Writer, mut request: Request) -> storage::Result<Reply> {
+    if matches!(request.bytes(), Err(storage::Error::StoreBusy))
+        && let Request::Commit {
+            projection,
+            events,
+            retain,
+            reset,
+        } = &mut request
+        && projection.data.is_object()
+    {
+        mark_bound(&mut projection.data);
+        events.clear();
+        *retain = None;
+        *reset = true;
+    }
     match writer
         .submit(storage::DbRequest::Observations(request))
         .await?
@@ -79,6 +102,13 @@ pub async fn request(writer: &storage::Writer, request: Request) -> storage::Res
 
 pub fn public_unit(unit: &crate::units::Unit, projection: Option<&Projection>) -> Value {
     let mut value = crate::units::public_unit(unit);
+    if unit.phase == "launch_unknown" {
+        value["activity"] = serde_json::json!("unknown");
+        value["reason"] = serde_json::json!(unit.diagnostic.as_deref().unwrap_or_default());
+        value["observation_complete"] = serde_json::json!(false);
+        value["observation_diagnostic"] = serde_json::json!(unit.diagnostic);
+        return value;
+    }
     if let Some(projection) = projection.filter(|projection| {
         projection.fence.launch == unit.launch_id && projection.fence.session == unit.session_id
     }) {

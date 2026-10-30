@@ -300,7 +300,13 @@ fn resumable(
     adapter: Option<airship_engine::runtimes::ReadAdapter>,
 ) -> bool {
     use std::io::Read;
-    if unit.phase != "live" || unit.session_id.is_none() || projection.data["complete"] != true {
+    if unit.phase != "live"
+        || unit.session_id.is_none()
+        || projection.data["complete"] != true
+        || projection.data["continuation"] == true
+        || projection.data["reconciliation"] == true
+        || projection.data["degraded"].is_string()
+    {
         return false;
     }
     let Ok(observation) = serde_json::from_value::<airship_engine::runtimes::Observation>(

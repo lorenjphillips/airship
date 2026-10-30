@@ -74,6 +74,7 @@ pub fn run_suite() -> io::Result<()> {
         "/usr/bin/env".into(),
         "/usr/sbin/lsof".into(),
         "/bin/sleep".into(),
+        "/usr/bin/sqlite3".into(),
     ])?;
     for (name, body) in [
         (
@@ -139,7 +140,7 @@ pub fn run_suite() -> io::Result<()> {
         .stdin(Stdio::null())
         .stdout(fs::File::create(&stdout)?)
         .stderr(fs::File::create(&stderr)?);
-    let status = OwnedChild::spawn(&mut command)?.wait(Duration::from_secs(100))?;
+    let status = OwnedChild::spawn(&mut command)?.wait(Duration::from_secs(180))?;
     require(
         status.success(),
         &format!(
@@ -155,6 +156,183 @@ pub fn run_suite() -> io::Result<()> {
     );
     Ok(())
 }
+fn database(root: &Path, query: &str) -> io::Result<String> {
+    let output = root.join("database.stdout");
+    let errors = root.join("database.stderr");
+    let mut command = Command::new("/usr/bin/sqlite3");
+    command
+        .arg("-batch")
+        .arg("-cmd")
+        .arg(".timeout 2000")
+        .arg(root.join("home/.airship/state/control.sqlite3"))
+        .arg(query)
+        .stdin(Stdio::null())
+        .stdout(fs::File::create(&output)?)
+        .stderr(fs::File::create(&errors)?);
+    let status = OwnedChild::spawn(&mut command)?.wait(Duration::from_secs(5))?;
+    require(
+        status.success(),
+        &format!(
+            "fixture database query failed: {}",
+            fs::read_to_string(errors)?
+        ),
+    )?;
+    fs::read_to_string(output)
+}
+
+fn reader_regressions(root: &Path) -> io::Result<()> {
+    use airship_engine::runtimes::{OpenFile, ReadAdapter, ReadInput};
+    use std::os::unix::fs::MetadataExt;
+    let config = root.join("reader-regressions");
+    fs::create_dir_all(config.join("sessions"))?;
+    let session = "12345678-1234-4234-8234-123456789abc";
+    let path = config.join(format!("{session}.jsonl"));
+    let process = NativeProcessInspector.inspect(std::process::id())?.identity;
+    fs::write(
+        config
+            .join("sessions")
+            .join(format!("{}.json", process.pid)),
+        json!({"pid":process.pid,"sessionId":session,"status":"idle","tmux":{"pane":"%1"}})
+            .to_string(),
+    )?;
+    let state = json!({"transcript":path});
+    let processes = [process.clone()];
+    let input = ReadInput {
+        config: &config,
+        cwd: root,
+        launch: "synthetic-launch",
+        pane: "%1",
+        pane_pid: process.pid,
+        processes: &processes,
+        opened: &[],
+        expected_session: Some(session),
+        frame: "",
+        running: true,
+        recent: false,
+        now: 1800000000,
+        state: &state,
+    };
+    let record = |id: &str, text: &str, tokens: u64| {
+        format!(
+            "{}\n",
+            json!({"type":"assistant","uuid":id,"sessionId":session,
+            "message":{"content":text,"usage":{"input_tokens":tokens}}})
+        )
+    };
+    let first = record("first", "old reply", 111);
+    let second = record("second", "new reply", 222);
+    fs::write(&path, format!("{first}{}", &second[..second.len() - 1]))?;
+    let mut reader = ReadAdapter::Claude.reader(Some(session));
+    for _ in 0..3 {
+        let turn = reader.poll(&input);
+        require(
+            !turn.complete && turn.retained.is_none(),
+            "partial Claude record became complete",
+        )?;
+    }
+    {
+        use std::io::Write;
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&path)?
+            .write_all(b"\n")?;
+    }
+    let mut completed = false;
+    for _ in 0..20 {
+        let turn = reader.poll(&input);
+        if turn.complete {
+            require(
+                turn.retained.as_ref().is_some_and(|ids| ids.len() == 2) && turn.events.len() == 2,
+                "completed Claude record lost or duplicated events",
+            )?;
+            completed = true;
+            break;
+        }
+    }
+    require(completed, "finished Claude record never completed")?;
+    for atomic in [true, false] {
+        fs::write(&path, &first)?;
+        let mut reader = ReadAdapter::Claude.reader(Some(session));
+        let turn = reader.poll(&input);
+        require(turn.complete, "initial context source did not complete")?;
+        let replaced = first
+            .replace("old reply", "new reply")
+            .replace("111", "222");
+        require(replaced.len() == first.len(), "replacement length changed")?;
+        if atomic {
+            let replacement = path.with_extension("replacement");
+            fs::write(&replacement, &replaced)?;
+            fs::rename(replacement, &path)?;
+        } else {
+            fs::write(&path, &replaced)?;
+        }
+        let turn = reader.poll(&input);
+        require(
+            !turn.complete && turn.reconciliation && turn.observation.ctx_tokens.is_none(),
+            "same-length replacement passed the context turn",
+        )?;
+        let mut completed = false;
+        for _ in 0..20 {
+            let turn = reader.poll(&input);
+            if turn.complete && turn.observation.ctx_tokens == Some(222) {
+                require(
+                    turn.events.len() == 1 && turn.events[0].text == "new reply",
+                    "context completion retained obsolete events",
+                )?;
+                completed = true;
+                break;
+            }
+        }
+        require(completed, "replacement failed to reconcile context")?;
+    }
+    let rollout = config.join(format!("sessions/rollout-synthetic-{session}.jsonl"));
+    for windows in [false, true] {
+        let mut body = format!(
+            "{}\n",
+            json!({"type":"session_meta","payload":{
+            "id":session,"cwd":root,"source":"cli","creator_account_id":
+                if windows { "synthetic".to_string() } else { "x".repeat(257) }}})
+        );
+        if windows {
+            for bucket in 0..65 {
+                body.push_str(&format!("{}\n", json!({"type":"event_msg",
+                    "timestamp":"2026-01-01T00:00:00Z","payload":{"type":"token_count",
+                    "rate_limits":{"limit_id":format!("bucket-{bucket}"),"primary":{"used_percent":1}}}})));
+            }
+        }
+        body.push_str(&format!(
+            "{}\n",
+            json!({"type":"event_msg",
+            "timestamp":"2026-01-01T00:00:00Z","payload":{"type":"task_complete"}})
+        ));
+        fs::write(&rollout, body)?;
+        let metadata = rollout.metadata()?;
+        let opened = [OpenFile {
+            process: process.clone(),
+            path: rollout.clone(),
+            device: metadata.dev(),
+            inode: metadata.ino(),
+        }];
+        let codex_input = ReadInput {
+            opened: &opened,
+            state: &Value::Null,
+            ..input
+        };
+        let mut reader = ReadAdapter::Codex.reader(Some(session));
+        for _ in 0..3 {
+            let turn = reader.poll(&codex_input);
+            require(
+                !turn.complete
+                    && turn.reconciliation
+                    && turn.retained.is_none()
+                    && turn.observation.session_id.as_deref() == Some(session),
+                "Codex usage reconciliation became complete",
+            )?;
+        }
+    }
+    Ok(())
+}
+
 pub fn scenario(args: &[String]) -> io::Result<()> {
     if args.first().map(String::as_str) == Some("--environment") {
         println!(
@@ -210,6 +388,7 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
             .is_some_and(|name| name.to_string_lossy().starts_with("as-safe-")),
         "invalid observation fixture",
     )?;
+    reader_regressions(root)?;
     let airship = PathBuf::from(&args[0]);
     let tmux = PathBuf::from(&args[1]);
     let airship_home = PathBuf::from(
@@ -460,12 +639,96 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
             .then_some(()),
         )
     })?;
-    fs::write(&path, rewritten_bytes)?;
+    fs::write(&path, &rewritten_bytes)?;
     wait(|| {
         let shown = cli(&airship, &["show", "fixture"])?;
         Ok((shown["unit"]["last_message"] == "Synthetic rewritten text"
             && shown["unit"]["observation_complete"] == true)
             .then_some(()))
+    })?;
+    let bounded_source = |prefix: &str| -> String {
+        (0..800)
+            .map(|index| {
+                format!(
+                    "{}\n",
+                    json!({"type":"assistant",
+            "uuid":format!("{prefix}-{index}"),"sessionId":session,
+            "message":{"content":format!("{prefix}-{index} {}", "x".repeat(1800))}})
+                )
+            })
+            .collect()
+    };
+    fs::write(&path, bounded_source("old"))?;
+    wait(|| {
+        let shown = cli(&airship, &["show", "fixture"])?;
+        Ok((shown["unit"]["observation_complete"] == true
+            && shown["unit"]["last_message"]
+                .as_str()
+                .is_some_and(|text| text.starts_with("old-799 ")))
+        .then_some(()))
+    })?;
+    require(
+        database(root, "SELECT count(*) FROM runtime_transcript_events;")?.trim() == "800",
+        "old bounded projection has missing events",
+    )?;
+    fs::write(&path, bounded_source("new"))?;
+    wait(|| {
+        Ok(
+            (cli(&airship, &["show", "fixture"])?["unit"]["observation_complete"] == false)
+                .then_some(()),
+        )
+    })?;
+    require(database(root, "SELECT count(*) FROM runtime_transcript_events WHERE json_extract(payload,'$.text') LIKE 'old-%';")?.trim() == "0",
+        "reconciliation retained obsolete events")?;
+    drop(daemon);
+    daemon = service(&airship, root)?;
+    wait(|| {
+        let shown = cli(&airship, &["show", "fixture"])?;
+        Ok((shown["unit"]["observation_complete"] == true
+            && shown["unit"]["last_message"]
+                .as_str()
+                .is_some_and(|text| text.starts_with("new-799 ")))
+        .then_some(()))
+    })?;
+    require(database(root, "SELECT count(*) FROM runtime_transcript_events WHERE json_extract(payload,'$.text') LIKE 'new-%';")?.trim() == "800",
+        "restart reconciliation lost or duplicated native events")?;
+    database(
+        root,
+        "CREATE TRIGGER fixture_refuse_event BEFORE INSERT ON runtime_transcript_events BEGIN SELECT RAISE(FAIL,'synthetic event refusal'); END;",
+    )?;
+    {
+        use std::io::Write;
+        let mut file = fs::OpenOptions::new().append(true).open(&path)?;
+        writeln!(
+            file,
+            "{}",
+            json!({"type":"assistant","uuid":"after-refusal",
+            "sessionId":session,"message":{"content":"Recovered refused commit"}})
+        )?;
+    }
+    wait(|| {
+        let shown = cli(&airship, &["show", "fixture"])?;
+        Ok((shown["unit"]["observation_complete"] == false
+            && shown["unit"]["observation_diagnostic"] == "runtime observation commit unavailable")
+            .then_some(()))
+    })?;
+    database(root, "DROP TRIGGER fixture_refuse_event;")?;
+    wait(|| {
+        let shown = cli(&airship, &["show", "fixture"])?;
+        Ok((shown["unit"]["observation_complete"] == true
+            && shown["unit"]["last_message"] == "Recovered refused commit")
+            .then_some(()))
+    })?;
+    require(
+        database(root, "SELECT count(*) FROM runtime_transcript_events;")?.trim() == "801",
+        "refused commit lost reader events",
+    )?;
+    fs::write(&path, &rewritten_bytes)?;
+    wait(|| {
+        Ok(
+            (cli(&airship, &["show", "fixture"])?["unit"]["observation_complete"] == true)
+                .then_some(()),
+        )
     })?;
     fs::rename(&path, path.with_extension("hidden"))?;
     cli(
@@ -500,7 +763,36 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
         NativeProcessInspector.inspect(pane.pid)?.identity == identity,
         "pending-policy recovery replaced unreadable session",
     )?;
+    let partial = json!({"type":"assistant","uuid":"partial-policy-record",
+        "sessionId":session,"message":{"content":"Completed policy record"}})
+    .to_string();
+    {
+        use std::io::Write;
+        fs::OpenOptions::new()
+            .append(true)
+            .open(path.with_extension("hidden"))?
+            .write_all(partial.as_bytes())?;
+    }
     fs::rename(path.with_extension("hidden"), &path)?;
+    wait(|| {
+        Ok(
+            (cli(&airship, &["show", "fixture"])?["unit"]["observation_complete"] == false)
+                .then_some(()),
+        )
+    })?;
+    std::thread::sleep(Duration::from_millis(800));
+    let incomplete = cli(&airship, &["show", "fixture"])?;
+    require(
+        incomplete["unit"]["launch_id"] == launch && !incomplete["unit"]["pending"].is_null(),
+        "partial transcript authorized idle policy replacement",
+    )?;
+    {
+        use std::io::Write;
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&path)?
+            .write_all(b"\n")?;
+    }
     wait(|| {
         let shown = cli(&airship, &["show", "fixture"])?;
         Ok((shown["unit"]["launch_id"] != launch
@@ -561,6 +853,52 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
             && shown["unit"]["last_message"] == "Synthetic rollout reply")
             .then_some(()))
     })?;
+    let healthy_codex = fs::read_to_string(&codex_path)?;
+    let codex_launch = cli(&airship, &["show", "rollout"])?["unit"]["launch_id"].clone();
+    for windows in [false, true] {
+        let mut body = healthy_codex.clone();
+        if windows {
+            for bucket in 0..65 {
+                body.push_str(&format!("{}\n", json!({"type":"event_msg",
+                    "timestamp":"2026-01-01T00:00:00Z","payload":{"type":"token_count",
+                    "rate_limits":{"limit_id":format!("bucket-{bucket}"),"primary":{"used_percent":1}}}})));
+            }
+        } else {
+            body.push_str(&format!(
+                "{}\n",
+                json!({"type":"session_meta","payload":{
+                "id":codex_id,"cwd":root,"source":"cli","creator_account_id":"x".repeat(257)}})
+            ));
+        }
+        fs::write(&codex_path, body)?;
+        wait(|| {
+            Ok(
+                (cli(&airship, &["show", "rollout"])?["unit"]["observation_complete"] == false)
+                    .then_some(()),
+            )
+        })?;
+        if !windows {
+            cli(
+                &airship,
+                &[
+                    "set",
+                    "rollout",
+                    "--model",
+                    "synthetic-next",
+                    "--apply",
+                    "idle",
+                ],
+            )?;
+        }
+        std::thread::sleep(Duration::from_millis(800));
+        let shown = cli(&airship, &["show", "rollout"])?;
+        require(
+            shown["unit"]["launch_id"] == codex_launch
+                && !shown["unit"]["pending"].is_null()
+                && shown["unit"]["observation_complete"] == false,
+            "Codex usage reconciliation authorized idle policy replacement",
+        )?;
+    }
     cli(&airship, &["stop", "rollout"])?;
     cli(&airship, &["stop", "fixture"])?;
     drop(daemon);

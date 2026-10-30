@@ -158,6 +158,7 @@ pub enum Reader {
         path: Option<std::path::PathBuf>,
         context: Option<u64>,
         context_due: bool,
+        source: Option<SourceStamp>,
     },
     Codex {
         reader: Box<codex::transcript::Reader>,
@@ -198,6 +199,7 @@ impl ReadAdapter {
                 path: None,
                 context: None,
                 context_due: false,
+                source: None,
             },
             Self::Codex => Reader::Codex {
                 reader: Box::new(codex::transcript::Reader::new(session.unwrap_or_default())),
@@ -356,6 +358,7 @@ impl Reader {
                 path,
                 context,
                 context_due,
+                source,
             } => {
                 let pids: Vec<_> = input.processes.iter().map(|process| process.pid).collect();
                 let discovered = claude::session::discover_session(
@@ -390,27 +393,35 @@ impl Reader {
                     *path = selected.clone();
                     *context = None;
                     *context_due = false;
+                    *source = None;
                 }
-                let context_turn = *context_due;
-                if context_turn {
-                    *context = selected.as_deref().and_then(context_tail);
+                let before = selected.as_deref().and_then(SourceStamp::at);
+                let context_turn = *context_due && before.is_some() && *source == before;
+                let batch = selected.as_ref().map(|path| reader.read(path));
+                let after = selected.as_deref().and_then(SourceStamp::at);
+                let mut complete = before.is_some()
+                    && before == after
+                    && after
+                        .as_ref()
+                        .is_some_and(|stamp| stamp.size == reader.offset)
+                    && batch
+                        .as_ref()
+                        .is_some_and(|batch| !batch.continuation && !batch.reconciliation_required)
+                    && !reader.parser.reconciliation_required
+                    && !reader.parser.usage.reconciliation_required;
+                if context_turn && complete {
+                    match selected
+                        .as_deref()
+                        .zip(after.as_ref())
+                        .and_then(|(path, stamp)| context_tail(path, stamp))
+                    {
+                        Some(tokens) => *context = tokens,
+                        None => complete = false,
+                    }
+                } else if !complete || *source != after {
+                    *context = None;
                 }
-                let batch = if context_turn {
-                    None
-                } else {
-                    selected.as_ref().map(|path| reader.read(path))
-                };
-                let complete = (context_turn
-                    && selected.as_ref().is_some_and(|path| {
-                        path.metadata()
-                            .is_ok_and(|metadata| metadata.len() == reader.offset)
-                    })
-                    && !reader.parser.reconciliation_required)
-                    || batch.as_ref().is_some_and(|batch| {
-                        !batch.continuation
-                            && !reader.parser.reconciliation_required
-                            && batch.reason.as_deref() != Some("transcript unavailable")
-                    });
+                *source = complete.then_some(after.clone()).flatten();
                 let mut observation = claude::screen::observe(
                     &claude::screen::PaneEvidence {
                         frame: input.frame,
@@ -451,8 +462,11 @@ impl Reader {
                     .map(|batch| {
                         (
                             batch.events,
-                            batch.continuation,
-                            batch.reconciliation_required,
+                            batch.continuation
+                                || after
+                                    .as_ref()
+                                    .is_some_and(|stamp| reader.offset < stamp.size),
+                            batch.reconciliation_required || before != after,
                             batch.reason,
                         )
                     })
@@ -468,8 +482,12 @@ impl Reader {
                     ));
                 ReadTurn {
                     observation,
-                    events,
-                    retained: (complete && !context_turn).then(|| {
+                    events: if complete {
+                        reader.parser.events.clone()
+                    } else {
+                        events
+                    },
+                    retained: complete.then(|| {
                         reader
                             .parser
                             .events
@@ -560,7 +578,13 @@ impl Reader {
                     observation.activity = "unknown".into();
                     observation.reason = "waiting for exact rollout".into();
                 }
-                let complete = bound.is_some();
+                let complete = bound.is_some()
+                    && batch
+                        .as_ref()
+                        .is_some_and(|batch| !batch.pending && !batch.reconcile)
+                    && reader.buffered_bytes() == 0
+                    && !reader.parser.reconcile
+                    && !reader.parser.usage.reconcile;
                 let reset = batch.as_ref().is_some_and(|batch| batch.reset);
                 let (events, continuation, reconciliation, diagnostic) = batch
                     .map(|batch| {
@@ -592,7 +616,11 @@ impl Reader {
                 };
                 ReadTurn {
                     observation,
-                    events,
+                    events: if complete {
+                        reader.parser.snapshot()
+                    } else {
+                        events
+                    },
                     retained: complete.then(|| {
                         reader
                             .parser
@@ -615,7 +643,33 @@ impl Reader {
     }
 }
 
-fn context_tail(path: &std::path::Path) -> Option<u64> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SourceStamp {
+    device: u64,
+    inode: u64,
+    size: u64,
+    modified: (i64, i64),
+    changed: (i64, i64),
+}
+
+impl SourceStamp {
+    fn new(metadata: &std::fs::Metadata) -> Self {
+        use std::os::unix::fs::MetadataExt;
+        Self {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+            size: metadata.len(),
+            modified: (metadata.mtime(), metadata.mtime_nsec()),
+            changed: (metadata.ctime(), metadata.ctime_nsec()),
+        }
+    }
+
+    fn at(path: &std::path::Path) -> Option<Self> {
+        path.metadata().ok().map(|metadata| Self::new(&metadata))
+    }
+}
+
+fn context_tail(path: &std::path::Path, expected: &SourceStamp) -> Option<Option<u64>> {
     use std::{
         fs::File,
         io::{Read, Seek, SeekFrom},
@@ -624,25 +678,15 @@ fn context_tail(path: &std::path::Path) -> Option<u64> {
     let started = Instant::now();
     let mut file = File::open(path).ok()?;
     let before = file.metadata().ok()?;
+    if SourceStamp::new(&before) != *expected {
+        return None;
+    }
     let offset = before.len().saturating_sub(512 * 1024);
     file.seek(SeekFrom::Start(offset)).ok()?;
     let mut bytes = Vec::new();
     (&mut file).take(512 * 1024).read_to_end(&mut bytes).ok()?;
     let after = file.metadata().ok()?;
-    use std::os::unix::fs::MetadataExt;
-    if (
-        before.dev(),
-        before.ino(),
-        before.len(),
-        before.mtime(),
-        before.mtime_nsec(),
-    ) != (
-        after.dev(),
-        after.ino(),
-        after.len(),
-        after.mtime(),
-        after.mtime_nsec(),
-    ) {
+    if SourceStamp::new(&after) != *expected || SourceStamp::at(path).as_ref() != Some(expected) {
         return None;
     }
     let mut lines: Vec<_> = bytes
@@ -660,8 +704,11 @@ fn context_tail(path: &std::path::Path) -> Option<u64> {
             && record["type"] == "assistant"
             && record["isSidechain"] != true
         {
-            return claude::session::usage_tokens(&record["message"]["usage"], false);
+            return Some(claude::session::usage_tokens(
+                &record["message"]["usage"],
+                false,
+            ));
         }
     }
-    None
+    Some(None)
 }

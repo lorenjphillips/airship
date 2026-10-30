@@ -135,6 +135,7 @@ pub async fn hook(
             projection: Box::new(projection),
             events: vec![],
             retain: None,
+            reset: false,
         },
     )
     .await
@@ -174,6 +175,7 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
         return Ok(());
     };
     let adapter = *adapter;
+    let replay = !readers.contains_key(&unit.launch_id);
     let mut reader = readers
         .remove(&unit.launch_id)
         .unwrap_or_else(|| adapter.reader(unit.session_id.as_deref()));
@@ -314,6 +316,7 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
                     projection: Box::new(projection),
                     events: vec![],
                     retain: None,
+                    reset: false,
                 },
             )
             .await
@@ -345,6 +348,7 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
         turn.reconciliation = true;
         turn.diagnostic = Some(diagnostic.into());
     }
+    turn.complete &= !turn.continuation && !turn.reconciliation;
     if !turn.complete {
         turn.observation.ctx_tokens = None;
     }
@@ -369,17 +373,36 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
         projection.data["ctx_window"] = json!(window);
         projection.data["window_source"] = json!("observed");
     }
-    observations::request(
+    let fallback = projection.clone();
+    let committed = observations::request(
         &service.writer,
         Request::Commit {
             projection: Box::new(projection),
             events: turn.events,
             retain: turn.retained,
+            reset: replay || turn.reset,
         },
     )
-    .await
-    .map_err(storage_error)?;
+    .await;
     readers.insert(unit.launch_id.clone(), reader);
+    if let Err(failure) = committed {
+        let mut projection = fallback;
+        projection.data["complete"] = json!(false);
+        projection.data["reconciliation"] = json!(true);
+        projection.data["diagnostic"] = json!("runtime observation commit unavailable");
+        observations::request(
+            &service.writer,
+            Request::Commit {
+                projection: Box::new(projection),
+                events: vec![],
+                retain: None,
+                reset: true,
+            },
+        )
+        .await
+        .map_err(storage_error)?;
+        return Err(storage_error(failure));
+    }
     drop(readers);
     policy::apply(service, &unit).await?;
     Ok(())
