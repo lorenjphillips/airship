@@ -471,7 +471,8 @@ impl<'a> Loader<'a> {
         layers: &mut Vec<(PathBuf, Value, String)>,
     ) -> Result<()> {
         let directory = self.directory(name)?;
-        let embedded = !directory.is_dir()
+        let embedded = !self.home.join("lib/frameworks").exists()
+            && !directory.is_dir()
             && !name.contains('/')
             && self
                 .bundled

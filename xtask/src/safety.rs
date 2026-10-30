@@ -248,7 +248,7 @@ impl Fixture {
         self.validate()?;
         let root = quoted(&self.root)?;
         let mut profile = format!(
-            "(version 1)\n(deny default)\n(allow file-read* sysctl-read process-info*)\n(allow signal (target self))\n(allow process-fork)\n(allow file-write* (subpath {root}))\n(allow network-bind network-inbound (local unix-socket (subpath {root})))\n(allow network-outbound (remote unix-socket (subpath {root})))\n"
+            "(version 1)\n(deny default)\n(allow file-read* sysctl-read process-info*)\n(allow signal (target self))\n(allow process-fork)\n(allow file-write-data (literal \"/dev/null\"))\n(allow file-write* (subpath {root}))\n(allow network-bind network-inbound (local unix-socket (subpath {root})))\n(allow network-outbound (remote unix-socket (subpath {root})))\n"
         );
         profile.push_str(
             "(allow pseudo-tty)\n(allow file-read* file-write* file-ioctl (literal \"/dev/ptmx\") (literal \"/dev/tty\") (regex #\"^/dev/ttys[0-9]+$\"))\n",

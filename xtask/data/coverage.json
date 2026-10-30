@@ -32109,6 +32109,193 @@
           "expected": "An explicit idle model change retains process, session and pending change while its transcript is unavailable, including service restart; restoration retries on the same session with a replacement launch. Host permission integration and full G0-LAUNCH-03 remain pending."
         }
       ]
+    },
+    {
+      "id": "command:_provider-in-use",
+      "kind": "command",
+      "owner": "providers",
+      "wave": 4,
+      "scenario": "command-_provider-in-use-case-01",
+      "expected": "Report retained provider use without reading a secret or mutating state.",
+      "status": "pending",
+      "evidence": [],
+      "scenarios": [
+        {
+          "id": "command-_provider-in-use-case-01",
+          "action": "Invoke the internal provider usage read with a synthetic provider id.",
+          "expected": "Report retained provider use without reading a secret or mutating state."
+        }
+      ]
+    },
+    {
+      "id": "command:_runtime-helper",
+      "kind": "command",
+      "owner": "runtimes",
+      "wave": 4,
+      "scenario": "command-_runtime-helper-case-01",
+      "expected": "Only the authenticated bounded runtime probe completes.",
+      "status": "pending",
+      "evidence": [],
+      "scenarios": [
+        {
+          "id": "command-_runtime-helper-case-01",
+          "action": "Invoke the runtime helper against a disposable socket with a bound nonce.",
+          "expected": "Only the authenticated bounded runtime probe completes."
+        }
+      ]
+    },
+    {
+      "id": "argument:_provider-in-use:id",
+      "kind": "argument",
+      "owner": "providers",
+      "wave": 4,
+      "scenario": "argument-_provider-in-use-id-case-01",
+      "expected": "Require the provider id and retain it verbatim.",
+      "status": "pending",
+      "evidence": [],
+      "scenarios": [
+        {
+          "id": "argument-_provider-in-use-id-case-01",
+          "action": "Parse the internal provider usage command with and without a provider id.",
+          "expected": "Require the provider id and retain it verbatim."
+        }
+      ]
+    },
+    {
+      "id": "argument:_runtime-helper:nonce",
+      "kind": "argument",
+      "owner": "runtimes",
+      "wave": 4,
+      "scenario": "argument-_runtime-helper-nonce-case-01",
+      "expected": "Require the nonce and reject an unbound helper request.",
+      "status": "pending",
+      "evidence": [],
+      "scenarios": [
+        {
+          "id": "argument-_runtime-helper-nonce-case-01",
+          "action": "Parse the runtime helper with and without its nonce.",
+          "expected": "Require the nonce and reject an unbound helper request."
+        }
+      ]
+    },
+    {
+      "id": "argument:_runtime-helper:socket",
+      "kind": "argument",
+      "owner": "runtimes",
+      "wave": 4,
+      "scenario": "argument-_runtime-helper-socket-case-01",
+      "expected": "Require the socket and connect only to the requested probe endpoint.",
+      "status": "pending",
+      "evidence": [],
+      "scenarios": [
+        {
+          "id": "argument-_runtime-helper-socket-case-01",
+          "action": "Parse the runtime helper with and without its disposable socket path.",
+          "expected": "Require the socket and connect only to the requested probe endpoint."
+        }
+      ]
+    },
+    {
+      "id": "argument:migrate apply:operator",
+      "kind": "argument",
+      "owner": "migration",
+      "wave": 4,
+      "scenario": "argument-migrate-apply-operator-case-01",
+      "expected": "Refuse before migration effects without --operator.",
+      "status": "pending",
+      "evidence": [],
+      "scenarios": [
+        {
+          "id": "argument-migrate-apply-operator-case-01",
+          "action": "Invoke migration apply without operator intent against a disposable legacy home.",
+          "expected": "Refuse before migration effects without --operator."
+        }
+      ]
+    },
+    {
+      "id": "argument:migrate abort:operator",
+      "kind": "argument",
+      "owner": "migration",
+      "wave": 4,
+      "scenario": "argument-migrate-abort-operator-case-01",
+      "expected": "Refuse before rollback effects without --operator.",
+      "status": "pending",
+      "evidence": [],
+      "scenarios": [
+        {
+          "id": "argument-migrate-abort-operator-case-01",
+          "action": "Invoke migration abort without operator intent against a disposable legacy home.",
+          "expected": "Refuse before rollback effects without --operator."
+        }
+      ]
+    },
+    {
+      "id": "schema:migrate-check",
+      "kind": "schema",
+      "owner": "migration",
+      "wave": 4,
+      "scenario": "schema-migrate-check-case-01",
+      "expected": "Expose the registered native migration schema through offline schema discovery.",
+      "status": "pending",
+      "evidence": [],
+      "scenarios": [
+        {
+          "id": "schema-migrate-check-case-01",
+          "action": "Read schema migrate-check and validate a synthetic migration check response.",
+          "expected": "Expose the registered native migration schema through offline schema discovery."
+        }
+      ]
+    },
+    {
+      "id": "schema:migrate-apply",
+      "kind": "schema",
+      "owner": "migration",
+      "wave": 4,
+      "scenario": "schema-migrate-apply-case-01",
+      "expected": "Expose the registered native migration schema through offline schema discovery.",
+      "status": "pending",
+      "evidence": [],
+      "scenarios": [
+        {
+          "id": "schema-migrate-apply-case-01",
+          "action": "Read schema migrate-apply and validate a synthetic migration apply response.",
+          "expected": "Expose the registered native migration schema through offline schema discovery."
+        }
+      ]
+    },
+    {
+      "id": "schema:migrate-status",
+      "kind": "schema",
+      "owner": "migration",
+      "wave": 4,
+      "scenario": "schema-migrate-status-case-01",
+      "expected": "Expose the registered native migration schema through offline schema discovery.",
+      "status": "pending",
+      "evidence": [],
+      "scenarios": [
+        {
+          "id": "schema-migrate-status-case-01",
+          "action": "Read schema migrate-status and validate a synthetic migration status response.",
+          "expected": "Expose the registered native migration schema through offline schema discovery."
+        }
+      ]
+    },
+    {
+      "id": "schema:migrate-abort",
+      "kind": "schema",
+      "owner": "migration",
+      "wave": 4,
+      "scenario": "schema-migrate-abort-case-01",
+      "expected": "Expose the registered native migration schema through offline schema discovery.",
+      "status": "pending",
+      "evidence": [],
+      "scenarios": [
+        {
+          "id": "schema-migrate-abort-case-01",
+          "action": "Read schema migrate-abort and validate a synthetic migration abort response.",
+          "expected": "Expose the registered native migration schema through offline schema discovery."
+        }
+      ]
     }
   ]
 }

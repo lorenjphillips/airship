@@ -650,7 +650,9 @@ process drains clients and jobs and closes the writer and its owner lock. The ma
 caller acquires that same exclusive home lock, verifies the committed plan and original home
 and executable-directory identities, unregisters unchanged owned definitions, and finishes cleanup.
 The preparation response is not completion proof; only the maintenance result reports completed. A retained database fences a new
-foreground service until explicit initialization clears maintenance. Unchanged terminfo entries
+foreground service until explicit initialization clears maintenance. Completed data retention records
+completion after directory cleanup and checkpoints the retained database into a standalone journal
+mode so subsequent offline caller verification requires no shared-memory creation. Unchanged terminfo entries
 are removed individually; edited entries remain. The maintenance caller has independent lifetime from the registered host service. Worktree and
 move directories containing retained artifacts are preserved conservatively and reported. Until
 repository reachability and worktree relocation are verified, retained directories stay at their
@@ -665,7 +667,7 @@ Operator only (`agent_safe: false`): exit 6 `operator_only` when the caller reso
 Steps on each host, in order:
 1. **Live units.** If any exist and `--stop-units` is absent → exit 6 `units_running`, listing them. With `--stop-units`, each unit is stopped and archived to history (session ids kept).
 2. **Moves.** If any move is not terminal → exit 13 `move_in_progress`, with the move ids and `airship move resume|rollback` hints. This is never overridden.
-3. **tmux.** Stop only the verified owned server through its explicit socket after unit/move checks; never a foreign server.
+3. **tmux.** Stop only the verified owned server through its explicit socket after unit/move checks; never a foreign server. An installation without live units or tracked tmux registration can be removed when tmux is unavailable; otherwise verification requires tmux.
 4. **Services.** Stop the verified host service, preserve ownership through final uninstall maintenance, and remove unchanged tracked host/tmux definitions. Legacy scheduler entries are removed only when recorded and unchanged; never mutate unrelated services.
 5. **Other recorded files.** Reverse every remaining `install.json` entry per the table in §8.1. An entry whose current state no longer matches what airship wrote is kept and reported, never forced.
 6. **Worktrees under `worktree_root`.**

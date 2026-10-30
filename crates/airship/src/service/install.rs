@@ -402,6 +402,23 @@ pub(super) async fn uninstall(
         let uid = service.uid;
         let tmux = if dry_run {
             None
+        } else if !units::executable("tmux").is_file() {
+            if !managed.is_empty()
+                || install::state(&service.home)
+                    .map_err(storage_error)?
+                    .is_some_and(|state| {
+                        state
+                            .outside
+                            .iter()
+                            .any(|record| record.label.contains("tmux"))
+                    })
+            {
+                return Err(error(
+                    "runtime_not_installed",
+                    "tmux is needed to verify the installed server",
+                ));
+            }
+            None
         } else {
             tokio::task::spawn_blocking(move || {
                 server.record_teardown(&managed, uid, &std::env::temp_dir())
@@ -477,7 +494,9 @@ pub fn offline_uninstall(home: &Path, invocation: &Invocation) -> Result<Value, 
         )
         .map_err(storage_error)?;
     }
-    if install::uninstall::pending(home).map_err(storage_error)? {
+    if install::uninstall::pending(home).map_err(storage_error)?
+        && !install::uninstall::completed(home).map_err(storage_error)?
+    {
         return finish_uninstall(home);
     }
     if install::state(home)

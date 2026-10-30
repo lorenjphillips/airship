@@ -72,15 +72,15 @@ fn minimal(spec: &CommandSpec, selected: Option<&ArgSpec>) -> Vec<String> {
 }
 #[test]
 fn catalog_and_all_arguments_parse() {
-    assert_eq!(catalog::COMMANDS.len(), 146);
-    assert_eq!(CommandId::ALL.len(), 146);
+    assert_eq!(catalog::COMMANDS.len(), 148);
+    assert_eq!(CommandId::ALL.len(), 148);
     assert_eq!(
         catalog::COMMANDS
             .iter()
             .map(|s| s.id.wire())
             .collect::<BTreeSet<_>>()
             .len(),
-        146
+        148
     );
     let mut tested = 0;
     for spec in catalog::COMMANDS {
@@ -127,7 +127,7 @@ fn catalog_and_all_arguments_parse() {
             );
         }
     }
-    assert_eq!(tested, 381);
+    assert_eq!(tested, 384);
 }
 #[test]
 fn registry_matches_owning_spec() {
@@ -258,6 +258,12 @@ fn parsing_and_dispatch_fail_closed() {
             .map(|e| e.code),
         Some("bad_args".into())
     );
+    assert_eq!(
+        execute(&args(&["attach", "sample"]), false)
+            .error
+            .map(|error| error.code),
+        Some("no_tty".into())
+    );
     for spec in catalog::COMMANDS.iter().filter(|s| {
         !matches!(
             s.id,
@@ -272,10 +278,23 @@ fn parsing_and_dispatch_fail_closed() {
                 | CommandId::ServiceRun
                 | CommandId::ServiceStatus
                 | CommandId::ConfigValidate
+                | CommandId::Init
+                | CommandId::Uninstall
+                | CommandId::Upload
+                | CommandId::InternalUpload
+                | CommandId::Attach
+                | CommandId::Doctor
+                | CommandId::HostSetupPrompt
+                | CommandId::InternalRuntimeHelper
         )
     }) {
         let mut argv: Vec<String> = spec.path.iter().map(|s| (*s).into()).collect();
-        argv.extend(minimal(spec, None));
+        argv.extend(minimal(
+            spec,
+            spec.args
+                .iter()
+                .find(|arg| spec.id == CommandId::ProvidersKey && arg.name == "remove"),
+        ));
         let result = execute(&argv, false);
         assert_eq!(result.exit_code(), 7, "{}: {result:?}", spec.id.wire());
         assert_eq!(

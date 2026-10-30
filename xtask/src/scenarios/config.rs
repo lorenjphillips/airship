@@ -207,7 +207,9 @@ fn capture_status(
     require(
         output.status.code() == Some(status),
         &format!(
-            "config command failed: {}",
+            "config command {arguments:?} failed: status {:?}, stdout {}, stderr {}",
+            output.status.code(),
+            String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         ),
     )?;
@@ -266,15 +268,31 @@ fn mutation_cases(binary: &str, home: &Path, before: &[u8]) -> io::Result<()> {
         fs::read(home.join("config.json"))? == before,
         "protected key changed config",
     )?;
+    let added: Value = serde_json::from_slice(&capture(
+        binary,
+        &[],
+        &[
+            "host",
+            "add",
+            "box-b",
+            "--ssh",
+            "fixture-worker",
+            "--no-deploy",
+        ],
+    )?)?;
+    require(
+        added["data"]["deployed"] == false && added["data"]["stale"] == json!(["box-b"]),
+        "inventory-only host add did not retain pending publication",
+    )?;
     let partial: Value = serde_json::from_slice(&capture_status(
         binary,
         &[],
-        &["host", "add", "box-b", "--ssh", "fixture-worker"],
+        &["config", "push", "--host", "box-b"],
         8,
     )?)?;
     require(
         partial["error"]["details"]["stale"] == json!(["box-b"]),
-        "host add did not retain stale remote target",
+        "config push did not retain stale remote target",
     )?;
     capture(binary, &[], &["host", "rm", "box-b", "--force"])?;
     let raw: Value = serde_json::from_slice(&fs::read(home.join("config.json"))?)?;
@@ -362,6 +380,12 @@ fn install_scenario(binary: &str, home: &Path) -> io::Result<()> {
     require(
         !home.join("lib").exists() && !home.join("run").exists(),
         "keep-data retained executable state",
+    )?;
+    let refused: Value =
+        serde_json::from_slice(&capture_status(binary, &[], &["service", "run"], 6)?)?;
+    require(
+        refused["error"]["code"] == "busy",
+        "retained home lost its maintenance fence",
     )?;
     capture(binary, &[], &["uninstall"])?;
     require(!home.exists(), "final uninstall retained home")?;

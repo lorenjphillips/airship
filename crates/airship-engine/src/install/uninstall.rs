@@ -106,9 +106,17 @@ CREATE TABLE IF NOT EXISTS uninstall_effects(path TEXT PRIMARY KEY,digest TEXT N
 ";
 
 pub fn pending(home: &Path) -> storage::Result<bool> {
+    Ok(maintenance_phase(home)?.is_some())
+}
+
+pub fn completed(home: &Path) -> storage::Result<bool> {
+    Ok(maintenance_phase(home)?.as_deref() == Some("completed"))
+}
+
+fn maintenance_phase(home: &Path) -> storage::Result<Option<String>> {
     let database = home.join("state/control.sqlite3");
     if !database.exists() {
-        return Ok(false);
+        return Ok(None);
     }
     let connection = Connection::open_with_flags(
         database,
@@ -116,13 +124,15 @@ pub fn pending(home: &Path) -> storage::Result<bool> {
     )?;
     let exists: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='uninstall_maintenance')", [], |r| r.get(0))?;
     if !exists {
-        return Ok(false);
+        return Ok(None);
     }
-    Ok(connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM uninstall_maintenance WHERE phase IN ('intent','ready'))",
-        [],
-        |r| r.get(0),
-    )?)
+    Ok(connection
+        .query_row(
+            "SELECT phase FROM uninstall_maintenance WHERE singleton=1",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?)
 }
 
 pub(crate) fn apply(
@@ -324,9 +334,19 @@ pub fn complete(paths: &Paths, manager: &dyn manager::ServiceManager) -> storage
         [],
     )?;
     connection.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
-    drop(connection);
     owner.validate()?;
-    plan.finish()?;
+    if plan.keep_data {
+        plan.finish()?;
+        connection.execute(
+            "UPDATE uninstall_maintenance SET phase='completed' WHERE singleton=1",
+            [],
+        )?;
+        connection.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode=DELETE;")?;
+        drop(connection);
+    } else {
+        drop(connection);
+        plan.finish()?;
+    }
     Ok(
         json!({"completed":true,"keep_data":plan.keep_data,"files_outside_home":plan.removed,"kept":plan.kept,"preserved_work":plan.preserved_work,"preservation_reason":"repository cleanliness and reachability are not proven; work and refs retained"}),
     )

@@ -27,7 +27,7 @@ These rules apply before the first native executable integration test lands:
   and one scratch volume; no host runtime homes, sockets, Docker socket or manager endpoints.
   Network is none unless a scenario explicitly needs isolated loopback. Children remain contained.
 - macOS uses an xtask-generated sandbox-exec profile inherited by descendants. File writes only
-  under canonical fixture root/scratch tmp; exec only candidate, fixture runtimes, pinned tmux and
+  under canonical fixture root/scratch tmp, with `/dev/null` permitted for child stdio; exec only candidate, fixture runtimes, pinned tmux and
   explicit /bin or /usr/bin allowlisted tools; Unix socket connects only under fixture root.
   Deny launchctl and native registration paths including ~/Library/LaunchAgents. Test only synthetic
   protected targets. If sandbox-exec is unavailable or a case cannot run under its profile, record
