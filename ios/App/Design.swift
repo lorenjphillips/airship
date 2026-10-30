@@ -30,13 +30,13 @@ enum MobilePalette {
 
 struct AirshipLockup: View {
     var body: some View {
-        HStack(spacing: 8) {
-            BrandMarkShape().fill(MobilePalette.text).frame(width: 32, height: 32)
-            ZStack {
-                BrandWordmarkStrokes().stroke(MobilePalette.text, style: StrokeStyle(lineWidth: 2.5, lineCap: .butt, lineJoin: .round))
-                BrandWordmarkDots().fill(MobilePalette.text)
-            }
-            .frame(width: 60.985, height: 18.3)
+        let unit: CGFloat = 1.2
+        let bounds = BrandMark.bounds()
+        HStack(alignment: .center, spacing: 5.2 * unit) {
+            BrandMarkShape(tight: true).fill(MobilePalette.text)
+                .frame(width: 16 * bounds.width / bounds.height * unit, height: 16 * unit)
+            BrandWordmarkShape().fill(MobilePalette.text)
+                .frame(width: BrandWordmark.size.width * unit, height: BrandWordmark.size.height * unit)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("airship")

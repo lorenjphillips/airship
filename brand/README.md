@@ -1,6 +1,6 @@
 # airship brand
 
-The mark is **Formation**: three identical upward chevrons arranged in an equilateral triangle. The modules represent independent units working together. The identity is monochrome, geometric and readable without the wordmark.
+The mark is **Formation**: three identical upward chevrons arranged in an equilateral triangle. The modules represent independent units working together. The identity is monochrome, geometric and readable without the wordmark. The lowercase wordmark is Manrope SemiBold (600), typeset with −0.015 em tracking, custom 45° cuts on the upper corners of both i dots, and converted to filled vector outlines. The restrained cuts echo Formation without changing the font’s readable letter proportions.
 
 ## Canonical source
 
@@ -13,6 +13,8 @@ app/.build/render-icon
 swiftc -O app/Icon/Mark.swift ios/Scripts/render-icon.swift -o app/.build/render-mobile-icon
 app/.build/render-mobile-icon ios/App/Assets.xcassets/AppIcon.appiconset/AppIcon.png
 ```
+
+`app/Icon/generate-wordmark.sh` rebuilds the typeset wordmark from the bundled OFL font source using pinned FontTools/Brotli tooling and CoreText. The generated wordmark needs no installed font. Its outlines are true SVG paths, with no embedded bitmap.
 
 The website and documentation project consume these assets unchanged. The generated brand kit includes the reusable files and this guide.
 
@@ -35,7 +37,7 @@ All diagonals are 45 degrees. Every module has the same area and contour. The 18
 
 - `mark.svg`, `mark-dark.svg`: transparent standard symbol, ink or paper.
 - `mark-small.svg`, `mark-small-dark.svg`: strengthened symbol for small sizes.
-- `wordmark.svg`, `wordmark-dark.svg`: the lowercase path-drawn wordmark, with no font dependency.
+- `wordmark.svg`, `wordmark-dark.svg`: the lowercase typeset vector wordmark, with no font dependency.
 - `lockup.svg`, `lockup-dark.svg`: horizontal symbol/name combination.
 - `lockup-stacked.svg`, `lockup-stacked-dark.svg`: stacked combination.
 - `favicon.svg`, `favicon.ico`: browser icons.
@@ -53,8 +55,8 @@ Use one colour. Ink is `#17171B`; paper is `#F5F5F7`. Keep a quarter of the visi
 
 Never alter one module independently, tilt the group, stretch it, add a fourth unit, or close the spaces. Place the wordmark only in a supplied lockup. Keep it lowercase and neutral; an accent is allowed only for the standalone symbol. Avoid gradients within the mark, shadows in ordinary logo usage and decorative outlines. Blueprint is the sole app-icon outline treatment.
 
-Horizontal lockups fit a 16-unit-high mark beside the wordmark with a 5.2-unit gap. The symbol's bottom aligns with the letter baseline. The stacked lockup uses a 26-unit-high mark with a 7-unit gap. `BrandLockup` uses the same measurements in-app.
+Horizontal lockups fit a 16-unit-high mark beside the wordmark with a 5.2-unit gap. The visible symbol and full wordmark share one vertical center. Use the supplied combined SVG instead of positioning a separate icon beside text. The stacked lockup uses a 26-unit-high mark with a 7-unit gap. `BrandLockup` uses the same measurements in-app.
 
 The three path ids are `leader`, `left`, and `right`. A future loader can use a quiet sequential opacity pulse while preserving the formation; keep all three visible and provide a static Reduce Motion state. The canonical logo assets are static.
 
-The social preview uses the approved product sentence: “Connect your machines. Unleash your agents.” The wordmark remains path-drawn; the supporting sentence in the editable SVG uses Helvetica/Arial, while its PNG is ready to publish.
+The social preview uses the approved product sentence: “Connect your machines. Unleash your agents.” The wordmark remains outlined vector typography; the supporting sentence in the editable SVG uses Helvetica/Arial, while its PNG is ready to publish.

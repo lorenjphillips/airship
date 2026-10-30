@@ -249,7 +249,7 @@ class Codex:
         if any(procs.pid_alive(pid) for pid in ref.open_by) or _common._holders(ref.files):
             return "session is held open"
         lock = _session._root() / "thread-writer-locks" / (str(ref.id) + ".lock")
-        if _common._holders([str(lock)]):
+        if _common._holders([str(lock)], writable=False):
             return "session writer lock is held open"
         if self.probe().get("agents_json"):
             result = util.run(["codex", "agents", "--json"], timeout=5)
@@ -464,7 +464,7 @@ class Codex:
         files = list(dict.fromkeys(files))
         names = [str(f) for f in files]
         lock = _session._root() / "thread-writer-locks" / (str(sid) + ".lock")
-        return SessionRef(sid, names, sum(f.stat().st_size for f in files), _common._holders([*names, str(lock)]), self.check().version)
+        return SessionRef(sid, names, sum(f.stat().st_size for f in files), sorted({*_common._holders(names), *_common._holders([str(lock)], writable=False)}), self.check().version)
 
     def _import(self, blob, bundle_dir, dest_cwd):
         pairs = []

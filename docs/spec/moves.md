@@ -550,7 +550,7 @@ The unit resumes under **D's** permission mode (`ask`, `auto` or `unattended`; d
 - `ctx_limit` travels in unit state:
   - a limit that was set explicitly is kept, and validated against D's window range (FAIL `session.ctx_limit` with the valid range when it is out of range);
   - a derived or default limit is re-derived on D (INFO when it changes).
-  - derived policies retain their percentage and source through launch and rollback; a new `--ctx-limit` replaces the carried policy. An explicitly retained model can carry its exact-session window observation; a re-resolved or overridden model discards that observation.
+  - derived policies retain their percentage and source through launch and rollback; a new `--ctx-limit` replaces the carried policy. A model that lands as the same id and provider on D, whether explicit or re-resolved from a tier, carries its exact-session window observation. A different or overridden model discards it.
 - The report and the resume prompt name the model actually used.
 
 ---
@@ -563,7 +563,7 @@ The unit resumes under **D's** permission mode (`ask`, `auto` or `unattended`; d
 
 | Class | Detection | Action |
 |---|---|---|
-| **Hard wait** (holds even with `--when now`) | Any of: an adapter dialog; a refresh phase in unit state; a `git` process in the tree; a match for the irreversible-command regex in the tree; a framework busy probe that answers busy; `git.index_lock` | WAIT |
+| **Hard wait** (holds even with `--when now`) | Any of: an adapter dialog; a refresh phase in unit state; a `git` process in the tree; a match for the irreversible-command regex in the tree (the runtime's own process is never matched, because its argv carries the prompt); a framework busy probe that answers busy; `git.index_lock` | WAIT |
 | **Not idle** | Adapter activity | `--when idle` (default) waits up to `moves.idle_wait_s` (14400). `--when now` calls `interrupt()`, waits 4 s, then freezes. |
 | **Declared blocker** | Repo or framework blockers (§19) | FAIL, or WAIT with `--after-blockers` |
 | **Shared stack** | A process in the tree runs `docker compose … up` for a project whose `working_dir` label is outside the workspace (checked only if docker answers within 5 s) | FAIL, or WAIT with `--after-blockers` |
@@ -586,7 +586,7 @@ The **irreversible-command regex** (`freeze.IRREVERSIBLE`, replaceable) matches:
 2. Set `remain-on-exit on` on the unit's pane.
 3. Identify the runtime tree using the live pane PID, ignoring stale process identities in saved specs. Adapter observations and session selection see only this pane's subtree. If the runtime tree cannot be identified, refuse with `preflight_failed`, naming the unit, saying the source unit is untouched and still running, and giving a remedy.
 4. Kill the process tree, plus any cwd strays in an owned worktree. Confirm `pane_dead` (except for adopted enclosing shells) and that every pid is gone, then re-scan cwds. Record `source_stopped_at` as the process-stop proof.
-5. Run `session_quiescent()`. A failure here rolls back (exit 10) with, e.g., "session is also driven by pid X (codex app-server); stop it there first".
+5. Run `session_quiescent()`. Only a process with a session file open for writing is another driver; a reader (a transcript follower, an editor, `tail -f`) never is. A failure here rolls back (exit 10) with, e.g., "session is also driven by pid X (codex app-server); stop it there first".
 6. Snapshot only with both proofs. D's `recv` and `prepare` refuse any manifest without `source_stopped_at`. A resumed frozen export rechecks process death and session quiescence; a missing stop proof returns `preflight_failed` with a rollback command, never an internal error.
 
 The kill set always excludes the driver's process group.
@@ -608,6 +608,7 @@ Failures before the stop keep the original source process and state. Failures af
 | Tick restart, nudges, framework tick checks | Skipped ("moving (mv-…)"). After a reboot, a leased orchestrator is not restarted. |
 | Clear watcher | Re-checks under the lock right before `/clear`. If leased, it clears `phase` and exits. |
 | Stop hook (context-limit block) | Does not block for a handoff. |
+| UserPromptSubmit / Stop | Recorded as `state=working` / `state=idle` on either side, so `--when idle` sees the turn end. Nothing else is triggered. |
 | SessionEnd / Stop fired by the freeze kill | Recorded as `state=frozen`. Nothing is triggered. |
 | D before `committed` | The tick doesn't restart or nudge it. SessionStart injects no handoff, because the prompt arrives in `go`. |
 
@@ -629,6 +630,25 @@ This applies to orchestrators and any unit with the `inbox` capability.
 - `reserve` runs under D's placement lock. It counts live units plus unexpired reservations against slots, heavy slots, `accepts` and the memory floor.
 - `start --host auto`, `lane`, `--to auto` and evacuate planning all count reservations.
 - The driver renews the reservation's TTL at every phase.
+
+### 12.6 Speed
+
+A move is an everyday action and must feel like one. These targets are acceptance criteria for the native port (Gate 3), measured on a LAN host with a dir or git workspace under 50 MB to carry:
+
+| Stage | Budget |
+|---|---|
+| Preflight (`move check`) | 5 s |
+| Turn end recorded → freeze starts | 2 s |
+| Freeze → D verified and live | 15 s |
+
+Rules that make the budget reachable:
+- **Turn end, not full idle.** `--when idle` freezes at the first recorded turn end (§12.3). Background children, subagents and watchers never hold a move; they are stopped and listed in the resume prompt (§12.1).
+- **Pre-copy.** While S waits for the turn end, it stages the workspace bundle and session files on D. The frozen window carries only the delta since staging.
+- **Say why.** Every waiting pass records `wait_reason` on the source record, and `ls` shows `moving → D (waiting: <reason>)`.
+- **Fail fast.** A failed pre-freeze export job is never respawned by a later op call; the driver ends the move with that job's error and remedy. `--when now` interrupts once.
+- **Context fits.** When the session already holds at least the landing `ctx_limit`, `session.ctx_limit` is WARN with a remedy (`--ctx-limit`), never a silent handoff on arrival.
+
+The Python implementation does not yet meet the budget, pre-copy, `wait_reason` or the context-fit check.
 
 ---
 

@@ -47,13 +47,16 @@ def handle(runtime: str, event: str, payload: dict) -> dict | None:
                 lease = st["move"]
                 if normalized == "session_end" and lease.get("role") == "source":
                     state.update(name, state="frozen", frozen_at=util.now(), ended_at=util.now())
-                elif lease.get("role") == "dest":
+                elif normalized == "session_start" and lease.get("role") == "dest":
+                    state.update(name, session_start_at=util.now_f(), session_id=sid,
+                                 state="idle", source=data.get("source"),
+                                 transcript=data.get("transcript") or data.get("transcript_path") or st.get("transcript"))
+                elif st.get("state") != "frozen":
+                    # A move waits for the turn to end, so turn state stays current; nothing else is triggered.
                     if normalized == "prompt_submit":
-                        state.update(name, submitted_at=util.now_f(), state="working")
-                    elif normalized == "session_start":
-                        state.update(name, session_start_at=util.now_f(), session_id=sid,
-                                     state="idle", source=data.get("source"),
-                                     transcript=data.get("transcript") or data.get("transcript_path") or st.get("transcript"))
+                        state.update(name, submitted_at=util.now_f(), state="working", idle_since=None)
+                    elif normalized == "stop":
+                        state.update(name, state="idle", idle_since=util.now())
                 return None
             fields = {}
             transcript = data.get("transcript") or data.get("transcript_path")

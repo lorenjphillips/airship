@@ -310,7 +310,7 @@
   "airship.host.procs:arg_value": "(args: 'list[str] | str', *flags: 'str') -> 'str | None'",
   "airship.host.procs:kill_pids": "(pids: 'list[int]', grace: 'float' = 5.0) -> 'list[int]'",
   "airship.host.procs:listening_ports": "(pids: 'list[int]') -> 'dict[int, list[int]]'",
-  "airship.host.procs:open_files": "(pids: 'list[int]', match: 'str | None' = None) -> 'dict[int, list[str]]'",
+  "airship.host.procs:open_files": "(pids: 'list[int]', match: 'str | None' = None, writable: 'bool' = False) -> 'dict[int, list[str]]'",
   "airship.host.procs:pid_alive": "(pid: 'int') -> 'bool'",
   "airship.host.procs:proc_cwds": "(pids: 'list[int]') -> 'dict[int, str]'",
   "airship.host.procs:proc_table": "() -> 'list[dict]'",

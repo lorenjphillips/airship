@@ -50,8 +50,11 @@ def classify(procs: list[dict], unit: dict) -> dict:
     excluded = _excluded(procs)
     tree = [p for p in tree if p["pid"] not in excluded]
     root = tree[0]["pid"] if tree else 0
-    irreversible = [p for p in tree if any(re.search(pattern, p.get("args", " ".join(p.get("argv", [])))) for pattern in IRREVERSIBLE)]
-    hard = [p.get("args", "git operation") for p in tree if re.search(r"(?:^|[/\s])git\s", p.get("args", ""))]
+    # The agent's own argv carries its prompt; prose such as "git status" there is not an operation.
+    adapter = runtimes.get(unit["runtime"]) if unit.get("runtime") else None
+    ops = [p for p in tree if not (adapter and adapter.detect(p.get("args", "")))]
+    irreversible = [p for p in ops if any(re.search(pattern, p.get("args", " ".join(p.get("argv", [])))) for pattern in IRREVERSIBLE)]
+    hard = [p.get("args", "git operation") for p in ops if re.search(r"(?:^|[/\s])git\s", p.get("args", ""))]
     hard += [p.get("args", "irreversible operation") for p in irreversible]
     for key in ("dialog", "refresh_phase", "busy_probe", "index_lock"):
         if unit.get(key):

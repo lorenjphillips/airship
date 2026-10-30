@@ -322,9 +322,9 @@ At 16 and 32 px the Mac icon renderer uses explicit whole-pixel modules. Each si
 
 ### 4.2 Wordmark
 
-Brand surfaces (site, README, DMG, About, social) use `brand/wordmark.svg`: a hand-drawn geometric monoline "airship" (x-height 10, ascender 14, descender 4, stroke 2.5, flat terminals, single-storey a, square i-dots floating 1.7 u above the x-height for a consistent geometric rhythm). No font is embedded or required. Lockups: horizontal (mark 16 u tall on the baseline, gap 5.2 u) and stacked (mark 26 u, gap 7 u, centred), both in `brand/`. The wordmark is never set in the accent and never uppercase.
+Brand surfaces (site, README, DMG, About, social) use `brand/wordmark.svg`: lowercase Manrope SemiBold (600), with −0.015 em tracking and custom 45° cuts on both i dots. All other glyph proportions remain those of the typeface. CoreText converts it to filled outlines on an 18.3-unit-high canvas. No font is embedded or required at display time, and there is no raster image inside the SVG. Source font and OFL license are in `app/Icon/Fonts/`; `generate-wordmark.sh` reproduces the paths. Lockups: horizontal (mark 16 u tall, vertically centered on the 18.3 u wordmark, gap 5.2 u) and stacked (mark 26 u, gap 7 u, centred), both in `brand/`. The wordmark is never set in the accent and never uppercase.
 
-In-app the wordmark is never typeset: `Icon/Mark.swift` carries the wordmark's path data (`BrandWordmark`, verbatim from `brand/wordmark.svg`) beside the mark's geometry, and one component, `BrandLockup`, draws both lockups in `P.text`. The main window carries no wordmark (its title is the selection's name); About shows the stacked lockup with the mark 48 pt tall (26 units, so 1.85 pt per unit); the setup screen shows the mark alone at 24 pt. Nowhere else; no watermarks in empty states.
+In-app the wordmark uses the same filled outlines: `Icon/Mark.swift` carries the wordmark's path data (`BrandWordmark`, verbatim from `brand/wordmark.svg`) beside the mark's geometry, and one component, `BrandLockup`, draws both lockups in `P.text`. The main window carries no wordmark (its title is the selection's name); About shows the stacked lockup with the mark 48 pt tall (26 units, so 1.85 pt per unit); the setup screen shows the mark alone at 24 pt. Nowhere else; no watermarks in empty states.
 
 ### 4.3 App icon: Ink (default)
 
@@ -343,7 +343,7 @@ Same geometry; only tile and mark change. Rendered ahead of time by `Icon/render
 | `graphite` | Graphite | `#9C9CA5` → `#7A7A83`, inner highlight white 12 % | `#1B1B20` fill (a mid-grey tile with the dark mark, so it stays apart from Ink at 16 and 32 px) |
 | `indigo` | Indigo | `#5563E3` → `#3542B3` | `#FFFFFF` fill |
 | `dusk` | Dusk | vertical `#1B1F3B` (0 %) → `#2B2A4A` (55 %) → `#C86B4A` (100 %) | `#FFF4E8` fill |
-| `blueprint` | Blueprint | `#2440A7` flat with a 64 px grid at white 7 % (2 px lines) | `outline`, 0.65 u (≈ 42 px) stroke, `#FFFFFF`; filled at ≤ 32 px |
+| `blueprint` | Blueprint | `#2440A7` flat with a 64 px grid at white 7 % (2 px lines) | `outline`, 0.65 u (≈ 21 px) stroke, `#FFFFFF`; filled at ≤ 32 px |
 
 Dusk is the only warm colour in the system and appears nowhere else.
 

@@ -45,6 +45,11 @@ class ProcessTests(unittest.TestCase):
             self.assertEqual(procs.open_files([101], ".jsonl"), {101: ["/tmp/open.jsonl"]})
             self.assertEqual(procs.listening_ports([101]), {101: [3000, 8080]})
 
+    def test_lsof_writable_keeps_only_files_open_for_writing(self):
+        out = "p101\nf3\nar\nn/tmp/read.jsonl\nf4\nau\nn/tmp/both.jsonl\nf5\naw\nn/tmp/write.jsonl\n"
+        with mock.patch.object(procs, "_linux", return_value=False), mock.patch.object(util, "_runner", return_value=util.Proc(0, out, "")):
+            self.assertEqual(procs.open_files([101], writable=True), {101: ["/tmp/both.jsonl", "/tmp/write.jsonl"]})
+
     def test_empty_pid_selection_never_queries_every_process(self):
         with mock.patch.object(util, "run") as run:
             self.assertEqual(procs.proc_cwds([]), {})
@@ -78,6 +83,11 @@ class ProcessTests(unittest.TestCase):
                 self.assertEqual(rows[0]["pgid"], 42)
                 self.assertEqual(procs.proc_cwds([42, 999]), {42: directory})
                 self.assertEqual(procs.open_files([42]), {42: ["/tmp/open.jsonl"]})
+                (pid / "fdinfo").mkdir()
+                (pid / "fdinfo/1").write_text("pos:\t0\nflags:\t0100000\n")
+                self.assertEqual(procs.open_files([42], writable=True), {})
+                (pid / "fdinfo/1").write_text("pos:\t0\nflags:\t0102002\n")
+                self.assertEqual(procs.open_files([42], writable=True), {42: ["/tmp/open.jsonl"]})
                 self.assertEqual(procs.listening_ports([42]), {42: [3000, 8080]})
                 self.assertFalse(procs._zombie(42))
                 (pid / "stat").write_text("42 (worker) Z " + " ".join(fields[1:]))

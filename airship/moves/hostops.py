@@ -1222,6 +1222,9 @@ def run_op(ctx, op: str, move_id: str, args: dict) -> dict:
                 if fence.get("id") != move_id or fence.get("state") != "committing":
                     raise errors.refused("invalid source fence proof", "preflight_failed")
                 rec["fence"] = fence
+            if op == "export" and rec.get("job_status") == "failed" and rec["state"] in ("leased", "quiescing"):
+                # The driver decides on a failed wait; respawning here would clear the error before it sees it.
+                return rec
             if not records._job_running(move_id, op):
                 rec["job_status"] = "running"
                 rec.pop("error", None)

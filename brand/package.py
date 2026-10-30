@@ -17,7 +17,7 @@ def main():
         payload.append(data)
         offset += len(data)
     (ROOT / 'favicon.ico').write_bytes(header + b''.join(entries) + b''.join(payload))
-    files = sorted(p for p in ROOT.iterdir() if p.suffix in ('.svg', '.png', '.ico') or p.name == 'README.md')
+    files = sorted(p for p in ROOT.iterdir() if p.suffix in ('.svg', '.png', '.ico', '.txt') or p.name == 'README.md')
     with zipfile.ZipFile(ROOT / 'airship-brand-kit.zip', 'w', zipfile.ZIP_DEFLATED) as archive:
         for path in files:
             entry = zipfile.ZipInfo(path.name)

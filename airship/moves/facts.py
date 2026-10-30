@@ -334,7 +334,8 @@ def dest_facts(ctx, spec: dict, opts: dict) -> dict:
             flags["ctx_limit"] = spec.get("ctx_limit")
         elif (spec.get("ctx_limit_source") or "").startswith("derived:") and "ctx_limit" not in flags:
             flags["ctx_limit_source"] = spec["ctx_limit_source"]
-        if model_source == "explicit" and opts.get("model") is None and spec.get("context_snapshot"):
+        # resolve() uses the observation only when the destination lands on the same model and provider.
+        if opts.get("model") is None and spec.get("context_snapshot"):
             flags["state"] = {"session_id": spec.get("session_id"), "model": spec.get("model"),
                               "provider": spec.get("provider"), "context_snapshot": spec["context_snapshot"]}
         resolve_ctx = ctx
