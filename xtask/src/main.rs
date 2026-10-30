@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 
-use std::process::ExitCode;
+use std::ffi::OsStr;
+use std::os::unix::process::CommandExt;
+use std::process::{Command, ExitCode, Stdio};
 
 #[cfg(target_os = "macos")]
 mod bench;
@@ -9,7 +11,31 @@ mod contract;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let result = match args.first().map(String::as_str) {
+    let result = run(&args);
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("{error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(args: &[String]) -> std::io::Result<()> {
+    if let Some(entry) = args.first()
+        && (entry.starts_with("test-") || entry == "bench")
+        && std::env::var_os("AIRSHIP_TEST_NO_SERVICES").as_deref() != Some(OsStr::new("1"))
+    {
+        let error = Command::new(std::env::current_exe()?)
+            .args(args)
+            .env("AIRSHIP_TEST_NO_SERVICES", "1")
+            .stdin(Stdio::null())
+            .exec();
+        return Err(std::io::Error::other(format!(
+            "xtask {entry} guarded launcher failed: {error}"
+        )));
+    }
+    match args.first().map(String::as_str) {
         #[cfg(target_os = "macos")]
         Some("contract") => contract::run(&args[1..]),
         #[cfg(not(target_os = "macos"))]
@@ -28,12 +54,5 @@ fn main() -> ExitCode {
             "bench is macOS-only for now; Linux benchmark numbers are pending",
         )),
         _ => Err(std::io::Error::other("expected test-safety")),
-    };
-    match result {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("{error}");
-            ExitCode::FAILURE
-        }
     }
 }

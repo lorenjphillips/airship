@@ -215,6 +215,7 @@ pub fn run(args: &[String]) -> io::Result<()> {
     let commit = Command::new("git")
         .args(["rev-parse", "HEAD"])
         .current_dir(root)
+        .env("AIRSHIP_TEST_NO_SERVICES", "1")
         .stdin(Stdio::null())
         .output()?;
     if !commit.status.success() {
@@ -223,6 +224,7 @@ pub fn run(args: &[String]) -> io::Result<()> {
     let status = Command::new("git")
         .args(["status", "--porcelain", "--untracked-files=normal"])
         .current_dir(root)
+        .env("AIRSHIP_TEST_NO_SERVICES", "1")
         .stdin(Stdio::null())
         .output()?;
     if !status.status.success() {
