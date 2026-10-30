@@ -130,7 +130,9 @@ pub(crate) fn save(home: &Path, selector: &Selector) -> Result<()> {
 pub fn admission(home: &Path, uid: u32) -> Result<Option<Selector>> {
     let selector = load(home, uid)?;
     if let Some(selector) = &selector {
-        if selector.engine != "rust" {
+        if selector.engine != "rust"
+            || !crate::storage::migration_accepted(home, uid, Some(selector))?
+        {
             return Err(Error::MigrationRequired);
         }
     } else {

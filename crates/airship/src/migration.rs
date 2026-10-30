@@ -37,7 +37,13 @@ pub(crate) fn run(home: &Path, host: &str, invocation: Invocation) -> Result<Val
                 failure.details = json!({"blockers":report.blockers,"plan":report.plan});
                 return Err(failure);
             }
-            migrate::apply(home, own.identity.uid, host).map_err(storage_error)
+            migrate::apply(home, own.identity.uid, host).map_err(|failure| {
+                if matches!(failure, airship_engine::storage::Error::MigrationRequired) {
+                    error("migration_blocked", "migration input, maintenance evidence or generation changed; rerun migrate check and inspect migrate status")
+                } else {
+                    storage_error(failure)
+                }
+            })
         }
         _ => Err(error("invalid_value", "not an offline migration command")),
     }

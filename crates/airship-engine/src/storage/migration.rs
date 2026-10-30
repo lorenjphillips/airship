@@ -79,6 +79,9 @@ pub(crate) fn migration_accepted(
     }) {
         return Err(Error::MigrationRequired);
     }
+    if accepted && selected.is_none_or(|selected| selected.engine != "rust") {
+        return Err(Error::MigrationRequired);
+    }
     Ok(accepted)
 }
 
@@ -200,8 +203,69 @@ pub(crate) fn migration_import(
             params![generation, digest],
         )?;
     }
+    let clock_floor = imported
+        .units
+        .iter()
+        .map(|record| record.unit.closed.unwrap_or(record.unit.started))
+        .chain(
+            imported
+                .decisions
+                .iter()
+                .map(|decision| decision.updated_at),
+        )
+        .chain(imported.queues.iter().flat_map(|queue| {
+            queue
+                .messages
+                .iter()
+                .map(|message| message.delivered_at.unwrap_or(message.created_at))
+        }))
+        .max()
+        .unwrap_or(0);
+    tx.execute(
+        "UPDATE meta SET clock_floor=max(clock_floor,?1) WHERE singleton=1",
+        [db(clock_floor)?],
+    )?;
     tx.commit()?;
     validate(&connection)?;
+    let snapshot = crate::units::store::snapshot(&connection)?;
+    let decisions = read_decisions(&connection, Instant::now(), 8 * 1024 * 1024)?;
+    if snapshot.units.len() != imported.units.len() || decisions.len() != imported.decisions.len() {
+        return Err(Error::MigrationRequired);
+    }
+    for expected in &imported.units {
+        let saved = snapshot
+            .units
+            .iter()
+            .find(|unit| unit.id == expected.unit.id)
+            .ok_or(Error::MigrationRequired)?;
+        if serde_json::to_value(saved)? != serde_json::to_value(&expected.unit)? {
+            return Err(Error::MigrationRequired);
+        }
+        if let Some(history) = &expected.history
+            && snapshot
+                .history
+                .iter()
+                .find(|row| row.unit_id == saved.id)
+                .is_none_or(|row| &row.record != history)
+        {
+            return Err(Error::MigrationRequired);
+        }
+    }
+    for expected in &imported.decisions {
+        if !decisions.contains(expected) {
+            return Err(Error::MigrationRequired);
+        }
+    }
+    for expected in &imported.queues {
+        let payload: String = connection.query_row(
+            "SELECT payload FROM delivery_queues WHERE unit=?1",
+            [&expected.unit],
+            |row| row.get(0),
+        )?;
+        if serde_json::from_str::<Value>(&payload)? != serde_json::to_value(expected)? {
+            return Err(Error::MigrationRequired);
+        }
+    }
     connection.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode=DELETE;")?;
     drop(connection);
     File::open(staging(paths, generation)?)?.sync_all()?;
@@ -278,6 +342,13 @@ pub(crate) fn migration_discard(paths: &Paths, owner: &OwnerLock, generation: &s
     owner.validate()?;
     let uid = fs::metadata(paths.home())?.uid();
     for path in [staging(paths, generation)?, paths.database()] {
+        if !validate_file(&path, uid)? {
+            for suffix in ["-wal", "-shm"] {
+                if validate_file(&PathBuf::from(format!("{}{suffix}", path.display())), uid)? {
+                    return Err(Error::MigrationRequired);
+                }
+            }
+        }
         if let Some(connection) = connection(&path, uid, false)? {
             let saved: (String, bool) = connection.query_row(
                 "SELECT generation,rust_accepted FROM meta WHERE singleton=1",

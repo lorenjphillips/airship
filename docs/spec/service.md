@@ -472,6 +472,30 @@ Migration reads bypass configuration loading so malformed legacy configuration r
 to offline inventory. An unrepresentable authoritative record or queue is a specific check
 blocker; retaining its bytes in a backup does not count as importing its native behavior.
 
+Native maintenance inspection records live or paused process identities from the host process
+inspector and validates recorded scheduler definition ownership through the installation manager.
+An absent recorded PID does not prove descendant termination; an unchanged definition does not
+prove that a scheduler is unloaded. Missing complete process enumeration, legacy CLI/app/remote
+admission fences or pinned hook/StatusLine path verification remains an explicit check blocker.
+No file, environment value or command argument may supply replacement authority for that proof.
+
+Representable stopped session records import through the unit store with deterministic unit,
+launch and operation mappings, released launches, no process roots and no lifecycle jobs. Applied
+permissions, capabilities and framework identity must be retained explicitly; missing evidence
+never selects role defaults. Explicit restart resumes the saved native session even when no pane
+remains. History imports retain their full public record through the native history projection.
+Pending and delivered queues retain message IDs, order and revision; decision imports retain
+IDs, exact text, status and answer order through native inbox/outbox consumers. Nonempty pending
+policy, unsupported runner/framework state, unverified attachments, unknown fields and records
+without a lossless native mapping block check. Sealing unsupported bytes in backup is insufficient.
+
+The private journal records generation-owned database/sidecar and backup artifacts. Import and
+its manifest digest commit together in the temporary generation, making an interrupted import
+idempotent. Before publication and acceptance, reopen the native projections and compare imported
+units, history, decisions and queues against the mapped inputs. Recheck the complete authoritative
+manifest under ownership immediately before the enabling transaction. An unaccepted Rust selector
+also refuses service dry-run readiness; acceptance always requires the matching database marker.
+
 A stable `run/owner.lock` is held exclusively for import, repair and the service lifetime. `engine.json` records selector format, home identity, engine (`legacy|migrating|rust`), migration epoch and selected DB generation. File and directory fsync protect selector writes. A private migration journal records phase, checksums, manifest, created artifacts, rollback eligibility and verified writer quiescence. No directory timestamp infers success.
 
 Phases, each restartable from journal plus selector:

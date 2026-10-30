@@ -146,7 +146,9 @@ fn stopped(
     } else {
         None
     };
-    if closed.is_some_and(|closed| closed < started) {
+    if started > i64::MAX as u64
+        || closed.is_some_and(|closed| closed < started || closed > i64::MAX as u64)
+    {
         return Err(Error::MigrationRequired);
     }
     let permissions = merge(
@@ -252,7 +254,9 @@ fn stopped(
         "in_place",
     ])?;
     state.optional::<u64>("updated")?;
-    state.optional::<bool>("auto")?;
+    if state.optional::<bool>("auto")? == Some(false) {
+        return Err(Error::MigrationRequired);
+    }
     state.optional::<Value>("outbox")?;
     state.optional::<Value>("queue_delivered")?;
     state.optional::<u64>("queue_revision")?;
@@ -441,7 +445,9 @@ fn decision(value: &Value, units: &BTreeMap<String, String>) -> Result<Decision>
         || !["pane", "hook", "poll"].contains(&delivery.as_str())
         || status == "answered" && (answer.is_none() || answered_at.is_none())
         || status == "open" && (answer.is_some() || answered_at.is_some() || delivered)
-        || answered_at.is_some_and(|at| at < created_at)
+        || created_at > i64::MAX as u64
+        || answered_at.is_some_and(|at| at < created_at || at > i64::MAX as u64)
+        || delivered_at.is_some_and(|at: u64| at < created_at || at > i64::MAX as u64)
         || delivered && (delivered_at.is_none() || delivered_via.is_none())
     {
         return Err(Error::MigrationRequired);
@@ -576,7 +582,15 @@ pub(super) fn prepare(
     if let Some(path) = records.keys().find(|path| !used.contains(*path)) {
         return Err(issue(path));
     }
-    if imported.units.len() > 10000 || imported.decisions.len() > 10000 {
+    if imported.units.len() > 10000
+        || imported
+            .units
+            .iter()
+            .filter(|record| record.history.is_some())
+            .count()
+            > 1000
+        || imported.decisions.len() > 10000
+    {
         return Err(issue("record_limit"));
     }
     Ok(imported)

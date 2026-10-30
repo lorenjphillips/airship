@@ -23,6 +23,7 @@ struct Journal {
     previous: Option<selector::Selector>,
     manifest: Vec<Record>,
     maintenance: Value,
+    artifacts: Vec<String>,
 }
 
 fn journal(home: &Path, uid: u32) -> Result<Option<Journal>> {
@@ -54,15 +55,70 @@ fn journal(home: &Path, uid: u32) -> Result<Option<Journal>> {
     {
         return Err(Error::MigrationRequired);
     }
+    if ![
+        "prepared",
+        "backed_up",
+        "imported",
+        "selected",
+        "accepted",
+        "aborted",
+    ]
+    .contains(&journal.phase.as_str())
+        || journal.epoch == 0
+        || journal.epoch > i64::MAX as u64
+        || journal.manifest.len() > 10000
+        || journal.previous.as_ref().is_some_and(|previous| {
+            previous.format != 1
+                || previous.home_identity != journal.home_identity
+                || previous.engine != "legacy"
+                || previous.migration_epoch >= journal.epoch
+                || previous.generation.len() != 32
+                || !previous
+                    .generation
+                    .bytes()
+                    .all(|byte| byte.is_ascii_hexdigit())
+        })
+        || journal.artifacts != artifacts(&journal.generation, &journal.manifest)
+    {
+        return Err(Error::MigrationRequired);
+    }
+    let mut paths = std::collections::BTreeSet::new();
+    let mut total = 0u64;
+    for record in &journal.manifest {
+        validate_record(record)?;
+        if !paths.insert(&record.path) {
+            return Err(Error::MigrationRequired);
+        }
+        total = total
+            .checked_add(record.bytes)
+            .ok_or(Error::MigrationRequired)?;
+        if total > 32 * 1024 * 1024 {
+            return Err(Error::MigrationRequired);
+        }
+    }
     Ok(Some(journal))
 }
 
+fn artifacts(generation: &str, manifest: &[Record]) -> Vec<String> {
+    let mut paths = vec!["migration/backup".into()];
+    for suffix in ["", "-wal", "-shm"] {
+        paths.push(format!("state/migration-{generation}.sqlite3{suffix}"));
+        paths.push(format!("state/control.sqlite3{suffix}"));
+    }
+    paths.extend(
+        manifest
+            .iter()
+            .map(|record| format!("migration/backup/{}", record.path)),
+    );
+    paths
+}
+
 fn save(home: &Path, journal: &Journal) -> Result<()> {
-    selector::publish(
-        home,
-        "migration/journal.json",
-        &serde_json::to_vec(journal)?,
-    )
+    let bytes = serde_json::to_vec(journal)?;
+    if bytes.len() > 1024 * 1024 {
+        return Err(Error::MigrationRequired);
+    }
+    selector::publish(home, "migration/journal.json", &bytes)
 }
 
 pub fn status(home: &Path, uid: u32) -> Result<Value> {
@@ -70,6 +126,9 @@ pub fn status(home: &Path, uid: u32) -> Result<Value> {
     let journal = journal(home, uid)?;
     let accepted = storage::migration_accepted(home, uid, selected.as_ref())?;
     if let Some(saved) = &journal {
+        if saved.phase == "accepted" && !accepted {
+            return Err(Error::MigrationRequired);
+        }
         if let Some(selected) = &selected
             && selected.engine != "legacy"
             && (selected.generation != saved.generation || selected.migration_epoch != saved.epoch)
@@ -116,11 +175,12 @@ fn apply_with(home: &Path, uid: u32, host: &str, inspect: &impl Fn() -> Check) -
         {
             return Err(Error::MigrationRequired);
         }
+        let generation = random_hex(16)?;
         let saved = Journal {
             format: 1,
             home_identity: selector::home_identity(home)?,
             phase: "prepared".into(),
-            generation: random_hex(16)?,
+            generation: generation.clone(),
             epoch: previous.as_ref().map_or(Ok(1), |selected| {
                 selected
                     .migration_epoch
@@ -130,6 +190,7 @@ fn apply_with(home: &Path, uid: u32, host: &str, inspect: &impl Fn() -> Check) -
             previous,
             manifest: verified.plan.authoritative_json.clone(),
             maintenance: serde_json::to_value(&verified)?,
+            artifacts: artifacts(&generation, &verified.plan.authoritative_json),
         };
         fs::DirBuilder::new()
             .mode(0o700)
@@ -211,7 +272,8 @@ fn apply_with(home: &Path, uid: u32, host: &str, inspect: &impl Fn() -> Check) -
     if saved.phase != "selected" {
         return Err(Error::MigrationRequired);
     }
-    if !inspect().eligible {
+    let final_check = inspect();
+    if !final_check.eligible || final_check.plan.authoritative_json != saved.manifest {
         return Err(Error::MigrationRequired);
     }
     for record in &saved.manifest {
@@ -277,6 +339,8 @@ fn validate_record(record: &Record) -> Result<()> {
             .any(|prefix| path.starts_with(prefix))
         || record.bytes > 8 * 1024 * 1024
         || record.mode & !0o777 != 0
+        || record.sha256.len() != 64
+        || !record.sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
     {
         return Err(Error::MigrationRequired);
     }
@@ -328,6 +392,7 @@ pub fn abort(home: &Path, uid: u32) -> Result<Value> {
     }
     if let Some(selected) = &selected
         && (selected.generation != saved.generation || selected.migration_epoch != saved.epoch)
+        && saved.previous.as_ref() != Some(selected)
     {
         return Err(Error::MigrationRequired);
     }
@@ -414,6 +479,7 @@ mod tests {
                 previous: None,
                 manifest: vec![],
                 maintenance: json!({"synthetic":true}),
+                artifacts: artifacts(&generation, &[]),
             };
             save(&self.0, &saved)?;
             let selected = selector::Selector {
@@ -629,6 +695,82 @@ mod tests {
             "Yes\nverbatim"
         );
         assert!(abort(&home.0, home.uid()?).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn interrupted_import_replays_once_and_status_stays_read_only() -> TestResult {
+        let home = Home::new()?;
+        let (paths, owner, saved, _) = home.prepared()?;
+        storage::migration_create(&paths, &owner, "box-a", &saved.generation, saved.epoch)?;
+        let imported = super::super::records::Import::default();
+        let digest = crate::operations::hash(&serde_json::to_vec(&saved.manifest)?);
+        storage::migration_import(&paths, &owner, &saved.generation, &digest, &imported)?;
+        drop(owner);
+        let before = fs::read(home.0.join("migration/journal.json"))?;
+        assert_eq!(status(&home.0, home.uid()?)?["phase"], "backed_up");
+        assert_eq!(fs::read(home.0.join("migration/journal.json"))?, before);
+        assert_eq!(
+            apply_with(&home.0, home.uid()?, "box-a", &|| home.inspect())?["phase"],
+            "accepted"
+        );
+        let db = rusqlite::Connection::open_with_flags(
+            paths.database(),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM migration_imports", [], |row| row
+                .get::<_, i64>(0))?,
+            1
+        );
+        assert_eq!(
+            db.query_row(
+                "SELECT count(*) FROM events WHERE kind='migration.accepted'",
+                [],
+                |row| row.get::<_, i64>(0)
+            )?,
+            1
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn enabling_refuses_a_changed_final_inventory() -> TestResult {
+        let home = Home::new()?;
+        let attempts = std::cell::Cell::new(0);
+        let inspect = || {
+            let attempt = attempts.get() + 1;
+            attempts.set(attempt);
+            let mut report = home.inspect();
+            if attempt >= 3 {
+                report.plan.authoritative_json.push(Record {
+                    path: "state/new.json".into(),
+                    bytes: 2,
+                    mode: 0o600,
+                    sha256: crate::operations::hash(b"{}"),
+                });
+            }
+            report
+        };
+        assert!(apply_with(&home.0, home.uid()?, "box-a", &inspect).is_err());
+        assert_eq!(status(&home.0, home.uid()?)?["rollback_allowed"], true);
+        assert_eq!(abort(&home.0, home.uid()?)?["phase"], "aborted");
+        Ok(())
+    }
+
+    #[test]
+    fn malformed_journal_and_backup_directory_symlinks_are_refused() -> TestResult {
+        let home = Home::new()?;
+        let (_paths, owner, mut saved, _) = home.prepared()?;
+        saved.phase = "unknown".into();
+        save(&home.0, &saved)?;
+        drop(owner);
+        assert!(status(&home.0, home.uid()?).is_err());
+        assert!(abort(&home.0, home.uid()?).is_err());
+        let outside = Home::new()?;
+        let backup = home.0.join("migration/backup");
+        std::os::unix::fs::symlink(&outside.0, &backup)?;
+        assert!(private_directories(&home.0, &backup, home.uid()?).is_err());
         Ok(())
     }
 }

@@ -158,6 +158,9 @@ fn inventory_check(home: &Path, owner_uid: u32) -> Check {
         report.block("writer_absence_unverified", category);
     }
     inventory::inspect(home, owner_uid, &mut report);
+    if serde_json::to_vec(&report.plan).map_or(true, |bytes| bytes.len() > 256 * 1024) {
+        report.block("migration_journal_limit", "manifest");
+    }
     if let Err(issue) = records::prepare(home, home, owner_uid, &report.plan.authoritative_json) {
         report.block(issue.reason, issue.source);
     }
