@@ -1744,7 +1744,12 @@
       "scenario": "CMD-ls-case-01",
       "expected": "Flat unit list across hosts.",
       "status": "pending",
-      "evidence": [],
+      "evidence": [
+        {
+          "commit": "c8adb732e855a3424763b9020ee7336bbe153149",
+          "check": "cargo run --locked -p xtask -- test-units; macOS contained core lifecycle evidence only; full command/reference parity remains pending"
+        }
+      ],
       "scenarios": [
         {
           "id": "CMD-ls-case-01",
@@ -1771,7 +1776,12 @@
       "scenario": "CMD-show-case-01",
       "expected": "One unit in full, including observed exit status.",
       "status": "pending",
-      "evidence": [],
+      "evidence": [
+        {
+          "commit": "c8adb732e855a3424763b9020ee7336bbe153149",
+          "check": "cargo run --locked -p xtask -- test-units; macOS contained core lifecycle evidence only; full command/reference parity remains pending"
+        }
+      ],
       "scenarios": [
         {
           "id": "CMD-show-case-01",
@@ -1906,7 +1916,12 @@
       "scenario": "CMD-history-ls-case-01",
       "expected": "Closed sessions, newest first.",
       "status": "pending",
-      "evidence": [],
+      "evidence": [
+        {
+          "commit": "c8adb732e855a3424763b9020ee7336bbe153149",
+          "check": "cargo run --locked -p xtask -- test-units; macOS contained core lifecycle evidence only; full command/reference parity remains pending"
+        }
+      ],
       "scenarios": [
         {
           "id": "CMD-history-ls-case-01",
@@ -2041,7 +2056,12 @@
       "scenario": "CMD-start-case-01",
       "expected": "Start a managed unit in its own tmux session (default host: local; use --host auto for placement).",
       "status": "pending",
-      "evidence": [],
+      "evidence": [
+        {
+          "commit": "c8adb732e855a3424763b9020ee7336bbe153149",
+          "check": "cargo run --locked -p xtask -- test-units; macOS contained core lifecycle evidence only; full command/reference parity remains pending"
+        }
+      ],
       "scenarios": [
         {
           "id": "CMD-start-case-01",
@@ -2338,7 +2358,12 @@
       "scenario": "CMD-stop-case-01",
       "expected": "Kill a unit's process tree (the unit stays; restart resumes it).",
       "status": "pending",
-      "evidence": [],
+      "evidence": [
+        {
+          "commit": "c8adb732e855a3424763b9020ee7336bbe153149",
+          "check": "cargo run --locked -p xtask -- test-units; macOS contained core lifecycle evidence only; full command/reference parity remains pending"
+        }
+      ],
       "scenarios": [
         {
           "id": "CMD-stop-case-01",
@@ -2365,7 +2390,12 @@
       "scenario": "CMD-restart-case-01",
       "expected": "Respawn a unit on the same session id.",
       "status": "pending",
-      "evidence": [],
+      "evidence": [
+        {
+          "commit": "c8adb732e855a3424763b9020ee7336bbe153149",
+          "check": "cargo run --locked -p xtask -- test-units; macOS contained core lifecycle evidence only; full command/reference parity remains pending"
+        }
+      ],
       "scenarios": [
         {
           "id": "CMD-restart-case-01",
@@ -2419,7 +2449,12 @@
       "scenario": "CMD-close-case-01",
       "expected": "Archive a unit to history and remove it.",
       "status": "pending",
-      "evidence": [],
+      "evidence": [
+        {
+          "commit": "c8adb732e855a3424763b9020ee7336bbe153149",
+          "check": "cargo run --locked -p xtask -- test-units; macOS contained core lifecycle evidence only; full command/reference parity remains pending"
+        }
+      ],
       "scenarios": [
         {
           "id": "CMD-close-case-01",
@@ -30580,7 +30615,12 @@
       "scenario": "ACCEPT-G0-LAUNCH-01-case-01",
       "expected": "Crash before tmux client spawn, at pane creation with atomic AIRSHIP_LAUNCH birth stamp, before pane-option mirror, after launch proof and after DB receipt. Recover same launch/name/process/session or launch_unknown.",
       "status": "pending",
-      "evidence": [],
+      "evidence": [
+        {
+          "commit": "c8adb732e855a3424763b9020ee7336bbe153149",
+          "check": "cargo run --locked -p xtask -- test-units; service killed before tmux dispatch, client released after 11 seconds, same launch reconciled, duplicate and mismatched-live-launch fencing; remaining crash cutpoints remain pending"
+        }
+      ],
       "scenarios": [
         {
           "id": "ACCEPT-G0-LAUNCH-01-case-01",
@@ -30641,7 +30681,12 @@
       "scenario": "ACCEPT-G0-LAUNCH-04-case-01",
       "expected": "Hold synthetic tmux client before dispatch beyond 10 s deadline.",
       "status": "pending",
-      "evidence": [],
+      "evidence": [
+        {
+          "commit": "c8adb732e855a3424763b9020ee7336bbe153149",
+          "check": "cargo run --locked -p xtask -- test-units; service killed before tmux dispatch, client released after 11 seconds, same launch reconciled, duplicate and mismatched-live-launch fencing; remaining crash cutpoints remain pending"
+        }
+      ],
       "scenarios": [
         {
           "id": "ACCEPT-G0-LAUNCH-04-case-01",
