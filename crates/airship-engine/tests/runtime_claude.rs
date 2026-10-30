@@ -640,3 +640,74 @@ fn claude_middle_rewrite_uses_metadata_evidence() -> Result {
     assert_eq!(reader.parser.events[1].text, "new");
     Ok(())
 }
+
+#[test]
+fn claude_growing_middle_rewrite_preserves_head_and_tail() -> Result {
+    let scratch = Scratch::new()?;
+    let path = scratch.0.join("session.jsonl");
+    let original = format!(
+        "{}\n{}\n{}\n",
+        json!({"type":"user","uuid":"head","message":{"content":"p".repeat(256)}}),
+        json!({"type":"user","uuid":"middle","message":{"content":"old"}}),
+        json!({"type":"user","uuid":"tail","message":{"content":"p".repeat(256)}})
+    );
+    fs::write(&path, &original)?;
+    let mut reader = transcript::Reader::new("session");
+    reader.read(&path);
+    fs::write(
+        &path,
+        format!(
+            "{}{}\n",
+            original.replace("old", "new"),
+            json!({"type":"user","uuid":"append","message":{"content":"appended"}})
+        ),
+    )?;
+    let batch = reader.read(&path);
+    assert!(batch.reset && batch.reconciliation_required);
+    assert_eq!(reader.parser.events[1].text, "new");
+    Ok(())
+}
+
+#[test]
+fn claude_prefix_verification_spans_polls() -> Result {
+    let scratch = Scratch::new()?;
+    let path = scratch.0.join("session.jsonl");
+    let mut records = format!(
+        "{}\n",
+        json!({"type":"user","uuid":"middle","message":{"content":"Original"}})
+    );
+    for i in 0..180 {
+        records.push_str(&format!(
+            "{}\n",
+            json!({"type":"user","uuid":format!("pad-{i}"),"message":{"content":"p".repeat(8192)}})
+        ));
+    }
+    fs::write(&path, &records)?;
+    let mut reader = transcript::Reader::new("session");
+    for _ in 0..100 {
+        if !reader.read(&path).continuation {
+            break;
+        }
+    }
+    fs::write(
+        &path,
+        format!(
+            "{}{}\n",
+            records.replace("Original", "Modified"),
+            json!({"type":"user","uuid":"append","message":{"content":"append"}})
+        ),
+    )?;
+    let batch = reader.read(&path);
+    assert!(batch.continuation && batch.reconciliation_required && !batch.reset);
+    let mut reset = false;
+    for _ in 0..100 {
+        let batch = reader.read(&path);
+        reset |= batch.reset;
+        if !batch.continuation {
+            break;
+        }
+    }
+    assert!(reset);
+    assert_eq!(reader.parser.events[0].text, "Modified");
+    Ok(())
+}

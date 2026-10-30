@@ -307,10 +307,12 @@ mod macos {
         let input = root.join("history.jsonl.zst");
         let output = root.join("history.jsonl");
         fs::write(&input, bytes)?;
+        let source =
+            transcript::DecodedSource::new(&input, case["session_id"].as_str().ok_or("session")?)?;
         let mut codec = Owned(
             Command::new("/opt/homebrew/bin/zstd")
                 .args(["-q", "-d", "-c", "--"])
-                .arg(input)
+                .arg(&input)
                 .stdin(Stdio::null())
                 .stdout(fs::File::create(&output)?)
                 .env("AIRSHIP_TEST_NO_SERVICES", "1")
@@ -331,7 +333,7 @@ mod macos {
         let mut decoded = fs::File::open(output)?;
         let mut events = Vec::new();
         for _ in 0..100 {
-            let batch = reader.read_decoded(&mut decoded);
+            let batch = reader.read_decoded(&source, &mut decoded);
             assert!(batch.bytes_read <= 1048576);
             events.extend(batch.events);
             if !batch.pending {

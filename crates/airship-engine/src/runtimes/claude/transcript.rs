@@ -304,14 +304,16 @@ fn edit_diff(path: &str, old: &str, new: &str) -> String {
     patch
 }
 
+type Stamp = (u64, i64, i64, i64, i64);
+
 #[derive(Clone, Debug)]
 pub struct Reader {
     pub parser: Parser,
     pub offset: u64,
     identity: Option<(u64, u64)>,
-    anchor: Vec<u8>,
-    head: Vec<u8>,
-    stamp: Option<(u64, i64, i64)>,
+    digest: Sha256,
+    verification: Option<(Stamp, u64, Sha256)>,
+    stamp: Option<Stamp>,
     cursor: u64,
     pending: Vec<u8>,
     skipping: bool,
@@ -332,8 +334,8 @@ impl Reader {
             parser: Parser::new(session_id),
             offset: 0,
             identity: None,
-            anchor: Vec::new(),
-            head: Vec::new(),
+            digest: Sha256::new(),
+            verification: None,
             stamp: None,
             cursor: 0,
             pending: Vec::new(),
@@ -366,23 +368,56 @@ impl Reader {
         let mut file = File::open(path)?;
         let metadata = file.metadata()?;
         let identity = (metadata.dev(), metadata.ino());
-        let stamp = (metadata.len(), metadata.mtime(), metadata.mtime_nsec());
+        let stamp = (
+            metadata.len(),
+            metadata.mtime(),
+            metadata.mtime_nsec(),
+            metadata.ctime(),
+            metadata.ctime_nsec(),
+        );
         let mut reset = self
             .identity
             .is_some_and(|old| old != identity || metadata.len() < self.cursor)
             || self
                 .stamp
                 .is_some_and(|old| old != stamp && stamp.0 <= old.0);
-        if !reset && !self.head.is_empty() {
-            let mut head = vec![0; self.head.len()];
-            reset = file.read_exact(&mut head).is_err() || head != self.head;
-        }
-        if !reset && !self.anchor.is_empty() {
-            file.seek(SeekFrom::Start(
-                self.cursor.saturating_sub(self.anchor.len() as u64),
-            ))?;
-            let mut anchor = vec![0; self.anchor.len()];
-            reset = file.read_exact(&mut anchor).is_err() || anchor != self.anchor;
+        let mut budget = 1024 * 1024;
+        if !reset && self.cursor > 0 && self.stamp != Some(stamp) {
+            if self
+                .verification
+                .as_ref()
+                .is_none_or(|(target, _, _)| *target != stamp)
+            {
+                self.verification = Some((stamp, 0, Sha256::new()));
+            }
+            if let Some((_, offset, digest)) = self.verification.as_mut() {
+                file.seek(SeekFrom::Start(*offset))?;
+                let mut chunk = [0; 8192];
+                while *offset < self.cursor
+                    && budget > 0
+                    && started.elapsed() < Duration::from_millis(10)
+                {
+                    let take = chunk
+                        .len()
+                        .min(budget)
+                        .min((self.cursor - *offset) as usize);
+                    file.read_exact(&mut chunk[..take])?;
+                    digest.update(&chunk[..take]);
+                    *offset += take as u64;
+                    budget -= take;
+                }
+                if *offset < self.cursor {
+                    return Ok(ReadBatch {
+                        reset: false,
+                        events: Vec::new(),
+                        reason: Some("transcript prefix verification pending".into()),
+                        continuation: true,
+                        reconciliation_required: true,
+                    });
+                }
+                reset = digest.clone().finalize() != self.digest.clone().finalize();
+            }
+            self.verification = None;
         }
         if reset {
             self.offset = 0;
@@ -390,13 +425,14 @@ impl Reader {
             self.parser = Parser::new(&self.parser.session_id);
             self.pending.clear();
             self.skipping = false;
+            self.digest = Sha256::new();
+            self.verification = None;
         }
         self.identity = Some(identity);
         self.stamp = Some(stamp);
         file.seek(SeekFrom::Start(self.cursor))?;
         let mut events = Vec::new();
         let mut reason = None;
-        let mut budget = 1024 * 1024 - 512;
         let mut parse_budget = 1024 * 1024;
         if self.pending.last() == Some(&b'\n') && !self.parser.reconciliation_required {
             parse_budget -= self.pending.len();
@@ -417,6 +453,7 @@ impl Reader {
                 break;
             }
             budget -= count;
+            let previous_cursor = self.cursor;
             for byte in &chunk[..count] {
                 self.cursor += 1;
                 if !self.skipping {
@@ -448,6 +485,8 @@ impl Reader {
                     }
                 }
             }
+            self.digest
+                .update(&chunk[..(self.cursor - previous_cursor) as usize]);
             file.seek(SeekFrom::Start(self.cursor))?;
             if self.pending.last() == Some(&b'\n') {
                 break;
@@ -459,13 +498,6 @@ impl Reader {
         if self.parser.reconciliation_required {
             reason = Some("transcript state bound reached; reconciliation required".into());
         }
-        let length = self.cursor.min(128) as usize;
-        file.seek(SeekFrom::Start(self.cursor - length as u64))?;
-        self.anchor.resize(length, 0);
-        file.read_exact(&mut self.anchor)?;
-        file.seek(SeekFrom::Start(0))?;
-        self.head.resize(metadata.len().min(128) as usize, 0);
-        file.read_exact(&mut self.head)?;
         Ok(ReadBatch {
             reset,
             events,

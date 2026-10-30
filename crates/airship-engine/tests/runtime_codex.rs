@@ -294,6 +294,8 @@ fn codex_read_budget_skips_oversized_and_resumes() -> Result {
             .any(|e| e.text == "After oversized record λ 🛠")
     );
     assert!(events.len() < 10);
+    assert!(reader.parser.reconcile);
+    assert!(reader.read(&path).reconcile);
     Ok(())
 }
 #[test]
@@ -499,17 +501,31 @@ fn codex_compressed_fixture_parity_with_injected_decoder() -> Result {
     {
         let mut reader = transcript::Reader::new(SID);
         let events = if let Some(file) = case["injected_decoder"]["result"]["out_file"].as_str() {
+            let scratch = Scratch::new()?;
+            let path = scratch.0.join("source.jsonl.zst");
+            let mut bytes = Vec::new();
+            for pair in case["input_hex"]
+                .as_str()
+                .ok_or("hex bytes")?
+                .as_bytes()
+                .as_chunks::<2>()
+                .0
+            {
+                bytes.push(u8::from_str_radix(std::str::from_utf8(pair)?, 16)?);
+            }
+            fs::write(&path, bytes)?;
+            let source = transcript::DecodedSource::new(&path, SID)?;
             let mut stream = fs::File::open(fixtures().join(file))?;
             let mut events = Vec::new();
             for _ in 0..100 {
-                let batch = reader.read_decoded(&mut stream);
+                let batch = reader.read_decoded(&source, &mut stream);
                 assert!(batch.bytes_read <= transcript::READ_LIMIT);
                 events.extend(batch.events);
                 if !batch.pending {
                     break;
                 }
             }
-            assert!(reader.read_decoded(&mut stream).events.is_empty());
+            assert!(reader.read_decoded(&source, &mut stream).events.is_empty());
             events
         } else {
             let path = std::path::Path::new(
@@ -582,6 +598,55 @@ fn codex_bound_rollout_rejects_unrelated_source_and_rotation() -> Result {
     assert!(codex::session::BoundRollout::new(&selected, &binding, &reader).is_none());
     reader.read(&path);
     assert!(codex::session::BoundRollout::new(&selected, &binding, &reader).is_some());
+    let source = transcript::DecodedSource::new(&other, SID)?;
+    let mut lifecycle = std::io::Cursor::new(format!(
+        "{}\n",
+        json!({"type":"event_msg","payload":{"type":"task_started"}})
+    ));
+    assert!(reader.read_decoded(&source, &mut lifecycle).reset);
+    assert!(reader.parser.state.session_id.is_none());
+    assert!(!reader.matches(&selected));
+    assert!(codex::session::BoundRollout::new(&selected, &binding, &reader).is_none());
+    reader.read(&path);
+
+    let mut stream = std::io::Cursor::new(format!(
+        "{}\n{}\n",
+        meta(SID, &scratch.0),
+        json!({"type":"event_msg","payload":{"type":"task_started"}})
+    ));
+    let batch = reader.read_decoded(&source, &mut stream);
+    assert!(batch.reset);
+    assert!(codex::session::BoundRollout::new(&selected, &binding, &reader).is_none());
+    reader.read(&path);
+    assert!(codex::session::BoundRollout::new(&selected, &binding, &reader).is_some());
+    let mut file = fs::OpenOptions::new().append(true).open(&path)?;
+    writeln!(
+        file,
+        "{}",
+        json!({"type":"event_msg","payload":{"type":"task_complete"}})
+    )?;
+    writeln!(
+        file,
+        "{}",
+        json!({"type":"event_msg","payload":{"type":"task_started","padding":"p".repeat(transcript::READ_LIMIT + 1)}})
+    )?;
+    writeln!(file, "{}", message(4, "after gap"))?;
+    for _ in 0..100 {
+        if !reader.read(&path).pending {
+            break;
+        }
+    }
+    assert_eq!(reader.parser.state.turn_active, Some(false));
+    assert!(reader.read(&path).reconcile);
+    assert!(codex::session::BoundRollout::new(&selected, &binding, &reader).is_none());
+    write_records(&path, &[meta(SID, &scratch.0)])?;
+    assert!(reader.read(&path).reset);
+    assert!(codex::session::BoundRollout::new(&selected, &binding, &reader).is_some());
+    let mut file = fs::OpenOptions::new().append(true).open(&path)?;
+    writeln!(file, "malformed lifecycle record")?;
+    reader.read(&path);
+    assert!(reader.read(&path).reconcile);
+    assert!(codex::session::BoundRollout::new(&selected, &binding, &reader).is_none());
     fs::rename(&path, scratch.0.join("old.jsonl"))?;
     write_records(&path, &[meta(SID, &scratch.0)])?;
     assert!(codex::session::BoundRollout::new(&selected, &binding, &reader).is_none());
@@ -703,5 +768,156 @@ fn codex_same_length_middle_rewrite_preserves_anchor() -> Result {
     let batch = reader.read(&path);
     assert!(batch.reset && batch.reconcile);
     assert!(batch.events.iter().any(|e| e.text == "Modified λ"));
+    Ok(())
+}
+
+#[test]
+fn codex_visible_authentication_errors_block_empty_composer() -> Result {
+    let mut errors = vec!["Invalid API key".to_owned(), "Not logged in".to_owned()];
+    for name in [
+        "login--refresh-expired",
+        "login--refresh-reused",
+        "login--refresh-revoked",
+        "login--refresh-failed",
+        "login--account-changed",
+    ] {
+        let case: Value = serde_json::from_slice(&fs::read(
+            fixtures().join(format!("screens/codex/{name}.json")),
+        )?)?;
+        errors.push(
+            case["screen"]
+                .as_str()
+                .ok_or("screen")?
+                .lines()
+                .next()
+                .ok_or("error line")?
+                .to_owned(),
+        );
+    }
+    for error in errors {
+        let frame = format!("{error}\nStatus A\nStatus B\nStatus C\n› \n");
+        let obs = screen::observe(
+            &screen::PaneEvidence {
+                frame: &frame,
+                running: true,
+                binding: None,
+                rollout: None,
+                recent: false,
+                now: 0,
+            },
+            &json!({}),
+        );
+        assert_eq!(obs.activity, "needs_you");
+        assert_eq!(obs.blocked.as_ref().map(|b| b.kind.as_str()), Some("login"));
+        assert_eq!(
+            screen::ready_reason(&obs, true, &json!({}), false),
+            "dialog open"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn codex_growing_middle_rewrite_preserves_anchor() -> Result {
+    let scratch = Scratch::new()?;
+    let path = scratch.0.join("rollout.jsonl");
+    write_records(
+        &path,
+        &[
+            meta(SID, &scratch.0),
+            message(1, "Original λ"),
+            message(2, &"tail".repeat(2000)),
+        ],
+    )?;
+    let mut reader = transcript::Reader::new(SID);
+    assert!(!reader.read(&path).pending);
+    let original = fs::read_to_string(&path)?;
+    fs::write(
+        &path,
+        format!(
+            "{}{}\n",
+            original.replace("Original", "Modified"),
+            message(3, "appended")
+        ),
+    )?;
+    let batch = reader.read(&path);
+    assert!(batch.reset && batch.reconcile);
+    assert!(batch.events.iter().any(|e| e.text == "Modified λ"));
+    assert!(
+        !reader
+            .parser
+            .snapshot()
+            .iter()
+            .any(|e| e.text == "Original λ")
+    );
+    Ok(())
+}
+
+#[test]
+fn codex_prefix_verification_spans_bounded_polls() -> Result {
+    let scratch = Scratch::new()?;
+    let path = scratch.0.join("rollout.jsonl");
+    let mut records = vec![meta(SID, &scratch.0), message(1, "Original")];
+    records.extend((2..180).map(|i| message(i, &"p".repeat(8192))));
+    write_records(&path, &records)?;
+    let mut reader = transcript::Reader::new(SID);
+    for _ in 0..100 {
+        if !reader.read(&path).pending {
+            break;
+        }
+    }
+    let original = fs::read_to_string(&path)?;
+    fs::write(
+        &path,
+        format!(
+            "{}{}\n",
+            original.replace("Original", "Modified"),
+            message(200, "append")
+        ),
+    )?;
+    let first = reader.read(&path);
+    assert!(first.pending && first.reconcile && !first.reset);
+    assert!(first.bytes_read <= transcript::READ_LIMIT);
+    let mut reset = false;
+    for _ in 0..100 {
+        let batch = reader.read(&path);
+        assert!(batch.bytes_read <= transcript::READ_LIMIT);
+        reset |= batch.reset;
+        if !batch.pending {
+            break;
+        }
+    }
+    assert!(reset);
+    assert!(
+        reader
+            .parser
+            .snapshot()
+            .iter()
+            .any(|e| e.text == "Modified")
+    );
+    Ok(())
+}
+
+#[test]
+fn codex_decoded_identity_rejects_changed_source_and_session() -> Result {
+    let scratch = Scratch::new()?;
+    let path = scratch.0.join("decoded-source.zst");
+    fs::write(&path, b"synthetic compressed source")?;
+    let source = transcript::DecodedSource::new(&path, SID)?;
+    let mut reader = transcript::Reader::new(SID);
+    let records = format!("{}\n{}\n", meta(SID, &scratch.0), message(1, "decoded"));
+    reader.read_decoded(&source, &mut std::io::Cursor::new(&records));
+    assert!(reader.parser.snapshot().iter().any(|e| e.text == "decoded"));
+    fs::write(&path, b"changed source")?;
+    let batch = reader.read_decoded(&source, &mut std::io::Cursor::new(&records));
+    assert!(batch.reconcile && reader.parser.reconcile);
+    assert_eq!(batch.bytes_read, 0);
+    let source = transcript::DecodedSource::new(&path, "11111111-2222-3333-4444-555555555555")?;
+    assert!(
+        reader
+            .read_decoded(&source, &mut std::io::Cursor::new(records))
+            .reset
+    );
+    assert!(reader.parser.state.session_id.is_none());
     Ok(())
 }

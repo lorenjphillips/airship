@@ -9,6 +9,7 @@ use super::{RolloutState, digest, text, timestamp};
 use crate::runtimes::TranscriptEvent;
 use serde::Serialize;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 pub const READ_LIMIT: usize = 1048576;
 pub const RETAIN_LIMIT: usize = 4 * 1048576;
@@ -481,6 +482,24 @@ impl From<&Metadata> for Stamp {
         }
     }
 }
+#[derive(Clone, PartialEq, Eq)]
+pub struct DecodedSource {
+    path: PathBuf,
+    session_id: String,
+    stamp: Stamp,
+}
+impl DecodedSource {
+    pub fn new(path: &Path, session_id: &str) -> std::io::Result<Self> {
+        let path = path.canonicalize()?;
+        let stamp = Stamp::from(&path.metadata()?);
+        Ok(Self {
+            path,
+            session_id: session_id.into(),
+            stamp,
+        })
+    }
+}
+
 pub struct Reader {
     pub parser: Parser,
     path: Option<PathBuf>,
@@ -489,7 +508,9 @@ pub struct Reader {
     offset: u64,
     partial: Vec<u8>,
     skipping: bool,
-    anchor: Vec<u8>,
+    digest: Sha256,
+    verification: Option<(Stamp, u64, Sha256)>,
+    decoded: Option<DecodedSource>,
     compressed_notice: bool,
     current: bool,
 }
@@ -503,12 +524,15 @@ impl Reader {
             offset: 0,
             partial: Vec::new(),
             skipping: false,
-            anchor: Vec::new(),
+            digest: Sha256::new(),
+            verification: None,
+            decoded: None,
             compressed_notice: false,
             current: false,
         }
     }
     fn consume(&mut self, bytes: &[u8], batch: &mut Batch) {
+        self.digest.update(bytes);
         for byte in bytes {
             self.cursor += 1;
             if *byte == b'\n' {
@@ -516,6 +540,7 @@ impl Reader {
                     match serde_json::from_slice::<Value>(&self.partial) {
                         Ok(value) => batch.events.extend(self.parser.feed(&value, self.offset)),
                         Err(_) => {
+                            self.parser.reconcile = true;
                             if batch.diagnostics.len() < 16 {
                                 batch
                                     .diagnostics
@@ -531,6 +556,7 @@ impl Reader {
                 if self.partial.len() == READ_LIMIT {
                     self.partial.clear();
                     self.skipping = true;
+                    self.parser.reconcile = true;
                     batch.reconcile = true;
                     if batch.diagnostics.len() < 16 {
                         batch.diagnostics.push(format!(
@@ -544,9 +570,15 @@ impl Reader {
             }
         }
     }
-    pub fn read_decoded(&mut self, stream: &mut impl Read) -> Batch {
+    pub fn read_decoded(&mut self, source: &DecodedSource, stream: &mut impl Read) -> Batch {
+        let reset = self.decoded.as_ref() != Some(source);
+        if reset {
+            *self = Self::new(&source.session_id);
+            self.decoded = Some(source.clone());
+        }
+        self.current = false;
         let mut batch = Batch {
-            reset: false,
+            reset,
             events: Vec::new(),
             offset: self.offset,
             bytes_read: 0,
@@ -554,6 +586,18 @@ impl Reader {
             reconcile: false,
             diagnostics: Vec::new(),
         };
+        if !source
+            .path
+            .metadata()
+            .is_ok_and(|m| Stamp::from(&m) == source.stamp)
+        {
+            self.parser.reconcile = true;
+            batch.reconcile = true;
+            batch
+                .diagnostics
+                .push("decoded rollout source changed".into());
+            return batch;
+        }
         let started = Instant::now();
         let mut chunk = [0u8; 8192];
         while batch.bytes_read < READ_LIMIT && started.elapsed() < Duration::from_millis(10) {
@@ -561,6 +605,12 @@ impl Reader {
             match stream.read(&mut chunk[..take]) {
                 Ok(0) => {
                     batch.pending = false;
+                    self.path = Some(source.path.clone());
+                    self.stamp = Some(source.stamp.clone());
+                    self.current = source
+                        .path
+                        .metadata()
+                        .is_ok_and(|m| Stamp::from(&m) == source.stamp);
                     break;
                 }
                 Ok(n) => {
@@ -568,6 +618,7 @@ impl Reader {
                     self.consume(&chunk[..n], &mut batch);
                 }
                 Err(error) => {
+                    self.parser.reconcile = true;
                     batch.reconcile = true;
                     batch
                         .diagnostics
@@ -582,6 +633,10 @@ impl Reader {
     }
     pub fn matches(&self, selection: &super::session::Selection) -> bool {
         self.current
+            && self
+                .decoded
+                .as_ref()
+                .is_none_or(|source| source.session_id == selection.session_id)
             && !self.parser.reconcile
             && self.partial.is_empty()
             && self.path.as_deref() == Some(selection.path.as_path())
@@ -598,6 +653,10 @@ impl Reader {
         self.partial.len()
     }
     pub fn read(&mut self, path: &Path) -> Batch {
+        let decoded_reset = self.decoded.is_some();
+        if decoded_reset {
+            *self = Self::new(&self.parser.sid);
+        }
         let mut batch = Batch {
             reset: false,
             events: Vec::new(),
@@ -626,26 +685,54 @@ impl Reader {
         let result = (|| -> std::io::Result<()> {
             let mut file = File::open(path)?;
             let stamp = Stamp::from(&file.metadata()?);
-            let mut reset = self.stamp.as_ref().is_some_and(|old| {
-                old.dev != stamp.dev
-                    || old.ino != stamp.ino
-                    || stamp.size < self.cursor
-                    || old != &stamp && stamp.size <= old.size
-            }) || self.path.as_deref().is_some_and(|p| p != path);
-            if !reset && !self.anchor.is_empty() {
-                let start = self.cursor.saturating_sub(self.anchor.len() as u64);
-                file.seek(SeekFrom::Start(start))?;
-                let mut anchor = vec![0; self.anchor.len()];
-                file.read_exact(&mut anchor)?;
-                batch.bytes_read += anchor.len();
-                reset = anchor != self.anchor;
+            let mut reset = decoded_reset
+                || self.stamp.as_ref().is_some_and(|old| {
+                    old.dev != stamp.dev
+                        || old.ino != stamp.ino
+                        || stamp.size < self.cursor
+                        || old != &stamp && stamp.size <= old.size
+                })
+                || self.path.as_deref().is_some_and(|p| p != path);
+            if !reset && self.cursor > 0 && self.stamp.as_ref() != Some(&stamp) {
+                if self
+                    .verification
+                    .as_ref()
+                    .is_none_or(|(target, _, _)| target != &stamp)
+                {
+                    self.verification = Some((stamp.clone(), 0, Sha256::new()));
+                }
+                if let Some((_, offset, digest)) = self.verification.as_mut() {
+                    file.seek(SeekFrom::Start(*offset))?;
+                    let mut chunk = [0; 8192];
+                    while *offset < self.cursor
+                        && batch.bytes_read < READ_LIMIT
+                        && started.elapsed() < Duration::from_millis(10)
+                    {
+                        let take = chunk
+                            .len()
+                            .min(READ_LIMIT - batch.bytes_read)
+                            .min((self.cursor - *offset) as usize);
+                        file.read_exact(&mut chunk[..take])?;
+                        digest.update(&chunk[..take]);
+                        *offset += take as u64;
+                        batch.bytes_read += take;
+                    }
+                    if *offset < self.cursor {
+                        batch.pending = true;
+                        batch.reconcile = true;
+                        return Ok(());
+                    }
+                    reset = digest.clone().finalize() != self.digest.clone().finalize();
+                }
+                self.verification = None;
             }
             if reset {
                 self.parser = Parser::new(&self.parser.sid);
                 self.cursor = 0;
                 self.offset = 0;
                 self.partial.clear();
-                self.anchor.clear();
+                self.digest = Sha256::new();
+                self.verification = None;
                 self.skipping = false;
                 batch.reset = true;
                 batch.reconcile = true;
@@ -658,17 +745,16 @@ impl Reader {
                 && batch.bytes_read < READ_LIMIT
                 && started.elapsed() < Duration::from_millis(10)
             {
-                let take = chunk.len().min(READ_LIMIT - batch.bytes_read);
+                let take = chunk
+                    .len()
+                    .min(READ_LIMIT - batch.bytes_read)
+                    .min((stamp.size - self.cursor) as usize);
                 let n = file.read(&mut chunk[..take])?;
                 if n == 0 {
                     break;
                 }
                 batch.bytes_read += n;
                 self.consume(&chunk[..n], &mut batch);
-                self.anchor.extend_from_slice(&chunk[..n]);
-                if self.anchor.len() > 256 {
-                    self.anchor.drain(..self.anchor.len() - 256);
-                }
             }
             self.current = self.cursor == stamp.size && Stamp::from(&file.metadata()?) == stamp;
             if !self.current && self.cursor == stamp.size {

@@ -231,13 +231,15 @@ pub fn detect(frame: &str, now: i64) -> Option<Blocked> {
     let lines = lines(frame);
     let errors: Vec<_> = lines
         .iter()
-        .skip(lines.len().saturating_sub(4))
         .filter(|s| {
             let s = s.strip_prefix('■').unwrap_or(s).trim().to_lowercase();
-            s.strip_prefix("your access token could not be refreshed")
-                .is_some_and(|rest| {
-                    rest.is_empty() || rest.starts_with('.') || rest.starts_with(" because")
-                })
+            ["invalid api key", "not logged in"]
+                .iter()
+                .any(|p| s.starts_with(p))
+                || s.strip_prefix("your access token could not be refreshed")
+                    .is_some_and(|rest| {
+                        rest.is_empty() || rest.starts_with('.') || rest.starts_with(" because")
+                    })
         })
         .cloned()
         .collect();
