@@ -19333,11 +19333,19 @@
       "wave": 2,
       "scenario": "FW-airship-data-frameworks-default-framework-json-roles-orchestrator-resolve-case-01",
       "expected": "Its JSON response, state transitions and declared output match API 1; native first-party execution requires no Python.",
-      "status": "pending",
+      "status": "implemented",
       "evidence": [
         {
           "commit": "0c454b46adb76936d429714a2eb92c50e40a74fd",
           "check": "cargo test -p airship --test frameworks discovery_matrix_and_native_metadata"
+        },
+        {
+          "commit": "0e093783320730da652d1a3d28112fd6b10cff4a",
+          "check": "cargo test -p airship --test builtins native_reference_black_box_parity"
+        },
+        {
+          "commit": "0e093783320730da652d1a3d28112fd6b10cff4a",
+          "check": "cargo test -p airship --test builtins native_failure_boundaries_contained"
         }
       ],
       "scenarios": [
@@ -19360,11 +19368,19 @@
       "wave": 2,
       "scenario": "FW-airship-data-frameworks-default-framework-json-roles-build-resolve-case-01",
       "expected": "Its JSON response, state transitions and declared output match API 1; native first-party execution requires no Python.",
-      "status": "pending",
+      "status": "implemented",
       "evidence": [
         {
           "commit": "0c454b46adb76936d429714a2eb92c50e40a74fd",
           "check": "cargo test -p airship --test frameworks discovery_matrix_and_native_metadata"
+        },
+        {
+          "commit": "0e093783320730da652d1a3d28112fd6b10cff4a",
+          "check": "cargo test -p airship --test builtins native_reference_black_box_parity"
+        },
+        {
+          "commit": "0e093783320730da652d1a3d28112fd6b10cff4a",
+          "check": "cargo test -p airship --test builtins native_failure_boundaries_contained"
         }
       ],
       "scenarios": [
@@ -19387,11 +19403,19 @@
       "wave": 2,
       "scenario": "FW-airship-data-frameworks-default-framework-json-roles-build-run-case-01",
       "expected": "Its JSON response, state transitions and declared output match API 1; native first-party execution requires no Python.",
-      "status": "pending",
+      "status": "implemented",
       "evidence": [
         {
           "commit": "0c454b46adb76936d429714a2eb92c50e40a74fd",
           "check": "cargo test -p airship --test frameworks discovery_matrix_and_native_metadata"
+        },
+        {
+          "commit": "0e093783320730da652d1a3d28112fd6b10cff4a",
+          "check": "cargo test -p airship --test builtins native_reference_black_box_parity"
+        },
+        {
+          "commit": "0e093783320730da652d1a3d28112fd6b10cff4a",
+          "check": "cargo test -p airship --test builtins native_failure_boundaries_contained"
         }
       ],
       "scenarios": [
@@ -19414,11 +19438,19 @@
       "wave": 2,
       "scenario": "FW-airship-data-frameworks-default-framework-json-roles-review-resolve-case-01",
       "expected": "Its JSON response, state transitions and declared output match API 1; native first-party execution requires no Python.",
-      "status": "pending",
+      "status": "implemented",
       "evidence": [
         {
           "commit": "0c454b46adb76936d429714a2eb92c50e40a74fd",
           "check": "cargo test -p airship --test frameworks discovery_matrix_and_native_metadata"
+        },
+        {
+          "commit": "0e093783320730da652d1a3d28112fd6b10cff4a",
+          "check": "cargo test -p airship --test builtins native_reference_black_box_parity"
+        },
+        {
+          "commit": "0e093783320730da652d1a3d28112fd6b10cff4a",
+          "check": "cargo test -p airship --test builtins native_failure_boundaries_contained"
         }
       ],
       "scenarios": [
@@ -19441,11 +19473,19 @@
       "wave": 2,
       "scenario": "FW-airship-data-frameworks-default-framework-json-roles-review-run-case-01",
       "expected": "Its JSON response, state transitions and declared output match API 1; native first-party execution requires no Python.",
-      "status": "pending",
+      "status": "implemented",
       "evidence": [
         {
           "commit": "0c454b46adb76936d429714a2eb92c50e40a74fd",
           "check": "cargo test -p airship --test frameworks discovery_matrix_and_native_metadata"
+        },
+        {
+          "commit": "0e093783320730da652d1a3d28112fd6b10cff4a",
+          "check": "cargo test -p airship --test builtins native_reference_black_box_parity"
+        },
+        {
+          "commit": "0e093783320730da652d1a3d28112fd6b10cff4a",
+          "check": "cargo test -p airship --test builtins native_failure_boundaries_contained"
         }
       ],
       "scenarios": [
@@ -19468,11 +19508,19 @@
       "wave": 2,
       "scenario": "FW-airship-data-frameworks-default-framework-json-roles-resolve-resolve-case-01",
       "expected": "Its JSON response, state transitions and declared output match API 1; native first-party execution requires no Python.",
-      "status": "pending",
+      "status": "implemented",
       "evidence": [
         {
           "commit": "0c454b46adb76936d429714a2eb92c50e40a74fd",
           "check": "cargo test -p airship --test frameworks discovery_matrix_and_native_metadata"
+        },
+        {
+          "commit": "0e093783320730da652d1a3d28112fd6b10cff4a",
+          "check": "cargo test -p airship --test builtins native_reference_black_box_parity"
+        },
+        {
+          "commit": "0e093783320730da652d1a3d28112fd6b10cff4a",
+          "check": "cargo test -p airship --test builtins native_failure_boundaries_contained"
         }
       ],
       "scenarios": [
@@ -19495,11 +19543,19 @@
       "wave": 2,
       "scenario": "FW-airship-data-frameworks-default-framework-json-roles-resolve-run-case-01",
       "expected": "Its JSON response, state transitions and declared output match API 1; native first-party execution requires no Python.",
-      "status": "pending",
+      "status": "implemented",
       "evidence": [
         {
           "commit": "0c454b46adb76936d429714a2eb92c50e40a74fd",
           "check": "cargo test -p airship --test frameworks discovery_matrix_and_native_metadata"
+        },
+        {
+          "commit": "0e093783320730da652d1a3d28112fd6b10cff4a",
+          "check": "cargo test -p airship --test builtins native_reference_black_box_parity"
+        },
+        {
+          "commit": "0e093783320730da652d1a3d28112fd6b10cff4a",
+          "check": "cargo test -p airship --test builtins native_failure_boundaries_contained"
         }
       ],
       "scenarios": [
@@ -19522,11 +19578,19 @@
       "wave": 2,
       "scenario": "FW-airship-data-frameworks-default-framework-json-roles-gate-resolve-case-01",
       "expected": "Its JSON response, state transitions and declared output match API 1; native first-party execution requires no Python.",
-      "status": "pending",
+      "status": "implemented",
       "evidence": [
         {
           "commit": "0c454b46adb76936d429714a2eb92c50e40a74fd",
           "check": "cargo test -p airship --test frameworks discovery_matrix_and_native_metadata"
+        },
+        {
+          "commit": "0e093783320730da652d1a3d28112fd6b10cff4a",
+          "check": "cargo test -p airship --test builtins native_reference_black_box_parity"
+        },
+        {
+          "commit": "0e093783320730da652d1a3d28112fd6b10cff4a",
+          "check": "cargo test -p airship --test builtins native_failure_boundaries_contained"
         }
       ],
       "scenarios": [
@@ -19549,11 +19613,19 @@
       "wave": 2,
       "scenario": "FW-airship-data-frameworks-default-framework-json-roles-gate-run-case-01",
       "expected": "Its JSON response, state transitions and declared output match API 1; native first-party execution requires no Python.",
-      "status": "pending",
+      "status": "implemented",
       "evidence": [
         {
           "commit": "0c454b46adb76936d429714a2eb92c50e40a74fd",
           "check": "cargo test -p airship --test frameworks discovery_matrix_and_native_metadata"
+        },
+        {
+          "commit": "0e093783320730da652d1a3d28112fd6b10cff4a",
+          "check": "cargo test -p airship --test builtins native_reference_black_box_parity"
+        },
+        {
+          "commit": "0e093783320730da652d1a3d28112fd6b10cff4a",
+          "check": "cargo test -p airship --test builtins native_failure_boundaries_contained"
         }
       ],
       "scenarios": [
@@ -19576,11 +19648,19 @@
       "wave": 2,
       "scenario": "FW-airship-data-frameworks-default-framework-json-refresh-busy_probe-exec-case-01",
       "expected": "Its JSON response, state transitions and declared output match API 1; native first-party execution requires no Python.",
-      "status": "pending",
+      "status": "implemented",
       "evidence": [
         {
           "commit": "0c454b46adb76936d429714a2eb92c50e40a74fd",
           "check": "cargo test -p airship --test frameworks discovery_matrix_and_native_metadata"
+        },
+        {
+          "commit": "0e093783320730da652d1a3d28112fd6b10cff4a",
+          "check": "cargo test -p airship --test builtins native_reference_black_box_parity"
+        },
+        {
+          "commit": "0e093783320730da652d1a3d28112fd6b10cff4a",
+          "check": "cargo test -p airship --test builtins native_failure_boundaries_contained"
         }
       ],
       "scenarios": [
@@ -19603,11 +19683,19 @@
       "wave": 2,
       "scenario": "FW-airship-data-frameworks-default-framework-json-ticks-checks-0-exec-case-01",
       "expected": "Its JSON response, state transitions and declared output match API 1; native first-party execution requires no Python.",
-      "status": "pending",
+      "status": "implemented",
       "evidence": [
         {
           "commit": "0c454b46adb76936d429714a2eb92c50e40a74fd",
           "check": "cargo test -p airship --test frameworks discovery_matrix_and_native_metadata"
+        },
+        {
+          "commit": "0e093783320730da652d1a3d28112fd6b10cff4a",
+          "check": "cargo test -p airship --test builtins native_reference_black_box_parity"
+        },
+        {
+          "commit": "0e093783320730da652d1a3d28112fd6b10cff4a",
+          "check": "cargo test -p airship --test builtins native_failure_boundaries_contained"
         }
       ],
       "scenarios": [
@@ -19630,11 +19718,19 @@
       "wave": 2,
       "scenario": "FW-airship-data-frameworks-default-framework-json-ticks-checks-1-exec-case-01",
       "expected": "Its JSON response, state transitions and declared output match API 1; native first-party execution requires no Python.",
-      "status": "pending",
+      "status": "implemented",
       "evidence": [
         {
           "commit": "0c454b46adb76936d429714a2eb92c50e40a74fd",
           "check": "cargo test -p airship --test frameworks discovery_matrix_and_native_metadata"
+        },
+        {
+          "commit": "0e093783320730da652d1a3d28112fd6b10cff4a",
+          "check": "cargo test -p airship --test builtins native_reference_black_box_parity"
+        },
+        {
+          "commit": "0e093783320730da652d1a3d28112fd6b10cff4a",
+          "check": "cargo test -p airship --test builtins native_failure_boundaries_contained"
         }
       ],
       "scenarios": [
@@ -19657,11 +19753,19 @@
       "wave": 2,
       "scenario": "FW-airship-data-frameworks-default-framework-json-ticks-checks-2-exec-case-01",
       "expected": "Its JSON response, state transitions and declared output match API 1; native first-party execution requires no Python.",
-      "status": "pending",
+      "status": "implemented",
       "evidence": [
         {
           "commit": "0c454b46adb76936d429714a2eb92c50e40a74fd",
           "check": "cargo test -p airship --test frameworks discovery_matrix_and_native_metadata"
+        },
+        {
+          "commit": "0e093783320730da652d1a3d28112fd6b10cff4a",
+          "check": "cargo test -p airship --test builtins native_reference_black_box_parity"
+        },
+        {
+          "commit": "0e093783320730da652d1a3d28112fd6b10cff4a",
+          "check": "cargo test -p airship --test builtins native_failure_boundaries_contained"
         }
       ],
       "scenarios": [
@@ -19684,11 +19788,19 @@
       "wave": 2,
       "scenario": "FW-airship-data-frameworks-default-framework-json-ticks-checks-3-exec-case-01",
       "expected": "Its JSON response, state transitions and declared output match API 1; native first-party execution requires no Python.",
-      "status": "pending",
+      "status": "implemented",
       "evidence": [
         {
           "commit": "0c454b46adb76936d429714a2eb92c50e40a74fd",
           "check": "cargo test -p airship --test frameworks discovery_matrix_and_native_metadata"
+        },
+        {
+          "commit": "0e093783320730da652d1a3d28112fd6b10cff4a",
+          "check": "cargo test -p airship --test builtins native_reference_black_box_parity"
+        },
+        {
+          "commit": "0e093783320730da652d1a3d28112fd6b10cff4a",
+          "check": "cargo test -p airship --test builtins native_failure_boundaries_contained"
         }
       ],
       "scenarios": [
@@ -19711,11 +19823,19 @@
       "wave": 2,
       "scenario": "FW-airship-data-frameworks-default-framework-json-status-exec-case-01",
       "expected": "Its JSON response, state transitions and declared output match API 1; native first-party execution requires no Python.",
-      "status": "pending",
+      "status": "implemented",
       "evidence": [
         {
           "commit": "0c454b46adb76936d429714a2eb92c50e40a74fd",
           "check": "cargo test -p airship --test frameworks discovery_matrix_and_native_metadata"
+        },
+        {
+          "commit": "0e093783320730da652d1a3d28112fd6b10cff4a",
+          "check": "cargo test -p airship --test builtins native_reference_black_box_parity"
+        },
+        {
+          "commit": "0e093783320730da652d1a3d28112fd6b10cff4a",
+          "check": "cargo test -p airship --test builtins native_failure_boundaries_contained"
         }
       ],
       "scenarios": [
@@ -19738,11 +19858,19 @@
       "wave": 2,
       "scenario": "FW-airship-data-frameworks-default-framework-json-move-preflight-exec-case-01",
       "expected": "Its JSON response, state transitions and declared output match API 1; native first-party execution requires no Python.",
-      "status": "pending",
+      "status": "implemented",
       "evidence": [
         {
           "commit": "0c454b46adb76936d429714a2eb92c50e40a74fd",
           "check": "cargo test -p airship --test frameworks discovery_matrix_and_native_metadata"
+        },
+        {
+          "commit": "0e093783320730da652d1a3d28112fd6b10cff4a",
+          "check": "cargo test -p airship --test builtins native_reference_black_box_parity"
+        },
+        {
+          "commit": "0e093783320730da652d1a3d28112fd6b10cff4a",
+          "check": "cargo test -p airship --test builtins native_failure_boundaries_contained"
         }
       ],
       "scenarios": [
