@@ -1021,6 +1021,33 @@ fn detectors(root: &Path, files: &[String]) -> Result<Vec<Dependency>, ErrorReco
             .file_name()
             .and_then(|name| name.to_str())
             .unwrap_or_default();
+        if !matches!(
+            basename,
+            "pnpm-lock.yaml"
+                | "package-lock.json"
+                | "yarn.lock"
+                | "bun.lock"
+                | "bun.lockb"
+                | "uv.lock"
+                | "poetry.lock"
+                | "Pipfile.lock"
+                | "Gemfile.lock"
+                | "composer.lock"
+                | "mix.lock"
+                | "pubspec.lock"
+        ) && !(basename.starts_with("requirements") && basename.ends_with(".txt"))
+        {
+            continue;
+        }
+        let real = directory
+            .canonicalize()
+            .map_err(|failure| error("invalid_value", failure.to_string()))?;
+        if !real.starts_with(root) {
+            return Err(error(
+                "invalid_value",
+                "dependency directory escapes workspace",
+            ));
+        }
         let (priority, argv): (usize, Vec<&str>) = match basename {
             "pnpm-lock.yaml" => (0, vec!["pnpm", "install", "--frozen-lockfile"]),
             "package-lock.json" => (1, vec!["npm", "ci"]),
@@ -1085,15 +1112,6 @@ fn detectors(root: &Path, files: &[String]) -> Result<Vec<Dependency>, ErrorReco
             }
             _ => continue,
         };
-        let real = directory
-            .canonicalize()
-            .map_err(|failure| error("invalid_value", failure.to_string()))?;
-        if !real.starts_with(root) {
-            return Err(error(
-                "invalid_value",
-                "dependency directory escapes workspace",
-            ));
-        }
         let mut argv = argv.into_iter().map(String::from).collect::<Vec<_>>();
         if priority == 7 {
             let cfg = fs::read_to_string(directory.join(".venv/pyvenv.cfg")).unwrap_or_default();
@@ -1271,6 +1289,144 @@ async fn trusted_rehydrate(
         })
     }))
 }
+async fn repository_dependencies(
+    service: &Service,
+    caller: &VerifiedCaller,
+    unit: &Unit,
+    root: &Path,
+    notes: &mut Vec<String>,
+) -> Result<Option<Vec<Dependency>>, ErrorRecord> {
+    if !root.join(".airship/move.json").exists() && !root.join(".airship/rehydrate").exists() {
+        return Ok(None);
+    }
+    let base = dependency(
+        service,
+        caller,
+        unit,
+        "dependency:repo-base",
+        root,
+        &[
+            "/bin/sh".into(),
+            "-c".into(),
+            "git merge-base HEAD '@{upstream}' 2>/dev/null || git rev-parse HEAD".into(),
+        ],
+    )
+    .await?;
+    let base = base["last_message"].as_str().unwrap_or_default().trim();
+    if ![40, 64].contains(&base.len()) || !base.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        notes.push("Repository dependency configuration has no verified committed base".into());
+        return Ok(None);
+    }
+    let configuration = dependency(
+        service,
+        caller,
+        unit,
+        "dependency:repo-config",
+        root,
+        &[
+            "git".into(),
+            "show".into(),
+            format!("{base}:.airship/move.json"),
+        ],
+    )
+    .await?;
+    if configuration["exit"] == 0 {
+        let value: Value =
+            serde_json::from_str(configuration["last_message"].as_str().unwrap_or_default())
+                .map_err(|failure| error("invalid_value", failure.to_string()))?;
+        if let Some(jobs) = value["rehydrate"].as_array() {
+            if !trusted_rehydrate(service, caller, unit, root).await? {
+                notes.push(format!(
+                    "Repository dependency commands skipped: airship repo trust {}",
+                    root.display()
+                ));
+                return Ok(None);
+            }
+            let values = Value::Array(
+                jobs.iter()
+                    .map(|argv| json!({"dir":".","argv":argv}))
+                    .collect(),
+            );
+            return extra_dependencies(root, &values).map(Some);
+        }
+    }
+    if !root.join(".airship/rehydrate").exists() {
+        return Ok(None);
+    }
+    if !trusted_rehydrate(service, caller, unit, root).await? {
+        notes.push(format!(
+            "Repository rehydrate executable skipped: airship repo trust {}",
+            root.display()
+        ));
+        return Ok(None);
+    }
+    let source = dependency(
+        service,
+        caller,
+        unit,
+        "dependency:repo-script",
+        root,
+        &[
+            "git".into(),
+            "show".into(),
+            format!("{base}:.airship/rehydrate"),
+        ],
+    )
+    .await?;
+    let mode = dependency(
+        service,
+        caller,
+        unit,
+        "dependency:repo-script-mode",
+        root,
+        &[
+            "git".into(),
+            "ls-tree".into(),
+            base.into(),
+            "--".into(),
+            ".airship/rehydrate".into(),
+        ],
+    )
+    .await?;
+    if source["exit"] != 0
+        || mode["exit"] != 0
+        || !mode["last_message"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("100755 ")
+    {
+        notes.push(
+            "Repository rehydrate executable is absent or not executable at the committed base"
+                .into(),
+        );
+        return Ok(None);
+    }
+    let launcher = &service
+        .units
+        .as_ref()
+        .ok_or_else(|| error("internal", "unit context unavailable"))?
+        .launcher;
+    let path = launcher
+        .paths
+        .home()
+        .join("units")
+        .join(&unit.name)
+        .join(&unit.launch_id)
+        .join("repository-rehydrate");
+    durable(
+        &path,
+        source["last_message"]
+            .as_str()
+            .unwrap_or_default()
+            .as_bytes(),
+    )?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o700))
+        .map_err(|failure| error("internal", failure.to_string()))?;
+    Ok(Some(vec![Dependency {
+        directory: root.into(),
+        argv: vec![path.display().to_string()],
+    }]))
+}
 fn extra_dependencies(root: &Path, values: &Value) -> Result<Vec<Dependency>, ErrorRecord> {
     let mut jobs = Vec::new();
     if let Some(values) = values.as_array() {
@@ -1362,29 +1518,11 @@ async fn rehydrate(
     let mut detected = detectors(&root, &files)?;
     let framework = active_framework(service, unit)?;
     let settings = &framework.document["move"]["rehydrate"];
-    let executable = root.join(".airship/rehydrate");
-    let repository_override =
-        executable.exists() && trusted_rehydrate(service, caller, unit, &root).await?;
-    if repository_override {
-        let real = executable
-            .canonicalize()
-            .map_err(|failure| error("invalid_value", failure.to_string()))?;
-        let metadata =
-            fs::metadata(&real).map_err(|failure| error("invalid_value", failure.to_string()))?;
-        if !real.starts_with(&root) || !metadata.is_file() || metadata.mode() & 0o111 == 0 {
-            return Err(error(
-                "invalid_value",
-                "trusted repository rehydrate must be an executable within the workspace",
-            ));
-        }
-        detected = vec![Dependency {
-            directory: root.clone(),
-            argv: vec![real.display().to_string()],
-        }];
+    if let Some(repository) =
+        repository_dependencies(service, caller, unit, &root, &mut notes).await?
+    {
+        detected = repository;
     } else {
-        if executable.exists() {
-            notes.push(format!("Repository rehydrate executable skipped: trust this workspace with airship repo trust {}",root.display()));
-        }
         if settings["mode"] == "off" {
             return Ok(json!({"jobs":[],"notes":notes,"ok":true}));
         }
