@@ -308,7 +308,7 @@ fn mutation(db: &mut Connection, mutation: Mutation, now: u64) -> Result<Reply> 
                 return Err(code("operator_only"));
             }
             let answer = if let Some(text) = text {
-                text.clone()
+                text.trim_end().to_owned()
             } else if *accept {
                 saved.input.recommendation.clone()
             } else {
@@ -1421,6 +1421,8 @@ mod tests {
             pane: "%1".into(),
             confirmed: false,
             created_at: 1000,
+            source: None,
+            turn_token: None,
         };
         apply(
             &mut db,
@@ -1480,14 +1482,14 @@ mod tests {
         Ok(())
     }
     #[test]
-    fn answer_text_preserves_trailing_whitespace_and_batch_arms_relay() -> Result<()> {
+    fn answer_text_trims_only_trailing_whitespace_and_batch_arms_relay() -> Result<()> {
         let mut db = database()?;
         insert_decision(&db, "d-exact")?;
         let Reply::Accepted { operation, .. } = mutate(
             &mut db,
             Action::Answer {
                 id: "d-exact".into(),
-                text: Some("line\n\n \t".into()),
+                text: Some("line\ninner line\n\n \t".into()),
                 accept: false,
                 choose: None,
             },
@@ -1498,7 +1500,7 @@ mod tests {
         };
         apply(&mut db, Request::Arm(operation), 1000)?;
         let attempt = begin(&mut db, None, "Stop")?.ok_or(Error::NotFound)?;
-        assert!(attempt.text.ends_with("line\n\n \t"));
+        assert!(attempt.text.ends_with("line\ninner line"));
         insert_decision(&db, "d-batch")?;
         let Reply::Accepted {
             operation, result, ..
@@ -1620,6 +1622,8 @@ mod tests {
             pane: proof.pane,
             confirmed: false,
             created_at: 1000,
+            source: None,
+            turn_token: None,
         };
         let Reply::Result(saved) = apply(
             &mut db,

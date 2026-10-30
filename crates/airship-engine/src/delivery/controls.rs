@@ -20,6 +20,10 @@ pub struct Step {
     pub pane: String,
     pub confirmed: bool,
     pub created_at: u64,
+    #[serde(default)]
+    pub source: Option<Source>,
+    #[serde(default)]
+    pub turn_token: Option<String>,
 }
 pub enum Request {
     Find {
@@ -54,7 +58,7 @@ pub(super) fn apply(db: &mut Connection, request: Request, now: u64) -> Result<R
             fingerprint,
             choice,
         } => {
-            let payload:Option<String>=db.query_row("SELECT payload FROM delivery_controls WHERE unit=?1 AND launch=?2 AND session IS ?6 AND kind=?3 AND fingerprint=?4 AND (confirmed=0 OR choice IS ?5) ORDER BY confirmed,rowid DESC LIMIT 1",params![unit,launch,kind,fingerprint,choice.map(|choice|integer(choice as u64)).transpose()?,session],|row|row.get(0)).optional()?;
+            let payload:Option<String>=db.query_row("SELECT payload FROM delivery_controls WHERE unit=?1 AND launch=?2 AND session IS ?6 AND kind=?3 AND (kind='interrupt' OR fingerprint=?4) AND (confirmed=0 OR choice IS ?5) ORDER BY CASE WHEN kind='interrupt' THEN 1 ELSE confirmed END,rowid DESC LIMIT 1",params![unit,launch,kind,fingerprint,choice.map(|choice|integer(choice as u64)).transpose()?,session],|row|row.get(0)).optional()?;
             Ok(Reply::Result(
                 payload
                     .map(|payload| serde_json::from_str(&payload))

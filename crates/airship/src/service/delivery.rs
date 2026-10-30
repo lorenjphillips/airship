@@ -57,6 +57,18 @@ pub(super) async fn public_decision(
             value["asker"]["unit"] = json!(unit.name);
         }
         value["asker_live"] = json!(unit.is_some());
+    } else if let Asker::External {
+        via_unit: Some(id), ..
+    } = &decision.input.asker
+    {
+        if let Some(unit) = units::snapshot(service)
+            .await?
+            .units
+            .iter()
+            .find(|unit| unit.id == *id)
+        {
+            value["asker"]["via_unit"] = json!(unit.name);
+        }
     }
     Ok(value)
 }
@@ -1427,9 +1439,24 @@ async fn run_control(
     let adapter = adapter(service, &unit)?;
     let mut last: Option<controls::Step> = None;
     let started = tokio::time::Instant::now();
-    if !prior.is_null() {
-        let prior: controls::Step = serde_json::from_value(prior)
-            .map_err(|_| error("internal", "invalid control receipt"))?;
+    let prior: Option<controls::Step> = if prior.is_null() {
+        None
+    } else {
+        Some(
+            serde_json::from_value(prior)
+                .map_err(|_| error("internal", "invalid control receipt"))?,
+        )
+    };
+    let fresh_turn = if kind == "interrupt" {
+        if let Some(prior) = &prior {
+            new_interrupt_turn(service, &unit, prior).await?
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+    if let Some(prior) = prior.filter(|_| !fresh_turn) {
         let (_, frame, observed) = control_frame(service, &unit).await?;
         let closed = if kind == "dialog" {
             observed.blocked.is_none()
@@ -1538,10 +1565,17 @@ async fn run_control(
             }
         }
         let projection = observations::projection(service, &unit).await?;
+        let Reply::Result(turn_token) =
+            request(service, Request::TurnToken(unit.id.clone())).await?
+        else {
+            return Err(error("internal", "control turn token reply"));
+        };
         let step = controls::Step {
             id: String::new(),
             operation: operation.into(),
+            source: source(&projection),
             fence: projection.fence,
+            turn_token: turn_token.as_str().map(String::from),
             kind: kind.into(),
             fingerprint: fingerprint.into(),
             choice,
@@ -1726,7 +1760,27 @@ async fn interrupt_fingerprint(service: &Service, unit: &Unit) -> Result<String,
     .map_err(storage_error)
 }
 
-pub(super) fn failure_envelope(command: &str, host: &str, failure: ErrorRecord) -> Envelope {
+pub(super) fn failure_envelope(command: &str, host: &str, mut failure: ErrorRecord) -> Envelope {
+    if failure.hint.is_none() {
+        failure.hint = match failure.code.as_str() {
+            "dialog_closed" | "dialog_changed" => {
+                Some("Read the current dialog and use its current fingerprint.".into())
+            }
+            "dialog_unanswerable" => {
+                Some("Open Terminal and answer this unsupported dialog there.".into())
+            }
+            "dialog_unconfirmed" => {
+                Some("Check Terminal; the uncertain Enter will not be sent again.".into())
+            }
+            "interrupt_timeout" => {
+                Some("Check the current turn in Terminal before issuing another interrupt.".into())
+            }
+            code if code.starts_with("attachment") => {
+                Some("Correct the file path, type, range, or size, then reattach the file.".into())
+            }
+            _ => None,
+        };
+    }
     let data = if matches!(
         failure.code.as_str(),
         "not_answered" | "decision_delivery_unknown"
@@ -1762,4 +1816,45 @@ pub(super) async fn host_status(
         data["decisions"] = json!(attention);
     }
     Ok(data)
+}
+
+async fn new_interrupt_turn(
+    service: &Service,
+    unit: &Unit,
+    prior: &delivery::controls::Step,
+) -> Result<bool, ErrorRecord> {
+    let Reply::Result(token) = request(service, Request::TurnToken(unit.id.clone())).await? else {
+        return Err(error("internal", "interrupt turn token reply"));
+    };
+    if (prior.turn_token.is_some() || prior.source.is_some())
+        && prior.turn_token.as_deref() != token.as_str()
+        && token.is_string()
+    {
+        return Ok(true);
+    }
+    let projection = observations::projection(service, unit).await?;
+    let (Some(saved), Some(current), Some(session)) =
+        (&prior.source, source(&projection), unit.session_id.clone())
+    else {
+        return Ok(false);
+    };
+    if current.path != saved.path
+        || current.device != saved.device
+        || current.inode != saved.inode
+        || current.offset <= saved.offset
+    {
+        return Ok(false);
+    }
+    let adapter = adapter(service, unit)?;
+    let baseline = saved.clone();
+    let events = tokio::task::spawn_blocking(move || adapter.receipt_events(&baseline, &session))
+        .await
+        .map_err(|_| error("internal", "interrupt turn evidence reader failed"))?
+        .map_err(|_| error("not_running", "interrupt turn source unavailable"))?;
+    Ok(events.iter().any(|(source, event)| {
+        event.kind == "user"
+            && !event.truncated
+            && source.offset >= saved.offset
+            && event.ts > prior.created_at as f64
+    }))
 }
