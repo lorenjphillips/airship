@@ -217,7 +217,10 @@ fn emit_remote(host: &str, kind: &str, data: &Value) -> io::Result<()> {
     let mut event = json!({"type":kind,"host":host,"ts":service::now()});
     match kind {
         "host" => event["data"] = data.clone(),
-        "host_error" => event["error"] = data["error"].clone(),
+        "host_error" => {
+            event["error"] = data["error"].clone();
+            event["reachable"] = data["reachable"].clone();
+        }
         _ => {}
     }
     let line = EventLine {

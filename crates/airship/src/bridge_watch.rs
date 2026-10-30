@@ -47,7 +47,9 @@ pub(in crate::service) async fn watch(
         tasks.spawn(async move {
             let mut channel = None;
             let mut last = Value::Null;
-            let mut ticks = tokio::time::interval(Duration::from_secs_f64(interval));
+            let presentation = Duration::from_secs_f64(interval);
+            let mut next_presentation = tokio::time::Instant::now();
+            let mut ticks = tokio::time::interval(presentation.min(Duration::from_secs(20)));
             ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             let mut force = true;
             loop {
@@ -84,11 +86,12 @@ pub(in crate::service) async fn watch(
                         _ => Err(error("delegation_invalid", "invalid watch response")),
                     }
                 }.await;
+                let present = force || tokio::time::Instant::now() >= next_presentation;
                 let (kind, data) = match result {
                     Ok(envelope) if envelope.ok => {
                         let data = envelope.data["hosts"].as_array().and_then(|rows| rows.iter().find(|row| row["id"] == host)).cloned();
                         match data {
-                            Some(data) if force || data != last => { last = data.clone(); ("host",data) }
+                            Some(data) if force || data != last => { if present { last = data.clone(); } ("host",data) }
                             Some(_) => ("host_beat",Value::Null),
                             None => ("host_error",json!({"reachable":true,"error":error("delegation_invalid","status response omitted selected host")})),
                         }
@@ -99,9 +102,12 @@ pub(in crate::service) async fn watch(
                         ("host_error",json!({"reachable":false,"error":failure}))
                     }
                 };
-                if tx.send((host.clone(), kind, data)).await.is_err() { return; }
+                if present {
+                    if tx.send((host.clone(), kind, data)).await.is_err() { return; }
+                    next_presentation = tokio::time::Instant::now() + presentation;
+                }
                 if force { ticks.reset(); }
-                force = match race(refresh.changed(), ticks.tick()).await {
+                force = match race(refresh.changed(), race(ticks.tick(), tokio::time::sleep_until(next_presentation))).await {
                     Left(Ok(())) => true,
                     Left(Err(_)) => return,
                     Right(_) => false,

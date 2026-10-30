@@ -174,8 +174,9 @@ A delegated unit scope is checked against the destination's current immutable un
 shared dispatch. A name is resolved once and replaced with that ID; a missing, different or
 non-unit target refuses admission. A routed status watch is owned by the origin service: one
 long-lived authenticated channel per remote host carries freshly verified bounded status reads
-at the requested interval. Refresh triggers a new read on every host, stdin EOF has no effect,
-and every read revalidates the original caller, channel and pinned revision. Host errors preserve
+with presentation at the requested interval and control reads at most 20 seconds apart to keep
+an authenticated stream within its idle deadline. Refresh triggers a new read on every host,
+stdin EOF has no effect, and every read revalidates the original caller, channel and pinned revision. Host errors preserve
 their original code and do not overwrite the last successful host frame. Local subscription
 refresh and routed refresh use the same CLI input handling.
 
