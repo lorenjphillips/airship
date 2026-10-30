@@ -9,6 +9,7 @@ airship-engine = { path = "../airship-engine" }
 airship-protocol = { path = "../airship-protocol" }
 clap.workspace = true
 serde_json.workspace = true
+tokio = { version = "=1.54.1", default-features = false, features = ["rt-multi-thread", "net", "io-util", "sync", "time", "signal"] }
 
 [lints]
 workspace = true
