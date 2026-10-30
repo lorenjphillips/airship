@@ -429,11 +429,16 @@
       "id": "command:host ls",
       "kind": "command",
       "owner": "clients-release",
-      "wave": 4,
+      "wave": 2,
       "scenario": "CMD-host-ls-case-01",
       "expected": "List hosts (config only, no ssh).",
-      "status": "pending",
-      "evidence": [],
+      "status": "implemented",
+      "evidence": [
+        {
+          "commit": "51e34bdb2dcd211591b091570b85dca3da5d4ef6",
+          "check": "cargo xtask test-config"
+        }
+      ],
       "scenarios": [
         {
           "id": "CMD-host-ls-case-01",
@@ -617,12 +622,17 @@
     {
       "id": "command:config get",
       "kind": "command",
-      "owner": "service-storage",
-      "wave": 1,
+      "owner": "clients-release",
+      "wave": 2,
       "scenario": "CMD-config-get-case-01",
       "expected": "Read config (one key, or all).",
-      "status": "pending",
-      "evidence": [],
+      "status": "implemented",
+      "evidence": [
+        {
+          "commit": "51e34bdb2dcd211591b091570b85dca3da5d4ef6",
+          "check": "cargo xtask test-config"
+        }
+      ],
       "scenarios": [
         {
           "id": "CMD-config-get-case-01",
@@ -725,12 +735,17 @@
     {
       "id": "command:config validate",
       "kind": "command",
-      "owner": "service-storage",
-      "wave": 1,
+      "owner": "clients-release",
+      "wave": 2,
       "scenario": "CMD-config-validate-case-01",
       "expected": "Validate config.json.",
-      "status": "pending",
-      "evidence": [],
+      "status": "implemented",
+      "evidence": [
+        {
+          "commit": "51e34bdb2dcd211591b091570b85dca3da5d4ef6",
+          "check": "cargo xtask test-config"
+        }
+      ],
       "scenarios": [
         {
           "id": "CMD-config-validate-case-01",
@@ -5585,12 +5600,17 @@
     {
       "id": "argument:config get:resolved",
       "kind": "argument",
-      "owner": "service-storage",
-      "wave": 1,
+      "owner": "clients-release",
+      "wave": 2,
       "scenario": "ARG-config-get-resolved-case-01",
       "expected": "apply defaults and the --host overlay; parsing and the successful payload preserve the declared value, type and default.",
-      "status": "pending",
-      "evidence": [],
+      "status": "implemented",
+      "evidence": [
+        {
+          "commit": "51e34bdb2dcd211591b091570b85dca3da5d4ef6",
+          "check": "cargo xtask test-config"
+        }
+      ],
       "scenarios": [
         {
           "id": "ARG-config-get-resolved-case-01",
@@ -5612,12 +5632,17 @@
     {
       "id": "argument:config get:raw",
       "kind": "argument",
-      "owner": "service-storage",
-      "wave": 1,
+      "owner": "clients-release",
+      "wave": 2,
       "scenario": "ARG-config-get-raw-case-01",
       "expected": "the file as is (works even when it doesn't validate); parsing and the successful payload preserve the declared value, type and default.",
-      "status": "pending",
-      "evidence": [],
+      "status": "implemented",
+      "evidence": [
+        {
+          "commit": "51e34bdb2dcd211591b091570b85dca3da5d4ef6",
+          "check": "cargo xtask test-config"
+        }
+      ],
       "scenarios": [
         {
           "id": "ARG-config-get-raw-case-01",
@@ -31842,6 +31867,116 @@
           "id": "TRANSPORT-CORE-BOUNDS",
           "action": "Run idle_handshake_deadline_raw_json_and_eight_channel_bound with eight real authenticated in-process channels, a ninth channel, idle handshake and raw JSON input.",
           "expected": "The ninth channel is refused, an unauthorized idle handshake closes at two seconds, and raw JSON cannot acquire TLS channel authority."
+        }
+      ]
+    },
+    {
+      "id": "behavior:config-validation",
+      "kind": "behavior",
+      "owner": "clients-release",
+      "wave": 2,
+      "scenario": "CONFIG-NATIVE-VALIDATION",
+      "expected": "Validate native config types, ranges, version errors and preserved unknown settings.",
+      "status": "tested",
+      "evidence": [
+        {
+          "commit": "51e34bdb2dcd211591b091570b85dca3da5d4ef6",
+          "check": "cargo test -p airship-engine --lib config_validation_types_constraints_and_codes"
+        }
+      ],
+      "scenarios": [
+        {
+          "id": "CONFIG-NATIVE-VALIDATION",
+          "action": "Run config_validation_types_constraints_and_codes with synthetic inputs and AIRSHIP_TEST_NO_SERVICES=1.",
+          "expected": "Validate native config types, ranges, version errors and preserved unknown settings."
+        }
+      ]
+    },
+    {
+      "id": "behavior:model-context-resolution",
+      "kind": "behavior",
+      "owner": "clients-release",
+      "wave": 2,
+      "scenario": "CONFIG-NATIVE-RESOLUTION",
+      "expected": "Resolve model and context precedence, saved policies and destination tier defaults from synthetic inputs.",
+      "status": "tested",
+      "evidence": [
+        {
+          "commit": "51e34bdb2dcd211591b091570b85dca3da5d4ef6",
+          "check": "cargo test -p airship-engine --lib resolution_precedence_stickiness_and_move"
+        }
+      ],
+      "scenarios": [
+        {
+          "id": "CONFIG-NATIVE-RESOLUTION",
+          "action": "Run resolution_precedence_stickiness_and_move with synthetic inputs and AIRSHIP_TEST_NO_SERVICES=1.",
+          "expected": "Resolve model and context precedence, saved policies and destination tier defaults from synthetic inputs."
+        }
+      ]
+    },
+    {
+      "id": "behavior:permission-caller-refusal",
+      "kind": "behavior",
+      "owner": "clients-release",
+      "wave": 2,
+      "scenario": "CONFIG-NATIVE-PERMISSION-CALLER",
+      "expected": "Refuse verified unit callers before checking a permission confirmation, including dry runs.",
+      "status": "tested",
+      "evidence": [
+        {
+          "commit": "51e34bdb2dcd211591b091570b85dca3da5d4ef6",
+          "check": "cargo test -p airship-engine --lib verified_unit_is_refused_before_confirmation_and_dry_run"
+        }
+      ],
+      "scenarios": [
+        {
+          "id": "CONFIG-NATIVE-PERMISSION-CALLER",
+          "action": "Run verified_unit_is_refused_before_confirmation_and_dry_run with synthetic inputs and AIRSHIP_TEST_NO_SERVICES=1.",
+          "expected": "Refuse verified unit callers before checking a permission confirmation, including dry runs."
+        }
+      ]
+    },
+    {
+      "id": "behavior:host-document-digest",
+      "kind": "behavior",
+      "owner": "clients-release",
+      "wave": 2,
+      "scenario": "CONFIG-NATIVE-HOST-DIGEST",
+      "expected": "Round-trip a Unicode host document and reject edited content whose digest no longer matches.",
+      "status": "tested",
+      "evidence": [
+        {
+          "commit": "51e34bdb2dcd211591b091570b85dca3da5d4ef6",
+          "check": "cargo test -p airship-engine --lib generated_host_document_round_trips_and_detects_edits"
+        }
+      ],
+      "scenarios": [
+        {
+          "id": "CONFIG-NATIVE-HOST-DIGEST",
+          "action": "Run generated_host_document_round_trips_and_detects_edits with synthetic inputs and AIRSHIP_TEST_NO_SERVICES=1.",
+          "expected": "Round-trip a Unicode host document and reject edited content whose digest no longer matches."
+        }
+      ]
+    },
+    {
+      "id": "behavior:native-manager-test-refusal",
+      "kind": "behavior",
+      "owner": "clients-release",
+      "wave": 2,
+      "scenario": "INSTALL-NATIVE-MANAGER-REFUSAL",
+      "expected": "Refuse native registration, start, stop, removal and hosting requests in test mode before effects.",
+      "status": "tested",
+      "evidence": [
+        {
+          "commit": "51e34bdb2dcd211591b091570b85dca3da5d4ef6",
+          "check": "cargo test -p airship-engine --lib test_mode_refuses_all_native_mutations_before_runner_or_file_access"
+        }
+      ],
+      "scenarios": [
+        {
+          "id": "INSTALL-NATIVE-MANAGER-REFUSAL",
+          "action": "Run test_mode_refuses_all_native_mutations_before_runner_or_file_access with synthetic inputs and AIRSHIP_TEST_NO_SERVICES=1.",
+          "expected": "Refuse native registration, start, stop, removal and hosting requests in test mode before effects."
         }
       ]
     }

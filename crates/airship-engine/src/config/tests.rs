@@ -16,8 +16,9 @@ fn generated_host_document_round_trips_and_detects_edits() -> Result<(), Box<dyn
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect::<String>();
-    let home = Home(std::env::temp_dir().join(format!("airship-config-{suffix}")));
-    std::fs::create_dir(&home.0)?;
+    let path = std::env::temp_dir().join(format!("airship-config-{suffix}"));
+    std::fs::create_dir(&path)?;
+    let home = Home(path);
     let document = document(
         json!({"self":"box-a","hosts":{"box-a":{},"box-b":{"label":"Synthetic é \u{1f680}","models":{"claude":{"lane":{"model":"synthetic-choice"}}}}}}),
     );
