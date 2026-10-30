@@ -579,7 +579,10 @@ fn resolve(
         window_source: Some(resolution.window_source),
         model_source: Some(resolution.saved.model_source),
         effort_source: Some(resolution.saved.effort_source),
-        runtime_capabilities: BTreeSet::new(),
+        runtime_capabilities: runtimes
+            .get(&runtime)
+            .map(|runtime| runtime.capabilities())
+            .unwrap_or_default(),
     };
     let entropy = launch_id()?;
     let mut bytes = [0; 16];
@@ -1073,6 +1076,11 @@ pub async fn dispatch(
         saved.permissions = mode.into();
         saved.launch.permission = mode.into();
         saved.launch.prompt = None;
+        saved.inputs.runtime_capabilities = context
+            .runtimes
+            .get(&saved.runtime)
+            .map(|runtime| runtime.capabilities())
+            .unwrap_or_default();
         spec = Some(saved);
     }
     caller
@@ -1416,6 +1424,9 @@ pub(super) struct ConfiguredRuntime {
     pub(super) limits: Value,
 }
 impl airship_engine::runtimes::RuntimeRead for ConfiguredRuntime {
+    fn capabilities(&self) -> BTreeSet<String> {
+        self.runtime.capabilities()
+    }
     fn read_adapter(&self) -> airship_engine::runtimes::ReadAdapter {
         self.runtime.read_adapter()
     }

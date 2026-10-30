@@ -77,6 +77,16 @@ fn json_spaced(value: &Value) -> String {
 }
 
 impl super::RuntimeRead for Claude {
+    fn capabilities(&self) -> std::collections::BTreeSet<String> {
+        [
+            ("permission_modes", self.capabilities.permission_modes),
+            ("permission_prompts", self.capabilities.permission_prompts),
+        ]
+        .into_iter()
+        .filter(|(_, supported)| *supported)
+        .map(|(name, _)| name.to_owned())
+        .collect()
+    }
     fn read_adapter(&self) -> super::ReadAdapter {
         super::ReadAdapter::Claude
     }

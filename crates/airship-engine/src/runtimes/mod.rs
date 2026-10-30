@@ -168,6 +168,9 @@ pub trait Runtime: RuntimeRead {
 
 pub trait RuntimeRead {
     fn read_adapter(&self) -> ReadAdapter;
+    fn capabilities(&self) -> std::collections::BTreeSet<String> {
+        std::collections::BTreeSet::new()
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -449,7 +452,22 @@ impl ReadAdapter {
                 Ok(plan)
             }
             Self::Codex => {
+                let capabilities = limits["runtime_capabilities"].as_array();
+                let has = |name: &str| {
+                    capabilities.is_some_and(|values| {
+                        values.iter().any(|value| value.as_str() == Some(name))
+                    })
+                };
                 let adapter = codex::Codex {
+                    capabilities: codex::Capabilities {
+                        approve_for_me: has("approve_for_me"),
+                        trust_override: has("trust_override"),
+                    },
+                    effort_source: if limits["effort_source"] == "explicit" {
+                        codex::EffortSource::Explicit
+                    } else {
+                        codex::EffortSource::Derived
+                    },
                     context: codex::launch::Context {
                         limit: limits["ctx_limit"].as_u64(),
                         window: limits["ctx_window"].as_u64(),

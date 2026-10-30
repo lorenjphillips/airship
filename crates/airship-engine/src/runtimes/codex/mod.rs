@@ -269,6 +269,16 @@ fn timestamp_opt(value: &Value) -> Option<f64> {
 }
 
 impl super::RuntimeRead for Codex {
+    fn capabilities(&self) -> std::collections::BTreeSet<String> {
+        [
+            ("approve_for_me", self.capabilities.approve_for_me),
+            ("trust_override", self.capabilities.trust_override),
+        ]
+        .into_iter()
+        .filter(|(_, supported)| *supported)
+        .map(|(name, _)| name.to_owned())
+        .collect()
+    }
     fn read_adapter(&self) -> super::ReadAdapter {
         super::ReadAdapter::Codex
     }

@@ -269,6 +269,11 @@ pub async fn apply(service: &Service, unit: &Unit) -> Result<(), ErrorRecord> {
                 .as_str()
                 .unwrap_or("ask");
             if let Some(spec) = begin.spec.as_mut() {
+                spec.inputs.runtime_capabilities = context
+                    .runtimes
+                    .get(&spec.runtime)
+                    .map(|runtime| runtime.capabilities())
+                    .unwrap_or_default();
                 let requested = spec.permission_override.as_deref().unwrap_or(host_mode);
                 let mode = if super::super::units::rank(requested)
                     .zip(super::super::units::rank(host_mode))
