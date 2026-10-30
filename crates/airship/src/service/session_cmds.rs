@@ -278,7 +278,7 @@ pub async fn dispatch(
                 }
                 json!({"unit":engine_units::public_unit(&renamed)})
             } else {
-                server(service, original)
+                server(service, &original)
                     .await?
                     .on_blocking_pool({
                         let original = original.clone();
