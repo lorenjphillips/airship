@@ -43,6 +43,7 @@ impl Fixture {
                 bytes: b"{}".to_vec(),
                 executable: false,
             }],
+            terminfo: Vec::new(),
             user_home: self.root.clone(),
             executable: "/fixture/bin/airship".into(),
             dry_run: false,
@@ -108,7 +109,7 @@ fn dry_run_lists_outside_files_without_bootstrapping() -> TestResult {
             .as_array()
             .ok_or("no files")?
             .len(),
-        2
+        4
     );
     assert!(!home.exists());
     let writer = fixture.writer()?;
@@ -149,5 +150,41 @@ fn native_registration_and_unit_requests_fail_before_publication() -> TestResult
     request.authorization.inspect = InspectionScope::Unit("box-a:unit".into());
     assert!(writer.submit_blocking(DbRequest::Install(request)).is_err());
     assert!(!fixture.paths.home().join("config.json").exists());
+    Ok(())
+}
+
+#[test]
+fn terminfo_preserves_unowned_and_edited_entries() -> TestResult {
+    let fixture = Fixture::new()?;
+    let writer = fixture.writer()?;
+    let path = fixture.root.join(".terminfo/x/xterm-ghostty");
+    fs::create_dir_all(path.parent().ok_or("parent")?)?;
+    fs::write(&path, b"unrelated")?;
+    let mut request = fixture.request();
+    request.terminfo.push(Resource {
+        path: "x/xterm-ghostty".into(),
+        bytes: b"compiled".to_vec(),
+        executable: false,
+    });
+    apply(&writer, request)?;
+    assert_eq!(fs::read(&path)?, b"unrelated");
+    fs::remove_file(&path)?;
+    let mut request = fixture.request();
+    request.terminfo.push(Resource {
+        path: "x/xterm-ghostty".into(),
+        bytes: b"compiled".to_vec(),
+        executable: false,
+    });
+    apply(&writer, request)?;
+    assert_eq!(fs::read(&path)?, b"compiled");
+    fs::write(&path, b"edited")?;
+    let mut request = fixture.request();
+    request.terminfo.push(Resource {
+        path: "x/xterm-ghostty".into(),
+        bytes: b"new".to_vec(),
+        executable: false,
+    });
+    apply(&writer, request)?;
+    assert_eq!(fs::read(path)?, b"edited");
     Ok(())
 }

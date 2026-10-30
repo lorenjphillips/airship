@@ -55,6 +55,7 @@ fn user_home() -> Result<PathBuf, ErrorRecord> {
 fn request(
     invocation: &Invocation,
     authorization: Authorization,
+    home: &Path,
 ) -> Result<install::Request, ErrorRecord> {
     Ok(install::Request {
         authorization,
@@ -67,6 +68,11 @@ fn request(
                 executable: r.executable,
             })
             .collect(),
+        terminfo: if invocation.options.get("dry_run") == Some(&json!(true)) {
+            Vec::new()
+        } else {
+            install::terminfo::compile(home)
+        },
         user_home: user_home()?,
         executable: std::env::current_exe().map_err(|e| error("internal", e.to_string()))?,
         dry_run: invocation.options.get("dry_run") == Some(&json!(true)),
@@ -87,6 +93,7 @@ pub(super) async fn dispatch(
         Authorization::for_caller(caller, false, None)
             .map_err(storage_error)?
             .at_policy(framework::policy(service).await?),
+        &service.home,
     )?;
     let reply = service
         .writer
@@ -148,6 +155,7 @@ pub fn bootstrap(home: &Path, invocation: &Invocation) -> Result<Value, ErrorRec
             Authorization::for_caller(&caller, false, None)
                 .map_err(storage_error)?
                 .at_policy(policy),
+            paths.home(),
         )?))
         .map_err(storage_error)?;
     let data = match reply {

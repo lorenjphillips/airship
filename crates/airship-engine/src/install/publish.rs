@@ -182,6 +182,34 @@ pub(crate) fn apply(
         scheduler,
         outside: saved.map_or_else(Vec::new, |s| s.outside),
     };
+    for resource in request.terminfo {
+        if !["x/xterm-ghostty", "78/xterm-ghostty"].contains(&resource.path.as_str())
+            || resource.bytes.len() > 65536
+        {
+            return Err(storage::Error::InvalidRequest("terminfo_resource"));
+        }
+        let path = request.user_home.join(".terminfo").join(&resource.path);
+        let before = source(&path, fs::metadata(paths.home())?.uid())?;
+        let previous: Option<String> = connection.query_row("SELECT digest FROM install_effects WHERE path=?1 AND kind='terminfo' AND phase='applied'", [path.to_string_lossy().as_ref()], |r| r.get(0)).optional()?;
+        if before
+            .as_ref()
+            .is_some_and(|bytes| previous.as_deref() != Some(hash(bytes).as_str()))
+        {
+            continue;
+        }
+        state.outside.retain(|r| r.path != path);
+        state.outside.push(Registration {
+            path: path.clone(),
+            digest: manager::digest(&resource.bytes),
+            label: "terminfo".into(),
+        });
+        files.push(File {
+            path,
+            bytes: resource.bytes,
+            mode: 0o600,
+            kind: "terminfo",
+        });
+    }
     if scheduler {
         let backend = if cfg!(target_os = "macos") {
             manager::Backend::Launchd

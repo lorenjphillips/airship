@@ -1,5 +1,6 @@
 pub mod manager;
 mod publish;
+pub mod terminfo;
 
 use crate::{
     config::{
@@ -42,6 +43,7 @@ pub struct Request {
     pub authorization: Authorization,
     pub options: Options,
     pub resources: Vec<Resource>,
+    pub terminfo: Vec<Resource>,
     pub user_home: PathBuf,
     pub executable: PathBuf,
     pub dry_run: bool,
@@ -53,6 +55,7 @@ impl Request {
             + self
                 .resources
                 .iter()
+                .chain(self.terminfo.iter())
                 .map(|r| r.path.len() + r.bytes.len())
                 .sum::<usize>();
         if size > 4 * 1024 * 1024 {
@@ -165,7 +168,7 @@ pub fn preview(
     let scheduler = options
         .scheduler
         .unwrap_or(saved.is_none_or(|s| s.scheduler));
-    let outside = if scheduler {
+    let mut outside = if scheduler {
         definitions(user_home)
             .into_iter()
             .map(|(path, _)| path)
@@ -173,6 +176,10 @@ pub fn preview(
     } else {
         Vec::new()
     };
+    outside.extend([
+        user_home.join(".terminfo/x/xterm-ghostty"),
+        user_home.join(".terminfo/78/xterm-ghostty"),
+    ]);
     Ok(
         json!({"dry_run":true,"host":host,"scheduler":scheduler,"files_outside_home":outside,"terminfo":{"optional":true,"directory":user_home.join(".terminfo")}}),
     )
