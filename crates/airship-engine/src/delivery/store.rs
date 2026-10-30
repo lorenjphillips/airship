@@ -114,7 +114,7 @@ fn pending(db: &Connection, unit: &str) -> Result<Vec<Decision>> {
         {
             continue;
         }
-        let armed: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM delivery_jobs j JOIN operations o ON o.id=j.operation JOIN meta m ON m.singleton=1 WHERE ((json_extract(j.action,'$.action')='answer' AND json_extract(j.action,'$.id')=?1) OR EXISTS(SELECT 1 FROM json_each(o.result,'$.answered') a WHERE json_extract(a.value,'$.decision.id')=?1)) AND armed=1 AND o.policy_revision=m.policy_revision)",[&decision.id],|row|row.get(0))?;
+        let armed: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM delivery_jobs j JOIN operations o ON o.id=j.operation JOIN meta m ON m.singleton=1 WHERE ((json_extract(j.action,'$.action')='answer' AND json_extract(j.action,'$.id')=?1) OR EXISTS(SELECT 1 FROM json_each(o.result,'$.answered') a WHERE CASE a.type WHEN 'text' THEN a.value WHEN 'object' THEN json_extract(a.value,'$.decision.id') END=?1)) AND armed=1 AND o.policy_revision=m.policy_revision)",[&decision.id],|row|row.get(0))?;
         if armed {
             result.push(decision);
         }
@@ -303,7 +303,7 @@ fn mutation(db: &mut Connection, mutation: Mutation, now: u64) -> Result<Reply> 
                 return Err(Error::InvalidRequest("answer selection"));
             }
             let answer = if let Some(text) = text {
-                text.trim_end().to_owned()
+                text.clone()
             } else if *accept {
                 saved.input.recommendation.clone()
             } else {
@@ -330,7 +330,13 @@ fn mutation(db: &mut Connection, mutation: Mutation, now: u64) -> Result<Reply> 
             operator(&authorization)?;
             let mut answered = Vec::new();
             let mut skipped = Vec::new();
-            for saved in decisions(&tx)? {
+            let current = decisions(&tx)?;
+            for id in ids {
+                if !current.iter().any(|saved| saved.id == *id) {
+                    skipped.push(json!({"id":id,"reason":"decision_not_found"}));
+                }
+            }
+            for saved in current {
                 let key = match &saved.input.asker {
                     crate::decisions::Asker::Unit { unit } => unit.as_str(),
                     crate::decisions::Asker::External { label, .. } => label.as_str(),
@@ -342,12 +348,14 @@ fn mutation(db: &mut Connection, mutation: Mutation, now: u64) -> Result<Reply> 
                     continue;
                 }
                 if saved.status != "open" {
-                    skipped.push(json!({"id":saved.id,"reason":saved.status}));
+                    if !ids.is_empty() {
+                        skipped.push(json!({"id":saved.id,"reason":saved.status}));
+                    }
                     continue;
                 }
                 tx.execute("UPDATE decisions SET status='answered',answer=recommendation,answered_at=?1,answered_by='operator',updated_at=?1,revision=revision+1 WHERE id=?2",params![integer(now)?,saved.id])?;
                 event(&tx, "decision.answered", &saved.id, saved.revision + 1, now)?;
-                answered.push(json!({"decision":decision_public(&decision(&tx,&saved.id)?,now,None),"delivery":if saved.delivery=="poll"{"poll"}else{"queued"}}));
+                answered.push(saved.id);
             }
             json!({"answered":answered,"skipped":skipped})
         }
@@ -452,7 +460,10 @@ fn intent(db: &mut Connection, intent: Intent, now: u64) -> Result<Reply> {
     }
     let observation:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM runtime_observations WHERE unit=?1 AND launch=?2 AND session=?3 AND revision=?4 AND json_extract(data,'$.complete')=1 AND coalesce(json_extract(data,'$.continuation'),0)<>1 AND coalesce(json_extract(data,'$.reconciliation'),0)<>1)",params![fence.unit,fence.launch,fence.session,integer(fence.revision)?],|row|row.get(0))?;
     if !observation {
-        return Ok(Reply::Attempt(None));
+        let current: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM runtime_observations WHERE unit=?1 AND launch=?2 AND session=?3 AND revision=?4)", params![fence.unit,fence.launch,fence.session,integer(fence.revision)?], |row| row.get(0))?;
+        if !current || !matches!(intent.channel.as_str(), "Stop" | "SessionStart") {
+            return Ok(Reply::Attempt(None));
+        }
     }
     let floor: u64 = tx.query_row(
         "SELECT clock_floor FROM meta WHERE singleton=1",
@@ -679,7 +690,7 @@ fn confirm(db: &mut Connection, evidence: Evidence, now: u64) -> Result<Reply> {
             save_queue(&tx, &mut queue, now)?;
         }
     }
-    if !attempt.attachments.is_empty() {
+    if !attempt.attachments.is_empty() && source && !evidence.native_id.is_empty() {
         tx.execute(
             "INSERT INTO delivery_receipts VALUES(?1,?2,?3,?4,?5)",
             params![
@@ -694,7 +705,7 @@ fn confirm(db: &mut Connection, evidence: Evidence, now: u64) -> Result<Reply> {
                 integer(now)?
             ],
         )?;
-        tx.execute("DELETE FROM delivery_receipts WHERE rowid NOT IN (SELECT rowid FROM delivery_receipts ORDER BY rowid DESC LIMIT 200)",[])?;
+        tx.execute("DELETE FROM delivery_receipts WHERE unit=?1 AND session=?2 AND rowid NOT IN (SELECT rowid FROM delivery_receipts WHERE unit=?1 AND session=?2 ORDER BY rowid DESC LIMIT 200)",params![attempt.fence.unit,attempt.fence.session])?;
     }
     event(&tx, "delivery.confirmed", &attempt.id, 2, now)?;
     tx.commit()?;
@@ -1418,8 +1429,69 @@ mod tests {
             return Err(Error::NotFound);
         };
         assert_eq!(result["answered"].as_array().map(Vec::len), Some(1));
-        assert_eq!(result["skipped"].as_array().map(Vec::len), Some(2));
+        assert_eq!(result["answered"], json!(["d-open"]));
+        assert_eq!(result["skipped"], json!([]));
         assert_eq!(decision(&db, "d-z-first")?.status, "delivery_unknown");
+        Ok(())
+    }
+    #[test]
+    fn answer_text_preserves_trailing_whitespace_and_batch_arms_relay() -> Result<()> {
+        let mut db = database()?;
+        insert_decision(&db, "d-exact")?;
+        let Reply::Accepted { operation, .. } = mutate(
+            &mut db,
+            Action::Answer {
+                id: "d-exact".into(),
+                text: Some("line\n\n \t".into()),
+                accept: false,
+                choose: None,
+            },
+            false,
+        )?
+        else {
+            return Err(Error::NotFound);
+        };
+        apply(&mut db, Request::Arm(operation), 1000)?;
+        let attempt = begin(&mut db, None, "Stop")?.ok_or(Error::NotFound)?;
+        assert!(attempt.text.ends_with("line\n\n \t"));
+        insert_decision(&db, "d-batch")?;
+        let Reply::Accepted {
+            operation, result, ..
+        } = mutate(
+            &mut db,
+            Action::AnswerBatch {
+                ids: vec!["d-batch".into(), "d-missing".into(), "d-exact".into()],
+                asker: None,
+            },
+            false,
+        )?
+        else {
+            return Err(Error::NotFound);
+        };
+        assert_eq!(result["answered"], json!(["d-batch"]));
+        assert_eq!(result["skipped"].as_array().map(Vec::len), Some(2));
+        assert!(begin(&mut db, None, "SessionStart")?.is_none());
+        apply(&mut db, Request::Arm(operation), 1000)?;
+        assert_eq!(
+            begin(&mut db, None, "SessionStart")?
+                .ok_or(Error::NotFound)?
+                .decisions,
+            vec!["d-batch"]
+        );
+        Ok(())
+    }
+    #[test]
+    fn verified_hook_channels_can_relay_before_transcript_projection_completes() -> Result<()> {
+        let mut db = database()?;
+        insert_decision(&db, "d-hook")?;
+        answer(&mut db, "d-hook")?;
+        db.execute(
+            "UPDATE runtime_observations SET data='{\"complete\":false}'",
+            [],
+        )?;
+        assert!(begin(&mut db, None, "terminal")?.is_none());
+        assert!(begin(&mut db, None, "SessionStart")?.is_some());
+        assert!(begin(&mut db, None, "Stop")?.is_none());
         Ok(())
     }
 }

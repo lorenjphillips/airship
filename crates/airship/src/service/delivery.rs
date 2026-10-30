@@ -253,20 +253,26 @@ pub async fn dispatch(
                 .find(|decision| decision.id == id)
                 .ok_or_else(|| error("decision_not_found", "decision unavailable"))?;
             if waiting && decision.status == "delivery_unknown" {
-                return Err(error(
+                let mut failure = error(
                     "decision_delivery_unknown",
                     "Check Terminal, then explicitly resolve the decision",
-                ));
+                );
+                failure.details = json!({"decision":public_decision(service, &decision).await?});
+                failure.hint = Some(
+                    "Check Terminal, then explicitly resolve the decision with --operator".into(),
+                );
+                return Err(failure);
             }
             if !waiting || decision.status == "answered" || decision.status == "resolved" {
-                let value = if decision.delivery == "poll" && decision.status == "answered" {
-                    match request(service, Request::Poll(id.into())).await? {
-                        Reply::Result(value) => value,
-                        _ => return Err(error("internal", "poll reply")),
-                    }
-                } else {
-                    public_decision(service, &decision).await?
-                };
+                let value =
+                    if !dry_run && decision.delivery == "poll" && decision.status == "answered" {
+                        match request(service, Request::Poll(id.into())).await? {
+                            Reply::Result(value) => value,
+                            _ => return Err(error("internal", "poll reply")),
+                        }
+                    } else {
+                        public_decision(service, &decision).await?
+                    };
                 return Ok((json!({"decision":value}), None));
             }
             if tokio::time::Instant::now() >= until {
@@ -276,7 +282,9 @@ pub async fn dispatch(
             }
             tokio::time::sleep(Duration::from_millis(250)).await;
             revalidate(service, caller).await?;
-            reconcile_all(service).await?;
+            if !dry_run {
+                reconcile_all(service).await?;
+            }
         }
     }
     if invocation.command == CommandId::Transcript {
@@ -374,7 +382,18 @@ pub async fn dispatch(
             .ok_or_else(|| error("unit_not_found", "target unavailable"))?;
         let (_, frame, mut observed) = control_frame(service, unit).await?;
         adapter(service, unit)?.delivery_screen(&frame, &mut observed, now() as i64);
-        return Ok((json!({"unit":unit.name,"blocked":observed.blocked}), None));
+        let tail: String = frame
+            .chars()
+            .rev()
+            .take(4000)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        return Ok((
+            json!({"unit":unit.name,"blocked":observed.blocked,"screen_tail":tail}),
+            None,
+        ));
     }
     let action = match invocation.command {
         CommandId::Send => {
@@ -761,7 +780,7 @@ pub async fn run_job(service: &Service, operation: &str) -> Result<Value, ErrorR
                 .map(|items| {
                     items
                         .iter()
-                        .filter_map(|item| item["decision"]["id"].as_str().map(String::from))
+                        .filter_map(|item| item.as_str().map(String::from))
                         .collect()
                 })
                 .unwrap_or_default();
@@ -775,7 +794,6 @@ pub async fn run_job(service: &Service, operation: &str) -> Result<Value, ErrorR
             }
             loop {
                 let current = decisions(service).await?;
-                let mut answered = Vec::new();
                 let mut waiting = false;
                 for saved in current
                     .iter()
@@ -783,9 +801,8 @@ pub async fn run_job(service: &Service, operation: &str) -> Result<Value, ErrorR
                 {
                     waiting |= saved.status == "delivery_unknown"
                         && saved.updated_at.saturating_add(10) > now();
-                    answered.push(json!({"decision":public_decision(service,saved).await?,"delivery":if saved.delivery=="poll"{"poll"}else if saved.delivered{"sent"}else if saved.status=="delivery_unknown"{"unconfirmed"}else{"queued"}}));
                 }
-                result["answered"] = json!(answered);
+
                 if !waiting || started.elapsed() >= Duration::from_secs(10) {
                     break;
                 }
