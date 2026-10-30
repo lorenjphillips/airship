@@ -104,7 +104,7 @@ pub fn run_suite() -> io::Result<()> {
         airship.is_file() && fake.is_file() && tmux.is_file(),
         "build delivery fixture binaries before test-delivery",
     )?;
-    let mut fixture = Fixture::new(&[
+    let executables = vec![
         airship.clone(),
         fake.clone(),
         tmux.clone(),
@@ -113,7 +113,16 @@ pub fn run_suite() -> io::Result<()> {
         "/usr/bin/env".into(),
         "/bin/cat".into(),
         "/bin/sleep".into(),
-    ])?;
+    ];
+    #[cfg(target_os = "macos")]
+    let executables = executables
+        .into_iter()
+        .chain([
+            PathBuf::from("/usr/sbin/sysctl"),
+            PathBuf::from("/usr/bin/memory_pressure"),
+        ])
+        .collect::<Vec<_>>();
+    let mut fixture = Fixture::new(&executables)?;
     let shim = fixture.root().join("bin/claude");
     fs::write(
         &shim,

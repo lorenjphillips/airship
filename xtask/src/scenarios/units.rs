@@ -225,7 +225,11 @@ pub fn run_suite() -> io::Result<()> {
     #[cfg(target_os = "macos")]
     let executables = executables
         .into_iter()
-        .chain([PathBuf::from("/usr/sbin/lsof")])
+        .chain([
+            PathBuf::from("/usr/sbin/lsof"),
+            PathBuf::from("/usr/sbin/sysctl"),
+            PathBuf::from("/usr/bin/memory_pressure"),
+        ])
         .collect::<Vec<_>>();
     let mut fixture = Fixture::new(&executables)?;
     callbacks::prepare(fixture.root(), &fixture.root().join("home/.airship"), &exe)?;

@@ -65,7 +65,11 @@ pub fn run() -> io::Result<()> {
         "/bin/cat".into(),
     ];
     #[cfg(target_os = "macos")]
-    tools.push("/usr/sbin/lsof".into());
+    tools.extend([
+        "/usr/sbin/lsof".into(),
+        "/usr/sbin/sysctl".into(),
+        "/usr/bin/memory_pressure".into(),
+    ]);
     let mut fixture = Fixture::new(&tools)?;
     #[cfg(target_os = "macos")]
     {

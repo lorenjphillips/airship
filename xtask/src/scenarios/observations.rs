@@ -75,6 +75,8 @@ pub fn run_suite() -> io::Result<()> {
         "/usr/sbin/lsof".into(),
         "/bin/sleep".into(),
         "/usr/bin/sqlite3".into(),
+        "/usr/sbin/sysctl".into(),
+        "/usr/bin/memory_pressure".into(),
     ])?;
     for (name, body) in [
         (
