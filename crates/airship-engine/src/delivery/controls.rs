@@ -63,6 +63,7 @@ pub(super) fn apply(db: &mut Connection, request: Request, now: u64) -> Result<R
         Request::Intent(mut step) => {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let fence = &step.fence;
+            crate::units::move_hooks::require_input_available(&tx, &fence.unit)?;
             let valid:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM units WHERE id=?1 AND launch_id=?2 AND session_id=?3 AND revision=?4 AND closed IS NULL AND phase='live')",params![fence.unit,fence.launch,fence.session,integer(fence.unit_revision)?],|row|row.get(0))?;
             let authorized:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM operations o JOIN delivery_jobs j ON j.operation=o.id JOIN meta m ON m.singleton=1 WHERE o.id=?1 AND j.armed=1 AND o.policy_revision=m.policy_revision)",[&step.operation],|row|row.get(0))?;
             if !valid

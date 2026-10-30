@@ -222,3 +222,23 @@ pub fn input_authorized(
     }
     Ok(())
 }
+
+pub fn require_input_available(connection: &Connection, unit: &str) -> Result<()> {
+    if lease(connection, unit)?.is_some() {
+        return Err(Error::DeliveryCode("unit_moving"));
+    }
+    Ok(())
+}
+
+pub async fn moving(writer: &crate::storage::Writer, unit: &str) -> Result<bool> {
+    let crate::moves::Reply::Records(records) =
+        crate::moves::request(writer, crate::moves::Request::List { active_only: true }).await?
+    else {
+        return Err(Error::Closed);
+    };
+    Ok(records.iter().any(|record| {
+        record.binding.unit == unit
+            && record.role == crate::moves::Role::Source
+            && !record.state.terminal()
+    }))
+}

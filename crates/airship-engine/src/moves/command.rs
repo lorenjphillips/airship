@@ -57,6 +57,7 @@ pub(crate) fn run(
         let mut errors = Vec::new();
         let until = Instant::now() + timeout;
         loop {
+            let status = child.try_wait()?;
             let mut buffer = [0; 8192];
             for (stream, bytes) in [
                 (&mut stdout as &mut dyn Read, &mut output),
@@ -76,7 +77,7 @@ pub(crate) fn run(
                     }
                 }
             }
-            if let Some(status) = child.try_wait()? {
+            if let Some(status) = status {
                 return Ok(Output {
                     status,
                     stdout: output,

@@ -95,6 +95,7 @@ fn authorize(
     unit: &str,
     launch: &str,
 ) -> Result<()> {
+    super::move_hooks::require_available(connection, unit)?;
     let policy: u64 = connection.query_row(
         "SELECT policy_revision FROM meta WHERE singleton=1",
         [],

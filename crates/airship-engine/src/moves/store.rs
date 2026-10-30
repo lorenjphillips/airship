@@ -808,7 +808,10 @@ pub(crate) fn apply(connection: &mut Connection, request: Request, wall: u64) ->
                         return Err(Error::IdempotencyConflict("move_authority"));
                     }
                     transition(&transaction, &mut record, &completed)?;
-                } else if outcome == Outcome::Failed {
+                    record.failed_phase = None;
+                    record.error = None;
+                    record.hint = None;
+                } else if outcome == Outcome::Failed || outcome == Outcome::Unknown {
                     record.failed_phase = Some(key.phase);
                     record.error = failure.clone();
                     record.hint = Some(format!("airship move resume {}", key.move_id));

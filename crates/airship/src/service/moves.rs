@@ -467,7 +467,9 @@ async fn native(
                 .map_err(adapter_error)?;
         }
         let reference = runtime.session_ref(&input).map_err(adapter_error)?;
-        let ready = adapter.interrupt_complete(&frame);
+        let ready = adapter
+            .move_ready(&input)
+            .map_err(|failure| error("not_ready", failure.message))?;
         let identity = format!(
             "{}-{}-{}",
             root.boot_id,
@@ -497,6 +499,44 @@ async fn effect(
         Phase::Quiesce | Phase::Fence | Phase::Finalize => Ok(step.evidence.clone()),
         Phase::Freeze => {
             let saved = unit(service, &source.binding.unit).await?;
+            if !replay && source.spec["request"]["arguments"]["when"] == "now" {
+                let (_, _, ready) = native(service, &saved, false).await?;
+                if !ready {
+                    let runtime = context
+                        .runtimes
+                        .get(&saved.spec.runtime)
+                        .ok_or_else(|| {
+                            error("runtime_not_installed", "runtime adapter unavailable")
+                        })?
+                        .clone();
+                    let root = units::snapshot(service)
+                        .await?
+                        .launches
+                        .into_iter()
+                        .find(|launch| launch.id == saved.launch_id)
+                        .and_then(|launch| launch.root)
+                        .ok_or_else(|| {
+                            error("preflight_failed", "interrupt launch proof missing")
+                        })?;
+                    let server = context.launcher.server.clone();
+                    let saved = saved.clone();
+                    tokio::task::spawn_blocking(move || {
+                        let pane = server
+                            .own(
+                                saved.pane.as_deref().ok_or_else(|| {
+                                    error("preflight_failed", "interrupt pane missing")
+                                })?,
+                                &saved.name,
+                                &saved.launch_id,
+                                root.managed().map_err(storage_error)?.process,
+                            )
+                            .map_err(|failure| error("preflight_failed", failure.to_string()))?;
+                        runtime.interrupt(&server, &pane).map_err(adapter_error)
+                    })
+                    .await
+                    .map_err(|failure| error("internal", failure.to_string()))??;
+                }
+            }
             let reference: moves::session::SessionRef =
                 serde_json::from_value(source.spec["session_ref"].clone())
                     .map_err(|failure| error("internal", failure.to_string()))?;

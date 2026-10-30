@@ -629,7 +629,10 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
             let saved=units(&transaction)?.into_iter().find(|row|row.id==unit && row.launch_id==launch && row.revision==revision && row.session_id==expected && row.spec.runtime==runtime && row.pane.as_deref()==Some(pane.as_str()) && row.phase=="live" && row.closed.is_none()).ok_or(Error::RevisionChanged)?;
             let valid = match &evidence {
                 SessionEvidence::StartingTranscript {path,..} => expected.is_none() && !path.is_empty() && path.len()<=4096,
-                SessionEvidence::ClearingHook => expected.is_some() && expected.as_deref()!=Some(session.as_str()),
+                SessionEvidence::ClearingHook => {
+                    super::move_hooks::require_available(&transaction, &unit)?;
+                    expected.is_some() && expected.as_deref()!=Some(session.as_str())
+                },
             };
             if !valid || session.is_empty() || session.len()>256 || session.contains(['/', '\\', '\0']) || session=="." || session==".." {return Err(Error::InvalidRequest("session_binding"));}
             let current=storage::load_launch_roots(&transaction)?.into_iter().find(|current|current.launch_id==launch && current.unit_id==unit).ok_or(Error::RevisionChanged)?;

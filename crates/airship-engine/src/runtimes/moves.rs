@@ -6,6 +6,16 @@ use std::path::{Path, PathBuf};
 type Result<T> = std::result::Result<T, AdapterError>;
 
 impl ReadAdapter {
+    pub fn move_ready(self, input: &ReadInput<'_>) -> Result<bool> {
+        let blocked = match self {
+            Self::Claude => super::claude::screen::detect(input.frame, input.now),
+            Self::Codex => super::codex::screen::detect(input.frame, input.now),
+        };
+        if blocked.is_some() {
+            return Err(error("move waits for the runtime dialog to close"));
+        }
+        Ok(self.interrupt_complete(input.frame))
+    }
     pub fn session_ref(self, input: &ReadInput<'_>) -> Result<SessionRef> {
         let config = input.config.canonicalize().map_err(error)?;
         let id = input

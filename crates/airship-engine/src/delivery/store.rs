@@ -94,6 +94,7 @@ fn attempts(db: &Connection, unit: &str) -> Result<Vec<Attempt>> {
     Ok(result)
 }
 fn require_unit(db: &Connection, unit: &str) -> Result<()> {
+    crate::units::move_hooks::require_input_available(db, unit)?;
     let exists: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM units WHERE id=?1 AND closed IS NULL)",
         [unit],
@@ -358,6 +359,7 @@ fn mutation(db: &mut Connection, mutation: Mutation, now: u64) -> Result<Reply> 
             launch,
             session,
         } => {
+            crate::units::move_hooks::require_input_available(&tx, unit)?;
             let valid:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM units WHERE id=?1 AND launch_id=?2 AND session_id IS ?3 AND closed IS NULL)",params![unit,launch,session],|row|row.get(0))?;
             if !valid {
                 return Err(Error::RevisionChanged);
@@ -437,6 +439,9 @@ pub fn decision_public(decision: &Decision, now: u64, attempt: Option<&Attempt>)
 fn intent(db: &mut Connection, intent: Intent, now: u64) -> Result<Reply> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let fence = &intent.fence;
+    if crate::units::move_hooks::lease(&tx, &fence.unit)?.is_some() {
+        return Ok(Reply::Attempt(None));
+    }
     let valid:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM units WHERE id=?1 AND launch_id=?2 AND session_id IS ?3 AND revision=?4 AND closed IS NULL AND phase='live')",params![fence.unit,fence.launch,fence.session,integer(fence.unit_revision)?],|row|row.get(0))?;
     if !valid
         || fence.session.as_deref().is_none_or(str::is_empty)
@@ -842,6 +847,7 @@ mod tests {
         let db = Connection::open_in_memory()?;
         db.execute_batch(storage::SCHEMA)?;
         db.execute_batch(crate::units::store::SCHEMA)?;
+        db.execute_batch(crate::units::move_hooks::SCHEMA)?;
         db.execute_batch(crate::observations::store::SCHEMA)?;
         db.execute_batch(SCHEMA)?;
         db.execute(

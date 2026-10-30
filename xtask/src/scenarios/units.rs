@@ -1,5 +1,7 @@
 #[path = "callbacks.rs"]
 mod callbacks;
+#[path = "moves.rs"]
+mod moves;
 #[path = "unit_recovery.rs"]
 mod recovery;
 #[path = "runners.rs"]
@@ -278,6 +280,19 @@ pub fn run_suite() -> io::Result<()> {
             quote(&fixture.root().join("runtime.json"))
         ),
     )?;
+    let move_dispatch = format!(
+        "if [ -f {} ]; then exec {} units-scenario --move-runtime {} {} \"$@\"; fi\n",
+        quote(&fixture.root().join("move-runtime")),
+        quote(&exe),
+        quote(fixture.root()),
+        quote(&fake)
+    );
+    let shim_text = fs::read_to_string(&shim)?.replacen(
+        "#!/bin/sh\n",
+        &format!("#!/bin/sh\n{move_dispatch}"),
+        1,
+    );
+    fs::write(&shim, shim_text)?;
     fs::set_permissions(&shim, fs::Permissions::from_mode(0o700))?;
     fixture.allow_fixture_executable(&shim)?;
     #[cfg(target_os = "macos")]
@@ -445,6 +460,13 @@ pub(super) fn service(executable: &Path, root: &Path) -> io::Result<OwnedChild> 
     Ok(child)
 }
 pub fn scenario(args: &[String]) -> io::Result<()> {
+    if args.first().map(String::as_str) == Some("--move-runtime") {
+        return moves::runtime(
+            Path::new(args.get(1).ok_or_else(|| error("move runtime root"))?),
+            Path::new(args.get(2).ok_or_else(|| error("move fake executable"))?),
+            &args[3..],
+        );
+    }
     if args.first().map(String::as_str) == Some("--session-runtime") {
         return sessions::runtime(
             Path::new(args.get(1).ok_or_else(|| error("session root"))?),
@@ -1181,6 +1203,7 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
     cli(&airship, &["close", "orphan-unit"])?;
     fs::remove_file(root.join("orphan-runtime"))?;
     sessions::run(root, &airship)?;
+    moves::run(root, &airship)?;
     let before = fs::read(root.join("runtime-receipt.json"))?;
     let script = airship_home
         .join("units/fixture")

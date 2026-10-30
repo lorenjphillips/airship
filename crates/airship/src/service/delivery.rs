@@ -122,6 +122,12 @@ pub(super) async fn gate(
         .as_ref()
         .ok_or_else(|| error("not_running", "unit context unavailable"))?;
     let projection = observations::projection(service, unit).await?;
+    if airship_engine::units::move_hooks::moving(&service.writer, &unit.id)
+        .await
+        .map_err(storage_error)?
+    {
+        return Ok(("unit_moving".into(), projection));
+    }
     let mut observation: Observation =
         serde_json::from_value(projection.data["observation"].clone()).unwrap_or(Observation {
             activity: "unknown".into(),
@@ -1132,6 +1138,12 @@ async fn control_frame(
     unit: &Unit,
 ) -> Result<(airship_engine::storage::LaunchRoot, String, Observation), ErrorRecord> {
     let projection = observations::projection(service, unit).await?;
+    if airship_engine::units::move_hooks::moving(&service.writer, &unit.id)
+        .await
+        .map_err(storage_error)?
+    {
+        return Ok(("unit_moving".into(), projection));
+    }
     let mut observation: Observation =
         serde_json::from_value(projection.data["observation"].clone())
             .map_err(|_| error("busy", "observation unavailable"))?;
