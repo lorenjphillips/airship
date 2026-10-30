@@ -2817,6 +2817,41 @@ pub(super) async fn host_operation(
             &std::env::var("USER").unwrap_or_default(),
             &service.home,
         )?;
+        let saved: airship_engine::units::Unit =
+            serde_json::from_value(source.spec["unit"].clone())
+                .map_err(|_| error("delegation_invalid", "move unit specification missing"))?;
+        if !airship_engine::units::plain::is_plain(&saved.spec)
+            && !context.runtimes.contains_key(
+                source.spec["session_runtime"]
+                    .as_str()
+                    .unwrap_or(&saved.spec.runtime),
+            )
+        {
+            return Err(error(
+                "runtime_not_installed",
+                "destination runtime adapter unavailable",
+            ));
+        }
+        let mut specification = saved.spec.clone();
+        moves::options::apply(
+            &raw,
+            &service.host,
+            &mut specification,
+            &source.spec["request"]["arguments"],
+        )?;
+        let framework = move_framework(service, &saved)?;
+        let required = framework
+            .roles
+            .get(&saved.spec.role)
+            .and_then(|role| role.fields.get("permissions"))
+            .and_then(|permissions| permissions["requires_unattended"].as_str())
+            == Some("required");
+        if required && raw["hosts"][&service.host]["permissions"] != "unattended" {
+            return Err(error(
+                "preflight_failed",
+                "destination permission mode does not satisfy the role",
+            ));
+        }
         create.slots = raw["hosts"][&service.host]["slots"].as_u64().unwrap_or(2);
         create.heavy_slots = raw["hosts"][&service.host]["heavy_slots"]
             .as_u64()
