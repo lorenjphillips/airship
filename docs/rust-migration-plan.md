@@ -190,6 +190,7 @@ Use optimized release builds on a named reference class, with fixed synthetic da
 | Warm local status request | p95 at most 25 ms for 100 synthetic idle units, including CLI startup and decoding; no fresh upstream probes |
 | Observation to published update | p95 at most 50 ms after the local event or transcript bytes become available; UI rendering measured separately |
 | Remote control overhead | p95 at most one measured network round trip plus 100 ms over an established bridge; exclude upstream agent work |
+| Move latency | Per `docs/spec/moves.md` §12.6 on a LAN host with a dir or git workspace under 50 MB: preflight p95 at most 5 s; recorded turn end to freeze start p95 at most 2 s; freeze to destination verified and live p95 at most 15 s. Measured end to end with a synthetic runtime over the established bridge, with pre-copy, `wait_reason`, fail-fast export and context-fit checks enabled; Gate 3 acceptance |
 | Idle host service | RSS at most 64 MiB with no units; at most 128 MiB with 100 idle synthetic unit records and bounded metadata |
 | Idle native supervisor | RSS at most 16 MiB with the specified bounded terminal fixture, excluding the child agent |
 | Idle CPU | Service plus 100 idle synthetic native supervisors below 1% of one core averaged over 10 minutes; report wakeups and any reconciliation separately |
