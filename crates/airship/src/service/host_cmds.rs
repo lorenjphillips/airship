@@ -1045,7 +1045,13 @@ pub(super) async fn deploy_one(
         controller,
         peers: peers
             .into_iter()
-            .filter(|peer| peer.endpoint.identity.host != id)
+            .filter(|peer| {
+                peer.endpoint.identity.host != id
+                    && body["inventory"]
+                        .get(&peer.endpoint.identity.host)
+                        .is_some()
+                    && peer.validate().is_ok()
+            })
             .collect(),
     };
     if existing.is_none() {
@@ -1114,7 +1120,7 @@ pub(super) async fn deploy_one(
         let Reply::Inventory(records)=inventory::request(&service.writer,Request::List).await.map_err(storage_error)? else {return Err(error("internal","unexpected deployment peer inventory reply"));};
         let mut latest=std::collections::BTreeMap::new();
         for record in records {latest.insert(record.enrollment.endpoint.identity.clone(),record);}
-        enrollments.extend(latest.into_values().filter(|record|record.state!="revoked" && record.enrollment.endpoint.identity.host!=id).map(|record|record.enrollment));
+        enrollments.extend(latest.into_values().filter(|record|record.state!="revoked" && record.enrollment.endpoint.identity.host!=id && body["inventory"].get(&record.enrollment.endpoint.identity.host).is_some() && record.enrollment.validate().is_ok()).map(|record|record.enrollment));
         body["deployment_peers"]=json!(enrollments);
         let applied=remote_body(service,caller,id,invocation(CommandId::InternalHostApply),Some(body.to_string())).await?;
         if !applied.ok {return Err(applied.error.unwrap_or_else(||error("delegation_invalid","worker omitted publication result")));}

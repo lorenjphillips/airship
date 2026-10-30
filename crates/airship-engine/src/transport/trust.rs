@@ -19,6 +19,15 @@ pub struct Enrollment {
     pub certificate: Vec<u8>,
 }
 
+impl Enrollment {
+    pub fn validate(&self) -> Result<()> {
+        verify_certificate(
+            &CertificateDer::from(self.certificate.clone()),
+            &self.endpoint.identity,
+        )
+    }
+}
+
 struct State {
     revision: u64,
     local: Endpoint,
