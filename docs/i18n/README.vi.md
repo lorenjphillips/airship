@@ -1,4 +1,4 @@
-<!-- Translated from README.md; source-blob: 3bac556f24d57d3ad4eb44430631efc938d4da75 -->
+<!-- Translated from README.md; source-blob: cddcd73091015bb3be4bf84184792da26ced79ad -->
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../../brand/lockup-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="../../brand/lockup.svg">
@@ -35,14 +35,14 @@ Chạy các tác tử Claude Code và Codex trên máy của bạn, từ một C
 
 ### CLI
 
-Mỗi host cần **Python 3.12+**, **tmux 3.2+**, cùng Claude Code và/hoặc Codex CLI đã cài đặt và xác thực. Host từ xa cần xác thực ssh bằng khóa không tương tác; thông số kết nối nằm trong cấu hình ssh của bạn. Chỉ chạy cục bộ thì không cần ssh. Git cần thiết cho worktree và việc chuyển không gian làm việc Git; các lane GitHub của framework mặc định còn cần `gh` đã xác thực. CLI chỉ dùng thư viện chuẩn Python.
+Each host needs a native Airship release and **tmux 3.2+**, plus an installed, authenticated Claude Code and/or Codex CLI. Remote hosts need noninteractive ssh key authentication; connection settings stay in your ssh config. A local-only setup needs no ssh. Git is required for worktrees and Git workspace moves; the default framework's GitHub lanes also need authenticated `gh`. The CLI is built from the root Rust workspace and needs no Python interpreter.
 
 ```sh
 curl -fsSL https://airship.party/install.sh | sh
 export PATH="$HOME/.airship/bin:$PATH"
 ```
 
-Trình cài đặt xác minh `SHA256SUMS`, cài zipapp và wrapper cố định trình thông dịch Python, rồi khởi tạo Airship, gồm tick định kỳ và dịch vụ tmux. Hãy thêm dòng PATH vào tệp khởi động shell; trình cài đặt không sửa tệp đó.
+The installer verifies `SHA256SUMS`, installs the matching native executable, then initializes Airship, including the periodic tick and tmux service. Add the PATH line to your shell startup file; the installer does not edit it.
 
 Để kiểm tra trước nội dung thiết lập:
 
@@ -54,18 +54,18 @@ airship init
 
 Dùng `init --no-scheduler` để tự quản lý tick. Những lần `init` sau giữ nguyên lựa chọn này; `init --scheduler` bật lại lịch chạy. Thiết lập ghi các tích hợp vào `~/.airship/install.json`. `uninstall --keep-data` gỡ các tích hợp đã ghi nhận và chưa bị sửa, đồng thời từ chối xóa unit đang chạy nếu không có yêu cầu rõ ràng. Xem [thiết lập và gỡ cài đặt](../../docs/spec/config.md#8-files-outside-airship_home-and-uninstall).
 
-Với bản phát hành ngoại tuyến, đặt `airship.pyz` và `SHA256SUMS` cùng thư mục rồi truyền thư mục đó cho `install.sh --from`, hoặc cung cấp URL gốc HTTPS của bản phát hành. Từ mã nguồn:
+For offline release files, put the platform executable and `SHA256SUMS` together and use `install.sh --from` with that directory, or supply an HTTPS release base URL. From source:
 
 ```sh
-make release-artifacts PYTHON=python3.12
-sh dist/install.sh --from dist --python python3.12
+make release-artifacts PLATFORM=macos-arm64
+sh dist/install.sh --from dist
 ```
 
-Bạn cũng có thể thay `airship` bằng `python3.12 dist/airship.pyz` trong các ví dụ.
+Build the CLI directly with `cargo build --release -p airship`; the executable is `target/release/airship`. Native release platforms are `macos-arm64`, `macos-x86_64`, `macos-universal`, `linux-x86_64` and `linux-aarch64`.
 
 ### Ứng dụng Mac
 
-Yêu cầu **macOS 15+**. Tải `Airship-<version>.dmg` từ [GitHub Releases](https://github.com/marker-ai/airship/releases/latest), kéo Airship vào Applications, mở bản đã cài và chọn **Install and set up**. Ứng dụng kèm CLI tương ứng, kiểm tra Python và tmux, đồng thời hướng dẫn về các phụ thuộc còn thiếu. Chọn System, Light hoặc Dark trong Settings → Appearance.
+Yêu cầu **macOS 15+**. Tải `Airship-<version>.dmg` từ [GitHub Releases](https://github.com/marker-ai/airship/releases/latest), kéo Airship vào Applications, mở bản đã cài và chọn **Install and set up**. Ứng dụng kèm CLI tương ứng, kiểm tra Airship CLI và tmux, đồng thời hướng dẫn về các phụ thuộc còn thiếu. Chọn System, Light hoặc Dark trong Settings → Appearance.
 
 Với Homebrew, tải cask của bản phát hành và cài tệp cục bộ:
 
@@ -77,7 +77,7 @@ brew install --cask ./airship.rb
 Xem [cách dùng cask cục bộ](https://github.com/Homebrew/homebrew-cask/blob/main/USAGE.md). DMG và cask cần bản phát hành đã ký được công bố; các sản phẩm CI chưa ký dành cho phát triển. Biên dịch từ mã nguồn cần Swift 6 và macOS SDK; kiểm thử ứng dụng và phát hành universal cần Xcode đầy đủ:
 
 ```sh
-make release-artifacts PYTHON=python3.12
+make release-artifacts PLATFORM=macos-universal
 app_dest=$(mktemp -d)
 AIRSHIP_APP_DEST="$app_dest" app/build.sh --no-open
 open "$app_dest/Airship.app"
@@ -180,7 +180,7 @@ Thay `<model>` bằng lựa chọn của bạn. Dùng `--host box-a` cho mặc �
 - [Đóng góp](../../CONTRIBUTING.md) · [chỉ dẫn cho tác tử](../../AGENTS.md) · [bản dịch](../../docs/i18n/CONTRIBUTING.md)
 - [Phát hành](../../docs/releasing.md) · [báo cáo lỗ hổng riêng tư](../../SECURITY.md)
 
-Chạy `make test`, `make lint-boundary`, `make scrub`, `make e2e` và `make zipapp`; thay đổi ứng dụng còn cần `swift build` và `swift test` trong `app/`. Kiểm thử cô lập thư mục người dùng, runtime và socket tmux. Sản phẩm E2E nằm tại `tests/e2e/out/`, với `latest` trỏ đến lần chạy mới nhất.
+Run `make test`, `make lint-boundary`, `make scrub`, `make e2e` and `make release-artifacts`; app changes also need `swift build` and `swift test` from `app/`. Tests isolate homes, runtimes and tmux sockets. Native containment and acceptance checks live in `xtask/`; executable tests require isolated fixture homes and inherited containment.
 
 ## Giấy phép
 

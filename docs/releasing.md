@@ -1,12 +1,11 @@
 # Releasing Airship
 
-The version source is `airship/__init__.py`. `packaging/version.py` checks the tag and
-derived metadata. Release builds use Python 3.12 and full Xcode with macOS SDK 26+
+The version source is the root `Cargo.toml`. `cargo xtask release version` checks the tag and derived metadata. Release builds use the pinned Rust toolchain and full Xcode with macOS SDK 26+
 and Swift 6.2+. `app/build.sh` requires this toolchain for staging and installation
 so native macOS 26 chrome is included; the deployment minimum remains macOS 15.
 Select Xcode with `DEVELOPER_DIR` when needed. Plain `swift build` still supports
 older SDKs for compatibility checks. Staged bundles record the SDK in `DTSDKName`.
-The CLI has no third-party Python dependencies. The Mac app pins its Swift dependencies
+The CLI is a native executable and requires no Python interpreter. The Mac app pins its Swift dependencies
 in `app/Package.swift` and `app/Package.resolved`.
 
 ## Prepare and validate
@@ -14,25 +13,24 @@ in `app/Package.swift` and `app/Package.resolved`.
 Set the version, then synchronize and review derived metadata:
 
 ```sh
-make sync-version PYTHON=python3.12
-make check-version TAG="v$(python3.12 packaging/version.py)" PYTHON=python3.12
-python3.12 -m unittest discover -s tests < /dev/null
-make lint-boundary PYTHON=python3.12
-make scrub PYTHON=python3.12
-make e2e PYTHON=python3.12
-make e2e PYTHON=python3.12
-make release-artifacts PYTHON=python3.12
+make sync-version
+make check-version TAG="v$(cargo xtask release version)"
+AIRSHIP_TEST_NO_SERVICES=1 cargo test --workspace --locked < /dev/null
+make lint-boundary
+make scrub
+make e2e
+make e2e
+make release-artifacts
 ```
 
-The tag must match the version printed by `packaging/version.py`. Update CHANGELOG.md and test the Mac
+The tag must match the version printed by `cargo xtask release version`. Update CHANGELOG.md and test the Mac
 app in light and dark. Review the E2E receipts and manual checks in
 [the testing spec](spec/testing.md#9-manual-live-checks). Keep test homes and sockets
 disposable, pass `--no-scheduler`, and never start real services or agent sessions in
 automated checks. Review public signature changes before regenerating the contract.
 
-`make release-artifacts` writes `dist/airship.pyz`, `dist/install.sh` and
-`dist/SHA256SUMS`, then scrubs them. The installer verifies the zipapp checksum and
-pins the Python interpreter. Install smoke tests use `--no-init` with a throwaway HOME.
+`make release-artifacts` writes the selected platform executable in `dist/`, `dist/install.sh` and
+`dist/SHA256SUMS`, then scrubs them. The installer verifies the native executable checksum. Install smoke tests use `--no-init` with a throwaway HOME.
 
 ## Configure signing and notarization
 
@@ -80,7 +78,7 @@ architectures, assets and bundled CLI checksums. The DMG assessment uses the dis
 ## Build a draft release
 
 First run the Release workflow manually with `dry_run: true`. It runs CI, builds the
-CLI, stages a universal app with the **same** zipapp, and uploads an ad-hoc signed
+CLI, stages a universal app with the **same** native universal executable, and uploads an ad-hoc signed
 `Airship-unsigned.dmg` as a workflow artifact. It never creates a release or uses
 signing secrets to publish. The separate App packaging workflow also tests this path
 on changes to distribution inputs.
@@ -88,10 +86,10 @@ on changes to distribution inputs.
 For a local unsigned packaging check:
 
 ```sh
-make release-artifacts PYTHON=python3.12
+make release-artifacts
 app_dest=$(mktemp -d)
 AIRSHIP_APP_DEST="$app_dest" AIRSHIP_CLI_DIST="$PWD/dist" app/build.sh --no-open --stage "$app_dest"
-AIRSHIP_STAGED_APP="$app_dest/Airship.app" python3.12 app/Tests/test_dist.py -v
+app/Tests/check.sh harnesses
 app/dist/sign.sh --unsigned "$app_dest/Airship.app"
 app/dist/dmg.sh --unsigned --out dist "$app_dest/Airship.app"
 app/dist/verify.sh --unsigned dist/Airship-unsigned.dmg
@@ -116,7 +114,7 @@ workflow runs CI, checks the tag with `make check-version TAG=…`, builds the C
 release artifacts, signs/notarizes the universal DMG and creates a **draft** release.
 Its assets are:
 
-- `airship.pyz`, `install.sh` and `SHA256SUMS` covering every release asset.
+- native platform executables, `install.sh` and `SHA256SUMS` covering every release asset.
 - `Airship-<version>.dmg`, Developer ID signed, notarized and stapled.
 - `agentairship.rb` (CLI formula) and `airship.rb` (Mac app cask), rendered from
   `packaging/homebrew/*.rb.in` with the release URLs and hashes.

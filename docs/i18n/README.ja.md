@@ -1,4 +1,4 @@
-<!-- Translated from README.md; source-blob: 3bac556f24d57d3ad4eb44430631efc938d4da75 -->
+<!-- Translated from README.md; source-blob: cddcd73091015bb3be4bf84184792da26ced79ad -->
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../../brand/lockup-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="../../brand/lockup.svg">
@@ -35,14 +35,14 @@
 
 ### CLI
 
-各ホストには **Python 3.12+**、**tmux 3.2+**、インストールと認証を済ませた Claude Code または Codex CLI が必要です。リモートホストには対話なしの ssh 鍵認証が必要で、接続設定は ssh 設定に置きます。ローカルのみなら ssh は不要です。worktree と Git ワークスペースの移動には Git が、標準フレームワークの GitHub レーンには認証済みの `gh` も必要です。CLI は Python 標準ライブラリのみを使用します。
+Each host needs a native Airship release and **tmux 3.2+**, plus an installed, authenticated Claude Code and/or Codex CLI. Remote hosts need noninteractive ssh key authentication; connection settings stay in your ssh config. A local-only setup needs no ssh. Git is required for worktrees and Git workspace moves; the default framework's GitHub lanes also need authenticated `gh`. The CLI is built from the root Rust workspace and needs no Python interpreter.
 
 ```sh
 curl -fsSL https://airship.party/install.sh | sh
 export PATH="$HOME/.airship/bin:$PATH"
 ```
 
-インストーラーは `SHA256SUMS` を検証し、zipapp と Python インタープリターを固定したラッパーを配置してから、定期 tick と tmux サービスを含む Airship の初期設定を行います。PATH の行はシェルの起動ファイルに自分で追加してください。インストーラーは変更しません。
+The installer verifies `SHA256SUMS`, installs the matching native executable, then initializes Airship, including the periodic tick and tmux service. Add the PATH line to your shell startup file; the installer does not edit it.
 
 設定内容を先に確認するには：
 
@@ -54,18 +54,18 @@ airship init
 
 tick を自分で管理するには `init --no-scheduler` を使います。以後の `init` でもその選択は維持され、`init --scheduler` で再び有効にできます。連携設定は `~/.airship/install.json` に記録されます。`uninstall --keep-data` は記録済みで未変更の連携設定を削除し、明示的な指定なしに実行中のユニットを削除しません。[設定とアンインストール](../../docs/spec/config.md#8-files-outside-airship_home-and-uninstall)を参照してください。
 
-オフライン用のリリースファイルでは `airship.pyz` と `SHA256SUMS` を同じディレクトリに置き、`install.sh --from` にそのディレクトリを渡します。HTTPS のリリースベース URL も指定できます。ソースからインストールする場合：
+For offline release files, put the platform executable and `SHA256SUMS` together and use `install.sh --from` with that directory, or supply an HTTPS release base URL. From source:
 
 ```sh
-make release-artifacts PYTHON=python3.12
-sh dist/install.sh --from dist --python python3.12
+make release-artifacts PLATFORM=macos-arm64
+sh dist/install.sh --from dist
 ```
 
-例の `airship` は `python3.12 dist/airship.pyz` に置き換えることもできます。
+Build the CLI directly with `cargo build --release -p airship`; the executable is `target/release/airship`. Native release platforms are `macos-arm64`, `macos-x86_64`, `macos-universal`, `linux-x86_64` and `linux-aarch64`.
 
 ### Mac アプリ
 
-**macOS 15+** が必要です。[GitHub Releases](https://github.com/marker-ai/airship/releases/latest) から `Airship-<version>.dmg` をダウンロードし、Airship を Applications にドラッグします。インストールしたアプリを開き、**Install and set up** を選びます。対応する CLI が同梱され、Python と tmux の確認と不足する依存関係の案内を行います。Settings → Appearance で System、Light、Dark を選べます。
+**macOS 15+** が必要です。[GitHub Releases](https://github.com/marker-ai/airship/releases/latest) から `Airship-<version>.dmg` をダウンロードし、Airship を Applications にドラッグします。インストールしたアプリを開き、**Install and set up** を選びます。対応する CLI が同梱され、Airship CLI と tmux の確認と不足する依存関係の案内を行います。Settings → Appearance で System、Light、Dark を選べます。
 
 Homebrew を使う場合は、リリースの cask をダウンロードしてローカルファイルをインストールします：
 
@@ -77,7 +77,7 @@ brew install --cask ./airship.rb
 [ローカル cask の使い方](https://github.com/Homebrew/homebrew-cask/blob/main/USAGE.md)を参照してください。DMG と cask は署名済みリリースの公開後に利用できます。未署名の CI 成果物は開発用です。ソースビルドには Swift 6 と macOS SDK、アプリのテストとユニバーサル版のリリースには完全な Xcode が必要です：
 
 ```sh
-make release-artifacts PYTHON=python3.12
+make release-artifacts PLATFORM=macos-universal
 app_dest=$(mktemp -d)
 AIRSHIP_APP_DEST="$app_dest" app/build.sh --no-open
 open "$app_dest/Airship.app"
@@ -180,7 +180,7 @@ airship config set models.claude.windows '{"<model>": 200000}'
 - [貢献ガイド](../../CONTRIBUTING.md) · [エージェント向け指示](../../AGENTS.md) · [翻訳](../../docs/i18n/CONTRIBUTING.md)
 - [リリース](../../docs/releasing.md) · [非公開の脆弱性報告](../../SECURITY.md)
 
-`make test`、`make lint-boundary`、`make scrub`、`make e2e`、`make zipapp` を実行してください。アプリの変更では `app/` で `swift build` と `swift test` も必要です。テストはホーム、ランタイム、tmux ソケットを分離します。E2E 成果物は `tests/e2e/out/` に保存され、`latest` は最新の実行を指します。
+Run `make test`, `make lint-boundary`, `make scrub`, `make e2e` and `make release-artifacts`; app changes also need `swift build` and `swift test` from `app/`. Tests isolate homes, runtimes and tmux sockets. Native containment and acceptance checks live in `xtask/`; executable tests require isolated fixture homes and inherited containment.
 
 ## ライセンス
 

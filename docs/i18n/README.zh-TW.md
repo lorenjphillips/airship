@@ -1,4 +1,4 @@
-<!-- Translated from README.md; source-blob: 3bac556f24d57d3ad4eb44430631efc938d4da75 -->
+<!-- Translated from README.md; source-blob: cddcd73091015bb3be4bf84184792da26ced79ad -->
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../../brand/lockup-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="../../brand/lockup.svg">
@@ -35,14 +35,14 @@
 
 ### CLI
 
-每台主機需要 **Python 3.12+**、**tmux 3.2+**，以及已安裝並完成驗證的 Claude Code 和/或 Codex CLI。遠端主機需要非互動式 ssh 金鑰驗證；連接設定保留在 ssh 組態中。僅在本機使用時不需要 ssh。worktree 和 Git 工作區移轉需要 Git；預設框架的 GitHub 任務通道還需要已驗證的 `gh`。CLI 僅使用 Python 標準函式庫。
+Each host needs a native Airship release and **tmux 3.2+**, plus an installed, authenticated Claude Code and/or Codex CLI. Remote hosts need noninteractive ssh key authentication; connection settings stay in your ssh config. A local-only setup needs no ssh. Git is required for worktrees and Git workspace moves; the default framework's GitHub lanes also need authenticated `gh`. The CLI is built from the root Rust workspace and needs no Python interpreter.
 
 ```sh
 curl -fsSL https://airship.party/install.sh | sh
 export PATH="$HOME/.airship/bin:$PATH"
 ```
 
-安裝程式驗證 `SHA256SUMS`，安裝 zipapp 和綁定到 Python 直譯器的包裝指令稿，然後初始化 Airship，包括週期性 tick 和 tmux 服務。請自行將 PATH 那一行加入 shell 啟動檔案；安裝程式不會修改它。
+The installer verifies `SHA256SUMS`, installs the matching native executable, then initializes Airship, including the periodic tick and tmux service. Add the PATH line to your shell startup file; the installer does not edit it.
 
 如需先檢查安裝計畫：
 
@@ -54,18 +54,18 @@ airship init
 
 使用 `init --no-scheduler` 可自行管理 tick；之後的 `init` 會保留此選擇，`init --scheduler` 可重新啟用排程。安裝過程將整合記錄在 `~/.airship/install.json`。`uninstall --keep-data` 僅移除已記錄且未被修改的整合，未經明確要求不會移除正在執行的單元。參見[安裝與解除安裝](../../docs/spec/config.md#8-files-outside-airship_home-and-uninstall)。
 
-離線安裝時，將 `airship.pyz` 和 `SHA256SUMS` 放在同一目錄，並透過 `install.sh --from` 指定該目錄；也可提供 HTTPS 發布基礎 URL。從原始碼安裝：
+For offline release files, put the platform executable and `SHA256SUMS` together and use `install.sh --from` with that directory, or supply an HTTPS release base URL. From source:
 
 ```sh
-make release-artifacts PYTHON=python3.12
-sh dist/install.sh --from dist --python python3.12
+make release-artifacts PLATFORM=macos-arm64
+sh dist/install.sh --from dist
 ```
 
-也可將範例中的 `airship` 替換為 `python3.12 dist/airship.pyz`。
+Build the CLI directly with `cargo build --release -p airship`; the executable is `target/release/airship`. Native release platforms are `macos-arm64`, `macos-x86_64`, `macos-universal`, `linux-x86_64` and `linux-aarch64`.
 
 ### Mac 應用程式
 
-需要 **macOS 15+**。從 [GitHub Releases](https://github.com/marker-ai/airship/releases/latest) 下載 `Airship-<version>.dmg`，將 Airship 拖入 Applications，開啟已安裝的副本並選擇 **Install and set up**。應用程式內附匹配版本的 CLI，會檢查 Python 和 tmux，並說明缺少哪些相依套件。可在 Settings → Appearance 中選擇 System、Light 或 Dark。
+需要 **macOS 15+**。從 [GitHub Releases](https://github.com/marker-ai/airship/releases/latest) 下載 `Airship-<version>.dmg`，將 Airship 拖入 Applications，開啟已安裝的副本並選擇 **Install and set up**。應用程式內附匹配版本的 CLI，會檢查 Airship CLI 和 tmux，並說明缺少哪些相依套件。可在 Settings → Appearance 中選擇 System、Light 或 Dark。
 
 使用 Homebrew 時，下載發布版 cask 並安裝本機檔案：
 
@@ -77,7 +77,7 @@ brew install --cask ./airship.rb
 參見[本機 cask 使用方式](https://github.com/Homebrew/homebrew-cask/blob/main/USAGE.md)。DMG 和 cask 需等待已簽章版本發布；未簽章的 CI 產出僅用於開發。從原始碼建置需要 Swift 6 和 macOS SDK；應用程式測試和通用架構發布需要完整 Xcode：
 
 ```sh
-make release-artifacts PYTHON=python3.12
+make release-artifacts PLATFORM=macos-universal
 app_dest=$(mktemp -d)
 AIRSHIP_APP_DEST="$app_dest" app/build.sh --no-open
 open "$app_dest/Airship.app"
@@ -180,7 +180,7 @@ airship config set models.claude.windows '{"<model>": 200000}'
 - [貢獻指南](../../CONTRIBUTING.md) · [代理程式指引](../../AGENTS.md) · [翻譯](../../docs/i18n/CONTRIBUTING.md)
 - [發布](../../docs/releasing.md) · [私密漏洞報告](../../SECURITY.md)
 
-執行 `make test`、`make lint-boundary`、`make scrub`、`make e2e` 和 `make zipapp`；應用程式變更還需在 `app/` 中執行 `swift build` 和 `swift test`。測試隔離使用者目錄、執行環境和 tmux socket。E2E 產出位於 `tests/e2e/out/`，`latest` 指向最新一次執行。
+Run `make test`, `make lint-boundary`, `make scrub`, `make e2e` and `make release-artifacts`; app changes also need `swift build` and `swift test` from `app/`. Tests isolate homes, runtimes and tmux sockets. Native containment and acceptance checks live in `xtask/`; executable tests require isolated fixture homes and inherited containment.
 
 ## 授權條款
 

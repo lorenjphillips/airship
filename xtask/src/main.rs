@@ -14,6 +14,7 @@ mod config;
 mod contract;
 #[path = "scenarios/cutover.rs"]
 mod cutover;
+mod docs;
 #[path = "scenarios/hooks_linux.rs"]
 mod hooks;
 mod phase_b;
@@ -69,6 +70,7 @@ fn run(args: &[String]) -> std::io::Result<()> {
         Some("phase-b") if args.len() == 1 => phase_b::run(),
         Some("release") => release::run(&args[1..]),
         Some("scrub") => scrub::run(&args[1..]),
+        Some("docs") => docs::run(&args[1..]),
         Some("lint-boundary") if args.len() == 1 => boundary::run(),
         Some("test-delivery") if args.len() == 1 => {
             xtask::scenarios::delivery::run_suite()?;

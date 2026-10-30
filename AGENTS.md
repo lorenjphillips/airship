@@ -9,8 +9,7 @@ operation recovery and offline cutover. `docs/protocol.md` is the public client 
 - Rust 1.99.1, edition 2024, root Cargo workspace: `crates/airship-protocol`,
   `crates/airship-engine`, `crates/airship`, `crates/airship-framework-default`, `xtask/`.
   Coordinator owns shared manifests, protocol and committed Cargo.lock.
-- The Python tree `airship/` and its tests are a frozen temporary reference, removed in Wave 5;
-  no new features or production fallback. Native supported paths require no Python.
+- The Rust crates and `xtask/` own production behavior and validation. Native supported paths require no Python.
   User Python projects and framework executables remain supported.
 - Enforce crate/module boundaries mechanically. Engine is policy-free: no default-framework
   roles/tiers or working-method keys, no concrete model IDs outside synthetic fixtures,
@@ -28,16 +27,17 @@ operation recovery and offline cutover. `docs/protocol.md` is the public client 
 - Write original code from Airship contracts/general patterns. Do not consult/copy other
   products' repositories, code or fixtures, imitate their architecture names or name them in artifacts.
 - Scrub code/docs/fixtures/commit metadata: no private names/hosts/home paths/product details
-  or dated handoffs. Use configured identity from `tests/scrub/identity.json`.
+  or dated handoffs. Use configured identity from `xtask/data/scrub/identity.json`.
 
 ## Validation and safety
 
 Native checks are specified in `docs/spec/testing.md`; new targets must be implemented before
-being claimed passed. Preserve existing reference checks until their replacements are complete:
+being claimed passed. Use the native contract, scrub and boundary checks:
 
 ```sh
-AIRSHIP_TEST_NO_SERVICES=1 python3.12 -m unittest tests.test_catalog_drift tests.test_scrub < /dev/null
-AIRSHIP_TEST_NO_SERVICES=1 make lint-boundary PYTHON=python3.12 < /dev/null
+AIRSHIP_TEST_NO_SERVICES=1 cargo test -p airship --test contracts < /dev/null
+AIRSHIP_TEST_NO_SERVICES=1 cargo xtask scrub --tree --history < /dev/null
+AIRSHIP_TEST_NO_SERVICES=1 cargo xtask lint-boundary < /dev/null
 ```
 
 Tests require synthetic runtimes, disposable HOME/AIRSHIP_HOME/runtime config, explicit private

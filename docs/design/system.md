@@ -484,7 +484,7 @@ Goal: downloaded DMG → first running agent in three clicks when Python and a l
 ### 7.1 Rules
 
 - One screen, not five. The five first-run states of `app.md` §4 become one Setup screen with a live checklist. The user never sees a sequence of distinct screens.
-- The app bundles `airship.pyz`, `SHA256SUMS` and `install.sh` built from the same commit in `Contents/Resources/cli/` (staged by `build.sh`; release CI builds the zipapp first; the app's `MIN_CLI` equals the bundled version). "Install" runs `/bin/sh <Resources>/cli/install.sh --from <Resources>/cli --no-init` with `AIRSHIP_CLIENT=app` through `Shell.run` (120 s timeout). The app never writes `~/.airship` itself.
+- The app bundles `airship`, `SHA256SUMS` and `install.sh` built from the same commit in `Contents/Resources/cli/` (staged by `build.sh`; release CI builds the native universal executable first; the app's `MIN_CLI` equals the bundled version). "Install" runs `/bin/sh <Resources>/cli/install.sh --from <Resources>/cli --no-init` with `AIRSHIP_CLIENT=app` through `Shell.run` (120 s timeout). The app never writes `~/.airship` itself.
 - Detection is read-only and silent: `doctor --json`, `runtimes ls --json`, `version --json`; repeated on "Check again", after each step, when the window regains focus, and every 10 s while a runtime row is pending.
 - Permissions are one line with an `Info`; the default is Asks first and is not a choice on this screen.
 
@@ -497,7 +497,7 @@ Replaces the whole window (no sidebar or toolbar; the title reads "Set Up Airshi
 Set up this Mac                                  display
 Two steps, then your first agent.                small text2
 
-✓  Python 3.12                /opt/homebrew/bin/python3.12
+✓  Native CLI                 ~/.airship/bin/airship
 ○  airship CLI                not installed              [Install]
 ○  tmux 3.2+                  not found          ⓘ      [Copy fix]
 ○  Claude Code                installed · sign in      [Sign in]
@@ -689,7 +689,7 @@ Resolutions:
 
 ## 10. Implementation notes and tests
 
-- Files: `DesignSystem/` (§3, including `AppIconManager.swift` and `AppIconPicker.swift`), `Icon/Mark.swift` (symlinked as `DesignSystem/BrandMark.swift`), `Icon/render.swift`, `Resources/AppIcons/`, `brand/`, `Resources/cli/{airship.pyz,SHA256SUMS,install.sh}` staged by `build.sh` from `dist/`, `Setup.swift` (replaces `Onboarding.swift`), a `Settings` scene with `AppearancePane`.
+- Files: `DesignSystem/` (§3, including `AppIconManager.swift` and `AppIconPicker.swift`), `Icon/Mark.swift` (symlinked as `DesignSystem/BrandMark.swift`), `Icon/render.swift`, `Resources/AppIcons/`, `brand/`, `Resources/cli/{airship,SHA256SUMS,install.sh}` staged by `build.sh` from `dist/`, `Setup.swift` (replaces `Onboarding.swift`), a `Settings` scene with `AppearancePane`.
 - Appearance: legacy `appearance` ∈ {system, light, dark} is retained. `theme` stores a preset id or `sync`, defaulting to `airship-dark`; existing theme/appearance preferences are preserved; `lightTheme` / `darkTheme` store the OS pair. An explicit theme determines native window appearance. `AIRSHIP_THEME` overrides the preset in previews; `AIRSHIP_APPEARANCE` chooses the appearance when synced. Live terminal changes call `setTheme` on the existing Ghostty controller.
 - Selection model: one `PanelSelection` owned by `ShellState.shared.panel`; `ShellState.selection: RowID?` is a view of it (`RowID.key` round-trips: units, panes, history, decisions, hosts and the sidebar pages). The sidebar's `List(selection:)` shows what the detail shows (`ShellState.shownKey`) and selecting a row calls `ShellState.activate`, which drives the detail (a unit or pane opens its terminal, a page shows it). `KeyRouter` routes ↑↓ ⌘↑ ⌘↓ through `PanelSelection.order` (unit and pane rows in visual order) unless the sidebar's outline view is first responder, which moves its own selection; it checks `window.firstResponder` before routing action keys, so the terminal and text fields never see list keys. Previews: `main-selected` plays ↓ ↓ through the router and must differ from `main`.
 - `Shortcuts.swift` holds the single action catalog; `KeyRouter` handles focus routing; menus, context menus, palette caps, tooltips and the ⌘/ sheet are generated from it.

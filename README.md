@@ -41,14 +41,14 @@ laptops receive info instead of warnings.
 
 ### CLI
 
-Each host needs **Python 3.12+** and **tmux 3.2+**, plus an installed, authenticated Claude Code and/or Codex CLI. Remote hosts need noninteractive ssh key authentication; connection settings stay in your ssh config. A local-only setup needs no ssh. Git is required for worktrees and Git workspace moves; the default framework's GitHub lanes also need authenticated `gh`. The CLI uses only the Python standard library.
+Each host needs a native Airship release and **tmux 3.2+**, plus an installed, authenticated Claude Code and/or Codex CLI. Remote hosts need noninteractive ssh key authentication; connection settings stay in your ssh config. A local-only setup needs no ssh. Git is required for worktrees and Git workspace moves; the default framework's GitHub lanes also need authenticated `gh`. The CLI is built from the root Rust workspace and needs no Python interpreter.
 
 ```sh
 curl -fsSL https://airship.party/install.sh | sh
 export PATH="$HOME/.airship/bin:$PATH"
 ```
 
-The installer verifies `SHA256SUMS`, installs the zipapp and a wrapper pinned to your Python interpreter, then initializes Airship, including the periodic tick and tmux service. Add the PATH line to your shell startup file; the installer does not edit it.
+The installer verifies `SHA256SUMS`, installs the matching native executable, then initializes Airship, including the periodic tick and tmux service. Add the PATH line to your shell startup file; the installer does not edit it.
 
 To inspect setup first:
 
@@ -60,18 +60,18 @@ airship init
 
 Use `init --no-scheduler` to manage ticks yourself; later `init` preserves that choice, and `init --scheduler` opts back in. Setup records integrations in `~/.airship/install.json`. `uninstall --keep-data` removes recorded, unedited integrations and refuses to remove running units without an explicit request. See [setup and uninstall](docs/spec/config.md#8-files-outside-airship_home-and-uninstall).
 
-For offline release files, put `airship.pyz` and `SHA256SUMS` together and use `install.sh --from` with that directory, or supply an HTTPS release base URL. From source:
+For offline release files, put the platform executable and `SHA256SUMS` together and use `install.sh --from` with that directory, or supply an HTTPS release base URL. From source:
 
 ```sh
-make release-artifacts PYTHON=python3.12
-sh dist/install.sh --from dist --python python3.12
+make release-artifacts PLATFORM=macos-arm64
+sh dist/install.sh --from dist
 ```
 
-You can also replace `airship` with `python3.12 dist/airship.pyz` in the examples.
+Build the CLI directly with `cargo build --release -p airship`; the executable is `target/release/airship`. Native release platforms are `macos-arm64`, `macos-x86_64`, `macos-universal`, `linux-x86_64` and `linux-aarch64`.
 
 ### Mac app
 
-Requires **macOS 15+**. Download `Airship-<version>.dmg` from [GitHub Releases](https://github.com/marker-ai/airship/releases/latest), drag Airship to Applications, open the installed copy and choose **Install and set up**. It bundles the matching CLI, checks Python and tmux, and explains missing dependencies. Choose System, Light or Dark in Settings → Appearance.
+Requires **macOS 15+**. Download `Airship-<version>.dmg` from [GitHub Releases](https://github.com/marker-ai/airship/releases/latest), drag Airship to Applications, open the installed copy and choose **Install and set up**. It bundles the matching CLI, checks the native CLI and tmux, and explains missing dependencies. Choose System, Light or Dark in Settings → Appearance.
 
 For Homebrew, download the release cask and install the local file:
 
@@ -83,7 +83,7 @@ brew install --cask ./airship.rb
 See [local cask usage](https://github.com/Homebrew/homebrew-cask/blob/main/USAGE.md). The DMG and cask require a published signed release; unsigned CI artifacts are for development. Source builds require Swift 6 and the macOS SDK; full Xcode is needed for app tests and universal releases:
 
 ```sh
-make release-artifacts PYTHON=python3.12
+make release-artifacts PLATFORM=macos-universal
 app_dest=$(mktemp -d)
 AIRSHIP_APP_DEST="$app_dest" app/build.sh --no-open
 open "$app_dest/Airship.app"
@@ -192,7 +192,7 @@ This development preview needs device and private HTTPS validation before distri
 - [Contributing](CONTRIBUTING.md) · [agent instructions](AGENTS.md) · [translations](docs/i18n/CONTRIBUTING.md)
 - [Releasing](docs/releasing.md) · [private vulnerability reports](SECURITY.md)
 
-Run `make test`, `make lint-boundary`, `make scrub`, `make e2e` and `make zipapp`; app changes also need `swift build` and `swift test` from `app/`. Tests isolate homes, runtimes and tmux sockets. E2E artifacts live in `tests/e2e/out/`, with `latest` pointing to the newest run.
+Run `make test`, `make lint-boundary`, `make scrub`, `make e2e` and `make release-artifacts`; app changes also need `swift build` and `swift test` from `app/`. Tests isolate homes, runtimes and tmux sockets. Native containment and acceptance checks live in `xtask/`; executable tests require isolated fixture homes and inherited containment.
 
 ## License
 

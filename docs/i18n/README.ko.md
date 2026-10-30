@@ -1,4 +1,4 @@
-<!-- Translated from README.md; source-blob: 3bac556f24d57d3ad4eb44430631efc938d4da75 -->
+<!-- Translated from README.md; source-blob: cddcd73091015bb3be4bf84184792da26ced79ad -->
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../../brand/lockup-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="../../brand/lockup.svg">
@@ -35,14 +35,14 @@
 
 ### CLI
 
-각 호스트에는 **Python 3.12+**, **tmux 3.2+**, 설치 및 인증을 마친 Claude Code 및/또는 Codex CLI가 필요합니다. 원격 호스트는 비대화형 ssh 키 인증이 필요하며 연결 정보는 ssh 설정에 둡니다. 로컬에서만 사용하면 ssh가 필요 없습니다. worktree와 Git 작업 공간 이동에는 Git이, 기본 프레임워크의 GitHub 레인에는 인증된 `gh`도 필요합니다. CLI는 Python 표준 라이브러리만 사용합니다.
+Each host needs a native Airship release and **tmux 3.2+**, plus an installed, authenticated Claude Code and/or Codex CLI. Remote hosts need noninteractive ssh key authentication; connection settings stay in your ssh config. A local-only setup needs no ssh. Git is required for worktrees and Git workspace moves; the default framework's GitHub lanes also need authenticated `gh`. The CLI is built from the root Rust workspace and needs no Python interpreter.
 
 ```sh
 curl -fsSL https://airship.party/install.sh | sh
 export PATH="$HOME/.airship/bin:$PATH"
 ```
 
-설치 프로그램은 `SHA256SUMS`를 검증하고 zipapp과 Python 인터프리터가 고정된 래퍼를 설치한 뒤 주기적 tick과 tmux 서비스를 포함하여 Airship을 초기화합니다. PATH 줄은 셸 시작 파일에 직접 추가하세요. 설치 프로그램은 해당 파일을 수정하지 않습니다.
+The installer verifies `SHA256SUMS`, installs the matching native executable, then initializes Airship, including the periodic tick and tmux service. Add the PATH line to your shell startup file; the installer does not edit it.
 
 설정 내용을 먼저 확인하려면:
 
@@ -54,18 +54,18 @@ airship init
 
 tick을 직접 관리하려면 `init --no-scheduler`를 사용하세요. 이후 `init`에서도 선택이 유지되며 `init --scheduler`로 다시 켤 수 있습니다. 연동 내역은 `~/.airship/install.json`에 기록됩니다. `uninstall --keep-data`는 기록되어 있고 수정되지 않은 연동을 제거하며, 명시적인 요청 없이 실행 중인 유닛을 제거하지 않습니다. [설정 및 제거](../../docs/spec/config.md#8-files-outside-airship_home-and-uninstall)를 참고하세요.
 
-오프라인 릴리스 파일은 `airship.pyz`와 `SHA256SUMS`를 같은 디렉터리에 놓고 `install.sh --from`에 그 디렉터리를 지정하세요. HTTPS 릴리스 기본 URL도 지정할 수 있습니다. 소스에서 설치하려면:
+For offline release files, put the platform executable and `SHA256SUMS` together and use `install.sh --from` with that directory, or supply an HTTPS release base URL. From source:
 
 ```sh
-make release-artifacts PYTHON=python3.12
-sh dist/install.sh --from dist --python python3.12
+make release-artifacts PLATFORM=macos-arm64
+sh dist/install.sh --from dist
 ```
 
-예제의 `airship`을 `python3.12 dist/airship.pyz`로 바꿔 실행할 수도 있습니다.
+Build the CLI directly with `cargo build --release -p airship`; the executable is `target/release/airship`. Native release platforms are `macos-arm64`, `macos-x86_64`, `macos-universal`, `linux-x86_64` and `linux-aarch64`.
 
 ### Mac 앱
 
-**macOS 15+**가 필요합니다. [GitHub Releases](https://github.com/marker-ai/airship/releases/latest)에서 `Airship-<version>.dmg`를 내려받아 Airship을 Applications로 드래그하세요. 설치한 앱을 열고 **Install and set up**을 선택합니다. 호환되는 CLI가 포함되어 있으며 Python과 tmux를 점검하고 누락된 의존성을 안내합니다. Settings → Appearance에서 System, Light, Dark를 선택할 수 있습니다.
+**macOS 15+**가 필요합니다. [GitHub Releases](https://github.com/marker-ai/airship/releases/latest)에서 `Airship-<version>.dmg`를 내려받아 Airship을 Applications로 드래그하세요. 설치한 앱을 열고 **Install and set up**을 선택합니다. 호환되는 CLI가 포함되어 있으며 Airship CLI과 tmux를 점검하고 누락된 의존성을 안내합니다. Settings → Appearance에서 System, Light, Dark를 선택할 수 있습니다.
 
 Homebrew를 사용하려면 릴리스의 cask를 내려받고 로컬 파일을 설치하세요:
 
@@ -77,7 +77,7 @@ brew install --cask ./airship.rb
 [로컬 cask 사용법](https://github.com/Homebrew/homebrew-cask/blob/main/USAGE.md)을 참고하세요. DMG와 cask는 서명된 릴리스가 게시된 후 제공됩니다. 서명되지 않은 CI 산출물은 개발용입니다. 소스 빌드에는 Swift 6과 macOS SDK가 필요하며 앱 테스트와 유니버설 릴리스에는 전체 Xcode가 필요합니다:
 
 ```sh
-make release-artifacts PYTHON=python3.12
+make release-artifacts PLATFORM=macos-universal
 app_dest=$(mktemp -d)
 AIRSHIP_APP_DEST="$app_dest" app/build.sh --no-open
 open "$app_dest/Airship.app"
@@ -180,7 +180,7 @@ airship config set models.claude.windows '{"<model>": 200000}'
 - [기여 안내](../../CONTRIBUTING.md) · [에이전트 지침](../../AGENTS.md) · [번역](../../docs/i18n/CONTRIBUTING.md)
 - [릴리스](../../docs/releasing.md) · [비공개 취약점 보고](../../SECURITY.md)
 
-`make test`, `make lint-boundary`, `make scrub`, `make e2e`, `make zipapp`을 실행하세요. 앱 변경 시 `app/`에서 `swift build`와 `swift test`도 실행해야 합니다. 테스트는 홈 디렉터리, 런타임, tmux 소켓을 격리합니다. E2E 산출물은 `tests/e2e/out/`에 저장되며 `latest`가 최신 실행을 가리킵니다.
+Run `make test`, `make lint-boundary`, `make scrub`, `make e2e` and `make release-artifacts`; app changes also need `swift build` and `swift test` from `app/`. Tests isolate homes, runtimes and tmux sockets. Native containment and acceptance checks live in `xtask/`; executable tests require isolated fixture homes and inherited containment.
 
 ## 라이선스
 

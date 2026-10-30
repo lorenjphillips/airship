@@ -14,19 +14,36 @@ This guide maps each predecessor function, constant and app file to the airship 
 | macOS app | `app.md` |
 | Test layers and the E2E gate | `testing.md` |
 
+## Native source ownership
+
+The frozen Python package and suite have been removed. The historical function map below is retained for contract archaeology; its Python paths do not identify live files. Production ownership is:
+
+| Surface | Native source |
+|---|---|
+| Command catalog, schemas, public envelopes | `crates/airship-protocol/` |
+| Runtime adapters, configuration, storage, moves and host operations | `crates/airship-engine/` |
+| CLI, service, private command routing and executable adapters | `crates/airship/` |
+| Default framework and quickfix resources | `crates/airship-framework-default/` |
+| Native acceptance runners, release tooling, scrub and boundary checks | `xtask/` |
+| Compatibility schema baselines | `crates/airship/tests/fixtures/reference-schemas/` |
+| Scrub rules and permitted contributor identity | `xtask/data/scrub/` |
+
+Native suites assert the public contracts directly. They retain frozen schema baselines without executing a Python reference. The contained builtin boundary/recovery suite owns external-effect uncertainty and retry coverage. User Python projects and external Python framework entrypoints remain supported.
+
 ## 0. Conventions
+
 
 - **Predecessor names.** The predecessor's own prefix is written `<p>` (lower case) or `<P>` (upper case). So `<p>-status` is a wrapper script, `<P>_REPO` an env var, `@<p>_orch` a tmux option and `<P>Store` a Swift type. The scrub test denies the real prefix, so the placeholder is what goes into the repo.
 - **Verdicts:**
   - **port**: copy the logic and rename it.
   - **G**: generalize. The note names the host- or product-specific part to remove.
-  - **fw**: moves into the default framework (`airship/data/frameworks/default/`).
+  - **fw**: moves into the default framework (`crates/airship-framework-default/data/default/`).
   - **cut**: dropped, for the reason given.
 - **Code rules.**
-  - Frozen legacy reference: Python 3.12+, stdlib only; removed in Wave 5. The native Rust/service target is owned by `00-architecture.md` and `service.md`.
-  - Library modules never print and never call `sys.exit`. They return values or raise `errors.AirshipError`.
-  - Only `cli/main.py` writes the envelope and the exit code.
-  - Every state write goes through `store.update_json`, which takes an fcntl lock.
+  - The native Rust/service target is owned by `00-architecture.md` and `service.md`. The Python-shaped entries below describe the retired implementation.
+  - Rust libraries return errors and never print or exit.
+  - `crates/airship/` owns executable envelopes and exit codes.
+  - The service writer commits state and events atomically in SQLite. Offline migration/repair takes the same exclusive lock.
 - **Neutral examples.** Hosts are `box-a`, `box-b` and `studio`, the repo is `git@github.com:you/app.git`, the user is `you`, and models are written `<model>`.
 
 ## 1. Choices this map assumes

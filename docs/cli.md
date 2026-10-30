@@ -1,2756 +1,1733 @@
 # airship CLI
 
-Generated from `airship/cli/catalog.py`. Regenerate with:
+Generated from `crates/airship-protocol/src/catalog_data.rs`. Regenerate with `cargo xtask docs --write`; verify with `cargo xtask docs --check`.
 
-```sh
-python3.12 -c 'from airship.cli.catalog import _write_docs; _write_docs()'
-```
-
-Every command accepts `--json`. Commands never prompt; `attach` is interactive.
-
-Fan-out retains useful data from answered failures. Doctor and framework validation merge all answered checks, prefix them with the host, and return the worst verdict (exit 6 or 14 for failed checks). Exit 8 means a host's command could not complete; only transport failures are unreachable. Status errors retain their actual cause, and an answered collection failure has `reachable:true` with a non-null `error`.
+Every command accepts `--json`. Commands never prompt; `attach` is interactive. The owning behavior contract is [spec/cli.md](spec/cli.md); JSON output follows [protocol.md](protocol.md).
 
 ## Global flags
 
-| Flag | Meaning |
-|---|---|
-| `--json` | JSON envelope on stdout |
-| `--host` | where to run: a host id, auto (placement) or all (fan-out) |
-| `--dry-run` | validate and plan; change nothing (write commands) |
-| `-q, --quiet` | text mode: only the essential line |
-| `-v, --verbose` | text mode: include passing checks, sources and timings |
-| `-V, --version` | print the version and exit (alias of `airship version`) |
+| Argument | Required | Meaning |
+|---|---|---|
+| `--json` | false | JSON envelope on stdout |
+| `--host` | false | where to run: a host id, auto (placement) or all (fan-out) |
+| `--dry-run` | false | validate and plan; change nothing (write commands) |
+| `-q, --quiet` | false | text mode: only the essential line |
+| `-v, --verbose` | false | text mode: include passing checks, sources and timings |
+| `-V, --version` | false | print the version and exit (alias of `airship version`) |
 
-## Discover
+## migrate check
 
-### `guide`
+Inspect offline migration prerequisites and blockers
 
-Agent-facing guide to airship, rendered for the caller.
+Agent safe: true. Operator only: false. Internal: false. Output schema: migrate-check.
 
-```text
-airship guide [--for auto|external|orchestrator|lane] [--format md|skill|agents-md]
-```
+| Argument | Required | Meaning |
+|---|---|---|
 
-Effects: read. Agent safe: yes. Scope: local.
+## migrate apply
 
-Exits: 0, 1, 2.
+Import an offline legacy home and accept the native generation
 
-`--host`: host id. `--dry-run`: unsupported.
+Agent safe: false. Operator only: true. Internal: false. Output schema: migrate-apply.
 
-JSON schema: `airship schema commands`; data reference `#/$defs/data_guide`.
+| Argument | Required | Meaning |
+|---|---|---|
+| `--operator` | false | Confirm an operator action from a verified external caller |
 
-| Argument | Meaning |
-|---|---|
-| `--for` | audience (auto picks from whoami) |
-| `--format` | output format |
-### `commands`
+## migrate status
 
-The command catalog (machine-readable with --json).
+Read the offline migration phase and rollback boundary
 
-```text
-airship commands [--all]
-```
+Agent safe: true. Operator only: false. Internal: false. Output schema: migrate-status.
 
-Effects: read. Agent safe: yes. Scope: local.
+| Argument | Required | Meaning |
+|---|---|---|
 
-Exits: 0, 1, 2.
+## migrate abort
 
-`--host`: host id. `--dry-run`: unsupported.
+Restore verified legacy selection before native acceptance
 
-JSON schema: `airship schema commands`; data reference `#/$defs/data_commands`.
+Agent safe: false. Operator only: true. Internal: false. Output schema: migrate-abort.
 
-| Argument | Meaning |
-|---|---|
-| `--all` | include runner and internal commands |
-### `unit-commands`
+| Argument | Required | Meaning |
+|---|---|---|
+| `--operator` | false | Confirm an operator action from a verified external caller |
 
-Commands and skills available to a unit on its host.
+## service run
 
-```text
-airship unit-commands <target> [--refresh]
-```
+Run the foreground host service in verified external operator context
 
-Effects: read. Agent safe: yes. Scope: remote.
+Agent safe: false. Operator only: true. Internal: false. Output schema: service-run.
 
-Exits: 0, 1, 2, 3, 4, 7, 9.
+| Argument | Required | Meaning |
+|---|---|---|
 
-`--host`: host id. `--dry-run`: unsupported.
+## service status
 
-JSON schema: `airship schema unit-commands`; data reference `#/$defs/data_unit-commands`.
+Read offline host service liveness
 
-| Argument | Meaning |
-|---|---|
-| `target` | unit target |
-| `--refresh` | reload runtime command metadata instead of the 30-second cache |
-### `help`
+Agent safe: true. Operator only: false. Internal: false. Output schema: service-status.
 
-Help for one command.
+| Argument | Required | Meaning |
+|---|---|---|
 
-```text
-airship help [<command>]…
-```
+## service stop
 
-Effects: read. Agent safe: yes. Scope: local.
+Stop the host service while preserving units
 
-Exits: 0, 1, 2.
+Agent safe: false. Operator only: true. Internal: false. Output schema: service-stop.
 
-`--host`: host id. `--dry-run`: unsupported.
+| Argument | Required | Meaning |
+|---|---|---|
+| `--operator` | false | Confirm an operator action from a verified external caller |
 
-JSON schema: `airship schema commands`; data reference `#/$defs/data_help`.
+## operation show
 
-| Argument | Meaning |
-|---|---|
-| `command` | command path, e.g. `move check` |
-### `schema`
+Inspect a stored operation within the verified principal scope
 
-JSON Schemas for envelopes and outputs.
+Agent safe: true. Operator only: false. Internal: false. Output schema: operation-show.
 
-```text
-airship schema [<name>] [--raw]
-```
+| Argument | Required | Meaning |
+|---|---|---|
+| `operation_id` | true | Operation inspection ID |
+| `--operator` | false | Inspect any host operation as a verified external operator |
 
-Effects: read. Agent safe: yes. Scope: local.
+## operation ls
 
-Exits: 0, 1, 2.
+List stored operations within the verified principal scope
 
-`--host`: host id. `--dry-run`: unsupported.
+Agent safe: true. Operator only: false. Internal: false. Output schema: operation-ls.
 
-JSON schema: `airship schema commands`; data reference `#/$defs/data_schema`.
+| Argument | Required | Meaning |
+|---|---|---|
+| `--state` | false | Operation state filter |
+| `--unit` | false | Narrow the authorized set to a unit name |
+| `--operator` | false | Inspect any host operation as a verified external operator |
 
-| Argument | Meaning |
-|---|---|
-| `name` | schema name (omit to list) |
-| `--raw` | print the bare schema document with no envelope |
-### `whoami`
+## guide
 
-Who is calling, and what that caller may do.
+Agent-facing guide to airship, rendered for the caller
 
-```text
-airship whoami
-```
+Agent safe: true. Operator only: false. Internal: false. Output schema: commands.
 
-Effects: read. Agent safe: yes. Scope: local.
+| Argument | Required | Meaning |
+|---|---|---|
+| `--for` | false | audience (auto picks from whoami) |
+| `--format` | false | output format |
 
-Exits: 0, 1, 2.
+## commands
 
-`--host`: host id. `--dry-run`: unsupported.
+The command catalog (machine-readable with --json)
 
-JSON schema: `airship schema whoami`; data reference `#/$defs/data_whoami`.
-### `version`
+Agent safe: true. Operator only: false. Internal: false. Output schema: commands.
 
-Version, schema and API levels of this host.
+| Argument | Required | Meaning |
+|---|---|---|
+| `--all` | false | include runner and internal commands |
 
-```text
-airship version
-```
+## unit-commands
 
-Effects: read. Agent safe: yes. Scope: remote.
+Commands and skills available to a unit on its host
 
-Exits: 0, 1, 2, 7.
+Agent safe: true. Operator only: false. Internal: false. Output schema: unit-commands.
 
-`--host`: host id. `--dry-run`: unsupported.
+| Argument | Required | Meaning |
+|---|---|---|
+| `target` | true | unit target |
+| `--refresh` | false | reload runtime command metadata instead of the 30-second cache |
 
-JSON schema: `airship schema host`; data reference `#/$defs/data_version`.
-### `doctor`
+## help
 
-Check this host (and the mesh) for problems.
+Help for one command
 
-```text
-airship doctor [--mesh] [--canary] [--live] [--repair] [--strict]
-```
+Agent safe: true. Operator only: false. Internal: false. Output schema: commands.
 
-Effects: read. Agent safe: yes. Scope: fanout.
+| Argument | Required | Meaning |
+|---|---|---|
+| `command` | false | command path, e.g. `move check` |
 
-Exits: 0, 1, 2, 6, 7, 8.
+## schema
 
-`--host`: host id or all. `--dry-run`: unsupported.
+JSON Schemas for envelopes and outputs
 
-JSON schema: `airship schema check`; data reference `#/$defs/data_doctor`.
+Agent safe: true. Operator only: false. Internal: false. Output schema: commands.
 
-| Argument | Meaning |
-|---|---|
-| `--mesh` | check every host reaches every other |
-| `--canary` | start a throwaway stub unit end to end |
-| `--live` | with --canary: use the real runtimes |
-| `--repair` | rebuild missing state from tmux tags |
-| `--strict` | treat warnings as failures |
+| Argument | Required | Meaning |
+|---|---|---|
+| `name` | false | schema name (omit to list) |
+| `--raw` | false | print the bare schema document with no envelope |
 
-## Setup
+## whoami
 
-### `init`
+Who is calling, and what that caller may do
 
-Set up airship on this host (home, frameworks, scheduler, tmux service).
+Agent safe: true. Operator only: false. Internal: false. Output schema: whoami.
 
-```text
-airship init [--framework default|none|PATH] [--permissions ask|auto|unattended] [--unattended] [--confirm PHRASE] [--no-scheduler] [--scheduler] [--host-mode]
-```
+| Argument | Required | Meaning |
+|---|---|---|
 
-Effects: write. Agent safe: no. Scope: local.
+## version
 
-Exits: 0, 1, 2, 6, 13, 14.
+Version, schema and API levels of this host
 
-`--host`: host id. `--dry-run`: accepted.
+Agent safe: true. Operator only: false. Internal: false. Output schema: host.
 
-Operator only: --permissions!=ask, --unattended.
+| Argument | Required | Meaning |
+|---|---|---|
 
-| Argument | Meaning |
-|---|---|
-| `--framework` | default \| none \| PATH |
-| `--permissions` | permission mode for this host |
-| `--unattended` | Full Access (= --permissions unattended) |
-| `--confirm` | typed confirmation phrase for a looser mode |
-| `--no-scheduler` | skip the scheduler and tmux service (CI, containers); a later init keeps that choice |
-| `--scheduler` | install the scheduler and tmux service even though an earlier init skipped them |
-| `--host-mode` | worker maintenance: preserve pushed settings (used by host deploy and installer) |
-### `uninstall`
+## doctor
 
-Remove airship from this host (refused from inside a unit).
+Check this host (and the mesh) for problems
 
-```text
-airship uninstall [--keep-data] [--stop-units]
-```
+Agent safe: true. Operator only: false. Internal: false. Output schema: check.
 
-Effects: write. Agent safe: no. Scope: fanout.
+| Argument | Required | Meaning |
+|---|---|---|
+| `--mesh` | false | check every host reaches every other |
+| `--canary` | false | start a throwaway stub unit end to end |
+| `--live` | false | with --canary: use the real runtimes |
+| `--repair` | false | rebuild missing state from tmux tags |
+| `--strict` | false | treat warnings as failures |
 
-Exits: 0, 1, 2, 6, 7, 8, 13.
+## init
 
-`--host`: host id or all. `--dry-run`: accepted.
+Set up airship on this host (home, frameworks, scheduler, tmux service)
 
-Operator only: always.
+Agent safe: false. Operator only: false. Internal: false. Output schema: none.
 
-| Argument | Meaning |
-|---|---|
-| `--keep-data` | keep config, decisions, history, worktrees and audit |
-| `--stop-units` | stop and archive live units first |
-### `tour`
+| Argument | Required | Meaning |
+|---|---|---|
+| `--framework` | false | default \| none \| PATH |
+| `--permissions` | false | permission mode for this host |
+| `--unattended` | false | Full Access (= --permissions unattended) |
+| `--confirm` | false | typed confirmation phrase for a looser mode |
+| `--no-scheduler` | false | skip the scheduler and tmux service (CI, containers); a later init keeps that choice |
+| `--scheduler` | false | install the scheduler and tmux service even though an earlier init skipped them |
+| `--host-mode` | false | worker maintenance: preserve pushed settings (used by host deploy and installer) |
 
-Throwaway walkthrough and live smoke test.
+## uninstall
 
-```text
-airship tour [--runtime stub|claude|codex] [--keep]
-```
+Remove airship from this host (refused from inside a unit)
 
-Effects: write. Agent safe: yes. Scope: local.
+Agent safe: false. Operator only: true. Internal: false. Output schema: none.
 
-Exits: 0, 1, 2, 3, 4, 5, 6, 7.
+| Argument | Required | Meaning |
+|---|---|---|
+| `--keep-data` | false | keep config, decisions, history, worktrees and audit |
+| `--stop-units` | false | stop and archive live units first |
 
-`--host`: host id. `--dry-run`: accepted.
+## tour
 
-| Argument | Meaning |
-|---|---|
-| `--runtime` | runtime for the tour units |
-| `--keep` | keep the tour units afterwards |
-### `host setup-prompt`
+Throwaway walkthrough and live smoke test
 
-Render a self-contained agent brief for connecting a machine.
+Agent safe: true. Operator only: false. Internal: false. Output schema: none.
 
-```text
-airship host setup-prompt [<target>] [--runtime claude|codex]
-```
+| Argument | Required | Meaning |
+|---|---|---|
+| `--runtime` | false | runtime for the tour units |
+| `--keep` | false | keep the tour units afterwards |
 
-Effects: read. Agent safe: yes. Scope: local.
+## host setup-prompt
 
-Exits: 0, 1, 2.
+Render a self-contained agent brief for connecting a machine
 
-`--host`: unsupported. `--dry-run`: unsupported.
+Agent safe: true. Operator only: false. Internal: false. Output schema: host-setup.
 
-JSON schema: `airship schema host-setup`; data reference `#/$defs/data_host_setup-prompt`.
+| Argument | Required | Meaning |
+|---|---|---|
+| `target` | false | optional machine name or address hint |
+| `--runtime` | false | setup assistant |
 
-| Argument | Meaning |
-|---|---|
-| `target` | optional machine name or address hint |
-| `--runtime` | setup assistant |
-### `host propose`
+## host propose
 
-Check a connection and request operator approval to add it.
+Check a connection and request operator approval to add it
 
-```text
-airship host propose <id> --ssh ALIAS [--note TEXT] [--as LABEL]
-```
+Agent safe: true. Operator only: false. Internal: false. Output schema: decision.
 
-Effects: write. Agent safe: yes. Scope: controller.
+| Argument | Required | Meaning |
+|---|---|---|
+| `id` | true | new host id |
+| `--ssh` | true | existing SSH config alias |
+| `--note` | false | context for the user |
+| `--as` | false | external asker label |
 
-Exits: 0, 1, 2, 6, 7.
+## host approve
 
-`--host`: unsupported. `--dry-run`: accepted.
+Approve a machine proposal, deploy and return health to its agent
 
-Related JSON schema: `airship schema decision`.
+Agent safe: false. Operator only: true. Internal: false. Output schema: none.
 
-| Argument | Meaning |
-|---|---|
-| `id` | new host id |
-| `--ssh` | existing SSH config alias |
-| `--note` | context for the user |
-| `--as` | external asker label |
-### `host approve`
+| Argument | Required | Meaning |
+|---|---|---|
+| `id` | true | machine proposal decision id |
+| `--operator` | false | confirm an operator action from an external caller |
 
-Approve a machine proposal, deploy and return health to its agent.
+## host add
 
-```text
-airship host approve <id> [--operator]
-```
+Add a host to the inventory and deploy to it
 
-Effects: write. Agent safe: no. Scope: controller.
+Agent safe: false. Operator only: true. Internal: false. Output schema: none.
 
-Exits: 0, 1, 2, 4, 5, 6, 7, 8.
+| Argument | Required | Meaning |
+|---|---|---|
+| `id` | true | host id |
+| `--ssh` | true | ssh alias from ~/.ssh/config |
+| `--label` | false | display name (≤32 chars) |
+| `--slots` | false | max live units of all roles, including in-place adoptees; reservations also occupy slots |
+| `--heavy-slots` | false | how many slots may be heavy |
+| `--min-free-pct` | false | skip placement below this free memory % |
+| `--min-disk-gb` | false | skip placement below this free disk |
+| `--tags` | false | comma-separated host tags |
+| `--accepts` | false | roles this host runs |
+| `--evacuate-target` | false | whether evacuate may move units here |
+| `--extra-path` | false | dirs prepended to PATH on this host |
+| `--permissions` | false | permission mode for the new host |
+| `--confirm` | false | typed confirmation phrase for a looser mode |
+| `--no-deploy` | false | only write the inventory entry |
 
-`--host`: unsupported. `--dry-run`: accepted.
+## host ls
 
-Operator only: always.
+List hosts (config only, no ssh)
 
-| Argument | Meaning |
-|---|---|
-| `id` | machine proposal decision id |
-| `--operator` | confirm an operator action from an external caller |
-### `host add`
+Agent safe: true. Operator only: false. Internal: false. Output schema: host.
 
-Add a host to the inventory and deploy to it.
+| Argument | Required | Meaning |
+|---|---|---|
 
-```text
-airship host add <id> --ssh ALIAS [--label L] [--slots N] [--heavy-slots N] [--min-free-pct N] [--min-disk-gb N] [--tags a,b] [--accepts orchestrator,lane,agent] [--evacuate-target on|off] [--extra-path DIR,…] [--permissions ask|auto|unattended] [--confirm PHRASE] [--no-deploy]
-```
+## host show
 
-Effects: write. Agent safe: no. Scope: local.
+One host: config, permissions, affected units, audit tail
 
-Exits: 0, 1, 2, 6, 7, 13.
+Agent safe: true. Operator only: false. Internal: false. Output schema: host.
 
-`--host`: host id. `--dry-run`: accepted.
+| Argument | Required | Meaning |
+|---|---|---|
+| `id` | true | host id |
 
-Operator only: always.
+## host check
 
-| Argument | Meaning |
-|---|---|
-| `id` | host id |
-| `--ssh` | ssh alias from ~/.ssh/config |
-| `--label` | display name (≤32 chars) |
-| `--slots` | max live units of all roles, including in-place adoptees; reservations also occupy slots |
-| `--heavy-slots` | how many slots may be heavy |
-| `--min-free-pct` | skip placement below this free memory % |
-| `--min-disk-gb` | skip placement below this free disk |
-| `--tags` | comma-separated host tags |
-| `--accepts` | roles this host runs |
-| `--evacuate-target` | whether evacuate may move units here |
-| `--extra-path` | dirs prepended to PATH on this host |
-| `--permissions` | permission mode for the new host |
-| `--confirm` | typed confirmation phrase for a looser mode |
-| `--no-deploy` | only write the inventory entry |
-### `host ls`
+Reachability, Python, tmux, runtimes, scheduler, version skew
 
-List hosts (config only, no ssh).
+Agent safe: true. Operator only: false. Internal: false. Output schema: check.
 
-```text
-airship host ls
-```
+| Argument | Required | Meaning |
+|---|---|---|
+| `id` | false | host id |
+| `--all` | false | check every host |
+| `--ssh` | false | check an alias before adding it (read-only) |
 
-Effects: read. Agent safe: yes. Scope: local.
+## host deploy
 
-Exits: 0, 1, 2.
+Install or update airship on a host
 
-`--host`: host id. `--dry-run`: unsupported.
+Agent safe: false. Operator only: true. Internal: false. Output schema: none.
 
-JSON schema: `airship schema host`; data reference `#/$defs/data_host_ls`.
-### `host show`
+| Argument | Required | Meaning |
+|---|---|---|
+| `id` | true | host id, or `all` |
 
-One host: config, permissions, affected units, audit tail.
+## host set
 
-```text
-airship host show <id>
-```
+Change host options or its permission mode
 
-Effects: read. Agent safe: yes. Scope: local.
+Agent safe: false. Operator only: false. Internal: false. Output schema: none.
 
-Exits: 0, 1, 2, 4.
+| Argument | Required | Meaning |
+|---|---|---|
+| `id` | true | host id |
+| `--label` | false | display name (≤32 chars) |
+| `--slots` | false | max live units of all roles, including in-place adoptees; reservations also occupy slots |
+| `--heavy-slots` | false | how many slots may be heavy |
+| `--min-free-pct` | false | skip placement below this free memory % |
+| `--min-disk-gb` | false | skip placement below this free disk |
+| `--tags` | false | comma-separated host tags |
+| `--accepts` | false | roles this host runs |
+| `--evacuate-target` | false | whether evacuate may move units here |
+| `--extra-path` | false | dirs prepended to PATH on this host |
+| `--permissions` | false | new permission mode |
+| `--unattended` | false | alias: on = Full Access (--permissions unattended), off = Asks first (--permissions ask) |
+| `--confirm` | false | typed confirmation phrase when loosening |
+| `--apply` | false | when running units pick up a mode change |
 
-`--host`: host id. `--dry-run`: unsupported.
+## host permissions
 
-JSON schema: `airship schema host`; data reference `#/$defs/data_host_show`.
+Permission mode of every host
 
-| Argument | Meaning |
-|---|---|
-| `id` | host id |
-### `host check`
+Agent safe: true. Operator only: false. Internal: false. Output schema: host.
 
-Reachability, Python, tmux, runtimes, scheduler, version skew.
+| Argument | Required | Meaning |
+|---|---|---|
 
-```text
-airship host check [<id>] [--all] [--ssh ALIAS]
-```
+## host rm
 
-Effects: read. Agent safe: yes. Scope: local.
+Remove a host from the inventory
 
-Exits: 0, 1, 2, 4, 6, 7.
+Agent safe: false. Operator only: false. Internal: false. Output schema: none.
 
-`--host`: host id. `--dry-run`: unsupported.
+| Argument | Required | Meaning |
+|---|---|---|
+| `id` | true | host id |
+| `--force` | false | forget it even with live units (never stops them) |
+| `--uninstall` | false | run uninstall on that host first |
 
-JSON schema: `airship schema check`; data reference `#/$defs/data_host_check`.
+## config get
 
-| Argument | Meaning |
-|---|---|
-| `id` | host id |
-| `--all` | check every host |
-| `--ssh` | check an alias before adding it (read-only) |
-### `host deploy`
+Read config (one key, or all)
 
-Install or update airship on a host.
+Agent safe: true. Operator only: false. Internal: false. Output schema: config.
 
-```text
-airship host deploy <id>
-```
+| Argument | Required | Meaning |
+|---|---|---|
+| `key` | false | dotted key |
+| `--resolved` | false | apply defaults and the --host overlay |
+| `--raw` | false | the file as is (works even when it doesn't validate) |
 
-Effects: write. Agent safe: no. Scope: local.
+## config set
 
-Exits: 0, 1, 2, 4, 7, 8, 13.
+Set a config key and push host.json
 
-`--host`: host id. `--dry-run`: accepted.
+Agent safe: false. Operator only: false. Internal: false. Output schema: config.
 
-Operator only: always.
+| Argument | Required | Meaning |
+|---|---|---|
+| `key` | true | dotted key |
+| `value` | true | JSON when it parses, else a string |
 
-| Argument | Meaning |
-|---|---|
-| `id` | host id, or `all` |
-### `host set`
+## config unset
 
-Change host options or its permission mode.
+Remove a config key
 
-```text
-airship host set <id> [--label L] [--slots N] [--heavy-slots N] [--min-free-pct N] [--min-disk-gb N] [--tags a,b] [--accepts orchestrator,lane,agent] [--evacuate-target on|off] [--extra-path DIR,…] [--permissions ask|auto|unattended | --unattended on|off] [--confirm PHRASE] [--apply next-restart|idle|now]
-```
+Agent safe: false. Operator only: false. Internal: false. Output schema: config.
 
-Effects: write. Agent safe: no. Scope: local.
+| Argument | Required | Meaning |
+|---|---|---|
+| `key` | true | dotted key |
 
-Exits: 0, 1, 2, 4, 6, 8.
+## config push
 
-`--host`: host id. `--dry-run`: accepted.
+Push host.json to hosts (applies hand edits)
 
-Operator only: --permissions, --unattended.
+Agent safe: false. Operator only: false. Internal: false. Output schema: config.
 
-| Argument | Meaning |
-|---|---|
-| `id` | host id |
-| `--label` | display name (≤32 chars) |
-| `--slots` | max live units of all roles, including in-place adoptees; reservations also occupy slots |
-| `--heavy-slots` | how many slots may be heavy |
-| `--min-free-pct` | skip placement below this free memory % |
-| `--min-disk-gb` | skip placement below this free disk |
-| `--tags` | comma-separated host tags |
-| `--accepts` | roles this host runs |
-| `--evacuate-target` | whether evacuate may move units here |
-| `--extra-path` | dirs prepended to PATH on this host |
-| `--permissions` | new permission mode |
-| `--unattended` | alias: on = Full Access (--permissions unattended), off = Asks first (--permissions ask) |
-| `--confirm` | typed confirmation phrase when loosening |
-| `--apply` | when running units pick up a mode change |
-### `host permissions`
+| Argument | Required | Meaning |
+|---|---|---|
 
-Permission mode of every host.
+## config validate
 
-```text
-airship host permissions
-```
+Validate config.json
 
-Effects: read. Agent safe: yes. Scope: local.
+Agent safe: true. Operator only: false. Internal: false. Output schema: config.
 
-Exits: 0, 1, 2.
+| Argument | Required | Meaning |
+|---|---|---|
 
-`--host`: host id. `--dry-run`: unsupported.
+## repo ls
 
-JSON schema: `airship schema host`; data reference `#/$defs/data_host_permissions`.
-### `host rm`
+Repos and whether their .airship executables may run here
 
-Remove a host from the inventory.
+Agent safe: true. Operator only: false. Internal: false. Output schema: config.
 
-```text
-airship host rm <id> [--force] [--uninstall]
-```
+| Argument | Required | Meaning |
+|---|---|---|
 
-Effects: write. Agent safe: no. Scope: local.
+## repo trust
 
-Exits: 0, 1, 2, 4, 6, 7.
+Allow a repo's .airship executables to run on this host
 
-`--host`: host id. `--dry-run`: accepted.
+Agent safe: false. Operator only: true. Internal: false. Output schema: none.
 
-| Argument | Meaning |
-|---|---|
-| `id` | host id |
-| `--force` | forget it even with live units (never stops them) |
-| `--uninstall` | run uninstall on that host first |
-### `config get`
+| Argument | Required | Meaning |
+|---|---|---|
+| `dir` | true | repo directory |
+| `--operator` | false | confirm an operator action from an external caller |
 
-Read config (one key, or all).
+## repo untrust
 
-```text
-airship config get [<key>] [--resolved] [--raw]
-```
+Stop trusting a repo's .airship executables
 
-Effects: read. Agent safe: yes. Scope: local.
+Agent safe: false. Operator only: false. Internal: false. Output schema: none.
 
-Exits: 0, 1, 2, 4.
+| Argument | Required | Meaning |
+|---|---|---|
+| `dir` | true | repo directory |
 
-`--host`: host id. `--dry-run`: unsupported.
+## skill install
 
-JSON schema: `airship schema config`; data reference `#/$defs/data_config_get`.
+Install the generated airship skill
 
-| Argument | Meaning |
-|---|---|
-| `key` | dotted key |
-| `--resolved` | apply defaults and the --host overlay |
-| `--raw` | the file as is (works even when it doesn't validate) |
-### `config set`
+Agent safe: false. Operator only: false. Internal: false. Output schema: none.
 
-Set a config key and push host.json.
+| Argument | Required | Meaning |
+|---|---|---|
+| `--claude` | false | for Claude Code |
+| `--codex` | false | for Codex |
+| `--print` | false | print it instead |
 
-```text
-airship config set <key> <value>
-```
+## server status
 
-Effects: write. Agent safe: no. Scope: local.
+The managed tmux server
 
-Exits: 0, 1, 2, 4, 6, 8.
+Agent safe: true. Operator only: false. Internal: false. Output schema: host.
 
-`--host`: host id. `--dry-run`: accepted.
+| Argument | Required | Meaning |
+|---|---|---|
 
-Related JSON schema: `airship schema config`.
+## server ensure
 
-| Argument | Meaning |
-|---|---|
-| `key` | dotted key |
-| `value` | JSON when it parses, else a string |
-### `config unset`
+Start the managed tmux server if needed
 
-Remove a config key.
+Agent safe: true. Operator only: false. Internal: false. Output schema: none.
 
-```text
-airship config unset <key>
-```
+| Argument | Required | Meaning |
+|---|---|---|
 
-Effects: write. Agent safe: no. Scope: local.
+## server rehost
 
-Exits: 0, 1, 2, 4, 6, 8.
+Change what hosts the managed tmux server
 
-`--host`: host id. `--dry-run`: accepted.
+Agent safe: false. Operator only: false. Internal: false. Output schema: host.
 
-Related JSON schema: `airship schema config`.
+| Argument | Required | Meaning |
+|---|---|---|
+| `owner` | true | who hosts the server |
+| `--app` | false | with `app`: the Airship.app bundle to use instead of the Applications folders |
 
-| Argument | Meaning |
-|---|---|
-| `key` | dotted key |
-### `config push`
+## mobile serve
 
-Push host.json to hosts (applies hand edits).
+Serve the mobile companion through a trusted HTTPS proxy (foreground)
 
-```text
-airship config push
-```
+Agent safe: false. Operator only: true. Internal: false. Output schema: mobile.
 
-Effects: write. Agent safe: no. Scope: local.
+| Argument | Required | Meaning |
+|---|---|---|
+| `--https-origin` | true | trusted HTTPS origin (no path) |
+| `--port` | false | loopback HTTP port |
+| `--operator` | false | confirm an operator action from an external caller |
 
-Exits: 0, 1, 2, 4, 6, 8.
+## runtimes ls
 
-`--host`: host id or all. `--dry-run`: accepted.
+Installed runtimes, versions, logins and capabilities
 
-Related JSON schema: `airship schema config`.
-### `config validate`
+Agent safe: true. Operator only: false. Internal: false. Output schema: models.
 
-Validate config.json.
+| Argument | Required | Meaning |
+|---|---|---|
 
-```text
-airship config validate
-```
+## runtimes sign-in-status
 
-Effects: read. Agent safe: yes. Scope: local.
+Check native sign-in and the current attempt on a host
 
-Exits: 0, 1, 2.
+Agent safe: true. Operator only: false. Internal: false. Output schema: sign-in.
 
-`--host`: host id. `--dry-run`: unsupported.
+| Argument | Required | Meaning |
+|---|---|---|
+| `runtime` | true | runtime |
 
-JSON schema: `airship schema config`; data reference `#/$defs/data_config_validate`.
-### `repo ls`
+## runtimes sign-in
 
-Repos and whether their .airship executables may run here.
+Start or repeat native account sign-in on a host, or update its active attempt
 
-```text
-airship repo ls
-```
+Agent safe: false. Operator only: false. Internal: false. Output schema: sign-in.
 
-Effects: read. Agent safe: yes. Scope: local.
+| Argument | Required | Meaning |
+|---|---|---|
+| `runtime` | true | runtime |
+| `--attempt` | false | attempt returned by sign-in; required with --code or --cancel |
+| `--code` | false | browser return code; sent only to the native login process |
+| `--cancel` | false | cancel the specified attempt |
 
-Exits: 0, 1, 2.
+## _runtime-helper
 
-`--host`: host id. `--dry-run`: unsupported.
+Run a bounded service-owned runtime helper
 
-JSON schema: `airship schema config`; data reference `#/$defs/data_repo_ls`.
-### `repo trust`
+Agent safe: false. Operator only: false. Internal: true. Output schema: none.
 
-Allow a repo's .airship executables to run on this host.
+| Argument | Required | Meaning |
+|---|---|---|
+| `socket` | true | private helper socket |
+| `nonce` | true | helper nonce |
 
-```text
-airship repo trust <dir> [--operator]
-```
+## _sign-in
 
-Effects: write. Agent safe: no. Scope: local.
+Drive one native sign-in attempt without recording native output
 
-Exits: 0, 1, 2, 4, 6.
+Agent safe: false. Operator only: false. Internal: true. Output schema: none.
 
-`--host`: host id. `--dry-run`: accepted.
+| Argument | Required | Meaning |
+|---|---|---|
+| `runtime` | true | runtime |
+| `attempt` | true | attempt id |
 
-Operator only: always.
+## models ls
 
-| Argument | Meaning |
-|---|---|
-| `dir` | repo directory |
-| `--operator` | confirm an operator action from an external caller |
-### `repo untrust`
+Model roster per runtime per host
 
-Stop trusting a repo's .airship executables.
+Agent safe: true. Operator only: false. Internal: false. Output schema: models.
 
-```text
-airship repo untrust <dir>
-```
+| Argument | Required | Meaning |
+|---|---|---|
+| `--runtime` | false | only this runtime |
+| `--all` | false | include hidden entries |
+| `--refresh` | false | bypass the 10-minute roster cache |
 
-Effects: write. Agent safe: no. Scope: local.
+## models defaults
 
-Exits: 0, 1, 2, 4.
+Effective model, effort and ctx limit per runtime × role
 
-`--host`: host id. `--dry-run`: accepted.
+Agent safe: true. Operator only: false. Internal: false. Output schema: models-defaults.
 
-| Argument | Meaning |
-|---|---|
-| `dir` | repo directory |
-### `skill install`
+| Argument | Required | Meaning |
+|---|---|---|
 
-Install the generated airship skill.
+## models use
 
-```text
-airship skill install (--claude | --codex | --print)
-```
+Set the default model for a runtime (role, tier or host)
 
-Effects: write. Agent safe: no. Scope: local.
+Agent safe: false. Operator only: false. Internal: false. Output schema: models-defaults.
 
-Exits: 0, 1, 2.
+| Argument | Required | Meaning |
+|---|---|---|
+| `runtime` | true | runtime |
+| `model` | true | model id, or `default` to inherit the next configured value |
+| `--role` | false | which role default |
+| `--tier` | false | write the tier's model instead |
+| `--effort` | false | also set the effort |
+| `--provider` | false | custom provider id |
 
-`--host`: host id. `--dry-run`: accepted.
+## models ctx
 
-| Argument | Meaning |
-|---|---|
-| `--claude` | for Claude Code |
-| `--codex` | for Codex |
-| `--print` | print it instead |
-### `server status`
+Set the context limit for a runtime
 
-The managed tmux server.
+Agent safe: false. Operator only: false. Internal: false. Output schema: models-defaults.
 
-```text
-airship server status
-```
+| Argument | Required | Meaning |
+|---|---|---|
+| `runtime` | true | runtime |
+| `limit` | true | tokens (350k), a share (70%), or auto |
 
-Effects: read. Agent safe: yes. Scope: local.
+## providers add
 
-Exits: 0, 1, 2.
+Configure an OpenAI-compatible endpoint
 
-`--host`: host id. `--dry-run`: unsupported.
+Agent safe: false. Operator only: true. Internal: false. Output schema: providers.
 
-JSON schema: `airship schema host`; data reference `#/$defs/data_server_status`.
-### `server ensure`
+| Argument | Required | Meaning |
+|---|---|---|
+| `id` | true |  |
+| `--name` | true |  |
+| `--base-url` | true |  |
+| `--wire-api` | false |  |
+| `--header` | false | nonsecret header NAME=VALUE |
+| `--model` | false | manual model id |
+| `--stdin` | false | read API key from stdin |
 
-Start the managed tmux server if needed.
+## providers ls
 
-```text
-airship server ensure
-```
+Configured providers and host key availability
 
-Effects: write. Agent safe: yes. Scope: local.
+Agent safe: true. Operator only: false. Internal: false. Output schema: providers.
 
-Exits: 0, 1, 2.
+| Argument | Required | Meaning |
+|---|---|---|
 
-`--host`: host id. `--dry-run`: accepted.
-### `server rehost`
+## providers rm
 
-Change what hosts the managed tmux server.
+Remove a provider and its key on the selected host
 
-```text
-airship server rehost <owner> [--app PATH]
-```
+Agent safe: false. Operator only: true. Internal: false. Output schema: providers.
 
-Effects: write. Agent safe: no. Scope: local.
+| Argument | Required | Meaning |
+|---|---|---|
+| `id` | true |  |
 
-Exits: 0, 1, 2, 6.
+## providers key
 
-`--host`: host id. `--dry-run`: accepted.
+Store or remove a host-local API key
 
-JSON schema: `airship schema host`; data reference `#/$defs/data_server_rehost`.
+Agent safe: false. Operator only: true. Internal: false. Output schema: providers.
 
-| Argument | Meaning |
-|---|---|
-| `owner` | who hosts the server |
-| `--app` | with `app`: the Airship.app bundle to use instead of the Applications folders |
-### `mobile serve`
+| Argument | Required | Meaning |
+|---|---|---|
+| `id` | true |  |
+| `--stdin` | false | read key from stdin |
+| `--remove` | false |  |
 
-Serve the mobile companion through a trusted HTTPS proxy (foreground).
+## providers test
 
-```text
-airship mobile serve --https-origin URL [--port N] [--operator]
-```
+Test the connection with one GET models request
 
-Effects: write. Agent safe: no. Scope: local.
+Agent safe: false. Operator only: false. Internal: false. Output schema: providers.
 
-Exits: 0, 1, 2, 6, 7, 130.
+| Argument | Required | Meaning |
+|---|---|---|
+| `id` | true |  |
 
-`--host`: unsupported. `--dry-run`: accepted.
+## _provider-in-use
 
-Operator only: always.
+Inspect saved provider references before metadata removal
 
-JSON schema: `airship schema mobile`; data reference `#/$defs/data_mobile_serve`.
+Agent safe: false. Operator only: false. Internal: true. Output schema: providers.
 
-| Argument | Meaning |
-|---|---|
-| `--https-origin` | trusted HTTPS origin (no path) |
-| `--port` | loopback HTTP port |
-| `--operator` | confirm an operator action from an external caller |
+| Argument | Required | Meaning |
+|---|---|---|
+| `id` | true |  |
 
-## Models and frameworks
+## providers models
 
-### `runtimes ls`
+List manual and fetched provider models
 
-Installed runtimes, versions, logins and capabilities.
+Agent safe: true. Operator only: false. Internal: false. Output schema: providers.
 
-```text
-airship runtimes ls
-```
+| Argument | Required | Meaning |
+|---|---|---|
+| `id` | true |  |
+| `--refresh` | false | fetch GET models now |
 
-Effects: read. Agent safe: yes. Scope: remote.
+## _provider-exec
 
-Exits: 0, 1, 2, 7.
+Execute the unit saved provider launch
 
-`--host`: host id. `--dry-run`: unsupported.
+Agent safe: true. Operator only: false. Internal: true. Output schema: none.
 
-JSON schema: `airship schema models`; data reference `#/$defs/data_runtimes_ls`.
-### `runtimes sign-in-status`
+| Argument | Required | Meaning |
+|---|---|---|
+| `id` | true |  |
+| `--key` | false | saved runner step |
+| `argv` | false |  |
 
-Check native sign-in and the current attempt on a host.
+## tiers ls
 
-```text
-airship runtimes sign-in-status <runtime>
-```
+The framework's tiers with resolved models
 
-Effects: read. Agent safe: yes. Scope: remote.
+Agent safe: true. Operator only: false. Internal: false. Output schema: tiers.
 
-Exits: 0, 1, 2, 7.
+| Argument | Required | Meaning |
+|---|---|---|
 
-`--host`: host id. `--dry-run`: unsupported.
+## role ls
 
-JSON schema: `airship schema sign-in`; data reference `#/$defs/data_runtimes_sign-in-status`.
+The framework's roles
 
-| Argument | Meaning |
-|---|---|
-| `runtime` | runtime |
-### `runtimes sign-in`
+Agent safe: true. Operator only: false. Internal: false. Output schema: roles.
 
-Start or repeat native account sign-in on a host, or update its active attempt.
+| Argument | Required | Meaning |
+|---|---|---|
 
-```text
-airship runtimes sign-in <runtime> [--attempt ID] [--code CODE | --cancel]
-```
+## framework ls
 
-Effects: write. Agent safe: no. Scope: remote.
+Available frameworks
 
-Exits: 0, 1, 2, 4, 5, 6, 7.
+Agent safe: true. Operator only: false. Internal: false. Output schema: framework.
 
-`--host`: host id. `--dry-run`: accepted.
+| Argument | Required | Meaning |
+|---|---|---|
 
-JSON schema: `airship schema sign-in`; data reference `#/$defs/data_runtimes_sign-in`.
+## framework show
 
-| Argument | Meaning |
-|---|---|
-| `runtime` | runtime |
-| `--attempt` | attempt returned by sign-in; required with --code or --cancel |
-| `--code` | browser return code; sent only to the native login process |
-| `--cancel` | cancel the specified attempt |
-### `_sign-in`
+A framework's README, blocks and provenance
 
-Drive one native sign-in attempt without recording native output.
+Agent safe: true. Operator only: false. Internal: false. Output schema: framework.
 
-```text
-airship _sign-in <runtime> <attempt>
-```
+| Argument | Required | Meaning |
+|---|---|---|
+| `name` | false | framework name or path |
+| `--resolved` | false | the merged framework.json with $from provenance |
+| `--render` | false | preview the launch brief for this role without running hooks |
+| `--block` | false | only this block (roles.<name>, brief.<id>, tiers, …) |
 
-Effects: write. Agent safe: no. Scope: local.
+## framework describe
 
-Exits: 0, 1, 2.
+Roles, tiers, settings and ticks (the app and guide feed)
 
-`--host`: host id. `--dry-run`: accepted.
+Agent safe: true. Operator only: false. Internal: false. Output schema: framework-describe.
 
-| Argument | Meaning |
-|---|---|
-| `runtime` | runtime |
-| `attempt` | attempt id |
-### `models ls`
+| Argument | Required | Meaning |
+|---|---|---|
 
-Model roster per runtime per host.
+## framework use
 
-```text
-airship models ls [--runtime claude|codex] [--all] [--refresh]
-```
+Switch the active framework
 
-Effects: read. Agent safe: yes. Scope: fanout.
+Agent safe: false. Operator only: false. Internal: false. Output schema: framework.
 
-Exits: 0, 1, 2, 7, 8.
+| Argument | Required | Meaning |
+|---|---|---|
+| `name` | true | framework name or path |
 
-`--host`: host id or all. `--dry-run`: unsupported.
+## framework new
 
-JSON schema: `airship schema models`; data reference `#/$defs/data_models_ls`.
+Scaffold a child framework
 
-| Argument | Meaning |
-|---|---|
-| `--runtime` | only this runtime |
-| `--all` | include hidden entries |
-| `--refresh` | bypass the 10-minute roster cache |
-### `models defaults`
+Agent safe: false. Operator only: false. Internal: false. Output schema: framework.
 
-Effective model, effort and ctx limit per runtime × role.
+| Argument | Required | Meaning |
+|---|---|---|
+| `name` | true | new framework name |
+| `--extends` | false | parent framework |
+| `--block` | false | copy this block from the parent |
 
-```text
-airship models defaults
-```
+## framework eject
 
-Effects: read. Agent safe: yes. Scope: remote.
+Flatten the framework chain into one standalone directory
 
-Exits: 0, 1, 2, 7.
+Agent safe: false. Operator only: false. Internal: false. Output schema: framework.
 
-`--host`: host id. `--dry-run`: unsupported.
+| Argument | Required | Meaning |
+|---|---|---|
+| `name` | false | framework to eject (default: active) |
+| `--to` | false | target directory |
+| `--use` | false | switch to the ejected framework |
 
-JSON schema: `airship schema models-defaults`; data reference `#/$defs/data_models_defaults`.
-### `models use`
+## framework diff
 
-Set the default model for a runtime (role, tier or host).
+Changes against the parent or the ejected-from framework
 
-```text
-airship models use <runtime> <model> [--role default|orchestrator|lane|agent] [--tier T] [--effort E] [--provider PROVIDER]
-```
+Agent safe: true. Operator only: false. Internal: false. Output schema: framework.
 
-Effects: write. Agent safe: no. Scope: local.
+| Argument | Required | Meaning |
+|---|---|---|
+| `name` | false | framework name |
 
-Exits: 0, 1, 2, 4, 6, 8, 14.
+## framework validate
 
-`--host`: host id. `--dry-run`: accepted.
+Validate a framework
 
-Related JSON schema: `airship schema models-defaults`.
+Agent safe: true. Operator only: false. Internal: false. Output schema: check.
 
-| Argument | Meaning |
-|---|---|
-| `runtime` | runtime |
-| `model` | model id, or `default` to inherit the next configured value |
-| `--role` | which role default |
-| `--tier` | write the tier's model instead |
-| `--effort` | also set the effort |
-| `--provider` | custom provider id |
-### `models ctx`
+| Argument | Required | Meaning |
+|---|---|---|
+| `name` | false | framework name or path |
+| `--deep` | false | also run every hook in dry-run mode |
+| `--strict` | false | unknown keys become errors |
 
-Set the context limit for a runtime.
+## framework settings
 
-```text
-airship models ctx <runtime> <N|PCT|auto>
-```
+Get or set framework settings
 
-Effects: write. Agent safe: no. Scope: local.
+Agent safe: false. Operator only: false. Internal: false. Output schema: config.
 
-Exits: 0, 1, 2, 4, 6, 8.
+| Argument | Required | Meaning |
+|---|---|---|
+| `key` | false | dotted setting key |
+| `value` | false | new value (setting is a write) |
 
-`--host`: host id. `--dry-run`: accepted.
+## usage
 
-Related JSON schema: `airship schema models-defaults`.
+Local plan limits and retained session token spend
 
-| Argument | Meaning |
-|---|---|
-| `runtime` | runtime |
-| `limit` | tokens (350k), a share (70%), or auto |
-### `providers add`
+Agent safe: true. Operator only: false. Internal: false. Output schema: usage.
 
-Configure an OpenAI-compatible endpoint.
+| Argument | Required | Meaning |
+|---|---|---|
 
-```text
-airship providers add <id> --name NAME --base-url BASE_URL [--wire-api chat|responses] [--header HEADER]... [--model MODEL]... [--stdin]
-```
+## status
 
-Effects: write. Agent safe: no. Scope: controller.
+Full view of every host
 
-Exits: 0, 1, 2, 4, 6, 7, 8.
+Agent safe: true. Operator only: false. Internal: false. Output schema: status.
 
-`--host`: host id. `--dry-run`: accepted.
+| Argument | Required | Meaning |
+|---|---|---|
+| `--brief` | false | only capacity and metrics (no screen captures) |
+| `--watch` | false | stream status events until killed |
+| `--interval` | false | seconds between --watch frames (min 2) |
 
-Operator only: always.
+## ls
 
-Related JSON schema: `airship schema providers`.
+Flat unit list across hosts
 
-| Argument | Meaning |
-|---|---|
-| `id` |  |
-| `--name` |  |
-| `--base-url` |  |
-| `--wire-api` |  |
-| `--header` | nonsecret header NAME=VALUE |
-| `--model` | manual model id |
-| `--stdin` | read API key from stdin |
-### `providers ls`
+Agent safe: true. Operator only: false. Internal: false. Output schema: unit.
 
-Configured providers and host key availability.
+| Argument | Required | Meaning |
+|---|---|---|
+| `--role` | false | only this role |
+| `--parent` | false | only units launched by this unit |
+| `--other` | false | include panes airship doesn't manage |
+| `--dead` | false | only dead and stopped units |
 
-```text
-airship providers ls
-```
+## show
 
-Effects: read. Agent safe: yes. Scope: remote.
+One unit in full, including observed exit status
 
-Exits: 0, 1, 2, 7.
+Agent safe: true. Operator only: false. Internal: false. Output schema: unit.
 
-`--host`: host id. `--dry-run`: unsupported.
+| Argument | Required | Meaning |
+|---|---|---|
+| `target` | true | [host:]name |
 
-JSON schema: `airship schema providers`; data reference `#/$defs/data_providers_ls`.
-### `providers rm`
+## peek
 
-Remove a provider and its key on the selected host.
+The tail of a unit's screen
 
-```text
-airship providers rm <id>
-```
+Agent safe: true. Operator only: false. Internal: false. Output schema: unit.
 
-Effects: write. Agent safe: no. Scope: controller.
+| Argument | Required | Meaning |
+|---|---|---|
+| `target` | true | [host:]name, or a pane ([host:]server:%pane) |
+| `--lines` | false | lines to return (max 2000) |
+| `--escapes` | false | keep SGR escape sequences |
 
-Exits: 0, 1, 2, 4, 6, 7, 8.
+## transcript
 
-`--host`: host id. `--dry-run`: accepted.
+Structured conversation events for a unit
 
-Operator only: always.
+Agent safe: true. Operator only: false. Internal: false. Output schema: transcript.
 
-Related JSON schema: `airship schema providers`.
+| Argument | Required | Meaning |
+|---|---|---|
+| `target` | true | [host:]name |
+| `--tail` | false | last N events |
+| `--before` | false | page before this opaque cursor |
+| `--follow` | false | follow file growth until stdin closes or the session changes |
+| `--session` | false | read a retained session id |
+| `--around` | false | context centered on this event |
+| `--full` | false | one event with untruncated text and diff |
 
-| Argument | Meaning |
-|---|---|
-| `id` |  |
-### `providers key`
+## search
 
-Store or remove a host-local API key.
+Search retained conversation history, newest first
 
-```text
-airship providers key <id> (--stdin | --remove)
-```
+Agent safe: true. Operator only: false. Internal: false. Output schema: search.
 
-Effects: write. Agent safe: no. Scope: remote.
+| Argument | Required | Meaning |
+|---|---|---|
+| `query` | true | literal case-insensitive substring |
+| `target` | false | unit name or host:unit (omit for all units) |
+| `--limit` | false | results per page (1–100) |
+| `--before` | false | continue this query with an opaque cursor |
 
-Exits: 0, 1, 2, 6, 7.
+## wait
 
-`--host`: host id. `--dry-run`: accepted.
+Block until a unit reaches a condition
 
-Operator only: always.
+Agent safe: true. Operator only: false. Internal: false. Output schema: unit.
 
-Related JSON schema: `airship schema providers`.
+| Argument | Required | Meaning |
+|---|---|---|
+| `target` | true | [host:]name |
+| `--until` | true | condition |
+| `--timeout` | false | seconds |
 
-| Argument | Meaning |
-|---|---|
-| `id` |  |
-| `--stdin` | read key from stdin |
-| `--remove` |  |
-### `providers test`
+## history ls
 
-Test the connection with one GET models request.
+Closed sessions, newest first
 
-```text
-airship providers test <id>
-```
+Agent safe: true. Operator only: false. Internal: false. Output schema: history.
 
-Effects: read. Agent safe: no. Scope: remote.
+| Argument | Required | Meaning |
+|---|---|---|
+| `--limit` | false | how many |
+| `--name` | false | only this unit name |
 
-Exits: 0, 1, 2, 4, 6, 7.
+## decisions ls
 
-`--host`: host id. `--dry-run`: unsupported.
+The decisions inbox
 
-JSON schema: `airship schema providers`; data reference `#/$defs/data_providers_test`.
+Agent safe: true. Operator only: false. Internal: false. Output schema: decision.
 
-| Argument | Meaning |
-|---|---|
-| `id` |  |
-### `providers models`
+| Argument | Required | Meaning |
+|---|---|---|
+| `--status` | false | which decisions (open includes uncertain deliveries) |
+| `--asker` | false | only this asker (unit or --as label) |
 
-List manual and fetched provider models.
+## decisions get
 
-```text
-airship providers models <id> [--refresh]
-```
+One decision (with --wait: poll until answered)
 
-Effects: write. Agent safe: yes. Scope: remote.
+Agent safe: true. Operator only: false. Internal: false. Output schema: decision.
 
-Exits: 0, 1, 2, 4, 6, 7.
+| Argument | Required | Meaning |
+|---|---|---|
+| `id` | true | decision id |
+| `--wait` | false | poll every 2 s up to S seconds |
 
-`--host`: host id. `--dry-run`: accepted.
+## decisions resolve
 
-Related JSON schema: `airship schema providers`.
+Close an uncertain answer after checking Terminal; sends no input
 
-| Argument | Meaning |
-|---|---|
-| `id` |  |
-| `--refresh` | fetch GET models now |
-### `_provider-exec`
+Agent safe: false. Operator only: true. Internal: false. Output schema: decision.
 
-Execute the unit saved provider launch.
+| Argument | Required | Meaning |
+|---|---|---|
+| `id` | true | decision id |
+| `--operator` | false | confirm an operator action from an external caller |
 
-```text
-airship _provider-exec <id> [--key KEY] -- ARGV…
-```
+## dialog
 
-Effects: interactive. Agent safe: yes. Scope: local.
+Read a unit's blocking dialog, or (operator) choose an option
 
-Exits: 0, 1, 2, 6.
+Agent safe: false. Operator only: false. Internal: false. Output schema: blocked.
 
-`--host`: unsupported. `--dry-run`: unsupported.
+| Argument | Required | Meaning |
+|---|---|---|
+| `target` | true | [host:]name, or a pane ([host:]server:%pane) |
+| `--choose` | false | choose highlighted option N once (operator only) |
+| `--fingerprint` | false | the dialog fingerprint the choice was made for |
+| `--operator` | false | confirm an operator action from an external caller |
 
-| Argument | Meaning |
-|---|---|
-| `id` |  |
-| `--key` | saved runner step |
-| `argv` |  |
-### `tiers ls`
+## start
 
-The framework's tiers with resolved models.
+Start a managed unit in its own tmux session (default host: local; use --host auto for placement)
 
-```text
-airship tiers ls
-```
+Agent safe: true. Operator only: false. Internal: false. Output schema: unit.
 
-Effects: read. Agent safe: yes. Scope: local.
+| Argument | Required | Meaning |
+|---|---|---|
+| `name` | false | unit name (omitted: role template or role-N) |
+| `--idle` | false | wait at the runtime prompt without a framework kickoff |
+| `--role` | false | orchestrator \| lane \| agent \| a framework role |
+| `--runtime` | false | agent runtime |
+| `--cwd` | false | working directory on the target host |
+| `--worktree` | false | new git worktree under $AIRSHIP_HOME/worktrees |
+| `--allow-shared-worktree` | false | allow a directory inside a live unit-owned worktree |
+| `--base` | false | worktree base ref (default: the remote's default branch) |
+| `--branch` | false | worktree branch name |
+| `--prompt` | false | first message |
+| `--prompt-file` | false | first message from a file |
+| `--tier` | false | framework tier |
+| `--provider` | false | custom provider id |
+| `--model` | false | model id |
+| `--effort` | false | effort level |
+| `--ctx-limit` | false | refresh/compact point (350k, 70%) |
+| `--weight` | false | placement weight |
+| `--permissions` | false | stricter than the host only |
+| `--tag` | false | framework tag k=v |
+| `--cap` | false | add capabilities to an agent (+inbox,+refresh,+restart) |
+| `--set` | false | framework setting for this unit |
+| `--resume` | false | start on an existing session id |
 
-Exits: 0, 1, 2.
+## adopt
 
-`--host`: host id. `--dry-run`: unsupported.
+Bring a hand-started Claude or Codex pane under management
 
-JSON schema: `airship schema tiers`; data reference `#/$defs/data_tiers_ls`.
-### `role ls`
+Agent safe: true. Operator only: false. Internal: false. Output schema: unit.
 
-The framework's roles.
+| Argument | Required | Meaning |
+|---|---|---|
+| `pane` | true | [host:]server:%pane |
+| `--as` | false | unit name |
+| `--role` | false | role after adopting |
+| `--in-place` | false | tag the pane where it is (default for agent) |
+| `--reparent` | false | resume the same session on the airship server |
+| `--wait` | false | reparent: wait up to S seconds for readiness (max 14400) |
+| `--force` | false | reparent without waiting (loses the turn in flight) |
 
-```text
-airship role ls
-```
+## release
 
-Effects: read. Agent safe: yes. Scope: local.
+Undo an in-place adopt (nothing is killed)
 
-Exits: 0, 1, 2.
+Agent safe: true. Operator only: false. Internal: false. Output schema: none.
 
-`--host`: host id. `--dry-run`: unsupported.
+| Argument | Required | Meaning |
+|---|---|---|
+| `target` | true | [host:]name |
 
-JSON schema: `airship schema roles`; data reference `#/$defs/data_role_ls`.
-### `framework ls`
+## send
 
-Available frameworks.
+Type a message into a unit through the ready gate
 
-```text
-airship framework ls
-```
+Agent safe: true. Operator only: false. Internal: false. Output schema: send.
 
-Effects: read. Agent safe: yes. Scope: local.
+| Argument | Required | Meaning |
+|---|---|---|
+| `target` | true | [host:]name, or a pane ([host:]server:%pane) |
+| `--text` | false | message text |
+| `--file` | false | message from a file (- = stdin) |
+| `--stdin` | false | message from stdin |
+| `--attach` | false | local file to upload and reference (20 MiB each, 50 MiB total, 10 files) |
+| `--attach-range` | false | local text file and inclusive line range PATH:START:END |
+| `--attachment` | false | already staged host descriptor as JSON; validated on the unit host |
+| `--queue` | false | if not ready, deliver at the next ready point |
+| `--draft` | false | type without Return through the ready gate; cannot be queued |
 
-Exits: 0, 1, 2.
+## interrupt
 
-`--host`: host id. `--dry-run`: unsupported.
+Interrupt the current turn, keeping the session
 
-JSON schema: `airship schema framework`; data reference `#/$defs/data_framework_ls`.
-### `framework show`
+Agent safe: true. Operator only: false. Internal: false. Output schema: interrupt.
 
-A framework's README, blocks and provenance.
+| Argument | Required | Meaning |
+|---|---|---|
+| `target` | true | [host:]name |
 
-```text
-airship framework show [<name>] [--resolved] [--render ROLE] [--block B]
-```
+## queue ls
 
-Effects: read. Agent safe: yes. Scope: remote.
+List pending and recently delivered messages
 
-Exits: 0, 1, 2, 4, 7, 14.
+Agent safe: true. Operator only: false. Internal: false. Output schema: queue.
 
-`--host`: host id. `--dry-run`: unsupported.
+| Argument | Required | Meaning |
+|---|---|---|
+| `target` | true | [host:]name |
 
-JSON schema: `airship schema framework`; data reference `#/$defs/data_framework_show`.
+## queue cancel
 
-| Argument | Meaning |
-|---|---|
-| `name` | framework name or path |
-| `--resolved` | the merged framework.json with $from provenance |
-| `--render` | preview the launch brief for this role without running hooks |
-| `--block` | only this block (roles.<name>, brief.<id>, tiers, …) |
-### `framework describe`
+Cancel queued messages at a known revision
 
-Roles, tiers, settings and ticks (the app and guide feed).
+Agent safe: true. Operator only: false. Internal: false. Output schema: queue.
 
-```text
-airship framework describe
-```
+| Argument | Required | Meaning |
+|---|---|---|
+| `target` | true | [host:]name |
+| `message_id` | true | queued message id |
+| `--revision` | true | queue revision returned by queue ls |
 
-Effects: read. Agent safe: yes. Scope: local.
+## queue edit
 
-Exits: 0, 1, 2.
+Edit queued messages at a known revision
 
-`--host`: host id. `--dry-run`: unsupported.
+Agent safe: true. Operator only: false. Internal: false. Output schema: queue.
 
-JSON schema: `airship schema framework-describe`; data reference `#/$defs/data_framework_describe`.
-### `framework use`
+| Argument | Required | Meaning |
+|---|---|---|
+| `target` | true | [host:]name |
+| `message_id` | true | queued message id |
+| `--revision` | true | queue revision returned by queue ls |
+| `--text` | true | replacement message text |
 
-Switch the active framework.
+## queue reorder
 
-```text
-airship framework use <NAME|PATH>
-```
+Reorder queued messages at a known revision
 
-Effects: write. Agent safe: no. Scope: local.
+Agent safe: true. Operator only: false. Internal: false. Output schema: queue.
 
-Exits: 0, 1, 2, 4, 6, 8, 14.
+| Argument | Required | Meaning |
+|---|---|---|
+| `target` | true | [host:]name |
+| `message_ids` | true | all pending ids in the new order |
+| `--revision` | true | queue revision returned by queue ls |
 
-`--host`: host id or all. `--dry-run`: accepted.
+## upload
 
-Related JSON schema: `airship schema framework`.
+Copy local files to a host and print their paths there
 
-| Argument | Meaning |
-|---|---|
-| `name` | framework name or path |
-### `framework new`
+Agent safe: true. Operator only: false. Internal: false. Output schema: none.
 
-Scaffold a child framework.
+| Argument | Required | Meaning |
+|---|---|---|
+| `files` | true | local files or directories |
 
-```text
-airship framework new <name> [--extends NAME] [--block B]...
-```
+## attach
 
-Effects: write. Agent safe: no. Scope: local.
+Attach a terminal to a unit or pane (the only interactive command)
 
-Exits: 0, 1, 2, 4, 6, 14.
+Agent safe: false. Operator only: false. Internal: false. Output schema: none.
 
-`--host`: host id. `--dry-run`: accepted.
+| Argument | Required | Meaning |
+|---|---|---|
+| `target` | true | [host:]name, or a pane ([host:]server:%pane) |
+| `--nest` | false | attach inside another tmux (TMUX unset) |
+| `--shell` | false | open a plain login shell in the managed unit working directory |
 
-Related JSON schema: `airship schema framework`.
+## stop
 
-| Argument | Meaning |
-|---|---|
-| `name` | new framework name |
-| `--extends` | parent framework |
-| `--block` | copy this block from the parent |
-### `framework eject`
+Kill a unit's process tree (the unit stays; restart resumes it)
 
-Flatten the framework chain into one standalone directory.
+Agent safe: true. Operator only: false. Internal: false. Output schema: none.
 
-```text
-airship framework eject [<name>] [--to DIR] [--use]
-```
+| Argument | Required | Meaning |
+|---|---|---|
+| `target` | true | [host:]name, or a pane ([host:]server:%pane) |
 
-Effects: write. Agent safe: no. Scope: local.
+## restart
 
-Exits: 0, 1, 2, 4, 6, 14.
+Respawn a unit on the same session id
 
-`--host`: host id. `--dry-run`: accepted.
+Agent safe: true. Operator only: false. Internal: false. Output schema: none.
 
-Related JSON schema: `airship schema framework`.
+| Argument | Required | Meaning |
+|---|---|---|
+| `target` | true | [host:]name, or a pane ([host:]server:%pane) |
+| `--message` | false | send this once ready |
+| `--fresh` | false | start a new session instead |
 
-| Argument | Meaning |
-|---|---|
-| `name` | framework to eject (default: active) |
-| `--to` | target directory |
-| `--use` | switch to the ejected framework |
-### `framework diff`
+## refresh
 
-Changes against the parent or the ejected-from framework.
+Request a context refresh now
 
-```text
-airship framework diff [<name>]
-```
+Agent safe: true. Operator only: false. Internal: false. Output schema: none.
 
-Effects: read. Agent safe: yes. Scope: local.
+| Argument | Required | Meaning |
+|---|---|---|
+| `target` | true | [host:]name, or a pane ([host:]server:%pane) |
+| `--queue` | false | if the gate is closed, refresh at the next ready point |
 
-Exits: 0, 1, 2, 4, 14.
+## close
 
-`--host`: host id. `--dry-run`: unsupported.
+Archive a unit to history and remove it
 
-JSON schema: `airship schema framework`; data reference `#/$defs/data_framework_diff`.
+Agent safe: true. Operator only: false. Internal: false. Output schema: history.
 
-| Argument | Meaning |
-|---|---|
-| `name` | framework name |
-### `framework validate`
+| Argument | Required | Meaning |
+|---|---|---|
+| `target` | true | [host:]name, or a pane ([host:]server:%pane) |
 
-Validate a framework.
+## rename
 
-```text
-airship framework validate [<NAME|PATH>] [--deep] [--strict]
-```
+Rename a unit
 
-Effects: read. Agent safe: yes. Scope: fanout.
+Agent safe: true. Operator only: false. Internal: false. Output schema: unit.
 
-Exits: 0, 1, 2, 4, 7, 8, 14.
+| Argument | Required | Meaning |
+|---|---|---|
+| `target` | true | [host:]name, or a pane ([host:]server:%pane) |
+| `new` | true | new unit name |
 
-`--host`: host id or all. `--dry-run`: unsupported.
+## auto
 
-JSON schema: `airship schema check`; data reference `#/$defs/data_framework_validate`.
+Turn tick nudges and restarts on or off for a unit
 
-| Argument | Meaning |
-|---|---|
-| `name` | framework name or path |
-| `--deep` | also run every hook in dry-run mode |
-| `--strict` | unknown keys become errors |
-### `framework settings`
+Agent safe: true. Operator only: false. Internal: false. Output schema: none.
 
-Get or set framework settings.
+| Argument | Required | Meaning |
+|---|---|---|
+| `target` | true | [host:]name, or a pane ([host:]server:%pane) |
+| `state` | true | on or off |
 
-```text
-airship framework settings [<key>] [<value>]
-```
+## set
 
-Effects: read. Agent safe: no. Scope: local.
+Change model, effort or ctx limit of a running unit
 
-Exits: 0, 1, 2, 4, 6, 8, 14.
+Agent safe: true. Operator only: false. Internal: false. Output schema: none.
 
-`--host`: host id. `--dry-run`: accepted.
+| Argument | Required | Meaning |
+|---|---|---|
+| `target` | true | [host:]name, or a pane ([host:]server:%pane) |
+| `--provider` | false | custom provider id |
+| `--model` | false | model id |
+| `--effort` | false | effort level |
+| `--ctx-limit` | false | refresh/compact point |
+| `--apply` | false | when to restart for the change |
 
-JSON schema: `airship schema config`; data reference `#/$defs/data_framework_settings`.
+## history resume
 
-| Argument | Meaning |
-|---|---|
-| `key` | dotted setting key |
-| `value` | new value (setting is a write) |
+Start a new unit on an archived session
 
-## Read
+Agent safe: true. Operator only: false. Internal: false. Output schema: unit.
 
-### `usage`
+| Argument | Required | Meaning |
+|---|---|---|
+| `id` | true | history id |
+| `--as` | false | unit name (default: the original name) |
 
-Local plan limits and retained session token spend.
+## history forget
 
-```text
-airship usage
-```
+Delete a history record
 
-Effects: read. Agent safe: yes. Scope: fanout.
+Agent safe: true. Operator only: false. Internal: false. Output schema: none.
 
-Exits: 0, 1, 2, 7, 8.
+| Argument | Required | Meaning |
+|---|---|---|
+| `id` | true | history id |
 
-`--host`: host id or all. `--dry-run`: unsupported.
+## reap
 
-JSON schema: `airship schema usage`; data reference `#/$defs/data_usage`.
-### `status`
+Close finished oneshot units and dead agent panes into history
 
-Full view of every host.
+Agent safe: true. Operator only: false. Internal: false. Output schema: none.
 
-```text
-airship status [--brief] [--watch] [--interval S]
-```
+| Argument | Required | Meaning |
+|---|---|---|
+| `--role` | false | only this role |
 
-Effects: read. Agent safe: yes. Scope: fanout.
+## lane
 
-Exits: 0, 1, 2, 7, 8.
+Start a framework role as a lane
 
-`--host`: host id or all. `--dry-run`: unsupported.
+Agent safe: true. Operator only: false. Internal: false. Output schema: unit.
 
-JSON schema: `airship schema status`; data reference `#/$defs/data_status`.
+| Argument | Required | Meaning |
+|---|---|---|
+| `role` | true | framework role |
+| `ref` | false | the role's reference (issue, PR, text) |
+| `--tier` | false | framework tier |
+| `--weight` | false | placement weight |
+| `--runtime` | false | agent runtime |
+| `--provider` | false | custom provider id |
+| `--model` | false | model id |
+| `--effort` | false | effort level |
+| `--permissions` | false | stricter than the host only |
+| `--set` | false | framework setting for this lane |
+| `--prompt` | false | extra task text |
+| `--name` | false | override the role's name template |
 
-| Argument | Meaning |
-|---|---|
-| `--brief` | only capacity and metrics (no screen captures) |
-| `--watch` | stream status events until killed |
-| `--interval` | seconds between --watch frames (min 2) |
-### `ls`
+## lane run
 
-Flat unit list across hosts.
+Run a plain command as a oneshot lane
 
-```text
-airship ls [--role orchestrator|lane|agent] [--parent UNIT] [--other] [--dead]
-```
+Agent safe: true. Operator only: false. Internal: false. Output schema: unit.
 
-Effects: read. Agent safe: yes. Scope: fanout.
+| Argument | Required | Meaning |
+|---|---|---|
+| `name` | true | unit name |
+| `--weight` | false | placement weight |
+| `--tag` | false | framework tag k=v |
+| `--cwd` | false | working directory |
+| `--worktree` | false | new git worktree |
+| `--base` | false | worktree base ref |
+| `argv` | false | command to run, after -- |
 
-Exits: 0, 1, 2, 7, 8.
+## lane ls
 
-`--host`: host id or all. `--dry-run`: unsupported.
+List lanes (= ls --role lane)
 
-JSON schema: `airship schema unit`; data reference `#/$defs/data_ls`.
+Agent safe: true. Operator only: false. Internal: false. Output schema: unit.
 
-| Argument | Meaning |
-|---|---|
-| `--role` | only this role |
-| `--parent` | only units launched by this unit |
-| `--other` | include panes airship doesn't manage |
-| `--dead` | only dead and stopped units |
-### `show`
+| Argument | Required | Meaning |
+|---|---|---|
 
-One unit in full, including observed exit status.
+## lane stop
 
-```text
-airship show <target>
-```
+Stop a lane (= stop)
 
-Effects: read. Agent safe: yes. Scope: remote.
+Agent safe: true. Operator only: false. Internal: false. Output schema: none.
 
-Exits: 0, 1, 2, 4, 7, 9.
+| Argument | Required | Meaning |
+|---|---|---|
+| `target` | true | [host:]name |
 
-`--host`: host id. `--dry-run`: unsupported.
+## lane reap
 
-JSON schema: `airship schema unit`; data reference `#/$defs/data_show`.
+Reap finished lanes (= reap --role lane)
 
-| Argument | Meaning |
-|---|---|
-| `target` | [host:]name |
-### `peek`
+Agent safe: true. Operator only: false. Internal: false. Output schema: none.
 
-The tail of a unit's screen.
+| Argument | Required | Meaning |
+|---|---|---|
 
-```text
-airship peek <target> [--lines N] [--escapes]
-```
+## ask
 
-Effects: read. Agent safe: yes. Scope: remote.
+File a decision for the operator
 
-Exits: 0, 1, 2, 4, 7, 9.
+Agent safe: true. Operator only: false. Internal: false. Output schema: decision.
 
-`--host`: host id. `--dry-run`: unsupported.
+| Argument | Required | Meaning |
+|---|---|---|
+| `--question` | true | the question (≤200 chars) |
+| `--rec` | true | your recommendation, correct if accepted verbatim (≤600) |
+| `--option` | false | an answer option (≤6, each ≤200) |
+| `--context` | false | context for the operator (≤400) |
+| `--as` | false | asker label for outside callers |
 
-JSON schema: `airship schema unit`; data reference `#/$defs/data_peek`.
+## answer
 
-| Argument | Meaning |
-|---|---|
-| `target` | [host:]name, or a pane ([host:]server:%pane) |
-| `--lines` | lines to return (max 2000) |
-| `--escapes` | keep SGR escape sequences |
-### `transcript`
+Answer a decision (operator only; delivered verbatim)
 
-Structured conversation events for a unit.
+Agent safe: false. Operator only: true. Internal: false. Output schema: decision.
 
-```text
-airship transcript <target> [--tail N] [--before CURSOR] [--follow] [--session SESSION_ID] [--around EVENT_ID] [--full EVENT_ID]
-```
+| Argument | Required | Meaning |
+|---|---|---|
+| `id` | false | decision id |
+| `--text` | false | the answer text |
+| `--accept` | false | accept the recommendation verbatim |
+| `--choose` | false | choose option N verbatim |
+| `--accept-all` | false | accept every open recommendation (or --ids / --asker) |
+| `--ids` | false | with --accept-all: only these ids |
+| `--asker` | false | with --accept-all: only this asker |
+| `--operator` | false | confirm an operator action from an external caller |
 
-Effects: read. Agent safe: yes. Scope: remote.
+## move
 
-Exits: 0, 1, 2, 4, 7, 9.
+Move a running unit to another host
 
-`--host`: host id. `--dry-run`: unsupported.
+Agent safe: true. Operator only: false. Internal: false. Output schema: move-result.
 
-JSON schema: `airship schema transcript`; data reference `#/$defs/data_transcript`.
+| Argument | Required | Meaning |
+|---|---|---|
+| `target` | true | [host:]name, or a pane ([host:]server:%pane) |
+| `--to` | true | destination host, or auto |
+| `--when` | false | idle: wait for the next idle point; now: interrupt |
+| `--after-blockers` | false | wait for declared blockers instead of failing |
+| `--leave` | false | turn these leavable fails into warns |
+| `--carry` | false | session strategy |
+| `--model` | false | model on the destination |
+| `--effort` | false | effort on the destination |
+| `--ctx-limit` | false | ctx limit on the destination |
+| `--rename` | false | destination name when taken |
+| `--note` | false | added to the resume prompt |
+| `--strict` | false | every warn becomes a fail |
+| `--detach` | false | return at once with {move_id, log} |
 
-| Argument | Meaning |
-|---|---|
-| `target` | [host:]name |
-| `--tail` | last N events |
-| `--before` | page before this opaque cursor |
-| `--follow` | follow file growth until stdin closes or the session changes |
-| `--session` | read a retained session id |
-| `--around` | context centered on this event |
-| `--full` | one event with untruncated text and diff |
-### `search`
+## move check
 
-Search retained conversation history, newest first.
+Read-only move preflight
 
-```text
-airship search <query> [<target>] [--limit N] [--before CURSOR]
-```
+Agent safe: true. Operator only: false. Internal: false. Output schema: move-report.
 
-Effects: read. Agent safe: yes. Scope: fanout.
+| Argument | Required | Meaning |
+|---|---|---|
+| `target` | true | [host:]name, or a pane ([host:]server:%pane) |
+| `--to` | true | destination |
+| `--when` | false | idle or now |
+| `--leave` | false | turn these leavable fails into warns |
+| `--fresh` | false | ignore cached facts |
 
-Exits: 0, 1, 2, 4, 5, 7, 8.
+## move ls
 
-`--host`: host id or all. `--dry-run`: unsupported.
+Active, attention and recent moves
 
-JSON schema: `airship schema search`; data reference `#/$defs/data_search`.
+Agent safe: true. Operator only: false. Internal: false. Output schema: move-show.
 
-| Argument | Meaning |
-|---|---|
-| `query` | literal case-insensitive substring |
-| `target` | unit name or host:unit (omit for all units) |
-| `--limit` | results per page (1–100) |
-| `--before` | continue this query with an opaque cursor |
-### `wait`
+| Argument | Required | Meaning |
+|---|---|---|
+| `--active` | false | only active moves |
+| `--attention` | false | only moves that need attention |
+| `--recent` | false | add the last 7 days |
 
-Block until a unit reaches a condition.
+## move show
 
-```text
-airship wait <target> --until idle|ready|exited|needs_you|answered [--timeout S]
-```
+One move: records, report, events, recovery commands
 
-Effects: read. Agent safe: yes. Scope: remote.
+Agent safe: true. Operator only: false. Internal: false. Output schema: move-show.
 
-Exits: 0, 1, 2, 4, 5, 7, 9.
+| Argument | Required | Meaning |
+|---|---|---|
+| `id` | true | move id |
 
-`--host`: host id. `--dry-run`: unsupported.
+## move wait
 
-JSON schema: `airship schema unit`; data reference `#/$defs/data_wait`.
+Follow a move until terminal; exits with its terminal code
 
-| Argument | Meaning |
-|---|---|
-| `target` | [host:]name |
-| `--until` | condition |
-| `--timeout` | seconds |
-### `history ls`
+Agent safe: true. Operator only: false. Internal: false. Output schema: move-result.
 
-Closed sessions, newest first.
+| Argument | Required | Meaning |
+|---|---|---|
+| `id` | true | move id |
+| `--timeout` | false | seconds (timeout exits 13) |
 
-```text
-airship history ls [--limit N] [--name NAME]
-```
+## move resume
 
-Effects: read. Agent safe: yes. Scope: fanout.
+Continue or finish a move (idempotent)
 
-Exits: 0, 1, 2, 7, 8.
+Agent safe: true. Operator only: false. Internal: false. Output schema: move-result.
 
-`--host`: host id or all. `--dry-run`: unsupported.
+| Argument | Required | Meaning |
+|---|---|---|
+| `id` | true | move id |
+| `--take-over` | false | override a stale driver lease |
 
-JSON schema: `airship schema history`; data reference `#/$defs/data_history_ls`.
+## move cancel
 
-| Argument | Meaning |
-|---|---|
-| `--limit` | how many |
-| `--name` | only this unit name |
-### `decisions ls`
+Cancel a move before freeze
 
-The decisions inbox.
+Agent safe: true. Operator only: false. Internal: false. Output schema: move-result.
 
-```text
-airship decisions ls [--status open|answered|delivery_unknown|resolved|all] [--asker A]
-```
+| Argument | Required | Meaning |
+|---|---|---|
+| `id` | true | move id |
 
-Effects: read. Agent safe: yes. Scope: fanout.
+## move rollback
 
-Exits: 0, 1, 2, 7, 8.
+Roll a move back to its source
 
-`--host`: host id or all. `--dry-run`: unsupported.
+Agent safe: false. Operator only: false. Internal: false. Output schema: move-result.
 
-JSON schema: `airship schema decision`; data reference `#/$defs/data_decisions_ls`.
+| Argument | Required | Meaning |
+|---|---|---|
+| `id` | true | move id |
+| `--dest-down` | false | the destination is known dead (operator only) |
+| `--operator` | false | confirm an operator action from an external caller |
 
-| Argument | Meaning |
-|---|---|
-| `--status` | which decisions (open includes uncertain deliveries) |
-| `--asker` | only this asker (unit or --as label) |
-### `decisions get`
+## evacuate
 
-One decision (with --wait: poll until answered).
+Move every movable unit off a host
 
-```text
-airship decisions get <id> [--wait S]
-```
+Agent safe: false. Operator only: false. Internal: false. Output schema: move-result.
 
-Effects: read. Agent safe: yes. Scope: remote.
+| Argument | Required | Meaning |
+|---|---|---|
+| `source` | true | host to empty |
+| `--to` | false | destination hosts, or auto |
+| `--when` | false | idle, or now (operator only) |
+| `--only` | false | only these units |
+| `--include-orchestrators` | false | also move orchestrators |
+| `--after-blockers` | false | wait for declared blockers instead of failing |
+| `--parallel` | false | moves in flight per destination |
+| `--operator` | false | confirm an operator action from an external caller |
 
-Exits: 0, 1, 2, 4, 5, 7, 9.
+## exec
 
-`--host`: host id. `--dry-run`: unsupported.
+Run one headless agent turn (framework runners only)
 
-JSON schema: `airship schema decision`; data reference `#/$defs/data_decisions_get`.
+Agent safe: false. Operator only: false. Internal: false. Output schema: none.
 
-| Argument | Meaning |
-|---|---|
-| `id` | decision id |
-| `--wait` | poll every 2 s up to S seconds |
-### `decisions resolve`
+| Argument | Required | Meaning |
+|---|---|---|
+| `--key` | false | resumable step key |
+| `--prompt-file` | false | prompt from a file |
+| `--prompt` | false | prompt text |
+| `--access` | false | read or write |
+| `--runtime` | false | agent runtime |
+| `--provider` | false | custom provider id |
+| `--model` | false | model id |
+| `--effort` | false | effort level |
+| `--last-message` | false | write the final message here |
+| `--again` | false | re-run a finished key |
 
-Close an uncertain answer after checking Terminal; sends no input.
+## hook
 
-```text
-airship decisions resolve <id> [--operator]
-```
+Runtime hook or statusline entry (native stdin and stdout)
 
-Effects: write. Agent safe: no. Scope: remote.
+Agent safe: true. Operator only: false. Internal: true. Output schema: none.
 
-Exits: 0, 1, 2, 4, 5, 6, 7, 9.
+| Argument | Required | Meaning |
+|---|---|---|
+| `runtime` | true | runtime |
+| `event` | true | native event name |
+| `--statusline-command` | false | original statusline shell command (StatusLine only) |
 
-`--host`: host id. `--dry-run`: accepted.
+## tick
 
-Operator only: always.
+One health tick
 
-Related JSON schema: `airship schema decision`.
+Agent safe: true. Operator only: false. Internal: true. Output schema: none.
 
-| Argument | Meaning |
-|---|---|
-| `id` | decision id |
-| `--operator` | confirm an operator action from an external caller |
-### `dialog`
+| Argument | Required | Meaning |
+|---|---|---|
+| `--fast` | false | the 60-second fast tick |
 
-Read a unit's blocking dialog, or (operator) choose an option.
+## _clear
 
-```text
-airship dialog <target> [--choose N] [--fingerprint F] [--operator]
-```
+Clear watcher for one unit
 
-Effects: read. Agent safe: no. Scope: remote.
+Agent safe: true. Operator only: false. Internal: true. Output schema: none.
 
-Exits: 0, 1, 2, 4, 5, 6, 7, 9.
+| Argument | Required | Meaning |
+|---|---|---|
+| `unit` | true | unit name |
 
-`--host`: host id. `--dry-run`: accepted.
+## _finish
 
-Operator only: --choose.
+Record a oneshot unit's finish
 
-JSON schema: `airship schema blocked`; data reference `#/$defs/data_dialog`.
+Agent safe: true. Operator only: false. Internal: true. Output schema: none.
 
-| Argument | Meaning |
-|---|---|
-| `target` | [host:]name, or a pane ([host:]server:%pane) |
-| `--choose` | choose highlighted option N once (operator only) |
-| `--fingerprint` | the dialog fingerprint the choice was made for |
-| `--operator` | confirm an operator action from an external caller |
+| Argument | Required | Meaning |
+|---|---|---|
+| `unit` | true | unit name |
 
-## Sessions
+## _rehydrate
 
-### `start`
+Rebuild dependencies in a workspace
 
-Start a managed unit in its own tmux session (default host: local; use --host auto for placement).
+Agent safe: true. Operator only: false. Internal: true. Output schema: none.
 
-```text
-airship start [<name>] [--idle | --prompt T | --prompt-file F] [--role ROLE] [--runtime claude|codex] [--cwd DIR] [--worktree] [--allow-shared-worktree] [--base REF] [--branch B] [--tier T] [--provider ID] [--model M] [--effort E] [--ctx-limit N|PCT] [--weight light|heavy] [--permissions ask|auto] [--tag k=v]... [--cap +cap,…] [--set key=value]... [--resume SID]
-```
+| Argument | Required | Meaning |
+|---|---|---|
+| `dir` | true | workspace root |
 
-Effects: write. Agent safe: yes. Scope: auto.
+## _host apply
 
-Exits: 0, 1, 2, 3, 4, 6, 7, 14.
+Apply host.json pushed on stdin
 
-`--host`: host id or auto. `--dry-run`: accepted.
+Agent safe: false. Operator only: false. Internal: true. Output schema: none.
 
-Related JSON schema: `airship schema unit`.
+| Argument | Required | Meaning |
+|---|---|---|
 
-| Argument | Meaning |
-|---|---|
-| `name` | unit name (omitted: role template or role-N) |
-| `--idle` | wait at the runtime prompt without a framework kickoff |
-| `--role` | orchestrator \| lane \| agent \| a framework role |
-| `--runtime` | agent runtime |
-| `--cwd` | working directory on the target host |
-| `--worktree` | new git worktree under $AIRSHIP_HOME/worktrees |
-| `--allow-shared-worktree` | allow a directory inside a live unit-owned worktree |
-| `--base` | worktree base ref (default: the remote's default branch) |
-| `--branch` | worktree branch name |
-| `--prompt` | first message |
-| `--prompt-file` | first message from a file |
-| `--tier` | framework tier |
-| `--provider` | custom provider id |
-| `--model` | model id |
-| `--effort` | effort level |
-| `--ctx-limit` | refresh/compact point (350k, 70%) |
-| `--weight` | placement weight |
-| `--permissions` | stricter than the host only |
-| `--tag` | framework tag k=v |
-| `--cap` | add capabilities to an agent (+inbox,+refresh,+restart) |
-| `--set` | framework setting for this unit |
-| `--resume` | start on an existing session id |
-### `adopt`
+## _upload
 
-Bring a hand-started Claude or Codex pane under management.
+Extract an upload tar stream from stdin into uploads/
 
-```text
-airship adopt <pane> [--as NAME] [--role agent|orchestrator] [--in-place | --reparent] [--wait S] [--force]
-```
+Agent safe: true. Operator only: false. Internal: true. Output schema: none.
 
-Effects: write. Agent safe: yes. Scope: remote.
+| Argument | Required | Meaning |
+|---|---|---|
 
-Exits: 0, 1, 2, 4, 5, 6, 7, 9.
+## _move check-source
 
-`--host`: host id. `--dry-run`: accepted.
+Move host op: check-source
 
-Related JSON schema: `airship schema unit`.
+Agent safe: true. Operator only: false. Internal: true. Output schema: none.
 
-| Argument | Meaning |
-|---|---|
-| `pane` | [host:]server:%pane |
-| `--as` | unit name |
-| `--role` | role after adopting |
-| `--in-place` | tag the pane where it is (default for agent) |
-| `--reparent` | resume the same session on the airship server |
-| `--wait` | reparent: wait up to S seconds for readiness (max 14400) |
-| `--force` | reparent without waiting (loses the turn in flight) |
-### `release`
+| Argument | Required | Meaning |
+|---|---|---|
+| `id` | true | move id |
+| `rest` | false | op arguments |
 
-Undo an in-place adopt (nothing is killed).
+## _move check-dest
 
-```text
-airship release <target>
-```
+Move host op: check-dest
 
-Effects: write. Agent safe: yes. Scope: remote.
+Agent safe: true. Operator only: false. Internal: true. Output schema: none.
 
-Exits: 0, 1, 2, 4, 6, 7, 9.
+| Argument | Required | Meaning |
+|---|---|---|
+| `id` | true | move id |
+| `rest` | false | op arguments |
 
-`--host`: host id. `--dry-run`: accepted.
+## _move reserve
 
-| Argument | Meaning |
-|---|---|
-| `target` | [host:]name |
-### `send`
+Move host op: reserve
 
-Type a message into a unit through the ready gate.
+Agent safe: true. Operator only: false. Internal: true. Output schema: none.
 
-```text
-airship send <target> (--text T | --file F | --stdin) [--attach PATH]... [--attach-range REF]... [--attachment JSON]... [--queue] [--draft]
-```
+| Argument | Required | Meaning |
+|---|---|---|
+| `id` | true | move id |
+| `rest` | false | op arguments |
 
-Effects: write. Agent safe: yes. Scope: remote.
+## _move export
 
-Exits: 0, 1, 2, 4, 5, 6, 7, 9.
+Move host op: export
 
-`--host`: host id. `--dry-run`: accepted.
+Agent safe: true. Operator only: false. Internal: true. Output schema: none.
 
-Related JSON schema: `airship schema send`.
+| Argument | Required | Meaning |
+|---|---|---|
+| `id` | true | move id |
+| `rest` | false | op arguments |
 
-| Argument | Meaning |
-|---|---|
-| `target` | [host:]name, or a pane ([host:]server:%pane) |
-| `--text` | message text |
-| `--file` | message from a file (- = stdin) |
-| `--stdin` | message from stdin |
-| `--attach` | local file to upload and reference (20 MiB each, 50 MiB total, 10 files) |
-| `--attach-range` | local text file and inclusive line range PATH:START:END |
-| `--attachment` | already staged host descriptor as JSON; validated on the unit host |
-| `--queue` | if not ready, deliver at the next ready point |
-| `--draft` | type without Return through the ready gate; cannot be queued |
-### `interrupt`
+## _move send
 
-Interrupt the current turn, keeping the session.
+Move host op: send
 
-```text
-airship interrupt <target>
-```
+Agent safe: true. Operator only: false. Internal: true. Output schema: none.
 
-Effects: write. Agent safe: yes. Scope: remote.
+| Argument | Required | Meaning |
+|---|---|---|
+| `id` | true | move id |
+| `rest` | false | op arguments |
 
-Exits: 0, 1, 2, 4, 5, 6, 7, 9.
+## _move recv
 
-`--host`: host id. `--dry-run`: accepted.
+Move host op: recv
 
-JSON schema: `airship schema interrupt`; data reference `#/$defs/data_interrupt`.
+Agent safe: true. Operator only: false. Internal: true. Output schema: none.
 
-| Argument | Meaning |
-|---|---|
-| `target` | [host:]name |
-### `queue ls`
+| Argument | Required | Meaning |
+|---|---|---|
+| `id` | true | move id |
+| `rest` | false | op arguments |
 
-List pending and recently delivered messages.
+## _move prepare
 
-```text
-airship queue ls <target>
-```
+Move host op: prepare
 
-Effects: read. Agent safe: yes. Scope: remote.
+Agent safe: true. Operator only: false. Internal: true. Output schema: none.
 
-Exits: 0, 1, 2, 4, 6, 7, 9.
+| Argument | Required | Meaning |
+|---|---|---|
+| `id` | true | move id |
+| `rest` | false | op arguments |
 
-`--host`: host id. `--dry-run`: unsupported.
+## _move fence
 
-JSON schema: `airship schema queue`; data reference `#/$defs/data_queue_ls`.
+Move host op: fence
 
-| Argument | Meaning |
-|---|---|
-| `target` | [host:]name |
-### `queue cancel`
+Agent safe: true. Operator only: false. Internal: true. Output schema: none.
 
-Cancel queued messages at a known revision.
+| Argument | Required | Meaning |
+|---|---|---|
+| `id` | true | move id |
+| `rest` | false | op arguments |
 
-```text
-airship queue cancel <target> <message_id> --revision REVISION
-```
+## _move commit
 
-Effects: write. Agent safe: yes. Scope: remote.
+Move host op: commit
 
-Exits: 0, 1, 2, 4, 5, 6, 7, 9.
+Agent safe: true. Operator only: false. Internal: true. Output schema: none.
 
-`--host`: host id. `--dry-run`: accepted.
+| Argument | Required | Meaning |
+|---|---|---|
+| `id` | true | move id |
+| `rest` | false | op arguments |
 
-JSON schema: `airship schema queue`; data reference `#/$defs/data_queue_cancel`.
+## _move release
 
-| Argument | Meaning |
-|---|---|
-| `target` | [host:]name |
-| `message_id` | queued message id |
-| `--revision` | queue revision returned by queue ls |
-### `queue edit`
+Move host op: release
 
-Edit queued messages at a known revision.
+Agent safe: true. Operator only: false. Internal: true. Output schema: none.
 
-```text
-airship queue edit <target> <message_id> --revision REVISION --text TEXT
-```
+| Argument | Required | Meaning |
+|---|---|---|
+| `id` | true | move id |
+| `rest` | false | op arguments |
 
-Effects: write. Agent safe: yes. Scope: remote.
+## _move finalize
 
-Exits: 0, 1, 2, 4, 5, 6, 7, 9.
+Move host op: finalize
 
-`--host`: host id. `--dry-run`: accepted.
+Agent safe: true. Operator only: false. Internal: true. Output schema: none.
 
-JSON schema: `airship schema queue`; data reference `#/$defs/data_queue_edit`.
+| Argument | Required | Meaning |
+|---|---|---|
+| `id` | true | move id |
+| `rest` | false | op arguments |
 
-| Argument | Meaning |
-|---|---|
-| `target` | [host:]name |
-| `message_id` | queued message id |
-| `--revision` | queue revision returned by queue ls |
-| `--text` | replacement message text |
-### `queue reorder`
+## _move abort
 
-Reorder queued messages at a known revision.
+Move host op: abort
 
-```text
-airship queue reorder <target> <message_ids>… --revision REVISION
-```
+Agent safe: true. Operator only: false. Internal: true. Output schema: none.
 
-Effects: write. Agent safe: yes. Scope: remote.
+| Argument | Required | Meaning |
+|---|---|---|
+| `id` | true | move id |
+| `rest` | false | op arguments |
 
-Exits: 0, 1, 2, 4, 5, 6, 7, 9.
+## _move rollback
 
-`--host`: host id. `--dry-run`: accepted.
+Move host op: rollback
 
-JSON schema: `airship schema queue`; data reference `#/$defs/data_queue_reorder`.
+Agent safe: true. Operator only: false. Internal: true. Output schema: none.
 
-| Argument | Meaning |
-|---|---|
-| `target` | [host:]name |
-| `message_ids` | all pending ids in the new order |
-| `--revision` | queue revision returned by queue ls |
-### `upload`
+| Argument | Required | Meaning |
+|---|---|---|
+| `id` | true | move id |
+| `rest` | false | op arguments |
 
-Copy local files to a host and print their paths there.
+## _move cancel
 
-```text
-airship upload <file>…
-```
+Move host op: cancel
 
-Effects: write. Agent safe: yes. Scope: controller.
+Agent safe: true. Operator only: false. Internal: true. Output schema: none.
 
-Exits: 0, 1, 2, 4, 6, 7, 9.
+| Argument | Required | Meaning |
+|---|---|---|
+| `id` | true | move id |
+| `rest` | false | op arguments |
 
-`--host`: host id. `--dry-run`: accepted.
+## _move show
 
-| Argument | Meaning |
-|---|---|
-| `files` | local files or directories |
-### `attach`
+Move host op: show
 
-Attach a terminal to a unit or pane (the only interactive command).
+Agent safe: true. Operator only: false. Internal: true. Output schema: none.
 
-```text
-airship attach <target> [--nest] [--shell]
-```
+| Argument | Required | Meaning |
+|---|---|---|
+| `id` | true | move id |
+| `rest` | false | op arguments |
 
-Effects: interactive. Agent safe: no. Scope: remote.
+## _move units
 
-Exits: 0, 1, 2, 4, 6, 7, 9.
+Move host op: units
 
-`--host`: host id. `--dry-run`: accepted.
+Agent safe: true. Operator only: false. Internal: true. Output schema: none.
 
-| Argument | Meaning |
-|---|---|
-| `target` | [host:]name, or a pane ([host:]server:%pane) |
-| `--nest` | attach inside another tmux (TMUX unset) |
-| `--shell` | open a plain login shell in the managed unit working directory |
-### `stop`
+| Argument | Required | Meaning |
+|---|---|---|
+| `id` | false | move id |
+| `rest` | false | op arguments |
 
-Kill a unit's process tree (the unit stays; restart resumes it).
+## _move gc
 
-```text
-airship stop <target>
-```
+Move host op: gc
 
-Effects: write. Agent safe: yes. Scope: remote.
+Agent safe: true. Operator only: false. Internal: true. Output schema: none.
 
-Exits: 0, 1, 2, 4, 5, 6, 7, 9.
+| Argument | Required | Meaning |
+|---|---|---|
+| `id` | false | move id |
+| `rest` | false | op arguments |
 
-`--host`: host id. `--dry-run`: accepted.
+## _stub-tui
 
-| Argument | Meaning |
-|---|---|
-| `target` | [host:]name, or a pane ([host:]server:%pane) |
-### `restart`
+The scripted fake TUI (stub runtime; --emulate for test fakes)
 
-Respawn a unit on the same session id.
+Agent safe: true. Operator only: false. Internal: true. Output schema: none.
 
-```text
-airship restart <target> [--message T] [--fresh]
-```
+| Argument | Required | Meaning |
+|---|---|---|
+| `--emulate` | false | imitate a real CLI |
 
-Effects: write. Agent safe: yes. Scope: remote.
-
-Exits: 0, 1, 2, 4, 5, 6, 7, 9.
-
-`--host`: host id. `--dry-run`: accepted.
-
-| Argument | Meaning |
-|---|---|
-| `target` | [host:]name, or a pane ([host:]server:%pane) |
-| `--message` | send this once ready |
-| `--fresh` | start a new session instead |
-### `refresh`
-
-Request a context refresh now.
-
-```text
-airship refresh <target> [--queue]
-```
-
-Effects: write. Agent safe: yes. Scope: remote.
-
-Exits: 0, 1, 2, 4, 5, 6, 7, 9.
-
-`--host`: host id. `--dry-run`: accepted.
-
-| Argument | Meaning |
-|---|---|
-| `target` | [host:]name, or a pane ([host:]server:%pane) |
-| `--queue` | if the gate is closed, refresh at the next ready point |
-### `close`
-
-Archive a unit to history and remove it.
-
-```text
-airship close <target>
-```
-
-Effects: write. Agent safe: yes. Scope: remote.
-
-Exits: 0, 1, 2, 4, 5, 6, 7, 9.
-
-`--host`: host id. `--dry-run`: accepted.
-
-Related JSON schema: `airship schema history`.
-
-| Argument | Meaning |
-|---|---|
-| `target` | [host:]name, or a pane ([host:]server:%pane) |
-### `rename`
-
-Rename a unit.
-
-```text
-airship rename <target> <new>
-```
-
-Effects: write. Agent safe: yes. Scope: remote.
-
-Exits: 0, 1, 2, 4, 5, 6, 7, 9.
-
-`--host`: host id. `--dry-run`: accepted.
-
-Related JSON schema: `airship schema unit`.
-
-| Argument | Meaning |
-|---|---|
-| `target` | [host:]name, or a pane ([host:]server:%pane) |
-| `new` | new unit name |
-### `auto`
-
-Turn tick nudges and restarts on or off for a unit.
-
-```text
-airship auto <target> <state>
-```
-
-Effects: write. Agent safe: yes. Scope: remote.
-
-Exits: 0, 1, 2, 4, 6, 7, 9.
-
-`--host`: host id. `--dry-run`: accepted.
-
-| Argument | Meaning |
-|---|---|
-| `target` | [host:]name, or a pane ([host:]server:%pane) |
-| `state` | on or off |
-### `set`
-
-Change model, effort or ctx limit of a running unit.
-
-```text
-airship set <target> [--provider ID] [--model M] [--effort E] [--ctx-limit N|PCT] [--apply next-restart|idle|now]
-```
-
-Effects: write. Agent safe: yes. Scope: remote.
-
-Exits: 0, 1, 2, 4, 5, 6, 7, 9.
-
-`--host`: host id. `--dry-run`: accepted.
-
-| Argument | Meaning |
-|---|---|
-| `target` | [host:]name, or a pane ([host:]server:%pane) |
-| `--provider` | custom provider id |
-| `--model` | model id |
-| `--effort` | effort level |
-| `--ctx-limit` | refresh/compact point |
-| `--apply` | when to restart for the change |
-### `history resume`
-
-Start a new unit on an archived session.
-
-```text
-airship history resume <id> [--as NAME]
-```
-
-Effects: write. Agent safe: yes. Scope: remote.
-
-Exits: 0, 1, 2, 3, 4, 6, 7.
-
-`--host`: host id. `--dry-run`: accepted.
-
-Related JSON schema: `airship schema unit`.
-
-| Argument | Meaning |
-|---|---|
-| `id` | history id |
-| `--as` | unit name (default: the original name) |
-### `history forget`
-
-Delete a history record.
-
-```text
-airship history forget <id>
-```
-
-Effects: write. Agent safe: yes. Scope: local.
-
-Exits: 0, 1, 2, 4.
-
-`--host`: host id. `--dry-run`: accepted.
-
-| Argument | Meaning |
-|---|---|
-| `id` | history id |
-### `reap`
-
-Close finished oneshot units and dead agent panes into history.
-
-```text
-airship reap [--role orchestrator|lane|agent]
-```
-
-Effects: write. Agent safe: yes. Scope: fanout.
-
-Exits: 0, 1, 2, 7, 8.
-
-`--host`: host id or all. `--dry-run`: accepted.
-
-| Argument | Meaning |
-|---|---|
-| `--role` | only this role |
-
-## Lanes
-
-### `lane`
-
-Start a framework role as a lane.
-
-```text
-airship lane <role> [<ref>] [--tier T] [--weight light|heavy] [--runtime claude|codex] [--provider ID] [--model M] [--effort E] [--permissions ask|auto] [--set k=v]... [--prompt T] [--name NAME]
-```
-
-Effects: write. Agent safe: yes. Scope: auto.
-
-Exits: 0, 1, 2, 3, 4, 6, 7, 14.
-
-`--host`: host id or auto. `--dry-run`: accepted.
-
-Related JSON schema: `airship schema unit`.
-
-| Argument | Meaning |
-|---|---|
-| `role` | framework role |
-| `ref` | the role's reference (issue, PR, text) |
-| `--tier` | framework tier |
-| `--weight` | placement weight |
-| `--runtime` | agent runtime |
-| `--provider` | custom provider id |
-| `--model` | model id |
-| `--effort` | effort level |
-| `--permissions` | stricter than the host only |
-| `--set` | framework setting for this lane |
-| `--prompt` | extra task text |
-| `--name` | override the role's name template |
-### `lane run`
-
-Run a plain command as a oneshot lane.
-
-```text
-airship lane run <name> [--weight light|heavy] [--tag k=v]... [--cwd D | --worktree] [--base REF] -- ARGV…
-```
-
-Effects: write. Agent safe: yes. Scope: auto.
-
-Exits: 0, 1, 2, 3, 4, 6, 7.
-
-`--host`: host id or auto. `--dry-run`: accepted.
-
-Related JSON schema: `airship schema unit`.
-
-| Argument | Meaning |
-|---|---|
-| `name` | unit name |
-| `--weight` | placement weight |
-| `--tag` | framework tag k=v |
-| `--cwd` | working directory |
-| `--worktree` | new git worktree |
-| `--base` | worktree base ref |
-| `argv` | command to run, after -- |
-### `lane ls`
-
-List lanes (= ls --role lane).
-
-```text
-airship lane ls
-```
-
-Effects: read. Agent safe: yes. Scope: fanout.
-
-Exits: 0, 1, 2, 7, 8.
-
-`--host`: host id or all. `--dry-run`: unsupported.
-
-JSON schema: `airship schema unit`; data reference `#/$defs/data_lane_ls`.
-### `lane stop`
-
-Stop a lane (= stop).
-
-```text
-airship lane stop <target>
-```
-
-Effects: write. Agent safe: yes. Scope: remote.
-
-Exits: 0, 1, 2, 4, 5, 6, 7, 9.
-
-`--host`: host id. `--dry-run`: accepted.
-
-| Argument | Meaning |
-|---|---|
-| `target` | [host:]name |
-### `lane reap`
-
-Reap finished lanes (= reap --role lane).
-
-```text
-airship lane reap
-```
-
-Effects: write. Agent safe: yes. Scope: fanout.
-
-Exits: 0, 1, 2, 7, 8.
-
-`--host`: host id or all. `--dry-run`: accepted.
-
-## Decide
-
-### `ask`
-
-File a decision for the operator.
-
-```text
-airship ask --question Q --rec R [--option O]... [--context C] [--as LABEL]
-```
-
-Effects: write. Agent safe: yes. Scope: local.
-
-Exits: 0, 1, 2, 6.
-
-`--host`: host id. `--dry-run`: accepted.
-
-Related JSON schema: `airship schema decision`.
-
-| Argument | Meaning |
-|---|---|
-| `--question` | the question (≤200 chars) |
-| `--rec` | your recommendation, correct if accepted verbatim (≤600) |
-| `--option` | an answer option (≤6, each ≤200) |
-| `--context` | context for the operator (≤400) |
-| `--as` | asker label for outside callers |
-### `answer`
-
-Answer a decision (operator only; delivered verbatim).
-
-```text
-airship answer [<id>] [--text T | --accept | --choose N | --accept-all] [--ids ID,…] [--asker A] [--operator]
-```
-
-Effects: write. Agent safe: no. Scope: remote.
-
-Exits: 0, 1, 2, 4, 5, 6, 7, 8, 9.
-
-`--host`: host id. `--dry-run`: accepted.
-
-Operator only: always.
-
-Related JSON schema: `airship schema decision`.
-
-| Argument | Meaning |
-|---|---|
-| `id` | decision id |
-| `--text` | the answer text |
-| `--accept` | accept the recommendation verbatim |
-| `--choose` | choose option N verbatim |
-| `--accept-all` | accept every open recommendation (or --ids / --asker) |
-| `--ids` | with --accept-all: only these ids |
-| `--asker` | with --accept-all: only this asker |
-| `--operator` | confirm an operator action from an external caller |
-
-## Move
-
-### `move`
-
-Move a running unit to another host.
-
-```text
-airship move <target> --to HOST|auto [--when idle|now] [--after-blockers] [--leave ID[,ID]] [--carry auto|resume|handoff] [--model M] [--effort E] [--ctx-limit N] [--rename NEW] [--note TEXT] [--strict] [--detach]
-```
-
-Effects: write. Agent safe: yes. Scope: controller.
-
-Exits: 0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13.
-
-`--host`: unsupported. `--dry-run`: accepted.
-
-Related JSON schema: `airship schema move-result`.
-
-| Argument | Meaning |
-|---|---|
-| `target` | [host:]name, or a pane ([host:]server:%pane) |
-| `--to` | destination host, or auto |
-| `--when` | idle: wait for the next idle point; now: interrupt |
-| `--after-blockers` | wait for declared blockers instead of failing |
-| `--leave` | turn these leavable fails into warns |
-| `--carry` | session strategy |
-| `--model` | model on the destination |
-| `--effort` | effort on the destination |
-| `--ctx-limit` | ctx limit on the destination |
-| `--rename` | destination name when taken |
-| `--note` | added to the resume prompt |
-| `--strict` | every warn becomes a fail |
-| `--detach` | return at once with {move_id, log} |
-### `move check`
-
-Read-only move preflight.
-
-```text
-airship move check <target> --to HOST|auto|all [--when idle|now] [--leave ID,…] [--fresh]
-```
-
-Effects: read. Agent safe: yes. Scope: controller.
-
-Exits: 0, 1, 2, 4, 6, 7, 9.
-
-`--host`: unsupported. `--dry-run`: unsupported.
-
-JSON schema: `airship schema move-report`; data reference `#/$defs/data_move_check`.
-
-| Argument | Meaning |
-|---|---|
-| `target` | [host:]name, or a pane ([host:]server:%pane) |
-| `--to` | destination |
-| `--when` | idle or now |
-| `--leave` | turn these leavable fails into warns |
-| `--fresh` | ignore cached facts |
-### `move ls`
-
-Active, attention and recent moves.
-
-```text
-airship move ls [--active | --attention | --recent]
-```
-
-Effects: read. Agent safe: yes. Scope: fanout.
-
-Exits: 0, 1, 2, 7, 8.
-
-`--host`: host id or all. `--dry-run`: unsupported.
-
-JSON schema: `airship schema move-show`; data reference `#/$defs/data_move_ls`.
-
-| Argument | Meaning |
-|---|---|
-| `--active` | only active moves |
-| `--attention` | only moves that need attention |
-| `--recent` | add the last 7 days |
-### `move show`
-
-One move: records, report, events, recovery commands.
-
-```text
-airship move show <id>
-```
-
-Effects: read. Agent safe: yes. Scope: local.
-
-Exits: 0, 1, 2, 4, 7.
-
-`--host`: host id. `--dry-run`: unsupported.
-
-JSON schema: `airship schema move-show`; data reference `#/$defs/data_move_show`.
-
-| Argument | Meaning |
-|---|---|
-| `id` | move id |
-### `move wait`
-
-Follow a move until terminal; exits with its terminal code.
-
-```text
-airship move wait <id> [--timeout S]
-```
-
-Effects: read. Agent safe: yes. Scope: local.
-
-Exits: 0, 1, 2, 3, 4, 5, 6, 7, 10, 11, 12, 13.
-
-`--host`: host id. `--dry-run`: unsupported.
-
-JSON schema: `airship schema move-result`; data reference `#/$defs/data_move_wait`.
-
-| Argument | Meaning |
-|---|---|
-| `id` | move id |
-| `--timeout` | seconds (timeout exits 13) |
-### `move resume`
-
-Continue or finish a move (idempotent).
-
-```text
-airship move resume <id> [--take-over]
-```
-
-Effects: write. Agent safe: yes. Scope: controller.
-
-Exits: 0, 1, 2, 4, 7, 10, 11, 12, 13.
-
-`--host`: unsupported. `--dry-run`: accepted.
-
-Related JSON schema: `airship schema move-result`.
-
-| Argument | Meaning |
-|---|---|
-| `id` | move id |
-| `--take-over` | override a stale driver lease |
-### `move cancel`
-
-Cancel a move before freeze.
-
-```text
-airship move cancel <id>
-```
-
-Effects: write. Agent safe: yes. Scope: local.
-
-Exits: 0, 1, 2, 4, 6.
-
-`--host`: host id. `--dry-run`: accepted.
-
-Related JSON schema: `airship schema move-result`.
-
-| Argument | Meaning |
-|---|---|
-| `id` | move id |
-### `move rollback`
-
-Roll a move back to its source.
-
-```text
-airship move rollback <id> [--dest-down HOST] [--operator]
-```
-
-Effects: write. Agent safe: no. Scope: local.
-
-Exits: 0, 1, 2, 4, 6, 7, 10, 11, 13.
-
-`--host`: host id. `--dry-run`: accepted.
-
-Operator only: --dest-down.
-
-Related JSON schema: `airship schema move-result`.
-
-| Argument | Meaning |
-|---|---|
-| `id` | move id |
-| `--dest-down` | the destination is known dead (operator only) |
-| `--operator` | confirm an operator action from an external caller |
-### `evacuate`
-
-Move every movable unit off a host.
-
-```text
-airship evacuate <host> [--to h1,h2|auto] [--when idle|now] [--only a,b] [--include-orchestrators] [--after-blockers] [--parallel N] [--operator]
-```
-
-Effects: write. Agent safe: no. Scope: controller.
-
-Exits: 0, 1, 2, 3, 4, 6, 7, 8, 11, 12.
-
-`--host`: unsupported. `--dry-run`: accepted.
-
-Operator only: --when=now.
-
-Related JSON schema: `airship schema move-result`.
-
-| Argument | Meaning |
-|---|---|
-| `source` | host to empty |
-| `--to` | destination hosts, or auto |
-| `--when` | idle, or now (operator only) |
-| `--only` | only these units |
-| `--include-orchestrators` | also move orchestrators |
-| `--after-blockers` | wait for declared blockers instead of failing |
-| `--parallel` | moves in flight per destination |
-| `--operator` | confirm an operator action from an external caller |
-
-## Runner (inside lane panes)
-
-### `exec`
-
-Run one headless agent turn (framework runners only).
-
-```text
-airship exec [--key K] (--prompt-file F | --prompt T) [--access read|write] [--runtime R] [--provider ID] [--model M] [--effort E] [--last-message F] [--again]
-```
-
-Effects: write. Agent safe: no. Scope: local.
-
-Exits: 0, 1, 2, 4, 5, 6, 7.
-
-`--host`: unsupported. `--dry-run`: accepted.
-
-| Argument | Meaning |
-|---|---|
-| `--key` | resumable step key |
-| `--prompt-file` | prompt from a file |
-| `--prompt` | prompt text |
-| `--access` | read or write |
-| `--runtime` | agent runtime |
-| `--provider` | custom provider id |
-| `--model` | model id |
-| `--effort` | effort level |
-| `--last-message` | write the final message here |
-| `--again` | re-run a finished key |
-
-## Internal
-
-### `hook`
-
-Runtime hook or statusline entry (native stdin and stdout).
-
-```text
-airship hook <runtime> <event> [--statusline-command COMMAND]
-```
-
-Effects: write. Agent safe: yes. Scope: local.
-
-Exits: 0, 1, 2.
-
-`--host`: unsupported. `--dry-run`: accepted.
-
-| Argument | Meaning |
-|---|---|
-| `runtime` | runtime |
-| `event` | native event name |
-| `--statusline-command` | original statusline shell command (StatusLine only) |
-### `tick`
-
-One health tick.
-
-```text
-airship tick [--fast]
-```
-
-Effects: write. Agent safe: yes. Scope: local.
-
-Exits: 0, 1, 2.
-
-`--host`: unsupported. `--dry-run`: accepted.
-
-| Argument | Meaning |
-|---|---|
-| `--fast` | the 60-second fast tick |
-### `_clear`
-
-Clear watcher for one unit.
-
-```text
-airship _clear <unit>
-```
-
-Effects: write. Agent safe: yes. Scope: local.
-
-Exits: 0, 1, 2.
-
-`--host`: unsupported. `--dry-run`: accepted.
-
-| Argument | Meaning |
-|---|---|
-| `unit` | unit name |
-### `_finish`
-
-Record a oneshot unit's finish.
-
-```text
-airship _finish <unit>
-```
-
-Effects: write. Agent safe: yes. Scope: local.
-
-Exits: 0, 1, 2.
-
-`--host`: unsupported. `--dry-run`: accepted.
-
-| Argument | Meaning |
-|---|---|
-| `unit` | unit name |
-### `_rehydrate`
-
-Rebuild dependencies in a workspace.
-
-```text
-airship _rehydrate <dir>
-```
-
-Effects: write. Agent safe: yes. Scope: local.
-
-Exits: 0, 1, 2.
-
-`--host`: unsupported. `--dry-run`: accepted.
-
-| Argument | Meaning |
-|---|---|
-| `dir` | workspace root |
-### `_host apply`
-
-Apply host.json pushed on stdin.
-
-```text
-airship _host apply
-```
-
-Effects: write. Agent safe: no. Scope: local.
-
-Exits: 0, 1, 2, 6.
-
-`--host`: unsupported. `--dry-run`: accepted.
-### `_upload`
-
-Extract an upload tar stream from stdin into uploads/.
-
-```text
-airship _upload
-```
-
-Effects: write. Agent safe: yes. Scope: local.
-
-Exits: 0, 1, 2, 6.
-
-`--host`: unsupported. `--dry-run`: accepted.
-### `_move check-source`
-
-Move host op: check-source.
-
-```text
-airship _move check-source <id> [<rest>]…
-```
-
-Effects: write. Agent safe: yes. Scope: local.
-
-Exits: 0, 1, 2.
-
-`--host`: unsupported. `--dry-run`: accepted.
-
-| Argument | Meaning |
-|---|---|
-| `id` | move id |
-| `rest` | op arguments |
-### `_move check-dest`
-
-Move host op: check-dest.
-
-```text
-airship _move check-dest <id> [<rest>]…
-```
-
-Effects: write. Agent safe: yes. Scope: local.
-
-Exits: 0, 1, 2.
-
-`--host`: unsupported. `--dry-run`: accepted.
-
-| Argument | Meaning |
-|---|---|
-| `id` | move id |
-| `rest` | op arguments |
-### `_move reserve`
-
-Move host op: reserve.
-
-```text
-airship _move reserve <id> [<rest>]…
-```
-
-Effects: write. Agent safe: yes. Scope: local.
-
-Exits: 0, 1, 2.
-
-`--host`: unsupported. `--dry-run`: accepted.
-
-| Argument | Meaning |
-|---|---|
-| `id` | move id |
-| `rest` | op arguments |
-### `_move export`
-
-Move host op: export.
-
-```text
-airship _move export <id> [<rest>]…
-```
-
-Effects: write. Agent safe: yes. Scope: local.
-
-Exits: 0, 1, 2.
-
-`--host`: unsupported. `--dry-run`: accepted.
-
-| Argument | Meaning |
-|---|---|
-| `id` | move id |
-| `rest` | op arguments |
-### `_move send`
-
-Move host op: send.
-
-```text
-airship _move send <id> [<rest>]…
-```
-
-Effects: write. Agent safe: yes. Scope: local.
-
-Exits: 0, 1, 2.
-
-`--host`: unsupported. `--dry-run`: accepted.
-
-| Argument | Meaning |
-|---|---|
-| `id` | move id |
-| `rest` | op arguments |
-### `_move recv`
-
-Move host op: recv.
-
-```text
-airship _move recv <id> [<rest>]…
-```
-
-Effects: write. Agent safe: yes. Scope: local.
-
-Exits: 0, 1, 2.
-
-`--host`: unsupported. `--dry-run`: accepted.
-
-| Argument | Meaning |
-|---|---|
-| `id` | move id |
-| `rest` | op arguments |
-### `_move prepare`
-
-Move host op: prepare.
-
-```text
-airship _move prepare <id> [<rest>]…
-```
-
-Effects: write. Agent safe: yes. Scope: local.
-
-Exits: 0, 1, 2.
-
-`--host`: unsupported. `--dry-run`: accepted.
-
-| Argument | Meaning |
-|---|---|
-| `id` | move id |
-| `rest` | op arguments |
-### `_move fence`
-
-Move host op: fence.
-
-```text
-airship _move fence <id> [<rest>]…
-```
-
-Effects: write. Agent safe: yes. Scope: local.
-
-Exits: 0, 1, 2.
-
-`--host`: unsupported. `--dry-run`: accepted.
-
-| Argument | Meaning |
-|---|---|
-| `id` | move id |
-| `rest` | op arguments |
-### `_move commit`
-
-Move host op: commit.
-
-```text
-airship _move commit <id> [<rest>]…
-```
-
-Effects: write. Agent safe: yes. Scope: local.
-
-Exits: 0, 1, 2.
-
-`--host`: unsupported. `--dry-run`: accepted.
-
-| Argument | Meaning |
-|---|---|
-| `id` | move id |
-| `rest` | op arguments |
-### `_move release`
-
-Move host op: release.
-
-```text
-airship _move release <id> [<rest>]…
-```
-
-Effects: write. Agent safe: yes. Scope: local.
-
-Exits: 0, 1, 2.
-
-`--host`: unsupported. `--dry-run`: accepted.
-
-| Argument | Meaning |
-|---|---|
-| `id` | move id |
-| `rest` | op arguments |
-### `_move finalize`
-
-Move host op: finalize.
-
-```text
-airship _move finalize <id> [<rest>]…
-```
-
-Effects: write. Agent safe: yes. Scope: local.
-
-Exits: 0, 1, 2.
-
-`--host`: unsupported. `--dry-run`: accepted.
-
-| Argument | Meaning |
-|---|---|
-| `id` | move id |
-| `rest` | op arguments |
-### `_move abort`
-
-Move host op: abort.
-
-```text
-airship _move abort <id> [<rest>]…
-```
-
-Effects: write. Agent safe: yes. Scope: local.
-
-Exits: 0, 1, 2.
-
-`--host`: unsupported. `--dry-run`: accepted.
-
-| Argument | Meaning |
-|---|---|
-| `id` | move id |
-| `rest` | op arguments |
-### `_move rollback`
-
-Move host op: rollback.
-
-```text
-airship _move rollback <id> [<rest>]…
-```
-
-Effects: write. Agent safe: yes. Scope: local.
-
-Exits: 0, 1, 2.
-
-`--host`: unsupported. `--dry-run`: accepted.
-
-| Argument | Meaning |
-|---|---|
-| `id` | move id |
-| `rest` | op arguments |
-### `_move cancel`
-
-Move host op: cancel.
-
-```text
-airship _move cancel <id> [<rest>]…
-```
-
-Effects: write. Agent safe: yes. Scope: local.
-
-Exits: 0, 1, 2.
-
-`--host`: unsupported. `--dry-run`: accepted.
-
-| Argument | Meaning |
-|---|---|
-| `id` | move id |
-| `rest` | op arguments |
-### `_move show`
-
-Move host op: show.
-
-```text
-airship _move show <id> [<rest>]…
-```
-
-Effects: read. Agent safe: yes. Scope: local.
-
-Exits: 0, 1, 2.
-
-`--host`: unsupported. `--dry-run`: unsupported.
-
-| Argument | Meaning |
-|---|---|
-| `id` | move id |
-| `rest` | op arguments |
-### `_move units`
-
-Move host op: units.
-
-```text
-airship _move units [<id>] [<rest>]…
-```
-
-Effects: read. Agent safe: yes. Scope: local.
-
-Exits: 0, 1, 2.
-
-`--host`: unsupported. `--dry-run`: unsupported.
-
-| Argument | Meaning |
-|---|---|
-| `id` | move id |
-| `rest` | op arguments |
-### `_move gc`
-
-Move host op: gc.
-
-```text
-airship _move gc [<id>] [<rest>]…
-```
-
-Effects: write. Agent safe: yes. Scope: local.
-
-Exits: 0, 1, 2.
-
-`--host`: unsupported. `--dry-run`: accepted.
-
-| Argument | Meaning |
-|---|---|
-| `id` | move id |
-| `rest` | op arguments |
-### `_stub-tui`
-
-The scripted fake TUI (stub runtime; --emulate for test fakes).
-
-```text
-airship _stub-tui [--emulate claude|codex]
-```
-
-Effects: interactive. Agent safe: yes. Scope: local.
-
-Exits: 0, 1, 2.
-
-`--host`: unsupported. `--dry-run`: accepted.
-
-| Argument | Meaning |
-|---|---|
-| `--emulate` | imitate a real CLI |

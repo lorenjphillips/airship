@@ -33,9 +33,10 @@ These rules apply before the first native executable integration test lands:
 - Assert public JSON/exits, durable state and effect receipts. Keep all required legacy assertions;
   a compiling fixture or parser/schema check is not behavior coverage.
 
-The frozen Python reference uses tests/bootstrap.py audit/native guards in isolated comparison
-runs until removal in Wave 5. Its unittest/signature/Makefile entrypoints are legacy reference
-checks only. They are not the native harness architecture or production dependencies.
+The retired Python reference used audit/native guards for isolated comparisons. Its historical
+entrypoints below describe acceptance intent; they are not executable validation targets.
+
+The Wave 5 native tree replaces the retired Python package and `tests/` suite. References below explicitly labeled legacy describe historical acceptance intent. Execute native suites in `crates/` and `xtask/`, not the retired entrypoints. `cargo xtask scrub` retains source, staged, commit, history, identity and release-artifact checks with the rules in `xtask/data/scrub/`. `cargo xtask lint-boundary` enforces native crate direction, engine policy ownership, runtime branch placement and library output boundaries. Rust contract tests retain schema baselines in `crates/airship/tests/fixtures/reference-schemas/`; native contained builtin tests retain recovery and uncertain delivery checks. No Python interpreter is required by first-party build, packaging, scrub or acceptance runners. External user Python projects/hooks keep their interpreter contract.
 
 ## 1. Native layout and entry points
 
@@ -65,15 +66,16 @@ cargo xtask bench --profile gate0 --case <offline|status-100|observation|remote|
 
 Reserve one build/test group at a time on a provisioned native build runner; use
 CARGO_BUILD_JOBS=2 and RUST_TEST_THREADS=2, with a separate target directory per worktree.
-Cross-compilation is not native macOS/Linux API evidence. Existing temporary reference checks:
+Cross-compilation is not native macOS/Linux API evidence. Native source and contract checks:
 
 ```sh
-AIRSHIP_TEST_NO_SERVICES=1 python3.12 -m unittest tests.test_catalog_drift tests.test_scrub < /dev/null
-AIRSHIP_TEST_NO_SERVICES=1 make lint-boundary PYTHON=python3.12 < /dev/null
+AIRSHIP_TEST_NO_SERVICES=1 cargo test -p airship --test contracts < /dev/null
+AIRSHIP_TEST_NO_SERVICES=1 cargo xtask scrub --tree --history < /dev/null
+AIRSHIP_TEST_NO_SERVICES=1 cargo xtask lint-boundary < /dev/null
 ```
 
-Generated public docs remain untouched until their single native catalog owner updates them;
-reference catalog drift must continue passing during the spec-only transition.
+`cargo xtask docs --write` generates `docs/cli.md` from the Rust catalog; `--check` rejects drift
+and validates README translation navigation, shared assets and executable examples.
 
 ## 2. Unit tests
 
@@ -452,19 +454,19 @@ The repo will be public, and every commit in its history will be public with it.
 
 | Check | Source | Rule |
 |---|---|---|
-| **Hashed denylist** | `tests/scrub/denylist.json` | The forbidden tokens are stored as `sha256("airship-scrub-v1:" + normalized)`, so the public repo never spells them out. Each file is tokenized three ways: lowercase words `[a-z0-9]+`, lowercase slugs `[a-z0-9][a-z0-9._/-]*`, and word bigrams. Every token is hashed and looked up. Each entry carries a `kind` (`person`, `handle`, `host_alias`, `private_product`, `private_issue`, `codename`, `brand`, `team_id`, `email_domain`, `path`) so a hit can be reported without revealing the word. Some private names are also ordinary English words. Those are listed only in their compound or contextual forms (an org-hyphenated name, a bigram, an alias in a host context), so ordinary prose and identifiers don't trip the check. |
-| **Context tokens** | built into `scan.py` | The token after `ssh `, `--host `, `"host":`, `Host ` and `user@` is extracted and checked against the `host_alias` hashes. This catches short private aliases that are ordinary English elsewhere. |
-| **Plain patterns** | `tests/scrub/patterns.json` | Generic regexes that reveal nothing: concrete vendor model slugs (Claude family slugs, OpenAI family slugs, `o<n>-…`, dated slugs); macOS home paths whose user isn't one of the placeholders `you`, `alice` or `bob`; decision ids in the `d-<10 digits>` shape; issue references of the form `#<3+ digits>` outside `CHANGELOG` and test fixtures; bundle ids outside the `party.airship` prefix (platform identifiers are exempt); any dated "decided <date>" phrasing in docs. |
+| **Hashed denylist** | `xtask/data/scrub/denylist.json` | The forbidden tokens are stored as `sha256("airship-scrub-v1:" + normalized)`, so the public repo never spells them out. Each file is tokenized three ways: lowercase words `[a-z0-9]+`, lowercase slugs `[a-z0-9][a-z0-9._/-]*`, and word bigrams. Every token is hashed and looked up. Each entry carries a `kind` (`person`, `handle`, `host_alias`, `private_product`, `private_issue`, `codename`, `brand`, `team_id`, `email_domain`, `path`) so a hit can be reported without revealing the word. Some private names are also ordinary English words. Those are listed only in their compound or contextual forms (an org-hyphenated name, a bigram, an alias in a host context), so ordinary prose and identifiers don't trip the check. |
+| **Context tokens** | built into `xtask/src/scrub.rs` | The token after `ssh `, `--host `, `"host":`, `Host ` and `user@` is extracted and checked against the `host_alias` hashes. This catches short private aliases that are ordinary English elsewhere. |
+| **Plain patterns** | `xtask/data/scrub/patterns.json` | Generic regexes that reveal nothing: concrete vendor model slugs (Claude family slugs, OpenAI family slugs, `o<n>-…`, dated slugs); macOS home paths whose user isn't one of the placeholders `you`, `alice` or `bob`; decision ids in the `d-<10 digits>` shape; issue references of the form `#<3+ digits>` outside `CHANGELOG` and test fixtures; bundle ids outside the `party.airship` prefix (platform identifiers are exempt); any dated "decided <date>" phrasing in docs. |
 | **Legacy names** | `patterns.json` | The predecessor's command prefix, env prefix, tmux option prefix and home dir, and its word for the operator role. airship ships no compatibility names. This check covers shipped paths only (`airship/`, `app/`, `integrations/`, `packaging/`, `install.sh`, `README.md` and `docs/` except `docs/spec/`). The build specs in `docs/spec/` may name the predecessor when they map it, but every other check still applies to them. |
 | **Secrets** | `patterns.json` | GitHub, Anthropic and OpenAI token prefixes, `-----BEGIN … PRIVATE KEY`, AWS key ids, and `.credentials.json` contents. |
 | **Model ids in shipped files** | `patterns.json` | Outside `tests/fixtures/**`, model ids must look like a placeholder (`<model>`, `<model-a>`). Fixture rosters use obviously fake ids such as `stub-small` and `stub-large`. |
-| **Binary files** | `scan.py` | For PNG it reads the `tEXt`, `iTXt` and `zTXt` chunks. For ICNS it reads the embedded PNGs. Compressed image data is never treated as text; non-image binaries still yield printable runs of 4 or more. Structured image metadata remains checked. Plists and the built `dist/airship.pyz` are unpacked and scanned as text. |
-| **Retired binaries** | `tests/scrub/binaries.json` | The sha256 values of the old icon and palette assets. Any blob in history with one of these digests fails. |
-| **Commit identity** | `tests/scrub/identity.json` | The author and committer name and email of every commit must equal the single decided noreply identity. The file holds only that identity and is exempt from the token scan. |
+| **Binary files** | `xtask/src/scrub.rs` | For PNG it reads the `tEXt`, `iTXt` and `zTXt` chunks. For ICNS it reads the embedded PNGs. Compressed image data is never treated as text; non-image binaries still yield printable runs of 4 or more. Structured image metadata remains checked. Plists and the built `dist/airship.pyz` are unpacked and scanned as text. |
+| **Retired binaries** | `xtask/data/scrub/binaries.json` | The sha256 values of the old icon and palette assets. Any blob in history with one of these digests fails. |
+| **Commit identity** | `xtask/data/scrub/identity.json` | The author and committer name and email of every commit must equal the single decided noreply identity. The file holds only that identity and is exempt from the token scan. |
 | **Commit messages, tag names and branch names** | git | These go through the same token and pattern checks. |
 | **Junk paths** | built in | `__pycache__/`, `.ruff_cache/`, `app/.build/`, `dist/`, `.DS_Store` and `*.pyc` must never be tracked. |
 
-**Allowlist.** `tests/scrub/allow.json` lists `{path, line (verbatim), reason}`. Its seeded entry is the README attribution line (the one attribution the product carries). The public repository slug is permitted by the token rules. An allow entry covers exactly one line in one file. Any change to `allow.json` must be in a commit that changes nothing else, so it stands out in review.
+**Allowlist.** `xtask/data/scrub/allow.json` lists `{path, line (verbatim), reason}`. Its seeded entry is the README attribution line (the one attribution the product carries). The public repository slug is permitted by the token rules. An allow entry covers exactly one line in one file. Any change to `allow.json` must be in a commit that changes nothing else, so it stands out in review.
 
 **Private extras.** `AIRSHIP_SCRUB_EXTRA=<path>` adds a local, untracked plain-text denylist. The maintainer uses it on their own machine. CI never needs it.
 
@@ -472,12 +474,12 @@ The repo will be public, and every commit in its history will be public with it.
 
 | Where | Command | Scope |
 |---|---|---|
-| pre-commit hook (`make hooks`) | `scan.py --staged` | staged blobs |
-| commit-msg hook | `scan.py --message <file> --identity` | the message, plus `git var GIT_AUTHOR_IDENT` and `GIT_COMMITTER_IDENT` |
-| `make test` | `test_scrub.py` (working tree) | tracked files plus generated `docs/cli.md` |
-| CI, every push and PR (job `scrub`, runs first) | `scan.py --commits <base>..<head>` | **each commit** in the range: its tree, message and identity. Not just the tip |
-| CI on main and `gate.yml` | `scan.py --history --all-objects` | every reachable blob, commit, tag and ref |
-| `release.yml` | `scan.py --paths dist/ app/build/` | the native executable, the formula and the app bundle's `Info.plist` and resources |
+| pre-commit hook (`make hooks`) | `cargo xtask scrub --staged` | staged blobs |
+| commit-msg hook | `cargo xtask scrub --message <file> --identity` | the message, plus `git var GIT_AUTHOR_IDENT` and `GIT_COMMITTER_IDENT` |
+| `make test` | `cargo xtask scrub --tree` | tracked files plus generated `docs/cli.md` |
+| CI, every push and PR (job `scrub`, runs first) | `cargo xtask scrub --commits <base>..<head>` | **each commit** in the range: its tree, message and identity. Not just the tip |
+| CI on main and `gate.yml` | `cargo xtask scrub --history --all-objects` | every reachable blob, commit, tag and ref |
+| `release.yml` | `cargo xtask scrub --paths dist/ app/build/` | the native executable, the formula and the app bundle's `Info.plist` and resources |
 
 **If a hit is found before the repo is public:** fix the file, then rewrite the history with `git filter-repo` and force-push to the private repo. After the repo is public, a hit means rotating whatever leaked and recording the incident. History is never rewritten after it is public.
 
@@ -590,8 +592,8 @@ The repo flips from private to public only when every box below is checked on **
 - [ ] Every exit code in the `cli.md` table is produced by at least one E2E assertion. Coverage is reported by the `contract` job.
 
 **Scrub and hygiene**
-- [ ] `scan.py --history --all-objects` reports zero hits, including every commit's identity, message, tags, branch names and every blob.
-- [ ] `scan.py --paths dist/ app/build/` is clean on the release artifacts.
+- [ ] `cargo xtask scrub --history --all-objects` reports zero hits, including every commit's identity, message, tags, branch names and every blob.
+- [ ] `cargo xtask scrub --paths dist/ app/build/` is clean on the release artifacts.
 - [ ] No retired icon or palette blob appears anywhere in history. The new mark and palette are in place.
 - [ ] No concrete model id appears outside `tests/fixtures`. No dated decisions or personal paths appear anywhere.
 - [ ] `allow.json` has only the two seeded entries, plus any reviewed additions, each with a reason.
