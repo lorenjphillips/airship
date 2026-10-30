@@ -185,6 +185,20 @@ class TestFreeze(WorkspaceFixture):
                 result = checks.run_source({"unit": {"exists": True, "alive": True}, "shared": classified}, {"when": "now"})
                 self.assertEqual(next(c for c in result if c.id == "shared.hard_wait").level, "wait")
 
+    def test_agent_prompt_mentioning_git_is_not_an_operation(self):
+        rt = FakeRuntime()
+        runtimes.register("fake", lambda: rt)
+        self.addCleanup(lambda: runtimes.unregister("fake"))
+        self.fake.add(810000, 1, "/bin/sh launch.sh", uid=os.getuid(), cwd=str(self.repo))
+        self.fake.procs[810001]["ppid"] = 810000
+        self.fake.procs[810001]["args"] = "fake-agent -- Orient from git status, then git push when done"
+        self.fake.add(810006, 810001, "git push origin main", uid=os.getuid())
+        unit = {**self.unit, "pid": 810000, "runtime": "fake"}
+        with self.fake.installed():
+            classified = freeze.classify(self.fake.proc_table(), unit)
+        self.assertEqual(classified["hard_wait"], ["git push origin main"])
+        self.assertEqual([p["pid"] for p in classified["irreversible"]], [810006])
+
     def test_declared_pid_regex_command_and_untrusted_skip(self):
         pidfile = self.write("lock.pid", "810002")
         decls = [{"label": "lock", "pidfile": str(pidfile), "status": "wait"},
