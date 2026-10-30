@@ -1159,7 +1159,7 @@ async fn control_frame(
         .await
         .map_err(storage_error)?
     {
-        return Ok(("unit_moving".into(), projection));
+        return Err(error("unit_moving", "unit is leased by a move"));
     }
     let mut observation: Observation =
         serde_json::from_value(projection.data["observation"].clone())
