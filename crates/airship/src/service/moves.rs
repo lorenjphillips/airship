@@ -2392,7 +2392,7 @@ async fn evacuate(
         arguments.insert("target".into(), json!(name));
         arguments.insert("to".into(), json!(destination));
         arguments.insert("detach".into(), json!(true));
-        arguments.entry("when".into()).or_insert(json!("idle"));
+        arguments.entry("when").or_insert(json!("idle"));
         let move_invocation = Invocation {
             command: CommandId::Move,
             arguments,
