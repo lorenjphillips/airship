@@ -244,12 +244,15 @@ impl Prepared {
         }
         fs::File::open(root)?.sync_all()?;
         let mut script = format!(
-            "exec 3<> {} || exit 125\nIFS= read -r -t 30 token <&3 || exit 125\nexec 3>&-\n[ \"$token\" = {} ] || exit 125\ncd {} || exit 125\nexec /usr/bin/env -i",
+            "exec 3<> {} || exit 125\nIFS= read -r -t 30 token <&3 || exit 125\nexec 3>&-\n[ \"$token\" = {} ] || exit 125\ncd {} || exit 125\nexec /usr/bin/env -i TMUX=\"$TMUX\" TMUX_PANE=\"$TMUX_PANE\"",
             quote(&gate.display().to_string()),
             quote(launch),
             quote(cwd)
         );
         for (key, value) in plan.env {
+            if key == "TMUX" || key == "TMUX_PANE" {
+                continue;
+            }
             if key.is_empty()
                 || !key
                     .bytes()

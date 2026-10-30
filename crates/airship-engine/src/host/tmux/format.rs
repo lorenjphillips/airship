@@ -11,6 +11,7 @@ pub struct Pane {
     pub window: String,
     pub unit: String,
     pub launch: String,
+    pub activity_at: Option<u64>,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Session {
@@ -35,6 +36,7 @@ pub(super) fn pane_format() -> String {
         "window_name",
         "@airship_unit",
         "@airship_launch",
+        "window_activity",
     ])
 }
 pub(super) fn session_format() -> String {
@@ -71,7 +73,7 @@ fn rows(text: &str, columns: usize) -> Result<Vec<Vec<String>>> {
     Ok(result)
 }
 pub(super) fn panes(text: &str) -> Result<Vec<Pane>> {
-    rows(text, 9)?
+    rows(text, 10)?
         .into_iter()
         .map(|row| {
             pane_id(&row[0])?;
@@ -105,6 +107,15 @@ pub(super) fn panes(text: &str) -> Result<Vec<Pane>> {
                 window: row[6].clone(),
                 unit: row[7].clone(),
                 launch: row[8].clone(),
+                activity_at: if row[9].is_empty() {
+                    None
+                } else {
+                    Some(
+                        row[9]
+                            .parse()
+                            .map_err(|_| Error::Invalid("invalid activity timestamp"))?,
+                    )
+                },
             })
         })
         .collect()
@@ -131,8 +142,10 @@ mod tests {
     use super::*;
     #[test]
     fn names_preserve_spaces_tabs_unicode_and_escapes() -> Result<()> {
-        let rows =
-            panes("%12|42|fake\\ runtime|0||unit\\ name|窓\tname\\|name\\\\end|unit|launch\n")?;
+        let rows = panes(
+            "%12|42|fake\\ runtime|0||unit\\ name|窓\tname\\|name\\\\end|unit|launch|1000\n",
+        )?;
+        assert_eq!(rows[0].activity_at, Some(1000));
         assert_eq!(rows[0].command, "fake runtime");
         assert_eq!(rows[0].session, "unit name");
         assert_eq!(rows[0].window, "窓\tname|name\\end");
@@ -142,11 +155,12 @@ mod tests {
     #[test]
     fn malformed_rows_refuse() {
         for value in [
-            "%1|4|sh|2||x|y||\n",
-            "%x|4|sh|0||x|y||\n",
-            "%1|0|sh|0||x|y||\n",
+            "%1|4|sh|2||x|y|||1000\n",
+            "%x|4|sh|0||x|y|||1000\n",
+            "%1|0|sh|0||x|y|||1000\n",
             "%1|4|sh|0||x|y||",
-            "%1|4|sh|0|bad|x|y||\n",
+            "%1|4|sh|0|bad|x|y|||1000\n",
+            "%1|4|sh|0||x|y|||bad\n",
         ] {
             assert!(panes(value).is_err());
         }

@@ -366,15 +366,7 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
         let frame = server
             .capture(&pane.id, 120, false)
             .map_err(|_| error("not_running", "runtime screen unavailable"))?;
-        use std::hash::Hasher;
-        let mut frame_digest = std::hash::DefaultHasher::new();
-        frame_digest.write(frame.as_bytes());
-        let frame_hash = format!("{:016x}", frame_digest.finish());
-        let activity_at = if previous["pane_frame"].as_str() != Some(frame_hash.as_str()) {
-            now()
-        } else {
-            previous["pane_activity_at"].as_u64().unwrap_or(0)
-        };
+        let activity_at = pane.activity_at.unwrap_or(0);
         let mut budget = airship_engine::runtimes::ReadBudget::default();
         let turn = reader.poll_with_budget(
             &ReadInput {
@@ -444,14 +436,13 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
             pane.exit_status,
             pane.dead,
             binding,
-            frame_hash,
             activity_at,
         ))
     })
     .await
     .map_err(|_| error("internal", "runtime observer failed"))
     .and_then(|result| result);
-    let (reader, mut turn, exit, dead, binding, frame_hash, activity_at) = match result {
+    let (reader, mut turn, exit, dead, binding, activity_at) = match result {
         Ok(result) => result,
         Err(failure) => {
             projection.data["complete"] = json!(false);
@@ -516,7 +507,6 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
     }
     let observation = serde_json::to_value(&turn.observation)
         .map_err(|_| error("internal", "observation serialization failed"))?;
-    projection.data["pane_frame"] = json!(frame_hash);
     projection.data["pane_activity_at"] = json!(activity_at);
     projection.data["observation"] = observation;
     projection.data["complete"] = json!(turn.complete);

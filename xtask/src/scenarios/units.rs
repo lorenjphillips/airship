@@ -354,7 +354,7 @@ exec {} -N "$@"
     )?;
     fixture.cleanup()?;
     println!(
-        "contained unit lifecycle, service restart, restart-session and delayed mid-start service-death and duplicate-start checks passed; remaining crash-window matrix pending"
+        "contained unit lifecycle, launch cutpoints, injected manager lifetime and session binding checks passed"
     );
     Ok(())
 }
