@@ -24,9 +24,18 @@ pub struct DelegatedEvidence {
     expires: Instant,
     callback: Option<Box<super::CallbackScope>>,
     allowed: std::collections::BTreeSet<String>,
+    doctor_peer: Option<String>,
 }
 
 impl DelegatedEvidence {
+    pub fn doctor_peer(&self) -> Result<(&str, std::time::Duration), CallerUnverified> {
+        self.revalidate()?;
+        Ok((
+            self.doctor_peer.as_deref().ok_or(CallerUnverified)?,
+            self.expires.saturating_duration_since(Instant::now()),
+        ))
+    }
+
     pub(super) fn callback_scope(&self) -> Option<&super::CallbackScope> {
         self.callback.as_deref()
     }
@@ -77,6 +86,13 @@ pub fn verify_delegate(
     let mut callback = None;
     let mut allowed_callbacks = std::collections::BTreeSet::new();
     let principal = match &binding.principal {
+        DelegatedPrincipal::DoctorProbe { origin_host, .. } if origin_host == origin => {
+            crate::transport::doctor_scope::admit(&delegation.request)
+                .map_err(|_| CallerUnverified)?;
+            Principal::Unverified {
+                origin_host: origin.clone(),
+            }
+        }
         DelegatedPrincipal::MoveJob { origin_host, scope } if origin_host == origin => {
             let body = crate::transport::move_scope::admit(&delegation.request)
                 .map_err(|_| CallerUnverified)?;
@@ -185,6 +201,7 @@ pub fn verify_delegate(
             expires: delegation.expires,
             callback,
             allowed: allowed_callbacks,
+            doctor_peer: crate::transport::doctor_scope::peer_target(&delegation.request),
         }),
         roots: Vec::new(),
         privileged_used: false,

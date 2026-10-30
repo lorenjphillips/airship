@@ -212,6 +212,18 @@ async fn revalidate(
     caller: &mut VerifiedCaller,
     invocation: &Invocation,
 ) -> Result<(), ErrorRecord> {
+    if let VerificationEvidence::Delegated(evidence) = caller.verification_evidence() {
+        let (target, _) = evidence
+            .doctor_peer()
+            .map_err(|_| error("delegation_invalid", "onward forwarding is refused"))?;
+        if transport::doctor_scope::plain(invocation, target) {
+            return Ok(());
+        }
+        return Err(error(
+            "delegation_invalid",
+            "only the requested terminal doctor probe may be forwarded",
+        ));
+    }
     if !matches!(
         caller.verification_evidence(),
         VerificationEvidence::Local(_)
@@ -322,6 +334,16 @@ pub(super) async fn forward(
         revalidate(service, caller, &invocation).await?;
     }
     let policy_revision = framework::policy(service).await?;
+    let remaining =
+        if let VerificationEvidence::Delegated(evidence) = caller.verification_evidence() {
+            evidence
+                .doctor_peer()
+                .map_err(|_| error("delegation_invalid", "doctor probe scope expired"))?
+                .1
+                .min(Duration::from_secs(25))
+        } else {
+            Duration::from_secs(30)
+        };
     let operation = Arc::new(tokio::sync::Mutex::new(None));
     let observed = operation.clone();
     let retained_key = key.clone();
@@ -335,7 +357,7 @@ pub(super) async fn forward(
                     host: host.into(),
                     unit: None,
                 },
-                remaining: Duration::from_secs(30),
+                remaining: remaining.saturating_sub(Duration::from_millis(10)),
                 policy_revision,
             },
             caller,

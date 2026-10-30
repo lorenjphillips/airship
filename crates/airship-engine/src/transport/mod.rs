@@ -1,4 +1,5 @@
 mod channel;
+pub mod doctor_scope;
 mod identity;
 pub mod inventory;
 pub mod move_scope;

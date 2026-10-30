@@ -84,14 +84,6 @@ async fn remote(
     host: &str,
     mut invocation: Invocation,
 ) -> Result<Envelope, ErrorRecord> {
-    if matches!(
-        caller.verification_evidence(),
-        identity::VerificationEvidence::Delegated(_)
-    ) {
-        return Err(ErrorRecord::not_implemented(
-            "terminal read-only doctor delegation from a peer service",
-        ));
-    }
     invocation.options.insert("host".into(), json!(host));
     let key = airship_engine::operations::RequestKey::generate(SystemClock.now())
         .map_err(storage_error)?;

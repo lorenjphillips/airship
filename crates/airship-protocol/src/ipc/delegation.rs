@@ -35,6 +35,10 @@ pub enum ProcessStart {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum DelegatedPrincipal {
+    DoctorProbe {
+        origin_host: String,
+        requester: HostHome,
+    },
     MoveJob {
         origin_host: String,
         scope: MoveJobScope,

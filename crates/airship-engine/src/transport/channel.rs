@@ -290,9 +290,16 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AuthenticatedChannel<S> {
         if remaining_ms == 0 || remaining_ms > 30000 {
             return Err(Error::Deadline);
         }
-        let caller = caller
-            .delegation_binding(&self.binding.origin.identity.host, request.policy_revision)
-            .map_err(|_| Error::Delegation)?;
+        let caller = if matches!(
+            caller.verification_evidence(),
+            crate::identity::VerificationEvidence::Delegated(_)
+        ) {
+            super::doctor_scope::forward_binding(caller, &self.binding, &request)?
+        } else {
+            caller
+                .delegation_binding(&self.binding.origin.identity.host, request.policy_revision)
+                .map_err(|_| Error::Delegation)?
+        };
         let sequence = self.sequence.checked_add(1).ok_or(Error::Replay)?;
         let mut delegated = DelegatedRequest {
             binding: self.binding.clone(),
@@ -462,6 +469,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AuthenticatedChannel<S> {
 }
 
 fn validate_scope(request: &DelegatedRequest) -> Result<()> {
+    if matches!(
+        request.caller.principal,
+        ipc::DelegatedPrincipal::DoctorProbe { .. }
+    ) {
+        super::doctor_scope::admit(request)?;
+    }
     if super::move_scope::is_host_operation(request.invocation.command) {
         super::move_scope::admit(request)?;
     }

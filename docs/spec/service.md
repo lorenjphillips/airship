@@ -574,3 +574,11 @@ open-file helper remain cooperative: their execution cannot be preempted by the 
 The macOS helper retains its one-second child deadline; after that helper consumes a turn,
 remaining parsing resumes in a later pass with retained fenced evidence. These bounds do not
 claim a hard ten-millisecond wall-clock limit for native helper or filesystem execution.
+
+Terminal doctor peer probes use the private `DoctorProbe` delegated principal. Only a received,
+channel-bound `host check PEER` may produce it, and only for that exact peer within the original
+deadline. The worker is the authenticated origin; the original requester identity is attribution,
+never forwarded operator or unit authority. Destination admission permits plain local doctor only,
+with no arguments, body, unit scope, repair, canary, mesh or further forwarding. Its caller has
+empty capabilities, read-only scope and no verified operator identity. Normal delegation still
+refuses onward forwarding.
