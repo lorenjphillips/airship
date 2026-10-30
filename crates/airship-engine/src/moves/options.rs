@@ -714,7 +714,6 @@ pub fn version_check(host: &str, facts: &Value) -> Value {
 
 pub fn workspace_checks(root: &std::path::Path, managed_home: &std::path::Path) -> Vec<Value> {
     use std::{
-        collections::BTreeSet,
         ffi::OsString,
         path::{Path, PathBuf},
         time::Duration,
@@ -891,11 +890,11 @@ pub fn workspace_checks(root: &std::path::Path, managed_home: &std::path::Path) 
         }
     }
     let mut pending = vec![PathBuf::new()];
-    let mut paths = BTreeSet::new();
+    let mut paths = std::collections::BTreeMap::new();
     let mut bytes = 0u64;
     let mut count = 0usize;
     let mut nested = Vec::new();
-    let mut collision = false;
+    let mut collisions = Vec::new();
     let mut failure = None;
     let until = std::time::Instant::now() + Duration::from_secs(2);
     while let Some(relative) = pending.pop() {
@@ -926,8 +925,10 @@ pub fn workspace_checks(root: &std::path::Path, managed_home: &std::path::Path) 
             if count > 10000 {
                 break;
             }
-            if !paths.insert(path.to_string_lossy().to_lowercase()) {
-                collision = true;
+            if let Some(previous) =
+                paths.insert(path.to_string_lossy().to_lowercase(), path.clone())
+            {
+                collisions.push(format!("{} and {}", previous.display(), path.display()));
             }
             let metadata = match std::fs::symlink_metadata(entry.path()) {
                 Ok(metadata) => metadata,
@@ -981,8 +982,15 @@ pub fn workspace_checks(root: &std::path::Path, managed_home: &std::path::Path) 
     ));
     checks.push(check(
         "ws.case_collision",
-        if collision { "fail" } else { "pass" },
-        "Workspace case-folded path collisions",
+        if collisions.is_empty() {
+            "pass"
+        } else {
+            "fail"
+        },
+        format!(
+            "Workspace case-folded path collisions: {}",
+            collisions.join("; ")
+        ),
         "Rename case-colliding paths before moving to a case-insensitive filesystem",
     ));
     let ignored = git_dir.as_ref().and_then(|_| {

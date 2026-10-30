@@ -173,6 +173,18 @@ pub(super) async fn dispatch(
             });
     }
     if invocation.command == CommandId::MoveCheck {
+        if let Some(input) = input {
+            let request: Value = serde_json::from_str(input)
+                .map_err(|_| error("invalid_value", "Invalid move probe request"))?;
+            if request["schema"] == "airship/move-probe/v1" {
+                caller
+                    .require_verified()
+                    .map_err(|failure| error(failure.code(), failure.to_string()))?;
+                return preflight_probe(service, &request)
+                    .await
+                    .map(|facts| (facts, None));
+            }
+        }
         if text(invocation, "to") == "auto" {
             let (destination, considered) =
                 match super::placement::move_target(service, caller, invocation).await {
@@ -211,29 +223,67 @@ pub(super) async fn dispatch(
             return Ok((report, None));
         }
         if text(invocation, "to") == "all" {
-            let mut source = Value::Null;
-            let mut hosts = serde_json::Map::new();
-            for destination in Config::load(&service.home)?
-                .hosts
-                .into_iter()
-                .filter(|host| host != &service.host)
-            {
-                let mut resolved = invocation.clone();
-                resolved.arguments.insert("to".into(), json!(destination));
-                let (_, _, _, report) = Box::pin(preflight(service, caller, &resolved)).await?;
-                if source.is_null() {
-                    source = json!({"checks":report["checks"].as_array().into_iter().flatten().filter(|check| matches!(check["area"].as_str(),Some("unit"|"git"|"ws"|"shared"))).cloned().collect::<Vec<_>>()});
+            let source = inspect_preflight(service, invocation).await?;
+            let peer = caller
+                .evidence()
+                .map_err(|failure| error(failure.code(), failure.to_string()))?
+                .peer;
+            let principal = caller.principal().clone();
+            let restrictions = caller.restrictions().clone();
+            let mut destinations = Config::load(&service.home)?.hosts;
+            destinations.retain(|host| host != &service.host);
+            let permits = tokio::sync::Semaphore::new(8);
+            let futures = destinations.into_iter().map(|destination| {
+                let permits = &permits;
+                let principal = &principal;
+                let restrictions = &restrictions;
+                let source = &source;
+                async move {
+                    let _permit = permits.acquire().await.map_err(|failure|error("internal",failure.to_string()))?;
+                    let mut caller = identity::verify_local_with_helpers(peer,&NativeProcessInspector,&scope(&service.host,service.uid,&service.current_roots().await?),&framework::roots(service).await?).map_err(|failure|error(failure.code(),failure.to_string()))?;
+                    if caller.principal()!=principal {return Err(error("caller_unverified","Move preflight caller changed"));}
+                    caller.narrow(&identity::CallerHints { restrictions:restrictions.clone(),..Default::default() });
+                    let mut resolved = invocation.clone();
+                    resolved.arguments.insert("to".into(),json!(destination));
+                    let report = match preflight_destination(service,&mut caller,&resolved,source).await {
+                        Ok((_,_,_,report))=>report,
+                        Err(failure)=>json!({"verdict":"fail","checks":[moves::options::check("dest.reachable","fail",failure.message,"Restore the destination service")]}),
+                    };
+                    Ok((destination,report))
                 }
-                hosts.insert(destination, json!({"verdict":report["verdict"],"headline":report["checks"].as_array().into_iter().flatten().find(|check| check["level"] == report["verdict"]).map(|check| check["title"].clone()).unwrap_or_else(||json!("Move preflight complete")),"lands_at":report["plan"]["workspace"]["lands_at"],"checks":report["checks"]}));
+            }).collect();
+            let mut hosts = serde_json::Map::new();
+            let mut first_report = None;
+            for result in super::runtime_cmds::gather(futures).await {
+                let (destination, report) = result?;
+                if first_report.is_none() {
+                    first_report = Some(report.clone());
+                }
+                hosts.insert(destination,json!({"verdict":report["verdict"],"headline":report["checks"].as_array().into_iter().flatten().find(|check|check["level"]==report["verdict"]).map(|check|check["title"].clone()).unwrap_or_else(||json!("Move preflight complete")),"lands_at":report["plan"]["workspace"]["lands_at"],"checks":report["checks"]}));
             }
-            if source.is_null() {
+            let report = if let Some(report) = first_report {
+                report
+            } else {
                 let mut local = invocation.clone();
                 local.arguments.insert("to".into(), json!(service.host));
-                let (_, _, _, report) = Box::pin(preflight(service, caller, &local)).await?;
-                source = json!({"checks":report["checks"].as_array().into_iter().flatten().filter(|check|matches!(check["area"].as_str(),Some("unit"|"git"|"ws"|"shared"))).cloned().collect::<Vec<_>>()});
-            }
+                preflight_destination(service, caller, &local, &source)
+                    .await?
+                    .3
+            };
+            let source_checks = report["checks"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|check| {
+                    matches!(
+                        check["area"].as_str(),
+                        Some("unit" | "git" | "ws" | "shared")
+                    )
+                })
+                .cloned()
+                .collect::<Vec<_>>();
             return Ok((
-                json!({"unit":text(invocation,"target"),"from":service.host,"source":source,"hosts":hosts}),
+                json!({"unit":text(invocation,"target"),"from":service.host,"source":{"checks":source_checks},"hosts":hosts}),
                 None,
             ));
         }
@@ -2405,24 +2455,147 @@ async fn destination_facts(
     .map_err(|_| error("unreachable", "destination move facts timed out"))?
 }
 
-async fn preflight(
+async fn preflight_probe(service: &Service, request: &Value) -> Result<Value, ErrorRecord> {
+    let saved: airship_engine::units::Unit = serde_json::from_value(request["unit"].clone())
+        .map_err(|_| error("invalid_value", "Invalid probe unit"))?;
+    let source: moves::preflight::Source = serde_json::from_value(request["source"].clone())
+        .map_err(|_| error("invalid_value", "Invalid source preflight facts"))?;
+    if source.tools.len() > 64
+        || source.ports.len() > 128
+        || source
+            .tools
+            .iter()
+            .any(|tool| !moves::preflight::probe_tool(tool))
+    {
+        return Err(error(
+            "invalid_value",
+            "Preflight probe exceeds supported tool or port bounds",
+        ));
+    }
+    let id = request["move_id"]
+        .as_str()
+        .ok_or_else(|| error("invalid_value", "Probe move identity missing"))?;
+    let landing = artifact(service, id, "workspace")?;
+    let raw = units::raw_config(&service.home)?;
+    let mut loader = airship_engine::framework::Loader::new(&service.home);
+    loader.native_modes = airship_framework_default::NATIVE_MODES
+        .iter()
+        .copied()
+        .collect();
+    loader.bundled = airship_framework_default::RESOURCES
+        .iter()
+        .map(|resource| (resource.path, resource.bytes))
+        .collect();
+    loader.setting_overrides = raw["framework_settings"].clone();
+    let framework = loader.active(
+        saved.spec.framework.split('@').next().unwrap_or("none"),
+        &raw["framework_overrides"],
+    );
+    let required = moves::preflight::requirements(&framework.document, &saved.spec.role);
+    if required.len() > 64 {
+        return Err(error(
+            "invalid_value",
+            "Destination framework exceeds command probe bound",
+        ));
+    }
+    let context = service
+        .units
+        .as_ref()
+        .ok_or_else(|| error("internal", "Runtime context unavailable"))?;
+    let mut environment: BTreeMap<_, _> = std::env::vars().collect();
+    let config = context
+        .runtimes
+        .get(&saved.spec.runtime)
+        .map(|runtime| {
+            runtime.configure_environment(
+                &service.home.join("units").join(&saved.name),
+                &mut environment,
+            );
+            runtime.read_adapter().config_home(&environment)
+        })
+        .unwrap_or_else(|| service.home.clone());
+    let mcp_files = context
+        .runtimes
+        .get(&saved.spec.runtime)
+        .map(|runtime| runtime.read_adapter().mcp_config_files(&config))
+        .unwrap_or_default();
+    let home = service.home.clone();
+    let mut facts = tokio::task::spawn_blocking(move || {
+        moves::preflight::probe(&home, &mcp_files, &source, &required)
+    })
+    .await
+    .map_err(|failure| error("internal", failure.to_string()))?;
+    facts["lands_at"] = json!(landing);
+    let mut checks = Vec::new();
+    if framework.document["move"]["preflight"]["exec"].is_object()
+        || framework.document["move"]["preflight"]["exec"].is_string()
+    {
+        let result = super::session_cmds::framework_hook(service,&framework,"/move/preflight/exec","move.preflight","move-check",json!({"side":"dst","unit":airship_engine::units::public_unit(&saved),"spec":saved.spec,"process_tree":[],"cwd":landing,"repo":{},"mode":"directory"}),framework.document["move"]["preflight"]["timeout_s"].as_u64().unwrap_or(10).clamp(1,10)).await;
+        match result {
+            Ok(result)=>checks.extend(result["checks"].as_array().into_iter().flatten().cloned()),
+            Err(failure)=>checks.push(moves::options::check("framework.preflight","fail",failure.message,"Repair the destination framework preflight hook or use --leave framework.preflight")),
+        }
+    }
+    for check in &mut checks {
+        let id = check["id"].as_str().unwrap_or("preflight");
+        check["id"] = json!(if id.starts_with("framework.") {
+            id.to_owned()
+        } else {
+            format!("framework.{id}")
+        });
+        check["area"] = json!("framework");
+        check["leavable"] = json!(true);
+        if !matches!(
+            check["level"].as_str(),
+            Some("pass" | "info" | "warn" | "wait" | "fail")
+        ) {
+            check["level"] = json!("fail");
+        }
+    }
+    checks.push(moves::options::check(
+        "framework.destination",
+        if framework.failure.is_some() {
+            "fail"
+        } else {
+            "pass"
+        },
+        format!(
+            "Destination framework {}: {}",
+            saved.spec.framework,
+            framework
+                .failure
+                .as_ref()
+                .map(|failure| failure.message.as_str())
+                .unwrap_or("requirements inspected")
+        ),
+        "Restore the configured destination framework",
+    ));
+    facts["framework_checks"] = json!(checks);
+    Ok(facts)
+}
+
+struct PreflightInspection {
+    saved: airship_engine::units::Unit,
+    reference: moves::session::SessionRef,
+    identity: String,
+    ready: bool,
+    native_failure: Option<ErrorRecord>,
+    projection: Value,
+    workspace: Vec<Value>,
+    auxiliary: moves::preflight::Source,
+    framework_checks: Vec<Value>,
+    move_id: String,
+}
+
+async fn inspect_preflight(
     service: &Service,
-    caller: &mut VerifiedCaller,
     invocation: &Invocation,
-) -> Result<
-    (
-        airship_engine::units::Unit,
-        moves::session::SessionRef,
-        String,
-        Value,
-    ),
-    ErrorRecord,
-> {
+) -> Result<PreflightInspection, ErrorRecord> {
     let target = text(invocation, "target");
     let name = target
         .strip_prefix(&format!("{}:", service.host))
         .unwrap_or(target);
-    let mut saved = units::snapshot(service)
+    let saved = units::snapshot(service)
         .await?
         .units
         .into_iter()
@@ -2486,6 +2659,154 @@ async fn preflight(
         ),
         Err(failure) => return Err(failure),
     };
+    let projection = super::observations::projection(service, &saved).await?.data;
+    let workspace = PathBuf::from(&saved.spec.cwd);
+    let home = service.home.clone();
+    let workspace_checks =
+        tokio::task::spawn_blocking(move || moves::options::workspace_checks(&workspace, &home))
+            .await
+            .map_err(|failure| error("internal", failure.to_string()))?;
+    let framework = move_framework(service, &saved)?;
+    let root = units::snapshot(service)
+        .await?
+        .launches
+        .into_iter()
+        .find(|launch| launch.id == saved.launch_id)
+        .and_then(|launch| launch.root);
+    let tree = if let Some(root) =
+        root.filter(|_| native_failure.is_none() && saved.phase == "live")
+    {
+        tokio::task::spawn_blocking(move || {
+            let managed = root.managed().map_err(storage_error)?;
+            let members = airship_engine::observations::process::descendants(&managed.process).map_err(|failure|error("preflight_failed",failure.to_string()))?;
+            members.into_iter().map(|identity| {
+                let process = NativeProcessInspector.inspect(identity.pid).map_err(|failure|error("preflight_failed",failure.to_string()))?;
+                if process.identity != identity { return Err(error("preflight_failed","Source process identity changed during preflight")); }
+                let (argv,cwd) = airship_engine::observations::process::launch_details(&identity).map_err(|failure|error("preflight_failed",failure.to_string()))?;
+                Ok(json!({"pid":identity.pid,"argv":argv,"cwd":cwd,"executable":process.executable}))
+            }).collect::<Result<Vec<_>,ErrorRecord>>()
+        }).await.map_err(|failure|error("internal",failure.to_string()))??
+    } else {
+        Vec::new()
+    };
+    let trust = service
+        .writer
+        .submit(DbRequest::Repos(airship_engine::repos::Request::List))
+        .await
+        .map_err(storage_error)?;
+    let repo_identity =
+        airship_engine::repos::inspect(&units::executable("git"), Path::new(&saved.spec.cwd))
+            .await
+            .ok();
+    let trusted = match (trust, repo_identity) {
+        (airship_engine::storage::DbReply::Repos(value), Some((path, identity))) => {
+            value["repos"].as_array().into_iter().flatten().any(|repo| {
+                repo["path"].as_str() == path.to_str()
+                    && repo["identity"] == identity
+                    && repo["trusted"] == true
+            })
+        }
+        _ => false,
+    };
+    let root = PathBuf::from(&saved.spec.cwd);
+    let config = reference.config.clone();
+    let mcp_files = service
+        .units
+        .as_ref()
+        .and_then(|context| context.runtimes.get(&saved.spec.runtime))
+        .map(|runtime| runtime.read_adapter().mcp_config_files(&config))
+        .unwrap_or_default();
+    let document = framework.document.clone();
+    let processes = tree.clone();
+    let after = flag(invocation, "after_blockers");
+    let auxiliary = tokio::task::spawn_blocking(move || {
+        moves::preflight::inspect(&root, &mcp_files, &document, &processes, trusted, after)
+    })
+    .await
+    .map_err(|failure| error("internal", failure.to_string()))?
+    .map_err(adapter_error)?;
+    let framework_checks = if framework.document["move"]["preflight"]["exec"].is_object()
+        || framework.document["move"]["preflight"]["exec"].is_string()
+    {
+        let result = if tree.is_empty() || native_failure.is_some() {
+            Err(error(
+                "preflight_failed",
+                "Source process ownership unavailable for framework preflight",
+            ))
+        } else {
+            super::session_cmds::framework_hook(service,&framework,"/move/preflight/exec","move.preflight","move-check",json!({"side":"src","unit":airship_engine::units::public_unit(&saved),"spec":saved.spec,"process_tree":tree,"cwd":saved.spec.cwd,"repo":{},"mode":if Path::new(&saved.spec.cwd).join(".git").exists(){"git"}else{"directory"}}),framework.document["move"]["preflight"]["timeout_s"].as_u64().unwrap_or(10).clamp(1,10)).await
+        };
+        match result {
+            Ok(result) => result["checks"].as_array().cloned().unwrap_or_default(),
+            Err(failure) => vec![moves::options::check(
+                "framework.preflight",
+                "fail",
+                failure.message,
+                "Repair the framework preflight hook or use --leave framework.preflight",
+            )],
+        }
+    } else {
+        Vec::new()
+    };
+    let move_id = if let Some(id) = invocation.options.get("move_id").and_then(Value::as_str) {
+        id.to_owned()
+    } else {
+        format!(
+            "mv-check-{}",
+            airship_engine::units::new_launch_id().map_err(storage_error)?
+        )
+    };
+    Ok(PreflightInspection {
+        saved,
+        reference,
+        identity,
+        ready,
+        native_failure,
+        projection,
+        workspace: workspace_checks,
+        auxiliary,
+        framework_checks,
+        move_id,
+    })
+}
+
+async fn preflight(
+    service: &Service,
+    caller: &mut VerifiedCaller,
+    invocation: &Invocation,
+) -> Result<
+    (
+        airship_engine::units::Unit,
+        moves::session::SessionRef,
+        String,
+        Value,
+    ),
+    ErrorRecord,
+> {
+    let source = inspect_preflight(service, invocation).await?;
+    preflight_destination(service, caller, invocation, &source).await
+}
+
+async fn preflight_destination(
+    service: &Service,
+    caller: &mut VerifiedCaller,
+    invocation: &Invocation,
+    source: &PreflightInspection,
+) -> Result<
+    (
+        airship_engine::units::Unit,
+        moves::session::SessionRef,
+        String,
+        Value,
+    ),
+    ErrorRecord,
+> {
+    let mut saved = source.saved.clone();
+    let reference = source.reference.clone();
+    let identity = source.identity.clone();
+    let ready = source.ready;
+    let native_failure = source.native_failure.clone();
+    let (on_move, _) = move_policy(service, &saved)?;
     let context = service
         .units
         .as_ref()
@@ -2537,12 +2858,12 @@ async fn preflight(
         json!({"runtime":saved.spec.runtime,"all":true,"refresh":flag(invocation,"fresh")}),
     ))
     .await;
-    let projection = super::observations::projection(service, &saved).await?;
-    let observed_tokens = projection.data["ctx_tokens"]
+    let projection = &source.projection;
+    let observed_tokens = projection["ctx_tokens"]
         .as_u64()
-        .or_else(|| projection.data["observation"]["ctx_tokens"].as_u64());
-    if projection.data["window_source"] == "observed"
-        && let Some(window) = projection.data["ctx_window"]
+        .or_else(|| projection["observation"]["ctx_tokens"].as_u64());
+    if projection["window_source"] == "observed"
+        && let Some(window) = projection["ctx_window"]
             .as_u64()
             .filter(|window| *window > 0)
     {
@@ -2787,15 +3108,7 @@ async fn preflight(
             checks.push(failed);
         }
     }
-    let workspace = PathBuf::from(&saved.spec.cwd);
-    let managed_home = service.home.clone();
-    checks.extend(
-        tokio::task::spawn_blocking(move || {
-            moves::options::workspace_checks(&workspace, &managed_home)
-        })
-        .await
-        .map_err(|failure| error("internal", failure.to_string()))?,
-    );
+    checks.extend(source.workspace.clone());
     let leaves = moves::options::leaves(invocation.arguments.get("leave").unwrap_or(&Value::Null));
     checks.push(check(
         "ws.left_behind",
@@ -3049,13 +3362,70 @@ async fn preflight(
         format!("Destination unit name: {name}"),
         "Choose --rename NEW for an unused destination name",
     ));
-    let landing = Value::Null;
+    let probe_request = json!({"schema":"airship/move-probe/v1","source":source.auxiliary,"unit":saved,"move_id":source.move_id});
+    let auxiliary_facts = if selected == service.host {
+        preflight_probe(service, &probe_request).await
+    } else {
+        let probe = Invocation {
+            command: CommandId::MoveCheck,
+            arguments: json!({"target":saved.name,"to":selected})
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+            options: Default::default(),
+        };
+        match tokio::time::timeout(
+            Duration::from_secs(10),
+            super::config::remote(
+                service,
+                caller,
+                probe,
+                &selected,
+                Some(probe_request.to_string()),
+            ),
+        )
+        .await
+        {
+            Ok(result) => result,
+            Err(_) => Err(error(
+                "unreachable",
+                "Destination preflight probe timed out",
+            )),
+        }
+    };
+    let auxiliary_facts = match auxiliary_facts {
+        Ok(facts) => facts,
+        Err(failure) => {
+            checks.push(check(
+                "dest.probe",
+                "warn",
+                failure.message,
+                "Upgrade the peer service and restore preflight probe capability",
+            ));
+            Value::Null
+        }
+    };
+    let required = moves::preflight::requirements(&framework.document, &saved.spec.role);
+    checks.extend(moves::preflight::checks(
+        &source.auxiliary,
+        &auxiliary_facts,
+        &required,
+    ));
+    let landing = auxiliary_facts["lands_at"].clone();
     checks.push(check(
         "dest.path",
-        "info",
-        "Destination creates a managed move workspace after reservation",
-        "The exact landing path is recorded in the prepared move",
+        if landing.is_string() { "info" } else { "warn" },
+        format!("Planned destination workspace: {landing}"),
+        "Restore destination path inspection before moving",
     ));
+    moves::preflight::apply_case(&mut checks, &auxiliary_facts);
+    for extra in auxiliary_facts["framework_checks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        checks.push(extra.clone());
+    }
     checks.push(check(
         "dest.branch",
         "info",
@@ -3068,85 +3438,6 @@ async fn preflight(
         "Destination reconstructs the repository from the verified bundle",
         "",
     ));
-    for (id, title, remedy) in [
-        (
-            "session.mcp",
-            "User-scope MCP parity is not established by runtime metadata",
-            "Configure the same MCP servers on the destination before moving",
-        ),
-        (
-            "shared.blockers",
-            "Declarative workspace/framework blockers require inspection",
-            "Resolve any role-specific move blockers before freezing",
-        ),
-        (
-            "shared.stack",
-            "External infrastructure ownership is not established by session metadata",
-            "Finish infrastructure operations before moving",
-        ),
-        (
-            "shared.strays",
-            "Processes outside the verified runtime tree are not carried",
-            "Stop or relocate workspace processes outside the runtime tree",
-        ),
-        (
-            "shared.containers",
-            "Container ownership is not established by runtime metadata",
-            "Stop or relocate workspace containers before moving",
-        ),
-        (
-            "dest.tools",
-            "Destination dependency tool availability is not established",
-            "Install tools required by the workspace dependency plan",
-        ),
-        (
-            "dest.toolchain",
-            "Destination toolchain parity is not established",
-            "Install the workspace's configured toolchain on the destination",
-        ),
-        (
-            "dest.ports",
-            "Destination application port availability is not established",
-            "Choose free application ports on the destination",
-        ),
-        (
-            "dest.case_insensitive",
-            "Destination filesystem case behavior is not established",
-            "Use portable workspace path names",
-        ),
-    ] {
-        let level = match id {
-            "dest.case_insensitive" | "shared.strays" | "dest.ports" => "info",
-            "session.mcp" | "dest.toolchain" if selected == service.host => "pass",
-            "shared.blockers"
-                if framework.document["move"]["blockers"]
-                    .as_array()
-                    .is_none_or(Vec::is_empty)
-                    && !Path::new(&saved.spec.cwd)
-                        .join(".airship/move.json")
-                        .exists() =>
-            {
-                "pass"
-            }
-            _ => "warn",
-        };
-        let title = match id {
-            "session.mcp" if selected == service.host => {
-                "User-scope MCP configuration remains on the same host"
-            }
-            "dest.toolchain" if selected == service.host => {
-                "Move stays on the source toolchain host"
-            }
-            "shared.blockers" if level == "pass" => {
-                "No framework or repository move blockers are configured"
-            }
-            "shared.strays" => {
-                "Processes outside the verified runtime tree are retained on the source"
-            }
-            _ => title,
-        };
-        checks.push(check(id, level, title, remedy));
-    }
     if text(invocation, "carry") == "resume"
         && strategy.strategy != moves::session::CarryStrategy::Resume
         && saved.spec.runner.is_none()
@@ -3160,43 +3451,8 @@ async fn preflight(
             check["remedy"] = json!("Wait for an exact native session or use --carry handoff");
         }
     }
-    if framework.document["move"]["preflight"]["exec"].is_object()
-        || framework.document["move"]["preflight"]["exec"].is_string()
     {
-        let root = units::snapshot(service)
-            .await?
-            .launches
-            .into_iter()
-            .find(|launch| launch.id == saved.launch_id)
-            .and_then(|launch| launch.root);
-        let process_tree = if native_failure.is_none() {
-            if let Some(root) = root {
-                tokio::task::spawn_blocking(move || {
-                    let managed = root.managed().map_err(storage_error)?;
-                    let members = airship_engine::observations::process::descendants(&managed.process).map_err(|failure| error("preflight_failed",failure.to_string()))?;
-                    members.into_iter().map(|identity| {
-                        let process = NativeProcessInspector.inspect(identity.pid).map_err(|failure|error("preflight_failed",failure.to_string()))?;
-                        if process.identity != identity {return Err(error("preflight_failed","Source process identity changed during framework preflight"));}
-                        let (argv,cwd) = airship_engine::observations::process::launch_details(&identity).map_err(|failure|error("preflight_failed",failure.to_string()))?;
-                        Ok(json!({"pid":identity.pid,"argv":argv,"cwd":cwd,"executable":process.executable}))
-                    }).collect::<Result<Vec<_>,ErrorRecord>>()
-                }).await.map_err(|failure|error("internal",failure.to_string()))?
-            } else {
-                Err(error(
-                    "preflight_failed",
-                    "Source process tree is unavailable",
-                ))
-            }
-        } else {
-            Err(error(
-                "preflight_failed",
-                "Source process ownership is unavailable",
-            ))
-        };
-        let result = match process_tree {
-            Ok(process_tree) => super::session_cmds::framework_hook(service, &framework, "/move/preflight/exec", "move.preflight", "move-check", json!({"side":"src","unit":airship_engine::units::public_unit(&saved),"spec":saved.spec,"process_tree":process_tree,"cwd":saved.spec.cwd,"repo":{},"mode":if Path::new(&saved.spec.cwd).join(".git").exists(){"git"}else{"directory"}}), framework.document["move"]["preflight"]["timeout_s"].as_u64().unwrap_or(10).clamp(1,10)).await?,
-            Err(failure) => json!({"checks":[check("framework.preflight","fail",failure.message,"Restore verified source process ownership before running the framework hook")]}),
-        };
+        let result = json!({"checks":source.framework_checks});
         for mut extra in result["checks"].as_array().into_iter().flatten().cloned() {
             let id = extra["id"].as_str().unwrap_or("preflight");
             let id = if id.starts_with("framework.") {
@@ -3219,15 +3475,8 @@ async fn preflight(
             }
             checks.push(extra);
         }
-        if selected != service.host {
-            checks.push(check(
-                "framework.destination",
-                "warn",
-                "Destination framework preflight facts are unavailable before reservation",
-                "Verify the destination framework requirements before moving",
-            ));
-        }
     }
+
     for check in checks
         .iter_mut()
         .filter(|check| check["id"] == "session.ctx_limit")
@@ -3310,8 +3559,10 @@ async fn mutate(
             }
             Err(missing) if missing.code == "move_not_found" => {
                 test_fault(service, &id, moves::Phase::Preflight, "before")?;
+                let mut planned = invocation.clone();
+                planned.options.insert("move_id".into(), json!(id));
                 let (saved, reference, identity, report) =
-                    Box::pin(preflight(service, caller, invocation)).await?;
+                    Box::pin(preflight(service, caller, &planned)).await?;
                 test_fault(service, &id, moves::Phase::Preflight, "after")?;
                 if invocation.options.get("dry_run") == Some(&Value::Bool(true)) {
                     return Ok((report, None));

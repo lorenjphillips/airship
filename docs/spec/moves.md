@@ -869,6 +869,17 @@ All fields are optional. `docs/protocol.md` and the app's model must tolerate th
 
 `--to all` returns `{"source": {"checks": […]}, "hosts": {"<id>": {"verdict", "headline", "lands_at", "checks": […]}}}`.
 
+Source session, workspace, process, blocker and container facts are inspected once per check.
+Destination probes run concurrently, bounded to eight hosts, using the enrolled service bridge's
+optional `move-preflight-v1` capability. The read-only probe compares user-scope MCP names,
+dependency commands and version pins, bind-tests source listening ports, probes filesystem case
+behavior, and evaluates the destination framework's commands and preflight hook. An unavailable
+probe remains a warning rather than a successful fact; `--strict` promotes warnings as usual.
+Only a probed case-insensitive destination makes carried case collisions fatal.
+The planned landing path is returned before reservation. A check uses a provisional move identity;
+a move uses its request-bound identity, so its preflight path matches its reserved workspace.
+
+
 ### 18.3 Check catalogue
 
 The ids are stable. The catalogue is the registry `checks.CHECKS`, and `docs/moves.md` is generated from it.

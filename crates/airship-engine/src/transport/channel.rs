@@ -637,6 +637,7 @@ struct Sending {
 }
 
 struct MultiplexedState {
+    capabilities: Vec<String>,
     authority: ChannelAuthority,
     binding: ChannelBinding,
     sending: Mutex<Sending>,
@@ -706,6 +707,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> AuthenticatedChannel<S>
         let runtime = tokio::runtime::Handle::try_current().map_err(|_| Error::Identity)?;
         let (mut reader, writer) = tokio::io::split(self.stream.take().ok_or(Error::Revoked)?);
         let state = Arc::new(MultiplexedState {
+            capabilities: self.capabilities.clone(),
             authority: self.authority.clone(),
             binding: self.binding.clone(),
             sending: Mutex::new(Sending {
@@ -858,6 +860,10 @@ impl Drop for FrameDelivery<'_> {
 }
 
 impl MultiplexedChannel {
+    pub fn capabilities(&self) -> &[String] {
+        &self.0.capabilities
+    }
+
     pub fn revalidate(&self) -> Result<()> {
         self.0.authority.check_binding(&self.0.binding, true)
     }

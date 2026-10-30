@@ -325,6 +325,17 @@ impl ReadAdapter {
     pub fn requires_open_files(self) -> bool {
         matches!(self, Self::Codex)
     }
+    pub fn mcp_config_files(self, config: &std::path::Path) -> Vec<std::path::PathBuf> {
+        match self {
+            Self::Claude => vec![
+                config.join("settings.json"),
+                config.join(".claude.json"),
+                config.parent().unwrap_or(config).join(".claude.json"),
+            ],
+            Self::Codex => vec![config.join("config.toml")],
+        }
+    }
+
     pub fn config_home(self, env: &BTreeMap<String, String>) -> std::path::PathBuf {
         let (variable, directory) = match self {
             Self::Claude => ("CLAUDE_CONFIG_DIR", ".claude"),

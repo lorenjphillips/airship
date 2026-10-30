@@ -37,6 +37,7 @@ dependencies = [
  "portable-pty",
  "psutil",
  "rcgen",
+ "regex",
  "rusqlite",
  "rustix",
  "rustls",

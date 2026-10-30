@@ -55,6 +55,8 @@ pub(crate) fn run_env(
     if let Some(value) = std::env::var_os("AIRSHIP_TEST_NO_SERVICES") {
         command.env("AIRSHIP_TEST_NO_SERVICES", value);
     }
+    use std::os::unix::process::CommandExt;
+    command.process_group(0);
     let mut child = command.spawn()?;
     let result = (|| {
         let mut stdout = child
@@ -118,6 +120,14 @@ pub(crate) fn run_env(
         }
     })();
     if result.is_err() {
+        if matches!(child.try_wait(), Ok(None))
+            && let Ok(pid) = i32::try_from(child.id())
+        {
+            let _ = nix::sys::signal::killpg(
+                nix::unistd::Pid::from_raw(pid),
+                nix::sys::signal::Signal::SIGKILL,
+            );
+        }
         let _ = child.kill();
         let _ = child.wait();
     }

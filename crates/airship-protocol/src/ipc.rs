@@ -24,7 +24,12 @@ pub use delegation::{
 pub use codec::{decode_authenticated_value, decode_value};
 
 pub const CHANNEL_MINORS: &[u32] = &[0];
-pub const CHANNEL_CAPABILITIES: &[&str] = &["delegation-v1", "multiplex-v1", "bulk-v1"];
+pub const CHANNEL_CAPABILITIES: &[&str] = &[
+    "delegation-v1",
+    "multiplex-v1",
+    "bulk-v1",
+    "move-preflight-v1",
+];
 
 pub fn negotiate_channel(minors: &[u32], capabilities: &[String]) -> Option<(u32, Vec<String>)> {
     let minor = CHANNEL_MINORS
@@ -72,6 +77,24 @@ mod negotiation_tests {
         let bytes = encode_authenticated(&record)?;
         assert_eq!(decode_authenticated_payload(&bytes[4..])?, record);
         Ok(())
+    }
+
+    #[test]
+    fn move_preflight_capability_is_negotiated_without_breaking_older_peers() {
+        let offered = vec![
+            "delegation-v1".into(),
+            "multiplex-v1".into(),
+            "move-preflight-v1".into(),
+        ];
+        assert!(
+            negotiate_channel(&[0], &offered).is_some_and(|(_, capabilities)| capabilities
+                .iter()
+                .any(|capability| capability == "move-preflight-v1"))
+        );
+        assert_eq!(
+            negotiate_channel(&[0], &["delegation-v1".into()]),
+            Some((0, vec!["delegation-v1".into()]))
+        );
     }
 
     #[test]

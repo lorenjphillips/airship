@@ -523,6 +523,21 @@ pub(super) async fn forward_with_context(
     } else {
         revalidate(service, caller, &invocation).await?;
     }
+    if invocation.command == CommandId::MoveCheck
+        && body
+            .as_deref()
+            .and_then(|body| serde_json::from_str::<serde_json::Value>(body).ok())
+            .is_some_and(|body| body["schema"] == "airship/move-probe/v1")
+        && !channel
+            .capabilities()
+            .iter()
+            .any(|capability| capability == "move-preflight-v1")
+    {
+        return Err(error(
+            "version_skew",
+            "Peer lacks move preflight probe capability; upgrade its service",
+        ));
+    }
     let rotated_caller = if let Some(origin) = alternate_origin {
         let roots = service.current_roots().await?;
         let mut verified = identity::verify_local_with_helpers(
