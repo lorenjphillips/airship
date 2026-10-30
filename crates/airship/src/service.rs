@@ -830,7 +830,21 @@ async fn connection(mut stream: UnixStream, service: Arc<Service>) -> io::Result
                     },
                 };
                 let resync = matches!(message, Message::ResyncRequired { .. });
-                wire::send(&mut stream, message).await?;
+                if let Err(failure) = wire::send(&mut stream, message).await {
+                    wire::send(
+                        &mut stream,
+                        Message::ResyncRequired {
+                            id: id.clone(),
+                            reason: failure.to_string(),
+                            earliest_cursor: Cursor {
+                                generation: service.generation.clone(),
+                                seq: 0,
+                            },
+                        },
+                    )
+                    .await?;
+                    return Ok(());
+                }
                 if resync {
                     return Ok(());
                 }
@@ -1062,6 +1076,11 @@ async fn finish(
             (envelope, None)
         }
     };
+    let envelope =
+        match wire::validate_content(&serde_json::to_value(&envelope).map_err(io::Error::other)?) {
+            Ok(()) => envelope,
+            Err(failure) => Envelope::failure(command, &service.host, failure),
+        };
     sink.send(Message::Reply {
         id,
         exit: envelope.exit_code(),

@@ -295,6 +295,29 @@ input, and submit once through the existing claim/ready/unknown-delivery contrac
 bodies in events or log/argv. Unreferenced staging is private and reclaimable. Dry-run streams
 validation/hash without persistent content, operation intent, uploads or native input.
 
+Private bulk records begin with a bounded JSON template and typed references containing a
+JSON pointer, byte length and lowercase SHA-256. Text bodies use UTF-8 bytes; aggregate JSON
+bodies retain strict duplicate-key and depth validation. Ordered 128 KiB binary chunks carry
+the content hash and exact byte offset, encoded as lowercase hex inside ordinary bounded
+frames. An explicit end completes the record. Missing, repeated, reordered, corrupt or
+interleaved parts close the transfer before dispatch. Small records retain their existing
+encoding. Each materialized record retains at most 16 MiB of bulk content, with a separate
+32 MiB process-wide retained-content budget and two active bulk transfers; control admission
+continues to use its own existing byte budget. A delegated request retains its byte charge
+through dispatch. Canonical delegated hashes replace large bodies with their content references.
+
+Upload uses a separate authenticated request and readiness reply before streaming the same
+hashed chunks. A local request binds the destination, generation and request key; a forwarded
+request binds the archive digest to its existing delegated channel, sequence and request hash.
+Archive bytes are bounded at 512 MiB and spool into owner-only, immediately unlinked scratch
+files rather than service memory. At most two upload jobs stage or forward at once, one per
+destination. Validate the complete archive and paths before operation acceptance; commit the
+publication intent and emit Accepted before creating the upload directory. Interrupted intents
+remain unknown and never extract automatically on recovery. Dry-run validates without a
+publication intent or retained upload. Extraction accepts regular files/directories and bounded
+per-entry PAX or GNU long-name metadata, rejects links, devices, traversal, duplicate entries
+and sparse extensions, and removes only its own newly created directory on extraction failure.
+
 Snapshot materialization remains bounded at 16 MiB globally. An oversized attempt yields one
 resync_required without a partial usable host frame. After three consecutive oversized resyncs,
 the CLI ends with not_ready/store_busy and remedy `airship status --brief`; successful complete

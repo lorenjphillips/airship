@@ -103,7 +103,7 @@ impl Content {
         }
         Ok(Self {
             bytes,
-            sha256: hash.finalize().iter().map(|b| format!("{b:02x}")).collect(),
+            sha256: hex(&hash.finalize()),
         })
     }
 
@@ -128,11 +128,17 @@ impl Content {
         Ok(())
     }
 }
+fn hex(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut text = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        text.push(char::from(DIGITS[(byte >> 4) as usize]));
+        text.push(char::from(DIGITS[(byte & 15) as usize]));
+    }
+    text
+}
 pub fn digest(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    hex(&Sha256::digest(bytes))
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -161,7 +167,7 @@ impl Frame {
         Self::Chunk {
             sha256: content.sha256.clone(),
             offset,
-            data: bytes.iter().map(|b| format!("{b:02x}")).collect(),
+            data: hex(bytes),
         }
     }
 }
@@ -243,15 +249,15 @@ impl Plan {
             return Ok(None);
         }
         if skeleton.len() > THRESHOLD {
-            if !contents.is_empty() {
-                return Err(Error::Capacity);
-            }
-            contents.push(Reference {
-                pointer: String::new(),
-                content: Content::of(&skeleton),
-                json: true,
-            });
-            bodies.push(skeleton);
+            contents.insert(
+                0,
+                Reference {
+                    pointer: String::new(),
+                    content: Content::of(&skeleton),
+                    json: true,
+                },
+            );
+            bodies.insert(0, skeleton);
             value = Value::Null;
         }
         let total: usize = bodies.iter().map(Vec::len).sum();
@@ -326,12 +332,7 @@ impl Verifier {
         self.offset == self.content.bytes
     }
     pub fn finish(self) -> Result<(), Error> {
-        let hash: String = self
-            .hash
-            .finalize()
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
+        let hash = hex(&self.hash.finalize());
         if self.offset != self.content.bytes || hash != self.content.sha256 {
             return Err(Error::Invalid);
         }
@@ -361,13 +362,18 @@ impl Assembly {
         validate(&template)?;
         let mut total = 0usize;
         let mut pointers = std::collections::BTreeSet::new();
-        for reference in &contents {
+        let staged_template = contents
+            .first()
+            .is_some_and(|reference| reference.json && reference.pointer.is_empty());
+        for (index, reference) in contents.iter().enumerate() {
             reference.content.validate(TEXT_LIMIT as u64)?;
             if reference.content.bytes == 0
                 || !pointers.insert(reference.pointer.clone())
-                || !template
-                    .pointer(&reference.pointer)
-                    .is_some_and(Value::is_null)
+                || reference.json && (index != 0 || !reference.pointer.is_empty())
+                || !(staged_template && index > 0
+                    || template
+                        .pointer(&reference.pointer)
+                        .is_some_and(Value::is_null))
             {
                 return Err(Error::Invalid);
             }
@@ -404,10 +410,14 @@ impl Assembly {
             } else {
                 Value::String(String::from_utf8(bytes).map_err(|_| Error::Invalid)?)
             };
-            *self
+            let placeholder = self
                 .template
                 .pointer_mut(&reference.pointer)
-                .ok_or(Error::Invalid)? = value;
+                .ok_or(Error::Invalid)?;
+            if !placeholder.is_null() {
+                return Err(Error::Invalid);
+            }
+            *placeholder = value;
         }
         Ok(())
     }
@@ -445,6 +455,68 @@ mod tests {
         assert!(validate(&Value::String("x".repeat(TEXT_LIMIT + 1))).is_err());
         Ok(())
     }
+    #[test]
+    fn mixed_large_template_and_text_reassemble_before_use()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let value =
+            serde_json::json!({"text":"x".repeat(THRESHOLD + 1),"rows":vec!["metadata";70_000]});
+        let plan = Plan::new(value.clone())?.ok_or(Error::Invalid)?;
+        let Frame::Begin { contents, .. } = &plan.begin else {
+            return Err(Error::Invalid.into());
+        };
+        let descriptors = contents.clone();
+        assert_eq!(descriptors.len(), 2);
+        let mut assembly = Assembly::new(plan.begin)?;
+        for (body, reference) in plan.bodies.iter().zip(descriptors) {
+            for (index, bytes) in body.chunks(CHUNK_LEN).enumerate() {
+                assembly.push(Frame::chunk(
+                    &reference.content,
+                    (index * CHUNK_LEN) as u64,
+                    bytes,
+                ))?;
+            }
+        }
+        assert_eq!(assembly.finish()?.0, value);
+        Ok(())
+    }
+
+    #[test]
+    fn declared_oversize_duplicate_references_and_invalid_utf8_are_refused()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let body = [255u8];
+        let reference = Reference {
+            pointer: "/text".into(),
+            content: Content::of(&body),
+            json: false,
+        };
+        assert!(
+            Assembly::new(Frame::Begin {
+                template: serde_json::json!({"text":null}),
+                contents: vec![reference.clone(), reference.clone()]
+            })
+            .is_err()
+        );
+        let mut oversized = reference.clone();
+        oversized.content.bytes = TEXT_LIMIT as u64 + 1;
+        assert!(
+            Assembly::new(Frame::Begin {
+                template: serde_json::json!({"text":null}),
+                contents: vec![oversized]
+            })
+            .is_err()
+        );
+        let mut assembly = Assembly::new(Frame::Begin {
+            template: serde_json::json!({"text":null}),
+            contents: vec![reference.clone()],
+        })?;
+        assert!(
+            assembly
+                .push(Frame::chunk(&reference.content, 0, &body))
+                .is_err()
+        );
+        Ok(())
+    }
+
     #[test]
     fn corrupted_reordered_and_truncated_parts_are_rejected()
     -> Result<(), Box<dyn std::error::Error>> {

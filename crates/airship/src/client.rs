@@ -673,7 +673,9 @@ fn prepare_input(invocation: &mut Invocation) -> Result<(), ErrorRecord> {
             }
             .map_err(|_| error("invalid_value", "message input unavailable"))?;
             if text.len() > 16 * 1024 * 1024 {
-                return Err(error("content_too_large", "message input exceeds 16 MiB"));
+                let mut failure = error("content_too_large", "message input exceeds 16 MiB");
+                failure.details = json!({"limit":airship_protocol::ipc::bulk::TEXT_LIMIT});
+                return Err(failure);
             }
             invocation.arguments.remove("file");
             invocation.arguments.remove("stdin");

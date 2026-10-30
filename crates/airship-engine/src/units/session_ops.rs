@@ -403,7 +403,12 @@ pub(super) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
                     result: result["result"].clone(),
                 });
             }
-            mutation.key.validate(now)?;
+            let clock_floor: u64 = transaction.query_row(
+                "SELECT clock_floor FROM meta WHERE singleton=1",
+                [],
+                |row| unsigned(row, 0),
+            )?;
+            mutation.key.validate(now.max(clock_floor))?;
             if payload.len() > 1024 * 1024 {
                 return Err(Error::StoreBusy);
             }
@@ -480,7 +485,8 @@ pub(super) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
                 transaction.query_row("SELECT count(*) FROM operations", [], |row| {
                     unsigned(row, 0)
                 })?;
-            if count >= 180000 {
+            let nonterminal: u64 = transaction.query_row("SELECT count(*) FROM operations WHERE phase NOT IN ('succeeded','failed','cancelled') OR outcome='unknown'", [], |row| unsigned(row, 0))?;
+            if count >= 180000 || nonterminal >= 1024 {
                 return Err(Error::StoreBusy);
             }
             let operation = format!("op-{}", random_hex(16)?);

@@ -2291,6 +2291,68 @@ pub(crate) mod upload {
         Ok(block)
     }
 
+    fn checksum(block: &mut [u8; 512]) -> io::Result<()> {
+        block[148..156].fill(b' ');
+        let sum = block.iter().map(|b| u64::from(*b)).sum();
+        octal(&mut block[148..155], sum)?;
+        block[155] = b' ';
+        Ok(())
+    }
+    fn pax_record(key: &str, value: &str) -> String {
+        let suffix = format!(" {key}={value}\n");
+        let mut length = suffix.len() + 1;
+        loop {
+            let next = suffix.len() + length.to_string().len();
+            if next == length {
+                return format!("{length}{suffix}");
+            }
+            length = next;
+        }
+    }
+    fn pax(bytes: &[u8]) -> io::Result<(Option<String>, Option<u64>)> {
+        let mut rest = bytes;
+        let mut path = None;
+        let mut size = None;
+        let mut keys = std::collections::BTreeSet::new();
+        while !rest.is_empty() {
+            let space = rest
+                .iter()
+                .position(|b| *b == b' ')
+                .ok_or_else(|| io::Error::other("invalid pax length"))?;
+            let length: usize = std::str::from_utf8(&rest[..space])
+                .map_err(io::Error::other)?
+                .parse()
+                .map_err(io::Error::other)?;
+            if length <= space + 2 || length > rest.len() || rest[length - 1] != b'\n' {
+                return Err(io::Error::other("invalid pax record"));
+            }
+            let record =
+                std::str::from_utf8(&rest[space + 1..length - 1]).map_err(io::Error::other)?;
+            let (key, value) = record
+                .split_once('=')
+                .ok_or_else(|| io::Error::other("invalid pax value"))?;
+            if !keys.insert(key.to_owned()) {
+                return Err(io::Error::other("duplicate pax key"));
+            }
+            match key {
+                "path" => {
+                    relative(value)?;
+                    path = Some(value.to_owned());
+                }
+                "size" => {
+                    if !value.bytes().all(|b| b.is_ascii_digit()) {
+                        return Err(io::Error::other("invalid pax size"));
+                    }
+                    size = Some(value.parse().map_err(io::Error::other)?);
+                }
+                "mtime" | "atime" | "ctime" | "uid" | "gid" | "uname" | "gname" | "charset" => {}
+                _ => return Err(io::Error::other("unsupported pax key")),
+            }
+            rest = &rest[length..];
+        }
+        Ok((path, size))
+    }
+
     fn pack_entry(
         file: &mut File,
         source: &Path,
@@ -2322,7 +2384,31 @@ pub(crate) mod upload {
                 "upload tar exceeds 512 MiB",
             ));
         }
-        file.write_all(&header(name, size, meta.is_dir())?)?;
+        let block = match header(name, size, meta.is_dir()) {
+            Ok(block) => block,
+            Err(_) => {
+                let body = pax_record("path", name);
+                let padded = body.len().div_ceil(512) * 512;
+                if file
+                    .stream_position()?
+                    .saturating_add(1024 + padded as u64 + size.div_ceil(512) * 512 + 1024)
+                    > bulk::BINARY_LIMIT
+                {
+                    return Err(io::Error::new(
+                        io::ErrorKind::FileTooLarge,
+                        "upload tar exceeds 512 MiB",
+                    ));
+                }
+                let mut extension = header("PaxHeaders/content", body.len() as u64, false)?;
+                extension[156] = b'x';
+                checksum(&mut extension)?;
+                file.write_all(&extension)?;
+                file.write_all(body.as_bytes())?;
+                file.write_all(&vec![0; padded - body.len()])?;
+                header("content", size, meta.is_dir())?
+            }
+        };
+        file.write_all(&block)?;
         if meta.is_dir() {
             let mut entries = fs::read_dir(source)?.collect::<io::Result<Vec<_>>>()?;
             entries.sort_by_key(|entry| entry.file_name());
@@ -2366,8 +2452,7 @@ pub(crate) mod upload {
             pack_entry(&mut file, source, name, true, &mut count).map_err(|failure| {
                 if failure.kind() == io::ErrorKind::FileTooLarge {
                     let mut record = error("upload_too_large", "upload tar exceeds 512 MiB");
-                    record.details =
-                        json!({"bytes":bulk::BINARY_LIMIT + 1,"limit":bulk::BINARY_LIMIT});
+                    record.details = json!({"limit":bulk::BINARY_LIMIT});
                     record
                 } else {
                     invalid(failure)
@@ -2420,10 +2505,15 @@ pub(crate) mod upload {
         let mut entries = 0usize;
         let mut total = 0u64;
         let mut seen = std::collections::BTreeSet::new();
+        let mut kinds = std::collections::BTreeMap::new();
+        let mut extended = None;
         loop {
             let mut block = [0; 512];
             file.read_exact(&mut block)?;
             if block == [0; 512] {
+                if extended.is_some() {
+                    return Err(io::Error::other("orphan tar metadata"));
+                }
                 file.read_exact(&mut block)?;
                 if block != [0; 512] {
                     return Err(io::Error::other("invalid tar terminator"));
@@ -2456,11 +2546,33 @@ pub(crate) mod upload {
                     }
                 })
                 .sum();
-            if checksum != expected || !matches!(block[156], 0 | b'0' | b'5') {
+            if checksum != expected || !matches!(block[156], 0 | b'0' | b'5' | b'x' | b'L') {
                 return Err(io::Error::other(
                     "invalid tar checksum or unsupported entry",
                 ));
             }
+            if matches!(block[156], b'x' | b'L') {
+                if extended.is_some() {
+                    return Err(io::Error::other("repeated tar metadata"));
+                }
+                let size = number(&block[124..136])?;
+                if size == 0 || size > 64 * 1024 {
+                    return Err(io::Error::other("oversized tar metadata"));
+                }
+                let mut bytes = vec![0; size as usize];
+                file.read_exact(&mut bytes)?;
+                let mut padding = vec![0; ((512 - size % 512) % 512) as usize];
+                file.read_exact(&mut padding)?;
+                extended = Some(if block[156] == b'x' {
+                    pax(&bytes)?
+                } else {
+                    let path = name(&bytes)?.to_owned();
+                    relative(&path)?;
+                    (Some(path), None)
+                });
+                continue;
+            }
+            let (extended_path, extended_size) = extended.take().unwrap_or_default();
             let leaf = name(&block[..100])?;
             let prefix = if &block[257..262] == b"ustar" {
                 name(&block[345..500])?
@@ -2472,9 +2584,25 @@ pub(crate) mod upload {
             } else {
                 format!("{prefix}/{leaf}")
             };
+            let value = extended_path.unwrap_or(value);
             let path = relative(&value)?;
             if !seen.insert(path.clone()) {
                 return Err(io::Error::other("duplicate upload entry"));
+            }
+            let directory = block[156] == b'5';
+            if kinds.get(&path).is_some_and(|kind| !*kind || !directory) {
+                return Err(io::Error::other("conflicting upload entry"));
+            }
+            kinds.insert(path.clone(), directory);
+            for ancestor in path
+                .ancestors()
+                .skip(1)
+                .filter(|parent| !parent.as_os_str().is_empty())
+            {
+                if kinds.get(ancestor) == Some(&false) {
+                    return Err(io::Error::other("upload parent is a file"));
+                }
+                kinds.insert(ancestor.to_owned(), true);
             }
             let top = path
                 .components()
@@ -2487,7 +2615,7 @@ pub(crate) mod upload {
             if !names.contains(&top) {
                 names.push(top);
             }
-            let size = number(&block[124..136])?;
+            let size = extended_size.unwrap_or(number(&block[124..136])?);
             total = total
                 .checked_add(size)
                 .ok_or_else(|| io::Error::other("upload size overflow"))?;
@@ -2536,6 +2664,21 @@ pub(crate) mod upload {
             }
         }
         Ok(())
+    }
+
+    fn owned_name(name: &str) -> bool {
+        let bytes = name.as_bytes();
+        bytes.len() == 23
+            && bytes[8] == b'T'
+            && bytes[15] == b'Z'
+            && bytes[16] == b'-'
+            && bytes[..8]
+                .iter()
+                .chain(bytes[9..15].iter())
+                .all(u8::is_ascii_digit)
+            && bytes[17..]
+                .iter()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b))
     }
 
     fn stamp(seconds: u64) -> String {
@@ -2637,7 +2780,7 @@ pub(crate) mod upload {
                     let meta = entry.metadata()?;
                     let name = entry.file_name();
                     let name = name.to_string_lossy();
-                    if name.len() == 23 && name.as_bytes().get(16) == Some(&b'-') && entry.file_type()?.is_dir() && !meta.file_type().is_symlink() && meta.modified()?.elapsed().is_ok_and(|age| age.as_secs() > 7 * 86400) { fs::remove_dir_all(entry.path())?; }
+                    if owned_name(&name) && entry.file_type()?.is_dir() && !meta.file_type().is_symlink() && meta.modified()?.elapsed().is_ok_and(|age| age.as_secs() > 7 * 86400) { fs::remove_dir_all(entry.path())?; }
                 }
                 fs::DirBuilder::new().mode(0o700).create(&dir)?;
                 let mut file = file;
@@ -2761,8 +2904,26 @@ pub(crate) mod upload {
         }
 
         #[test]
+        fn pax_paths_roundtrip_and_metadata_cannot_escape() -> Result<(), Box<dyn std::error::Error>>
+        {
+            let fixture = Fixture::new()?;
+            let leaf = "x".repeat(180);
+            let source = fixture.0.join(&leaf);
+            fs::write(&source, b"long name")?;
+            let mut file = archive(&[source], std::slice::from_ref(&leaf))
+                .map_err(|e| io::Error::other(e.message))?;
+            assert_eq!(unpack(&mut file, None)?, vec![leaf]);
+            assert!(pax(pax_record("path", "../outside").as_bytes()).is_err());
+            assert!(pax(pax_record("linkpath", "outside").as_bytes()).is_err());
+            assert!(pax(b"999 path=safe\n").is_err());
+            Ok(())
+        }
+
+        #[test]
         fn timestamps_and_destination_admission_are_bounded() -> io::Result<()> {
             assert_eq!(stamp(0), "19700101T000000Z");
+            assert!(owned_name("19700101T000000Z-abcdef"));
+            assert!(!owned_name("arbitrary-folder-abcdef"));
             let first = Lease::new("fixture-a").map_err(|e| io::Error::other(e.message))?;
             assert!(Lease::new("fixture-a").is_err());
             let second = Lease::new("fixture-b").map_err(|e| io::Error::other(e.message))?;

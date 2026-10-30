@@ -129,18 +129,20 @@ pub async fn send(stream: &mut (impl AsyncWrite + Unpin), message: Message) -> i
 pub fn validate_content(
     value: &serde_json::Value,
 ) -> Result<(), airship_protocol::public::ErrorRecord> {
-    bulk::validate(value).map_err(|failure| {
-        let mut record = crate::service::error(
-            if matches!(failure, bulk::Error::TooLarge) {
-                "content_too_large"
-            } else {
-                "invalid_value"
-            },
-            failure.to_string(),
-        );
-        record.details = serde_json::json!({"limit":bulk::TEXT_LIMIT});
-        record
-    })
+    bulk::Plan::new(value.clone())
+        .map(|_| ())
+        .map_err(|failure| {
+            let mut record = crate::service::error(
+                match failure {
+                    bulk::Error::TooLarge => "content_too_large",
+                    bulk::Error::Capacity => "store_busy",
+                    _ => "invalid_value",
+                },
+                failure.to_string(),
+            );
+            record.details = serde_json::json!({"limit":bulk::TEXT_LIMIT});
+            record
+        })
 }
 
 pub async fn send_binary(

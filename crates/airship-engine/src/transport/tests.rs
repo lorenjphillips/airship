@@ -1095,3 +1095,115 @@ fn persisted_inventory_and_origin_helper_scope() -> TestResult {
         Ok(())
     })
 }
+
+#[test]
+#[ignore = "requires contained cargo xtask test-transport"]
+fn bulk_text_and_binary_upload_remain_bound_to_the_authenticated_request() -> TestResult {
+    run(async {
+        let homes = Homes::new()?;
+        let (mut origin, mut destination) = homes.pair().await?;
+        let text = "λ\n".repeat(400_000);
+        let expected = text.clone();
+        let task = tokio::spawn(async move {
+            let admitted = destination.receive_request().await?;
+            assert_eq!(admitted.request().body.as_deref(), Some(expected.as_str()));
+            destination
+                .respond(
+                    &admitted,
+                    Message::Reply {
+                        id: admitted.request().request_key.random.clone(),
+                        exit: 0,
+                        envelope: Envelope::success(
+                            "status",
+                            "box-b",
+                            serde_json::json!({"text":expected}),
+                        ),
+                        operation_id: None,
+                    },
+                )
+                .await?;
+            Ok::<_, Error>(())
+        });
+        let response = origin
+            .forward(
+                ForwardRequest {
+                    invocation: invocation(),
+                    body: Some(text.clone()),
+                    request_key: RequestKey {
+                        random: "a".repeat(32),
+                        issued_at: 1,
+                    },
+                    scope: TargetScope {
+                        host: "box-b".into(),
+                        unit: None,
+                    },
+                    remaining: Duration::from_secs(30),
+                    policy_revision: 0,
+                },
+                &caller(false)?,
+            )
+            .await?;
+        assert!(
+            matches!(response, Message::Reply { envelope, .. } if envelope.data["text"] == text)
+        );
+        task.await??;
+        let (mut origin, mut destination) = homes.pair().await?;
+        let binary: Vec<u8> = (0..1024 * 1024).map(|i| (i % 256) as u8).collect();
+        let expected = binary.clone();
+        let content = ipc::bulk::Content::of(&binary);
+        let task = tokio::spawn(async move {
+            let admitted = destination.receive_request().await?;
+            assert!(admitted.upload().is_some());
+            assert!(identity::verify_delegate(&admitted, &Restrictions::default()).is_ok());
+            let mut bytes = Vec::new();
+            destination.receive_upload(&admitted, &mut bytes).await?;
+            assert_eq!(bytes, expected);
+            destination
+                .respond(
+                    &admitted,
+                    Message::Reply {
+                        id: admitted.request().request_key.random.clone(),
+                        exit: 0,
+                        envelope: Envelope::success(
+                            "_upload",
+                            "box-b",
+                            serde_json::json!({"paths":[]}),
+                        ),
+                        operation_id: None,
+                    },
+                )
+                .await?;
+            Ok::<_, Error>(())
+        });
+        let request = ForwardRequest {
+            invocation: Invocation {
+                command: CommandId::InternalUpload,
+                arguments: Default::default(),
+                options: Default::default(),
+            },
+            body: Some(serde_json::to_string(&content)?),
+            request_key: RequestKey {
+                random: "b".repeat(32),
+                issued_at: 1,
+            },
+            scope: TargetScope {
+                host: "box-b".into(),
+                unit: None,
+            },
+            remaining: Duration::from_secs(30),
+            policy_revision: 0,
+        };
+        let response = origin
+            .forward_upload_observed(
+                request,
+                &caller(false)?,
+                content,
+                &mut io::Cursor::new(binary),
+                |_| async { Ok(()) },
+            )
+            .await?;
+        assert!(matches!(response, Message::Reply { exit: 0, .. }));
+        task.await??;
+        Ok(())
+    })
+}

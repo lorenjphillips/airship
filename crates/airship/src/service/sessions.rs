@@ -90,16 +90,6 @@ pub(super) async fn dispatch(
     let value = sessions::request(&service.writer, request)
         .await
         .map_err(failure)?;
-    if serde_json::to_vec(&value)
-        .map_err(|_| error("internal", "session result encoding failed"))?
-        .len()
-        > 900 * 1024
-    {
-        return Err(error(
-            "content_too_large",
-            "session read exceeds the private response limit",
-        ));
-    }
     Ok((value, None))
 }
 

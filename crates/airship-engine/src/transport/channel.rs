@@ -668,9 +668,11 @@ pub fn request_hash(request: &DelegatedRequest) -> Result<String> {
         None => serde_json::to_vec(&payload),
     }
     .map_err(|_| Error::Codec)?;
-    if bytes.len() > ipc::bulk::TEXT_LIMIT + ipc::MAX_FRAME_LEN {
-        return Err(Error::Codec);
-    }
+    let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| Error::Codec)?;
+    let bytes = match ipc::bulk::Plan::new(value).map_err(|_| Error::Codec)? {
+        Some(plan) => serde_json::to_vec(&(4u8, plan.begin)).map_err(|_| Error::Codec)?,
+        None => bytes,
+    };
     Ok(Sha256::digest(bytes)
         .iter()
         .map(|byte| format!("{byte:02x}"))

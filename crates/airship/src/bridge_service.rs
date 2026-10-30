@@ -958,6 +958,7 @@ pub(super) async fn upload(
     id: &str,
 ) -> io::Result<()> {
     use std::io::Seek;
+    let mut accepted_operation = None;
     let result = async {
         let invocation = Invocation {
             command: CommandId::InternalUpload,
@@ -1005,6 +1006,9 @@ pub(super) async fn upload(
             match race(request.as_mut(), rx.recv()).await {
                 Left(result) => return result.map_err(failure),
                 Right(Some((message, delivered))) => {
+                    if let Message::Accepted { operation_id, .. } = &message {
+                        accepted_operation = Some(operation_id.clone());
+                    }
                     wire::send(stream, message)
                         .await
                         .map_err(|e| error("operation_outcome_unknown", e.to_string()))?;
@@ -1018,8 +1022,7 @@ pub(super) async fn upload(
     match result {
         Ok(message) => wire::send(stream, message).await,
         Err(mut failure) => {
-            failure.details =
-                json!({"request_key":key,"inspect":format!("airship operation ls --host {host}")});
+            failure.details = json!({"request_key":key,"operation_id":accepted_operation.as_ref().map(|id|id.as_str()),"inspect":accepted_operation.as_ref().map_or_else(||format!("airship operation ls --host {host}"),|id|format!("airship operation show {} --host {host}",id.as_str()))});
             let envelope = Envelope::failure("_upload", host, failure);
             wire::send(
                 stream,
@@ -1027,7 +1030,7 @@ pub(super) async fn upload(
                     id: id.into(),
                     exit: envelope.exit_code(),
                     envelope,
-                    operation_id: None,
+                    operation_id: accepted_operation,
                 },
             )
             .await
