@@ -72,6 +72,7 @@ jobs:
       - name: Check native release and plugin version
         run: cargo xtask release version --check "v$(cargo xtask release version)"
   integration:
+    if: github.event_name != 'pull_request'
     needs: scrub
     runs-on: [self-hosted, macOS, airship-contained]
     timeout-minutes: 60

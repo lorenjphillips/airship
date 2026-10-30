@@ -53,3 +53,5 @@ scanner until its native replacement is implemented, including the release artif
 The Phase A skill snapshot follows the native guide template and catalog without executing
 the candidate. The contained plugin check validates the snapshot against guide output during
 Phase B; guide must support a disposable uninitialized home without starting a service.
+The self-hosted integration job runs only for trusted non-PR events; pull requests use hosted
+runners. Runner provisioning and the first contained CI run remain integration prerequisites.
