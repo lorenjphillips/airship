@@ -7,6 +7,7 @@ mod framework;
 mod framework_cmds;
 pub(crate) mod host_cmds;
 pub(crate) mod install;
+mod lane_run;
 mod moves;
 mod observations;
 mod placement;
@@ -1424,6 +1425,9 @@ async fn dispatch_inner(
             | CommandId::LaneReap
     ) {
         return session_cmds::dispatch(service, caller, invocation, key).await;
+    }
+    if invocation.command == CommandId::LaneRun {
+        return lane_run::dispatch(service, caller, invocation, key).await;
     }
     if matches!(
         invocation.command,

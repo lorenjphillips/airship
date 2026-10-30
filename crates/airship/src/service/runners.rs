@@ -54,6 +54,7 @@ async fn unit(service: &Service, caller: &VerifiedCaller) -> Result<Unit, ErrorR
                 && unit.closed.is_none()
                 && unit.phase == "live"
                 && unit.spec.runner.is_some()
+                && !engine_units::plain::is_plain(&unit.spec)
         })
         .ok_or_else(|| error("exec_outside_runner", "runner launch is no longer current"))
 }

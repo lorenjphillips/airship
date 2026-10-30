@@ -155,6 +155,15 @@ impl Prepared {
         directory(&unit, uid)?;
         let root = unit.join(launch);
         directory(&root, uid)?;
+        if super::plain::is_plain(spec) {
+            super::plain::prepare(paths, spec)?;
+            return Self::stage(
+                &root,
+                &spec.cwd,
+                launch,
+                super::plain::plan(spec, &root, launch)?,
+            );
+        }
         if let Some(runner) = &spec.runner {
             let mut specification = runner.specification.clone();
             let prompt = unit.join("prompt.md");

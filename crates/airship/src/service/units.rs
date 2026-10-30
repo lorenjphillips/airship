@@ -873,6 +873,7 @@ pub async fn dispatch(
         invocation.command,
         CommandId::Start
             | CommandId::Lane
+            | CommandId::LaneRun
             | CommandId::Stop
             | CommandId::Restart
             | CommandId::Close
@@ -915,10 +916,18 @@ pub async fn dispatch(
                 let mut spec = serde_json::to_value(&unit.spec.launch)
                     .map_err(|failure| error("internal", failure.to_string()))?;
                 spec["role"] = json!(unit.spec.role);
-                spec["runtime"] = json!(unit.spec.runtime);
+                spec["runtime"] = observed[&unit.id]["runtime"].clone();
                 spec["tags"] = json!(unit.spec.tags);
-                spec["owns_worktree"] = json!(false);
-                spec["branch"] = Value::Null;
+                let workspace = unit
+                    .spec
+                    .runner
+                    .as_ref()
+                    .map(|runner| &runner.specification["worktree"]);
+                spec["owns_worktree"] =
+                    json!(workspace.is_some_and(|workspace| !workspace.is_null()));
+                spec["branch"] = workspace
+                    .map(|workspace| workspace["branch"].clone())
+                    .unwrap_or(Value::Null);
                 for (key, value) in serde_json::to_value(&unit.spec.inputs)
                     .map_err(|_| error("internal", "launch inputs serialization failed"))?
                     .as_object()
@@ -932,7 +941,7 @@ pub async fn dispatch(
                 for decision in status.decisions.iter().filter(|decision| matches!(&decision.input.asker,Asker::Unit {unit:asker} if asker==&unit.id || asker==&unit.name)) {
                     decisions.push(super::delivery::public_decision(service, decision).await?);
                 }
-                json!({"unit":observed[&unit.id],"exit":observed[&unit.id]["exit"],"finished":observed[&unit.id]["finished"],"spec":spec,"decisions":decisions,"exec":{},"result":null,"paths":{"unit_dir":dir,"state":context.launcher.paths.database(),"handoff":dir.join("handoff.md"),"log":dir.join("log")},"history":snapshot.history.iter().filter(|row|row.record["name"]==name).take(5).map(|row|&row.record).collect::<Vec<_>>()})
+                json!({"unit":observed[&unit.id],"exit":observed[&unit.id]["exit"],"finished":observed[&unit.id]["finished"],"spec":spec,"decisions":decisions,"exec":{},"result":observed[&unit.id]["result"],"paths":{"unit_dir":dir,"state":context.launcher.paths.database(),"handoff":dir.join("handoff.md"),"log":dir.join("log")},"history":snapshot.history.iter().filter(|row|row.record["name"]==name).take(5).map(|row|&row.record).collect::<Vec<_>>()})
             }
             CommandId::HistoryLs => {
                 let name = text(invocation, "name");
@@ -955,7 +964,7 @@ pub async fn dispatch(
         issued_at: key.issued_at,
     };
     let command = match invocation.command {
-        CommandId::Start | CommandId::Lane => "start",
+        CommandId::Start | CommandId::Lane | CommandId::LaneRun => "start",
         CommandId::Stop => "stop",
         CommandId::Restart => "restart",
         CommandId::Close => "close",
@@ -1014,7 +1023,9 @@ pub async fn dispatch(
     .map_err(unit_error)?;
     let mut resolved_name = None;
     let mut brief = None;
-    let mut spec = if command == "start" {
+    let mut spec = if invocation.command == CommandId::LaneRun {
+        Some(super::lane_run::resolve(service, caller, invocation, &key)?)
+    } else if command == "start" {
         let home = context.launcher.paths.home().to_owned();
         let framework = context.framework.clone();
         let runtimes = context.runtimes.clone();
@@ -1142,10 +1153,12 @@ pub async fn dispatch(
                     .and_then(|_| context.runtimes.values().next())
             })
             .ok_or_else(|| error("runtime_not_installed", "runtime adapter is unavailable"))?;
-        runtime.configure_environment(
-            &context.launcher.paths.home().join("units").join(&name),
-            &mut spec.launch.env,
-        );
+        if !units::plain::is_plain(spec) {
+            runtime.configure_environment(
+                &context.launcher.paths.home().join("units").join(&name),
+                &mut spec.launch.env,
+            );
+        }
         let runtime = ConfiguredRuntime {
             runtime: runtime.clone(),
             limits: serde_json::to_value(&spec.inputs)
