@@ -358,6 +358,125 @@ fn host_capacity_updates_publish_and_protect_inventory_ownership() -> TestResult
 }
 
 #[test]
+fn host_add_migrates_placeholder_and_preserves_controller_settings() -> TestResult {
+    let fixture = Fixture::new()?;
+    fs::write(
+        fixture.paths.home().join("config.json"),
+        br#"{"self":"local","hosts":{"local":{"slots":7,"label":"Controller"}}}"#,
+    )?;
+    let writer = fixture.writer()?;
+    let mut request = fixture.request(&writer, None)?;
+    request.action = Action::Host {
+        action: HostAction::Add,
+        id: "box-b".into(),
+        fields: serde_json::from_value(json!({"ssh":"fixture"}))?,
+    };
+    let DbReply::ConfigWritten(Err(failure)) =
+        writer.submit_blocking(DbRequest::ConfigWrite(request))?
+    else {
+        return Err("expected pending worker publication".into());
+    };
+    assert_eq!(failure.code, "partial");
+    let document = Document::load(fixture.paths.home()).map_err(|e| e.message)?;
+    let target = document.raw["self"].as_str().ok_or("missing controller")?;
+    assert_ne!(target, "local");
+    assert_ne!(target, "box-b");
+    assert_eq!(
+        failure.details["controller_renamed"],
+        json!(["local", target])
+    );
+    assert!(document.raw["hosts"].get("local").is_none());
+    assert_eq!(document.raw["hosts"][target]["slots"], 7);
+    assert_eq!(document.raw["hosts"][target]["label"], "Controller");
+    assert_eq!(document.raw["hosts"]["box-b"]["ssh"], "fixture");
+    assert_eq!(
+        document::read(&fixture.paths.home().join("host.json")).map_err(|e| e.message)?["self"],
+        target
+    );
+    drop(writer);
+    let writer = Writer::open(
+        fixture.paths.clone(),
+        target.into(),
+        Arc::new(SystemClock),
+        DecisionLimits::default(),
+    )?;
+    let connection = Connection::open_with_flags(
+        fixture.paths.database(),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?;
+    assert_eq!(
+        connection.query_row("SELECT host_identity FROM meta", [], |row| row
+            .get::<_, String>(0))?,
+        target
+    );
+    drop(writer);
+    Ok(())
+}
+
+#[test]
+fn host_add_cannot_migrate_controller_for_a_managed_caller() -> TestResult {
+    let fixture = Fixture::new()?;
+    let writer = fixture.writer()?;
+    let mut request = fixture.request(&writer, None)?;
+    request.authorization.inspect = InspectionScope::Unit("fixture-unit".into());
+    request.action = Action::Host {
+        action: HostAction::Add,
+        id: "box-b".into(),
+        fields: serde_json::from_value(json!({"ssh":"fixture"}))?,
+    };
+    assert!(matches!(
+        writer.submit_blocking(DbRequest::ConfigWrite(request)),
+        Err(storage::Error::Refused)
+    ));
+    assert!(!fixture.paths.home().join("config.json").exists());
+    Ok(())
+}
+
+#[test]
+fn host_remove_requires_a_remote_check_and_preserves_inventory_on_refusal() -> TestResult {
+    let fixture = Fixture::new()?;
+    let config = br#"{"self":"local","hosts":{"local":{},"box-b":{"ssh":"fixture"}}}"#;
+    fs::write(fixture.paths.home().join("config.json"), config)?;
+    let writer = fixture.writer()?;
+    let mut request = fixture.request(&writer, None)?;
+    request.action = Action::Host {
+        action: HostAction::Remove { force: false },
+        id: "box-b".into(),
+        fields: Default::default(),
+    };
+    let DbReply::ConfigWritten(Err(failure)) =
+        writer.submit_blocking(DbRequest::ConfigWrite(request))?
+    else {
+        return Err("expected removal preflight refusal".into());
+    };
+    assert_eq!(failure.code, "preflight_failed");
+    assert!(
+        failure
+            .hint
+            .as_deref()
+            .is_some_and(|hint| hint.contains("--force"))
+    );
+    assert_eq!(fs::read(fixture.paths.home().join("config.json"))?, config);
+    for action in [
+        HostAction::RemoveChecked,
+        HostAction::Remove { force: true },
+    ] {
+        fs::write(fixture.paths.home().join("config.json"), config)?;
+        let mut request = fixture.request(&writer, None)?;
+        request.action = Action::Host {
+            action,
+            id: "box-b".into(),
+            fields: Default::default(),
+        };
+        apply(&writer, request)?;
+        let document = Document::load(fixture.paths.home()).map_err(|e| e.message)?;
+        assert!(document.raw["hosts"].get("box-b").is_none());
+        assert!(document.raw["hosts"].get("local").is_some());
+    }
+    Ok(())
+}
+
+#[test]
 fn recovery_keeps_intervening_config_edits_and_pending_intent() -> TestResult {
     let fixture = Fixture::new()?;
     let writer = fixture.writer()?;

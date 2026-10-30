@@ -377,11 +377,6 @@ fn prepare(
                 return Err(document::error("unknown_key", "unknown host option"));
             }
             let identity = document.raw["self"].as_str().unwrap_or("local").to_owned();
-            if matches!(action, HostAction::Add) && identity == "local" {
-                return Err(ErrorRecord::not_implemented(
-                    "controller identity migration before host add",
-                ));
-            }
             let exists = document.raw["hosts"].get(id).is_some();
             match action {
                 HostAction::Add if exists => {
@@ -399,9 +394,15 @@ fn prepare(
                     ));
                 }
                 HostAction::Remove { force: false } => {
-                    return Err(ErrorRecord::not_implemented(
-                        "remote live-unit enumeration before host removal",
+                    let mut failure = document::error(
+                        "preflight_failed",
+                        "host removal requires a successful remote live-unit check",
+                    );
+                    failure.details = json!({"host":id});
+                    failure.hint = Some(format!(
+                        "retry airship host rm {id} through the controller service; use airship host rm {id} --force only to forget the entry without stopping remote units"
                     ));
+                    return Err(failure);
                 }
                 HostAction::Remove { .. } | HostAction::RemoveChecked => {
                     if let Some(hosts) = document.raw["hosts"].as_object_mut() {
@@ -684,7 +685,7 @@ pub(crate) fn apply(
             return Err(storage::Error::StoreBusy);
         }
         let mut prepared = prepared.ok_or(storage::Error::RevisionChanged)?;
-        if !prepared.transitions.is_empty()
+        if (!prepared.transitions.is_empty() || prepared.migration.is_some())
             && !matches!(
                 request.authorization.inspect,
                 crate::operations::InspectionScope::External

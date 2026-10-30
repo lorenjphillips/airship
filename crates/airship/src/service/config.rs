@@ -40,26 +40,7 @@ pub async fn dispatch(
             options: Default::default(),
         };
         let data = remote(service, caller, query, id, None).await?;
-        let live = data["units"]
-            .as_array()
-            .ok_or_else(|| error("unreachable", "remote unit snapshot is incomplete"))?;
-        if !live.is_empty() {
-            let mut failure = error("host_has_units", "host still has managed units");
-            failure.details = json!({"host":id,"units":live});
-            return Err(failure);
-        }
-    }
-    if invocation.command == CommandId::HostAdd
-        && service.host == "local"
-        && service.home.join("identity").exists()
-        && invocation.options.get("dry_run") != Some(&json!(true))
-    {
-        external(caller)?;
-        let target = airship_engine::install::controller_target(
-            &service.home,
-            Some(text(invocation, "id")),
-        )?;
-        rotate_controller(service, caller, &target).await?;
+        super::host_cmds::check_removal_snapshot(id, &data)?;
     }
     let action = match invocation.command {
         CommandId::ConfigSet | CommandId::ConfigUnset => {
@@ -184,6 +165,38 @@ pub async fn dispatch(
     let authorization = Authorization::for_caller(caller, false, None)
         .map_err(storage_error)?
         .at_policy(framework::policy(service).await?);
+    if invocation.command == CommandId::HostAdd
+        && service.host == "local"
+        && service.home.join("identity").exists()
+        && invocation.options.get("dry_run") != Some(&json!(true))
+    {
+        external(caller)?;
+        let preview = service
+            .writer
+            .submit(DbRequest::ConfigWrite(Request {
+                authorization: authorization.clone(),
+                generation: service.generation.clone(),
+                key: RequestKey {
+                    random: key.random.clone(),
+                    issued_at: key.issued_at,
+                },
+                action: action.clone(),
+                dry_run: true,
+            }))
+            .await
+            .map_err(storage_error)?;
+        let DbReply::ConfigWritten(preview) = preview else {
+            return Err(error("internal", "unexpected host addition preview reply"));
+        };
+        let preview = preview?;
+        let target = preview["config"]["self"].as_str().ok_or_else(|| {
+            error(
+                "internal",
+                "host addition preview omitted controller identity",
+            )
+        })?;
+        rotate_controller(service, caller, target).await?;
+    }
     let reply = service
         .writer
         .submit(DbRequest::ConfigWrite(Request {
