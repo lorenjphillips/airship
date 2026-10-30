@@ -1,6 +1,7 @@
 pub mod claude;
 pub mod codex;
 mod delivery;
+mod moves;
 pub mod providers;
 pub mod roster;
 pub mod signin;
@@ -106,6 +107,63 @@ pub trait Runtime: RuntimeRead {
     fn launch(&self, spec: &LaunchSpec) -> Result<LaunchPlan, AdapterError>;
     fn resume(&self, spec: &LaunchSpec) -> Result<LaunchPlan, AdapterError>;
     fn parse_exec_line(&self, line: &str) -> Option<ExecEvent>;
+    fn idle_resume(&self) -> bool {
+        true
+    }
+    fn session_ref(
+        &self,
+        input: &ReadInput<'_>,
+    ) -> Result<crate::moves::session::SessionRef, AdapterError> {
+        self.read_adapter().session_ref(input)
+    }
+    fn session_quiescent(
+        &self,
+        reference: &crate::moves::session::SessionRef,
+    ) -> Result<(), AdapterError> {
+        crate::moves::session::quiescent(reference)
+    }
+    fn export_session(
+        &self,
+        reference: &crate::moves::session::SessionRef,
+        out: &std::path::Path,
+    ) -> Result<crate::moves::session::SessionBlob, AdapterError> {
+        self.read_adapter().export_session(reference, out)
+    }
+    fn import_session(
+        &self,
+        blob: &crate::moves::session::SessionBlob,
+        bundle: &std::path::Path,
+        config: &std::path::Path,
+        cwd: &std::path::Path,
+    ) -> Result<Vec<std::path::PathBuf>, AdapterError> {
+        self.read_adapter()
+            .import_session(blob, bundle, config, cwd)
+    }
+    fn carry_strategy(
+        &self,
+        reference: &crate::moves::session::SessionRef,
+        destination_idle_resume: bool,
+    ) -> Result<crate::moves::session::Carry, AdapterError> {
+        crate::moves::session::strategy(reference, destination_idle_resume && self.idle_resume())
+    }
+    fn verify_resumed(&self, input: &ReadInput<'_>, session: &str) -> Result<(), AdapterError> {
+        self.read_adapter().verify_resumed(input, session)
+    }
+    fn verify_session_files(
+        &self,
+        blob: &crate::moves::session::SessionBlob,
+        config: &std::path::Path,
+        cwd: &std::path::Path,
+    ) -> Result<(), AdapterError> {
+        self.read_adapter().verify_session_files(blob, config, cwd)
+    }
+    fn interrupt(
+        &self,
+        server: &crate::host::tmux::ManagedServer,
+        pane: &crate::host::tmux::OwnedPane,
+    ) -> Result<serde_json::Value, AdapterError> {
+        self.read_adapter().interrupt(server, pane)
+    }
 }
 
 pub trait RuntimeRead {

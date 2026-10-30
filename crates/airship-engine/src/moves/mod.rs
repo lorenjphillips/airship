@@ -1,4 +1,6 @@
+pub(crate) mod command;
 pub mod recovery;
+pub mod session;
 pub(crate) mod store;
 
 use crate::storage::{self, Error, Result};
