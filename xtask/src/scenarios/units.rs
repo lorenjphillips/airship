@@ -443,6 +443,7 @@ pub(super) fn service(executable: &Path, root: &Path) -> io::Result<OwnedChild> 
     let mut command = Command::new(executable);
     command
         .args(["service", "run"])
+        .env("SHELL", "/bin/sh")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(
