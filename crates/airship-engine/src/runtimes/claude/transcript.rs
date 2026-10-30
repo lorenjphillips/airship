@@ -3,6 +3,7 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -15,6 +16,9 @@ pub struct Parser {
     session_id: String,
     pub events: Vec<TranscriptEvent>,
     calls: BTreeMap<String, String>,
+    index: BTreeMap<String, usize>,
+    retained_bytes: usize,
+    pub reconciliation_required: bool,
     pub usage: usage::TokenUsage,
 }
 
@@ -24,6 +28,9 @@ impl Parser {
             session_id: session_id.into(),
             events: Vec::new(),
             calls: BTreeMap::new(),
+            index: BTreeMap::new(),
+            retained_bytes: 0,
+            reconciliation_required: false,
             usage: usage::TokenUsage::default(),
         }
     }
@@ -44,14 +51,42 @@ impl Parser {
         }
     }
     fn store(&mut self, event: &TranscriptEvent) {
-        if let Some(old) = self.events.iter_mut().find(|e| e.id == event.id) {
-            *old = event.clone();
+        if let Some(index) = self.index.get(&event.id) {
+            self.events[*index] = event.clone();
         } else {
+            self.index.insert(event.id.clone(), self.events.len());
             self.events.push(event.clone());
         }
     }
     pub fn feed(&mut self, record: &Value, offset: u64) -> Vec<TranscriptEvent> {
+        if self.reconciliation_required {
+            return Vec::new();
+        }
+        let bytes = record.to_string().len();
+        let content = record["message"]["content"].as_array();
+        let blocks = if ["summary", "system", "error"].contains(&string(&record["type"])) {
+            1
+        } else {
+            content.map_or(1, |blocks| {
+                blocks.iter().filter(|b| b["type"] != "tool_result").count()
+            })
+        };
+        let calls = content.map_or(0, |blocks| {
+            blocks.iter().filter(|b| b["type"] == "tool_use").count()
+        });
+        if self.events.len().saturating_add(blocks) > 1024
+            || self.calls.len().saturating_add(calls) > 1024
+            || self.retained_bytes.saturating_add(bytes) > 4 * 1024 * 1024
+        {
+            self.reconciliation_required = true;
+            return Vec::new();
+        }
         self.usage.consume(record);
+        if self.usage.reconciliation_required {
+            self.reconciliation_required = true;
+            return Vec::new();
+        }
+        self.retained_bytes += bytes;
         if record["isSidechain"] == true {
             return Vec::new();
         }
@@ -203,7 +238,11 @@ impl Parser {
                         let Some(id) = self.calls.get(string(&block["tool_use_id"])) else {
                             continue;
                         };
-                        let Some(mut event) = self.events.iter().find(|e| &e.id == id).cloned()
+                        let Some(mut event) = self
+                            .index
+                            .get(id)
+                            .and_then(|index| self.events.get(*index))
+                            .cloned()
                         else {
                             continue;
                         };
@@ -271,6 +310,11 @@ pub struct Reader {
     pub offset: u64,
     identity: Option<(u64, u64)>,
     anchor: Vec<u8>,
+    head: Vec<u8>,
+    stamp: Option<(u64, i64, i64)>,
+    cursor: u64,
+    pending: Vec<u8>,
+    skipping: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -278,6 +322,8 @@ pub struct ReadBatch {
     pub reset: bool,
     pub events: Vec<TranscriptEvent>,
     pub reason: Option<String>,
+    pub continuation: bool,
+    pub reconciliation_required: bool,
 }
 
 impl Reader {
@@ -287,6 +333,11 @@ impl Reader {
             offset: 0,
             identity: None,
             anchor: Vec::new(),
+            head: Vec::new(),
+            stamp: None,
+            cursor: 0,
+            pending: Vec::new(),
+            skipping: false,
         }
     }
     pub fn read(&mut self, path: &Path) -> ReadBatch {
@@ -296,6 +347,8 @@ impl Reader {
                 reset: false,
                 events: Vec::new(),
                 reason: Some("transcript unavailable".into()),
+                continuation: false,
+                reconciliation_required: true,
             },
         }
     }
@@ -305,53 +358,121 @@ impl Reader {
                 reset: false,
                 events: Vec::new(),
                 reason: Some("compressed transcript unsupported".into()),
+                continuation: false,
+                reconciliation_required: true,
             });
         }
+        let started = Instant::now();
         let mut file = File::open(path)?;
         let metadata = file.metadata()?;
         let identity = (metadata.dev(), metadata.ino());
+        let stamp = (metadata.len(), metadata.mtime(), metadata.mtime_nsec());
         let mut reset = self
             .identity
-            .is_some_and(|old| old != identity || metadata.len() < self.offset);
+            .is_some_and(|old| old != identity || metadata.len() < self.cursor)
+            || self
+                .stamp
+                .is_some_and(|old| old != stamp && stamp.0 <= old.0);
+        if !reset && !self.head.is_empty() {
+            let mut head = vec![0; self.head.len()];
+            reset = file.read_exact(&mut head).is_err() || head != self.head;
+        }
         if !reset && !self.anchor.is_empty() {
             file.seek(SeekFrom::Start(
-                self.offset.saturating_sub(self.anchor.len() as u64),
+                self.cursor.saturating_sub(self.anchor.len() as u64),
             ))?;
             let mut anchor = vec![0; self.anchor.len()];
             reset = file.read_exact(&mut anchor).is_err() || anchor != self.anchor;
         }
         if reset {
             self.offset = 0;
+            self.cursor = 0;
             self.parser = Parser::new(&self.parser.session_id);
-            self.anchor.clear();
+            self.pending.clear();
+            self.skipping = false;
         }
         self.identity = Some(identity);
-        file.seek(SeekFrom::Start(self.offset))?;
-        let mut bytes = Vec::new();
-        std::io::Read::by_ref(&mut file)
-            .take(8 * 1024 * 1024)
-            .read_to_end(&mut bytes)?;
+        self.stamp = Some(stamp);
+        file.seek(SeekFrom::Start(self.cursor))?;
         let mut events = Vec::new();
-        for raw in bytes.split_inclusive(|b| *b == b'\n') {
-            if raw.last() != Some(&b'\n') {
+        let mut reason = None;
+        let mut budget = 1024 * 1024 - 512;
+        let mut parse_budget = 1024 * 1024;
+        if self.pending.last() == Some(&b'\n') && !self.parser.reconciliation_required {
+            parse_budget -= self.pending.len();
+            if let Ok(record) = serde_json::from_slice::<Value>(&self.pending) {
+                events.extend(self.parser.feed(&record, self.offset));
+            }
+            self.pending.clear();
+            self.offset = self.cursor;
+        }
+        let mut chunk = [0; 8192];
+        while budget > 0
+            && started.elapsed() < Duration::from_millis(10)
+            && !self.parser.reconciliation_required
+        {
+            let length = chunk.len().min(budget);
+            let count = file.read(&mut chunk[..length])?;
+            if count == 0 {
                 break;
             }
-            let begin = self.offset;
-            self.offset += raw.len() as u64;
-            if raw.len() <= 4 * 1024 * 1024
-                && let Ok(record) = serde_json::from_slice::<Value>(raw)
-            {
-                events.extend(self.parser.feed(&record, begin));
+            budget -= count;
+            for byte in &chunk[..count] {
+                self.cursor += 1;
+                if !self.skipping {
+                    if self.pending.len() == 1024 * 1024 {
+                        self.pending.clear();
+                        self.skipping = true;
+                        reason = Some("oversized transcript record".into());
+                    } else {
+                        self.pending.push(*byte);
+                    }
+                }
+                if *byte == b'\n' {
+                    if !self.skipping && self.pending.len() > parse_budget {
+                        break;
+                    }
+                    parse_budget -= self.pending.len();
+                    if !self.skipping
+                        && let Ok(record) = serde_json::from_slice::<Value>(&self.pending)
+                    {
+                        events.extend(self.parser.feed(&record, self.offset));
+                    }
+                    self.pending.clear();
+                    self.skipping = false;
+                    self.offset = self.cursor;
+                    if self.parser.reconciliation_required
+                        || started.elapsed() >= Duration::from_millis(10)
+                    {
+                        break;
+                    }
+                }
+            }
+            file.seek(SeekFrom::Start(self.cursor))?;
+            if self.pending.last() == Some(&b'\n') {
+                break;
             }
         }
-        let length = self.offset.min(128) as usize;
-        file.seek(SeekFrom::Start(self.offset - length as u64))?;
+        if self.skipping {
+            reason = Some("oversized transcript record".into());
+        }
+        if self.parser.reconciliation_required {
+            reason = Some("transcript state bound reached; reconciliation required".into());
+        }
+        let length = self.cursor.min(128) as usize;
+        file.seek(SeekFrom::Start(self.cursor - length as u64))?;
         self.anchor.resize(length, 0);
         file.read_exact(&mut self.anchor)?;
+        file.seek(SeekFrom::Start(0))?;
+        self.head.resize(metadata.len().min(128) as usize, 0);
+        file.read_exact(&mut self.head)?;
         Ok(ReadBatch {
             reset,
             events,
-            reason: None,
+            reason,
+            continuation: (self.cursor < metadata.len() || self.pending.last() == Some(&b'\n'))
+                && !self.parser.reconciliation_required,
+            reconciliation_required: reset || self.parser.reconciliation_required,
         })
     }
     pub fn context_tokens(&self, path: &Path) -> Option<u64> {

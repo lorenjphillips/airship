@@ -408,3 +408,235 @@ fn claude_statusline_missing_and_invalid_values() {
         assert!(usage::epoch(&json!(date)).is_none());
     }
 }
+
+#[test]
+fn claude_oversized_record_progress() -> Result {
+    use std::io::Write;
+    let scratch = Scratch::new()?;
+    let path = scratch.0.join("session.jsonl");
+    for size in [1024 * 1024 + 1, 9 * 1024 * 1024] {
+        let mut file = fs::File::create(&path)?;
+        file.write_all(&vec![b'x'; size])?;
+        let mut reader = transcript::Reader::new("session");
+        let mut diagnosed = false;
+        for _ in 0..64 {
+            let before = reader.offset;
+            let batch = reader.read(&path);
+            assert!(reader.offset.saturating_sub(before) <= 1024 * 1024);
+            diagnosed |= batch.reason.as_deref() == Some("oversized transcript record");
+            if !batch.continuation {
+                break;
+            }
+        }
+        file.write_all(
+            b"\n{\"type\":\"user\",\"uuid\":\"later\",\"message\":{\"content\":\"reachable\"}}\n",
+        )?;
+        for _ in 0..64 {
+            let batch = reader.read(&path);
+            diagnosed |= batch.reason.as_deref() == Some("oversized transcript record");
+            if !batch.continuation {
+                break;
+            }
+        }
+        assert!(diagnosed);
+        assert_eq!(reader.parser.events.len(), 1);
+        assert_eq!(reader.parser.events[0].text, "reachable");
+        assert_eq!(reader.offset, fs::metadata(&path)?.len());
+    }
+    Ok(())
+}
+
+#[test]
+fn claude_state_bounds_require_reconciliation() -> Result {
+    let mut parser = transcript::Parser::new("session");
+    for i in 0..2048 {
+        parser.feed(&json!({"type":"assistant", "uuid":format!("event-{i}"), "requestId":"request", "message":{"id":format!("message-{i}"), "usage":{"input_tokens":1}, "content":[{"type":"tool_use", "id":format!("call-{i}"), "name":"Read", "input":{}}]}}), i);
+        parser.feed(&json!({"type":"user", "message":{"content":[{"type":"tool_result", "tool_use_id":format!("call-{i}"), "content":"done"}]}}), i);
+        if parser.reconciliation_required {
+            break;
+        }
+    }
+    assert!(parser.reconciliation_required);
+    assert!(parser.events.len() <= 1024);
+    assert!(
+        parser
+            .events
+            .iter()
+            .all(|e| e.tool.as_ref().is_some_and(|t| t["status"] == "ok"))
+    );
+    let before = parser.events.clone();
+    assert!(
+        parser
+            .feed(&json!({"type":"user", "message":{"content":"later"}}), 0)
+            .is_empty()
+    );
+    assert_eq!(parser.events, before);
+    let mut tokens = usage::TokenUsage::default();
+    for i in 0..1025 {
+        tokens.consume(&json!({"type":"assistant", "message":{"id":format!("id-{i}"), "usage":{"input_tokens":1}}}));
+    }
+    assert!(tokens.reconciliation_required);
+    assert_eq!(tokens.tokens(), Some(1024));
+    let scratch = Scratch::new()?;
+    let path = scratch.0.join("session.jsonl");
+    fs::write(
+        &path,
+        (0..1030)
+            .map(|i| {
+                format!(
+                    "{{\"type\":\"user\",\"uuid\":\"{i}\",\"message\":{{\"content\":\"text\"}}}}\n"
+                )
+            })
+            .collect::<String>(),
+    )?;
+    let mut reader = transcript::Reader::new("session");
+    for _ in 0..128 {
+        let batch = reader.read(&path);
+        if batch.reconciliation_required {
+            assert!(
+                batch
+                    .reason
+                    .as_deref()
+                    .is_some_and(|s| s.contains("state bound"))
+            );
+            assert!(!batch.continuation);
+            return Ok(());
+        }
+        assert!(batch.continuation);
+    }
+    Err("state bound was not reported".into())
+}
+
+#[test]
+fn claude_same_inode_rewrite_preserving_tail() -> Result {
+    let scratch = Scratch::new()?;
+    let path = scratch.0.join("session.jsonl");
+    let bytes = format!(
+        "{{\"type\":\"user\",\"uuid\":\"first\",\"message\":{{\"content\":\"old\"}}}}\n{{\"type\":\"user\",\"uuid\":\"last\",\"message\":{{\"content\":\"{}\"}}}}\n",
+        "p".repeat(256)
+    );
+    fs::write(&path, &bytes)?;
+    let mut reader = transcript::Reader::new("session");
+    reader.read(&path);
+    use std::io::{Seek, SeekFrom, Write};
+    let mut file = fs::OpenOptions::new().write(true).open(&path)?;
+    file.seek(SeekFrom::Start(bytes.find("old").ok_or("old")? as u64))?;
+    file.write_all(b"new")?;
+    let batch = reader.read(&path);
+    assert!(batch.reset && batch.reconciliation_required);
+    assert_eq!(reader.parser.events[0].text, "new");
+    Ok(())
+}
+
+#[test]
+fn claude_authentication_error_across_visible_tail() {
+    let frame = "Login expired · Please run /login\nStatus A\nStatus B\nStatus C\n❯ \n";
+    let observation = screen::observe(
+        &screen::PaneEvidence {
+            frame,
+            running: true,
+            record: None,
+            records: &[],
+            recent: false,
+            now: 1,
+        },
+        &json!({"state":"idle"}),
+    );
+    assert_eq!(observation.activity, "needs_you");
+    assert_eq!(
+        observation.blocked.as_ref().map(|b| b.kind.as_str()),
+        Some("login")
+    );
+    assert!(!screen::ready_reason(&observation, true).is_empty());
+}
+
+#[test]
+fn claude_pane_bindings_and_expected_session() -> Result {
+    let scratch = Scratch::new()?;
+    fs::create_dir(scratch.0.join("sessions"))?;
+    for binding in [
+        json!("fixture:%1 other:%2"),
+        json!("fixture:%1 other:%1"),
+        json!("fixture:%1junk"),
+        json!({"pane":"%1","pane_id":"%2"}),
+        json!({"pane":"%1","paneId":null}),
+    ] {
+        fs::write(
+            scratch.0.join("sessions/42.json"),
+            serde_json::to_vec(&json!({"pid":42,"sessionId":"live","tmux":binding}))?,
+        )?;
+        assert!(session::pid_session(&scratch.0, 42, "%1").is_none());
+        assert!(session::pid_session(&scratch.0, 42, "%2").is_none());
+    }
+    fs::write(
+        scratch.0.join("sessions/42.json"),
+        serde_json::to_vec(
+            &json!({"pid":42,"sessionId":"live","tmux":{"pane":"%1","pane_id":"%1"}}),
+        )?,
+    )?;
+    assert!(session::discover_session(&scratch.0, &[42], "%1", Some("expected")).is_none());
+    assert_eq!(
+        session::discover_session(&scratch.0, &[42], "%1", Some("live")).as_deref(),
+        Some("live")
+    );
+    assert_eq!(
+        session::discover_session(&scratch.0, &[42], "%1", None).as_deref(),
+        Some("live")
+    );
+    Ok(())
+}
+
+#[test]
+fn claude_complete_oversized_record_keeps_following_event() -> Result {
+    let scratch = Scratch::new()?;
+    let path = scratch.0.join("session.jsonl");
+    fs::write(
+        &path,
+        format!(
+            "{}\n{}\n",
+            json!({"type":"user","message":{"content":"x".repeat(9 * 1024 * 1024)}}),
+            json!({"type":"user","uuid":"later","message":{"content":"reachable"}})
+        ),
+    )?;
+    let mut reader = transcript::Reader::new("session");
+    let mut diagnosed = false;
+    for _ in 0..256 {
+        let batch = reader.read(&path);
+        diagnosed |= batch.reason.as_deref() == Some("oversized transcript record");
+        if !batch.continuation {
+            break;
+        }
+    }
+    assert!(diagnosed);
+    assert_eq!(reader.parser.events.len(), 1);
+    assert_eq!(reader.parser.events[0].text, "reachable");
+    assert_eq!(reader.offset, fs::metadata(path)?.len());
+    Ok(())
+}
+
+#[test]
+fn claude_middle_rewrite_uses_metadata_evidence() -> Result {
+    use std::io::{Seek, SeekFrom, Write};
+    let scratch = Scratch::new()?;
+    let path = scratch.0.join("session.jsonl");
+    let original = format!(
+        "{}\n{}\n{}\n",
+        json!({"type":"user","uuid":"head","message":{"content":"p".repeat(256)}}),
+        json!({"type":"user","uuid":"middle","message":{"content":"old"}}),
+        json!({"type":"user","uuid":"tail","message":{"content":"p".repeat(256)}})
+    );
+    fs::write(&path, &original)?;
+    let mut reader = transcript::Reader::new("session");
+    reader.read(&path);
+    let mut file = fs::OpenOptions::new().write(true).open(&path)?;
+    file.seek(SeekFrom::Start(original.find("old").ok_or("old")? as u64))?;
+    file.write_all(b"new")?;
+    file.set_times(
+        fs::FileTimes::new()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1)),
+    )?;
+    let batch = reader.read(&path);
+    assert!(batch.reset && batch.reconciliation_required);
+    assert_eq!(reader.parser.events[1].text, "new");
+    Ok(())
+}

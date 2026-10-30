@@ -253,12 +253,7 @@ fn blocked(kind: &str, text: String, options: Vec<String>, now: i64, source: &st
 
 pub fn detect(frame: &str, now: i64) -> Option<Blocked> {
     let lines = lines(frame);
-    let errors: Vec<_> = lines
-        .iter()
-        .skip(lines.len().saturating_sub(4))
-        .filter(|s| login_error(s))
-        .cloned()
-        .collect();
+    let errors: Vec<_> = lines.iter().filter(|s| login_error(s)).cloned().collect();
     if !errors.is_empty() {
         return Some(blocked(
             "login",

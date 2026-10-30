@@ -35,24 +35,27 @@ pub fn pid_session(config: &Path, pid: u32, pane: &str) -> Option<Value> {
     }
     match value.get("tmux") {
         Some(Value::Object(tmux)) => {
-            let bound = ["pane", "pane_id", "paneId"]
+            let bindings: Vec<_> = ["pane", "pane_id", "paneId"]
                 .iter()
-                .find_map(|key| tmux.get(*key).and_then(Value::as_str))?;
-            if bound != pane {
+                .filter_map(|key| tmux.get(*key))
+                .collect();
+            if bindings.is_empty() || bindings.iter().any(|v| v.as_str() != Some(pane)) {
                 return None;
             }
         }
         Some(Value::String(tmux)) => {
-            let matches = tmux
-                .split('%')
-                .skip(1)
-                .map(|s| {
-                    s.chars()
-                        .take_while(char::is_ascii_digit)
-                        .collect::<String>()
-                })
-                .any(|s| !s.is_empty() && format!("%{s}") == pane);
-            if !matches {
+            let fragments: Vec<_> = tmux.split('%').skip(1).collect();
+            if fragments.len() != 1 {
+                return None;
+            }
+            let digits: String = fragments[0]
+                .chars()
+                .take_while(char::is_ascii_digit)
+                .collect();
+            if digits.is_empty()
+                || fragments[0].trim_end() != digits
+                || format!("%{digits}") != pane
+            {
                 return None;
             }
         }
@@ -66,7 +69,7 @@ pub fn discover_session(
     config: &Path,
     runtime_pids: &[u32],
     pane: &str,
-    saved_id: Option<&str>,
+    expected_id: Option<&str>,
 ) -> Option<String> {
     let mut ids: Vec<_> = runtime_pids
         .iter()
@@ -76,8 +79,8 @@ pub fn discover_session(
     ids.sort();
     ids.dedup();
     match ids.as_slice() {
-        [id] => Some(id.clone()),
-        [] => saved_id.filter(|s| valid_id(s)).map(String::from),
+        [id] if expected_id.is_none_or(|expected| expected == id) => Some(id.clone()),
+        [] => expected_id.filter(|s| valid_id(s)).map(String::from),
         _ => None,
     }
 }
