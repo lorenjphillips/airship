@@ -26,9 +26,10 @@ pub struct Context {
 }
 fn unit_error(failure: storage::Error) -> ErrorRecord {
     match failure {
-        storage::Error::InvalidRequest("unit_moving") => {
-            error("unit_moving", "unit is leased by a move; inspect move ls before retrying")
-        }
+        storage::Error::InvalidRequest("unit_moving") => error(
+            "unit_moving",
+            "unit is leased by a move; inspect move ls before retrying",
+        ),
         storage::Error::InvalidRequest("unit_exists") => {
             error("already_exists", "unit name is already in use")
         }
