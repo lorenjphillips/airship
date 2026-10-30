@@ -2060,6 +2060,10 @@
         {
           "commit": "c8adb732e855a3424763b9020ee7336bbe153149",
           "check": "cargo run --locked -p xtask -- test-units; macOS contained core lifecycle evidence only; full command/reference parity remains pending"
+        },
+        {
+          "commit": "b63a6037911b4e5e7dc5bc83ad502b3d59ea3e8f",
+          "check": "cargo run --locked -p xtask -- test-units; contained macOS Accepted before dispatch, disconnected client inspection, receipt-before-release recovery and replay after prompt/config changes; full command/reference parity remains pending"
         }
       ],
       "scenarios": [
@@ -2362,6 +2366,10 @@
         {
           "commit": "c8adb732e855a3424763b9020ee7336bbe153149",
           "check": "cargo run --locked -p xtask -- test-units; macOS contained core lifecycle evidence only; full command/reference parity remains pending"
+        },
+        {
+          "commit": "b63a6037911b4e5e7dc5bc83ad502b3d59ea3e8f",
+          "check": "cargo run --locked -p xtask -- test-units; contained macOS Accepted before signal, dead-pane survivor reservation fence and detached caller revocation; test-tmux covers TERM-handler births and owned tree confirmation; full command/reference parity remains pending"
         }
       ],
       "scenarios": [
@@ -2394,6 +2402,10 @@
         {
           "commit": "c8adb732e855a3424763b9020ee7336bbe153149",
           "check": "cargo run --locked -p xtask -- test-units; macOS contained core lifecycle evidence only; full command/reference parity remains pending"
+        },
+        {
+          "commit": "b63a6037911b4e5e7dc5bc83ad502b3d59ea3e8f",
+          "check": "cargo run --locked -p xtask -- test-units; contained macOS Accepted before respawn, same native session and cleared initial prompt; full command/reference parity remains pending"
         }
       ],
       "scenarios": [
@@ -2453,6 +2465,10 @@
         {
           "commit": "c8adb732e855a3424763b9020ee7336bbe153149",
           "check": "cargo run --locked -p xtask -- test-units; macOS contained core lifecycle evidence only; full command/reference parity remains pending"
+        },
+        {
+          "commit": "b63a6037911b4e5e7dc5bc83ad502b3d59ea3e8f",
+          "check": "cargo run --locked -p xtask -- test-units; contained macOS Accepted before signal, verified tree confirmation and distinct launch history; full command/reference parity remains pending"
         }
       ],
       "scenarios": [
@@ -30619,6 +30635,10 @@
         {
           "commit": "c8adb732e855a3424763b9020ee7336bbe153149",
           "check": "cargo run --locked -p xtask -- test-units; service killed before tmux dispatch, client released after 11 seconds, same launch reconciled, duplicate and mismatched-live-launch fencing; remaining crash cutpoints remain pending"
+        },
+        {
+          "commit": "b63a6037911b4e5e7dc5bc83ad502b3d59ea3e8f",
+          "check": "cargo run --locked -p xtask -- test-units; contained macOS service death after receipt before FIFO release, late birth recovered by the running service, bounded unreleased FIFO exit and mismatch revocation across connections/restart; remaining cutpoints and full parity remain pending"
         }
       ],
       "scenarios": [
@@ -30685,6 +30705,10 @@
         {
           "commit": "c8adb732e855a3424763b9020ee7336bbe153149",
           "check": "cargo run --locked -p xtask -- test-units; service killed before tmux dispatch, client released after 11 seconds, same launch reconciled, duplicate and mismatched-live-launch fencing; remaining crash cutpoints remain pending"
+        },
+        {
+          "commit": "b63a6037911b4e5e7dc5bc83ad502b3d59ea3e8f",
+          "check": "cargo run --locked -p xtask -- test-units; contained macOS client held beyond ten seconds then released without another service restart, exactly one original launch/session, duplicate and mismatched launch fences; full new-ID/client-death proof matrix remains pending"
         }
       ],
       "scenarios": [
