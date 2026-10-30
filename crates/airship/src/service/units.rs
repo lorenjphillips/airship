@@ -242,6 +242,13 @@ struct ResolverAuthority {
     job_id: String,
     cancelled: watch::Receiver<bool>,
 }
+struct ResolvedStart {
+    spec: Spec,
+    name: Option<String>,
+    framework: airship_engine::framework::Framework,
+    brief_context: Value,
+    role: String,
+}
 fn resolve(
     home: &Path,
     active_framework: &str,
@@ -250,7 +257,7 @@ fn resolve(
     parent: Option<String>,
     invocation: &Invocation,
     authority: ResolverAuthority,
-) -> Result<(Spec, Option<String>), ErrorRecord> {
+) -> Result<ResolvedStart, ErrorRecord> {
     for unsupported in ["worktree", "allow_shared_worktree"] {
         if flag(invocation, unsupported) {
             return Err(error(
@@ -757,8 +764,23 @@ fn resolve(
         None
     };
     let session_id = runner.is_none().then_some(session_id);
-    Ok((
-        Spec {
+    let mut brief_context = units::brief::context(&framework, &raw, host, home);
+    brief_context["unit"]["runtime"] = json!(runtime);
+    brief_context["unit"]["role"] = json!(requested);
+    brief_context["unit"]["kind"] = json!(kind);
+    brief_context["unit"]["dir"] = json!(cwd);
+    brief_context["unit"]["parent"] = json!(parent);
+    brief_context["unit"]["caps"] = json!({"refresh":capabilities.contains("refresh"),"inbox":capabilities.contains("inbox"),"restart":capabilities.contains("restart")});
+    brief_context["runtime"] = json!({&runtime:true});
+    brief_context["permission"] = json!({"mode":permissions,"ask":permissions=="ask","auto":permissions=="auto","unattended":permissions=="unattended"});
+    brief_context["ref"] = json!(text(invocation, "ref"));
+    brief_context["goal"] = json!(prompt.as_deref().unwrap_or(""));
+    brief_context["vars"] = resolved.get("vars").cloned().unwrap_or_else(|| json!({}));
+    if let Some(repo) = resolved.get("repo") {
+        brief_context["repo"] = repo.clone();
+    }
+    Ok(ResolvedStart {
+        spec: Spec {
             runner,
             socket: String::new(),
             inputs,
@@ -778,7 +800,7 @@ fn resolve(
             effort: effort.clone(),
             permissions: permissions.clone(),
             permission_override: option(invocation, "permissions"),
-            framework: framework.identity,
+            framework: framework.identity.clone(),
             parent,
             tags,
             capabilities,
@@ -802,8 +824,11 @@ fn resolve(
                 env: environment,
             },
         },
-        resolved_name,
-    ))
+        name: resolved_name,
+        framework,
+        brief_context,
+        role: requested.to_owned(),
+    })
 }
 fn launch_id() -> Result<String, ErrorRecord> {
     units::new_launch_id().map_err(unit_error)
@@ -959,6 +984,7 @@ pub async fn dispatch(
     .await
     .map_err(unit_error)?;
     let mut resolved_name = None;
+    let mut brief = None;
     let mut spec = if command == "start" {
         let home = context.launcher.paths.home().to_owned();
         let framework = context.framework.clone();
@@ -994,7 +1020,7 @@ pub async fn dispatch(
             job_id: format!("helper-{}", key.random),
             cancelled: service.stop.subscribe(),
         };
-        let (spec, name) = tokio::task::spawn_blocking(move || {
+        let resolved = tokio::task::spawn_blocking(move || {
             resolve(
                 &home,
                 &framework,
@@ -1007,8 +1033,9 @@ pub async fn dispatch(
         })
         .await
         .map_err(|failure| error("internal", failure.to_string()))??;
-        resolved_name = name;
-        Some(spec)
+        resolved_name = resolved.name;
+        brief = Some((resolved.framework, resolved.brief_context, resolved.role));
+        Some(resolved.spec)
     } else {
         None
     };
@@ -1057,6 +1084,22 @@ pub async fn dispatch(
             Socket::Path(path) => path.display().to_string(),
         };
         spec.launch.unit = name.clone();
+        if let Some((framework, mut inputs, role)) = brief.take() {
+            let unit_dir = context.launcher.paths.home().join("units").join(&name);
+            inputs["unit"]["name"] = json!(name);
+            inputs["unit"]["unit_dir"] = json!(unit_dir);
+            inputs["unit"]["handoff_path"] = json!(unit_dir.join("handoff.md"));
+            inputs["ctx_limit"] = json!(spec.inputs.ctx_limit);
+            let kind = spec.role.clone();
+            spec.launch.brief = Some(
+                tokio::task::spawn_blocking(move || {
+                    units::brief::compose(&framework, &role, &kind, &inputs)
+                })
+                .await
+                .map_err(|failure| error("internal", failure.to_string()))?
+                .map_err(|failure| error(&failure.code, failure.message))?,
+            );
+        }
         spec.launch.env.insert("AIRSHIP_UNIT".into(), name.clone());
     }
     let launch = launch_id()?;

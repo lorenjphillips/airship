@@ -239,10 +239,33 @@ fn read(home: &Path, host: &str, invocation: &Invocation) -> Result<Value, Error
                         "--render cannot be combined with --resolved or --block",
                     ));
                 }
-                return Err(error(
-                    "not_implemented",
-                    "framework brief preview requires the shared launch brief composer",
-                ));
+                let role_name = text(invocation, "render");
+                let role = framework.require_role(role_name).map_err(failure)?;
+                let mut inputs = context(&framework, &config, host, home);
+                let cwd =
+                    std::env::current_dir().map_err(|e| error("invalid_value", e.to_string()))?;
+                let runtime = role
+                    .runtime
+                    .as_deref()
+                    .or_else(|| config["defaults"][format!("{}_runtime", role.kind)].as_str())
+                    .unwrap_or("claude");
+                inputs["unit"]["name"] = json!("preview");
+                inputs["unit"]["role"] = json!(role_name);
+                inputs["unit"]["kind"] = json!(role.kind);
+                inputs["unit"]["runtime"] = json!(runtime);
+                inputs["unit"]["dir"] = json!(cwd);
+                inputs["unit"]["parent"] = Value::Null;
+                inputs["ref"] = json!("");
+                inputs["goal"] = json!("");
+                inputs["vars"] = json!({});
+                inputs["runtime"] = json!({runtime:true});
+                let brief = airship_engine::units::brief::compose(
+                    &framework, role_name, &role.kind, &inputs,
+                )
+                .map_err(failure)?;
+                return Ok(
+                    json!({"identity":framework.identity,"role":role_name,"host":host,"brief":brief,"inputs":{"name":"preview","cwd":cwd,"runtime":runtime,"ref":"","vars":{},"resolver":"skipped"}}),
+                );
             }
             let resolved = if text(invocation, "block").is_empty() {
                 framework.document.clone()
@@ -284,16 +307,7 @@ fn check(id: &str, level: &str, title: &str, detail: &str) -> Value {
     json!({"id":id,"area":"framework","level":level,"title":title,"detail":detail,"remedy":null,"command":null,"operator_only":false,"leavable":false})
 }
 fn context(framework: &Framework, config: &Value, host: &str, home: &Path) -> Value {
-    let unit = home.join("validation/unit");
-    let workspace = home.join("validation/workspace");
-    let host_config = config["hosts"][host].clone();
-    let runtime: serde_json::Map<String, Value> = config["models"]
-        .as_object()
-        .into_iter()
-        .flatten()
-        .map(|(key, _)| (key.clone(), Value::Bool(false)))
-        .collect();
-    json!({"operator":"operator","core":{"version":env!("CARGO_PKG_VERSION")},"unit":{"name":"sample","role":"sample","kind":"lane","runtime":"sample","dir":workspace,"unit_dir":unit,"handoff_path":unit.join("handoff.md"),"caps":{"refresh":true,"inbox":true,"restart":true},"parent":null},"host":host_config,"hosts":[host_config],"repo":{"name":"sample","remote":"","default_branch":"main"},"roles":commands::roles(framework,config),"tiers":commands::tiers(framework,config),"settings":framework.values,"runtime":runtime,"permission":{"mode":"ask","ask":true,"auto":false,"unattended":false},"decisions":config["decisions"],"ctx_limit":1000,"ref":"sample","slug":"sample","vars":{"title":"Sample task","branch":"feature","base":"main"},"goal":"Sample task","k":1,"lim":1000,"parent":null,"n":1})
+    airship_engine::units::brief::context(framework, config, host, home)
 }
 fn write_directories(framework: &Framework, context: &Value, checks: &mut Vec<Value>) {
     for (name, role) in &framework.roles {
