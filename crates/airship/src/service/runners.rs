@@ -562,7 +562,14 @@ async fn exec(
                 .and_then(|value| value["id"].as_str()),
         )
     };
-    let resumed = saved.as_ref().is_some_and(|step| step.phase != "finished");
+    let resumed = saved.as_ref().is_some_and(|step| {
+        step.phase != "finished"
+            && (step.phase == "unfinished"
+                || step
+                    .execution
+                    .as_ref()
+                    .is_some_and(|execution| execution.dispatching))
+    });
     let mut input = launch_input(unit, &framework, invocation, resumed)?;
     input.provider = if let Some(id) = &provider {
         if !airship_engine::runtimes::providers::supports(runtime.read_adapter()) {
@@ -631,11 +638,19 @@ async fn exec(
         .await?
     };
     admit(caller, unit, &step, RunnerRoute::Exec { key })?;
-    let resume_effect = step.phase == "unfinished"
-        || step
+    if step.phase == "running"
+        && step
             .execution
             .as_ref()
-            .is_some_and(|execution| execution.stopped && execution.dispatching);
+            .is_none_or(|execution| execution.stopped)
+    {
+        step = transition(service, caller, &step, "unfinished", None).await?;
+    }
+    let resume_effect = resumed
+        && step
+            .execution
+            .as_ref()
+            .is_none_or(|execution| execution.stopped);
     if resume_effect && step.session_id.is_empty() {
         return Err(error(
             "busy",
@@ -933,6 +948,14 @@ async fn dependency(
     )
     .await?;
     admit(caller, unit, &step, RunnerRoute::Dependency { key })?;
+    if step.phase == "running"
+        && step
+            .execution
+            .as_ref()
+            .is_none_or(|execution| execution.stopped)
+    {
+        step = transition(service, caller, &step, "unfinished", None).await?;
+    }
     admit(caller, unit, &step, RunnerRoute::Rehydrate)?;
     if step.phase == "intent" || step.phase == "unfinished" {
         step = transition(service, caller, &step, "running", None).await?;

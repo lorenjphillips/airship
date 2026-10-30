@@ -424,7 +424,7 @@ pub fn stop(launcher: &Launcher, unit: &Unit) -> storage::Result<()> {
         return Ok(());
     };
     if execution.stopped {
-        return Ok(());
+        return close_window(launcher, unit, &execution);
     }
     if !execution.dispatching {
         execution.stopped = true;
@@ -482,6 +482,9 @@ pub fn stop(launcher: &Launcher, unit: &Unit) -> storage::Result<()> {
         .map_err(failure)?;
     execution.stopped = true;
     save(launcher, &step, execution.clone())?;
+    close_window(launcher, unit, &execution)
+}
+fn close_window(launcher: &Launcher, unit: &Unit, execution: &Execution) -> storage::Result<()> {
     if let Some(pane) = &execution.pane {
         let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
         loop {
