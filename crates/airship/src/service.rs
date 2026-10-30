@@ -1393,11 +1393,14 @@ async fn dispatch_inner(
     if requires_operator {
         external(caller)?;
     }
-    if spec.operator_flag && !operator {
+    if spec.operator_flag
+        && !operator
+        && (invocation.command != CommandId::Dialog || requires_operator)
+    {
         return Err(error(
             if matches!(
                 invocation.command,
-                CommandId::Answer | CommandId::DecisionsResolve
+                CommandId::Answer | CommandId::DecisionsResolve | CommandId::Dialog
             ) {
                 "operator_flag_required"
             } else {

@@ -345,6 +345,7 @@ pub fn dialog_key(frame: &str, choice: usize) -> Option<&'static str> {
     let lines = lines(frame);
     menu(&lines)
         .iter()
+        .rev()
         .filter(|s| pointer(s).is_some())
         .find_map(|s| {
             option(s).map(|(selected, _)| {
@@ -357,6 +358,18 @@ pub fn dialog_key(frame: &str, choice: usize) -> Option<&'static str> {
                 }
             })
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dialog_navigation_uses_the_latest_menu_selection() {
+        let frame = "Do you want to proceed?\n❯ 1. Yes, proceed\n  2. No, cancel\nEnter to confirm · Esc to cancel\nDo you want to proceed?\n  1. Yes, proceed\n❯ 2. No, cancel\nEnter to confirm · Esc to cancel";
+        assert_eq!(dialog_key(frame, 2), Some("Enter"));
+        assert_eq!(dialog_key(frame, 1), Some("Up"));
+    }
 }
 
 pub struct PaneEvidence<'a> {

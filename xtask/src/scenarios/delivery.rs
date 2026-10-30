@@ -919,8 +919,13 @@ fn control_scenario(root: &Path, executable: &Path) -> io::Result<()> {
         ],
     )?;
     let dialog = wait(|| {
-        let value = cli(executable, &["dialog", "controls"])?;
-        Ok(value["blocked"]["fingerprint"].is_string().then_some(value))
+        let value = envelope(executable, &["dialog", "controls"])?;
+        if value["error"]["code"] == "busy" {
+            return Ok(None);
+        }
+        require(value["ok"] == true, format!("dialog read failed: {value}"))?;
+        let data = value["data"].clone();
+        Ok(data["blocked"]["fingerprint"].is_string().then_some(data))
     })?;
     require(
         dialog["screen_tail"]
@@ -931,6 +936,21 @@ fn control_scenario(root: &Path, executable: &Path) -> io::Result<()> {
     let fingerprint = dialog["blocked"]["fingerprint"]
         .as_str()
         .ok_or_else(|| io::Error::other("dialog fingerprint"))?;
+    let unconfirmed = envelope(
+        executable,
+        &[
+            "dialog",
+            "controls",
+            "--choose",
+            "2",
+            "--fingerprint",
+            fingerprint,
+        ],
+    )?;
+    require(
+        unconfirmed["error"]["code"] == "operator_flag_required",
+        "dialog choice accepted without operator confirmation",
+    )?;
     let stale = envelope(
         executable,
         &[
