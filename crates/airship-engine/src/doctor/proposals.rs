@@ -266,3 +266,190 @@ pub(crate) fn prepare(
     tx.commit()?;
     Ok(json!({"revision":decision.revision+1,"inventory_key":inventory_key}))
 }
+
+#[cfg(test)]
+mod completion_tests {
+    use super::*;
+    use crate::{
+        decisions::{Asker, CreateDecision, DecisionInput, DecisionLimits},
+        delivery::{Action, Mutation, Reply, Request},
+        paths::Paths,
+        storage::{Clock, DbReply, DbRequest, SystemClock, Writer},
+    };
+    use std::{
+        fs,
+        os::unix::fs::{DirBuilderExt, MetadataExt},
+        path::PathBuf,
+        sync::Arc,
+    };
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+    struct Fixture {
+        root: PathBuf,
+        paths: Paths,
+    }
+    impl Fixture {
+        fn new(existing: bool) -> Result<Self, Box<dyn std::error::Error>> {
+            let root = std::env::temp_dir().join(format!("airship-approval-{}", random_hex(12)?));
+            fs::DirBuilder::new().mode(0o700).create(&root)?;
+            let paths = Paths::resolve(&root.join("home"), fs::metadata(&root)?.uid())?;
+            let mut config = json!({"self":"box-a","hosts":{"box-a":{}}});
+            if existing {
+                config["hosts"]["box-b"] = json!({"ssh":"box-b"});
+            }
+            fs::write(paths.home().join("config.json"), config.to_string())?;
+            Ok(Self { root, paths })
+        }
+        fn writer(&self) -> storage::Result<Writer> {
+            Writer::open(
+                self.paths.clone(),
+                "box-a".into(),
+                Arc::new(SystemClock),
+                DecisionLimits::default(),
+            )
+        }
+    }
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+    fn authorization(operator: bool) -> Authorization {
+        Authorization {
+            principal_key: "external:box-a:fixture".into(),
+            asker_key: "label:fixture".into(),
+            policy_revision: 0,
+            inspect: if operator {
+                InspectionScope::Operator
+            } else {
+                InspectionScope::External
+            },
+        }
+    }
+    fn create(
+        writer: &Writer,
+    ) -> Result<(String, crate::decisions::Decision), Box<dyn std::error::Error>> {
+        let DbReply::Status(status) = writer.submit_blocking(DbRequest::ReadStatus)? else {
+            return Err("status missing".into());
+        };
+        let DbReply::Committed(receipt)=writer.submit_blocking(DbRequest::CreateDecision(CreateDecision {
+            authorization:authorization(false),generation:status.cursor.generation.clone(),key:RequestKey::generate(SystemClock.now())?,expected_policy_revision:0,
+            input:DecisionInput {asker:Asker::External {label:"fixture".into(),caller_host:"box-a".into(),via_unit:None},question:"Add machine?".into(),recommendation:"Add machine".into(),options:vec!["Not now".into()],context:String::new(),action:Some(json!({"kind":"host.add","host_id":"box-b","ssh":"box-b","check":{"verdict":"warn","checks":[]},"error":{"code":"unreachable"}}))},
+        }))? else {return Err("decision missing".into());};
+        Ok((status.cursor.generation, receipt.result))
+    }
+
+    #[test]
+    fn approval_refuses_an_unrelated_matching_inventory_entry() -> TestResult {
+        let fixture = Fixture::new(true)?;
+        let writer = fixture.writer()?;
+        let (generation, decision) = create(&writer)?;
+        assert!(
+            writer
+                .submit_blocking(DbRequest::HostProposalPrepare(Prepare {
+                    authorization: authorization(true),
+                    generation,
+                    decision: decision.id,
+                    revision: decision.revision
+                }))
+                .is_err()
+        );
+        drop(writer);
+        Ok(())
+    }
+
+    #[test]
+    fn approval_retry_and_answer_are_bound_to_inventory_and_decision_revision() -> TestResult {
+        let fixture = Fixture::new(false)?;
+        let writer = fixture.writer()?;
+        let (generation, decision) = create(&writer)?;
+        let DbReply::ConfigControlled(first) =
+            writer.submit_blocking(DbRequest::HostProposalPrepare(Prepare {
+                authorization: authorization(true),
+                generation: generation.clone(),
+                decision: decision.id.clone(),
+                revision: decision.revision,
+            }))?
+        else {
+            return Err("prepare missing".into());
+        };
+        assert!(first["error"].is_null());
+        let mut second_operator = authorization(true);
+        second_operator.principal_key = "external:box-a:other-fixture".into();
+        let DbReply::ConfigControlled(retry) =
+            writer.submit_blocking(DbRequest::HostProposalPrepare(Prepare {
+                authorization: second_operator,
+                generation: generation.clone(),
+                decision: decision.id.clone(),
+                revision: first["revision"].as_u64().ok_or("revision missing")?,
+            }))?
+        else {
+            return Err("retry missing".into());
+        };
+        assert_eq!(first["inventory_key"], retry["inventory_key"]);
+        let revision = retry["revision"].as_u64().ok_or("revision missing")?;
+        let make = |key: String, revision: u64| -> storage::Result<Mutation> {
+            Ok(Mutation {
+                authorization: authorization(true),
+                generation: generation.clone(),
+                key: RequestKey::generate(SystemClock.now())?,
+                action: Action::HostApproved {
+                    id: decision.id.clone(),
+                    revision,
+                    inventory_key: key,
+                    check: json!({"verdict":"warn","checks":[]}),
+                },
+                dry_run: false,
+                answered_by: None,
+            })
+        };
+        assert!(
+            writer
+                .submit_blocking(DbRequest::Delivery(Request::Mutate(Box::new(make(
+                    "wrong".into(),
+                    revision
+                )?))))
+                .is_err()
+        );
+        let binding = retry["inventory_key"]
+            .as_str()
+            .ok_or("binding missing")?
+            .to_owned();
+        assert!(
+            writer
+                .submit_blocking(DbRequest::Delivery(Request::Mutate(Box::new(make(
+                    binding.clone(),
+                    revision - 1
+                )?))))
+                .is_err()
+        );
+        let DbReply::Delivery(Reply::Accepted { result, .. }) = writer.submit_blocking(
+            DbRequest::Delivery(Request::Mutate(Box::new(make(binding, revision)?))),
+        )?
+        else {
+            return Err("answer missing".into());
+        };
+        assert_eq!(result["reason"], "approved");
+        assert_eq!(result["delivery"], "poll");
+        assert!(result["decision"]["action"].get("error").is_none());
+        drop(writer);
+        let writer = fixture.writer()?;
+        let DbReply::Status(status) = writer.submit_blocking(DbRequest::ReadStatus)? else {
+            return Err("status missing".into());
+        };
+        let saved = status
+            .decisions
+            .iter()
+            .find(|saved| saved.id == decision.id)
+            .ok_or("saved decision missing")?;
+        assert_eq!(saved.status, "answered");
+        assert!(
+            saved
+                .answer
+                .as_deref()
+                .is_some_and(|answer| answer.contains("Health report"))
+        );
+        drop(writer);
+        Ok(())
+    }
+}

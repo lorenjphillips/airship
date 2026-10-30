@@ -216,6 +216,10 @@ pub async fn dispatch(
                 Err(failure) if failure.code == "partial" => failure.details,
                 Err(failure) => return Err(failure),
             };
+            if invocation.command == CommandId::HostAdd && flag(invocation, "no_deploy") {
+                data["deployed"] = json!(false);
+                return Ok((data, None));
+            }
             if invocation.command == CommandId::HostAdd && !flag(invocation, "no_deploy") {
                 let id = text(invocation, "id");
                 let deployed =

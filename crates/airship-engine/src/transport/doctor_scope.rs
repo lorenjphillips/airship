@@ -139,3 +139,188 @@ mod tests {
         assert!(!plain(&invocation, "box-c"));
     }
 }
+
+#[cfg(test)]
+mod delegation_tests {
+    use super::*;
+    use crate::{
+        identity::{self, Restrictions},
+        paths::Paths,
+        transport::{DelegatedCaller, Enrollment, ServiceIdentity, TrustStore},
+    };
+    use airship_protocol::ipc::{Endpoint, HostHome, ProcessStart, RequestKey, TargetScope};
+    use serde_json::json;
+    use std::{
+        fs,
+        os::unix::fs::{DirBuilderExt, MetadataExt},
+        path::PathBuf,
+        time::{Duration, Instant},
+    };
+
+    struct Fixture(PathBuf);
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn verified_worker_can_issue_only_one_terminal_probe_for_the_original_peer()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let fixture = Fixture(std::env::temp_dir().join(format!(
+            "airship-doctor-scope-{}",
+            crate::operations::random_hex(12)?
+        )));
+        fs::DirBuilder::new().mode(0o700).create(&fixture.0)?;
+        let uid = fs::metadata(&fixture.0)?.uid();
+        let a = ServiceIdentity::generate(
+            &Paths::resolve(&fixture.0.join("a"), uid)?,
+            "box-a",
+            "generation-a",
+        )?;
+        let b = ServiceIdentity::generate(
+            &Paths::resolve(&fixture.0.join("b"), uid)?,
+            "box-b",
+            "generation-b",
+        )?;
+        let c = ServiceIdentity::generate(
+            &Paths::resolve(&fixture.0.join("c"), uid)?,
+            "box-c",
+            "generation-c",
+        )?;
+        let tb = TrustStore::new(&b);
+        tb.enroll(Enrollment {
+            endpoint: a.endpoint().clone(),
+            certificate: a.certificate(),
+        })?;
+        let authority = tb.lease(&b, &a.endpoint().identity)?;
+        let mut request = DelegatedRequest {
+            binding: ChannelBinding {
+                origin: a.endpoint().clone(),
+                destination: b.endpoint().clone(),
+                connection_id: "a".repeat(32),
+                minor: 0,
+            },
+            sequence: 1,
+            scope: TargetScope {
+                host: "box-b".into(),
+                unit: None,
+            },
+            remaining_ms: 5000,
+            hop_count: 1,
+            caller: CallerBinding {
+                principal: DelegatedPrincipal::External {
+                    origin_host: "box-a".into(),
+                    boot_id: "fixture-boot".into(),
+                    pid: 20,
+                    uid,
+                    start: ProcessStart::Linux { ticks: 1 },
+                },
+                restrictions: DelegatedRestrictions::default(),
+                evidence_digest: "b".repeat(64),
+                policy_revision: 0,
+            },
+            request_key: RequestKey {
+                random: "c".repeat(32),
+                issued_at: 1,
+            },
+            invocation: Invocation {
+                command: CommandId::HostCheck,
+                arguments: serde_json::Map::from_iter([("id".into(), json!("box-c"))]),
+                options: Default::default(),
+            },
+            body: None,
+            request_hash: String::new(),
+        };
+        request.request_hash = crate::transport::request_hash(&request)?;
+        let original = DelegatedCaller {
+            request,
+            authority,
+            expires: Instant::now() + Duration::from_secs(5),
+        };
+        let caller = identity::verify_delegate(&original, &Restrictions::default())?;
+        let channel = ChannelBinding {
+            origin: b.endpoint().clone(),
+            destination: c.endpoint().clone(),
+            connection_id: "d".repeat(32),
+            minor: 0,
+        };
+        let mut forward = ForwardRequest {
+            invocation: Invocation {
+                command: CommandId::Doctor,
+                arguments: Default::default(),
+                options: Default::default(),
+            },
+            body: None,
+            request_key: RequestKey {
+                random: "e".repeat(32),
+                issued_at: 1,
+            },
+            scope: TargetScope {
+                host: "box-c".into(),
+                unit: None,
+            },
+            remaining: Duration::from_millis(100),
+            policy_revision: 0,
+        };
+        let scoped = forward_binding(&caller, &channel, &forward)?;
+        assert!(
+            matches!(&scoped.principal,DelegatedPrincipal::DoctorProbe {origin_host,requester} if origin_host=="box-b" && requester==&a.endpoint().identity)
+        );
+        forward
+            .invocation
+            .arguments
+            .insert("repair".into(), json!(true));
+        assert!(forward_binding(&caller, &channel, &forward).is_err());
+        forward.invocation.arguments.clear();
+        let wrong = ChannelBinding {
+            destination: Endpoint {
+                identity: HostHome {
+                    host: "box-d".into(),
+                    home: "/fixture/d".into(),
+                },
+                generation: "generation-d".into(),
+            },
+            ..channel.clone()
+        };
+        assert!(forward_binding(&caller, &wrong, &forward).is_err());
+        let tc = TrustStore::new(&c);
+        tc.enroll(Enrollment {
+            endpoint: b.endpoint().clone(),
+            certificate: b.certificate(),
+        })?;
+        let terminal = DelegatedCaller {
+            request: DelegatedRequest {
+                binding: channel,
+                sequence: 1,
+                scope: forward.scope.clone(),
+                remaining_ms: 100,
+                hop_count: 1,
+                caller: scoped,
+                request_key: forward.request_key.clone(),
+                invocation: forward.invocation.clone(),
+                body: None,
+                request_hash: String::new(),
+            },
+            authority: tc.lease(&c, &b.endpoint().identity)?,
+            expires: Instant::now() + Duration::from_secs(1),
+        };
+        admit(&terminal.request)?;
+        let restricted = identity::verify_delegate(&terminal, &Restrictions::default())?;
+        assert!(!restricted.verified());
+        assert!(restricted.restrictions().read_only);
+        assert!(crate::operations::Authorization::for_caller(&restricted, true, None).is_err());
+        assert!(forward_binding(&restricted, &wrong, &forward).is_err());
+        let mut mutated = terminal.request.clone();
+        mutated.invocation.command = CommandId::HostCheck;
+        assert!(admit(&mutated).is_err());
+        mutated = terminal.request.clone();
+        mutated.caller.restrictions.read_only = false;
+        assert!(admit(&mutated).is_err());
+        mutated = terminal.request.clone();
+        mutated.body = Some("{}".into());
+        assert!(admit(&mutated).is_err());
+        assert!(peer_target(&terminal.request).is_none());
+        Ok(())
+    }
+}

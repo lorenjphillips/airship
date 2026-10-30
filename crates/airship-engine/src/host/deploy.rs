@@ -130,6 +130,9 @@ pub fn resolve(platform: Platform, directories: &[PathBuf]) -> Result<Artifact, 
             {
                 continue;
             }
+            if name == "airship" && !directory.join("SHA256SUMS").exists() {
+                continue;
+            }
             let sums = read(&directory.join("SHA256SUMS"), 1024 * 1024)
                 .map_err(|_| error("requirement_missing", "native artifacts require SHA256SUMS"))?;
             let sums = std::str::from_utf8(&sums)
@@ -724,4 +727,385 @@ pub(crate) fn finished(
     tx.execute("INSERT INTO events(transaction_id,kind,entity_id,revision,visibility,payload,created_at) VALUES(?1,'host.deploy_finished',?1,2,'operator',?2,?3)",params![request.operation,serde_json::json!({"ok":request.succeeded}).to_string(),db(now)?])?;
     tx.commit()?;
     Ok(request.result)
+}
+
+#[cfg(test)]
+mod enrollment_tests {
+    use super::*;
+    use crate::{
+        config::document::Document,
+        decisions::DecisionLimits,
+        operations::{Authorization, InspectionScope, RequestKey},
+        paths::Paths,
+        storage::{Clock, DbReply, DbRequest, SystemClock, Writer},
+        transport::{
+            Enrollment, ServiceIdentity,
+            inventory::{Reply, Request},
+        },
+    };
+    use serde_json::json;
+    use std::{
+        fs,
+        os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt},
+        sync::Arc,
+    };
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    struct Fixture {
+        root: PathBuf,
+        paths: Paths,
+        payload: Bootstrap,
+    }
+    impl Fixture {
+        fn new() -> Result<Self, Box<dyn std::error::Error>> {
+            let root = std::env::temp_dir().join(format!(
+                "airship-enroll-{}",
+                crate::operations::random_hex(12)?
+            ));
+            fs::DirBuilder::new().mode(0o700).create(&root)?;
+            let uid = fs::metadata(&root)?.uid();
+            let paths = Paths::resolve(&root.join("worker"), uid)?;
+            let controller = ServiceIdentity::generate(
+                &Paths::resolve(&root.join("controller"), uid)?,
+                "box-a",
+                "generation-a",
+            )?;
+            let document = Document {
+                raw: json!({"self":"box-a","hosts":{"box-a":{},"box-b":{"ssh":"box-b"}}}),
+                path: root.join("source.json"),
+                controller: true,
+                warnings: Vec::new(),
+            };
+            let mut document = document
+                .host_document("box-b", SystemClock.now(), "fixture", paths.home())
+                .map_err(|e| io::Error::other(e.message))?;
+            document["publication"] = json!({"generation":"generation-a","revision":1});
+            let payload = Bootstrap {
+                schema: "airship/bootstrap/v1".into(),
+                home: paths.home().to_string_lossy().into_owned(),
+                document,
+                controller: Enrollment {
+                    endpoint: controller.endpoint().clone(),
+                    certificate: controller.certificate(),
+                },
+                peers: Vec::new(),
+            };
+            Ok(Self {
+                root,
+                paths,
+                payload,
+            })
+        }
+        fn writer(&self) -> crate::storage::Result<Writer> {
+            Writer::open(
+                self.paths.clone(),
+                "box-b".into(),
+                Arc::new(SystemClock),
+                DecisionLimits::default(),
+            )
+        }
+    }
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    #[test]
+    fn bootstrap_pins_exact_identity_and_retries_only_the_saved_document() -> TestResult {
+        let fixture = Fixture::new()?;
+        let writer = fixture.writer()?;
+        let DbReply::Transport(Reply::Bootstrap {
+            enrollment,
+            authorization,
+        }) = writer.submit_blocking(DbRequest::Transport(Request::Bootstrap(
+            fixture.payload.clone(),
+        )))?
+        else {
+            return Err("missing enrollment reply".into());
+        };
+        assert_eq!(enrollment.endpoint.identity.host, "box-b");
+        assert_eq!(enrollment.endpoint.identity.home, fixture.payload.home);
+        assert!(authorization.principal_key.starts_with("bootstrap:"));
+        assert_eq!(
+            fs::metadata(fixture.paths.home().join("identity/service.der"))?
+                .permissions()
+                .mode()
+                & 0o077,
+            0
+        );
+        let DbReply::Transport(Reply::Inventory(peers)) =
+            writer.submit_blocking(DbRequest::Transport(Request::List))?
+        else {
+            return Err("missing inventory reply".into());
+        };
+        assert_eq!(peers.len(), 1);
+        assert_eq!(
+            peers[0].enrollment.certificate,
+            fixture.payload.controller.certificate
+        );
+        let mut changed = fixture.payload.clone();
+        changed.document["publication"]["revision"] = json!(2);
+        assert!(
+            writer
+                .submit_blocking(DbRequest::Transport(Request::Bootstrap(changed)))
+                .is_err()
+        );
+        drop(writer);
+        let writer = fixture.writer()?;
+        let DbReply::Transport(Reply::Bootstrap {
+            enrollment: retried,
+            ..
+        }) = writer.submit_blocking(DbRequest::Transport(Request::Bootstrap(
+            fixture.payload.clone(),
+        )))?
+        else {
+            return Err("missing retried enrollment".into());
+        };
+        assert_eq!(retried.certificate, enrollment.certificate);
+        assert_eq!(retried.endpoint, enrollment.endpoint);
+        drop(writer);
+        Ok(())
+    }
+
+    #[test]
+    fn bootstrap_refuses_an_existing_controller_before_publishing_worker_state() -> TestResult {
+        let fixture = Fixture::new()?;
+        fs::write(
+            fixture.paths.home().join("config.json"),
+            b"{\"self\":\"box-b\",\"hosts\":{\"box-b\":{}}}",
+        )?;
+        let writer = fixture.writer()?;
+        assert!(
+            writer
+                .submit_blocking(DbRequest::Transport(Request::Bootstrap(
+                    fixture.payload.clone()
+                )))
+                .is_err()
+        );
+        assert!(!fixture.paths.home().join("host.json").exists());
+        assert!(!fixture.paths.home().join("identity").exists());
+        drop(writer);
+        Ok(())
+    }
+
+    #[test]
+    fn deployment_intent_retains_retry_binding_and_failed_external_outcomes() -> TestResult {
+        let fixture = Fixture::new()?;
+        let writer = fixture.writer()?;
+        let DbReply::Status(status) = writer.submit_blocking(DbRequest::ReadStatus)? else {
+            return Err("missing status".into());
+        };
+        let authorization = Authorization {
+            principal_key: "external:box-b:fixture".into(),
+            asker_key: "fixture".into(),
+            policy_revision: 0,
+            inspect: InspectionScope::External,
+        };
+        let key = RequestKey::generate(SystemClock.now())?;
+        let make = |alias: &str| Intent {
+            authorization: authorization.clone(),
+            generation: status.cursor.generation.clone(),
+            key: key.clone(),
+            host: "box-c".into(),
+            alias: alias.into(),
+            artifact: "a".repeat(64),
+            bootstrap: fixture.payload.clone(),
+        };
+        let DbReply::Transport(Reply::Deployment(intent)) =
+            writer.submit_blocking(DbRequest::Transport(Request::DeployIntent(make("box-c"))))?
+        else {
+            return Err("missing intent".into());
+        };
+        assert!(
+            writer
+                .submit_blocking(DbRequest::Transport(Request::DeployIntent(make("other"))))
+                .is_err()
+        );
+        let operation = intent["operation"]
+            .as_str()
+            .ok_or("operation missing")?
+            .to_owned();
+        writer.submit_blocking(DbRequest::Transport(Request::DeployFinished(Finished {
+            authorization: authorization.clone(),
+            operation: operation.clone(),
+            result: json!({"ok":false,"error":{"code":"unreachable"}}),
+            succeeded: false,
+        })))?;
+        let DbReply::Transport(Reply::Deployment(retry)) =
+            writer.submit_blocking(DbRequest::Transport(Request::DeployIntent(make("box-c"))))?
+        else {
+            return Err("missing retry".into());
+        };
+        assert_eq!(retry["operation"], operation);
+        assert_eq!(retry["result"]["ok"], false);
+        let mut operator = authorization;
+        operator.inspect = InspectionScope::Operator;
+        let DbReply::Operation(operation) = writer.submit_blocking(DbRequest::LookupOperation {
+            authorization: operator,
+            operation_id: operation,
+        })?
+        else {
+            return Err("missing operation".into());
+        };
+        assert_eq!(operation.outcome, "unknown");
+        drop(writer);
+        Ok(())
+    }
+}
+
+pub fn version(
+    runner: &dyn Runner,
+    route: &SshRoute,
+    target: &Target,
+) -> Result<String, ErrorRecord> {
+    let command = format!(
+        "AIRSHIP_HOME={} {} version --json",
+        quote(&target.home),
+        quote(&format!("{}/bin/airship", target.home))
+    );
+    let output = runner.run(route, &command, &[])?;
+    let envelope: airship_protocol::public::Envelope =
+        serde_json::from_slice(&output).map_err(|_| {
+            error(
+                "version_skew",
+                "native deployment version response is invalid",
+            )
+        })?;
+    let version = envelope.data["version"]
+        .as_str()
+        .ok_or_else(|| error("version_skew", "native deployment omitted its version"))?;
+    if !envelope.ok
+        || envelope.command != "version"
+        || envelope.schema != airship_protocol::SCHEMA
+        || version != airship_protocol::VERSION
+        || !envelope.data["python"].is_null()
+        || envelope.data["zipapp"] != false
+    {
+        return Err(error(
+            "version_skew",
+            "native deployment artifact does not match this controller version",
+        ));
+    }
+    Ok(version.into())
+}
+
+#[cfg(test)]
+mod response_tests {
+    use super::*;
+    use airship_protocol::{
+        ipc::{Endpoint, HostHome},
+        public::Envelope,
+    };
+    use serde_json::json;
+
+    struct Response(Vec<u8>);
+    impl Runner for Response {
+        fn run(&self, _: &SshRoute, command: &str, input: &[u8]) -> Result<Vec<u8>, ErrorRecord> {
+            assert!(!command.contains("StrictHostKeyChecking=no"));
+            if command.contains("init --host-mode") {
+                let payload: Bootstrap = serde_json::from_slice(input)
+                    .map_err(|_| error("internal", "fixture payload"))?;
+                assert_eq!(payload.schema, "airship/bootstrap/v1");
+            }
+            Ok(self.0.clone())
+        }
+    }
+    fn route() -> SshRoute {
+        SshRoute {
+            executable: "/fixture/ssh".into(),
+            alias: "box-b".into(),
+            options: Vec::new(),
+            binary: String::new(),
+        }
+    }
+
+    #[test]
+    fn native_version_probe_checks_the_real_report_before_enrollment() -> Result<(), ErrorRecord> {
+        let target = Target {
+            platform: Platform::LinuxIntel,
+            home: "/fixture/worker".into(),
+        };
+        let mut data = json!({"version":airship_protocol::VERSION,"python":null,"zipapp":false});
+        let response = |data| {
+            Response(
+                serde_json::to_vec(&Envelope::success("version", "box-b", data))
+                    .unwrap_or_default(),
+            )
+        };
+        assert_eq!(
+            version(&response(data.clone()), &route(), &target)?,
+            airship_protocol::VERSION
+        );
+        data["version"] = json!("0.0.0");
+        assert_eq!(
+            version(&response(data.clone()), &route(), &target)
+                .err()
+                .map(|e| e.code),
+            Some("version_skew".into())
+        );
+        data["version"] = json!(airship_protocol::VERSION);
+        data["zipapp"] = json!(true);
+        assert!(version(&response(data), &route(), &target).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn bootstrap_response_must_bind_the_exact_target_home() -> Result<(), ErrorRecord> {
+        let source = crate::config::document::Document {
+            raw: json!({"self":"box-a","hosts":{"box-a":{},"box-b":{}}}),
+            path: "/fixture/source.json".into(),
+            controller: true,
+            warnings: Vec::new(),
+        };
+        let mut document =
+            source.host_document("box-b", 1, "fixture", Path::new("/fixture/worker"))?;
+        document["publication"] = json!({"generation":"generation-a","revision":1});
+        let payload = Bootstrap {
+            schema: "airship/bootstrap/v1".into(),
+            home: "/fixture/worker".into(),
+            document,
+            controller: crate::transport::Enrollment {
+                endpoint: Endpoint {
+                    identity: HostHome {
+                        host: "box-a".into(),
+                        home: "/fixture/controller".into(),
+                    },
+                    generation: "generation-a".into(),
+                },
+                certificate: vec![1],
+            },
+            peers: Vec::new(),
+        };
+        let peer = crate::transport::Enrollment {
+            endpoint: Endpoint {
+                identity: HostHome {
+                    host: "box-b".into(),
+                    home: "/fixture/wrong".into(),
+                },
+                generation: "generation-b".into(),
+            },
+            certificate: vec![2],
+        };
+        let output = serde_json::to_vec(&Envelope::success(
+            "init",
+            "box-b",
+            json!({"enrollment":peer}),
+        ))
+        .map_err(|_| error("internal", "fixture response"))?;
+        let failure = bootstrap(
+            &Response(output),
+            &route(),
+            &Target {
+                platform: Platform::LinuxIntel,
+                home: payload.home.clone(),
+            },
+            &payload,
+        )
+        .err()
+        .ok_or_else(|| error("internal", "unexpected bootstrap success"))?;
+        assert_eq!(failure.code, "delegation_invalid");
+        Ok(())
+    }
 }

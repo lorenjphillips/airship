@@ -158,6 +158,10 @@ pub fn bootstrap_enrolled(
         airship_engine::transport::inventory::existing_bootstrap(home, &payload)
             .map_err(storage_error)?
     {
+        if std::os::unix::net::UnixStream::connect(home.join("run/service.sock")).is_err() {
+            return bootstrap_inner(home, invocation, Some(payload));
+        }
+
         return Ok(
             json!({"host":payload.document["self"],"enrollment":enrollment,"unchanged":true}),
         );

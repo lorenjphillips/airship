@@ -955,6 +955,20 @@ pub(super) async fn deploy_one(
             "native deployment tests require an injected runner",
         ));
     }
+    if service.host == "local" {
+        let initialized =
+            super::install::dispatch(service, caller, &invocation(CommandId::Init)).await?;
+        if !initialized.0["controller_renamed"].is_null() {
+            let mut failure = error(
+                "service_unavailable",
+                "controller identity was migrated; deployment must reconnect to the restarted service",
+            );
+            failure.hint = Some(format!(
+                "retry airship host deploy {id} after the service restarts"
+            ));
+            return Err(failure);
+        }
+    }
     let controller = match inventory::request(&service.writer, Request::InitializeIdentity)
         .await
         .map_err(storage_error)?
@@ -1052,9 +1066,11 @@ pub(super) async fn deploy_one(
     let saved: deploy::Bootstrap = serde_json::from_value(intent["bootstrap"].clone())
         .map_err(|_| error("internal", "invalid saved bootstrap intent"))?;
     let result = async {
-        let copied = tokio::task::spawn_blocking(move || {
+        let (copied,version) = tokio::task::spawn_blocking(move || {
             deploy::copy(&deploy::NativeRunner,&route,&target,&artifact)?;
-            if existing.is_none() {deploy::bootstrap(&deploy::NativeRunner,&route,&target,&saved).map(Some)} else {Ok(None)}
+            let version=deploy::version(&deploy::NativeRunner,&route,&target)?;
+            let peer=if existing.is_none() {Some(deploy::bootstrap(&deploy::NativeRunner,&route,&target,&saved)?)} else {None};
+            Ok::<_,ErrorRecord>((peer,version))
         }).await.map_err(|_|error("internal","deployment transfer task failed"))??;
         revalidate_mutation(service,caller).await?;
         authorized_deployment(caller)?;
@@ -1087,7 +1103,7 @@ pub(super) async fn deploy_one(
         if !initialized.ok {return Err(initialized.error.unwrap_or_else(||error("delegation_invalid","worker initialization failed")));}
         let reply=service.writer.submit(DbRequest::ConfigControl(airship_engine::config::control::Request::PushAcknowledged {host:id.into(),digest:body["digest"].as_str().ok_or_else(||error("internal","publication digest is missing"))?.into()})).await.map_err(storage_error)?;
         if !matches!(reply,DbReply::ConfigControlled(_)) {return Err(error("internal","unexpected publication acknowledgment"));}
-        Ok(json!({"ok":true,"version":airship_protocol::VERSION,"python":null,"framework_digest":airship_engine::config::document::digest(&body["framework_sync"])?}))
+        Ok(json!({"ok":true,"version":version,"python":null,"framework_digest":airship_engine::config::document::digest(&body["framework_sync"])?}))
     }.await;
     revalidate_mutation(service, caller).await?;
     let saved = match &result {
