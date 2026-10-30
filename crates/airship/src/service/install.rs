@@ -188,3 +188,176 @@ pub fn bootstrap(home: &Path, invocation: &Invocation) -> Result<Value, ErrorRec
     }
     Ok(data)
 }
+
+pub(super) async fn uninstall(
+    service: &Service,
+    caller: &VerifiedCaller,
+    invocation: &Invocation,
+) -> DispatchResult {
+    external(caller)?;
+    if caller.restrictions().read_only {
+        return Err(error("operator_only", "read-only caller cannot uninstall"));
+    }
+    let dry_run = invocation.options.get("dry_run") == Some(&json!(true));
+    let keep_data = flag(invocation, "keep_data");
+    if let DbReply::Moves(airship_engine::moves::Reply::Active(true)) = service
+        .writer
+        .submit(DbRequest::Moves(airship_engine::moves::Request::Active))
+        .await
+        .map_err(storage_error)?
+    {
+        return Err(error(
+            "move_in_progress",
+            "resolve active moves before uninstalling",
+        ));
+    }
+    let snapshot = units::snapshot(service).await?;
+    let live = snapshot
+        .units
+        .into_iter()
+        .filter(|u| u.closed.is_none() && !["stopped", "closed"].contains(&u.phase.as_str()))
+        .collect::<Vec<_>>();
+    if !live.is_empty() && !flag(invocation, "stop_units") {
+        let mut failure = error(
+            "units_running",
+            "uninstall requires --stop-units while units exist",
+        );
+        failure.details = json!({"units":live.iter().map(|u| &u.name).collect::<Vec<_>>()});
+        return Err(failure);
+    }
+    if dry_run && !live.is_empty() {
+        return Ok((
+            json!({"dry_run":true,"keep_data":keep_data,"stop_units":live.iter().map(|u| &u.name).collect::<Vec<_>>(),"files_outside_home":install::state(&service.home).map_err(storage_error)?.map(|s| s.outside)}),
+            None,
+        ));
+    }
+    if !dry_run
+        && install::state(&service.home)
+            .map_err(storage_error)?
+            .is_some_and(|s| s.outside.iter().any(|r| r.label != "terminfo"))
+    {
+        install::manager::refuse_test_services()
+            .map_err(|e| error("invalid_value", e.to_string()))?;
+        return Err(ErrorRecord::not_implemented(
+            "registered service uninstall maintenance handoff",
+        ));
+    }
+    if !dry_run {
+        service
+            .maintenance
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+    let result = async {
+        let context = service
+            .units
+            .as_ref()
+            .ok_or_else(|| error("internal", "unit context unavailable"))?;
+        let _guard = context.gate.lock().await;
+        for unit in live {
+            let launcher = context.launcher.clone();
+            tokio::task::spawn_blocking(move || launcher.close(&unit))
+                .await
+                .map_err(|e| error("internal", e.to_string()))?
+                .map_err(storage_error)?;
+        }
+        let reply = service
+            .writer
+            .submit(DbRequest::Uninstall(install::uninstall::Request {
+                authorization: Authorization::for_caller(caller, false, None)
+                    .map_err(storage_error)?
+                    .at_policy(framework::policy(service).await?),
+                keep_data,
+                dry_run,
+            }))
+            .await
+            .map_err(storage_error)?;
+        match reply {
+            DbReply::Uninstalled(result) => {
+                let (data, plan) = result?;
+                if let Some(plan) = plan {
+                    *service
+                        .uninstall
+                        .lock()
+                        .map_err(|_| error("internal", "maintenance state unavailable"))? =
+                        Some(plan);
+                    service.stop.send_replace(true);
+                }
+                Ok((data, None))
+            }
+            _ => Err(error("internal", "unexpected uninstall reply")),
+        }
+    }
+    .await;
+    if result.is_err() {
+        service
+            .maintenance
+            .store(false, std::sync::atomic::Ordering::Release);
+    }
+    result
+}
+
+pub fn offline_uninstall(home: &Path, invocation: &Invocation) -> Result<Value, ErrorRecord> {
+    let host = Config::load(home)?.host;
+    let (own, roots) = admit_run(home, &host, &NativeProcessInspector)?;
+    let caller = identity::verify_local(
+        PeerCredentials {
+            uid: own.identity.uid,
+            gid: own.gid,
+            pid: Some(own.identity.pid),
+        },
+        &NativeProcessInspector,
+        &scope(&host, own.identity.uid, &roots),
+    )
+    .map_err(|e| error(e.code(), e.to_string()))?;
+    external(&caller)?;
+    if invocation.options.get("dry_run") == Some(&json!(true)) {
+        return install::uninstall::preview(
+            home,
+            flag(invocation, "keep_data"),
+            flag(invocation, "stop_units"),
+        )
+        .map_err(storage_error)?;
+    }
+    if flag(invocation, "stop_units") {
+        return Err(error(
+            "service_unavailable",
+            "start the foreground service to stop units before uninstalling",
+        ));
+    }
+    let paths =
+        Paths::resolve(home, own.identity.uid).map_err(|e| error("internal", e.to_string()))?;
+    let writer = Writer::open(
+        paths,
+        host,
+        Arc::new(SystemClock),
+        DecisionLimits::default(),
+    )
+    .map_err(storage_error)?;
+    let policy = match writer
+        .submit_blocking(DbRequest::Framework(
+            airship_engine::framework::jobs::Request::Policy,
+        ))
+        .map_err(storage_error)?
+    {
+        DbReply::Framework(airship_engine::framework::jobs::Reply::Policy(policy)) => policy,
+        _ => return Err(error("internal", "unexpected policy reply")),
+    };
+    let reply = writer
+        .submit_blocking(DbRequest::Uninstall(install::uninstall::Request {
+            authorization: Authorization::for_caller(&caller, false, None)
+                .map_err(storage_error)?
+                .at_policy(policy),
+            keep_data: flag(invocation, "keep_data"),
+            dry_run: invocation.options.get("dry_run") == Some(&json!(true)),
+        }))
+        .map_err(storage_error)?;
+    let (data, plan) = match reply {
+        DbReply::Uninstalled(result) => result?,
+        _ => return Err(error("internal", "unexpected uninstall reply")),
+    };
+    drop(writer);
+    if let Some(plan) = plan {
+        plan.finish().map_err(storage_error)?;
+    }
+    Ok(data)
+}

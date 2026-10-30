@@ -15,7 +15,7 @@ CREATE TABLE IF NOT EXISTS install_effects(path TEXT PRIMARY KEY,before_hash TEX
 CREATE TABLE IF NOT EXISTS install_batches(singleton INTEGER PRIMARY KEY CHECK(singleton=1),content TEXT NOT NULL,phase TEXT NOT NULL);
 ";
 
-fn source(path: &Path, uid: u32) -> storage::Result<Option<Vec<u8>>> {
+pub(super) fn source(path: &Path, uid: u32) -> storage::Result<Option<Vec<u8>>> {
     let m = match fs::symlink_metadata(path) {
         Ok(m) => m,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -48,7 +48,7 @@ fn fingerprint(bytes: &Option<Vec<u8>>) -> String {
     bytes.as_ref().map_or_else(|| "absent".into(), |b| hash(b))
 }
 
-fn parents(path: &Path, create: bool) -> storage::Result<()> {
+pub(super) fn parents(path: &Path, create: bool) -> storage::Result<()> {
     let parent = path
         .parent()
         .ok_or(storage::Error::InvalidRequest("install_path"))?;
@@ -354,6 +354,7 @@ pub(crate) fn recover(
         "UPDATE install_effects SET phase='applied',content=x'' WHERE phase='intent'",
         [],
     )?;
+    transaction.execute("DELETE FROM uninstall_maintenance", [])?;
     transaction.execute("INSERT INTO installation VALUES(1,?1) ON CONFLICT(singleton) DO UPDATE SET content=excluded.content", [&batch])?;
     transaction.execute(
         "UPDATE install_batches SET phase='applied' WHERE singleton=1",

@@ -395,6 +395,7 @@ fn list_operations(
 pub enum DbRequest {
     Providers(crate::runtimes::providers::Request),
     Install(crate::install::Request),
+    Uninstall(crate::install::uninstall::Request),
     Secrets(crate::secrets::Request),
     ConfigWrite(crate::config::write::Request),
     Moves(crate::moves::Request),
@@ -430,6 +431,12 @@ pub enum DbReply {
     Providers(
         std::result::Result<
             crate::runtimes::providers::Reply,
+            airship_protocol::public::ErrorRecord,
+        >,
+    ),
+    Uninstalled(
+        std::result::Result<
+            (serde_json::Value, Option<crate::install::uninstall::Plan>),
             airship_protocol::public::ErrorRecord,
         >,
     ),
@@ -536,6 +543,7 @@ impl RequestCharge {
             + match request {
                 DbRequest::Providers(request) => crate::runtimes::providers::bytes(request)?,
                 DbRequest::Install(request) => request.bytes()?,
+                DbRequest::Uninstall(request) => request.authorization.principal_key.len() + 1024,
                 DbRequest::Secrets(request) => crate::secrets::bytes(request)?,
                 DbRequest::Moves(request) => request.bytes()?,
                 DbRequest::Delivery(request) => request.bytes()?,
@@ -972,6 +980,7 @@ impl Database {
         transaction.execute_batch(crate::config::write::SCHEMA)?;
         transaction.execute_batch(crate::runtimes::providers::SCHEMA)?;
         transaction.execute_batch(crate::install::SCHEMA)?;
+        transaction.execute_batch(crate::install::uninstall::SCHEMA)?;
         transaction.execute_batch(crate::moves::store::SCHEMA)?;
         transaction.execute_batch(crate::framework::jobs::SCHEMA)?;
         transaction.execute_batch(crate::observations::store::SCHEMA)?;
@@ -1250,6 +1259,17 @@ impl Database {
                         subscriber.invalidate();
                     }
                 }
+                reply.send(result);
+            }
+            DbRequest::Uninstall(request) => {
+                let result = crate::install::uninstall::apply(
+                    &mut self.connection,
+                    &self.paths,
+                    &self._owner,
+                    request,
+                    self.clock.now(),
+                )
+                .map(DbReply::Uninstalled);
                 reply.send(result);
             }
             DbRequest::Install(request) => {

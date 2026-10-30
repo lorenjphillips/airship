@@ -352,7 +352,13 @@ fn install_scenario(binary: &str, home: &Path) -> io::Result<()> {
         "initialized service unavailable",
     )?;
     capture(binary, &[], &["init"])?;
-    capture(binary, &[], &["service", "stop", "--operator"])?;
+    let dry: Value = serde_json::from_slice(&capture(
+        binary,
+        &[],
+        &["uninstall", "--keep-data", "--dry-run"],
+    )?)?;
+    require(dry["data"]["dry_run"] == true, "uninstall dry run missing")?;
+    capture(binary, &[], &["uninstall", "--keep-data"])?;
     let deadline = Instant::now() + Duration::from_secs(5);
     while service.child.try_wait()?.is_none() {
         require(
@@ -361,5 +367,15 @@ fn install_scenario(binary: &str, home: &Path) -> io::Result<()> {
         )?;
         std::thread::sleep(Duration::from_millis(10));
     }
+    require(
+        home.join("config.json").is_file() && home.join("state/control.sqlite3").is_file(),
+        "keep-data lost durable state",
+    )?;
+    require(
+        !home.join("lib").exists() && !home.join("run").exists(),
+        "keep-data retained executable state",
+    )?;
+    capture(binary, &[], &["uninstall"])?;
+    require(!home.exists(), "final uninstall retained home")?;
     Ok(())
 }

@@ -600,6 +600,16 @@ Compatibility `install.json` export shape (SQLite is authoritative):
 
 ### 8.2 Uninstall
 
+Native uninstall persists maintenance intent and individual removal receipts through the service
+writer before final cleanup. Admission and periodic mutation stop during this maintenance. The
+process drains clients and jobs, closes the writer and its owner lock, then verifies the original
+home and executable-directory identities before deleting them. A retained database fences a new
+foreground service until explicit initialization clears maintenance. Unchanged terminfo entries
+are removed individually; edited entries remain. Native registered-service uninstall requires a
+manager handoff that can unregister the service without terminating the maintenance owner;
+until that handoff is available it refuses before stopping units. Retained worktree or move
+artifacts also refuse final deletion pending their preservation workflow.
+
 ```
 airship uninstall [--host ID|all] [--keep-data] [--stop-units] [--dry-run] [--json]
 ```

@@ -98,6 +98,8 @@ struct Service {
     stop: watch::Sender<bool>,
     ingress: Arc<Semaphore>,
     jobs: tokio::sync::Mutex<JoinSet<()>>,
+    maintenance: std::sync::atomic::AtomicBool,
+    uninstall: std::sync::Mutex<Option<airship_engine::install::uninstall::Plan>>,
 }
 
 pub(crate) fn admit_run(
@@ -202,6 +204,12 @@ pub async fn run(home: &Path, config: &Config, dry_run: bool) -> Result<Value, E
         max_open: decision_limit("max_open", 5)?,
         max_open_external: decision_limit("max_open_external", 20)?,
     };
+    if airship_engine::install::uninstall::pending(paths.home()).map_err(storage_error)? {
+        return Err(error(
+            "busy",
+            "uninstall maintenance is pending; finish uninstall or explicitly initialize the retained home",
+        ));
+    }
     let writer = Arc::new(
         Writer::open(
             paths.clone(),
@@ -258,6 +266,8 @@ pub async fn run(home: &Path, config: &Config, dry_run: bool) -> Result<Value, E
         generation: generation.clone(),
         ingress: Arc::new(Semaphore::new(8 * 1024 * 1024)),
         jobs: tokio::sync::Mutex::new(JoinSet::new()),
+        maintenance: std::sync::atomic::AtomicBool::new(false),
+        uninstall: std::sync::Mutex::new(None),
         stop,
     });
     let periodic_service = service.clone();
@@ -272,6 +282,12 @@ pub async fn run(home: &Path, config: &Config, dry_run: bool) -> Result<Value, E
             {
                 Left(_) => break,
                 Right(_) => {
+                    if periodic_service
+                        .maintenance
+                        .load(std::sync::atomic::Ordering::Acquire)
+                    {
+                        continue;
+                    }
                     let _ = units::reconcile(&periodic_service).await;
                     let _ = delivery::poll(&periodic_service).await;
                     if let Err(failure) = observations::poll(&periodic_service).await {
@@ -364,7 +380,15 @@ pub async fn run(home: &Path, config: &Config, dry_run: bool) -> Result<Value, E
         .iter()
         .filter(|job| job.phase != "finished")
         .count();
+    let uninstall = service
+        .uninstall
+        .lock()
+        .map_err(|_| error("internal", "maintenance state unavailable"))?
+        .take();
     drop(service);
+    if let Some(plan) = uninstall {
+        plan.finish().map_err(storage_error)?;
+    }
     Ok(
         json!({"stopped_by": stopped_by, "generation": generation, "pending_operations": pending_operations}),
     )
@@ -999,6 +1023,7 @@ async fn dispatch_secret(
     let mutation = matches!(
         invocation.command,
         CommandId::Init
+            | CommandId::Uninstall
             | CommandId::HostAdd
             | CommandId::HostSet
             | CommandId::HostRm
@@ -1034,6 +1059,16 @@ async fn dispatch_secret(
                 .arguments
                 .get("choose")
                 .is_some_and(|value| !value.is_null()));
+    if mutation
+        && service
+            .maintenance
+            .load(std::sync::atomic::Ordering::Acquire)
+    {
+        return Err(error(
+            "busy",
+            "uninstall maintenance has stopped mutation admission",
+        ));
+    }
     if mutation {
         if delegated {
             caller
@@ -1051,6 +1086,9 @@ async fn dispatch_secret(
                 )
                 .map_err(|e| error(e.code(), e.to_string()))?;
         }
+    }
+    if invocation.command == CommandId::Uninstall {
+        return install::uninstall(service, caller, invocation).await;
     }
     if invocation.command == CommandId::Init {
         return install::dispatch(service, caller, invocation).await;
@@ -1754,6 +1792,8 @@ mod tests {
             stop,
             ingress: Arc::new(Semaphore::new(1024)),
             jobs: tokio::sync::Mutex::new(JoinSet::new()),
+            maintenance: std::sync::atomic::AtomicBool::new(false),
+            uninstall: std::sync::Mutex::new(None),
         };
         let cursor_before = runtime
             .block_on(service.status())

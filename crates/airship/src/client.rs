@@ -488,6 +488,13 @@ pub fn run(
         }
         return service::install::bootstrap(home, &invocation);
     }
+    if invocation.command == CommandId::Uninstall {
+        let runtime = runtime()?;
+        if runtime.block_on(connect(home)).is_ok() {
+            return runtime.block_on(request(home, invocation));
+        }
+        return service::install::offline_uninstall(home, &invocation);
+    }
     let runtime = runtime()?;
     match invocation.command {
         CommandId::ServiceRun => runtime.block_on(service::run(

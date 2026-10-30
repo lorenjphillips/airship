@@ -188,3 +188,74 @@ fn terminfo_preserves_unowned_and_edited_entries() -> TestResult {
     assert_eq!(fs::read(path)?, b"edited");
     Ok(())
 }
+
+fn remove(
+    writer: &Writer,
+    keep_data: bool,
+    dry_run: bool,
+) -> Result<(Value, Option<uninstall::Plan>), Box<dyn std::error::Error>> {
+    match writer.submit_blocking(DbRequest::Uninstall(uninstall::Request {
+        authorization: Authorization {
+            principal_key: "external:fixture".into(),
+            asker_key: "fixture".into(),
+            policy_revision: 0,
+            inspect: InspectionScope::External,
+        },
+        keep_data,
+        dry_run,
+    }))? {
+        DbReply::Uninstalled(result) => result.map_err(|e| e.message.into()),
+        _ => Err("unexpected uninstall reply".into()),
+    }
+}
+#[test]
+fn uninstall_keeps_data_and_edited_outside_files() -> TestResult {
+    let fixture = Fixture::new()?;
+    let writer = fixture.writer()?;
+    let mut request = fixture.request();
+    request.terminfo.push(Resource {
+        path: "x/xterm-ghostty".into(),
+        bytes: b"compiled".to_vec(),
+        executable: false,
+    });
+    apply(&writer, request)?;
+    let outside = fixture.root.join(".terminfo/x/xterm-ghostty");
+    fs::write(&outside, b"edited")?;
+    assert!(remove(&writer, true, true)?.1.is_none());
+    assert!(!uninstall::pending(fixture.paths.home())?);
+    let (data, plan) = remove(&writer, true, false)?;
+    assert_eq!(data["kept"], json!([outside]));
+    assert!(uninstall::pending(fixture.paths.home())?);
+    drop(writer);
+    plan.ok_or("missing cleanup plan")?.finish()?;
+    assert!(fixture.paths.database().is_file());
+    assert!(fixture.paths.home().join("config.json").is_file());
+    assert!(!fixture.paths.home().join("lib").exists());
+    assert!(!fixture.paths.home().join("run").exists());
+    assert_eq!(fs::read(outside)?, b"edited");
+    Ok(())
+}
+#[test]
+fn uninstall_removes_only_tracked_terminal_file_and_checks_directory_identity() -> TestResult {
+    let fixture = Fixture::new()?;
+    let writer = fixture.writer()?;
+    let mut request = fixture.request();
+    request.terminfo.push(Resource {
+        path: "x/xterm-ghostty".into(),
+        bytes: b"compiled".to_vec(),
+        executable: false,
+    });
+    apply(&writer, request)?;
+    let unrelated = fixture.root.join(".terminfo/x/unrelated");
+    fs::write(&unrelated, b"retained")?;
+    let (_, plan) = remove(&writer, false, false)?;
+    drop(writer);
+    let run = fixture.paths.home().join("run");
+    fs::rename(&run, fixture.paths.home().join("old-run"))?;
+    fs::create_dir(&run)?;
+    assert!(plan.ok_or("missing cleanup plan")?.finish().is_err());
+    assert!(fixture.paths.database().is_file());
+    assert!(!fixture.root.join(".terminfo/x/xterm-ghostty").exists());
+    assert_eq!(fs::read(unrelated)?, b"retained");
+    Ok(())
+}

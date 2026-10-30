@@ -1,6 +1,7 @@
 pub mod manager;
 mod publish;
 pub mod terminfo;
+pub mod uninstall;
 
 use crate::{
     config::{
