@@ -401,6 +401,7 @@ pub enum DbRequest {
     Secrets(crate::secrets::Request),
     ConfigWrite(crate::config::write::Request),
     ConfigControl(crate::config::control::Request),
+    HostApply(crate::config::host_apply::Request),
     Moves(crate::moves::Request),
     Delivery(crate::delivery::Request),
     Transport(crate::transport::inventory::Request),
@@ -450,6 +451,7 @@ pub enum DbReply {
     Installed(std::result::Result<serde_json::Value, airship_protocol::public::ErrorRecord>),
     Secrets(serde_json::Value),
     ConfigControlled(serde_json::Value),
+    HostApplied(std::result::Result<serde_json::Value, airship_protocol::public::ErrorRecord>),
     ConfigWritten(std::result::Result<serde_json::Value, airship_protocol::public::ErrorRecord>),
     Moves(crate::moves::Reply),
     Delivery(crate::delivery::Reply),
@@ -561,6 +563,7 @@ impl RequestCharge {
                 DbRequest::Framework(request) => request.bytes()?,
                 DbRequest::ConfigWrite(request) => crate::config::write::bytes(request)?,
                 DbRequest::ConfigControl(request) => request.bytes(),
+                DbRequest::HostApply(request) => request.bytes()?,
                 DbRequest::Units(request) => request.bytes()?,
                 DbRequest::Observations(request) => request.bytes()?,
                 DbRequest::CreateDecision(request) | DbRequest::ValidateDecision(request) => {
@@ -989,6 +992,7 @@ impl Database {
         transaction.execute_batch(crate::units::store::SCHEMA)?;
         transaction.execute_batch(crate::units::move_hooks::SCHEMA)?;
         transaction.execute_batch(crate::config::write::SCHEMA)?;
+        transaction.execute_batch(crate::config::host_apply::SCHEMA)?;
         transaction.execute_batch(crate::config::permissions::SCHEMA)?;
         transaction.execute_batch(crate::config::identity::SCHEMA)?;
         transaction.execute_batch(crate::runtimes::providers::SCHEMA)?;
@@ -1044,6 +1048,7 @@ impl Database {
         paths.prepare_database()?;
         crate::config::write::recover(&mut connection, &paths, &owner, clock.now())?;
         crate::install::recover(&mut connection, &paths, &owner, clock.now())?;
+        crate::config::host_apply::recover(&mut connection, &paths, &owner, clock.now())?;
         let readers = vec![Reader::open(&paths)?, Reader::open(&paths)?];
         let watchdog = Watchdog::new(
             readers
@@ -1329,6 +1334,17 @@ impl Database {
                 for subscriber in self.subscribers.iter().filter_map(Weak::upgrade) {
                     subscriber.invalidate();
                 }
+                reply.send(result);
+            }
+            DbRequest::HostApply(request) => {
+                let result = crate::config::host_apply::apply(
+                    &mut self.connection,
+                    &self.paths,
+                    &self._owner,
+                    request,
+                    self.clock.now(),
+                )
+                .map(DbReply::HostApplied);
                 reply.send(result);
             }
             DbRequest::ConfigControl(request) => {

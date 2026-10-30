@@ -21,6 +21,11 @@ pub enum Request {
         delivered: bool,
     },
     PendingPush,
+    RetryPush,
+    PushAttempt {
+        host: String,
+        digest: String,
+    },
     PushAcknowledged {
         host: String,
         digest: String,
@@ -34,7 +39,9 @@ impl Request {
             Self::NotificationFinished {
                 operation, host, ..
             } => operation.len() + host.len(),
-            Self::PushAcknowledged { host, digest } => host.len() + digest.len(),
+            Self::PushAcknowledged { host, digest } | Self::PushAttempt { host, digest } => {
+                host.len() + digest.len()
+            }
             _ => 0,
         }
     }
@@ -114,9 +121,18 @@ pub(crate) fn apply(
             connection.execute("UPDATE permission_notifications SET phase=?3 WHERE operation=?1 AND host=?2 AND phase='unknown'", params![operation,host,if delivered {"delivered"} else {"unknown"}])?;
             Ok(Value::Null)
         }
-        Request::PendingPush => {
-            let rows = connection.prepare("SELECT p.host,p.digest,h.content FROM config_host_push p JOIN config_host_publications h ON h.host=p.host AND h.digest=p.digest JOIN config_publications c ON c.operation=h.operation WHERE p.stale=1 AND h.local=0 AND h.content!='' ORDER BY p.host LIMIT 64")?.query_map([], |r| Ok(json!({"host":r.get::<_,String>(0)?,"digest":r.get::<_,String>(1)?,"body":r.get::<_,String>(2)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
-            Ok(json!(rows))
+        Request::PushAttempt { host, digest } => {
+            connection.execute("INSERT INTO config_push_retry VALUES(?1,?2,?3+30,1) ON CONFLICT(host) DO UPDATE SET digest=excluded.digest,next_attempt=?3+min(300,30*(attempts+1)),attempts=min(10,attempts+1)",params![host,digest,db(now)?])?;
+            Ok(Value::Null)
+        }
+        request @ (Request::PendingPush | Request::RetryPush) => {
+            let retry = matches!(request, Request::RetryPush);
+            let rows = connection.prepare("SELECT p.host,p.digest,h.content FROM config_host_push p JOIN config_host_publications h ON h.host=p.host AND h.digest=p.digest JOIN config_publications c ON c.operation=h.operation WHERE p.stale=1 AND h.local=0 AND h.content!='' AND c.phase='applied' AND (?1=0 OR NOT EXISTS(SELECT 1 FROM config_push_retry r WHERE r.host=p.host AND r.digest=p.digest AND r.next_attempt>?2)) AND h.rowid=(SELECT max(rowid) FROM config_host_publications WHERE host=p.host AND digest=p.digest) ORDER BY COALESCE((SELECT next_attempt FROM config_push_retry WHERE host=p.host),0),p.host LIMIT 64")?.query_map(params![retry,db(now)?], |r| Ok(json!({"host":r.get::<_,String>(0)?,"digest":r.get::<_,String>(1)?,"body":r.get::<_,String>(2)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            let rows = json!(rows);
+            if serde_json::to_vec(&rows)?.len() > 4 * 1024 * 1024 {
+                return Err(storage::Error::StoreBusy);
+            }
+            Ok(rows)
         }
         Request::PushAcknowledged { host, digest } => {
             let transaction =
@@ -126,6 +142,11 @@ pub(crate) fn apply(
                 params![host, digest, db(now)?],
             )?;
             transaction.execute("INSERT INTO events(transaction_id,kind,entity_id,revision,visibility,payload,created_at) VALUES(?1,'config.host_pushed',?2,1,'public',?3,?4)", params![random_hex(16)?,host,json!({"digest":digest}).to_string(),db(now)?])?;
+            transaction.execute(
+                "DELETE FROM config_push_retry WHERE host=?1 AND digest=?2",
+                params![host, digest],
+            )?;
+            transaction.execute("UPDATE config_host_publications SET content='' WHERE host=?1 AND digest=?2 AND EXISTS(SELECT 1 FROM config_host_push WHERE host=?1 AND digest=?2 AND stale=0)", params![host,digest])?;
             transaction.commit()?;
             Ok(Value::Null)
         }

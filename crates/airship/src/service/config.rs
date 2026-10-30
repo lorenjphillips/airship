@@ -6,7 +6,7 @@ use airship_engine::{
 
 pub async fn dispatch(
     service: &Service,
-    caller: &VerifiedCaller,
+    caller: &mut VerifiedCaller,
     invocation: &Invocation,
     key: Option<airship_protocol::ipc::RequestKey>,
 ) -> DispatchResult {
@@ -26,6 +26,29 @@ pub async fn dispatch(
         .get("host")
         .and_then(Value::as_str)
         .map(String::from);
+    if invocation.command == CommandId::HostRm
+        && !flag(invocation, "force")
+        && !flag(invocation, "uninstall")
+    {
+        let id = text(invocation, "id");
+        if id == service.host {
+            return Err(error("invalid_value", "cannot remove the controller"));
+        }
+        let query = Invocation {
+            command: CommandId::Ls,
+            arguments: Default::default(),
+            options: Default::default(),
+        };
+        let data = remote(service, caller, query, id, None).await?;
+        let live = data["units"]
+            .as_array()
+            .ok_or_else(|| error("unreachable", "remote unit snapshot is incomplete"))?;
+        if !live.is_empty() {
+            let mut failure = error("host_has_units", "host still has managed units");
+            failure.details = json!({"host":id,"units":live});
+            return Err(failure);
+        }
+    }
     let action = match invocation.command {
         CommandId::ConfigSet | CommandId::ConfigUnset => {
             let value = (invocation.command == CommandId::ConfigSet).then(|| {
@@ -103,9 +126,8 @@ pub async fn dispatch(
                 action: match invocation.command {
                     CommandId::HostAdd => HostAction::Add,
                     CommandId::HostSet => HostAction::Set,
-                    _ => HostAction::Remove {
-                        force: flag(invocation, "force"),
-                    },
+                    _ if !flag(invocation, "force") => HostAction::RemoveChecked,
+                    _ => HostAction::Remove { force: true },
                 },
             }
         }
@@ -136,8 +158,25 @@ pub async fn dispatch(
             };
             if renamed {
                 service.stop.send_replace(true);
+                return Ok((result?, None));
             }
-            Ok((result?, None))
+            if invocation.options.get("dry_run") == Some(&json!(true)) {
+                return Ok((result?, None));
+            }
+            let mut data = match result {
+                Ok(data) => data,
+                Err(failure) if failure.code == "partial" => failure.details,
+                Err(failure) => return Err(failure),
+            };
+            let (pushed, stale) = push_pending(service, caller, false).await?;
+            data["remote_pushed"] = json!(pushed);
+            data["stale"] = json!(stale);
+            if !stale.is_empty() {
+                let mut failure = error("partial", "configuration saved; some hosts remain stale");
+                failure.details = data;
+                return Err(failure);
+            }
+            Ok((data, None))
         }
         _ => Err(error("internal", "unexpected configuration writer reply")),
     }
@@ -145,7 +184,7 @@ pub async fn dispatch(
 
 async fn permission(
     service: &Service,
-    caller: &VerifiedCaller,
+    caller: &mut VerifiedCaller,
     invocation: &Invocation,
     key: airship_protocol::ipc::RequestKey,
     mode: &str,
@@ -182,14 +221,26 @@ async fn permission(
         .map_err(storage_error)?;
     match reply {
         DbReply::ConfigWritten(result) => {
-            let renamed = match &result {
-                Ok(data) => !data["controller_renamed"].is_null(),
-                Err(e) => !e.details["controller_renamed"].is_null(),
-            };
-            if renamed {
-                service.stop.send_replace(true);
+            if invocation.options.get("dry_run") == Some(&json!(true)) {
+                return Ok((result?, None));
             }
-            Ok((result?, None))
+            let mut data = match result {
+                Ok(data) => data,
+                Err(failure) if failure.code == "partial" => failure.details,
+                Err(failure) => return Err(failure),
+            };
+            let (pushed, stale) = push_pending(service, caller, false).await?;
+            data["remote_pushed"] = json!(pushed);
+            data["stale"] = json!(stale);
+            if !stale.is_empty() {
+                let mut failure = error(
+                    "partial",
+                    "permission change saved; some hosts remain stale",
+                );
+                failure.details = data;
+                return Err(failure);
+            }
+            Ok((data, None))
         }
         _ => Err(error("internal", "unexpected permission reply")),
     }
@@ -330,5 +381,195 @@ pub(super) async fn tags(service: &Service) -> Result<(), ErrorRecord> {
             .await?;
         }
     }
+    Ok(())
+}
+
+async fn remote(
+    service: &Service,
+    caller: &mut VerifiedCaller,
+    invocation: Invocation,
+    host: &str,
+    body: Option<String>,
+) -> Result<Value, ErrorRecord> {
+    let key = RequestKey::generate(SystemClock.now()).map_err(storage_error)?;
+    let (accepted, mut notices) = tokio::sync::mpsc::channel(8);
+    let forwarded = bridge::forward(
+        service,
+        caller,
+        invocation,
+        airship_protocol::ipc::RequestKey {
+            random: key.random,
+            issued_at: key.issued_at,
+        },
+        host,
+        body,
+        accepted,
+    );
+    let mut forwarded = Box::pin(forwarded);
+    loop {
+        match race(forwarded.as_mut(), notices.recv()).await {
+            Left(result) => {
+                return match result? {
+                    Message::Reply { envelope, .. } if envelope.ok => Ok(envelope.data),
+                    Message::Reply { envelope, .. } => Err(envelope.error.unwrap_or_else(|| {
+                        error("unreachable", "remote request failed without details")
+                    })),
+                    _ => Err(error("unreachable", "remote request did not complete")),
+                };
+            }
+            Right(Some((_, delivered))) => {
+                let _ = delivered.send(());
+            }
+            Right(None) => {
+                return match forwarded.await? {
+                    Message::Reply { envelope, .. } if envelope.ok => Ok(envelope.data),
+                    Message::Reply { envelope, .. } => Err(envelope
+                        .error
+                        .unwrap_or_else(|| error("unreachable", "remote request failed"))),
+                    _ => Err(error("unreachable", "remote request did not complete")),
+                };
+            }
+        }
+    }
+}
+async fn push_pending(
+    service: &Service,
+    caller: &mut VerifiedCaller,
+    retry: bool,
+) -> Result<(Vec<String>, Vec<String>), ErrorRecord> {
+    let rows = control(
+        service,
+        if retry {
+            airship_engine::config::control::Request::RetryPush
+        } else {
+            airship_engine::config::control::Request::PendingPush
+        },
+    )
+    .await?;
+    let mut pushed = Vec::new();
+    let mut stale = Vec::new();
+    for row in rows
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(if retry { 1 } else { 64 })
+    {
+        let host = row["host"]
+            .as_str()
+            .ok_or_else(|| error("internal", "pending push host missing"))?;
+        let digest = row["digest"]
+            .as_str()
+            .ok_or_else(|| error("internal", "pending push digest missing"))?;
+        control(
+            service,
+            airship_engine::config::control::Request::PushAttempt {
+                host: host.into(),
+                digest: digest.into(),
+            },
+        )
+        .await?;
+        let invocation = Invocation {
+            command: CommandId::InternalHostApply,
+            arguments: Default::default(),
+            options: Default::default(),
+        };
+        let result = remote(
+            service,
+            caller,
+            invocation,
+            host,
+            row["body"].as_str().map(String::from),
+        )
+        .await;
+        if result.is_ok_and(|data| data["digest"] == digest) {
+            control(
+                service,
+                airship_engine::config::control::Request::PushAcknowledged {
+                    host: host.into(),
+                    digest: digest.into(),
+                },
+            )
+            .await?;
+            pushed.push(host.into());
+        } else {
+            stale.push(host.into());
+        }
+    }
+    Ok((pushed, stale))
+}
+pub(super) async fn apply_host(
+    service: &Service,
+    caller: &VerifiedCaller,
+    invocation: &Invocation,
+    key: Option<airship_protocol::ipc::RequestKey>,
+    body: Option<&str>,
+) -> DispatchResult {
+    external(caller)?;
+    if caller.restrictions().read_only {
+        return Err(error(
+            "operator_only",
+            "read-only caller cannot apply host configuration",
+        ));
+    }
+    let airship_engine::identity::VerificationEvidence::Delegated(evidence) =
+        caller.verification_evidence()
+    else {
+        return Err(error(
+            "delegation_invalid",
+            "host apply requires authenticated controller delegation",
+        ));
+    };
+    let binding = evidence.binding();
+    if binding.destination.identity.host != service.host {
+        return Err(error("delegation_invalid", "delegated target mismatch"));
+    }
+    let key = key.ok_or_else(|| error("bad_args", "host apply requires a request key"))?;
+    let reply = service
+        .writer
+        .submit(DbRequest::HostApply(
+            airship_engine::config::host_apply::Request {
+                authorization: Authorization::for_caller(caller, false, None)
+                    .map_err(storage_error)?
+                    .at_policy(framework::policy(service).await?),
+                generation: service.generation.clone(),
+                source: binding.origin.identity.host.clone(),
+                source_generation: binding.origin.generation.clone(),
+                key: RequestKey {
+                    random: key.random,
+                    issued_at: key.issued_at,
+                },
+                body: body
+                    .ok_or_else(|| error("bad_args", "delegated host document is missing"))?
+                    .into(),
+                dry_run: invocation.options.get("dry_run") == Some(&json!(true)),
+            },
+        ))
+        .await
+        .map_err(storage_error)?;
+    match reply {
+        DbReply::HostApplied(result) => Ok((result?, None)),
+        _ => Err(error("internal", "unexpected host apply reply")),
+    }
+}
+pub(super) async fn retry(service: &Service) -> Result<(), ErrorRecord> {
+    if std::env::var("AIRSHIP_TEST_NO_SERVICES").as_deref() == Ok("1") {
+        return Ok(());
+    }
+    let own = NativeProcessInspector
+        .inspect(std::process::id())
+        .map_err(|e| error("caller_unverified", e.to_string()))?;
+    let roots = service.current_roots().await?;
+    let mut caller = identity::verify_local(
+        identity::PeerCredentials {
+            uid: own.identity.uid,
+            gid: own.gid,
+            pid: Some(own.identity.pid),
+        },
+        &NativeProcessInspector,
+        &scope(&service.host, service.uid, &roots),
+    )
+    .map_err(|e| error(e.code(), e.to_string()))?;
+    external(&caller)?;
+    push_pending(service, &mut caller, true).await?;
     Ok(())
 }

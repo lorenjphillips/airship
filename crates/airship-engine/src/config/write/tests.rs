@@ -568,3 +568,61 @@ fn permission_dry_run_and_notification_attempt_are_durable() -> TestResult {
     assert!(notice.is_null());
     Ok(())
 }
+
+#[test]
+fn remote_publications_remain_retryable_until_exact_digest_acknowledgement() -> TestResult {
+    let fixture = Fixture::new()?;
+    fs::write(
+        fixture.paths.home().join("config.json"),
+        br#"{"self":"local","hosts":{"local":{},"box-b":{"ssh":"fixture-worker"}}}"#,
+    )?;
+    let writer = fixture.writer()?;
+    let mut request = fixture.request(&writer, None)?;
+    request.action = Action::Push {
+        host: Some("box-b".into()),
+    };
+    let DbReply::ConfigWritten(result) = writer.submit_blocking(DbRequest::ConfigWrite(request))?
+    else {
+        return Err("writer reply".into());
+    };
+    assert_eq!(result.err().map(|e| e.code), Some("partial".into()));
+    let DbReply::ConfigControlled(rows) = writer.submit_blocking(DbRequest::ConfigControl(
+        super::super::control::Request::PendingPush,
+    ))?
+    else {
+        return Err("pending reply".into());
+    };
+    let row = rows
+        .as_array()
+        .and_then(|r| r.first())
+        .ok_or("pending push missing")?;
+    let body: Value = serde_json::from_str(row["body"].as_str().ok_or("body missing")?)?;
+    assert!(body["publication"]["revision"].as_u64().is_some());
+    writer.submit_blocking(DbRequest::ConfigControl(
+        super::super::control::Request::PushAcknowledged {
+            host: "box-b".into(),
+            digest: "wrong".into(),
+        },
+    ))?;
+    let DbReply::ConfigControlled(rows) = writer.submit_blocking(DbRequest::ConfigControl(
+        super::super::control::Request::PendingPush,
+    ))?
+    else {
+        return Err("pending reply".into());
+    };
+    assert_eq!(rows.as_array().ok_or("pending array")?.len(), 1);
+    writer.submit_blocking(DbRequest::ConfigControl(
+        super::super::control::Request::PushAcknowledged {
+            host: "box-b".into(),
+            digest: body["digest"].as_str().ok_or("digest missing")?.into(),
+        },
+    ))?;
+    let DbReply::ConfigControlled(rows) = writer.submit_blocking(DbRequest::ConfigControl(
+        super::super::control::Request::PendingPush,
+    ))?
+    else {
+        return Err("pending reply".into());
+    };
+    assert_eq!(rows, json!([]));
+    Ok(())
+}

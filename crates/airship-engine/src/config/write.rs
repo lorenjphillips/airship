@@ -27,6 +27,7 @@ pub enum HostAction {
     Add,
     Set,
     Remove { force: bool },
+    RemoveChecked,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -73,6 +74,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS config_publication_pending ON config_publicati
 CREATE TABLE IF NOT EXISTS config_host_publications(operation TEXT NOT NULL REFERENCES operations(id) ON DELETE CASCADE,host TEXT NOT NULL,before_hash TEXT NOT NULL,content TEXT NOT NULL,digest TEXT NOT NULL,local INTEGER NOT NULL,PRIMARY KEY(operation,host));
 CREATE TABLE IF NOT EXISTS config_host_push(host TEXT PRIMARY KEY,digest TEXT NOT NULL,pushed_at INTEGER,stale INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS config_permission_intents(operation TEXT PRIMARY KEY REFERENCES operations(id),content TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS config_push_retry(host TEXT PRIMARY KEY,digest TEXT NOT NULL,next_attempt INTEGER NOT NULL,attempts INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS config_saved(singleton INTEGER PRIMARY KEY CHECK(singleton=1),revision INTEGER NOT NULL,content TEXT NOT NULL,digest TEXT NOT NULL);
 ";
 
@@ -87,7 +89,7 @@ pub(crate) fn bytes(request: &Request) -> storage::Result<usize> {
     Ok(bytes)
 }
 
-fn source(path: &Path) -> storage::Result<Option<Vec<u8>>> {
+pub(super) fn source(path: &Path) -> storage::Result<Option<Vec<u8>>> {
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -116,7 +118,7 @@ fn source(path: &Path) -> storage::Result<Option<Vec<u8>>> {
     Ok(Some(bytes))
 }
 
-fn source_hash(bytes: &Option<Vec<u8>>) -> String {
+pub(super) fn source_hash(bytes: &Option<Vec<u8>>) -> String {
     bytes
         .as_ref()
         .map_or_else(|| "absent".into(), |bytes| hash(bytes))
@@ -132,7 +134,7 @@ fn publish(
     publish_file(paths, owner, "config.json", operation, before, content)
 }
 
-fn publish_file(
+pub(super) fn publish_file(
     paths: &Paths,
     owner: &OwnerLock,
     name: &str,
@@ -333,10 +335,12 @@ fn prepare(
                 HostAction::Add if exists => {
                     return Err(document::error("already_exists", "host already exists"));
                 }
-                HostAction::Set | HostAction::Remove { .. } if !exists => {
+                HostAction::Set | HostAction::Remove { .. } | HostAction::RemoveChecked
+                    if !exists =>
+                {
                     return Err(document::error("host_not_found", "unknown inventory host"));
                 }
-                HostAction::Remove { .. } if id == &identity => {
+                HostAction::Remove { .. } | HostAction::RemoveChecked if id == &identity => {
                     return Err(document::error(
                         "invalid_value",
                         "cannot remove the controller",
@@ -347,7 +351,7 @@ fn prepare(
                         "remote live-unit enumeration before host removal",
                     ));
                 }
-                HostAction::Remove { .. } => {
+                HostAction::Remove { .. } | HostAction::RemoveChecked => {
                     if let Some(hosts) = document.raw["hosts"].as_object_mut() {
                         hosts.remove(id);
                     }
@@ -385,9 +389,6 @@ fn prepare(
         .filter(|(id, _)| selected.is_none_or(|host| host == id.as_str()))
     {
         let local = id == current_host;
-        if !local && matches!(action, Action::Push { .. }) {
-            return Err(ErrorRecord::not_implemented("remote config push"));
-        }
         let host_document = document.host_document(id, now, &operator, paths.home())?;
         let old_mode = super::permissions::Mode::parse(
             applied["hosts"][id]["permissions"]["mode"]
@@ -494,7 +495,7 @@ pub(crate) fn apply(
         Action::Host { action, .. } => match action {
             HostAction::Add => "host add",
             HostAction::Set => "host set",
-            HostAction::Remove { .. } => "host rm",
+            HostAction::Remove { .. } | HostAction::RemoveChecked => "host rm",
         },
     };
     let payload_hash = hash(payload.as_bytes());
@@ -601,7 +602,7 @@ pub(crate) fn apply(
         if pending {
             return Err(storage::Error::StoreBusy);
         }
-        let prepared = prepared.ok_or(storage::Error::RevisionChanged)?;
+        let mut prepared = prepared.ok_or(storage::Error::RevisionChanged)?;
         if !prepared.transitions.is_empty()
             && !matches!(
                 request.authorization.inspect,
@@ -622,7 +623,19 @@ pub(crate) fn apply(
                 json!({"dry_run":true,"config":raw,"hosts":prepared.hosts.iter().map(|host| &host.0).collect::<Vec<_>>(),"permissions":prepared.transitions}),
             ));
         }
+        let source_revision: u64 = transaction.query_row(
+            "SELECT COALESCE((SELECT revision FROM config_saved WHERE singleton=1),0)+1",
+            [],
+            |r| unsigned(r, 0),
+        )?;
         let operation = format!("op-{}", random_hex(16)?);
+        for (id, _, body, _, local) in &mut prepared.hosts {
+            if !*local {
+                let mut raw: Value = serde_json::from_str(body)?;
+                raw["publication"] = json!({"generation":generation,"revision":source_revision,"operation":operation,"permission":prepared.transitions.iter().find(|change| change.host==*id)});
+                *body = serde_json::to_string_pretty(&raw)?;
+            }
+        }
         transaction.execute("INSERT INTO operations(generation,id,request_key,issued_at,principal_key,payload_hash,payload,kind,phase,outcome,revision,created_at,updated_at,policy_revision) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,'publishing','unknown',1,?9,?9,?10)", params![generation,operation,request.key.random,db(request.key.issued_at)?,request.authorization.principal_key,payload_hash,payload,command,db(now)?,db(policy)?])?;
         if let Some((old, new)) = &prepared.migration {
             transaction.execute(
@@ -652,6 +665,10 @@ pub(crate) fn apply(
             ],
         )?;
         for (id, before, content, digest, local) in prepared.hosts {
+            transaction.execute(
+                "UPDATE config_host_publications SET content='' WHERE host=?1 AND digest<>?2",
+                params![id, digest],
+            )?;
             transaction.execute(
                 "INSERT INTO config_host_publications VALUES(?1,?2,?3,?4,?5,?6)",
                 params![operation, id, before, content, digest, local],
@@ -738,7 +755,7 @@ pub(crate) fn apply(
         }
     }
     if let Action::Host {
-        action: HostAction::Remove { .. },
+        action: HostAction::Remove { .. } | HostAction::RemoveChecked,
         id,
         ..
     } = &request.action
@@ -774,7 +791,7 @@ pub(crate) fn apply(
         [&operation],
     )?;
     transaction.execute(
-        "UPDATE config_host_publications SET content='' WHERE operation=?1",
+        "UPDATE config_host_publications SET content='' WHERE operation=?1 AND local=1",
         [&operation],
     )?;
     transaction.execute("UPDATE operations SET phase='succeeded',outcome='succeeded',revision=2,result=?2,updated_at=?3 WHERE id=?1", params![operation,serde_json::to_string(&json!({"command":command,"result":result}))?,db(now)?])?;

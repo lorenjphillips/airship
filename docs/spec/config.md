@@ -277,6 +277,16 @@ A local target is applied by its service through the same validated operation in
 
 <a id="6-permission-modes-and-unattended"></a>
 
+Native delegated publication carries additive `publication` metadata with the authenticated
+controller generation, monotonically increasing configuration revision and permission apply
+intent. The existing host document digest still covers host, inventory and settings. The
+bounded delegated body is authenticated with the invocation. Workers verify the enrolled
+controller, destination identity, generation, version, digest and revision before admitting a
+recoverable host-file intent. Older conflicting revisions refuse. Matching digests acknowledge
+without repeating policy or notification effects. Controllers clear stale state only for the
+acknowledged current digest. Pending publication bytes and bounded retry backoff survive service
+restart; retries process one eligible host at a time outside observation work.
+
 ## 6. Permission modes and Full Access
 
 ### 6.1 Modes

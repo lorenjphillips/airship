@@ -99,6 +99,7 @@ struct Service {
     ingress: Arc<Semaphore>,
     jobs: tokio::sync::Mutex<JoinSet<()>>,
     maintenance: std::sync::atomic::AtomicBool,
+    config_retry: std::sync::atomic::AtomicBool,
     uninstall: std::sync::Mutex<Option<airship_engine::install::uninstall::Plan>>,
 }
 
@@ -267,6 +268,7 @@ pub async fn run(home: &Path, config: &Config, dry_run: bool) -> Result<Value, E
         ingress: Arc::new(Semaphore::new(8 * 1024 * 1024)),
         jobs: tokio::sync::Mutex::new(JoinSet::new()),
         maintenance: std::sync::atomic::AtomicBool::new(false),
+        config_retry: std::sync::atomic::AtomicBool::new(false),
         uninstall: std::sync::Mutex::new(None),
         stop,
     });
@@ -293,6 +295,18 @@ pub async fn run(home: &Path, config: &Config, dry_run: bool) -> Result<Value, E
                     let _ = delivery::poll(&periodic_service).await;
                     let _ = config::notify(&periodic_service).await;
                     let _ = config::tags(&periodic_service).await;
+                    if !periodic_service
+                        .config_retry
+                        .swap(true, std::sync::atomic::Ordering::AcqRel)
+                    {
+                        let worker = periodic_service.clone();
+                        periodic_service.jobs.lock().await.spawn(async move {
+                            let _ = config::retry(&worker).await;
+                            worker
+                                .config_retry
+                                .store(false, std::sync::atomic::Ordering::Release);
+                        });
+                    }
                     if let Err(failure) = observations::poll(&periodic_service).await {
                         crate::redacted::record(
                             crate::redacted::RuntimeFailure::Observation,
@@ -1092,6 +1106,7 @@ async fn dispatch_secret(
     let mutation = matches!(
         invocation.command,
         CommandId::Init
+            | CommandId::InternalHostApply
             | CommandId::Uninstall
             | CommandId::HostAdd
             | CommandId::HostSet
@@ -1159,6 +1174,9 @@ async fn dispatch_secret(
                 )
                 .map_err(|e| error(e.code(), e.to_string()))?;
         }
+    }
+    if invocation.command == CommandId::InternalHostApply {
+        return config::apply_host(service, caller, invocation, key, input).await;
     }
     if invocation.command == CommandId::Uninstall {
         return install::uninstall(service, caller, invocation).await;
@@ -1896,6 +1914,7 @@ mod tests {
             ingress: Arc::new(Semaphore::new(1024)),
             jobs: tokio::sync::Mutex::new(JoinSet::new()),
             maintenance: std::sync::atomic::AtomicBool::new(false),
+            config_retry: std::sync::atomic::AtomicBool::new(false),
             uninstall: std::sync::Mutex::new(None),
         };
         let cursor_before = runtime
