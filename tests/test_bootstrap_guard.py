@@ -143,6 +143,25 @@ class SnapshotScope(unittest.TestCase):
 
 
 class NativeCommandGuard(unittest.TestCase):
+    def test_capture_start_line_is_not_a_socket_override(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {**os.environ, "TMUX_TMPDIR": tmp}
+            bootstrap._audit("subprocess.Popen", ("tmux", ["tmux", "-L", "probe", "capture-pane", "-S", "-2"], None, env))
+            # Ambiguous global selectors must not hide a protected socket.
+            protected = str(bootstrap.PROTECTED[0] / "socket")
+            with self.assertRaises(AssertionError):
+                bootstrap._audit("subprocess.Popen", ("tmux", ["tmux", "-S", protected, "-L", "probe", "capture-pane", "-S", "-2"], None, env))
+
+    def test_child_guard_accepts_capture_line_flag(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = Path(tmp) / "tmux"
+            fake.write_text("#!/bin/sh\nexit 0\n")
+            fake.chmod(0o700)
+            code = "import subprocess,sys; subprocess.run([sys.argv[1], '-L', 'probe', 'capture-pane', '-S', '-2'], check=True)"
+            result = subprocess.run([sys.executable, "-c", code, str(fake)], stdin=subprocess.DEVNULL,
+                                    capture_output=True, text=True, timeout=5)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_fd_relative_mutations_use_the_directory_instead_of_cwd(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()

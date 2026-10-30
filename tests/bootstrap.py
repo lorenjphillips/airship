@@ -181,12 +181,24 @@ def guard(event, args):
                 raise FileNotFoundError("tests require simulated services, notifications and power probes")
         if name == "tmux" and "-V" not in args[1]:
             argv, env = args[1], args[3] if args[3] is not None else os.environ
-            if "-S" in argv:
-                socket = pathlib.Path(argv[argv.index("-S") + 1]).resolve()
-            elif "-L" in argv:
-                socket = (pathlib.Path(env.get("TMUX_TMPDIR") or "/tmp") / ("tmux-" + str(os.getuid())) / argv[argv.index("-L") + 1]).resolve()
-            else:
-                raise AssertionError("child must select an explicit disposable tmux socket")
+            # Socket selectors are global options. capture-pane's -S is a line index.
+            selectors = []
+            i = 1
+            while i < len(argv) and str(argv[i]).startswith("-"):
+                flag = argv[i]
+                if flag in ("-L", "-S", "-f", "-c", "-T"):
+                    if i + 1 >= len(argv):
+                        raise AssertionError("missing tmux option value")
+                    if flag in ("-L", "-S"):
+                        selectors.append((flag, argv[i + 1]))
+                    i += 2
+                else:
+                    i += 1
+            if len(selectors) != 1:
+                raise AssertionError("tests must select one explicit disposable tmux socket")
+            flag, value = selectors[0]
+            socket = (pathlib.Path(value) if flag == "-S" else
+                      pathlib.Path(env.get("TMUX_TMPDIR") or "/tmp") / ("tmux-" + str(os.getuid())) / value).resolve()
             if any(socket == root or root in socket.parents for root in protected):
                 raise AssertionError("child attempted to use a real tmux socket")
     if event == "subprocess.Popen" and pathlib.Path(args[0]).name in ("claude", "codex", "ssh", "gh"):
@@ -300,14 +312,25 @@ def _audit(event, args):
             if not any(exe.is_relative_to(Path(p).resolve()) for p in ("/tmp", tempfile.gettempdir())):
                 raise FileNotFoundError("tests must use a fake transport/runtime")
         if name == "tmux" and "-V" not in argv:
+            # Socket selectors are global options. capture-pane's -S is a line index.
+            selectors = []
+            i = 1
+            while i < len(argv) and str(argv[i]).startswith("-"):
+                flag = argv[i]
+                if flag in ("-L", "-S", "-f", "-c", "-T"):
+                    if i + 1 >= len(argv):
+                        raise AssertionError("missing tmux option value")
+                    if flag in ("-L", "-S"):
+                        selectors.append((flag, argv[i + 1]))
+                    i += 2
+                else:
+                    i += 1
+            if len(selectors) != 1:
+                raise AssertionError("tests must select one explicit disposable tmux socket")
+            flag, value = selectors[0]
             environment = env if env is not None else os.environ
-            if "-S" in argv:
-                p = Path(argv[argv.index("-S") + 1]).resolve()
-            elif "-L" in argv:
-                p = (Path(environment.get("TMUX_TMPDIR") or "/tmp") /
-                     f"tmux-{os.getuid()}" / argv[argv.index("-L") + 1]).resolve()
-            else:
-                raise AssertionError("tests must select an explicit disposable tmux socket")
+            p = (Path(value) if flag == "-S" else
+                 Path(environment.get("TMUX_TMPDIR") or "/tmp") / f"tmux-{os.getuid()}" / value).resolve()
             if _protected(p):
                 raise AssertionError("test attempted to use a real tmux socket")
             _sockets.add(p)
