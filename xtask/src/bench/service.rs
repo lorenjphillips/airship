@@ -711,10 +711,11 @@ fn resources(pid: u32) -> io::Result<Value> {
         proc_pid::listpidinfo,
     };
     let pid = i32::try_from(pid).map_err(io::Error::other)?;
-    let usage = pidrusage::<RUsageInfoV2>(pid).map_err(io::Error::other)?;
+    let usage = pidrusage::<RUsageInfoV2>(pid)
+        .map_err(|error| io::Error::other(format!("resource counters for PID {pid}: {error}")))?;
     let frequency = cpu_frequency()?;
     let fds = listpidinfo::<ListFDs>(pid, 4096)
-        .map_err(io::Error::other)?
+        .map_err(|error| io::Error::other(format!("descriptor counters for PID {pid}: {error}")))?
         .len();
     Ok(
         json!({"pid":pid,"cpu_timebase_hz":frequency,"user_cpu_ticks":usage.ri_user_time,"system_cpu_ticks":usage.ri_system_time,"child_cpu_ticks":usage.ri_child_user_time+usage.ri_child_system_time,"user_cpu_ns":cpu_counter_ns(usage.ri_user_time,frequency)?,"system_cpu_ns":cpu_counter_ns(usage.ri_system_time,frequency)?,"child_cpu_ns":cpu_counter_ns(usage.ri_child_user_time+usage.ri_child_system_time,frequency)?,"rss_bytes":usage.ri_resident_size,"idle_wakeups":usage.ri_pkg_idle_wkups,"interrupt_wakeups":usage.ri_interrupt_wkups,"fds":fds}),
@@ -826,7 +827,11 @@ pub(super) fn worker(args: &[String]) -> io::Result<()> {
         bench.start_host(index)?;
     }
     if case == "remote" {
-        fs::create_dir_all(bench.hosts[1].home.join("units/bench-000/runtime"))?;
+        airship_engine::moves::session::directory(
+            &bench.hosts[1].home,
+            Path::new("units/bench-000/runtime"),
+        )
+        .map_err(io::Error::other)?;
     }
     let service_pid = bench.hosts[0]
         .service
@@ -1088,7 +1093,9 @@ fn slow(bench: &mut Bench, seconds: u64) -> io::Result<Value> {
         }
         publications.push(emitted.elapsed().as_secs_f64() * 1000.0);
     }
-    stalled.set_read_timeout(Some(Duration::from_secs(3)))?;
+    stalled
+        .set_nonblocking(true)
+        .map_err(|error| io::Error::other(format!("stalled socket diagnostic: {error}")))?;
     let mut resync = false;
     let mut closed = false;
     let mut drained = 0;
@@ -1113,7 +1120,7 @@ fn slow(bench: &mut Bench, seconds: u64) -> io::Result<Value> {
         "healthy_resync_reconnects":reconnects,"stalled_resync_received":resync,"stalled_disconnected":closed,"stalled_frames_drained":drained,
         "limitation":"service invalidations can force resync before retention overflow; reports that outcome explicitly",
         "production_bounds":{"queued_events":256,"retained_bytes":1048576,"max_lag_seconds":30,"aggregate_bytes":8388608},
-        "components_before":before,"components_after":bench.footprint()?}),
+        "components_before":before,"components_after":match bench.footprint() {Ok(usage)=>usage,Err(error)=>json!({"error":error.to_string()})}}),
     )
 }
 
