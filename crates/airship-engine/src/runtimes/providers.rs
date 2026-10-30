@@ -18,6 +18,10 @@ pub struct Provider {
     pub models: Vec<String>,
 }
 
+pub fn supports(adapter: super::ReadAdapter) -> bool {
+    matches!(adapter, super::ReadAdapter::Codex)
+}
+
 fn default_wire() -> String {
     "responses".into()
 }

@@ -404,6 +404,7 @@ fn known_path(parts: &[&str]) -> bool {
     match parts {
         ["hosts", id, rest @ ..] => super::valid_id(id) && known_host_path(rest),
         ["framework_settings" | "framework_overrides", ..] => true,
+        ["providers", id] => crate::secrets::valid_id(id),
         ["models", _, role, leaf]
             if ["default", "orchestrator", "lane", "agent"].contains(role) =>
         {
@@ -438,7 +439,10 @@ fn known_path(parts: &[&str]) -> bool {
 
 fn known_host_path(parts: &[&str]) -> bool {
     match parts {
-        ["models" | "context" | "tiers" | "notify" | "moves", ..] => known_path(parts),
+        [
+            "models" | "context" | "tiers" | "notify" | "moves" | "providers",
+            ..,
+        ] => known_path(parts),
         ["repos", _] => true,
         [key] => host_defaults("local", Path::new(".")).get(*key).is_some() || *key == "ssh",
         _ => false,

@@ -386,3 +386,55 @@ fn recovery_keeps_intervening_config_edits_and_pending_intent() -> TestResult {
     ));
     Ok(())
 }
+
+#[test]
+fn model_batch_publishes_once_and_rejects_partial_validation() -> TestResult {
+    let fixture = Fixture::new()?;
+    let writer = fixture.writer()?;
+    let mut request = fixture.request(&writer, None)?;
+    request.action = Action::Batch(vec![
+        Edit {
+            key: "models.codex.default.model".into(),
+            value: Some(json!("synthetic-model")),
+            host: None,
+        },
+        Edit {
+            key: "models.codex.default.effort".into(),
+            value: Some(json!("high")),
+            host: None,
+        },
+    ]);
+    let result = apply(&writer, request)?;
+    assert_eq!(result["revision"], 1);
+    let before = fs::read(fixture.paths.home().join("config.json"))?;
+    let mut request = fixture.request(&writer, None)?;
+    request.action = Action::Batch(vec![
+        Edit {
+            key: "models.codex.default.model".into(),
+            value: Some(json!("changed-model")),
+            host: None,
+        },
+        Edit {
+            key: "context.codex.limit_pct".into(),
+            value: Some(json!(99)),
+            host: None,
+        },
+    ]);
+    assert!(apply(&writer, request).is_err());
+    assert_eq!(fs::read(fixture.paths.home().join("config.json"))?, before);
+    let mut request = fixture.request(&writer, None)?;
+    request.action = Action::Edit(Edit {
+        key: "providers.example".into(),
+        host: None,
+        value: Some(
+            json!({"id":"example","name":"Example","base_url":"https://example.invalid/v1","wire_api":"responses","headers":{},"models":[]}),
+        ),
+    });
+    apply(&writer, request)?;
+    assert_eq!(
+        document::read(&fixture.paths.home().join("config.json")).map_err(|error| error.message)?["providers"]
+            ["example"]["id"],
+        "example"
+    );
+    Ok(())
+}

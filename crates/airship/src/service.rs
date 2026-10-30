@@ -936,6 +936,8 @@ async fn dispatch_secret(
                 | CommandId::ConfigPush
                 | CommandId::ProvidersAdd
                 | CommandId::ProvidersRm
+                | CommandId::ModelsUse
+                | CommandId::ModelsCtx
         )
     {
         return Err(error(
@@ -1067,6 +1069,8 @@ async fn dispatch_secret(
             | CommandId::ProvidersAdd
             | CommandId::ProvidersKey
             | CommandId::ProvidersRm
+            | CommandId::ModelsUse
+            | CommandId::ModelsCtx
             | CommandId::Send
             | CommandId::QueueEdit
             | CommandId::QueueCancel
@@ -1147,6 +1151,12 @@ async fn dispatch_secret(
         CommandId::Peek | CommandId::Wait | CommandId::Attach
     ) {
         return terminal::dispatch(service, invocation).await;
+    }
+    if matches!(
+        invocation.command,
+        CommandId::ModelsUse | CommandId::ModelsCtx
+    ) {
+        return runtime_cmds::model_write(service, caller, invocation, key).await;
     }
     if invocation.command == CommandId::ModelsDefaults {
         return runtime_cmds::dispatch(service).await;

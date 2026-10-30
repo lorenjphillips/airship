@@ -32,6 +32,7 @@ pub enum HostAction {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Action {
     Edit(Edit),
+    Batch(Vec<Edit>),
     Push {
         host: Option<String>,
     },
@@ -201,6 +202,47 @@ fn prepare(
             document.raw = document.changed(&edit.key, edit.value.clone(), edit.host.as_deref())?;
             (true, edit.host.as_deref())
         }
+        Action::Batch(edits) => {
+            let first = edits.first().filter(|_| edits.len() <= 16).ok_or_else(|| {
+                document::error(
+                    "invalid_value",
+                    "configuration batch requires 1 to 16 edits",
+                )
+            })?;
+            if edits.iter().any(|edit| edit.host != first.host) {
+                return Err(document::error(
+                    "invalid_value",
+                    "configuration batch must select one overlay",
+                ));
+            }
+            let mut keys = std::collections::BTreeSet::new();
+            for edit in edits {
+                if !edit.key.starts_with("models.")
+                    && !edit.key.starts_with("tiers.")
+                    && !edit.key.starts_with("context.")
+                {
+                    return Err(document::error(
+                        "invalid_value",
+                        "configuration batch only accepts model, tier and context settings",
+                    ));
+                }
+                if !keys.insert(&edit.key) {
+                    return Err(document::error(
+                        "invalid_value",
+                        "duplicate configuration batch key",
+                    ));
+                }
+                if edit.host.as_ref().is_some_and(|host| {
+                    document.raw["hosts"].get(host).is_none()
+                        && !(host == "local" && document.raw.get("hosts").is_none())
+                }) {
+                    return Err(document::error("host_not_found", "unknown host overlay"));
+                }
+                document.raw =
+                    document.changed(&edit.key, edit.value.clone(), edit.host.as_deref())?;
+            }
+            (true, first.host.as_deref())
+        }
         Action::Push { host } => (false, host.as_deref().filter(|host| *host != "all")),
         Action::Host { action, id, fields } => {
             if !super::valid_id(id) || (id == "local" && matches!(action, HostAction::Add)) {
@@ -369,6 +411,7 @@ pub(crate) fn apply(
     let command = match &request.action {
         Action::Edit(edit) if edit.value.is_some() => "config set",
         Action::Edit(_) => "config unset",
+        Action::Batch(_) => "config set",
         Action::Push { .. } => "config push",
         Action::Host { action, .. } => match action {
             HostAction::Add => "host add",
@@ -535,6 +578,7 @@ pub(crate) fn apply(
         .collect::<Vec<_>>();
     let mut data = match &request.action {
         Action::Edit(edit) => json!({"key":edit.key,"value":edit.value}),
+        Action::Batch(edits) => json!({"edits":edits}),
         Action::Push { .. } => json!({}),
         Action::Host { id, .. } => json!({"id":id}),
     };
