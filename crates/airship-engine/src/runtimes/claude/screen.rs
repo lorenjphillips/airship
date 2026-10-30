@@ -282,7 +282,13 @@ pub fn detect(frame: &str, now: i64) -> Option<Blocked> {
                         "please sign in",
                         "/login",
                     ],
-                    "trust" => &["do you trust", "trust this", "trust the"],
+                    "trust" => &[
+                        "do you trust",
+                        "trust this",
+                        "trust the",
+                        "quick safety check: is this a project you created or one you trust?",
+                        "is this a project you created or one you trust?",
+                    ],
                     "picker" => &["select a conversation", "resume session"],
                     _ => &[
                         "enable bypass permissions",
@@ -400,6 +406,41 @@ mod tests {
                 assert!(detect(&format!("{frame}\n❯ "), 100).is_none());
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn workspace_safety_trust_blocks_start_and_supports_choices()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/runtimes/screens/claude/trust--workspace-safety.json"
+        ))?;
+        let frame = fixture["screen"].as_str().ok_or("screen missing")?;
+        let observation = observe(
+            &PaneEvidence {
+                frame,
+                running: true,
+                record: None,
+                records: &[],
+                recent: false,
+                now: 100,
+            },
+            &serde_json::json!({"started":99}),
+        );
+        assert_eq!(observation.activity, "needs_you");
+        let block = observation.blocked.ok_or("trust missing")?;
+        assert_eq!(block.kind, "trust");
+        assert_eq!(block.options, ["Yes, I trust this folder", "No, exit"]);
+        assert_eq!(dialog_key(frame, 1), Some("Enter"));
+        assert_eq!(dialog_key(frame, 2), Some("Down"));
+        let moved = frame.replace("❯ 1.", "  1.").replace("  2.", "❯ 2.");
+        assert_eq!(dialog_key(&moved, 2), Some("Enter"));
+        assert_eq!(dialog_key(&moved, 1), Some("Up"));
+        assert_eq!(
+            detect(&moved, 101).ok_or("trust missing")?.fingerprint,
+            block.fingerprint
+        );
+        assert!(detect(&format!("{frame}\n❯ "), 101).is_none());
         Ok(())
     }
 

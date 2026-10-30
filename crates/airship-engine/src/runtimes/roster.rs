@@ -129,6 +129,27 @@ pub fn visible(runtime: &str, test: bool) -> bool {
     runtime != "stub" || test
 }
 
+pub fn resolve_launch(
+    mut request: Request<'_>,
+    adapter: Option<super::ReadAdapter>,
+) -> Result<crate::config::models::Resolved, ErrorRecord> {
+    if let Some(super::ReadAdapter::Claude) = adapter {
+        let selected = request.model();
+        request.policy.window = Some(super::claude::usage::context_window(
+            selected.as_deref(),
+            None,
+        ));
+        request.policy.window_source = if selected.as_deref().is_some_and(|id| id.ends_with("[1m]"))
+        {
+            "id"
+        } else {
+            "assumed"
+        };
+        request.policy.default_percent = Some(70.0);
+    }
+    request.resolve()
+}
+
 pub fn defaults_row(
     config: &Value,
     host: &str,
@@ -165,22 +186,6 @@ pub fn defaults_row(
         },
         ..Overrides::default()
     };
-    let selected = field("model").or(roster.default_model.as_deref());
-    let (window, source, percent) = match adapter {
-        super::ReadAdapter::Claude if provider.is_none() => {
-            let window = super::claude::usage::context_window(selected, None);
-            (
-                Some(window),
-                if selected.is_some_and(|id| id.ends_with("[1m]")) {
-                    "id"
-                } else {
-                    "assumed"
-                },
-                Some(70.0),
-            )
-        }
-        _ => (None, "unknown", None),
-    };
     let efforts: Vec<_> = field("effort").into_iter().map(String::from).collect();
     let mut provider_config;
     let effective_config = if provider.is_some() {
@@ -195,26 +200,28 @@ pub fn defaults_row(
     } else {
         config
     };
-    let resolved = Request {
-        config: effective_config,
-        host,
-        runtime,
-        role,
-        tier: None,
-        framework_tier: None,
-        overrides: &overrides,
-        saved: None,
-        moving: false,
-        policy: RuntimePolicy {
-            efforts: &efforts,
-            default_percent: percent,
-            window,
-            window_source: source,
-            ceiling: None,
-            roster: if provider.is_none() { &models } else { &[] },
+    let resolved = resolve_launch(
+        Request {
+            config: effective_config,
+            host,
+            runtime,
+            role,
+            tier: None,
+            framework_tier: None,
+            overrides: &overrides,
+            saved: None,
+            moving: false,
+            policy: RuntimePolicy {
+                efforts: &efforts,
+                default_percent: None,
+                window: None,
+                window_source: "unknown",
+                ceiling: None,
+                roster: if provider.is_none() { &models } else { &[] },
+            },
         },
-    }
-    .resolve()?;
+        provider.is_none().then_some(adapter),
+    )?;
     let model = resolved.saved.model.as_deref().or_else(|| {
         provider
             .is_none()
@@ -243,6 +250,68 @@ pub fn defaults_row(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn claude_start_context_matches_defaults_without_limit_override() -> Result<(), ErrorRecord> {
+        for configured in [false, true] {
+            for (model, window, source) in [
+                (None, 200000, "assumed"),
+                (Some("synthetic-model"), 200000, "assumed"),
+                (Some("synthetic-model[1m]"), 1000000, "id"),
+            ] {
+                let mut config = json!({});
+                if configured {
+                    config["context"] = json!({"claude":{"limit":"70%"}});
+                }
+                let overrides = Overrides {
+                    model: model.map(String::from),
+                    ..Overrides::default()
+                };
+                let resolved = resolve_launch(
+                    Request {
+                        config: &config,
+                        host: "box-a",
+                        runtime: "claude",
+                        role: "agent",
+                        tier: None,
+                        framework_tier: None,
+                        overrides: &overrides,
+                        saved: None,
+                        moving: false,
+                        policy: RuntimePolicy {
+                            efforts: &[],
+                            default_percent: None,
+                            window: None,
+                            window_source: "unknown",
+                            ceiling: None,
+                            roster: &[],
+                        },
+                    },
+                    Some(super::super::ReadAdapter::Claude),
+                )?;
+                config["models"] = json!({"claude":{"agent":{"model":model}}});
+                let defaults = defaults_row(
+                    &config,
+                    "box-a",
+                    "claude",
+                    "agent",
+                    super::super::ReadAdapter::Claude,
+                    &Roster::default(),
+                )?;
+                assert_eq!(resolved.window, Some(window));
+                assert_eq!(resolved.context_limit, Some(window * 70 / 100));
+                assert_eq!(resolved.window_source, source);
+                assert_eq!(
+                    resolved.saved.context_source.as_deref(),
+                    Some("derived:70%")
+                );
+                assert_eq!(defaults["ctx_window"], json!(resolved.window));
+                assert_eq!(defaults["ctx_limit"], json!(resolved.context_limit));
+                assert_eq!(resolved.saved.model.as_deref(), model);
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn native_priority_visibility_and_configured_unknown() -> Result<(), ErrorRecord> {

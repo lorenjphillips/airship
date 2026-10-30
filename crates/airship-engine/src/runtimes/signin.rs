@@ -37,6 +37,18 @@ pub fn status(
     }
 }
 
+pub fn health_status(
+    adapter: ReadAdapter,
+    exit: Option<i32>,
+    stdout: &[u8],
+    stderr: &[u8],
+) -> Option<bool> {
+    match (adapter, status(adapter, exit, stdout, stderr)) {
+        (ReadAdapter::Claude, Some(true)) => None,
+        (_, status) => status,
+    }
+}
+
 pub fn status_args(adapter: ReadAdapter) -> &'static [&'static str] {
     match adapter {
         ReadAdapter::Claude => &["auth", "status", "--json"],
@@ -122,6 +134,22 @@ mod tests {
                 b""
             ),
             None
+        );
+    }
+
+    #[test]
+    fn claude_credential_presence_does_not_prove_login_health() {
+        assert_eq!(
+            health_status(ReadAdapter::Claude, Some(0), br#"{"loggedIn":true}"#, b""),
+            None
+        );
+        assert_eq!(
+            health_status(ReadAdapter::Claude, Some(0), br#"{"loggedIn":false}"#, b""),
+            Some(false)
+        );
+        assert_eq!(
+            health_status(ReadAdapter::Codex, Some(0), b"Logged in using ChatGPT", b""),
+            Some(true)
         );
     }
 

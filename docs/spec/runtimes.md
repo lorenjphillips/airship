@@ -553,6 +553,11 @@ the screen.
 | claude | (1) Notification hook (immediate); (2) session record `status:"waiting"` + `waitingFor`; (3) screen: the last 14 non-empty lines contain `Esc to cancel` and a `❯ 1. ` option line; text = the line ending in `?` plus the line above it | `permission`, `question`, `bypass_confirm`, `trust`, `login` (`/login`, `Invalid API key`, `LOGIN` patterns) |
 | codex | screen tail against `DIALOGS`: `Yes, proceed` · `Yes, just this once` · `No, and tell Codex what to do differently` · `to navigate questions` · `Type your answer` · `Trust this folder?` · `Working directory · resume` · login strings; text = the last line ending in `?` | `permission`, `question`, `trust`, `picker`, `login` |
 
+Claude's first-launch `Accessing workspace` screen with `Quick safety check: Is this a project
+you created or one you trust?` is a trust dialog. Its numbered options and selected pointer
+feed the same fingerprint and operator `dialog --choose` navigation as other trust menus;
+it overrides startup and working evidence and projects `needs_you`.
+
 - Option lines (`❯ 1. Yes`, `2. …`) are parsed into `options[]`.
 - `fingerprint = sha1(kind + "\0" + text + "\0" + "\0".join(options))`.
 - A screen-detected dialog always overrides `working`. A dialog never reads as busy.
@@ -589,6 +594,11 @@ delivery, tick messages, the refresh request, `/clear`, `/compact`, the resume p
 | claude | tail-read the last 512 KB; the newest `type:"assistant"` line with `isSidechain` false and a `usage` block: `input_tokens + cache_read_input_tokens + cache_creation_input_tokens` | exact-session statusline `context_window.context_window_size`, then roster/config, then 1 000 000 for ids ending in `[1m]` (`id`) or 200 000 (`assumed`) |
 | codex | tail-read the last 512 KB; the newest `token_count` event: `payload.info.last_token_usage.input_tokens`. `.zst` → `None` | exact-session `token_count.info.model_context_window`, normalized from the usable share to the full window using the roster's effective percentage (95% fallback), then roster `context_window` / `max_context_window` |
 | stub | the last `@tokens N` directive | stub roster |
+
+Before a session exists, start and model defaults share adapter context resolution using the
+resolved launch model, including explicit and tier selections. Claude supplies the same
+200 000 assumed window or `[1m]` window and derived 70% limit in both paths; configured windows
+retain precedence. Resolving the window does not supply a model flag when no model was selected.
 
 - `ctx_limit` comes from `config.md`'s resolution chain and is stored in unit state.
 - The Claude Stop hook re-reads it from state on every Stop, so `airship set <unit> --ctx-limit` applies
@@ -771,6 +781,12 @@ Absent model and effort argv flags are unknown / runtime default, represented by
   Airship does not inspect credential files, environment keys or keychain items for login.
   Remedies use `airship runtimes sign-in RUNTIME`. The explicit sign-in-status command
   bypasses cached login state; successful completion refreshes tool checks.
+
+Host health checks treat Claude's native `loggedIn: true` as credential presence only: it
+can survive an expired login and therefore yields unknown health, never a passing signed-in
+row. `loggedIn: false` remains negative evidence. Health checks do not spend a turn or read
+credentials to validate expiry. Native sign-in attempt completion retains its native status
+contract independently of health classification.
 
 ### Native account sign-in
 

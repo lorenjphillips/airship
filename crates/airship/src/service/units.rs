@@ -658,43 +658,48 @@ fn resolve(
             .map(airship_engine::config::models::Limit::parse)
             .transpose()?,
     };
-    let resolution = airship_engine::config::models::Request {
-        config: &model_config,
-        host,
-        runtime: &runtime,
-        role: kind,
-        tier: tier.as_deref(),
-        framework_tier: framework_tier.as_ref(),
-        overrides: &overrides,
-        saved: None,
-        moving: false,
-        policy: airship_engine::config::models::RuntimePolicy {
-            efforts: &[
-                overrides.effort.as_deref(),
-                resolved_tier
-                    .and_then(|tier| tier.effort.get(&runtime).or_else(|| tier.effort.get("*")))
-                    .map(String::as_str),
-                raw["models"][&runtime][kind]["effort"].as_str(),
-                host_config["models"][&runtime][kind]["effort"].as_str(),
-                raw["models"][&runtime]["default"]["effort"].as_str(),
-                host_config["models"][&runtime]["default"]["effort"].as_str(),
-                tier.as_ref()
-                    .and_then(|tier| raw["tiers"][tier][&runtime]["effort"].as_str()),
-                tier.as_ref()
-                    .and_then(|tier| host_config["tiers"][tier][&runtime]["effort"].as_str()),
-            ]
-            .into_iter()
-            .flatten()
-            .map(String::from)
-            .collect::<Vec<_>>(),
-            default_percent: None,
-            window: None,
-            window_source: "unknown",
-            ceiling: None,
-            roster: &[],
+    let resolution = airship_engine::runtimes::roster::resolve_launch(
+        airship_engine::config::models::Request {
+            config: &model_config,
+            host,
+            runtime: &runtime,
+            role: kind,
+            tier: tier.as_deref(),
+            framework_tier: framework_tier.as_ref(),
+            overrides: &overrides,
+            saved: None,
+            moving: false,
+            policy: airship_engine::config::models::RuntimePolicy {
+                efforts: &[
+                    overrides.effort.as_deref(),
+                    resolved_tier
+                        .and_then(|tier| tier.effort.get(&runtime).or_else(|| tier.effort.get("*")))
+                        .map(String::as_str),
+                    raw["models"][&runtime][kind]["effort"].as_str(),
+                    host_config["models"][&runtime][kind]["effort"].as_str(),
+                    raw["models"][&runtime]["default"]["effort"].as_str(),
+                    host_config["models"][&runtime]["default"]["effort"].as_str(),
+                    tier.as_ref()
+                        .and_then(|tier| raw["tiers"][tier][&runtime]["effort"].as_str()),
+                    tier.as_ref()
+                        .and_then(|tier| host_config["tiers"][tier][&runtime]["effort"].as_str()),
+                ]
+                .into_iter()
+                .flatten()
+                .map(String::from)
+                .collect::<Vec<_>>(),
+                default_percent: None,
+                window: None,
+                window_source: "unknown",
+                ceiling: None,
+                roster: &[],
+            },
         },
-    }
-    .resolve()?;
+        runtimes
+            .get(&runtime)
+            .filter(|_| provider.is_none())
+            .map(|runtime| runtime.read_adapter()),
+    )?;
     let model = resolution.saved.model;
     let effort = resolution.saved.effort;
     let inputs = units::Inputs {

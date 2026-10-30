@@ -1,0 +1,3 @@
+{
+  "screen": "Accessing workspace: /fixture/project\n\nQuick safety check: Is this a project you created or one you trust?\n\nThe runtime can read files in this workspace.\n\n\u276f 1. Yes, I trust this folder\n  2. No, exit\n\nEnter to confirm \u00b7 Esc to cancel\n"
+}

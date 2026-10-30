@@ -257,7 +257,9 @@ async fn runtime_rows(
             None => Err(error("not_ready", "managed context unavailable")),
         }
         .ok()
-        .and_then(|output| signin::status(adapter, output.exit, &output.stdout, &output.stderr))
+        .and_then(|output| {
+            signin::health_status(adapter, output.exit, &output.stdout, &output.stderr)
+        })
     } else {
         None
     };
@@ -274,7 +276,7 @@ async fn runtime_rows(
             .await
             .ok()
             .and_then(|output| {
-                signin::status(adapter, output.exit, &output.stdout, &output.stderr)
+                signin::health_status(adapter, output.exit, &output.stdout, &output.stderr)
             });
         signin::context_diagnostic(adapter, status, shell)
     } else {
