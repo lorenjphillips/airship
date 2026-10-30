@@ -321,6 +321,9 @@ fn selection(service: &Service, invocation: &Invocation) -> String {
         .get("host")
         .and_then(Value::as_str)
         .or_else(|| {
+            if matches!(invocation.command, CommandId::Peek | CommandId::Attach) {
+                return super::terminal::target_host(text(invocation, "target"));
+            }
             text(invocation, "target")
                 .split_once(':')
                 .map(|(host, _)| host)

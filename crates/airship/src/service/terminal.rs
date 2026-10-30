@@ -5,6 +5,12 @@ use airship_engine::{
     units::Unit,
 };
 
+pub(super) fn target_host(target: &str) -> Option<&str> {
+    target
+        .split_once(':')
+        .and_then(|(host, rest)| (!rest.starts_with('%')).then_some(host))
+}
+
 async fn unit(service: &Service, target: &str) -> Result<Unit, ErrorRecord> {
     let name = match target.split_once(':') {
         Some((host, name)) if host == service.host => name,
@@ -322,6 +328,14 @@ fn condition(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_routes_distinguish_server_and_host_prefixes() {
+        assert_eq!(target_host("default:%1"), None);
+        assert_eq!(target_host("%1"), None);
+        assert_eq!(target_host("fixture:default:%1"), Some("fixture"));
+        assert_eq!(target_host("fixture:unit"), Some("fixture"));
+    }
 
     #[test]
     fn wait_conditions_keep_readiness_and_decisions_distinct() -> Result<(), ErrorRecord> {
