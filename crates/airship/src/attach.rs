@@ -379,8 +379,8 @@ mod tests {
             io::Read,
             os::unix::{fs::PermissionsExt, net::UnixListener},
         };
-        let root = std::env::temp_dir().join(format!(
-            "airship-terminal-{}-{}",
+        let root = std::path::Path::new("/tmp").join(format!(
+            "aw-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)?
@@ -405,6 +405,7 @@ mod tests {
                     Err(failure) => return Err(failure),
                 }
             };
+            stream.set_nonblocking(false)?;
             stream.set_read_timeout(Some(Duration::from_secs(2)))?;
             stream.set_write_timeout(Some(Duration::from_secs(2)))?;
             let receive = |stream: &mut std::os::unix::net::UnixStream| -> io::Result<Message> {

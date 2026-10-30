@@ -7,11 +7,7 @@ use std::time::Duration;
 
 use crate::safety::{Fixture, OwnedChild};
 
-#[cfg(target_os = "macos")]
 use airship_engine::host::process;
-#[cfg(target_os = "linux")]
-#[path = "../../crates/airship-engine/src/host/process.rs"]
-pub mod process;
 use process::{NativeProcessInspector, NativeStartIdentity, ProcessInspector, ProcessSnapshot};
 
 fn require(condition: bool, message: &str) -> io::Result<()> {
@@ -83,10 +79,6 @@ pub fn run_suite() -> io::Result<()> {
         socket_admission()?;
         crate::safety::container::run_identity()?;
     }
-    #[cfg(target_os = "linux")]
-    println!(
-        "PENDING: Linux socket admission requires Tokio and its native dependency build; std-only rustc bootstrap exercises only the process inspector"
-    );
     require(
         status.success(),
         "native identity fixture failed; inspect retained evidence",

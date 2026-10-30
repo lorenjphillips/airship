@@ -20,6 +20,9 @@ These rules apply before the first native executable integration test lands:
 - Teardown signals only recorded owned PIDs with verified native start identity and fixture ownership.
   No broad process/server cleanup or name-only kill. Fixture-root canonicalization covers directory
   handles and symlink replacement. Preserve logs/receipts on failure.
+- Linux suite legs run only with `AIRSHIP_LINUX_LEGS=1`. Default suite runs print
+  `linux leg skipped`; Phase B records those legs as skipped, separately from native results.
+  The safety and identity container legs build through Cargo with their declared dependencies.
 - Linux uses disposable Docker containers with bounded CPU/memory, worktree mounted read-only
   and one scratch volume; no host runtime homes, sockets, Docker socket or manager endpoints.
   Network is none unless a scenario explicitly needs isolated loopback. Children remain contained.

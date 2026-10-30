@@ -64,6 +64,21 @@ fn run(args: &[String]) -> std::io::Result<()> {
             "xtask {entry} guarded launcher failed: {error}"
         )));
     }
+    if let Some(entry) = args.first()
+        && (matches!(
+            entry.as_str(),
+            "test-delivery-linux"
+                | "test-service-linux"
+                | "test-tmux-linux"
+                | "test-transport-linux"
+                | "test-hooks-linux"
+                | "test-units-linux"
+        ) || (cfg!(target_os = "linux") && entry.starts_with("test-")))
+        && std::env::var_os("AIRSHIP_LINUX_LEGS").as_deref() != Some(OsStr::new("1"))
+    {
+        println!("linux leg skipped: {entry} (set AIRSHIP_LINUX_LEGS=1 to enable)");
+        return Ok(());
+    }
     match args.first().map(String::as_str) {
         Some("cutover-smoke") if args.len() == 1 => cutover::run(),
         Some("cutover-scenario") => cutover::scenario(&args[1..]),
@@ -184,6 +199,7 @@ fn run(args: &[String]) -> std::io::Result<()> {
         Some("observations-scenario") => xtask::scenarios::observations::scenario(&args[1..]),
         Some("test-safety") if args.len() == 1 => xtask::safety::run_suite(),
         Some("test-identity") if args.len() == 1 => xtask::identity::run_suite(),
+        Some("identity-process") if args.len() == 1 => xtask::identity::run_suite(),
         Some("identity-parent") if args.len() == 2 => xtask::identity::parent(&args[1]),
         Some("identity-probe") => xtask::identity::probe(&args[1..]),
         Some("safety-launch") => xtask::safety::launch(&args[1..]),

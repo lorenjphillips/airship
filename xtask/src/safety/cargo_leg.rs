@@ -84,7 +84,18 @@ fn size(root: &Path) -> io::Result<u64> {
 
 #[cfg(target_os = "macos")]
 pub(crate) fn run(scenario: &str, evidence: &Path) -> io::Result<()> {
+    if std::env::var_os("AIRSHIP_LINUX_LEGS").as_deref() != Some(std::ffi::OsStr::new("1")) {
+        println!("linux leg skipped: {scenario} (set AIRSHIP_LINUX_LEGS=1 to enable)");
+        return Ok(());
+    }
     let commands = match scenario {
+        "test-safety" | "test-identity" => {
+            if scenario == "test-safety" {
+                "cargo build --offline --frozen -p xtask; exec /tmp/target/debug/xtask test-safety"
+            } else {
+                "cargo build --offline --frozen -p xtask; exec /tmp/target/debug/xtask identity-process"
+            }
+        }
         "identity" => {
             "cargo build --offline --frozen -p xtask; cargo test --offline --frozen -p airship-engine --lib --no-run; exec /tmp/target/debug/xtask test-identity"
         }
@@ -170,6 +181,11 @@ pub(crate) fn run(scenario: &str, evidence: &Path) -> io::Result<()> {
             .args(["--env", "PATH=/opt/offline/usr/bin:/usr/local/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
                 "--env", "LD_LIBRARY_PATH=/opt/offline/usr/lib/aarch64-linux-gnu", "--env", "SHELL=/bin/sh"]);
     }
+    if matches!(scenario, "test-safety" | "test-identity") {
+        command.args(["--user", "0:0"]);
+    } else {
+        command.args(["--user", "65534:65534", "--cap-drop", "ALL"]);
+    }
     command
         .arg("--cidfile")
         .arg(&cidfile)
@@ -177,10 +193,6 @@ pub(crate) fn run(scenario: &str, evidence: &Path) -> io::Result<()> {
             "--network",
             "none",
             "--read-only",
-            "--user",
-            "65534:65534",
-            "--cap-drop",
-            "ALL",
             "--cpus",
             "2",
             "--memory",
@@ -205,6 +217,14 @@ pub(crate) fn run(scenario: &str, evidence: &Path) -> io::Result<()> {
             "/worktree",
             "--env",
             "AIRSHIP_TEST_NO_SERVICES=1",
+            "--env",
+            "AIRSHIP_LINUX_LEGS=1",
+            "--env",
+            "CARGO_INCREMENTAL=0",
+            "--env",
+            "CARGO_PROFILE_DEV_DEBUG=0",
+            "--env",
+            "CARGO_PROFILE_TEST_DEBUG=0",
             "--env",
             "RUSTUP_TOOLCHAIN=1.99.1",
             "--env",

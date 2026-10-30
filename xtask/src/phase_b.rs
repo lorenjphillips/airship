@@ -18,12 +18,30 @@ struct Failure {
     first_error_lines: Vec<String>,
     step: String,
 }
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct LinuxLeg {
+    name: String,
+    status: String,
+}
+
+fn skipped_linux_legs(output: &str) -> Vec<LinuxLeg> {
+    output
+        .lines()
+        .filter_map(|line| line.strip_prefix("linux leg skipped: "))
+        .map(|line| LinuxLeg {
+            name: line.split_whitespace().next().unwrap_or_default().into(),
+            status: "skipped".into(),
+        })
+        .collect()
+}
+
 #[derive(Serialize)]
 struct Step {
     name: String,
     argv: Vec<String>,
     status: Option<i32>,
     passed: bool,
+    linux_legs: Vec<LinuxLeg>,
     seconds: f64,
     stdout: String,
     stderr: String,
@@ -320,6 +338,7 @@ pub fn run() -> io::Result<()> {
                 .collect(),
             status: result.ok().and_then(|status| status.code()),
             passed,
+            linux_legs: skipped_linux_legs(&output),
             seconds: start.elapsed().as_secs_f64(),
             stdout: relative(&stdout.to_string_lossy(), &root),
             stderr: relative(&stderr.to_string_lossy(), &root),
@@ -342,6 +361,23 @@ pub fn run() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn records_skipped_linux_legs_separately_from_native_success() {
+        let legs = skipped_linux_legs(
+            "native acceptance passed\nlinux leg skipped: hooks (set AIRSHIP_LINUX_LEGS=1 to enable)\n",
+        );
+        assert_eq!(
+            legs,
+            vec![LinuxLeg {
+                name: "hooks".into(),
+                status: "skipped".into()
+            }]
+        );
+        let value = serde_json::to_value(&legs).expect("serialize Linux leg");
+        assert_eq!(value[0]["status"], "skipped");
+        assert!(skipped_linux_legs("native acceptance passed").is_empty());
+    }
 
     #[test]
     fn discovers_suites_and_deduplicates_platform_arms() {

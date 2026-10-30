@@ -1023,6 +1023,9 @@ struct Dependency {
     argv: Vec<String>,
 }
 fn detectors(root: &Path, files: &[String]) -> Result<Vec<Dependency>, ErrorRecord> {
+    let root = root
+        .canonicalize()
+        .map_err(|failure| error("invalid_value", failure.to_string()))?;
     let mut chosen = BTreeMap::<PathBuf, (usize, Vec<String>)>::new();
     for name in files {
         let relative = Path::new(name);
@@ -1062,7 +1065,7 @@ fn detectors(root: &Path, files: &[String]) -> Result<Vec<Dependency>, ErrorReco
         let real = directory
             .canonicalize()
             .map_err(|failure| error("invalid_value", failure.to_string()))?;
-        if !real.starts_with(root) {
+        if !real.starts_with(&root) {
             return Err(error(
                 "invalid_value",
                 "dependency directory escapes workspace",
