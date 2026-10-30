@@ -2,8 +2,10 @@
 mod bridge;
 mod config;
 mod delivery;
+pub(crate) mod doctor;
 mod framework;
 mod framework_cmds;
+mod host_cmds;
 pub(crate) mod install;
 mod moves;
 mod observations;
@@ -880,7 +882,11 @@ async fn finish(
                 }
             }
             (
-                Envelope::success(command, &service.host, data),
+                if command == "doctor" {
+                    airship_engine::doctor::Report::envelope(&service.host, data)
+                } else {
+                    Envelope::success(command, &service.host, data)
+                },
                 receipt.map(|receipt| receipt.operation),
             )
         }
@@ -1304,6 +1310,20 @@ async fn dispatch_secret(
             | CommandId::InternalMoveShow
     ) {
         return moves::dispatch(service, caller, invocation, key).await;
+    }
+    if invocation.command == CommandId::Doctor {
+        return doctor::dispatch(service, caller, invocation).await;
+    }
+    if matches!(
+        invocation.command,
+        CommandId::HostSetupPrompt
+            | CommandId::HostPermissions
+            | CommandId::HostCheck
+            | CommandId::HostPropose
+            | CommandId::HostApprove
+            | CommandId::HostDeploy
+    ) {
+        return host_cmds::dispatch(service, caller, invocation, key).await;
     }
     if invocation.command == CommandId::HostShow {
         return config::show(service, invocation).await;

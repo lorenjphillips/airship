@@ -752,3 +752,13 @@ mod attempt_tests {
         Ok(())
     }
 }
+pub fn shell_status_script(adapter: ReadAdapter) -> &'static str {
+    match adapter {
+        ReadAdapter::Claude => {
+            "if command -v jq >/dev/null 2>&1; then value=$(claude auth status --json 2>/dev/null) && state=$(printf '%s' \"$value\" | jq -er 'if .loggedIn == true then \"pass\" elif .loggedIn == false then \"warn\" else \"info\" end' 2>/dev/null) && printf '%s\\n' \"$state\" || printf 'info\\n'; else printf 'info\\n'; fi"
+        }
+        ReadAdapter::Codex => {
+            "value=$(codex login status 2>&1); code=$?; case \"$code:$value\" in '0:Logged in using ChatGPT'|'0:Logged in using an API key') printf 'pass\\n';; '1:Not logged in') printf 'warn\\n';; *) printf 'info\\n';; esac"
+        }
+    }
+}

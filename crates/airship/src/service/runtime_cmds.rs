@@ -738,7 +738,7 @@ fn probe_context(
         .map_err(|_| error("internal", "native helper executable is unavailable"))?;
     Ok((&context.launcher, executable))
 }
-async fn native_probe(
+pub(super) async fn native_probe(
     service: &Service,
     adapter: ReadAdapter,
     kind: &str,
