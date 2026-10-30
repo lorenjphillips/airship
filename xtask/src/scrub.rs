@@ -47,6 +47,10 @@ struct Rules {
     retired: BTreeSet<String>,
     identity: Identity,
     extra: BTreeSet<String>,
+    words: Regex,
+    slugs: Regex,
+    context: Regex,
+    prefix: Regex,
 }
 
 fn hash(bytes: &[u8]) -> String {
@@ -58,8 +62,8 @@ fn hash(bytes: &[u8]) -> String {
 fn regex(pattern: &str) -> io::Result<Regex> {
     Regex::new(pattern).map_err(io::Error::other)
 }
-fn captures(pattern: &str, text: &str, group: usize) -> io::Result<Vec<String>> {
-    regex(pattern)?
+fn captures(pattern: &Regex, text: &str, group: usize) -> io::Result<Vec<String>> {
+    pattern
         .captures_iter(text)
         .map(|value| {
             let value = value.map_err(io::Error::other)?;
@@ -113,6 +117,12 @@ impl Rules {
             retired: load::<Binaries>(root, "binaries.json")?.retired,
             identity: load(root, "identity.json")?,
             extra,
+            words: regex("[a-z0-9]+")?,
+            slugs: regex("[a-z0-9][a-z0-9._/-]*")?,
+            context: regex(
+                r#"(?:\bssh\s+(?:-\S+\s+)*|--host[ =]|"host"\s*:\s*"|^\s*host\s+|\b[a-z0-9._-]+@)([a-z0-9._-]+)"#,
+            )?,
+            prefix: regex(r"(?:^|[^a-z0-9])([.@]?)([a-z0-9]+)([-_/]?)")?,
         })
     }
     fn text(&self, path: &str, text: &str, hits: &mut BTreeSet<String>) -> io::Result<()> {
@@ -128,10 +138,10 @@ impl Rules {
                 continue;
             }
             let low = line.to_lowercase();
-            let words = captures("[a-z0-9]+", &low, 0)?;
+            let words = captures(&self.words, &low, 0)?;
             let mut candidates: BTreeSet<String> = words.iter().cloned().collect();
             candidates.extend(
-                captures("[a-z0-9][a-z0-9._/-]*", &low, 0)?
+                captures(&self.slugs, &low, 0)?
                     .into_iter()
                     .map(|s| s.trim_end_matches(['.', '/', '-']).to_owned()),
             );
@@ -143,10 +153,10 @@ impl Rules {
                     .map(|w| format!("{} {}", w[0], w[1]))
                     .collect(),
             ));
-            modes.push(("context", captures(r#"(?:\bssh\s+(?:-\S+\s+)*|--host[ =]|"host"\s*:\s*"|^\s*host\s+|\b[a-z0-9._-]+@)([a-z0-9._-]+)"#, &low, 1)?));
+            modes.push(("context", captures(&self.context, &low, 1)?));
             modes.push((
                 "prefix",
-                regex(r"(?:^|[^a-z0-9])([.@]?)([a-z0-9]+)([-_/]?)")?
+                self.prefix
                     .captures_iter(&low)
                     .filter_map(|result| match result {
                         Ok(c)

@@ -1730,4 +1730,3 @@ Agent safe: true. Operator only: false. Internal: true. Output schema: none.
 | Argument | Required | Meaning |
 |---|---|---|
 | `--emulate` | false | imitate a real CLI |
-

@@ -780,3 +780,93 @@ fn native_hook_contract_matrix() -> Result<(), Box<dyn std::error::Error>> {
     }
     Ok(())
 }
+
+#[test]
+fn native_status_checks_and_move_matrix() -> Result<(), Box<dyn std::error::Error>> {
+    use airship_framework_default::native::{Host, Output, hook};
+    use serde_json::{Value, json};
+    struct Fixture {
+        prs: Value,
+        calls: usize,
+    }
+    impl Host for Fixture {
+        fn run(&mut self, argv: &[String], _cwd: Option<&Path>) -> Result<Output, String> {
+            if argv.first().map(String::as_str) != Some("gh")
+                || argv.get(1).map(String::as_str) != Some("pr")
+                || argv.get(2).map(String::as_str) != Some("list")
+            {
+                return Err("unexpected external effect".into());
+            }
+            self.calls += 1;
+            let merged = argv.windows(2).any(|pair| pair == ["--state", "merged"]);
+            Ok(Output {
+                code: 0,
+                stdout: if merged {
+                    "[]".into()
+                } else {
+                    self.prs.to_string()
+                },
+                stderr: String::new(),
+            })
+        }
+        fn airship_bin(&self) -> &Path {
+            Path::new("/fixture/airship")
+        }
+        fn framework_dir(&self) -> &Path {
+            Path::new("/fixture/default")
+        }
+        fn warning(&mut self, _message: &str) {}
+    }
+    for (status, conclusion, expected) in [
+        ("COMPLETED", "SUCCESS", "✓"),
+        ("COMPLETED", "FAILURE", "✗"),
+        ("IN_PROGRESS", "", "…"),
+        ("PENDING", "", "…"),
+        ("QUEUED", "", "…"),
+    ] {
+        for review in ["APPROVED", "CHANGES_REQUESTED", "REVIEW_REQUIRED"] {
+            let pr = json!({"number":17,"headRefName":"topic","url":"https://forge.example/fixture/repo/pull/17","reviewDecision":review,"statusCheckRollup":[{"status":status,"conclusion":conclusion}]});
+            let mut host = Fixture {
+                prs: json!([pr]),
+                calls: 0,
+            };
+            let unit = json!({"name":"lane","role":"build","repo":{"remote":"fixture/repo"},"branch":"topic","result":{"chips":[{"text":"retained","tone":"info"}]}});
+            let mut second = unit.clone();
+            second["name"] = json!("second");
+            let reply = hook(
+                "default.status",
+                &json!({"hook":"status.collect","input":{"units":[unit,second]},"now":1704081600.125}),
+                &mut host,
+            )?;
+            assert_eq!(reply["ok"], true);
+            for name in ["lane", "second"] {
+                let chips = reply["result"]["units"][name]["chips"]
+                    .as_array()
+                    .ok_or("chips missing")?;
+                assert_eq!(chips[0]["text"], "retained");
+                assert!(chips.iter().any(|chip| chip["text"] == expected));
+                assert_eq!(
+                    chips.iter().any(|chip| chip["text"] == "approved"),
+                    review == "APPROVED"
+                );
+                assert_eq!(
+                    chips.iter().any(|chip| chip["text"] == "changes"),
+                    review == "CHANGES_REQUESTED"
+                );
+            }
+            assert_eq!(host.calls, 2);
+            for side in ["src", "dst"] {
+                let reply = hook(
+                    "default.move",
+                    &json!({"hook":"move.preflight","input":{"side":side,"spec":{"branch":"topic","repo":{"remote":"fixture/repo"}}}}),
+                    &mut host,
+                )?;
+                let checks = reply["result"]["checks"]
+                    .as_array()
+                    .ok_or("checks missing")?;
+                assert_eq!(!checks.is_empty(), side == "src" && status != "COMPLETED");
+            }
+        }
+    }
+    Ok(())
+}

@@ -11,6 +11,25 @@ impl Check<'_> {
     fn fail(&mut self, rule: &str) {
         self.violations.push(format!("{}: {rule}", self.path));
     }
+    fn tokens(&mut self, tokens: proc_macro2::TokenStream, runtime_branch: bool) {
+        for token in tokens {
+            match token {
+                proc_macro2::TokenTree::Group(group) => self.tokens(group.stream(), runtime_branch),
+                proc_macro2::TokenTree::Literal(literal) => {
+                    if let Ok(value) = syn::parse_str::<syn::LitStr>(&literal.to_string()) {
+                        if runtime_branch
+                            && self.runtime
+                            && matches!(value.value().as_str(), "claude" | "codex")
+                        {
+                            self.fail("runtime-name macro branch outside adapters");
+                        }
+                        self.visit_lit_str(&value);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
     fn runtime_literal(&mut self, expression: &syn::Expr) {
         if self.runtime
             && let syn::Expr::Lit(value) = expression
@@ -117,6 +136,7 @@ impl<'ast> Visit<'ast> for Check<'_> {
         }) {
             self.fail("library prints output");
         }
+        self.tokens(value.tokens.clone(), value.path.is_ident("matches"));
         visit::visit_macro(self, value);
     }
     fn visit_expr_binary(&mut self, value: &'ast syn::ExprBinary) {

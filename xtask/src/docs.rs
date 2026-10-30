@@ -42,6 +42,9 @@ fn render() -> io::Result<String> {
         .map_err(io::Error::other)?;
         arguments(&mut out, spec.args)?;
     }
+    while out.ends_with("\n\n") {
+        out.pop();
+    }
     Ok(out)
 }
 pub fn run(args: &[String]) -> io::Result<()> {
