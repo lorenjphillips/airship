@@ -55,6 +55,17 @@ impl ReadAdapter {
                 }
                 let message = &record["message"];
                 let id = message["id"].as_str().or_else(|| record["uuid"].as_str())?;
+                if ![
+                    "input_tokens",
+                    "output_tokens",
+                    "cache_read_input_tokens",
+                    "cache_creation_input_tokens",
+                ]
+                .iter()
+                .any(|field| message["usage"].get(*field).is_some())
+                {
+                    return None;
+                }
                 let total = claude::session::usage_tokens(&message["usage"], true)?;
                 Some(Tokens {
                     key: hash(

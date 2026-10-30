@@ -49,7 +49,14 @@ pub(super) fn run(connection: &Connection, paths: &Paths, host: &str, now: u64) 
     let mut warnings = Vec::new();
     let deadline = Instant::now() + Duration::from_secs(2);
     let prepared = index::prepare(&mut index, &references, &mut warnings, deadline, 0)?;
-    let _ = index::ingest(&mut index, &references, &mut warnings, deadline)?;
+    let _ = index::ingest(connection, &mut index, &references, &mut warnings, deadline)?;
+    let mut accounts_seen = BTreeSet::new();
+    let account_deadline = Instant::now() + Duration::from_secs(2);
+    let moves: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='move_records')",
+        [],
+        |row| row.get(0),
+    )?;
     let mut accounts: BTreeMap<(String, String), Value> = BTreeMap::new();
     let mut units = Vec::new();
     let mut seen_units = BTreeSet::new();
@@ -59,7 +66,12 @@ pub(super) fn run(connection: &Connection, paths: &Paths, host: &str, now: u64) 
     let mut observed = 0.0f64;
     for reference in &references {
         let moved: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM unit_history h JOIN unit_history_details d ON d.launch=h.launch_id WHERE h.unit_id=?1 AND h.session_id=?2 AND json_extract(d.payload,'$.moved_to') IS NOT NULL AND NOT EXISTS(SELECT 1 FROM units u WHERE u.id=h.unit_id AND u.closed IS NULL AND u.session_id=h.session_id))",params![reference.unit,reference.session],|row|row.get(0))?;
-        if moved {
+        let native_moved = if moves {
+            connection.query_row("SELECT EXISTS(SELECT 1 FROM move_records WHERE role='source' AND json_extract(payload,'$.state')='released' AND json_extract(payload,'$.binding.unit')=?1 AND coalesce(json_extract(payload,'$.session_id'),json_extract(payload,'$.spec.session_id'))=?2 AND NOT EXISTS(SELECT 1 FROM units u WHERE u.id=?1 AND u.session_id=?2 AND u.closed IS NULL AND u.launch_id<>json_extract(move_records.payload,'$.binding.source_launch')))",params![reference.unit,reference.session],|row|row.get::<_,bool>(0))?
+        } else {
+            false
+        };
+        if moved || native_moved {
             continue;
         }
         let key = reference.key();
@@ -96,6 +108,13 @@ pub(super) fn run(connection: &Connection, paths: &Paths, host: &str, now: u64) 
         observed = observed.max(totals.1.unwrap_or(0.0));
         if seen_units.insert((reference.unit.clone(), key.clone())) {
             units.push(json!({"unit":reference.name,"runtime":reference.runtime,"session_id":reference.session,"tokens":tokens,"observed_at":totals.1}));
+        }
+        if !accounts_seen.insert((key.clone(), reference.unit.clone())) {
+            continue;
+        }
+        if Instant::now() >= account_deadline {
+            complete = false;
+            continue;
         }
         let Some(adapter) = ReadAdapter::retained(&reference.runtime) else {
             continue;

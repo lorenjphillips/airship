@@ -100,12 +100,29 @@ pub(crate) fn apply(
     request: Request,
     now: u64,
 ) -> storage::Result<Value> {
-    connection.execute_batch(SCHEMA)?;
-    seed(connection)?;
-    match request {
-        Request::Search(request) => search::run(connection, paths, request, now),
-        Request::Transcript(request) => search::transcript(connection, paths, request, now),
-        Request::Usage { host } => usage::run(connection, paths, &host, now),
+    let result = (|| {
+        connection.execute_batch(SCHEMA)?;
+        seed(connection)?;
+        match request {
+            Request::Search(request) => search::run(connection, paths, request, now),
+            Request::Transcript(request) => search::transcript(connection, paths, request, now),
+            Request::Usage { host } => usage::run(connection, paths, &host, now),
+        }
+    })();
+    match result {
+        Err(storage::Error::Sqlite(failure))
+            if failure.sqlite_error_code().is_some_and(|code| {
+                matches!(
+                    code,
+                    rusqlite::ErrorCode::DatabaseBusy
+                        | rusqlite::ErrorCode::DatabaseLocked
+                        | rusqlite::ErrorCode::OperationInterrupted
+                )
+            }) =>
+        {
+            Err(storage::Error::DeliveryCode("timeout"))
+        }
+        result => result,
     }
 }
 

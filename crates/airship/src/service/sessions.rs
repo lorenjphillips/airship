@@ -17,6 +17,21 @@ fn failure(failure: storage::Error) -> ErrorRecord {
     record
 }
 
+fn positive(invocation: &Invocation, name: &str, default: usize) -> Result<usize, ErrorRecord> {
+    match invocation
+        .arguments
+        .get(name)
+        .filter(|value| !value.is_null())
+    {
+        None => Ok(default),
+        Some(value) => value
+            .as_u64()
+            .and_then(|value| usize::try_from(value).ok())
+            .filter(|value| *value > 0)
+            .ok_or_else(|| error("invalid_value", format!("{name} must be positive"))),
+    }
+}
+
 pub(super) async fn dispatch(
     service: &Service,
     invocation: &Invocation,
@@ -38,12 +53,7 @@ pub(super) async fn dispatch(
             host: service.host.clone(),
             query: text(invocation, "query").into(),
             unit: target.into(),
-            limit: invocation
-                .arguments
-                .get("limit")
-                .and_then(Value::as_u64)
-                .and_then(|value| usize::try_from(value).ok())
-                .unwrap_or(30),
+            limit: positive(invocation, "limit", 30)?,
             before: text(invocation, "before").into(),
         }),
         CommandId::Usage => Request::Usage {
@@ -69,12 +79,7 @@ pub(super) async fn dispatch(
                 host: service.host.clone(),
                 unit: target.into(),
                 session,
-                tail: invocation
-                    .arguments
-                    .get("tail")
-                    .and_then(Value::as_u64)
-                    .and_then(|value| usize::try_from(value).ok())
-                    .unwrap_or(200),
+                tail: positive(invocation, "tail", 200)?,
                 before: text(invocation, "before").into(),
                 full: text(invocation, "full").into(),
                 around: text(invocation, "around").into(),
@@ -85,6 +90,16 @@ pub(super) async fn dispatch(
     let value = sessions::request(&service.writer, request)
         .await
         .map_err(failure)?;
+    if serde_json::to_vec(&value)
+        .map_err(|_| error("internal", "session result encoding failed"))?
+        .len()
+        > 900 * 1024
+    {
+        return Err(error(
+            "content_too_large",
+            "session read exceeds the private response limit",
+        ));
+    }
     Ok((value, None))
 }
 
@@ -182,11 +197,7 @@ pub(super) fn aggregate_search(
     let previous = multi_cursor(invocation)?.unwrap_or_else(
         || json!({"query":text(invocation,"query"),"target":text(invocation,"target"),"hosts":{}}),
     );
-    let limit = invocation
-        .arguments
-        .get("limit")
-        .and_then(Value::as_u64)
-        .unwrap_or(30);
+    let limit = positive(invocation, "limit", 30)?;
     if !(1..=100).contains(&limit) {
         return Err(error("invalid_value", "limit must be between 1 and 100"));
     }
@@ -306,4 +317,115 @@ pub(super) fn aggregate_search(
         envelope.error = Some(failure);
     }
     Ok(envelope)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    fn invocation() -> Invocation {
+        Invocation {
+            command: CommandId::Search,
+            arguments: BTreeMap::from([
+                ("query".into(), json!("needle")),
+                ("limit".into(), json!(2)),
+            ]),
+            options: BTreeMap::new(),
+        }
+    }
+    fn page(host: &str, times: &[u64]) -> Result<Envelope, ErrorRecord> {
+        Ok(Envelope::success(
+            "search",
+            host,
+            json!({"results":times.iter().map(|at|json!({"host":host,"unit":"unit","runtime":"fixture","session_id":"session","event_id":at.to_string(),"ts":at,"snippet":"needle","ranges":[[0,6]]})).collect::<Vec<_>>(),"complete":true,"before":null,"cursor":format!("{host}-page"),"warnings":[]}),
+        ))
+    }
+    #[test]
+    fn multi_host_pages_preserve_unconsumed_snapshot_rows() -> Result<(), ErrorRecord> {
+        let mut invocation = invocation();
+        let hosts = vec!["host-a".into(), "host-b".into()];
+        let first = aggregate_search(
+            &invocation,
+            "local",
+            hosts.clone(),
+            BTreeMap::from([
+                ("host-a".into(), page("host-a", &[4, 2])),
+                ("host-b".into(), page("host-b", &[3, 1])),
+            ]),
+        )?;
+        assert_eq!(first.data["results"][0]["ts"], 4);
+        assert_eq!(first.data["results"][1]["ts"], 3);
+        invocation
+            .arguments
+            .insert("before".into(), first.data["before"].clone());
+        let prepared = search_invocation(&invocation, "host-a")?
+            .ok_or_else(|| error("internal", "missing prepared invocation"))?;
+        assert_eq!(prepared.arguments["before"], "host-a-page");
+        let second = aggregate_search(
+            &invocation,
+            "local",
+            hosts,
+            BTreeMap::from([
+                ("host-a".into(), page("host-a", &[4, 2])),
+                ("host-b".into(), page("host-b", &[3, 1])),
+            ]),
+        )?;
+        assert_eq!(second.data["results"][0]["ts"], 2);
+        assert_eq!(second.data["results"][1]["ts"], 1);
+        assert!(second.data["before"].is_null());
+        invocation
+            .arguments
+            .insert("query".into(), json!("changed"));
+        assert!(multi_cursor(&invocation).is_err());
+        Ok(())
+    }
+    #[test]
+    fn indexing_hosts_withhold_ordered_results_and_failures_retain_successes()
+    -> Result<(), ErrorRecord> {
+        let invocation = invocation();
+        let indexing = Ok(Envelope::success(
+            "search",
+            "host-b",
+            json!({"results":[],"complete":false,"before":"continue","cursor":"continue","warnings":[]}),
+        ));
+        let hosts = vec!["host-a".into(), "host-b".into()];
+        let first = aggregate_search(
+            &invocation,
+            "local",
+            hosts.clone(),
+            BTreeMap::from([
+                ("host-a".into(), page("host-a", &[4, 2])),
+                ("host-b".into(), indexing),
+            ]),
+        )?;
+        assert_eq!(first.data["complete"], false);
+        assert_eq!(first.data["results"], json!([]));
+        assert!(first.data["before"].is_string());
+        let partial = aggregate_search(
+            &invocation,
+            "local",
+            hosts,
+            BTreeMap::from([
+                ("host-a".into(), page("host-a", &[4, 2])),
+                (
+                    "host-b".into(),
+                    Err(error("unreachable", "synthetic transport failure")),
+                ),
+            ]),
+        )?;
+        assert!(!partial.ok);
+        assert_eq!(partial.data["results"].as_array().map(Vec::len), Some(2));
+        assert_eq!(
+            partial.error.as_ref().map(|error| error.code.as_str()),
+            Some("partial")
+        );
+        Ok(())
+    }
+    #[test]
+    fn negative_numeric_arguments_are_rejected() {
+        let mut invocation = invocation();
+        invocation.arguments.insert("limit".into(), json!(-1));
+        assert!(positive(&invocation, "limit", 30).is_err());
+    }
 }

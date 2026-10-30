@@ -35,7 +35,10 @@ impl Fixture {
         })
     }
     fn unit(&self, id: &str, session: &str) -> Result<()> {
-        let spec = json!({"runtime":"claude","cwd":self.root,"launch":{"env":{"HOME":self.root}}});
+        self.unit_runtime(id, session, "claude")
+    }
+    fn unit_runtime(&self, id: &str, session: &str, runtime: &str) -> Result<()> {
+        let spec = json!({"runtime":runtime,"cwd":self.root,"launch":{"env":{"HOME":self.root}}});
         self.database.execute("INSERT INTO units VALUES(?1,?1,'local',?2,?3,?4,'%1','live',NULL,1,1,NULL,'operation')",params![id,spec.to_string(),format!("launch-{id}"),session])?;
         self.database.execute("INSERT INTO unit_launches(id,operation_id,unit_id,phase,created_at) VALUES(?1,'operation',?2,'released',1)",params![format!("launch-{id}"),id])?;
         Ok(())
@@ -346,9 +349,119 @@ fn forget_prunes_ownership_and_invalidates_cached_cursors() -> Result<()> {
     assert_eq!(
         fixture
             .database
-            .query_row("SELECT count(*) FROM retained_sessions", [], |row| row
-                .get::<_, i64>(0))?,
+            .query_row("SELECT count(*) FROM retained_sessions", [], |row| {
+                crate::storage::unsigned(row, 0)
+            })?,
         0
     );
+    Ok(())
+}
+
+#[test]
+fn large_index_passes_resume_after_reopening_the_derived_store() -> Result<()> {
+    let fixture = Fixture::new()?;
+    fixture.unit("unit", "session")?;
+    let body = format!("{} needle", "x".repeat(1024 * 1024));
+    fixture.file(
+        "session",
+        &(0..10)
+            .map(|index| message("session", &format!("large-{index}"), index, &body))
+            .collect::<Vec<_>>(),
+    )?;
+    let first = search::run(
+        &fixture.database,
+        &fixture.paths,
+        Search {
+            host: "local".into(),
+            query: "needle".into(),
+            unit: String::new(),
+            limit: 30,
+            before: String::new(),
+        },
+        1000,
+    )?;
+    assert_eq!(first["complete"], false);
+    assert_eq!(first["results"], json!([]));
+    let complete = fixture.search("needle", 30, token(&first, "before")?)?;
+    assert_eq!(complete["results"].as_array().map(Vec::len), Some(10));
+    assert!(
+        complete["results"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().all(|row| row["snippet"]
+                .as_str()
+                .is_some_and(|snippet| snippet.chars().count() <= 336)))
+    );
+    Ok(())
+}
+
+#[test]
+fn tool_results_update_one_logical_event_and_search_the_full_output() -> Result<()> {
+    let fixture = Fixture::new()?;
+    fixture.unit("unit", "session")?;
+    let mut call = message("session", "call", 1, "");
+    call["message"]["content"] = json!([{"type":"tool_use","id":"tool","name":"Read","input":{"file_path":"/fixture/document"}}]);
+    fixture.file("session",&[call,json!({"type":"user","sessionId":"session","uuid":"result","timestamp":2,"message":{"content":[{"type":"tool_result","tool_use_id":"tool","content":"needle in tool output"}]}})])?;
+    let found = fixture.search("needle", 30, "")?;
+    assert_eq!(found["results"].as_array().map(Vec::len), Some(1));
+    let full = fixture.transcript(
+        "session",
+        20,
+        "",
+        token(&found["results"][0], "event_id")?,
+        "",
+    )?;
+    assert_eq!(full["events"][0]["kind"], "tool");
+    assert_eq!(
+        full["events"][0]["tool"]["result"]["text"],
+        "needle in tool output"
+    );
+    Ok(())
+}
+
+#[test]
+fn archived_exact_sessions_supply_usage_snapshots_without_quota_summing() -> Result<()> {
+    let fixture = Fixture::new()?;
+    fixture.unit_runtime("unit", "archived", "codex")?;
+    let directory = fixture.root.join(".codex/archived_sessions");
+    fs::create_dir_all(&directory)?;
+    let path = directory.join("rollout-fixture-archived.jsonl");
+    let records = [
+        json!({"type":"session_meta","timestamp":1000,"payload":{"id":"archived","cwd":fixture.root,"creator_account_id":"fixture-account"}}),
+        json!({"type":"event_msg","timestamp":1000,"payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100,"output_tokens":5}},"rate_limits":{"limit_id":"fixture-bucket","plan_type":"fixture-plan","primary":{"used_percent":70,"window_minutes":300,"resets_at":1100}}}}),
+        json!({"type":"response_item","timestamp":1000,"payload":{"type":"message","id":"message","role":"assistant","content":[{"type":"output_text","text":"archived needle"}]}}),
+    ];
+    let mut file = fs::File::create(path)?;
+    for record in records {
+        serde_json::to_writer(&mut file, &record)?;
+        file.write_all(b"\n")?;
+    }
+    let found = fixture.search("needle", 30, "")?;
+    assert_eq!(found["results"].as_array().map(Vec::len), Some(1));
+    let usage = usage::run(&fixture.database, &fixture.paths, "local", 1000)?;
+    assert_eq!(usage["hosts"][0]["tokens"], 105);
+    assert_eq!(
+        usage["hosts"][0]["accounts"][0]["account"],
+        "fixture-account"
+    );
+    assert_eq!(
+        usage["hosts"][0]["accounts"][0]["windows"][0]["used_percent"],
+        70.0
+    );
+    Ok(())
+}
+
+#[test]
+fn a_transcript_for_another_session_never_establishes_ownership() -> Result<()> {
+    let fixture = Fixture::new()?;
+    fixture.unit("unit", "owned")?;
+    fixture.file("owned", &[message("unowned", "event", 1, "private needle")])?;
+    let found = fixture.search("needle", 30, "")?;
+    assert_eq!(found["results"], json!([]));
+    assert!(
+        found["warnings"]
+            .to_string()
+            .contains("session_header_mismatch")
+    );
+    assert!(fixture.transcript("unowned", 20, "", "", "").is_err());
     Ok(())
 }

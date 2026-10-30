@@ -98,6 +98,12 @@ pub(super) fn run(
     index::synchronize_retention(&index, connection)?;
     let token = if request.before.is_empty() {
         let references = index::references(connection, &request.unit)?;
+        if !request.unit.is_empty() && references.is_empty() {
+            let known: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM units WHERE id=?1 OR name=?1) OR EXISTS(SELECT 1 FROM unit_history WHERE name=?1)",[&request.unit],|row|row.get(0))?;
+            if !known {
+                return Err(Error::DeliveryCode("unit_not_found"));
+            }
+        }
         let root = random_hex(24)?;
         index.execute(
             "INSERT INTO snapshots VALUES(?1,?2,NULL,?3,'[]',0,?4)",
@@ -120,7 +126,7 @@ pub(super) fn run(
         let deadline = Instant::now() + Duration::from_secs(2);
         let prepared = index::prepare(&mut index, &references, &mut warnings, deadline, prepared)?;
         let complete = prepared == references.len()
-            && index::ingest(&mut index, &references, &mut warnings, deadline)?;
+            && index::ingest(connection, &mut index, &references, &mut warnings, deadline)?;
         if complete {
             snapshot = Some(
                 index.query_row("SELECT version FROM index_meta", [], |row| unsigned(row, 0))?,
@@ -275,7 +281,7 @@ pub(super) fn transcript(
         let mut warnings = Vec::new();
         let deadline = Instant::now() + Duration::from_secs(2);
         if index::prepare(&mut index, &references, &mut warnings, deadline, 0)? != references.len()
-            || !index::ingest(&mut index, &references, &mut warnings, deadline)?
+            || !index::ingest(connection, &mut index, &references, &mut warnings, deadline)?
         {
             return Err(Error::DeliveryCode("timeout"));
         }

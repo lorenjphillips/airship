@@ -37,6 +37,18 @@ pub(super) async fn run(home: &Path, mut invocation: Invocation) -> Result<Value
     {
         return Err(error("bad_args", "full is incompatible with follow"));
     }
+    if ["session", "around"].iter().any(|name| {
+        invocation
+            .arguments
+            .get(*name)
+            .and_then(Value::as_str)
+            .is_some_and(|value| !value.is_empty())
+    }) {
+        return Err(error(
+            "bad_args",
+            "session and around are incompatible with follow",
+        ));
+    }
     invocation.arguments.remove("follow");
     let mut data = request(home, invocation.clone()).await?;
     let mut seen = BTreeMap::new();

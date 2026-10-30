@@ -97,7 +97,7 @@ CREATE INDEX IF NOT EXISTS version_source ON versions(source,dead,position);
 CREATE TABLE IF NOT EXISTS token_totals(source TEXT NOT NULL,id TEXT NOT NULL,tokens INTEGER NOT NULL,observed REAL,PRIMARY KEY(source,id));
 CREATE TABLE IF NOT EXISTS snapshots(id TEXT PRIMARY KEY,scope TEXT NOT NULL,version INTEGER,refs TEXT NOT NULL,warnings TEXT NOT NULL,prepared INTEGER NOT NULL,created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS cursors(id TEXT PRIMARY KEY,root TEXT NOT NULL,boundary TEXT,created INTEGER NOT NULL);
-CREATE TEMP TABLE owners(source TEXT NOT NULL,unit TEXT NOT NULL,name TEXT NOT NULL,runtime TEXT NOT NULL,session TEXT NOT NULL,PRIMARY KEY(source,unit));")?;
+CREATE TEMP TABLE owners(source TEXT NOT NULL,unit TEXT NOT NULL,name TEXT NOT NULL,runtime TEXT NOT NULL,session TEXT NOT NULL,PRIMARY KEY(source,name));")?;
     connection.execute(
         "INSERT OR IGNORE INTO index_meta VALUES(1,?1,0)",
         [random_hex(16)?],
@@ -273,6 +273,7 @@ fn invalidate(index: &Connection, key: &str) -> Result<()> {
 }
 
 pub(super) fn ingest(
+    authority: &Connection,
     index: &mut Connection,
     references: &[Reference],
     warnings: &mut Vec<Value>,
@@ -366,6 +367,7 @@ pub(super) fn ingest(
             }
             pending
         };
+        let receipts = receipts(authority, reference)?;
         let mut parser = adapter.index_parser(&reference.session, pending);
         file.seek(SeekFrom::Start(offset))?;
         let mut reader = BufReader::new(file.take(target.saturating_sub(offset)));
@@ -418,7 +420,22 @@ pub(super) fn ingest(
                 warning = Some("parser_context_limit");
             }
             for event in events {
-                let event = serde_json::to_value(event)?;
+                let mut event = serde_json::to_value(event)?;
+                if event["kind"] == "user" {
+                    if let Some(receipt) = receipts.iter().find(|receipt| {
+                        receipt.source.as_ref().is_some_and(|source| {
+                            source.path == path
+                                && source.device == metadata.dev()
+                                && source.inode == metadata.ino()
+                                && source.offset == start
+                        }) && event["id"] == receipt.native_id
+                            && event["text"] == receipt.attempt.text
+                            && event["ts"].as_f64() == Some(receipt.ts)
+                    }) {
+                        event["text"] = json!(receipt.attempt.original);
+                        event["attachments"] = json!(receipt.attempt.attachments);
+                    }
+                }
                 let payload = serde_json::to_string(&event)?;
                 let old: Option<(String,u64)> = transaction.query_row("SELECT payload,position FROM versions WHERE source=?1 AND id=?2 AND dead IS NULL",params![key,event["id"].as_str()],|row|Ok((row.get(0)?,unsigned(row,1)?))).optional()?;
                 if old.as_ref().is_some_and(|(old, _)| old == &payload) {
@@ -524,4 +541,28 @@ pub(super) fn synchronize_retention(index: &Connection, authority: &Connection) 
         index.execute_batch("DELETE FROM snapshots; DELETE FROM cursors;")?;
     }
     Ok(())
+}
+
+fn receipts(
+    connection: &Connection,
+    reference: &Reference,
+) -> Result<Vec<crate::delivery::NativeReceipt>> {
+    let exists: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='delivery_receipts')",[],|row|row.get(0))?;
+    if !exists {
+        return Ok(Vec::new());
+    }
+    let mut statement = connection.prepare("SELECT payload FROM delivery_receipts WHERE session=?1 AND unit IN (SELECT unit FROM retained_sessions WHERE runtime=?2 AND session=?1) ORDER BY rowid DESC LIMIT 200")?;
+    let mut receipts = Vec::new();
+    let mut bytes = 0;
+    for row in statement.query_map(params![reference.session, reference.runtime], |row| {
+        row.get::<_, String>(0)
+    })? {
+        let payload = row?;
+        bytes += payload.len();
+        if bytes > 4 * 1024 * 1024 {
+            return Err(Error::StoreBusy);
+        }
+        receipts.push(serde_json::from_str(&payload)?);
+    }
+    Ok(receipts)
 }
