@@ -544,6 +544,111 @@ impl ManagedServer {
             ])
             .map(|_| ())
     }
+    pub fn stop(&self, owned: &OwnedPane) -> Result<()> {
+        self.verify(owned)?;
+        self.0.invoke(vec![
+            "set-option".into(),
+            "-w".into(),
+            "-t".into(),
+            owned.pane.clone(),
+            "remain-on-exit".into(),
+            "on".into(),
+        ])?;
+        self.verify(owned)?;
+        super::process::stop_tree(&owned.identity, Duration::from_millis(500))?;
+        let until = Instant::now() + Duration::from_secs(2);
+        loop {
+            let rows = self.read().panes()?;
+            let row = rows
+                .iter()
+                .find(|pane| pane.id == owned.pane)
+                .ok_or(Error::IdentityChanged)?;
+            if row.session != owned.unit
+                || row.pid != owned.identity.pid
+                || self.launch_receipt(&owned.unit)? != owned.launch
+            {
+                return Err(Error::IdentityChanged);
+            }
+            if row.dead {
+                return Ok(());
+            }
+            if Instant::now() >= until {
+                return Err(Error::Deadline);
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    pub fn respawn_stopped(
+        &self,
+        pane: &str,
+        unit: &str,
+        previous_launch: &str,
+        launch: &str,
+        argv: &[String],
+        record: impl FnOnce(ProcessIdentity) -> Result<()>,
+    ) -> Result<()> {
+        pane_id(pane)?;
+        token(unit)?;
+        token(previous_launch)?;
+        token(launch)?;
+        if argv.is_empty() || previous_launch == launch {
+            return Err(Error::Invalid("invalid replacement launch"));
+        }
+        let rows = self.read().panes()?;
+        let row = rows
+            .iter()
+            .find(|row| row.id == pane)
+            .ok_or(Error::IdentityChanged)?;
+        if !row.dead
+            || row.session != unit
+            || row.unit != unit
+            || row.launch != previous_launch
+            || self.launch_receipt(unit)? != previous_launch
+        {
+            return Err(Error::IdentityChanged);
+        }
+        let mut args = vec![
+            "respawn-pane".into(),
+            "-t".into(),
+            pane.into(),
+            "-e".into(),
+            format!("AIRSHIP_LAUNCH={launch}"),
+        ];
+        args.extend(exec_args(argv));
+        args.extend([
+            ";".into(),
+            "set-environment".into(),
+            "-t".into(),
+            format!("={unit}"),
+            "AIRSHIP_LAUNCH".into(),
+            launch.into(),
+        ]);
+        command::run_recorded(&self.0, &args, record).map(|_| ())
+    }
+
+    pub fn close_stopped(&self, pane: &str, unit: &str, launch: &str) -> Result<()> {
+        pane_id(pane)?;
+        token(unit)?;
+        token(launch)?;
+        let rows = self.read().panes()?;
+        let row = rows
+            .iter()
+            .find(|row| row.id == pane)
+            .ok_or(Error::IdentityChanged)?;
+        if !row.dead
+            || row.session != unit
+            || row.unit != unit
+            || row.launch != launch
+            || self.launch_receipt(unit)? != launch
+        {
+            return Err(Error::IdentityChanged);
+        }
+        self.0
+            .invoke(vec!["kill-pane".into(), "-t".into(), pane.into()])
+            .map(|_| ())
+    }
+
     pub fn kill(&self, owned: &OwnedPane) -> Result<()> {
         self.verify(owned)?;
         self.0

@@ -106,7 +106,9 @@ pub fn run_suite() -> io::Result<()> {
             .collect();
         require(profiles.len() == 1, "ambiguous fixture containment profile")?;
         let mut profile = fs::read_to_string(&profiles[0])?;
-        profile.push_str("(allow file-write* (literal \"/dev/null\"))\n");
+        profile.push_str(
+            "(allow file-write* (literal \"/dev/null\"))\n(allow signal (target same-sandbox))\n",
+        );
         let profile_path = fixture.root().join("tmux-sandbox.sb");
         fs::write(&profile_path, profile)?;
         let stdout = fixture.root().join("tmux.stdout");
@@ -174,6 +176,22 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
             "{}",
             serde_json::to_string(&std::env::vars().collect::<BTreeMap<_, _>>())?
         );
+        return Ok(());
+    }
+    if args.first().map(String::as_str) == Some("--tree") {
+        let root = PathBuf::from(args.get(2).ok_or_else(|| error("missing tree root"))?);
+        let mut child = std::process::Command::new("/bin/sh")
+            .args([
+                "-c",
+                "trap '' TERM; exec \"$@\"",
+                "tree-child",
+                &args[1],
+                "--scenario",
+            ])
+            .arg(root.join("active.json"))
+            .spawn()?;
+        fs::write(root.join("tree-child"), child.id().to_string())?;
+        let _ = child.wait()?;
         return Ok(());
     }
     if args.first().map(String::as_str) == Some("--composer") {
@@ -433,7 +451,139 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
             NativeProcessInspector.inspect(replacement.pid)?.identity,
         )
         .map_err(error)?;
-    managed.kill(&replacement_owned).map_err(error)?;
+    let native_session = managed
+        .read()
+        .sessions()
+        .map_err(error)?
+        .into_iter()
+        .find(|session| session.name == "active")
+        .ok_or_else(|| error("active session missing"))?
+        .id;
+    require(
+        managed
+            .respawn_stopped(
+                &replacement.id,
+                "active",
+                "launch-active",
+                "launch-next",
+                &active_argv,
+                |_| Ok(()),
+            )
+            .is_err(),
+        "live pane accepted stopped respawn",
+    )?;
+    let outside = NativeProcessInspector.inspect(std::process::id())?.identity;
+    managed.stop(&replacement_owned).map_err(error)?;
+    require(
+        NativeProcessInspector.inspect(std::process::id())?.identity == outside,
+        "stop affected unrelated process",
+    )?;
+    require(
+        NativeProcessInspector.inspect(replacement.pid).is_err(),
+        "stopped process survived",
+    )?;
+    let dead = managed
+        .read()
+        .panes()
+        .map_err(error)?
+        .into_iter()
+        .find(|pane| pane.id == replacement.id)
+        .ok_or_else(|| error("stop deleted pane"))?;
+    require(dead.dead, "stop left live pane")?;
+    for (pane, receipt) in [
+        ("%999999", "launch-active"),
+        (replacement.id.as_str(), "wrong-launch"),
+    ] {
+        require(
+            managed
+                .respawn_stopped(pane, "active", receipt, "launch-next", &active_argv, |_| {
+                    Ok(())
+                })
+                .is_err(),
+            "ambiguous stopped respawn accepted",
+        )?;
+    }
+    managed
+        .respawn_stopped(
+            &replacement.id,
+            "active",
+            "launch-active",
+            "launch-next",
+            &active_argv,
+            |_| Ok(()),
+        )
+        .map_err(error)?;
+    require(
+        managed.launch_receipt("active").map_err(error)? == "launch-next",
+        "replacement receipt missing",
+    )?;
+    require(
+        managed
+            .read()
+            .sessions()
+            .map_err(error)?
+            .iter()
+            .any(|session| session.name == "active" && session.id == native_session),
+        "respawn replaced native tmux session",
+    )?;
+    let next = managed
+        .read()
+        .panes()
+        .map_err(error)?
+        .into_iter()
+        .find(|pane| pane.id == replacement.id)
+        .ok_or_else(|| error("replacement missing"))?;
+    let next_owned = managed
+        .own(
+            &next.id,
+            "active",
+            "launch-next",
+            NativeProcessInspector.inspect(next.pid)?.identity,
+        )
+        .map_err(error)?;
+    managed.stop(&next_owned).map_err(error)?;
+    managed
+        .close_stopped(&next.id, "active", "launch-next")
+        .map_err(error)?;
+    active["steps"] = json!([{"action":"ignore_sigterm","ms":10000},{"action":"screen","screen":{"kind":"ready"}},{"action":"hang"}]);
+    fs::write(&active_path,serde_json::to_vec(&active)?)?;
+    let tree_argv = vec![
+        std::env::current_exe()?.display().to_string(),
+        "tmux-scenario".into(),
+        "--tree".into(),
+        args[1].clone(),
+        root.display().to_string(),
+    ];
+    managed
+        .new_session("tree", "launch-regression", &tree_argv)
+        .map_err(error)?;
+    wait(|| Ok(root.join("tree-child").exists().then_some(())))?;
+    let child_pid: u32 = fs::read_to_string(root.join("tree-child"))?
+        .parse()
+        .map_err(error)?;
+    let child_identity = NativeProcessInspector.inspect(child_pid)?.identity;
+    let tree_handle = self::owned(&managed, "tree")?;
+    managed.stop(&tree_handle).map_err(error)?;
+    require(
+        NativeProcessInspector
+            .inspect(child_pid)
+            .map_or(true, |record| record.identity != child_identity),
+        "TERM-resistant descendant survived stop",
+    )?;
+    managed
+        .close_stopped(
+            &managed
+                .read()
+                .panes()
+                .map_err(error)?
+                .into_iter()
+                .find(|pane| pane.session == "tree")
+                .ok_or_else(|| error("tree pane deleted"))?
+                .id,
+            "tree",
+            "launch-regression",
+        )
+        .map_err(error)?;
     regression_checks(&managed, root)?;
     println!(
         "Existing tmux checks, registered hosting, bracketed stdin paste, exec argv and post-gate identity regressions passed"
