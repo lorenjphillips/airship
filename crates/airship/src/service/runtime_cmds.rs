@@ -1148,7 +1148,7 @@ pub async fn runtime_reads(service: &Service, invocation: &Invocation) -> Dispat
                 roster.include_configured(id, config["models"][&name]["windows"][id].as_u64());
             }
         }
-        rows[&name] = json!({"installed":tools["installed"],"version":tools["version"],"logged_in":tools["logged_in"],"roster_at":tools["roster_at"],"roster_source":"native","default_model":roster.default_model,"default_source":"runtime","models":roster.models.into_iter().filter(|model|flag(invocation,"all")||!model.hidden).collect::<Vec<_>>()});
+        rows[&name] = json!({"installed":tools["installed"],"version":tools["version"],"min_version":tools["min_version"],"logged_in":tools["logged_in"],"roster_at":tools["roster_at"],"roster_source":"native","default_model":roster.default_model,"default_source":"runtime","models":roster.models.into_iter().filter(|model|flag(invocation,"all")||!model.hidden).collect::<Vec<_>>()});
     }
     Ok((json!({"hosts":[{"id":service.host,"runtimes":rows}]}), None))
 }
@@ -1678,7 +1678,7 @@ pub async fn unit_commands(service: &Service, invocation: &Invocation) -> Dispat
     Ok((data, None))
 }
 
-async fn cached_roster(service: &Service, runtime: &str) -> Result<Roster, ErrorRecord> {
+pub(super) async fn cached_roster(service: &Service, runtime: &str) -> Result<Roster, ErrorRecord> {
     let tools = runtime_cache(
         service,
         roster::CacheRequest::Get {

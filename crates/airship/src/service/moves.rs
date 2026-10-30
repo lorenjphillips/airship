@@ -187,15 +187,37 @@ pub(super) async fn dispatch(
             });
     }
     if invocation.command == CommandId::MoveCheck {
-        if matches!(text(invocation, "to"), "auto" | "all") {
-            let mut source = invocation.clone();
-            source.arguments.insert("to".into(), json!(service.host));
-            let (unit, _, _, report) = preflight(service, &source).await?;
-            let report =
-                super::placement::move_check(service, caller, &unit, invocation, report).await?;
+        if text(invocation, "to") == "auto" {
+            let (destination, considered) =
+                super::placement::move_target(service, caller, invocation).await?;
+            let mut resolved = invocation.clone();
+            resolved.arguments.insert("to".into(), json!(destination));
+            let (_, _, _, mut report) = preflight(service, caller, &resolved).await?;
+            report["considered"] = considered;
             return Ok((report, None));
         }
-        let (_, _, _, report) = preflight(service, invocation).await?;
+        if text(invocation, "to") == "all" {
+            let mut source = Value::Null;
+            let mut hosts = serde_json::Map::new();
+            for destination in Config::load(&service.home)?
+                .hosts
+                .into_iter()
+                .filter(|host| host != &service.host)
+            {
+                let mut resolved = invocation.clone();
+                resolved.arguments.insert("to".into(), json!(destination));
+                let (_, _, _, report) = preflight(service, caller, &resolved).await?;
+                if source.is_null() {
+                    source = json!({"checks":report["checks"].as_array().into_iter().flatten().filter(|check| matches!(check["area"].as_str(),Some("unit"|"git"|"ws"|"shared"))).cloned().collect::<Vec<_>>()});
+                }
+                hosts.insert(destination, json!({"verdict":report["verdict"],"headline":report["checks"].as_array().into_iter().flatten().find(|check| check["level"] == report["verdict"]).map(|check| check["title"].clone()).unwrap_or_else(||json!("Move preflight complete")),"lands_at":report["plan"]["workspace"]["lands_at"],"checks":report["checks"]}));
+            }
+            return Ok((
+                json!({"unit":text(invocation,"target"),"from":service.host,"source":source,"hosts":hosts}),
+                None,
+            ));
+        }
+        let (_, _, _, report) = preflight(service, caller, invocation).await?;
         return Ok((report, None));
     }
     if invocation.command == CommandId::MoveWait {
@@ -1202,12 +1224,13 @@ async fn launch_unit(
             "",
             &service.home,
         )?;
-        moves::options::apply(
+        apply_landing_options(
+            service,
             &raw,
-            &service.host,
             &mut spec,
             &source.spec["request"]["arguments"],
-        )?;
+        )
+        .await?;
         let old_cwd = saved.spec.cwd.as_str();
         let new_cwd = spec.cwd.clone();
         let config: moves::session::SessionRef =
@@ -2219,8 +2242,62 @@ fn move_id(timestamp: u64, name: &str, key: &str) -> String {
     )
 }
 
+async fn apply_landing_options(
+    service: &Service,
+    config: &Value,
+    spec: &mut airship_engine::units::Spec,
+    arguments: &Value,
+) -> Result<Vec<airship_protocol::public::Warning>, ErrorRecord> {
+    let roster = super::runtime_cmds::cached_roster(service, &spec.runtime).await?;
+    let models: Vec<_> = roster
+        .models
+        .into_iter()
+        .map(|model| airship_engine::config::models::RosterModel {
+            id: model.id,
+            window: model.window,
+            efforts: model.efforts,
+        })
+        .collect();
+    moves::options::apply_with_roster(config, &service.host, spec, arguments, &models)
+}
+
+async fn destination_facts(
+    service: &Service,
+    caller: &mut VerifiedCaller,
+    host: &str,
+    command: CommandId,
+    arguments: Value,
+) -> Result<Value, ErrorRecord> {
+    let invocation = Invocation {
+        command,
+        arguments: arguments.as_object().cloned().unwrap_or_default(),
+        options: Default::default(),
+    };
+    if host == service.host {
+        return match command {
+            CommandId::Status => {
+                let mut facts = json!({"id":service.host});
+                super::placement::publish(service, &mut facts).await?;
+                Ok(json!({"hosts":[facts]}))
+            }
+            CommandId::ModelsLs => super::runtime_cmds::runtime_reads(service, &invocation)
+                .await
+                .map(|(facts, _)| facts),
+            _ => Err(error("internal", "unsupported local move facts request")),
+        };
+    }
+    destination_generation(service, host).await?;
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        super::config::remote(service, caller, invocation, host, None),
+    )
+    .await
+    .map_err(|_| error("unreachable", "destination move facts timed out"))?
+}
+
 async fn preflight(
     service: &Service,
+    caller: &mut VerifiedCaller,
     invocation: &Invocation,
 ) -> Result<
     (
@@ -2235,27 +2312,23 @@ async fn preflight(
     let name = target
         .strip_prefix(&format!("{}:", service.host))
         .unwrap_or(target);
-    let saved = units::snapshot(service)
+    let mut saved = units::snapshot(service)
         .await?
         .units
         .into_iter()
         .find(|unit| unit.closed.is_none() && (unit.name == name || unit.id == name))
         .ok_or_else(|| error("unit_not_found", "move target is unavailable"))?;
-    let destination = text(invocation, "to");
-    if !matches!(destination, "auto" | "all") {
-        destination_generation(service, destination).await?;
-    }
     if service.home.starts_with(Path::new(&saved.spec.cwd)) {
         return Err(error(
             "preflight_failed",
             "source workspace contains managed state; choose a separate workspace",
         ));
     }
-    if saved.phase != "live" {
+    if saved.phase != "live" && invocation.command != CommandId::MoveCheck {
         return Err(error("not_running", "move requires a live unit"));
     }
     let (on_move, _) = move_policy(service, &saved)?;
-    if on_move == "refuse" {
+    if on_move == "refuse" && invocation.command != CommandId::MoveCheck {
         return Err(error("preflight_failed", "the unit role refuses moves"));
     }
 
@@ -2268,29 +2341,40 @@ async fn preflight(
         if !airship_engine::units::valid_name(name) {
             return Err(error("invalid_value", "invalid destination name"));
         }
-        if units::snapshot(service)
-            .await?
-            .units
-            .iter()
-            .any(|unit| unit.closed.is_none() && unit.name == name && unit.id != saved.id)
-            && destination == service.host
-        {
-            return Err(error("unit_exists", "destination name is in use"));
-        }
     }
     for leave in moves::options::leaves(invocation.arguments.get("leave").unwrap_or(&Value::Null)) {
-        if !matches!(leave.as_str(), "ws.nested_repo" | "git.submodule_dirty") {
+        if !matches!(leave.as_str(), "ws.nested_repo" | "git.submodule_dirty")
+            && !leave.starts_with("framework.")
+        {
             return Err(error(
                 "preflight_failed",
                 "only declared leavable checks may be left behind",
             ));
         }
     }
-    let (reference, identity, ready) = if saved.session_id.is_none() && saved.spec.runner.is_none()
-    {
-        empty_session(service, &saved).await?
+    let native_result = if saved.session_id.is_none() && saved.spec.runner.is_none() {
+        empty_session(service, &saved).await
     } else {
-        native(service, &saved, false).await?
+        native(service, &saved, false).await
+    };
+    let (reference, identity, ready, native_failure) = match native_result {
+        Ok((reference, identity, ready)) => (reference, identity, ready, None),
+        Err(failure) if invocation.command == CommandId::MoveCheck => (
+            moves::session::SessionRef {
+                id: None,
+                config: service.home.clone(),
+                files: Vec::new(),
+                locks: Vec::new(),
+                live_records: None,
+                bytes: 0,
+                warnings: Vec::new(),
+                runtime_version: None,
+            },
+            String::new(),
+            false,
+            Some(failure),
+        ),
+        Err(failure) => return Err(failure),
     };
     let context = service
         .units
@@ -2321,16 +2405,11 @@ async fn preflight(
     if text(invocation, "carry") == "resume"
         && strategy.strategy != moves::session::CarryStrategy::Resume
         && saved.spec.runner.is_none()
+        && invocation.command != CommandId::MoveCheck
     {
         return Err(error(
             "preflight_failed",
             "exact resume requires an established session",
-        ));
-    }
-    if flag(invocation, "strict") && !reference.warnings.is_empty() {
-        return Err(error(
-            "preflight_failed",
-            "session sidecars contain omitted symlinks",
         ));
     }
     let selected = selected_destination(service, invocation, &saved).await?;
@@ -2339,20 +2418,729 @@ async fn preflight(
         "",
         &service.home,
     )?;
+    use moves::options::{check, complete_checks, context_check, runtime_check, version_check};
+    let runtime_facts = destination_facts(
+        service,
+        caller,
+        &selected,
+        CommandId::ModelsLs,
+        json!({"runtime":saved.spec.runtime,"all":true,"refresh":flag(invocation,"fresh")}),
+    )
+    .await;
+    let projection = super::observations::projection(service, &saved).await?;
+    let observed_tokens = projection.data["ctx_tokens"]
+        .as_u64()
+        .or_else(|| projection.data["observation"]["ctx_tokens"].as_u64());
+    if projection.data["window_source"] == "observed"
+        && let Some(window) = projection.data["ctx_window"]
+            .as_u64()
+            .filter(|window| *window > 0)
+    {
+        saved.spec.inputs.ctx_window = Some(window);
+        saved.spec.inputs.window_source = Some("observed".into());
+    }
     let mut target_spec = saved.spec.clone();
-    moves::options::apply(
+    let roster: Vec<_> = runtime_facts
+        .as_ref()
+        .ok()
+        .and_then(|facts| facts["hosts"][0]["runtimes"][&saved.spec.runtime]["models"].as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|model| {
+            Some(airship_engine::config::models::RosterModel {
+                id: model["id"].as_str()?.into(),
+                window: model["window"].as_u64(),
+                efforts: model["efforts"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(String::from)
+                    .collect(),
+            })
+        })
+        .collect();
+    let resolution = moves::options::apply_with_roster(
         &raw,
         &selected,
         &mut target_spec,
         &json!(invocation.arguments),
-    )?;
-    let report = json!({"schema":"airship/move-check/v1","unit":saved.name,"from":service.host,"to":selected,"verdict":if ready {"ok"} else {"wait"},"checks":[{"id":"session.id","level":"pass","title":"Exact native session is available"},{"id":"dest.same_host","level":"info","title":"Both move roles use this service"},{"id":"ws.source_kept","level":"info","title":"Source workspace is retained"},{"id":"shared.idle","level":if ready {"pass"} else {"wait"},"title":if ready {"Ready for freeze"} else {"Waiting for idle"}}],"session":{"id":reference.id,"strategy":strategy.strategy},"warnings":reference.warnings});
+        &roster,
+    );
+    let mut checks = vec![
+        check("unit.exists", "pass", "Managed source unit exists", ""),
+        check(
+            "unit.alive",
+            if saved.phase == "live" {
+                "pass"
+            } else {
+                "fail"
+            },
+            if saved.phase == "live" {
+                "Source unit is live"
+            } else {
+                "Source unit is finished; nothing to move"
+            },
+            "Restart the source unit before moving",
+        ),
+        check(
+            "unit.not_moving",
+            if airship_engine::units::move_hooks::moving(&service.writer, &saved.id)
+                .await
+                .map_err(storage_error)?
+            {
+                "fail"
+            } else {
+                "pass"
+            },
+            "Source move lease",
+            "Inspect the active move with airship move ls before starting another",
+        ),
+        check(
+            "unit.on_move",
+            if on_move == "refuse" { "fail" } else { "pass" },
+            format!("Role move policy is {on_move}"),
+            "",
+        ),
+        check(
+            "unit.runtime_movable",
+            "pass",
+            "Runtime provided a native carry strategy",
+            "",
+        ),
+        check(
+            "unit.adopted",
+            "pass",
+            "Runtime process and pane ownership are verified",
+            "",
+        ),
+        check(
+            "unit.self",
+            "info",
+            "Moving callers must detach from the source",
+            "Use --detach when moving your own unit",
+        ),
+        check(
+            "session.id",
+            if reference.id.is_some() {
+                "pass"
+            } else {
+                "info"
+            },
+            if reference.id.is_some() {
+                "Exact native session is available"
+            } else {
+                "No established session; destination starts fresh"
+            },
+            "",
+        ),
+        check(
+            "session.strategy",
+            if strategy.strategy == moves::session::CarryStrategy::Handoff {
+                "warn"
+            } else {
+                "info"
+            },
+            &strategy.reason,
+            if strategy.strategy == moves::session::CarryStrategy::Handoff {
+                "Use --carry resume only when the runtime supports exact resume"
+            } else {
+                ""
+            },
+        ),
+        check(
+            "session.exclusive",
+            "pass",
+            "Native session ownership is verified; freeze will recheck quiescence",
+            "",
+        ),
+        check(
+            "session.trust",
+            "info",
+            "Destination verifies folder trust before resuming",
+            "",
+        ),
+        check(
+            "shared.idle",
+            if ready {
+                "pass"
+            } else if text(invocation, "when") == "now" {
+                "info"
+            } else {
+                "wait"
+            },
+            if ready {
+                "Ready for freeze"
+            } else {
+                "Source is not idle"
+            },
+            if ready {
+                ""
+            } else {
+                "Wait for turn end or use --when now to interrupt the current turn"
+            },
+        ),
+        check(
+            "shared.hard_wait",
+            "pass",
+            "Verified process tree has no detected irreversible workspace operation",
+            "",
+        ),
+        check(
+            "shared.children",
+            "info",
+            "Source runtime descendants stop at freeze; managed child units remain on their hosts",
+            "",
+        ),
+    ];
+    if let Some(failure) = &native_failure {
+        let waiting = failure.code == "not_ready";
+        for check in checks.iter_mut().filter(|check| {
+            matches!(
+                check["id"].as_str(),
+                Some("session.id" | "session.exclusive" | "unit.adopted" | "shared.hard_wait")
+            )
+        }) {
+            check["level"] = json!(if waiting { "wait" } else { "fail" });
+            check["title"] = json!(failure.message);
+            check["remedy"] = json!(if waiting {
+                "Wait for the active source operation or dialog to finish"
+            } else {
+                "Restore verified source session and runtime process ownership before moving"
+            });
+        }
+    }
+    if !reference.warnings.is_empty() {
+        if let Some(check) = checks.iter_mut().find(|check| check["id"] == "session.id") {
+            check["level"] = json!("warn");
+            check["detail"] = json!(reference.warnings);
+            check["remedy"] = json!("Remove unsupported session sidecars before using --strict");
+        }
+    }
+    match resolution {
+        Ok(warnings) => {
+            checks.push(context_check(&saved.spec, &target_spec, observed_tokens));
+            let changed = target_spec.model != saved.spec.model
+                || target_spec.launch.provider != saved.spec.launch.provider;
+            checks.push(check(
+                "session.model",
+                if changed { "warn" } else { "pass" },
+                format!(
+                    "Landing model: {}; provider: {}",
+                    target_spec.model.as_deref().unwrap_or("runtime default"),
+                    target_spec
+                        .launch
+                        .provider
+                        .as_ref()
+                        .and_then(|provider| provider["id"].as_str())
+                        .unwrap_or("native")
+                ),
+                if changed {
+                    "Use --model MODEL to select the landing model explicitly"
+                } else {
+                    ""
+                },
+            ));
+            for warning in warnings
+                .into_iter()
+                .filter(|warning| warning.message == "the context ceiling could not be checked")
+            {
+                if let Some(check) = checks
+                    .iter_mut()
+                    .find(|check| check["id"] == "session.ctx_limit")
+                {
+                    check["level"] = json!("warn");
+                    check["detail"] = json!(warning.message);
+                }
+            }
+        }
+        Err(failure) => {
+            let id = if failure.code == "invalid_ctx_limit" {
+                "session.ctx_limit"
+            } else {
+                "session.model"
+            };
+            let mut failed = check(
+                id,
+                "fail",
+                failure.message,
+                if id == "session.ctx_limit" {
+                    format!(
+                        "Choose --ctx-limit N in the valid range: {}",
+                        failure.details
+                    )
+                } else {
+                    "Choose a model, provider and effort supported on the destination".into()
+                },
+            );
+            failed["details"] = failure.details;
+            checks.push(failed);
+        }
+    }
+    let workspace = PathBuf::from(&saved.spec.cwd);
+    let managed_home = service.home.clone();
+    checks.extend(
+        tokio::task::spawn_blocking(move || {
+            moves::options::workspace_checks(&workspace, &managed_home)
+        })
+        .await
+        .map_err(|failure| error("internal", failure.to_string()))?,
+    );
+    let leaves = moves::options::leaves(invocation.arguments.get("leave").unwrap_or(&Value::Null));
+    checks.push(check(
+        "ws.left_behind",
+        "info",
+        if leaves.is_empty() {
+            "No explicit exclusions".into()
+        } else {
+            format!(
+                "Explicit exclusions: {}",
+                leaves.into_iter().collect::<Vec<_>>().join(", ")
+            )
+        },
+        "",
+    ));
+    let facts = destination_facts(
+        service,
+        caller,
+        &selected,
+        CommandId::Status,
+        json!({"brief":true}),
+    )
+    .await;
+    let host = &raw["hosts"][&selected];
+    match facts {
+        Ok(facts) => {
+            let facts = facts["hosts"]
+                .as_array()
+                .and_then(|hosts| hosts.iter().find(|host| host["id"] == selected))
+                .cloned()
+                .unwrap_or(facts);
+            checks.push(check(
+                "dest.reachable",
+                "pass",
+                "Destination service replied over its verified channel",
+                "",
+            ));
+            checks.push(version_check(&selected, &facts));
+            let capacity = &facts["capacity"];
+            let accepts = capacity["accepts"]
+                .as_array()
+                .or_else(|| host["accepts"].as_array());
+            checks.push(check(
+                "dest.accepts",
+                if accepts.is_some_and(|roles| {
+                    !roles
+                        .iter()
+                        .any(|role| role == &saved.spec.role || role == "all")
+                }) || host["enabled"] == false
+                {
+                    "fail"
+                } else {
+                    "pass"
+                },
+                "Destination role admission",
+                "Choose a host that accepts this role",
+            ));
+            let available = capacity["available"].as_u64().or_else(|| {
+                capacity["slots"].as_u64().map(|slots| {
+                    slots.saturating_sub(
+                        capacity["used"]
+                            .as_u64()
+                            .unwrap_or(0)
+                            .saturating_add(capacity["reserved"].as_u64().unwrap_or(0)),
+                    )
+                })
+            });
+            let heavy = saved.spec.weight.as_deref() == Some("heavy");
+            let heavy_available = capacity["heavy_available"].as_u64().or_else(|| {
+                capacity["heavy_slots"]
+                    .as_u64()
+                    .map(|slots| slots.saturating_sub(capacity["heavy_used"].as_u64().unwrap_or(0)))
+            });
+            checks.push(check(
+                "dest.capacity",
+                if available == Some(0) || heavy && heavy_available == Some(0) {
+                    "fail"
+                } else if available.is_none() || heavy && heavy_available.is_none() {
+                    "warn"
+                } else {
+                    "pass"
+                },
+                format!(
+                    "Destination slots available: {}; heavy: {}; reservations: {}",
+                    available.map_or("unknown".into(), |n| n.to_string()),
+                    heavy_available.map_or("unknown".into(), |n| n.to_string()),
+                    capacity["reserved"]
+                ),
+                "Free a destination slot or choose --to auto",
+            ));
+            for (id, field, minimum) in [
+                (
+                    "dest.memory",
+                    "mem_free_pct",
+                    host["min_free_pct"].as_f64().unwrap_or(10.0),
+                ),
+                (
+                    "dest.disk",
+                    "disk_free_gb",
+                    host["min_disk_gb"].as_f64().unwrap_or(5.0).max(5.0),
+                ),
+            ] {
+                let value = facts["metrics"][field]
+                    .as_f64()
+                    .filter(|value| value.is_finite() && *value >= 0.0);
+                checks.push(check(
+                    id,
+                    match value {
+                        Some(value) if value >= minimum => "pass",
+                        Some(_) => "fail",
+                        None => "warn",
+                    },
+                    format!(
+                        "Destination {field}: {}; minimum {minimum}",
+                        value.map_or("unknown".into(), |value| value.to_string())
+                    ),
+                    "Free destination resources or choose another host",
+                ));
+            }
+        }
+        Err(failure) => {
+            checks.push(check(
+                "dest.reachable",
+                "fail",
+                failure.message,
+                "Restore the enrolled destination service channel or choose another host",
+            ));
+            checks.push(version_check(&selected, &Value::Null));
+        }
+    }
+    checks.push(check(
+        "dest.same_host",
+        "info",
+        if selected == service.host {
+            "Both move roles use this service"
+        } else {
+            "Move uses separate enrolled host services"
+        },
+        "",
+    ));
+    let permissions = host["permissions"].as_str().unwrap_or("ask");
+    let framework = move_framework(service, &saved)?;
+    let role = framework.roles.get(&saved.spec.role);
+    let required = role
+        .and_then(|role| role.fields.get("permissions"))
+        .and_then(|permissions| permissions["requires_unattended"].as_str())
+        .or_else(|| {
+            role.and_then(|role| role.fields.get("requires_unattended"))
+                .and_then(Value::as_str)
+        });
+    let stricter = |mode| match mode {
+        "unattended" => 2,
+        "auto" => 1,
+        _ => 0,
+    };
+    let mut permission_check = check(
+        "dest.permissions",
+        if required == Some("required") && permissions != "unattended" {
+            "fail"
+        } else if stricter(permissions) < stricter(saved.spec.permissions.as_str())
+            || required == Some("recommended") && permissions != "unattended"
+        {
+            "warn"
+        } else {
+            "pass"
+        },
+        format!(
+            "Destination permissions: {permissions}; source: {}",
+            saved.spec.permissions
+        ),
+        format!(
+            "Choose another host or run airship host set {selected} --permissions unattended --confirm 'unattended {selected}'"
+        ),
+    );
+    permission_check["command"] = json!([
+        "airship",
+        "host",
+        "set",
+        selected,
+        "--permissions",
+        "unattended",
+        "--confirm",
+        format!("unattended {selected}")
+    ]);
+    permission_check["operator_only"] = json!(true);
+    checks.push(permission_check);
+    match runtime_facts {
+        Ok(facts) => {
+            let runtime = &facts["hosts"][0]["runtimes"][&saved.spec.runtime];
+            checks.push(runtime_check(
+                &selected,
+                &saved.spec.runtime,
+                reference.runtime_version.as_deref(),
+                runtime,
+                target_spec.launch.provider.is_some(),
+            ));
+            if target_spec.launch.provider.is_none()
+                && let Some(model) = target_spec.model.as_deref()
+                && runtime["models"].as_array().is_some_and(|models| {
+                    !models.is_empty() && !models.iter().any(|entry| entry["id"] == model)
+                })
+            {
+                if let Some(check) = checks
+                    .iter_mut()
+                    .find(|check| check["id"] == "session.model")
+                {
+                    check["level"] = json!("warn");
+                    check["detail"] = json!(format!(
+                        "{model} is absent from the destination roster; explicit models are still attempted"
+                    ));
+                    check["remedy"] = json!("Choose --model MODEL from the destination roster");
+                }
+            }
+        }
+        Err(failure) => checks.push(check(
+            "session.dest_cli",
+            "warn",
+            failure.message,
+            "Check destination runtime installation and login with airship runtimes ls",
+        )),
+    }
+    let names = if selected == service.host {
+        Ok(json!({"units":units::snapshot(service).await?.units}))
+    } else {
+        destination_facts(service, caller, &selected, CommandId::Ls, json!({})).await
+    };
+    let name = if text(invocation, "rename").is_empty() {
+        saved.name.as_str()
+    } else {
+        text(invocation, "rename")
+    };
+    checks.push(check(
+        "dest.name",
+        match names {
+            Ok(ref names)
+                if names["units"].as_array().is_some_and(|units| {
+                    units.iter().any(|unit| {
+                        unit["name"] == name
+                            && unit["closed"].is_null()
+                            && !(selected == service.host && unit["id"] == saved.id)
+                    })
+                }) =>
+            {
+                "fail"
+            }
+            Ok(_) => "pass",
+            Err(_) => "warn",
+        },
+        format!("Destination unit name: {name}"),
+        "Choose --rename NEW for an unused destination name",
+    ));
+    let landing = Value::Null;
+    checks.push(check(
+        "dest.path",
+        "info",
+        "Destination creates a managed move workspace after reservation",
+        "The exact landing path is recorded in the prepared move",
+    ));
+    checks.push(check(
+        "dest.branch",
+        "info",
+        "Destination reconstructs carried HEAD without checking out a user's working tree",
+        "",
+    ));
+    checks.push(check(
+        "dest.repo",
+        "info",
+        "Destination reconstructs the repository from the verified bundle",
+        "",
+    ));
+    for (id, title, remedy) in [
+        (
+            "session.mcp",
+            "User-scope MCP parity is not established by runtime metadata",
+            "Configure the same MCP servers on the destination before moving",
+        ),
+        (
+            "shared.blockers",
+            "Framework declarative blockers require inspection",
+            "Resolve any role-specific move blockers before freezing",
+        ),
+        (
+            "shared.stack",
+            "External infrastructure ownership is not established by session metadata",
+            "Finish infrastructure operations before moving",
+        ),
+        (
+            "shared.strays",
+            "Processes outside the verified runtime tree are not carried",
+            "Stop or relocate workspace processes outside the runtime tree",
+        ),
+        (
+            "shared.containers",
+            "Container ownership is not established by runtime metadata",
+            "Stop or relocate workspace containers before moving",
+        ),
+        (
+            "dest.tools",
+            "Destination dependency tool availability is not established",
+            "Install tools required by the workspace dependency plan",
+        ),
+        (
+            "dest.toolchain",
+            "Destination toolchain parity is not established",
+            "Install the workspace's configured toolchain on the destination",
+        ),
+        (
+            "dest.ports",
+            "Destination application port availability is not established",
+            "Choose free application ports on the destination",
+        ),
+        (
+            "dest.case_insensitive",
+            "Destination filesystem case behavior is not established",
+            "Use portable workspace path names",
+        ),
+    ] {
+        let level = match id {
+            "dest.case_insensitive" | "shared.strays" | "dest.ports" => "info",
+            "session.mcp" | "dest.toolchain" if selected == service.host => "pass",
+            "shared.blockers"
+                if framework.document["move"]["blockers"]
+                    .as_array()
+                    .is_none_or(Vec::is_empty) =>
+            {
+                "pass"
+            }
+            _ => "warn",
+        };
+        let title = match id {
+            "session.mcp" if selected == service.host => {
+                "User-scope MCP configuration remains on the same host"
+            }
+            "dest.toolchain" if selected == service.host => {
+                "Move stays on the source toolchain host"
+            }
+            "shared.blockers" if level == "pass" => {
+                "No framework declarative move blockers are configured"
+            }
+            "shared.strays" => {
+                "Processes outside the verified runtime tree are retained on the source"
+            }
+            _ => title,
+        };
+        checks.push(check(id, level, title, remedy));
+    }
+    if text(invocation, "carry") == "resume"
+        && strategy.strategy != moves::session::CarryStrategy::Resume
+        && saved.spec.runner.is_none()
+    {
+        if let Some(check) = checks
+            .iter_mut()
+            .find(|check| check["id"] == "session.strategy")
+        {
+            check["level"] = json!("fail");
+            check["title"] = json!("Exact resume requires an established session");
+            check["remedy"] = json!("Wait for an exact native session or use --carry handoff");
+        }
+    }
+    if framework.document["move"]["preflight"]["exec"].is_object()
+        || framework.document["move"]["preflight"]["exec"].is_string()
+    {
+        let root = units::snapshot(service)
+            .await?
+            .launches
+            .into_iter()
+            .find(|launch| launch.id == saved.launch_id)
+            .and_then(|launch| launch.root);
+        let process_tree = if native_failure.is_none() {
+            if let Some(root) = root {
+                tokio::task::spawn_blocking(move || {
+                    let managed = root.managed().map_err(storage_error)?;
+                    let members = airship_engine::observations::process::descendants(&managed.process).map_err(|failure| error("preflight_failed",failure.to_string()))?;
+                    members.into_iter().map(|identity| {
+                        let process = NativeProcessInspector.inspect(identity.pid).map_err(|failure|error("preflight_failed",failure.to_string()))?;
+                        if process.identity != identity {return Err(error("preflight_failed","Source process identity changed during framework preflight"));}
+                        let (argv,cwd) = airship_engine::observations::process::launch_details(&identity).map_err(|failure|error("preflight_failed",failure.to_string()))?;
+                        Ok(json!({"pid":identity.pid,"argv":argv,"cwd":cwd,"executable":process.executable}))
+                    }).collect::<Result<Vec<_>,ErrorRecord>>()
+                }).await.map_err(|failure|error("internal",failure.to_string()))?
+            } else {
+                Err(error(
+                    "preflight_failed",
+                    "Source process tree is unavailable",
+                ))
+            }
+        } else {
+            Err(error(
+                "preflight_failed",
+                "Source process ownership is unavailable",
+            ))
+        };
+        let result = match process_tree {
+            Ok(process_tree) => super::session_cmds::framework_hook(service, &framework, "/move/preflight/exec", "move.preflight", "move-check", json!({"side":"src","unit":airship_engine::units::public_unit(&saved),"spec":saved.spec,"process_tree":process_tree,"cwd":saved.spec.cwd,"repo":{},"mode":if Path::new(&saved.spec.cwd).join(".git").exists(){"git"}else{"directory"}}), framework.document["move"]["preflight"]["timeout_s"].as_u64().unwrap_or(10).clamp(1,10)).await?,
+            Err(failure) => json!({"checks":[check("framework.preflight","fail",failure.message,"Restore verified source process ownership before running the framework hook")]}),
+        };
+        for mut extra in result["checks"].as_array().into_iter().flatten().cloned() {
+            let id = extra["id"].as_str().unwrap_or("preflight");
+            let id = if id.starts_with("framework.") {
+                id.to_owned()
+            } else {
+                format!("framework.{id}")
+            };
+            extra["id"] = json!(id);
+            extra["area"] = json!("framework");
+            extra["leavable"] = json!(true);
+            if !matches!(
+                extra["level"].as_str(),
+                Some("pass" | "info" | "warn" | "wait" | "fail")
+            ) {
+                extra["level"] = json!("fail");
+                extra["title"] = json!("Framework returned an invalid preflight level");
+            }
+            if !extra["remedy"].is_string() {
+                extra["remedy"] = json!(format!("Resolve the framework check or use --leave {id}"));
+            }
+            checks.push(extra);
+        }
+        if selected != service.host {
+            checks.push(check(
+                "framework.destination",
+                "warn",
+                "Destination framework preflight facts are unavailable before reservation",
+                "Verify the destination framework requirements before moving",
+            ));
+        }
+    }
+    for check in checks
+        .iter_mut()
+        .filter(|check| check["id"] == "session.ctx_limit")
+    {
+        if let Some(command) = check["command"].as_array_mut() {
+            if command.len() > 4 {
+                command[2] = json!(format!("{}:{}", service.host, saved.name));
+                command[4] = json!(selected);
+            }
+        }
+    }
+    let verdict = complete_checks(&mut checks, &json!(invocation.arguments));
+    if invocation.command != CommandId::MoveCheck && verdict == "fail" {
+        let mut failure = error("preflight_failed", "Move preflight has failing checks");
+        failure.details = json!({"checks":checks});
+        failure.hint = checks
+            .iter()
+            .find(|check| check["level"] == "fail")
+            .and_then(|check| check["remedy"].as_str())
+            .map(String::from);
+        return Err(failure);
+    }
+    let report = json!({"schema":"airship/move-check/v1","unit":format!("{}:{}",service.host,saved.name),"from":service.host,"to":selected,"when":if text(invocation,"when").is_empty(){"idle"}else{text(invocation,"when")},"verdict":verdict,"checks":checks,"plan":{"session":{"runtime":saved.spec.runtime,"id":reference.id,"strategy":strategy.strategy,"bytes":reference.bytes},"workspace":{"lands_at":landing},"model":{"value":target_spec.model,"provider":target_spec.launch.provider.as_ref().and_then(|provider| provider["id"].as_str()),"source":target_spec.inputs.model_source,"changed":target_spec.model!=saved.spec.model},"ctx_limit":target_spec.inputs.ctx_limit,"permissions":{"source":saved.spec.permissions,"dest":permissions}},"session":{"id":reference.id,"strategy":strategy.strategy},"warnings":reference.warnings});
     Ok((saved, reference, identity, report))
 }
 
 async fn mutate(
     service: &Service,
-    caller: &VerifiedCaller,
+    caller: &mut VerifiedCaller,
     invocation: &Invocation,
     key: Option<airship_protocol::ipc::RequestKey>,
 ) -> DispatchResult {
@@ -2381,7 +3169,6 @@ async fn mutate(
             .units
             .as_ref()
             .ok_or_else(|| error("internal", "unit context unavailable"))?;
-        let guard = context.gate.lock().await;
         let target = text(invocation, "target");
         let name = target.rsplit(':').next().unwrap_or(target);
         let id = move_id(key.issued_at, name, &key.random);
@@ -2407,7 +3194,8 @@ async fn mutate(
             }
             Err(missing) if missing.code == "move_not_found" => {
                 test_fault(service, &id, moves::Phase::Preflight, "before")?;
-                let (saved, reference, identity, report) = preflight(service, invocation).await?;
+                let (saved, reference, identity, report) =
+                    preflight(service, caller, invocation).await?;
                 test_fault(service, &id, moves::Phase::Preflight, "after")?;
                 if invocation.options.get("dry_run") == Some(&Value::Bool(true)) {
                     return Ok((report, None));
@@ -2489,6 +3277,7 @@ async fn mutate(
                     slots: host["slots"].as_u64().unwrap_or(2),
                     heavy_slots: host["heavy_slots"].as_u64().unwrap_or(1),
                 };
+                let _guard = context.gate.lock().await;
                 test_fault(service, &id, moves::Phase::Reserve, "before")?;
                 moves::request(&service.writer, Request::Create(Box::new(create.clone())))
                     .await
@@ -2526,7 +3315,6 @@ async fn mutate(
             Err(failure) => return Err(failure),
         }
         test_fault(service, &id, moves::Phase::Reserve, "after")?;
-        drop(guard);
         if flag(invocation, "detach")
             || matches!(caller.principal(),Principal::Unit { unit_id,.. } if view(service,&id).await?.source.as_ref().is_some_and(|source|&source.binding.unit==unit_id))
         {
@@ -3211,12 +3999,13 @@ pub(super) async fn host_operation(
             ));
         }
         let mut specification = saved.spec.clone();
-        moves::options::apply(
+        apply_landing_options(
+            service,
             &raw,
-            &service.host,
             &mut specification,
             &source.spec["request"]["arguments"],
-        )?;
+        )
+        .await?;
         let framework = move_framework(service, &saved)?;
         let required = framework
             .roles

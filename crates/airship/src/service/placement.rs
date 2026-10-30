@@ -70,6 +70,7 @@ pub(super) async fn publish(service: &Service, data: &mut Value) -> Result<(), E
     data["capacity"]["heavy_available"] =
         json!(capacity.heavy_slots.saturating_sub(capacity.heavy_used));
     data["version"] = json!(env!("CARGO_PKG_VERSION"));
+    data["move_api"] = json!(airship_protocol::MOVE_API);
     let document = Document::load(&service.home)?;
     data["label"] = document.raw["hosts"][&service.host]["label"]
         .as_str()

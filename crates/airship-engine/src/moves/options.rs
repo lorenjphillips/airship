@@ -11,6 +11,16 @@ pub fn apply(
     spec: &mut Spec,
     arguments: &Value,
 ) -> Result<Vec<Warning>, ErrorRecord> {
+    apply_with_roster(config, host, spec, arguments, &[])
+}
+
+pub fn apply_with_roster(
+    config: &Value,
+    host: &str,
+    spec: &mut Spec,
+    arguments: &Value,
+    roster: &[models::RosterModel],
+) -> Result<Vec<Warning>, ErrorRecord> {
     let string = |key: &str| {
         arguments[key]
             .as_str()
@@ -139,7 +149,7 @@ pub fn apply(
             window: spec.inputs.ctx_window,
             window_source: spec.inputs.window_source.as_deref().unwrap_or("unknown"),
             ceiling: None,
-            roster: &[],
+            roster: if provider_id.is_none() { roster } else { &[] },
         },
     };
     if request.model() != saved.model || provider_changed {
@@ -433,6 +443,76 @@ mod tests {
                 &serde_json::json!({"leave":"dest.version"})
             ),
             "fail"
+        );
+    }
+
+    #[test]
+    fn changed_model_uses_destination_roster_to_rederive_percentage()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut spec = spec()?;
+        let roster = [models::RosterModel {
+            id: "other-model".into(),
+            window: Some(400000),
+            efforts: Vec::new(),
+        }];
+        apply_with_roster(
+            &serde_json::json!({}),
+            "box-b",
+            &mut spec,
+            &serde_json::json!({"model":"other-model"}),
+            &roster,
+        )
+        .map_err(|e| std::io::Error::other(e.message))?;
+        assert_eq!(spec.inputs.ctx_limit, Some(280000));
+        assert_eq!(spec.inputs.window_source.as_deref(), Some("roster"));
+        Ok(())
+    }
+
+    #[test]
+    fn missing_prerequisites_retain_the_full_catalogue_without_passing() {
+        let mut checks = vec![check(
+            "dest.reachable",
+            "fail",
+            "offline",
+            "restore service",
+        )];
+        assert_eq!(complete_checks(&mut checks, &serde_json::json!({})), "fail");
+        assert_eq!(checks.len(), CHECKS.len());
+        for id in CHECKS {
+            assert_eq!(checks.iter().filter(|check| check["id"] == *id).count(), 1);
+        }
+        assert!(
+            checks
+                .iter()
+                .all(|check| matches!(check["level"].as_str(), Some("fail" | "warn")))
+        );
+    }
+
+    #[test]
+    fn destination_runtime_minimum_login_and_source_age_are_checked() {
+        let mut facts = serde_json::json!({"installed":true,"logged_in":true,"version":"3.0.0","min_version":"2.0.0"});
+        assert_eq!(
+            runtime_check("box-b", "synthetic", Some("3.0.0"), &facts, false)["level"],
+            "pass"
+        );
+        facts["version"] = Value::from("1.0.0");
+        assert_eq!(
+            runtime_check("box-b", "synthetic", None, &facts, false)["level"],
+            "fail"
+        );
+        facts["version"] = Value::from("2.0.0");
+        assert_eq!(
+            runtime_check("box-b", "synthetic", Some("3.0.0"), &facts, false)["level"],
+            "warn"
+        );
+        facts["logged_in"] = Value::Bool(false);
+        assert_eq!(
+            runtime_check("box-b", "synthetic", None, &facts, false)["level"],
+            "fail"
+        );
+        assert_eq!(
+            runtime_check("box-b", "synthetic", None, &facts, true)["level"],
+            "warn"
         );
     }
 
@@ -900,4 +980,136 @@ pub fn workspace_checks(root: &std::path::Path, managed_home: &std::path::Path) 
         "Dependency caches are rebuilt; ordinary ignored files are carried",
     ));
     checks
+}
+
+pub const CHECKS: &[&str] = &[
+    "unit.exists",
+    "unit.alive",
+    "unit.not_moving",
+    "unit.on_move",
+    "unit.runtime_movable",
+    "unit.adopted",
+    "unit.self",
+    "session.id",
+    "session.strategy",
+    "session.exclusive",
+    "session.dest_cli",
+    "session.model",
+    "session.ctx_limit",
+    "session.trust",
+    "session.mcp",
+    "shared.idle",
+    "shared.hard_wait",
+    "shared.blockers",
+    "shared.stack",
+    "shared.strays",
+    "shared.containers",
+    "shared.children",
+    "git.op_in_progress",
+    "git.conflicts",
+    "git.index_lock",
+    "git.submodule_dirty",
+    "git.lfs",
+    "git.stash",
+    "ws.mode",
+    "ws.source_kept",
+    "ws.carry_size",
+    "ws.ignored",
+    "ws.left_behind",
+    "ws.nested_repo",
+    "ws.case_collision",
+    "ws.history",
+    "ws.repo_config",
+    "dest.reachable",
+    "dest.version",
+    "dest.same_host",
+    "dest.accepts",
+    "dest.capacity",
+    "dest.memory",
+    "dest.disk",
+    "dest.name",
+    "dest.path",
+    "dest.branch",
+    "dest.repo",
+    "dest.permissions",
+    "dest.tools",
+    "dest.toolchain",
+    "dest.ports",
+    "dest.case_insensitive",
+];
+
+pub fn complete_checks(checks: &mut Vec<Value>, arguments: &Value) -> &'static str {
+    for id in CHECKS {
+        if !checks.iter().any(|check| check["id"] == *id) {
+            checks.push(check(
+                id,
+                "warn",
+                "Prerequisite facts are unavailable for this check",
+                "Resolve the failing prerequisite checks and run airship move check again",
+            ));
+        }
+    }
+    finish_checks(checks, arguments)
+}
+
+pub fn runtime_check(
+    host: &str,
+    runtime: &str,
+    source_version: Option<&str>,
+    facts: &Value,
+    custom_provider: bool,
+) -> Value {
+    let version = |value: &str| -> Option<[u64; 3]> {
+        let mut parts = value.split('-').next()?.split('.');
+        Some([
+            parts.next()?.parse().ok()?,
+            parts.next().unwrap_or("0").parse().ok()?,
+            parts.next().unwrap_or("0").parse().ok()?,
+        ])
+    };
+    let actual = facts["version"].as_str().and_then(version);
+    let minimum = facts["min_version"].as_str().and_then(version);
+    let below_minimum = actual
+        .zip(minimum)
+        .is_some_and(|(actual, minimum)| actual < minimum);
+    let older = actual
+        .zip(source_version.and_then(version))
+        .is_some_and(|(actual, source)| actual < source);
+    let level = if facts["installed"] == false
+        || !custom_provider && facts["logged_in"] == false
+        || below_minimum
+    {
+        "fail"
+    } else if facts["installed"] != true
+        || !custom_provider && facts["logged_in"] != true
+        || older
+        || actual.is_none()
+        || minimum.is_none()
+        || custom_provider
+    {
+        "warn"
+    } else {
+        "pass"
+    };
+    check(
+        "session.dest_cli",
+        level,
+        format!(
+            "Destination runtime {runtime}: installed {}; logged in {}; version {}; minimum {}{}",
+            facts["installed"],
+            facts["logged_in"],
+            facts["version"],
+            facts["min_version"],
+            if older {
+                "; older than the source"
+            } else if custom_provider {
+                "; custom provider credential is verified at launch"
+            } else {
+                ""
+            }
+        ),
+        format!(
+            "Install a supported runtime and run airship runtimes sign-in {runtime} --host {host}; custom providers require their host-local credential"
+        ),
+    )
 }

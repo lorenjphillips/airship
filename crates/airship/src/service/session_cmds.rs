@@ -3192,7 +3192,7 @@ pub(super) async fn notification_channels(service: &Service) -> Result<(), Error
     Ok(())
 }
 
-async fn framework_hook(
+pub(super) async fn framework_hook(
     service: &Service,
     framework: &airship_engine::framework::Framework,
     pointer: &str,
