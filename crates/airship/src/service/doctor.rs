@@ -480,7 +480,7 @@ async fn canaries(
             random: key.random,
             issued_at: key.issued_at,
         };
-        let (data, receipt) = Box::pin(super::dispatch(
+        let reply = Box::pin(super::dispatch(
             service,
             caller,
             &invocation,
@@ -488,12 +488,15 @@ async fn canaries(
             None,
         ))
         .await?;
-        if receipt.is_some() {
+        if let Some(failure) = reply.failure {
+            return Err(failure);
+        }
+        if reply.receipt.is_some() {
             return Err(ErrorRecord::not_implemented(
                 "canary completion through durable tour operation receipts",
             ));
         }
-        rows.extend(canary_rows(&runtime, &data)?);
+        rows.extend(canary_rows(&runtime, &reply.data)?);
     }
     if rows.is_empty() {
         return Err(error(
