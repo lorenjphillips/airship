@@ -238,7 +238,7 @@ struct FrameworkStatus: Codable, Equatable {
     }
 }
 
-struct BriefError: Codable, Equatable { var code: String?; var message: String?; var hint: String? }
+struct BriefError: Codable, Equatable { var code: String?; var message: String?; var hint: String?; var kind: String?; var details: JSONValue?; var reachable: Bool? }
 
 struct HostStatus: Codable, Equatable {
     var usage: HostUsage?

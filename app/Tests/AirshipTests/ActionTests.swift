@@ -75,14 +75,14 @@ final class ActionTests: XCTestCase {
     }
     func testAttachUsesCLIAndQuotesArguments() {
         let target = TermTarget(host: "box-a", target: "default:%2", title: "scratch")
-        XCTAssertEqual(AirshipTerminal.command(for: target, cli: "/mock/airship"), "/mock/airship attach box-a:default:%2")
+        XCTAssertEqual(CLIArgs.full(AttachPlan.arguments(for: target), host: target.host), ["attach", "default:%2", "--dry-run", "--host", "box-a", "--json"])
         XCTAssertEqual(Shell.q("a'b $(x)"), "'a'\\''b $(x)'")
     }
     func testShellUsesSeparateIdentityAndCLIFlag() {
         let agent = TermTarget(host: "host-a", target: "worker", title: "worker")
         let shell = TermTarget(host: "host-a", target: "worker", title: "worker", isShell: true)
         XCTAssertNotEqual(agent.id, shell.id)
-        XCTAssertEqual(AirshipTerminal.command(for: shell, cli: "/mock/airship"), "/mock/airship attach host-a:worker --shell")
+        XCTAssertEqual(AttachPlan.arguments(for: shell), ["attach", "worker", "--shell", "--dry-run"])
     }
     func testQueuedAnswersPersistVerbatimAndReplaceByID() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

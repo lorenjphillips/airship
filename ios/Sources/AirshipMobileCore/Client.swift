@@ -184,21 +184,28 @@ public struct MobileClient: Sendable {
         _ route: String, command: String, target: String? = nil, body: [String: String]? = nil
     ) async throws -> ReadResult<Payload> {
         let isWrite = body != nil
-        var parts = URLComponents(url: connection.origin, resolvingAgainstBaseURL: false)!
+        guard var parts = URLComponents(url: connection.origin, resolvingAgainstBaseURL: false) else {
+            throw MobileError(.invalidInput, "Invalid server origin.")
+        }
         parts.path = "/v1/\(route)"
         if let target {
             let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")
-            parts.percentEncodedQuery = "target=\(target.addingPercentEncoding(withAllowedCharacters: allowed)!)"
+            guard let encoded = target.addingPercentEncoding(withAllowedCharacters: allowed) else {
+                throw MobileError(.invalidInput, "Invalid session target.")
+            }
+            parts.percentEncodedQuery = "target=\(encoded)"
         }
-        var request = URLRequest(url: parts.url!, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: HTTPSession.requestTimeout)
+        guard let url = parts.url else { throw MobileError(.invalidInput, "Invalid server address.") }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: HTTPSession.requestTimeout)
         request.httpMethod = isWrite ? "POST" : "GET"
         request.setValue(connection.bearer, forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
         if let body {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.httpBody = try JSONEncoder().encode(body)
-            guard request.httpBody!.count <= 32 * 1024 else {
+            let encoded = try JSONEncoder().encode(body)
+            request.httpBody = encoded
+            guard encoded.count <= 32 * 1024 else {
                 throw MobileError(.invalidInput, "Message is too long.", hint: "Shorten the message before sending.")
             }
         }
@@ -239,8 +246,10 @@ public struct MobileClient: Sendable {
         }
         if !ok, let error = envelope.error {
             let definite = ["usage", "refused", "not_found", "no_capacity", "ambiguous", "not_ready"]
-            if isWrite, !definite.contains(error.kind ?? "") || ["not_submitted", "decision_delivery_unknown"].contains(error.code ?? "") {
-                throw MobileError.uncertain
+            if isWrite, !definite.contains(error.kind ?? "") || ["not_submitted", "decision_delivery_unknown", "operation_outcome_unknown", "terminal_delivery_unknown"].contains(error.code ?? "") {
+                throw MobileError(.uncertainWrite, connection.redacting(error.message) ?? MobileError.uncertain.message,
+                                  hint: connection.redacting(error.details?.inspect ?? error.hint) ?? MobileError.uncertain.hint,
+                                  code: error.code)
             }
             let kind: MobileError.Kind = [401, 403].contains(result.response.statusCode) ? .unauthorized : .server
             throw MobileError(kind, connection.redacting(error.message) ?? "Request refused",

@@ -271,9 +271,17 @@ struct Toast {
             Task { await retryAnswers() }
         case .hostError(let id, let error, _):
             if frames[id] == nil { frames[id] = HostStatus(id: id) }
-            frames[id]?.reachable = false; frames[id]?.error = error
+            frames[id]?.reachable = error.reachable ?? false; frames[id]?.error = error
             if lastSeen[id] == nil { lastSeen[id] = Date() }
-        case .final(let e): if !e.succeeded { show(e, args: ["status"]) }
+        case .resync:
+            lastSeen.removeAll()
+        case .final(let e):
+            if let snapshot = e.data(as: StatusData.self) {
+                for status in snapshot.hosts ?? [] {
+                    if let id = status.id { apply(.host(id: id, status: status, ts: snapshot.ts)) }
+                }
+            }
+            if !e.succeeded { show(e, args: ["status"]) }
         case .invalid: break
         }
         updateHealth()
@@ -307,7 +315,7 @@ struct Toast {
         e.error?.message ?? e.data?["message"]?.string ?? (e.warnings ?? []).compactMap(\.message).joined(separator: " · ")
     }
     func show(_ e: Envelope, args: [String], host: String? = nil) {
-        let hint = e.error?.hint
+        let hint = e.error?.hint ?? e.error?.details?["inspect"]?.string
         let command = "airship " + Shell.join(CLIArgs.full(args, host: host))
         let msg = message(of: e)
         setToast(Toast(message: !msg.isEmpty ? msg : e.succeeded ? "Done" : "Command failed", hint: hint, command: e.succeeded ? nil : command, error: !e.succeeded))
@@ -410,7 +418,7 @@ struct Toast {
         }
         let e = await action(item.argv, host: host)
         if e.code == "decision_moving" { queueAnswer(item) }
-        else if e.succeeded || e.code == "decision_delivery_unknown" || e.code == "already_answered" { answers.remove(id, matching: item) }
+        else if e.succeeded || ["decision_delivery_unknown", "already_answered", "operation_outcome_unknown", "terminal_delivery_unknown"].contains(e.code ?? "") { answers.remove(id, matching: item) }
     }
     private func queueAnswer(_ item: QueuedAnswer) {
         let saved = answers.put(item)
@@ -424,7 +432,7 @@ struct Toast {
             guard answers.items.contains(item), let (host, _) = decisions.first(where: { $0.1.id == item.id && !$0.1.isMoving }) else { continue }
             retrying.insert(item.id)
             let e = await action(item.argv, host: host)
-            if e.succeeded || e.code == "decision_delivery_unknown" || e.code == "already_answered" { answers.remove(item.id, matching: item) }
+            if e.succeeded || ["decision_delivery_unknown", "already_answered", "operation_outcome_unknown", "terminal_delivery_unknown"].contains(e.code ?? "") { answers.remove(item.id, matching: item) }
             retrying.remove(item.id)
         }
     }

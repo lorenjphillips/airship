@@ -134,7 +134,10 @@ public final class MobileStore {
         isDemo = true
         demoOffline = false
         // This connection is memory-only and never reaches URLSession or the Keychain.
-        let next = try! Connection(serverURL: "https://demo.invalid", token: "demo-only")
+        guard let next = try? Connection(serverURL: "https://demo.invalid", token: "demo-only") else {
+            connectionError = MobileError(.invalidInput, "The demo connection could not be created.")
+            return
+        }
         connection = next
         originLabel = "Demo"
         isEstablished = true
@@ -252,11 +255,11 @@ public final class MobileStore {
     }
 
     public func canSend(_ target: UnitReference) -> Bool {
-        guard phase == .online, isForeground, host(target.host)?.isReachable == true, let unit = unit(target) else { return false }
+        guard phase == .online, isForeground, host(target.host)?.acceptsWrites == true, let unit = unit(target) else { return false }
         return !["moving", "stopped", "done", "failed"].contains(unit.activity ?? "")
     }
     public func canAnswer(_ target: DecisionReference) -> Bool {
-        phase == .online && isForeground && inboxIssue(on: target.host) == nil && host(target.host)?.isReachable == true && decision(target)?.isOpen == true
+        phase == .online && isForeground && inboxIssue(on: target.host) == nil && host(target.host)?.acceptsWrites == true && decision(target)?.isOpen == true
     }
     public func maySubmit(_ key: WriteKey) -> Bool { !isWriting && writeStates[key]?.isUncertain != true }
 
@@ -375,7 +378,26 @@ public final class MobileStore {
         notices = []
         switch snapshot.status {
         case .success(let result):
-            hosts = result.value.hosts ?? []
+            let incoming = result.value.hosts ?? []
+            var updated = incoming.map { host in host.retaining(hosts.first { $0.id == host.id }) }
+            if let failures = result.partial?.details?.hosts {
+                let received = Set(incoming.compactMap(\.id))
+                for (id, error) in failures where !received.contains(id) {
+                    var retained = hosts.first { $0.id == id } ?? HostStatus()
+                    retained.id = id
+                    retained.error = error
+                    retained.reachable = error.kind != "unreachable"
+                    updated.append(retained)
+                }
+            } else if result.partial != nil {
+                let received = Set(incoming.compactMap(\.id))
+                for host in hosts where !received.contains(host.id ?? "") {
+                    var retained = host
+                    retained.reachable = false
+                    updated.append(retained)
+                }
+            }
+            hosts = updated
             phase = .online
             statusError = nil
             lastUpdated = Date()

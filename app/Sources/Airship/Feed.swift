@@ -7,6 +7,7 @@ enum FeedLine {
     case host(id: String, status: HostStatus, ts: Double?)
     case beat(id: String, ts: Double?)
     case hostError(id: String, error: BriefError, ts: Double?)
+    case resync
     case final(Envelope)
     case invalid(String)
 }
@@ -17,6 +18,7 @@ private struct FeedEvent: Decodable {
     var ts: Double?
     var data: JSONValue?
     var error: BriefError?
+    var reachable: Bool?
 }
 
 private struct FeedEnvelope: Decodable {
@@ -51,7 +53,12 @@ enum FeedParser {
         case "host_beat":
             return (.beat(id: id, ts: e.ts), nil)
         case "host_error":
-            return (.hostError(id: id, error: e.error ?? BriefError(code: "unreachable", message: "no response", hint: nil), ts: e.ts), nil)
+            if ["resync_required", "cursor_expired"].contains(e.error?.code ?? "") { return (.resync, nil) }
+            var error = e.error ?? BriefError(code: "unreachable", message: "no response", hint: nil)
+            error.reachable = e.reachable
+            return (.hostError(id: id, error: error, ts: e.ts), nil)
+        case "resync_required":
+            return (.resync, nil)
         default:
             return (.invalid("event type \(e.type ?? "nil")"), nil)
         }
@@ -190,6 +197,7 @@ final class Feed: @unchecked Sendable {
     /// monitor once the writer is gone, so a handler left installed on a dead pipe spins a core forever.
     private func teardown() {
         stdout?.readabilityHandler = nil
+        try? stdout?.close()
         stdout = nil
         try? stdin?.close()
         stdin = nil
@@ -204,6 +212,7 @@ final class Feed: @unchecked Sendable {
         lastRestart = Date()
         if let fixtures { return playMock(fixtures) }
         guard let path else { return deliverState(false) }
+        diff = FrameDiff()
         let gen = generation
         let p = Process()
         p.executableURL = URL(fileURLWithPath: path)
@@ -263,6 +272,12 @@ final class Feed: @unchecked Sendable {
 
     private func consume(_ chunk: Data) {
         buffer.append(chunk)
+        if buffer.count > 16 * 1_048_576 {
+            deliver(.invalid("status frame exceeds stream limit"))
+            deliverState(false)
+            relaunch()
+            return
+        }
         while let nl = buffer.firstIndex(of: UInt8(ascii: "\n")) {
             let line = buffer[buffer.startIndex..<nl]
             buffer.removeSubrange(buffer.startIndex...nl)
@@ -286,8 +301,20 @@ final class Feed: @unchecked Sendable {
         case .hostError(let id, _, _):
             diff.forget(id)
             deliverState(true)
-        case .final:
-            break
+        case .resync:
+            diff = FrameDiff()
+            deliverState(false)
+            deliver(parsed)
+            relaunch()
+            return
+        case .final(let envelope):
+            if ["resync_required", "cursor_expired"].contains(envelope.code ?? "") {
+                diff = FrameDiff()
+                deliver(.resync)
+                deliverState(false)
+                relaunch()
+                return
+            }
         }
         deliver(parsed)
     }

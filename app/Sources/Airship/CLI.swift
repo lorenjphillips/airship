@@ -169,7 +169,7 @@ enum CLIArgs {
     /// `args` plus `--host <h>` (unless already given) and `--json`.
     static func full(_ args: [String], host: String?) -> [String] {
         // Option values may themselves look like globals or the argv separator.
-        let valued: Set<String> = ["--host", "--session", "--around", "--limit", "--tail", "--before", "--full", "--text", "--prompt", "--cwd", "--model", "--effort", "--ctx-limit", "--runtime", "--role", "--tier", "--apply", "--fingerprint", "--as", "--wait", "--to", "--when", "--leave", "--ssh", "--label", "--permissions", "--confirm", "--dest-down", "--note", "--attempt", "--code", "--provider", "--name", "--base-url", "--wire-api", "--header"]
+        let valued: Set<String> = ["--accepts", "--access", "--app", "--apply", "--around", "--as", "--asker", "--attach", "--attach-range", "--attachment", "--attempt", "--base", "--base-url", "--before", "--block", "--branch", "--cap", "--carry", "--choose", "--code", "--confirm", "--context", "--ctx-limit", "--cwd", "--dest-down", "--effort", "--emulate", "--evacuate-target", "--extends", "--extra-path", "--file", "--fingerprint", "--for", "--format", "--framework", "--full", "--header", "--heavy-slots", "--host", "--https-origin", "--ids", "--interval", "--key", "--label", "--last-message", "--leave", "--limit", "--lines", "--message", "--min-disk-gb", "--min-free-pct", "--model", "--name", "--note", "--only", "--option", "--parallel", "--parent", "--permissions", "--port", "--prompt", "--prompt-file", "--provider", "--question", "--rec", "--rename", "--render", "--resume", "--revision", "--role", "--runtime", "--session", "--set", "--slots", "--ssh", "--state", "--status", "--statusline-command", "--tag", "--tags", "--tail", "--text", "--tier", "--timeout", "--to", "--unattended", "--unit", "--until", "--wait", "--weight", "--when", "--wire-api"]
         var options: [String] = [], tail: [String] = []
         var hasHost = false, hasJSON = false, i = 0
         while i < args.count {
@@ -207,9 +207,23 @@ enum CLIArgs {
         let lines = out.split(separator: UInt8(ascii: "\n"))
         for line in lines.reversed() {
             guard let env = try? JSONDecoder().decode(Envelope.self, from: Data(line)), env.ok != nil else { continue }
+            guard env.schema == nil || env.schema == Schema.id else {
+                return .local("version_skew", "The CLI returned an incompatible schema", hint: "Update the CLI, then try again.")
+            }
             return env
         }
         return nil
+    }
+
+    static func missingResult(_ result: ShellResult, args: [String]) -> Envelope {
+        let mutations: Set<String> = ["start", "lane", "send", "stop", "close", "restart", "refresh", "rename", "set", "auto", "answer", "dialog", "queue", "interrupt", "adopt", "upload", "move", "evacuate", "init"]
+        let uncertain = result.status != -1 && mutations.contains(args.first ?? "") && !args.contains("--dry-run")
+        let operation = result.err.split(separator: "\n").last(where: { $0.hasPrefix("operation: ") }).map { String($0.dropFirst("operation: ".count)) }
+        let inspect = operation.map { "airship operation show " + Shell.q($0) } ?? "airship operation ls"
+        if uncertain {
+            return .local("operation_outcome_unknown", "Command outcome is unconfirmed", hint: inspect, command: command(args))
+        }
+        return .local(result.timedOut ? "timeout" : "internal", result.timedOut ? "The CLI timed out" : result.err.split(separator: "\n").last.map(String.init) ?? "The CLI returned no result", hint: "airship " + Shell.join(args), command: command(args))
     }
 
     static func command(_ args: [String]) -> String {
@@ -263,10 +277,8 @@ final class CLI: CLIRunner, @unchecked Sendable {
         await gate.enter()
         let r = await Shell.run(path, argv, env: CLIArgs.environment(), timeout: timeout ?? CLIArgs.timeout(for: args))
         await gate.leave()
-        if r.timedOut { return .local("timeout", "airship \(CLIArgs.command(args)) timed out", command: CLIArgs.command(args)) }
         if let env = CLIArgs.envelope(from: r.out) { return env }
-        let tail = r.err.split(separator: "\n").last.map(String.init) ?? "exit \(r.status)"
-        return .local("internal", tail, hint: "airship " + Shell.join(argv), command: CLIArgs.command(args))
+        return CLIArgs.missingResult(r, args: argv)
     }
 
     func runInput(_ args: [String], host: String?, input: String) async -> Envelope {
@@ -274,7 +286,7 @@ final class CLI: CLIRunner, @unchecked Sendable {
         await gate.enter()
         let result = await Shell.run(path, CLIArgs.full(args, host: host), env: CLIArgs.environment(), timeout: CLIArgs.timeout(for: args), input: input)
         await gate.leave()
-        return CLIArgs.envelope(from: result.out) ?? .local("internal", "Provider command failed", hint: "Retry the provider command", command: CLIArgs.command(args))
+        return CLIArgs.envelope(from: result.out) ?? CLIArgs.missingResult(result, args: CLIArgs.full(args, host: host))
     }
 
     func spawnDetached(_ args: [String], host: String?, log: String) -> Envelope {

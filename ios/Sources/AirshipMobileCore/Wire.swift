@@ -30,6 +30,9 @@ public struct WireError: Codable, Equatable, Sendable {
 
 public struct WireErrorDetails: Codable, Equatable, Sendable {
     public var hosts: [String: WireError]?
+    public var operation_id: String?
+    public var inspect: String?
+    public var outcome: String?
 }
 
 public struct WireWarning: Codable, Equatable, Sendable {
@@ -66,6 +69,18 @@ public struct HostStatus: Codable, Equatable, Sendable {
 
     public var displayName: String { label ?? id ?? "Unknown host" }
     public var isReachable: Bool { reachable == true }
+    public var acceptsWrites: Bool { isReachable && error == nil }
+
+    func retaining(_ cached: HostStatus?) -> HostStatus {
+        guard let cached, error != nil || reachable == false else { return self }
+        var merged = self
+        merged.label = label ?? cached.label
+        merged.permissions = permissions ?? cached.permissions
+        merged.capacity = capacity ?? cached.capacity
+        merged.units = units ?? cached.units
+        merged.decisions = decisions ?? cached.decisions
+        return merged
+    }
 }
 
 public struct Capacity: Codable, Equatable, Sendable {

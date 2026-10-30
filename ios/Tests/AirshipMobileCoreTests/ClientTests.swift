@@ -225,6 +225,36 @@ final class ClientTests {
         }
     }
 
+    func testNativeOperationUncertaintyRetainsInspectionWithoutRetry() async throws {
+        let transport = RecordingTransport { request in
+            reply(request, ok: false, status: 503, error: #"{"kind":"unreachable","code":"operation_outcome_unknown","message":"Delivery could not be confirmed","details":{"operation_id":"op-synthetic","inspect":"airship operation show op-synthetic"}}"#)
+        }
+        do {
+            _ = try await client(transport).send(to: UnitReference(host: "workshop", unit: "planner"), text: "Keep spacing  ")
+            try fail("Expected uncertainty")
+        } catch let error as MobileError {
+            try expectTrue(error.isUncertain)
+            try expectEqual(error.code, "operation_outcome_unknown")
+            try expectEqual(error.hint, "airship operation show op-synthetic")
+        }
+        let count = await transport.requests.count
+        try expectEqual(count, 1)
+    }
+
+    func testNativeFailedHostMergesReturnedFieldsBeforeCache() throws {
+        let decoder = JSONDecoder()
+        let cached = try decoder.decode(HostStatus.self, from: Data(#"{"id":"workshop","label":"Workshop","reachable":true,"units":[{"name":"planner"}],"capacity":{"slots":4}}"#.utf8))
+        let failed = try decoder.decode(HostStatus.self, from: Data(#"{"id":"workshop","reachable":true,"capacity":{"slots":8},"error":{"kind":"refused","code":"version_skew"}}"#.utf8))
+        let merged = failed.retaining(cached)
+        try expectEqual(merged.units?.first?.name, "planner")
+        try expectEqual(merged.capacity?.slots, 8)
+        try expectTrue(merged.isReachable)
+        try expectFalse(merged.acceptsWrites)
+        let successful = try decoder.decode(HostStatus.self, from: Data(#"{"id":"workshop","reachable":true,"units":[]}"#.utf8)).retaining(cached)
+        try expectEqual(successful.units?.count, 0)
+        try expectTrue(successful.acceptsWrites)
+    }
+
     func testSessionDisablesPersistenceAndDelegateNeverFollowsRedirects() throws {
         let configuration = HTTPSession.configuration()
         try expectNil(configuration.urlCache)

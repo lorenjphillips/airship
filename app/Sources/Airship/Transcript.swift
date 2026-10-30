@@ -51,6 +51,10 @@ enum TranscriptParser {
     }
     static func parse(_ data: Data) -> TranscriptLine? {
         if let final = try? JSONDecoder().decode(Envelope.self, from: data), final.ok != nil {
+            guard final.schema == nil || final.schema == Schema.id else {
+                return .failure(.local("version_skew", "The conversation stream uses an incompatible schema", hint: "Update the CLI and reconnect."))
+            }
+            if ["resync_required", "cursor_expired"].contains(final.code ?? "") { return .reset(nil) }
             if !final.succeeded { return .failure(final) }
             if final.data?["events"] != nil, let page = final.data(as: TranscriptPage.self) { return .page(page) }
             return nil
@@ -59,6 +63,7 @@ enum TranscriptParser {
               frame.schema == nil || frame.schema == Schema.id else { return nil }
         switch frame.event?.type {
         case "transcript": return frame.event?.data?.decode(TranscriptEvent.self).map(TranscriptLine.event)
+        case "resync_required": return .reset(nil)
         case "transcript_reset": return .reset(frame.event?.data?["session_id"]?.string)
         default: return nil
         }

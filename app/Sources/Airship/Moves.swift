@@ -34,9 +34,9 @@ struct MoveSheetState {
 
 enum MovePhase {
     /// The nine phases of a move in order (app.md §9).
-    static let order = ["quiesce", "freeze", "snapshot", "transfer", "prepare", "start", "verify", "go", "release"]
+    static let order = ["preflight", "reserve", "quiesce", "freeze", "snapshot", "transfer", "prepare", "fence", "start", "verify", "go", "release", "finalize"]
     static func label(_ phase: String?) -> String {
-        ["quiesce": "waiting for idle", "freeze": "stopping", "snapshot": "packing", "transfer": "copying", "prepare": "rebuilding", "start": "starting", "verify": "verifying", "go": "handing over", "release": "cleaning up"][phase ?? ""] ?? phase ?? "moving"
+        ["preflight": "checking", "reserve": "reserving", "fence": "securing ownership", "finalize": "finishing", "quiesce": "waiting for idle", "freeze": "stopping", "snapshot": "packing", "transfer": "copying", "prepare": "rebuilding", "start": "starting", "verify": "verifying", "go": "handing over", "release": "cleaning up"][phase ?? ""] ?? phase ?? "moving"
     }
     /// Copy for a terminal-state record, verbatim from app.md §9.4; lives behind the row's `Info`.
     static func explanation(_ m: MoveRecord) -> String {

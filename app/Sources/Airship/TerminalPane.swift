@@ -69,10 +69,6 @@ struct TerminalPane: View {
 /// Airship owns configuration and attachment; Ghostty owns the PTY, rendering,
 /// selection, mouse/trackpad reporting, IME and clipboard protocol.
 enum AirshipTerminal {
-    static func command(for term: TermTarget, cli: String) -> String {
-        Shell.join([cli, "attach", term.host + ":" + term.target] + (term.isShell ? ["--shell"] : []))
-    }
-
     @MainActor
     static func controller(fontSize: Double) -> TerminalController {
         TerminalController(theme: P.terminalTheme) {
@@ -209,14 +205,31 @@ private struct TerminalHost: NSViewRepresentable {
             let session = InMemoryTerminalSession(write: { _ in }, resize: { _ in })
             context.coordinator.mockSession = session
             view.configuration = TerminalSurfaceOptions(backend: .inMemory(session))
-        } else {
-            view.configuration = TerminalSurfaceOptions(
-                workingDirectory: NSHomeDirectory(),
-                envVars: ["TERM": "xterm-ghostty", "COLORTERM": "truecolor", "AIRSHIP_CLIENT": "app"],
-                command: context.coordinator.watchingExit("unset TMUX TMUX_PANE AIRSHIP_UNIT AIRSHIP_CALLER AIRSHIP_FORWARDED; export AIRSHIP_CLIENT=app; " + (cli.map { AirshipTerminal.command(for: term, cli: $0) } ?? "/usr/bin/false")),
-                waitAfterCommand: true
-            )
-        }
+        } else if let cli {
+            let coordinator = context.coordinator
+            coordinator.attachTask = Task { @MainActor [weak view, weak coordinator] in
+                let result = await CLI(path: cli).run(AttachPlan.arguments(for: term), host: term.host)
+                guard !Task.isCancelled, let view, let coordinator else { return }
+                guard result.succeeded, let command = result.data(as: AttachPlan.self)?.command else {
+                    let message = result.error?.message ?? "The CLI returned an invalid terminal attachment"
+                    let hint = result.error?.hint ?? "Reconnect to request a fresh attachment plan."
+                    let recovery = "airship " + Shell.join(CLIArgs.full(AttachPlan.arguments(for: term), host: term.host))
+                    let session = InMemoryTerminalSession(write: { _ in }, resize: { _ in })
+                    coordinator.mockSession = session
+                    view.configuration = TerminalSurfaceOptions(backend: .inMemory(session))
+                    session.receive(message + "\r\n" + hint + "\r\n" + recovery + "\r\n")
+                    coordinator.onEnded()
+                    return
+                }
+                view.configuration = TerminalSurfaceOptions(
+                    workingDirectory: NSHomeDirectory(),
+                    envVars: CLIArgs.environment().merging(["TERM": "xterm-ghostty", "COLORTERM": "truecolor"]) { _, value in value },
+                    command: coordinator.watchingExit("/bin/sh -c " + Shell.q(command)),
+                    waitAfterCommand: true
+                )
+            }
+        } else { context.coordinator.onEnded() }
+
         view.controller = AirshipTerminal.controller(fontSize: fontSize)
         context.coordinator.view = view
         if let session = context.coordinator.mockSession {
@@ -256,6 +269,8 @@ private struct TerminalHost: NSViewRepresentable {
 
     static func dismantleNSView(_ view: AppTerminalView, coordinator: Coordinator) {
         if let monitor = coordinator.keyMonitor { NSEvent.removeMonitor(monitor) }
+        coordinator.attachTask?.cancel()
+        coordinator.attachTask = nil
         coordinator.stopWatchingExit()
         if let o = coordinator.focusObserver { NotificationCenter.default.removeObserver(o) }
         if let o = coordinator.pasteObserver { NotificationCenter.default.removeObserver(o) }
@@ -271,6 +286,7 @@ private struct TerminalHost: NSViewRepresentable {
         var appliedThemeRevision = ThemeState.shared.revision
         var keyMonitor: Any?
         var mockSession: InMemoryTerminalSession?
+        var attachTask: Task<Void, Never>?
         var onEnded: () -> Void
         var focusObserver: Any?
         var pasteObserver: Any?

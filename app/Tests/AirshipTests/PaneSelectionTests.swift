@@ -37,7 +37,7 @@ final class PaneSelectionTests: XCTestCase {
                 XCTAssertEqual(store.terminal?.target, pane.paneRef)
                 XCTAssertEqual(store.terminalModes[store.terminal!.id], true)
                 XCTAssertEqual(ShellState.shared.shownKey(store), row.key)
-                XCTAssertEqual(AirshipTerminal.command(for: store.terminal!, cli: "/tmp/airship"), "/tmp/airship attach \(host):\(pane.paneRef)")
+                XCTAssertEqual(CLIArgs.full(AttachPlan.arguments(for: store.terminal!), host: host), ["attach", pane.paneRef, "--dry-run", "--host", host, "--json"])
             }
         }
     }
