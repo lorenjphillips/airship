@@ -662,6 +662,31 @@ pub(crate) fn apply(connection: &mut Connection, request: Request, wall: u64) ->
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let now = storage::update_floor(&transaction, wall)?;
     let reply = match request {
+        Request::TransportFailure {
+            id,
+            driver,
+            message,
+            window,
+        } => {
+            let mut record = read(&transaction, &id, Role::Source)?;
+            check_owner(&record, &driver)?;
+            let since = record.report["transport"]["since"].as_u64().unwrap_or(now);
+            let tries = record.report["transport"]["tries"]
+                .as_u64()
+                .unwrap_or(0)
+                .saturating_add(1);
+            record.report["transport"] = serde_json::json!({"since":since,"tries":tries,"next":now.saturating_add((1u64<<tries.min(5)).min(60)),"window":window});
+            record.wait_reason = Some("waiting for the authenticated destination service".into());
+            if now.saturating_sub(since) >= window {
+                record.failed_phase = Some(record.phase);
+                record.error = Some(message.chars().take(4096).collect());
+                record.hint = Some(format!("airship move resume {}", record.binding.id));
+            }
+            record.revision += 1;
+            record.updated = now;
+            persist(&transaction, &record, None, now)?;
+            Reply::Record(Box::new(record))
+        }
         Request::SelfHeal {
             id,
             revision,
@@ -1001,6 +1026,9 @@ pub(crate) fn apply(connection: &mut Connection, request: Request, wall: u64) ->
                         return Err(Error::IdempotencyConflict("move_authority"));
                     }
                     transition(&transaction, &mut record, &completed)?;
+                    if let Some(report) = record.report.as_object_mut() {
+                        let _ = report.remove("transport");
+                    }
                     record.failed_phase = None;
                     record.error = None;
                     record.hint = None;

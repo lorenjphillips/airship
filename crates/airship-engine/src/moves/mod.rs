@@ -309,6 +309,12 @@ pub struct View {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Request {
     Active,
+    TransportFailure {
+        id: String,
+        driver: Driver,
+        message: String,
+        window: u64,
+    },
     SelfHeal {
         id: String,
         revision: u64,

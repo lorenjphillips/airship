@@ -21,7 +21,7 @@ pub fn plan(root: &Path) -> Result<Vec<Job>> {
     fn walk(
         root: &Path,
         relative: &Path,
-        jobs: &mut BTreeMap<PathBuf, Job>,
+        jobs: &mut BTreeMap<(PathBuf, String), Job>,
         count: &mut usize,
     ) -> Result<()> {
         for entry in fs::read_dir(root.join(relative)).map_err(session::error)? {
@@ -56,6 +56,31 @@ pub fn plan(root: &Path) -> Result<Vec<Job>> {
             }
             let directory = root.join(relative);
             let has = |name: &str| directory.join(name).exists();
+            if name.starts_with("requirements") && name.ends_with(".txt") && has(".venv/pyvenv.cfg")
+            {
+                let config = fs::read_to_string(directory.join(".venv/pyvenv.cfg"))
+                    .map_err(session::error)?;
+                let version = config
+                    .lines()
+                    .find_map(|line| line.strip_prefix("version = "))
+                    .map(|version| version.split('.').take(2).collect::<Vec<_>>().join("."))
+                    .filter(|version| {
+                        version
+                            .bytes()
+                            .all(|byte| byte.is_ascii_digit() || byte == b'.')
+                    })
+                    .ok_or_else(|| session::error("source virtual environment version missing"))?;
+                let script = format!(
+                    "python{version} -m venv .venv && .venv/bin/pip install -r '{}'",
+                    name.replace('\'', "'\"'\"'")
+                );
+                jobs.entry((relative.into(), "python".into()))
+                    .or_insert(Job {
+                        directory: relative.into(),
+                        argv: vec!["/bin/sh".into(), "-c".into(), script],
+                    });
+                continue;
+            }
             let argv: Vec<&str> = match name.as_ref() {
                 "pnpm-lock.yaml" if has("node_modules") => {
                     vec!["pnpm", "install", "--frozen-lockfile"]
@@ -97,11 +122,24 @@ pub fn plan(root: &Path) -> Result<Vec<Job>> {
                 directory: relative.into(),
                 argv: argv.into_iter().map(String::from).collect(),
             };
-            let replace = jobs
-                .get(relative)
-                .is_none_or(|prior| candidate.argv[0] == "pnpm" || prior.argv[0] == "npm");
-            if replace {
-                jobs.insert(relative.into(), candidate);
+            let category = match candidate.argv[0].as_str() {
+                "pnpm" | "npm" | "yarn" | "bun" => "node",
+                "uv" | "poetry" | "pipenv" => "python",
+                other => other,
+            }
+            .to_owned();
+            let key = (relative.to_path_buf(), category);
+            let rank = |job: &Job| match job.argv[0].as_str() {
+                "pnpm" | "uv" => 0,
+                "yarn" | "poetry" => 1,
+                "bun" | "pipenv" => 2,
+                _ => 3,
+            };
+            if jobs
+                .get(&key)
+                .is_none_or(|prior| rank(&candidate) < rank(prior))
+            {
+                jobs.insert(key, candidate);
             }
         }
         Ok(())
@@ -109,6 +147,63 @@ pub fn plan(root: &Path) -> Result<Vec<Job>> {
     let mut jobs = BTreeMap::new();
     walk(root, Path::new(""), &mut jobs, &mut 0)?;
     Ok(jobs.into_values().collect())
+}
+
+fn execute(
+    root: &Path,
+    job: &Job,
+    environment: &BTreeMap<String, String>,
+    timeout: Duration,
+    shell: &Path,
+) -> Option<String> {
+    let quote = |value: &str| format!("'{}'", value.replace('\'', "'\"'\"'"));
+    let text = job
+        .argv
+        .iter()
+        .map(|value| quote(value))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let text = if job.argv.first().is_some_and(|program| program == "pnpm") {
+        format!("if command -v pnpm >/dev/null 2>&1; then {text}; else corepack {text}; fi")
+    } else {
+        text
+    };
+    let relative = &job.directory;
+    if !relative.as_os_str().is_empty() && session::relative(relative).is_err() {
+        return Some("Dependency directory escaped the workspace; installation skipped.".into());
+    }
+    let directory = root.join(relative);
+    if !directory
+        .canonicalize()
+        .is_ok_and(|path| path.starts_with(root))
+    {
+        return Some("Dependency directory escaped the workspace; installation skipped.".into());
+    }
+    let args: Vec<OsString> = vec!["-l".into(), "-c".into(), text.into()];
+    match command::run_env(
+        shell,
+        &args,
+        Some(&directory),
+        timeout,
+        256 * 1024,
+        environment,
+    ) {
+        Ok(output) if output.status.success() => None,
+        result => Some(format!(
+            "{} failed here ({}); run it before tests.",
+            job.argv.join(" "),
+            match result {
+                Ok(output) => String::from_utf8_lossy(&output.stderr)
+                    .lines()
+                    .last()
+                    .unwrap_or("nonzero exit")
+                    .chars()
+                    .take(256)
+                    .collect::<String>(),
+                Err(failure) => failure.to_string(),
+            }
+        )),
+    }
 }
 
 pub fn run(
@@ -119,24 +214,31 @@ pub fn run(
 ) -> Vec<String> {
     let shell = std::env::var_os("SHELL")
         .filter(|value| Path::new(value).is_absolute())
-        .unwrap_or_else(|| "/bin/sh".into());
-    jobs.chunks(2).flat_map(|jobs| std::thread::scope(|scope| {
-        let handles:Vec<_> = jobs.iter().map(|job| scope.spawn(|| {
-            let quote = |value:&str| format!("'{}'",value.replace('\'',"'\"'\"'"));
-            let text = job.argv.iter().map(|value|quote(value)).collect::<Vec<_>>().join(" ");
-            let text = if job.argv.first().is_some_and(|program|program == "pnpm") { format!("if command -v pnpm >/dev/null 2>&1; then {text}; else corepack {text}; fi") } else { text };
-            let relative = &job.directory;
-            if !relative.as_os_str().is_empty() && session::relative(relative).is_err() { return Some("Dependency directory escaped the workspace; installation skipped.".into()); }
-            let directory = root.join(relative);
-            if !directory.canonicalize().is_ok_and(|path|path.starts_with(root)) { return Some("Dependency directory escaped the workspace; installation skipped.".into()); }
-            let args:Vec<OsString> = vec!["-l".into(),"-c".into(),text.into()];
-            match command::run_env(Path::new(&shell),&args,Some(&directory),timeout,256*1024,environment) {
-                Ok(output) if output.status.success() => None,
-                result => Some(format!("{} failed here ({}); run it before tests.",job.argv.join(" "),match result { Ok(output) => String::from_utf8_lossy(&output.stderr).lines().last().unwrap_or("nonzero exit").chars().take(256).collect::<String>(), Err(failure) => failure.to_string() })),
-            }
-        })).collect();
-        handles.into_iter().filter_map(|handle| match handle.join() { Ok(note) => note,Err(_) => Some("Dependency install worker failed; run dependencies before tests.".into()) }).collect::<Vec<_>>()
-    })).collect()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/bin/sh"));
+    let mut notes = Vec::new();
+    for batch in jobs.chunks(2) {
+        let results = std::thread::scope(|scope| {
+            let handles: Vec<_> = batch
+                .iter()
+                .map(|job| {
+                    let shell = shell.as_path();
+                    scope.spawn(move || execute(root, job, environment, timeout, shell))
+                })
+                .collect();
+            handles
+                .into_iter()
+                .filter_map(|handle| match handle.join() {
+                    Ok(note) => note,
+                    Err(_) => Some(
+                        "Dependency install worker failed; run dependencies before tests.".into(),
+                    ),
+                })
+                .collect::<Vec<_>>()
+        });
+        notes.extend(results);
+    }
+    notes
 }
 
 #[cfg(test)]

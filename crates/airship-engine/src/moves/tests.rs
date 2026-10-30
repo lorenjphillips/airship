@@ -53,7 +53,7 @@ fn create(role: Role) -> Create {
 }
 
 fn record(connection: &Connection, role: Role) -> Result<Record> {
-    store::read(connection, &create(role).binding.id, role)
+    store::authoritative(connection, &create(role).binding.id, role)
 }
 
 fn setup(connection: &mut Connection) -> Result<()> {
@@ -1531,6 +1531,158 @@ fn thirteen_phase_fault_matrix_preserves_single_live_copy_and_source_bytes() -> 
             assert_eq!(record(&reopened, Role::Destination)?, destination);
             assert!(!source_live && destination_live);
             assert_eq!(std::fs::read(&workspace)?, original);
+        }
+    }
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn separate_host_databases_recover_every_phase_with_authenticated_peer_receipts() -> TestResult {
+    fn exchange(source: &mut Connection, destination: &mut Connection) -> Result<()> {
+        let source_record = record(source, Role::Source)?;
+        let destination_record = record(destination, Role::Destination)?;
+        store::apply(source, Request::Peer(Box::new(destination_record)), 1003)?;
+        store::apply(destination, Request::Peer(Box::new(source_record)), 1003)?;
+        Ok(())
+    }
+    fn complete(
+        source: &mut Connection,
+        destination: &mut Connection,
+        index: usize,
+        source_live: &mut bool,
+        destination_live: &mut bool,
+    ) -> Result<()> {
+        exchange(source, destination)?;
+        let connection = if matches!(index, 0 | 1 | 2 | 5 | 9) {
+            source
+        } else {
+            destination
+        };
+        let step = cutover_step(connection, index)?;
+        intent(connection, &step)?;
+        if index == 1 {
+            *source_live = false;
+        }
+        if index == 6 {
+            *destination_live = true;
+        }
+        assert!(usize::from(*source_live) + usize::from(*destination_live) <= 1);
+        resolve(connection, &step, Outcome::Completed, step.evidence.clone())?;
+        Ok(())
+    }
+    let root = std::env::temp_dir().canonicalize()?.join(format!(
+        "airship-move-hosts-{}",
+        crate::operations::random_hex(8)?
+    ));
+    std::fs::create_dir(&root)?;
+    for phase in 0usize..13 {
+        for after in [false, true] {
+            let mut source = database()?;
+            source.execute(
+                "UPDATE meta SET host_identity='host-source',generation='generation-source'",
+                [],
+            )?;
+            source.execute("UPDATE units SET host='host-source',spec=?1",[json!({"role":"sample","runtime":"synthetic","cwd":"/fixture/work","model":null,"tags":{}}).to_string()])?;
+            source.execute("INSERT INTO operations(generation,id,request_key,issued_at,principal_key,payload_hash,kind,phase,outcome,revision,result,created_at,updated_at,policy_revision) VALUES('generation-source','op-sample','sample',1,'external:fixture','hash','start','succeeded','confirmed',1,'{}',1,1,1)",[])?;
+            source.execute("INSERT INTO unit_launches(id,operation_id,unit_id,phase,created_at) VALUES('launch-source','op-sample','u-sample','released',1)",[])?;
+            let mut destination = database()?;
+            destination.execute("DELETE FROM units", [])?;
+            destination.execute("UPDATE meta SET host_identity='host-destination',generation='generation-destination'",[])?;
+            let mut create = create(Role::Source);
+            create.binding.source = "host-source".into();
+            create.binding.destination = "host-destination".into();
+            create.binding.source_generation = "generation-source".into();
+            create.binding.destination_generation = "generation-destination".into();
+            create.driver.host = "host-source".into();
+            create.driver.service_generation = "generation-source".into();
+            store::apply(&mut source, Request::Create(Box::new(create.clone())), 1000)?;
+            create.role = Role::Destination;
+            store::apply(&mut destination, Request::Create(Box::new(create)), 1000)?;
+            exchange(&mut source, &mut destination)?;
+            let cut = phase.saturating_sub(2);
+            let mut source_live = true;
+            let mut destination_live = false;
+            for index in 0..cut {
+                complete(
+                    &mut source,
+                    &mut destination,
+                    index,
+                    &mut source_live,
+                    &mut destination_live,
+                )?;
+            }
+            exchange(&mut source, &mut destination)?;
+            let pending = if phase >= 2 {
+                let connection = if matches!(cut, 0 | 1 | 2 | 5 | 9) {
+                    &mut source
+                } else {
+                    &mut destination
+                };
+                let step = cutover_step(connection, cut)?;
+                intent(connection, &step)?;
+                if cut == 1 {
+                    source_live = false;
+                }
+                if cut == 6 {
+                    destination_live = true;
+                }
+                if after {
+                    resolve(connection, &step, Outcome::Completed, step.evidence.clone())?;
+                }
+                Some(step)
+            } else {
+                None
+            };
+            assert!(usize::from(source_live) + usize::from(destination_live) <= 1);
+            let source_path = root.join(format!("source-{phase}-{after}.sqlite"));
+            let destination_path = root.join(format!("destination-{phase}-{after}.sqlite"));
+            source.backup("main", &source_path, rusqlite::backup::NO_PROGRESS)?;
+            destination.backup("main", &destination_path, rusqlite::backup::NO_PROGRESS)?;
+            drop(source);
+            drop(destination);
+            let mut source = Connection::open(source_path)?;
+            let mut destination = Connection::open(destination_path)?;
+            source.execute_batch("PRAGMA foreign_keys=ON")?;
+            destination.execute_batch("PRAGMA foreign_keys=ON")?;
+            if let Some(pending) = pending {
+                let connection = if pending.key.role == Role::Source {
+                    &mut source
+                } else {
+                    &mut destination
+                };
+                intent(connection, &pending)?;
+                resolve(
+                    connection,
+                    &pending,
+                    Outcome::Completed,
+                    pending.evidence.clone(),
+                )?;
+            }
+            for index in if phase >= 2 { cut + 1 } else { 0 }..11 {
+                complete(
+                    &mut source,
+                    &mut destination,
+                    index,
+                    &mut source_live,
+                    &mut destination_live,
+                )?;
+            }
+            exchange(&mut source, &mut destination)?;
+            assert_eq!(record(&source, Role::Source)?.state, State::Released);
+            assert_eq!(
+                record(&destination, Role::Destination)?.state,
+                State::Committed
+            );
+            assert_eq!(
+                recovery::next(
+                    record(&source, Role::Source)?.state,
+                    Peer::State(record(&source, Role::Destination)?.state),
+                    false
+                ),
+                Action::Done
+            );
+            assert!(!source_live && destination_live);
         }
     }
     std::fs::remove_dir_all(root)?;

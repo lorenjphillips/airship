@@ -1387,6 +1387,41 @@ async fn advance(service: &Service, id: &str) -> Result<(), ErrorRecord> {
     let source = view
         .source
         .ok_or_else(|| error("move_not_found", "source move record missing"))?;
+    if source.binding.source == service.host && source.report["transport"]["since"].is_number() {
+        let since = source.report["transport"]["since"]
+            .as_u64()
+            .unwrap_or(SystemClock.now());
+        let window = source.report["transport"]["window"].as_u64().unwrap_or(600);
+        if SystemClock.now().saturating_sub(since) >= window
+            && matches!(source.state, State::Frozen | State::Snapshotted)
+        {
+            let Reply::Record(restoring) = moves::request(
+                &service.writer,
+                Request::SelfHeal {
+                    id: id.into(),
+                    revision: source.revision,
+                    stale_before: source.driver.beat,
+                },
+            )
+            .await
+            .map_err(failure)?
+            else {
+                return Err(error("internal", "transport rollback missing"));
+            };
+            return rollback_launch(service, &restoring).await;
+        }
+        if SystemClock.now().saturating_sub(since) >= window
+            && matches!(source.state, State::Leased | State::Quiescing)
+        {
+            return cancel_source(service, &source).await;
+        }
+        if source.report["transport"]["next"]
+            .as_u64()
+            .is_some_and(|next| next > SystemClock.now())
+        {
+            return Ok(());
+        }
+    }
     let destination = match view.destination {
         Some(destination) => destination,
         None if !source.state.terminal() => {
@@ -1906,8 +1941,34 @@ async fn wait_move(service: &Service, id: &str, timeout: Duration) -> DispatchRe
     loop {
         let view = view(service, id).await?;
         let data = outcome(&view, false)?;
+        if let Some(source) = &view.source
+            && source.failed_phase.is_some()
+            && source.state == State::Committing
+        {
+            let committed = view.destination.as_ref().is_some_and(|destination| {
+                matches!(
+                    destination.state,
+                    State::Verified | State::Live | State::Committed
+                )
+            });
+            let mut failure = error(
+                if committed {
+                    "move_release_pending"
+                } else {
+                    "move_frozen"
+                },
+                "move requires destination recovery; resume it when the service is reachable",
+            );
+            failure.details = data;
+            return Err(failure);
+        }
         match data["outcome"].as_str() {
-            Some("moved" | "cancelled") => return Ok((data, None)),
+            Some("moved") => return Ok((data, None)),
+            Some("cancelled") => {
+                let mut failure = error("move_cancelled", "move cancelled before freeze");
+                failure.details = data;
+                return Err(failure);
+            }
             Some("rolled_back") => {
                 let mut failure = error(
                     "move_rolled_back",
@@ -2237,14 +2298,24 @@ async fn mutate(
                         return Err(failure(failed));
                     }
                 } else {
-                    remote(
+                    if let Err(problem) = remote(
                         service,
                         &source,
                         CommandId::InternalMoveReserve,
                         json!({"create":create}),
                         None,
                     )
-                    .await?;
+                    .await
+                    {
+                        if !matches!(
+                            problem.code.as_str(),
+                            "unreachable" | "service_unavailable" | "operation_outcome_unknown"
+                        ) {
+                            cancel_source(service, &record(service, &id, Role::Source).await?)
+                                .await?;
+                        }
+                        return Err(problem);
+                    }
                 }
             }
             Err(failure) => return Err(failure),
@@ -2750,9 +2821,25 @@ pub(super) async fn host_operation(
         create.heavy_slots = raw["hosts"][&service.host]["heavy_slots"]
             .as_u64()
             .unwrap_or(1);
-        moves::request(&service.writer, Request::Create(Box::new(create)))
-            .await
-            .map_err(failure)?;
+        match record(service, &scope.move_id, Role::Destination).await {
+            Ok(existing) => {
+                if existing.binding != create.binding
+                    || existing.spec != create.spec
+                    || existing.name != create.destination_name
+                {
+                    return Err(error(
+                        "idempotency_conflict",
+                        "move reservation binding changed",
+                    ));
+                }
+            }
+            Err(missing) if missing.code == "move_not_found" => {
+                moves::request(&service.writer, Request::Create(Box::new(create)))
+                    .await
+                    .map_err(failure)?;
+            }
+            Err(problem) => return Err(problem),
+        }
     }
     moves::request(&service.writer, Request::Peer(Box::new(source)))
         .await
@@ -2874,8 +2961,15 @@ async fn remote(
     tokio::pin!(forward);
     let reply = loop {
         tokio::select! {
-            result = &mut forward => break result?,
+            result = &mut forward => break result,
             message = rx.recv() => if let Some((_,ack)) = message { let _ = ack.send(()); },
+        }
+    };
+    let reply = match reply {
+        Ok(reply) => reply,
+        Err(problem) => {
+            transport_failure(service, source, &problem).await?;
+            return Err(problem);
         }
     };
     let Message::Reply { envelope, .. } = reply else {
@@ -3639,4 +3733,34 @@ fn move_brief(
         .unwrap_or_else(|| json!({}));
     airship_engine::units::brief::compose(&framework, &spec.role, kind, &context)
         .map_err(|e| error(&e.code, e.message))
+}
+
+async fn transport_failure(
+    service: &Service,
+    source: &Record,
+    problem: &ErrorRecord,
+) -> Result<(), ErrorRecord> {
+    if !matches!(
+        problem.code.as_str(),
+        "unreachable" | "service_unavailable" | "operation_outcome_unknown"
+    ) {
+        return Ok(());
+    }
+    let raw = airship_engine::config::document::Document::load(&service.home)?.resolved(
+        Some(&service.host),
+        "",
+        &service.home,
+    )?;
+    moves::request(
+        &service.writer,
+        Request::TransportFailure {
+            id: source.binding.id.clone(),
+            driver: source.driver.clone(),
+            message: problem.message.clone(),
+            window: raw["moves"]["transport_window_s"].as_u64().unwrap_or(600),
+        },
+    )
+    .await
+    .map_err(failure)?;
+    Ok(())
 }
