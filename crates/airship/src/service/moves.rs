@@ -189,7 +189,34 @@ pub(super) async fn dispatch(
     if invocation.command == CommandId::MoveCheck {
         if text(invocation, "to") == "auto" {
             let (destination, considered) =
-                super::placement::move_target(service, caller, invocation).await?;
+                match super::placement::move_target(service, caller, invocation).await {
+                    Ok(selected) => selected,
+                    Err(failure) if failure.code == "no_capacity" => {
+                        let mut local = invocation.clone();
+                        local.arguments.insert("to".into(), json!(service.host));
+                        let (_, _, _, mut report) = preflight(service, caller, &local).await?;
+                        let mut checks: Vec<_> = report["checks"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter(|check| check["area"] != "dest")
+                            .cloned()
+                            .collect();
+                        checks.push(moves::options::check(
+                            "dest.capacity",
+                            "fail",
+                            failure.message,
+                            "Free a destination slot or choose another configured host",
+                        ));
+                        moves::options::complete_checks(&mut checks, &json!(invocation.arguments));
+                        report["checks"] = json!(checks);
+                        report["verdict"] = json!("fail");
+                        report["to"] = Value::Null;
+                        report["considered"] = failure.details;
+                        return Ok((report, None));
+                    }
+                    Err(failure) => return Err(failure),
+                };
             let mut resolved = invocation.clone();
             resolved.arguments.insert("to".into(), json!(destination));
             let (_, _, _, mut report) = preflight(service, caller, &resolved).await?;
@@ -211,6 +238,12 @@ pub(super) async fn dispatch(
                     source = json!({"checks":report["checks"].as_array().into_iter().flatten().filter(|check| matches!(check["area"].as_str(),Some("unit"|"git"|"ws"|"shared"))).cloned().collect::<Vec<_>>()});
                 }
                 hosts.insert(destination, json!({"verdict":report["verdict"],"headline":report["checks"].as_array().into_iter().flatten().find(|check| check["level"] == report["verdict"]).map(|check| check["title"].clone()).unwrap_or_else(||json!("Move preflight complete")),"lands_at":report["plan"]["workspace"]["lands_at"],"checks":report["checks"]}));
+            }
+            if source.is_null() {
+                let mut local = invocation.clone();
+                local.arguments.insert("to".into(), json!(service.host));
+                let (_, _, _, report) = preflight(service, caller, &local).await?;
+                source = json!({"checks":report["checks"].as_array().into_iter().flatten().filter(|check|matches!(check["area"].as_str(),Some("unit"|"git"|"ws"|"shared"))).cloned().collect::<Vec<_>>()});
             }
             return Ok((
                 json!({"unit":text(invocation,"target"),"from":service.host,"source":source,"hosts":hosts}),
@@ -2742,21 +2775,24 @@ async fn preflight(
                 "Destination role admission",
                 "Choose a host that accepts this role",
             ));
-            let available = capacity["available"].as_u64().or_else(|| {
-                capacity["slots"].as_u64().map(|slots| {
-                    slots.saturating_sub(
-                        capacity["used"]
-                            .as_u64()
-                            .unwrap_or(0)
-                            .saturating_add(capacity["reserved"].as_u64().unwrap_or(0)),
-                    )
-                })
-            });
+            let own = u64::from(selected == service.host && saved.phase == "live");
             let heavy = saved.spec.weight.as_deref() == Some("heavy");
-            let heavy_available = capacity["heavy_available"].as_u64().or_else(|| {
-                capacity["heavy_slots"]
-                    .as_u64()
-                    .map(|slots| slots.saturating_sub(capacity["heavy_used"].as_u64().unwrap_or(0)))
+            let available = capacity["slots"].as_u64().map(|slots| {
+                slots.saturating_sub(
+                    capacity["used"]
+                        .as_u64()
+                        .unwrap_or(0)
+                        .saturating_sub(own)
+                        .saturating_add(capacity["reserved"].as_u64().unwrap_or(0)),
+                )
+            });
+            let heavy_available = capacity["heavy_slots"].as_u64().map(|slots| {
+                slots.saturating_sub(
+                    capacity["heavy_used"]
+                        .as_u64()
+                        .unwrap_or(0)
+                        .saturating_sub(if heavy { own } else { 0 }),
+                )
             });
             checks.push(check(
                 "dest.capacity",
@@ -2963,7 +2999,7 @@ async fn preflight(
         ),
         (
             "shared.blockers",
-            "Framework declarative blockers require inspection",
+            "Declarative workspace/framework blockers require inspection",
             "Resolve any role-specific move blockers before freezing",
         ),
         (
@@ -3008,7 +3044,10 @@ async fn preflight(
             "shared.blockers"
                 if framework.document["move"]["blockers"]
                     .as_array()
-                    .is_none_or(Vec::is_empty) =>
+                    .is_none_or(Vec::is_empty)
+                    && !Path::new(&saved.spec.cwd)
+                        .join(".airship/move.json")
+                        .exists() =>
             {
                 "pass"
             }
@@ -3022,7 +3061,7 @@ async fn preflight(
                 "Move stays on the source toolchain host"
             }
             "shared.blockers" if level == "pass" => {
-                "No framework declarative move blockers are configured"
+                "No framework or repository move blockers are configured"
             }
             "shared.strays" => {
                 "Processes outside the verified runtime tree are retained on the source"

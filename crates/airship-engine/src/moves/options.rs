@@ -517,6 +517,31 @@ mod tests {
     }
 
     #[test]
+    fn destination_provider_configuration_controls_observation_retention()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let endpoint = serde_json::json!({"id":"endpoint","name":"Synthetic endpoint","base_url":"https://example.invalid/v1","wire_api":"responses"});
+        let custom = serde_json::json!({"providers":{"endpoint":endpoint},"models":{"synthetic":{"default":{"provider":"endpoint"},"windows":{"synthetic-model":400000}}}});
+        let mut unchanged = spec()?;
+        unchanged.launch.provider = Some(endpoint.clone());
+        apply(&custom, "box-b", &mut unchanged, &serde_json::json!({}))
+            .map_err(|e| std::io::Error::other(e.message))?;
+        assert_eq!(unchanged.inputs.ctx_window, Some(200000));
+        assert_eq!(unchanged.inputs.window_source.as_deref(), Some("observed"));
+        let mut changed = spec()?;
+        changed.inputs.ctx_limit_source = Some("explicit".into());
+        apply(&custom, "box-b", &mut changed, &serde_json::json!({}))
+            .map_err(|e| std::io::Error::other(e.message))?;
+        assert_eq!(changed.inputs.ctx_window, None);
+        let native = serde_json::json!({"models":{"synthetic":{"default":{"provider":""},"windows":{"synthetic-model":400000}}}});
+        apply(&native, "box-b", &mut unchanged, &serde_json::json!({}))
+            .map_err(|e| std::io::Error::other(e.message))?;
+        assert_eq!(unchanged.inputs.ctx_window, Some(400000));
+        assert_eq!(unchanged.inputs.ctx_limit, Some(280000));
+        assert_eq!(unchanged.launch.provider, None);
+        Ok(())
+    }
+
+    #[test]
     fn path_mapping_respects_component_boundaries() {
         let mut value = serde_json::json!({"argv":["/source/work/run","/source/workbench","--flag"],"cwd":"/source/work"});
         remap(&mut value, "/source/work", "/destination/work");
@@ -799,7 +824,7 @@ pub fn workspace_checks(root: &std::path::Path, managed_home: &std::path::Path) 
             "Submodule checkout state",
             "Commit submodule changes or use --leave git.submodule_dirty",
         ));
-        let lfs = std::fs::read(root.join(".gitattributes"))
+        let lfs = crate::runtimes::roster::read_native_file(&root.join(".gitattributes"))
             .ok()
             .is_some_and(|bytes| bytes.windows(10).any(|part| part == b"filter=lfs"));
         checks.push(check(
