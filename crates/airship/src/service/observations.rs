@@ -140,11 +140,39 @@ impl FileWatches {
     }
 }
 
-pub async fn changed(service: &Service) {
+async fn changed(service: &Service) {
     if let Some(context) = service.units.as_ref() {
         context.observers.changed.notified().await;
     } else {
         std::future::pending::<()>().await;
+    }
+}
+
+pub(super) async fn run(service: Arc<Service>) {
+    let mut stop = service.stop.subscribe();
+    while !*stop.borrow() {
+        match race(
+            stop.changed(),
+            race(
+                tokio::time::sleep(Duration::from_millis(250)),
+                changed(&service),
+            ),
+        )
+        .await
+        {
+            Left(_) => break,
+            Right(_) => {
+                if service
+                    .maintenance
+                    .load(std::sync::atomic::Ordering::Acquire)
+                {
+                    continue;
+                }
+                if let Err(failure) = poll(&service).await {
+                    crate::redacted::record(crate::redacted::RuntimeFailure::Observation, &failure);
+                }
+            }
+        }
     }
 }
 
@@ -490,9 +518,7 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
     let Some(context) = &service.units else {
         return Ok(());
     };
-    let Ok(_guard) = context.gate.try_lock() else {
-        return Ok(());
-    };
+    let _guard = context.gate.lock().await;
     let snapshot = units::snapshot(service).await?;
     let live: Vec<_> = snapshot
         .units

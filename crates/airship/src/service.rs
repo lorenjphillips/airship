@@ -325,10 +325,7 @@ pub(super) async fn run_inner(
         loop {
             match race(
                 periodic_stop.changed(),
-                race(
-                    tokio::time::sleep(Duration::from_millis(250)),
-                    observations::changed(&periodic_service),
-                ),
+                tokio::time::sleep(Duration::from_millis(250)),
             )
             .await
             {
@@ -363,12 +360,6 @@ pub(super) async fn run_inner(
                                 .store(false, std::sync::atomic::Ordering::Release);
                         });
                     }
-                    if let Err(failure) = observations::poll(&periodic_service).await {
-                        crate::redacted::record(
-                            crate::redacted::RuntimeFailure::Observation,
-                            &failure,
-                        );
-                    }
                     if last_health.elapsed() >= health_interval {
                         last_health = tokio::time::Instant::now();
                         let fast = last_full.elapsed() < full_interval;
@@ -397,6 +388,7 @@ pub(super) async fn run_inner(
     let bridge_listener = bridge::Listener::bind(&paths)?;
     let admission = Arc::new(Semaphore::new(32));
     let mut tasks = JoinSet::new();
+    tasks.spawn(observations::run(service.clone()));
     let mut signal = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
         .map_err(|e| error("internal", e.to_string()))?;
     let stopped_by = loop {
