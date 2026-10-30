@@ -15,7 +15,7 @@ fn main() -> std::process::ExitCode {
     }
     if args.first().is_some_and(|arg| arg == "_uninstall-owner") {
         return std::process::ExitCode::from(u8::from(
-            args.len() != 1 || airship::service::install::maintenance_owner().is_err(),
+            args.len() != 1 || airship::service::maintenance_owner().is_err(),
         ));
     }
     if args.first().is_some_and(|arg| arg == "_service-bridge") {

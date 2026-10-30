@@ -18,6 +18,7 @@ pub(crate) mod session_cmds;
 mod sessions;
 mod terminal;
 mod units;
+pub use install::maintenance_owner;
 use crate::async_util::{
     Either::{Left, Right},
     race,
