@@ -97,7 +97,25 @@ pub(crate) fn run(scenario: &str, evidence: &Path) -> io::Result<()> {
         "service" => {
             "cargo build --offline --frozen -p xtask -p airship; cargo test --offline --frozen -p airship --lib --no-run; exec /tmp/target/debug/xtask test-service-linux"
         }
+        "tmux" => {
+            "cargo build --offline --frozen -p xtask -p airship-fake-runtime; cargo test --offline --frozen -p airship-engine --test runtime_claude_contained --test runtime_codex_contained --no-run; exec /tmp/target/debug/xtask test-tmux-linux"
+        }
         _ => return Err(io::Error::other("unknown Linux Cargo scenario")),
+    };
+    let offline_tools = if scenario == "tmux" {
+        let path = std::env::var_os("AIRSHIP_LINUX_OFFLINE_TOOLS").ok_or_else(|| {
+            io::Error::other("PENDING: Linux tmux requires AIRSHIP_LINUX_OFFLINE_TOOLS")
+        })?;
+        let path = std::path::PathBuf::from(path);
+        require(
+            path.is_dir()
+                && path.join("usr/bin/tmux").is_file()
+                && path.join("usr/bin/zstd").is_file(),
+            "PENDING: AIRSHIP_LINUX_OFFLINE_TOOLS must name a directory with usr/bin/tmux and usr/bin/zstd",
+        )?;
+        Some(path.canonicalize()?)
+    } else {
+        None
     };
     let image = "rust@sha256:b8e062b1c3a80183df83d9ba187cadd2b5ab84bc78d453dbfeb2fccd5f982247";
     wait(
@@ -133,8 +151,16 @@ pub(crate) fn run(scenario: &str, evidence: &Path) -> io::Result<()> {
         "mkdir -p /tmp/cargo /tmp/home/.airship /tmp/run; printf '%s\\n' '[source.crates-io]' 'replace-with = \"vendored-sources\"' '[source.vendored-sources]' 'directory = \"/vendor\"' > /tmp/cargo/config.toml; rustc --version; {commands}"
     );
     let mut command = docker();
+    command.args(["run", "--pull", "never"]);
+    if let Some(path) = offline_tools {
+        command
+            .arg("--mount")
+            .arg(format!("type=bind,source={},target=/opt/offline,readonly", path.display()))
+            .args(["--env", "PATH=/opt/offline/usr/bin:/usr/local/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+                "--env", "LD_LIBRARY_PATH=/opt/offline/usr/lib/aarch64-linux-gnu", "--env", "SHELL=/bin/sh"]);
+    }
     command
-        .args(["run", "--pull", "never", "--cidfile"])
+        .arg("--cidfile")
         .arg(&cidfile)
         .args([
             "--network",

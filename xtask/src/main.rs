@@ -12,6 +12,9 @@ mod contract;
 #[cfg(target_os = "linux")]
 #[path = "scenarios/service.rs"]
 mod service;
+#[cfg(target_os = "linux")]
+#[path = "scenarios/tmux.rs"]
+mod tmux;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -80,13 +83,20 @@ fn run(args: &[String]) -> std::io::Result<()> {
         #[cfg(target_os = "linux")]
         Some("test-identity") if args.len() == 1 => cargo_leg::socket_admission(),
         #[cfg(target_os = "macos")]
-        Some("test-tmux") if args.len() == 1 => xtask::scenarios::tmux::run_suite(),
+        Some("test-tmux") if args.len() == 1 => {
+            xtask::scenarios::tmux::run_suite()?;
+            let evidence = xtask::safety::Fixture::new(&[])?;
+            cargo_leg::run("tmux", evidence.root())?;
+            evidence.cleanup()
+        }
+        #[cfg(target_os = "macos")]
+        Some("test-tmux-linux") if args.len() == 1 => {
+            let evidence = xtask::safety::Fixture::new(&[])?;
+            cargo_leg::run("tmux", evidence.root())?;
+            evidence.cleanup()
+        }
         #[cfg(target_os = "macos")]
         Some("tmux-scenario") => xtask::scenarios::tmux::scenario(&args[1..]),
-        #[cfg(not(target_os = "macos"))]
-        Some("test-tmux") => Err(std::io::Error::other(
-            "PENDING: Linux contained tmux acceptance",
-        )),
         #[cfg(target_os = "macos")]
         Some("test-transport-linux") if args.len() == 1 => {
             let evidence = xtask::safety::Fixture::new(&[])?;
@@ -94,6 +104,10 @@ fn run(args: &[String]) -> std::io::Result<()> {
             evidence.cleanup()
         }
         Some("test-transport") if args.len() == 1 => xtask::scenarios::transport::run_suite(),
+        #[cfg(target_os = "linux")]
+        Some("test-tmux" | "test-tmux-linux") if args.len() == 1 => tmux::run_suite(),
+        #[cfg(target_os = "linux")]
+        Some("tmux-scenario") => tmux::scenario(&args[1..]),
         Some("test-safety") if args.len() == 1 => xtask::safety::run_suite(),
         Some("test-identity") if args.len() == 1 => xtask::identity::run_suite(),
         Some("identity-parent") if args.len() == 2 => xtask::identity::parent(&args[1]),

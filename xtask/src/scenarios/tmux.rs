@@ -1,4 +1,8 @@
-use crate::safety::Fixture;
+#[cfg(target_os = "macos")]
+use crate::safety::{Fixture, OwnedChild};
+#[cfg(target_os = "linux")]
+#[path = "tmux_linux.rs"]
+mod tmux_linux;
 use airship_engine::host::{
     process::{NativeProcessInspector, ProcessInspector},
     tmux::{
@@ -17,6 +21,8 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+#[cfg(target_os = "linux")]
+use tmux_linux::{Fixture, OwnedChild};
 
 fn require(value: bool, message: &str) -> io::Result<()> {
     if value {
@@ -35,7 +41,10 @@ fn binary() -> io::Result<PathBuf> {
         .join("airship-fake-runtime"))
 }
 pub fn run_suite() -> io::Result<()> {
+    #[cfg(target_os = "macos")]
     let tmux = PathBuf::from("/opt/homebrew/bin/tmux");
+    #[cfg(target_os = "linux")]
+    let tmux = PathBuf::from("/opt/offline/usr/bin/tmux");
     require(tmux.is_file(), "PENDING: tmux unavailable")?;
     let fake = binary()?;
     require(
@@ -51,10 +60,15 @@ pub fn run_suite() -> io::Result<()> {
     ])?;
     let exe = std::env::current_exe()?;
     let wrapper = fixture.root().join("tmux-helper");
+    #[cfg(target_os = "macos")]
+    let tool_environment = "";
+    #[cfg(target_os = "linux")]
+    let tool_environment =
+        "export LD_LIBRARY_PATH=/opt/offline/usr/lib/aarch64-linux-gnu\nexport SHELL=/bin/sh\n";
     fs::write(
         &wrapper,
         format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" >> {}\nexec {} \"$@\"\n",
+            "#!/bin/sh\n{tool_environment}printf '%s\\n' \"$@\" >> {}\nexec {} \"$@\"\n",
             quote(&fixture.root().join("helper.argv")),
             quote(&tmux)
         ),
@@ -74,52 +88,72 @@ pub fn run_suite() -> io::Result<()> {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o700))?;
         fixture.allow_fixture_executable(&path)?;
     }
-    let probe = fixture.run_measured(
-        exe.as_os_str(),
-        &["tmux-scenario".into(), "--profile-probe".into()],
-        Duration::from_secs(10),
-    )?;
-    require(probe.status.success(), "fixture profile probe failed")?;
-    let environment: BTreeMap<String, String> = serde_json::from_slice(&probe.stdout)?;
-    let profiles = fs::read_dir(fixture.root())?
-        .map(|entry| entry.map(|entry| entry.path()))
-        .collect::<io::Result<Vec<_>>>()?;
-    let profiles: Vec<_> = profiles
-        .into_iter()
-        .filter(|path| path.extension().is_some_and(|extension| extension == "sb"))
-        .collect();
-    require(profiles.len() == 1, "ambiguous fixture containment profile")?;
-    let mut profile = fs::read_to_string(&profiles[0])?;
-    profile.push_str("(allow file-write* (literal \"/dev/null\"))\n");
-    let profile_path = fixture.root().join("tmux-sandbox.sb");
-    fs::write(&profile_path, profile)?;
-    let stdout = fixture.root().join("tmux.stdout");
-    let stderr = fixture.root().join("tmux.stderr");
-    let mut command = std::process::Command::new("/usr/bin/sandbox-exec");
-    command
-        .arg("-f")
-        .arg(profile_path)
-        .arg(exe)
-        .arg("tmux-scenario")
-        .arg(wrapper)
-        .arg(fake)
-        .env_clear()
-        .envs(environment)
-        .current_dir(fixture.root())
-        .stdin(std::process::Stdio::null())
-        .stdout(fs::File::create(&stdout)?)
-        .stderr(fs::File::create(&stderr)?);
-    let status = crate::safety::OwnedChild::spawn(&mut command)?.wait(Duration::from_secs(90))?;
-    if !status.success() {
-        return Err(error(format!(
-            "contained tmux scenario failed: {}; {}; evidence {}",
-            fs::read_to_string(stdout)?,
-            fs::read_to_string(stderr)?,
-            fixture.root().display()
-        )));
+    #[cfg(target_os = "macos")]
+    {
+        let probe = fixture.run_measured(
+            exe.as_os_str(),
+            &["tmux-scenario".into(), "--profile-probe".into()],
+            Duration::from_secs(10),
+        )?;
+        require(probe.status.success(), "fixture profile probe failed")?;
+        let environment: BTreeMap<String, String> = serde_json::from_slice(&probe.stdout)?;
+        let profiles = fs::read_dir(fixture.root())?
+            .map(|entry| entry.map(|entry| entry.path()))
+            .collect::<io::Result<Vec<_>>>()?;
+        let profiles: Vec<_> = profiles
+            .into_iter()
+            .filter(|path| path.extension().is_some_and(|extension| extension == "sb"))
+            .collect();
+        require(profiles.len() == 1, "ambiguous fixture containment profile")?;
+        let mut profile = fs::read_to_string(&profiles[0])?;
+        profile.push_str("(allow file-write* (literal \"/dev/null\"))\n");
+        let profile_path = fixture.root().join("tmux-sandbox.sb");
+        fs::write(&profile_path, profile)?;
+        let stdout = fixture.root().join("tmux.stdout");
+        let stderr = fixture.root().join("tmux.stderr");
+        let mut command = std::process::Command::new("/usr/bin/sandbox-exec");
+        command
+            .arg("-f")
+            .arg(profile_path)
+            .arg(exe)
+            .arg("tmux-scenario")
+            .arg(wrapper)
+            .arg(fake)
+            .env_clear()
+            .envs(environment)
+            .current_dir(fixture.root())
+            .stdin(std::process::Stdio::null())
+            .stdout(fs::File::create(&stdout)?)
+            .stderr(fs::File::create(&stderr)?);
+        let status = OwnedChild::spawn(&mut command)?.wait(Duration::from_secs(90))?;
+        if !status.success() {
+            return Err(error(format!(
+                "contained tmux scenario failed: {}; {}; evidence {}",
+                fs::read_to_string(stdout)?,
+                fs::read_to_string(stderr)?,
+                fixture.root().display()
+            )));
+        }
     }
+    #[cfg(target_os = "linux")]
+    fixture.run(
+        &exe,
+        &[
+            "tmux-scenario".into(),
+            wrapper.into_os_string(),
+            fake.into_os_string(),
+        ],
+        Duration::from_secs(90),
+        "tmux-passed",
+    )?;
+    require(
+        fixture.root().join("tmux-passed").is_file(),
+        "tmux receipt missing",
+    )?;
     fixture.cleanup()?;
-    println!("tmux macOS acceptance passed; Linux PENDING");
+    #[cfg(target_os = "linux")]
+    tmux_linux::runtime_tests()?;
+    println!("tmux {} acceptance passed", std::env::consts::OS);
     Ok(())
 }
 fn wait<T>(mut check: impl FnMut() -> io::Result<Option<T>>) -> io::Result<T> {
@@ -133,6 +167,8 @@ fn wait<T>(mut check: impl FnMut() -> io::Result<Option<T>>) -> io::Result<T> {
     }
 }
 pub fn scenario(args: &[String]) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    tmux_linux::verify()?;
     if args == ["--profile-probe"] {
         println!(
             "{}",
@@ -220,7 +256,7 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::inherit())
         .stderr(std::process::Stdio::inherit());
-    let _server = crate::safety::OwnedChild::spawn(&mut server_command)?;
+    let _server = OwnedChild::spawn(&mut server_command)?;
     wait(|| Ok(socket.exists().then_some(())))?;
     hosting_checks(&args[0], &socket, &environment)?;
     require(
@@ -597,7 +633,7 @@ struct Recorder {
     calls: Mutex<Vec<(RegisteredOwner, Socket)>>,
     executable: PathBuf,
     environment: BTreeMap<OsString, OsString>,
-    children: Mutex<Vec<crate::safety::OwnedChild>>,
+    children: Mutex<Vec<OwnedChild>>,
     start: bool,
 }
 impl HostingManager for Recorder {
@@ -631,7 +667,7 @@ impl HostingManager for Recorder {
         self.children
             .lock()
             .map_err(|_| Error::Invalid("recorder poisoned"))?
-            .push(crate::safety::OwnedChild::spawn(&mut command)?);
+            .push(OwnedChild::spawn(&mut command)?);
         Ok(())
     }
 }
@@ -715,7 +751,7 @@ fn fallback_checks(executable: &str, root: &std::path::Path) -> io::Result<()> {
             .env_clear()
             .envs(fixture_environment())
             .stdin(std::process::Stdio::null());
-        let mut service = crate::safety::OwnedChild::spawn(&mut command)?;
+        let mut service = OwnedChild::spawn(&mut command)?;
         require(
             service.wait(Duration::from_secs(15))?.success(),
             "fixture service failed",

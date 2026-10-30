@@ -1,12 +1,17 @@
+#[cfg(target_os = "linux")]
+#[path = "../../../xtask/src/scenarios/tmux_boundary.rs"]
+pub mod boundary;
 use airship_engine::runtimes;
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod macos {
     use std::collections::BTreeMap;
     use std::ffi::OsString;
     use std::fs;
     use std::path::PathBuf;
-    use std::process::{Child, Command, Stdio};
+    #[cfg(target_os = "macos")]
+    use std::process::Child;
+    use std::process::{Command, Stdio};
     use std::thread;
     use std::time::{Duration, Instant};
 
@@ -22,14 +27,18 @@ mod macos {
     use serde_json::{Value, json};
 
     type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
+    #[cfg(target_os = "macos")]
     struct OwnedChild(Child);
+    #[cfg(target_os = "macos")]
     impl Drop for OwnedChild {
         fn drop(&mut self) {
             let _ = self.0.kill();
             let _ = self.0.wait();
         }
     }
+    #[cfg(target_os = "macos")]
     struct Scratch(PathBuf);
+    #[cfg(target_os = "macos")]
     impl Drop for Scratch {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
@@ -47,6 +56,7 @@ mod macos {
             thread::sleep(Duration::from_millis(20));
         }
     }
+    #[cfg(target_os = "macos")]
     #[test]
     #[ignore = "requires built synthetic runtime and macOS containment"]
     fn claude_fake_tmux_contained() -> Result {
@@ -153,7 +163,32 @@ mod macos {
         Ok(())
     }
 
+    #[cfg(target_os = "linux")]
+    use super::boundary;
+    #[cfg(target_os = "linux")]
+    use boundary::OwnedChild;
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires disposable offline Linux tmux container"]
+    fn claude_fake_tmux_contained() -> Result {
+        boundary::verify_boundary()?;
+        let root = PathBuf::from(
+            std::env::var_os("AIRSHIP_CLAUDE_FIXTURE").ok_or("missing disposable fixture")?,
+        );
+        let root = root.canonicalize()?;
+        assert!(
+            root.parent() == Some(std::path::Path::new("/tmp"))
+                && root
+                    .file_name()
+                    .is_some_and(|name| name.to_string_lossy().starts_with("as-safe-"))
+        );
+        scenario(root)
+    }
     fn scenario(root: PathBuf) -> Result {
+        #[cfg(target_os = "macos")]
+        let tmux = PathBuf::from("/opt/homebrew/bin/tmux");
+        #[cfg(target_os = "linux")]
+        let tmux = root.join("bin/tmux");
         let root = root.canonicalize()?;
         assert_eq!(std::env::var("AIRSHIP_TEST_NO_SERVICES")?, "1");
         assert_eq!(
@@ -179,7 +214,7 @@ mod macos {
             &config,
             "set -g default-shell /bin/sh\nset -g exit-empty off\n",
         )?;
-        let mut server = Command::new("/opt/homebrew/bin/tmux");
+        let mut server = Command::new(&tmux);
         server
             .arg("-S")
             .arg(&socket)
@@ -190,17 +225,16 @@ mod macos {
             .env_clear()
             .envs(&environment)
             .stdin(Stdio::null());
+        #[cfg(target_os = "linux")]
+        let _server = OwnedChild::spawn(&mut server)?;
+        #[cfg(target_os = "macos")]
         let _server =
             OwnedChild(server.spawn().map_err(|error| {
                 std::io::Error::other(format!("contained tmux spawn: {error}"))
             })?);
         wait(|| Ok(socket.exists().then_some(())))?;
-        let managed = Client::new(
-            PathBuf::from("/opt/homebrew/bin/tmux"),
-            Socket::Path(socket),
-            environment,
-        )?
-        .managed(Hosting::Unregistered);
+        let managed =
+            Client::new(tmux, Socket::Path(socket), environment)?.managed(Hosting::Unregistered);
         let scenario = json!({"fixture_root": root, "runtime": "claude", "session_id": "session-fixture", "receipt": "receipt.json", "transcript": ".claude/projects/fixture/session-fixture.jsonl", "clock": ["2000-01-01T00:00:00Z"], "deadline_ms": 10000, "steps": [{"action": "assistant", "text": "Synthetic transcript λ"}, {"action": "screen", "screen": {"kind": "ready"}}, {"action": "hang"}]});
         let scenario_path = root.join("scenario.json");
         fs::write(&scenario_path, serde_json::to_vec(&scenario)?)?;
@@ -274,6 +308,8 @@ mod macos {
         assert_eq!(receipt["env"]["AIRSHIP_LAUNCH"], "launch-fixture");
         assert_eq!(receipt["env"]["AIRSHIP_TEST_NO_SERVICES"], "1");
         managed.kill(&owned)?;
+        #[cfg(target_os = "linux")]
+        fs::write(root.join("claude-passed"), b"passed")?;
         Ok(())
     }
 }

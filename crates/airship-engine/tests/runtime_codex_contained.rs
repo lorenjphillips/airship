@@ -1,4 +1,7 @@
-#[cfg(target_os = "macos")]
+#[cfg(target_os = "linux")]
+#[path = "../../../xtask/src/scenarios/tmux_boundary.rs"]
+pub mod boundary;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod macos {
     use airship_engine::host::{
         process::{NativeProcessInspector, ProcessInspector},
@@ -12,18 +15,24 @@ mod macos {
     use std::ffi::OsString;
     use std::fs;
     use std::path::{Path, PathBuf};
-    use std::process::{Child, Command, Stdio};
+    #[cfg(target_os = "macos")]
+    use std::process::Child;
+    use std::process::{Command, Stdio};
     use std::thread;
     use std::time::{Duration, Instant};
     type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
+    #[cfg(target_os = "macos")]
     struct Owned(Child);
+    #[cfg(target_os = "macos")]
     impl Drop for Owned {
         fn drop(&mut self) {
             let _ = self.0.kill();
             let _ = self.0.wait();
         }
     }
+    #[cfg(target_os = "macos")]
     struct Scratch(PathBuf);
+    #[cfg(target_os = "macos")]
     impl Drop for Scratch {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
@@ -41,6 +50,7 @@ mod macos {
             thread::sleep(Duration::from_millis(20));
         }
     }
+    #[cfg(target_os = "macos")]
     #[test]
     #[ignore = "requires synthetic binary, tmux and macOS containment"]
     fn codex_fake_tmux_contained() -> Result {
@@ -144,7 +154,38 @@ mod macos {
             thread::sleep(Duration::from_millis(20));
         }
     }
+    #[cfg(target_os = "linux")]
+    use super::boundary;
+    #[cfg(target_os = "linux")]
+    struct Owned(boundary::OwnedChild);
+    #[cfg(target_os = "linux")]
+    impl Owned {
+        fn spawn(command: &mut Command) -> std::io::Result<Self> {
+            Ok(Self(boundary::OwnedChild::spawn(command)?))
+        }
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires disposable offline Linux tmux container"]
+    fn codex_fake_tmux_contained() -> Result {
+        boundary::verify_boundary()?;
+        let root = PathBuf::from(
+            std::env::var_os("AIRSHIP_CODEX_FIXTURE").ok_or("missing disposable fixture")?,
+        );
+        let root = root.canonicalize()?;
+        assert!(
+            root.parent() == Some(std::path::Path::new("/tmp"))
+                && root
+                    .file_name()
+                    .is_some_and(|name| name.to_string_lossy().starts_with("as-safe-"))
+        );
+        scenario(root)
+    }
     fn scenario(root: PathBuf) -> Result {
+        #[cfg(target_os = "macos")]
+        let tmux = PathBuf::from("/opt/homebrew/bin/tmux");
+        #[cfg(target_os = "linux")]
+        let tmux = root.join("bin/tmux");
         let root = root.canonicalize()?;
         assert_eq!(std::env::var("AIRSHIP_TEST_NO_SERVICES")?, "1");
         assert_eq!(
@@ -170,26 +211,24 @@ mod macos {
             &config,
             "set -g default-shell /bin/sh\nset -g exit-empty off\n",
         )?;
-        let server = Owned(
-            Command::new("/opt/homebrew/bin/tmux")
-                .arg("-S")
-                .arg(&socket)
-                .arg("-D")
-                .arg("-f")
-                .arg(config)
-                .current_dir(root.join("home"))
-                .env_clear()
-                .envs(&environment)
-                .stdin(Stdio::null())
-                .spawn()?,
-        );
+        let mut server_command = Command::new(&tmux);
+        server_command
+            .arg("-S")
+            .arg(&socket)
+            .arg("-D")
+            .arg("-f")
+            .arg(config)
+            .current_dir(root.join("home"))
+            .env_clear()
+            .envs(&environment)
+            .stdin(Stdio::null());
+        #[cfg(target_os = "macos")]
+        let server = Owned(server_command.spawn()?);
+        #[cfg(target_os = "linux")]
+        let server = Owned::spawn(&mut server_command)?;
         wait(|| Ok(socket.exists().then_some(())))?;
-        let managed = Client::new(
-            PathBuf::from("/opt/homebrew/bin/tmux"),
-            Socket::Path(socket),
-            environment,
-        )?
-        .managed(Hosting::Unregistered);
+        let managed =
+            Client::new(tmux, Socket::Path(socket), environment)?.managed(Hosting::Unregistered);
         let sid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
         let transcript = format!(".codex/sessions/2000/01/01/rollout-time-{sid}.jsonl");
         let scenario = json!({"fixture_root":root,"runtime":"codex","session_id":sid,"receipt":"receipt.json","transcript":transcript,"clock":vec!["2000-01-01T00:00:00Z";8],"deadline_ms":10000,"steps":[{"action":"assistant","text":"Synthetic rollout λ 🛠"},{"action":"screen","screen":{"kind":"ready"}},{"action":"hang"}]});
@@ -288,6 +327,8 @@ mod macos {
         assert_eq!(receipt["env"]["AIRSHIP_TEST_NO_SERVICES"], "1");
         compressed_codec(&root)?;
         managed.kill(&owned)?;
+        #[cfg(target_os = "linux")]
+        fs::write(root.join("codex-passed"), b"passed")?;
         drop(server);
         Ok(())
     }
@@ -309,18 +350,28 @@ mod macos {
         fs::write(&input, bytes)?;
         let source =
             transcript::DecodedSource::new(&input, case["session_id"].as_str().ok_or("session")?)?;
-        let mut codec = Owned(
-            Command::new("/opt/homebrew/bin/zstd")
-                .args(["-q", "-d", "-c", "--"])
-                .arg(&input)
-                .stdin(Stdio::null())
-                .stdout(fs::File::create(&output)?)
-                .env("AIRSHIP_TEST_NO_SERVICES", "1")
-                .spawn()?,
-        );
+        #[cfg(target_os = "macos")]
+        let codec_path = "/opt/homebrew/bin/zstd";
+        #[cfg(target_os = "linux")]
+        let codec_path = "/opt/offline/usr/bin/zstd";
+        let mut codec_command = Command::new(codec_path);
+        codec_command
+            .args(["-q", "-d", "-c", "--"])
+            .arg(&input)
+            .stdin(Stdio::null())
+            .stdout(fs::File::create(&output)?)
+            .env("AIRSHIP_TEST_NO_SERVICES", "1");
+        #[cfg(target_os = "macos")]
+        let mut codec = Owned(codec_command.spawn()?);
+        #[cfg(target_os = "linux")]
+        let mut codec = Owned::spawn(&mut codec_command)?;
         let deadline = Instant::now() + Duration::from_secs(3);
         loop {
-            if let Some(status) = codec.0.try_wait()? {
+            #[cfg(target_os = "macos")]
+            let status = codec.0.try_wait()?;
+            #[cfg(target_os = "linux")]
+            let status = codec.0.child.try_wait()?;
+            if let Some(status) = status {
                 assert!(status.success(), "native codec failed");
                 break;
             }
