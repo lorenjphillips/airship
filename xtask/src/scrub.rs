@@ -315,7 +315,15 @@ impl Rules {
                         if bytes.len() > 16 * 1024 * 1024 {
                             return Err(io::Error::other("PNG metadata resource limit"));
                         }
-                        self.text(path, &String::from_utf8_lossy(&bytes), hits)?;
+                        self.text(
+                            path,
+                            &format!(
+                                "{}: {}",
+                                String::from_utf8_lossy(&body[..split]),
+                                String::from_utf8_lossy(&bytes)
+                            ),
+                            hits,
+                        )?;
                     }
                     b"iTXt" => {
                         let mut fields = body.splitn(2, |b| *b == 0);
@@ -755,6 +763,67 @@ mod tests {
         hits.clear();
         rules.blob("fixture.png", b"\0zorblax", &mut hits, 0)?;
         assert!(hits.is_empty());
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod archive_tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn compressed_png_metadata_and_tar_members() -> io::Result<()> {
+        let rules = Rules::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("data/scrub"))?;
+        let secret = format!("AKIA{}", "A".repeat(16));
+        let mut compressor =
+            flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        compressor.write_all(secret.as_bytes())?;
+        let compressed = compressor.finish()?;
+        let mut body = b"Comment\0\0".to_vec();
+        body.extend_from_slice(&compressed);
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        png.extend_from_slice(&(body.len() as u32).to_be_bytes());
+        png.extend_from_slice(b"zTXt");
+        png.extend_from_slice(&body);
+        png.extend_from_slice(&[0; 4]);
+        png.extend_from_slice(&[0; 4]);
+        png.extend_from_slice(b"IEND");
+        png.extend_from_slice(&[0; 4]);
+        let mut archive = tar::Builder::new(Vec::new());
+        let mut header = tar::Header::new_gnu();
+        header.set_size(png.len() as u64);
+        header.set_mode(0o600);
+        header.set_cksum();
+        archive.append_data(&mut header, "metadata.png", png.as_slice())?;
+        let tar = archive.into_inner()?;
+        let mut compressor =
+            flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        compressor.write_all(&tar)?;
+        let bytes = compressor.finish()?;
+        let mut hits = BTreeSet::new();
+        rules.blob("fixture.tar.gz", &bytes, &mut hits, 0)?;
+        assert!(
+            hits.iter()
+                .any(|hit| hit.contains("!metadata.png") && hit.contains("aws_key_id"))
+        );
+        assert!(hits.iter().all(|hit| !hit.contains(&secret)));
+        Ok(())
+    }
+    #[test]
+    fn malformed_archives_fail_closed() -> io::Result<()> {
+        let rules = Rules::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("data/scrub"))?;
+        for bytes in [
+            b"PK\x03\x04".as_slice(),
+            b"\x1f\x8b".as_slice(),
+            b"\x89PNG\r\n\x1a\n".as_slice(),
+        ] {
+            assert!(
+                rules
+                    .blob("fixture.bin", bytes, &mut BTreeSet::new(), 0)
+                    .is_err()
+            );
+        }
         Ok(())
     }
 }

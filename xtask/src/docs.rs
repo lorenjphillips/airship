@@ -240,3 +240,25 @@ fn readmes(root: &Path) -> io::Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod readme_tests {
+    use super::*;
+    #[test]
+    fn fences_preserve_bytes_and_reject_truncation() -> io::Result<()> {
+        assert_eq!(
+            fences("text\n```sh\necho fixture\n```\n")?,
+            vec!["```sh\necho fixture\n```\n"]
+        );
+        assert!(fences("```sh\nmissing close\n").is_err());
+        Ok(())
+    }
+    #[test]
+    fn anchors_keep_duplicates_and_explicit_ids() -> io::Result<()> {
+        let values = anchors("## Fixture\n## Fixture\n<a id=\"explicit\"></a>\n")?;
+        for value in ["fixture", "fixture-1", "explicit"] {
+            assert!(values.contains(value));
+        }
+        Ok(())
+    }
+}
