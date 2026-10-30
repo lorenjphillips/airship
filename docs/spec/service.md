@@ -434,6 +434,12 @@ SQLite may refresh the existing `-shm` WAL-index cache while opening a read-only
 that coordination cache is not authoritative state.
 
 Framework jobs persist intent, native root, scope, policy revision, deadline and terminal phase.
+Before writer startup, identity reads hold a shared home-directory lock when no writer owns
+the home. A missing or empty WAL then permits an immutable read without creating shared-memory
+files. A nonempty WAL always uses ordinary read-only WAL access; missing shared-memory evidence
+fails closed rather than ignoring uncheckpointed launch or helper roots. A running writer keeps
+the existing read-only WAL path. Identity inspection never migrates schema or advances the clock.
+
 Framework state/cache is keyed by framework identity, hook and hook ID. Job completion, root
 revocation, successful state/cache update or failure marker, bounded redacted logs and framework
 event commit in one transaction. Failure preserves the last successful state/cache timestamp.

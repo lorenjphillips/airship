@@ -291,19 +291,7 @@ pub fn read_launch_roots(home: &std::path::Path, uid: u32) -> Result<Vec<LaunchR
     if !exists {
         return Ok(Vec::new());
     }
-    let mut uri = String::from("file:");
-    for byte in database.as_os_str().as_encoded_bytes() {
-        use std::fmt::Write;
-        write!(&mut uri, "%{byte:02X}").map_err(|_| Error::InvalidRequest("home"))?;
-    }
-    uri.push_str("?mode=ro&readonly_shm=1");
-    let connection = Connection::open_with_flags(
-        uri,
-        OpenFlags::SQLITE_OPEN_READ_ONLY
-            | OpenFlags::SQLITE_OPEN_NO_MUTEX
-            | OpenFlags::SQLITE_OPEN_URI,
-    )?;
-    connection.busy_timeout(Duration::ZERO)?;
+    let (connection, _idle) = identity_reader(home, &database)?;
     let exists: bool = connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='launch_roots')",
         [],
@@ -314,6 +302,41 @@ pub fn read_launch_roots(home: &std::path::Path, uid: u32) -> Result<Vec<LaunchR
     } else {
         Ok(Vec::new())
     }
+}
+
+fn identity_reader(
+    home: &std::path::Path,
+    database: &std::path::Path,
+) -> Result<(Connection, Option<std::fs::File>)> {
+    let directory = std::fs::File::open(home)?;
+    let idle = match directory.try_lock_shared() {
+        Ok(()) => Some(directory),
+        Err(std::fs::TryLockError::WouldBlock) => None,
+        Err(std::fs::TryLockError::Error(failure)) => return Err(failure.into()),
+    };
+    let mut uri = String::from("file:");
+    for byte in database.as_os_str().as_encoded_bytes() {
+        use std::fmt::Write;
+        write!(&mut uri, "%{byte:02X}").map_err(|_| Error::InvalidRequest("home"))?;
+    }
+    let checkpointed = match std::fs::metadata(home.join("state/control.sqlite3-wal")) {
+        Ok(metadata) => metadata.len() == 0,
+        Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => true,
+        Err(failure) => return Err(failure.into()),
+    };
+    uri.push_str(if idle.is_some() && checkpointed {
+        "?mode=ro&immutable=1"
+    } else {
+        "?mode=ro&readonly_shm=1"
+    });
+    let connection = Connection::open_with_flags(
+        uri,
+        OpenFlags::SQLITE_OPEN_READ_ONLY
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | OpenFlags::SQLITE_OPEN_URI,
+    )?;
+    connection.busy_timeout(Duration::ZERO)?;
+    Ok((connection, idle))
 }
 
 pub(crate) fn load_launch_roots(connection: &Connection) -> Result<Vec<LaunchRoot>> {
@@ -2555,19 +2578,7 @@ pub fn read_helper_roots(
     if !database.exists() {
         return Ok(Vec::new());
     }
-    let mut uri = String::from("file:");
-    for byte in database.as_os_str().as_encoded_bytes() {
-        use std::fmt::Write;
-        write!(&mut uri, "%{byte:02X}").map_err(|_| Error::InvalidRequest("home"))?;
-    }
-    uri.push_str("?mode=ro&readonly_shm=1");
-    let mut connection = Connection::open_with_flags(
-        uri,
-        OpenFlags::SQLITE_OPEN_READ_ONLY
-            | OpenFlags::SQLITE_OPEN_NO_MUTEX
-            | OpenFlags::SQLITE_OPEN_URI,
-    )?;
-    connection.busy_timeout(Duration::ZERO)?;
+    let (mut connection, _idle) = identity_reader(home, &database)?;
     let exists: bool = connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='framework_jobs')",
         [],

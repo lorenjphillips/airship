@@ -1887,6 +1887,102 @@ fn launch_roots_read_only_preserves_old_schema_and_clock() -> TestResult {
 }
 
 #[test]
+fn identity_reads_checkpointed_database_without_shared_memory() -> TestResult {
+    let fixture = Fixture::new()?;
+    let database = fixture.database()?;
+    database
+        .connection
+        .execute("UPDATE meta SET policy_revision=7", [])?;
+    database
+        .connection
+        .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
+    drop(database);
+    let shm = fixture.paths.home().join("state/control.sqlite3-shm");
+    if shm.exists() {
+        std::fs::remove_file(&shm)?;
+    }
+    let before = std::fs::read(fixture.paths.database())?;
+    let entries = std::fs::read_dir(fixture.paths.home().join("state"))?.count();
+    let uid = std::fs::metadata(fixture.paths.home())?.uid();
+    assert!(read_launch_roots(fixture.paths.home(), uid)?.is_empty());
+    assert!(read_helper_roots(fixture.paths.home(), uid)?.is_empty());
+    assert_eq!(std::fs::read(fixture.paths.database())?, before);
+    assert!(!shm.exists());
+    assert_eq!(
+        std::fs::read_dir(fixture.paths.home().join("state"))?.count(),
+        entries
+    );
+    Ok(())
+}
+
+#[test]
+fn identity_reads_preserve_offline_wal_and_exclude_a_writer() -> TestResult {
+    let source = Fixture::new()?;
+    let database = source.database()?;
+    let root = LaunchRoot {
+        launch_id: "fixture-offline-launch".into(),
+        unit_id: "fixture-offline-unit".into(),
+        pid: 42,
+        native_start: "ticks:1".into(),
+        boot_id: "fixture-boot".into(),
+        uid: std::fs::metadata(source.paths.home())?.uid(),
+        gid: 42,
+        capabilities: None,
+        oneshot: false,
+        read_only: false,
+        created_at: source.clock.now(),
+    };
+    database.connection.execute(
+        "INSERT INTO launch_roots VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+        params![
+            root.launch_id,
+            root.unit_id,
+            root.pid,
+            root.native_start,
+            root.boot_id,
+            root.uid,
+            root.gid,
+            "[null,false,false]",
+            db(root.created_at)?
+        ],
+    )?;
+    assert_eq!(
+        read_launch_roots(source.paths.home(), root.uid)?,
+        vec![root.clone()]
+    );
+    let target = Fixture::new()?;
+    std::fs::copy(source.paths.database(), target.paths.database())?;
+    std::fs::copy(source.paths.wal(), target.paths.wal())?;
+    let before = std::fs::read(target.paths.database())?;
+    let wal = std::fs::read(target.paths.wal())?;
+    assert!(!wal.is_empty());
+    assert!(read_launch_roots(target.paths.home(), root.uid).is_err());
+    assert_eq!(std::fs::read(target.paths.database())?, before);
+    assert_eq!(std::fs::read(target.paths.wal())?, wal);
+    assert!(
+        !target
+            .paths
+            .home()
+            .join("state/control.sqlite3-shm")
+            .exists()
+    );
+    std::fs::copy(
+        source.paths.home().join("state/control.sqlite3-shm"),
+        target.paths.home().join("state/control.sqlite3-shm"),
+    )?;
+    assert_eq!(
+        read_launch_roots(target.paths.home(), root.uid)?,
+        vec![root]
+    );
+    let (_reader, _idle) = identity_reader(target.paths.home(), &target.paths.database())?;
+    assert!(matches!(
+        target.paths.acquire_owner(),
+        Err(crate::paths::Error::OwnerBusy)
+    ));
+    Ok(())
+}
+
+#[test]
 fn machine_proposal_action_is_atomic_idempotent_and_survives_restart() -> TestResult {
     let fixture = Fixture::new()?;
     let writer = fixture.writer()?;

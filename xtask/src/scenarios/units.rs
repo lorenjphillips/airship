@@ -45,7 +45,9 @@ fn require(value: bool, message: &str) -> io::Result<()> {
 pub(super) fn quote(path: &Path) -> String {
     format!("'{}'", path.display().to_string().replace('\'', "'\"'\"'"))
 }
+#[track_caller]
 pub(super) fn wait<T>(mut check: impl FnMut() -> io::Result<Option<T>>) -> io::Result<T> {
+    let caller = std::panic::Location::caller();
     let until = Instant::now() + Duration::from_secs(10);
     loop {
         if let Some(value) = check()? {
@@ -53,7 +55,7 @@ pub(super) fn wait<T>(mut check: impl FnMut() -> io::Result<Option<T>>) -> io::R
         }
         require(
             Instant::now() < until,
-            "unit scenario observation timed out",
+            &format!("unit scenario observation timed out at {caller}"),
         )?;
         thread::sleep(Duration::from_millis(20));
     }
@@ -461,7 +463,12 @@ pub(super) fn service(executable: &Path, root: &Path) -> io::Result<OwnedChild> 
         std::env::var_os("AIRSHIP_HOME").ok_or_else(|| error("missing AIRSHIP_HOME"))?,
     )
     .join("run/service.sock");
-    wait(|| Ok(socket.exists().then_some(())))?;
+    wait(|| Ok(socket.exists().then_some(()))).map_err(|failure| {
+        error(format!(
+            "{failure}; service startup: {}",
+            fs::read_to_string(root.join("service.stderr")).unwrap_or_default()
+        ))
+    })?;
     wait(|| Ok(cli(executable, &["ls"]).ok().map(|_| ())))?;
     Ok(child)
 }
