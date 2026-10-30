@@ -24,6 +24,7 @@ pub enum Error {
     InvalidRequest(&'static str),
     FieldTooLong(&'static str),
     AnswerForgery,
+    DeliveryCode(&'static str),
     AskCap,
     AskCapHost,
     IdempotencyConflict(&'static str),
@@ -391,6 +392,7 @@ pub enum DbRequest {
     Secrets(crate::secrets::Request),
     ConfigWrite(crate::config::write::Request),
     Moves(crate::moves::Request),
+    Delivery(crate::delivery::Request),
     Framework(crate::framework::jobs::Request),
     Observations(crate::observations::Request),
     Units(crate::units::Request),
@@ -421,6 +423,7 @@ pub enum DbReply {
     Secrets(serde_json::Value),
     ConfigWritten(std::result::Result<serde_json::Value, airship_protocol::public::ErrorRecord>),
     Moves(crate::moves::Reply),
+    Delivery(crate::delivery::Reply),
     Framework(crate::framework::jobs::Reply),
     Observations(crate::observations::Reply),
     Units(crate::units::Reply),
@@ -518,6 +521,7 @@ impl RequestCharge {
             + match request {
                 DbRequest::Secrets(request) => crate::secrets::bytes(request)?,
                 DbRequest::Moves(request) => request.bytes()?,
+                DbRequest::Delivery(request) => request.bytes()?,
                 DbRequest::Framework(request) => request.bytes()?,
                 DbRequest::ConfigWrite(request) => crate::config::write::bytes(request)?,
                 DbRequest::Units(request) => request.bytes()?,
@@ -930,6 +934,7 @@ impl Database {
         transaction.execute_batch(crate::moves::store::SCHEMA)?;
         transaction.execute_batch(crate::framework::jobs::SCHEMA)?;
         transaction.execute_batch(crate::observations::store::SCHEMA)?;
+        transaction.execute_batch(crate::delivery::store::SCHEMA)?;
         let existing: Option<(u64, String)> = transaction
             .query_row(
                 "SELECT schema_version,host_identity FROM meta WHERE singleton=1",
@@ -1048,6 +1053,8 @@ impl Database {
             }
             DbRequest::Moves(request) => {
                 let changed = request.changes_state();
+            DbRequest::Delivery(request) => {
+                let changes_state = request.changes_state();
                 let result = (|| {
                     self.reconcile_commit()?;
                     self.checkpoint_if_due(4 * 1024 * 1024)?;
@@ -1059,6 +1066,10 @@ impl Database {
                         .map(DbReply::Moves)
                 })();
                 if changed && result.is_ok() {
+                    crate::delivery::store::apply(&mut self.connection, request, self.clock.now())
+                        .map(DbReply::Delivery)
+                })();
+                if changes_state && result.is_ok() {
                     for subscriber in self.subscribers.iter().filter_map(Weak::upgrade) {
                         subscriber.invalidate();
                     }
@@ -1407,9 +1418,14 @@ impl Database {
         if operations >= 180000 || nonterminal >= 1024 {
             return Err(Error::StoreBusy);
         }
+        let asker_key = match &request.input.asker {
+            Asker::Unit { unit } => format!("unit:{unit}"),
+            Asker::External { label, .. } => format!("label:{label}"),
+            Asker::Core => "core".into(),
+        };
         let open: u64 = transaction.query_row(
-            "SELECT count(*) FROM decisions WHERE asker_key=?1 AND status='open'",
-            [&request.authorization.asker_key],
+            "SELECT count(*) FROM decisions WHERE asker_key=?1 AND status IN ('open','moving','delivery_unknown')",
+            [&asker_key],
             |row| unsigned(row, 0),
         )?;
         if open >= u64::from(self.limits.max_open) {
@@ -1417,7 +1433,7 @@ impl Database {
         }
         if matches!(request.input.asker, Asker::External { .. }) {
             let external: u64 = transaction.query_row(
-                "SELECT count(*) FROM decisions WHERE asker_kind='external' AND status='open'",
+                "SELECT count(*) FROM decisions WHERE asker_kind='external' AND status IN ('open','moving','delivery_unknown')",
                 [],
                 |row| unsigned(row, 0),
             )?;
@@ -1459,7 +1475,7 @@ impl Database {
             Asker::External { .. } => "external",
             Asker::Core => "core",
         };
-        transaction.execute("INSERT INTO decisions(id,host,asker_key,asker_kind,asker,question,recommendation,options,context,status,revision,created_at,updated_at,delivery) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,'open',1,?10,?10,?11)", params![id,decision.host,request.authorization.asker_key,asker_kind,serde_json::to_string(&decision.input.asker)?,decision.input.question,decision.input.recommendation,serde_json::to_string(&decision.input.options)?,decision.input.context,db(now)?,delivery])?;
+        transaction.execute("INSERT INTO decisions(id,host,asker_key,asker_kind,asker,question,recommendation,options,context,status,revision,created_at,updated_at,delivery) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,'open',1,?10,?10,?11)", params![id,decision.host,asker_key,asker_kind,serde_json::to_string(&decision.input.asker)?,decision.input.question,decision.input.recommendation,serde_json::to_string(&decision.input.options)?,decision.input.context,db(now)?,delivery])?;
         let payload = "{\"status\":\"open\"}";
         transaction.execute("INSERT INTO events(transaction_id,kind,entity_id,revision,visibility,payload,created_at) VALUES(?1,'decision.created',?2,1,'public',?3,?4)", params![transaction_id,id,payload,db(now)?])?;
         let seq =
@@ -1738,7 +1754,11 @@ fn read_status_bounded(connection: &mut Connection, now: u64, limit: usize) -> R
     })
 }
 
-fn read_decisions(connection: &Connection, start: Instant, limit: usize) -> Result<Vec<Decision>> {
+pub(crate) fn read_decisions(
+    connection: &Connection,
+    start: Instant,
+    limit: usize,
+) -> Result<Vec<Decision>> {
     let mut statement = connection.prepare("SELECT id,host,asker,question,recommendation,options,context,status,revision,created_at,updated_at,answer,answered_at,answered_by,delivery,delivered,delivered_at,delivered_via,moving_from_status,moving_to FROM decisions ORDER BY created_at,id")?;
     let mut rows = statement.query([])?;
     let mut decisions = Vec::new();

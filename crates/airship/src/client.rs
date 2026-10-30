@@ -323,8 +323,82 @@ async fn watch_once(
 pub fn run(
     home: &Path,
     config: &airship_engine::config::Config,
-    invocation: Invocation,
+    mut invocation: Invocation,
 ) -> Result<Value, ErrorRecord> {
+    if invocation.command == CommandId::Send {
+        let path = invocation
+            .arguments
+            .get("file")
+            .and_then(Value::as_str)
+            .map(String::from);
+        let stdin = invocation.arguments.get("stdin") == Some(&Value::Bool(true))
+            || path.as_deref() == Some("-");
+        if stdin || path.is_some() {
+            let mut text = String::new();
+            if stdin {
+                io::stdin()
+                    .lock()
+                    .take(4 * 1024 * 1024 + 1)
+                    .read_to_string(&mut text)
+            } else {
+                std::fs::File::open(path.as_deref().unwrap_or_default())
+                    .and_then(|file| file.take(4 * 1024 * 1024 + 1).read_to_string(&mut text))
+            }
+            .map_err(|_| error("invalid_value", "message input unavailable"))?;
+            if text.len() > 4 * 1024 * 1024 {
+                return Err(error(
+                    "content_too_large",
+                    "message input exceeds service bound",
+                ));
+            }
+            invocation.arguments.remove("file");
+            invocation.arguments.remove("stdin");
+            invocation.arguments.insert("text".into(), json!(text));
+        }
+        let cwd = std::env::current_dir()
+            .map_err(|failure| error("invalid_value", failure.to_string()))?;
+        if let Some(paths) = invocation
+            .arguments
+            .get_mut("attach")
+            .and_then(Value::as_array_mut)
+        {
+            for path in paths {
+                if let Some(value) = path.as_str() {
+                    let value = Path::new(value);
+                    *path = json!(if value.is_absolute() {
+                        value.to_owned()
+                    } else {
+                        cwd.join(value)
+                    });
+                }
+            }
+        }
+        if let Some(ranges) = invocation
+            .arguments
+            .get_mut("attach_range")
+            .and_then(Value::as_array_mut)
+        {
+            for range in ranges {
+                if let Some(value) = range.as_str() {
+                    let parts: Vec<_> = value.rsplitn(3, ':').collect();
+                    if parts.len() == 3 {
+                        let path = Path::new(parts[2]);
+                        *range = json!(format!(
+                            "{}:{}:{}",
+                            if path.is_absolute() {
+                                path.to_owned()
+                            } else {
+                                cwd.join(path)
+                            }
+                            .display(),
+                            parts[1],
+                            parts[0]
+                        ));
+                    }
+                }
+            }
+        }
+    }
     let runtime = runtime()?;
     match invocation.command {
         CommandId::ServiceRun => runtime.block_on(service::run(

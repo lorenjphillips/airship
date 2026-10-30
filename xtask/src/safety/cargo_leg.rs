@@ -100,12 +100,15 @@ pub(crate) fn run(scenario: &str, evidence: &Path) -> io::Result<()> {
         "hooks" => {
             "cargo build --offline --frozen -p xtask -p airship; cargo test --offline --frozen -p airship-engine --lib --no-run; cargo test --offline --frozen -p airship --test builtins --no-run; exec /tmp/target/debug/xtask test-hooks-linux"
         }
+        "delivery" => {
+            "cargo build --offline --frozen -p xtask -p airship -p airship-fake-runtime; exec /tmp/target/debug/xtask test-delivery-linux"
+        }
         "tmux" => {
             "cargo build --offline --frozen -p xtask -p airship-fake-runtime; cargo test --offline --frozen -p airship-engine --test runtime_claude_contained --test runtime_codex_contained --no-run; exec /tmp/target/debug/xtask test-tmux-linux"
         }
         _ => return Err(io::Error::other("unknown Linux Cargo scenario")),
     };
-    let offline_tools = if matches!(scenario, "tmux" | "hooks") {
+    let offline_tools = if matches!(scenario, "tmux" | "hooks" | "delivery") {
         let path = std::env::var_os("AIRSHIP_LINUX_OFFLINE_TOOLS").ok_or_else(|| {
             io::Error::other("PENDING: Linux executable leg requires AIRSHIP_LINUX_OFFLINE_TOOLS")
         })?;
@@ -113,7 +116,7 @@ pub(crate) fn run(scenario: &str, evidence: &Path) -> io::Result<()> {
         require(
             path.is_dir()
                 && (scenario != "hooks" || path.join("usr/bin/kill").is_file())
-                && (scenario != "tmux"
+                && (!matches!(scenario, "tmux" | "delivery")
                     || (path.join("usr/bin/tmux").is_file()
                         && path.join("usr/bin/zstd").is_file())),
             "PENDING: AIRSHIP_LINUX_OFFLINE_TOOLS directory missing required scenario tools",

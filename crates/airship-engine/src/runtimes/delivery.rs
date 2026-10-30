@@ -1,0 +1,142 @@
+use super::{Observation, ReadAdapter, TranscriptEvent, claude, codex};
+use crate::delivery::Source;
+use serde_json::Value;
+use std::{
+    fs::File,
+    io::{BufRead, BufReader, Read, Seek, SeekFrom},
+    os::unix::fs::MetadataExt,
+    path::Path,
+    time::Duration,
+};
+
+impl ReadAdapter {
+    pub fn attachment_support(self) -> Value {
+        match self {
+            Self::Claude | Self::Codex => {
+                serde_json::json!({"files":true,"images":true,"delivery":"host_reference","max_file_bytes":20*1024*1024,"max_total_bytes":50*1024*1024,"max_count":10})
+            }
+        }
+    }
+    pub fn attachment_text(
+        self,
+        original: &str,
+        attachments: &[crate::delivery::attachments::Attachment],
+    ) -> String {
+        let mut text = crate::delivery::attachments::native_text(original, attachments);
+        if !attachments.is_empty() {
+            text.push_str(match self {Self::Claude=>" Use Read on these host paths.",Self::Codex if attachments.iter().any(|attachment|attachment.kind=="image")=>" Use the local-image tool for image references and native file tools for other paths.",Self::Codex=>" Use native file tools on these host paths."});
+        }
+        text
+    }
+    pub fn delivery_delay(self) -> Duration {
+        match self {
+            Self::Claude => Duration::from_millis(400),
+            Self::Codex => Duration::from_millis(600),
+        }
+    }
+    pub fn delivery_screen(self, frame: &str, observation: &mut Observation, now: i64) {
+        match self {
+            Self::Claude => {
+                observation.blocked = claude::screen::detect(frame, now);
+                observation.draft = claude::screen::input_draft(frame);
+            }
+            Self::Codex => {
+                observation.blocked = codex::screen::detect(frame, now);
+                observation.draft = codex::screen::input_draft(frame);
+                if codex::screen::busy(frame) {
+                    observation.turn_active = Some(true);
+                }
+            }
+        }
+    }
+    pub fn dialog_position(self, frame: &str, count: usize) -> Option<usize> {
+        (1..=count.min(32)).find(|choice| self.dialog_key(frame, *choice) == Some("Enter"))
+    }
+    pub fn interrupt_complete(self, frame: &str) -> bool {
+        let (busy, marker) = match self {
+            Self::Claude => (claude::screen::busy(frame), "❯"),
+            Self::Codex => (codex::screen::busy(frame), "›"),
+        };
+        !busy
+            && frame
+                .lines()
+                .rev()
+                .take(25)
+                .any(|line| line.trim_start().starts_with(marker))
+    }
+    pub fn dialog_key(self, frame: &str, choice: usize) -> Option<&'static str> {
+        match self {
+            Self::Claude => claude::screen::dialog_key(frame, choice),
+            Self::Codex => codex::screen::dialog_key(frame, choice),
+        }
+    }
+    pub fn receipt_events(
+        self,
+        source: &Source,
+        session: &str,
+    ) -> std::io::Result<Vec<(Source, TranscriptEvent)>> {
+        let mut file = File::open(Path::new(&source.path))?;
+        let metadata = file.metadata()?;
+        if !metadata.is_file()
+            || metadata.dev() != source.device
+            || metadata.ino() != source.inode
+            || metadata.len() < source.offset
+        {
+            return Ok(vec![]);
+        }
+        if matches!(self, Self::Codex) {
+            let mut header = Vec::new();
+            (&mut BufReader::new(&file))
+                .take(512 * 1024 + 1)
+                .read_until(b'\n', &mut header)?;
+            let record = serde_json::from_slice::<Value>(&header).ok();
+            if record.as_ref().is_none_or(|record| {
+                record["type"] != "session_meta"
+                    || record["payload"]["id"].as_str() != Some(session)
+            }) {
+                return Ok(vec![]);
+            }
+        }
+        file.seek(SeekFrom::Start(source.offset))?;
+        let mut reader = BufReader::new(file.take(4 * 1024 * 1024));
+        let mut line = Vec::new();
+        let mut offset = source.offset;
+        let mut events = Vec::new();
+        let mut claude = claude::transcript::Parser::new(session);
+        let mut codex = codex::transcript::Parser::new(session);
+        for _ in 0..1024 {
+            line.clear();
+            let count = (&mut reader)
+                .take(512 * 1024 + 1)
+                .read_until(b'\n', &mut line)?;
+            if count == 0 {
+                break;
+            }
+            if count > 512 * 1024 || line.last() != Some(&b'\n') {
+                break;
+            }
+            let start = offset;
+            offset += count as u64;
+            let Ok(record) = serde_json::from_slice::<Value>(&line) else {
+                continue;
+            };
+            if matches!(self, Self::Claude) && record["sessionId"].as_str() != Some(session) {
+                continue;
+            }
+            let native = match self {
+                Self::Claude => claude.feed(&record, start),
+                Self::Codex => codex.feed(&record, start),
+            };
+            for event in native {
+                let mut observed = source.clone();
+                observed.offset = start;
+                events.push((observed, event));
+            }
+        }
+        let after = reader.get_ref().get_ref().metadata()?;
+        if after.dev() != source.device || after.ino() != source.inode || after.len() < offset {
+            return Ok(vec![]);
+        }
+        Ok(events)
+    }
+}

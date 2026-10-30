@@ -1,4 +1,5 @@
 mod config;
+mod delivery;
 mod framework;
 mod framework_cmds;
 mod moves;
@@ -46,6 +47,7 @@ pub fn error(code: &str, message: impl Into<String>) -> ErrorRecord {
 
 pub fn storage_error(failure: storage::Error) -> ErrorRecord {
     let code = match &failure {
+        storage::Error::DeliveryCode(code) => code,
         storage::Error::NotFound => "operation_not_found",
         storage::Error::Refused => "operator_only",
         storage::Error::StoreBusy => "store_busy",
@@ -258,6 +260,7 @@ pub async fn run(home: &Path, config: &Config, dry_run: bool) -> Result<Value, E
                 Left(_) => break,
                 Right(_) => {
                     let _ = units::reconcile(&periodic_service).await;
+                    let _ = delivery::poll(&periodic_service).await;
                     if let Err(failure) = observations::poll(&periodic_service).await {
                         crate::redacted::record(
                             crate::redacted::RuntimeFailure::Observation,
@@ -429,95 +432,127 @@ async fn connection(mut stream: UnixStream, service: Arc<Service>) -> io::Result
                 )
                 .await
             };
-            let (envelope, operation_id) =
-                match result {
-                    Ok((mut data, receipt)) => {
-                        if let Some(receipt) = &receipt {
-                            let sent = wire::send(
-                                &mut stream,
-                                Message::Accepted {
-                                    id: id.clone(),
-                                    operation_id: receipt.operation.clone(),
-                                    cursor: receipt.cursor.clone(),
-                                },
-                            )
-                            .await;
-                            if receipt.shutdown {
-                                service.stop.send_replace(true);
+            let (envelope, operation_id) = match result {
+                Ok((mut data, receipt)) => {
+                    if let Some(receipt) = &receipt {
+                        let sent = wire::send(
+                            &mut stream,
+                            Message::Accepted {
+                                id: id.clone(),
+                                operation_id: receipt.operation.clone(),
+                                cursor: receipt.cursor.clone(),
+                            },
+                        )
+                        .await;
+                        if receipt.shutdown {
+                            service.stop.send_replace(true);
+                        }
+                        sent?;
+                        if let Some(operation) = &receipt.delivery {
+                            let worker = service.clone();
+                            let operation = operation.clone();
+                            let (completed, outcome) = tokio::sync::oneshot::channel();
+                            {
+                                let mut jobs = service.jobs.lock().await;
+                                while jobs.try_join_next().is_some() {}
+                                jobs.spawn(async move {
+                                    let _ = completed
+                                        .send(delivery::run_job(&worker, &operation).await);
+                                });
                             }
-                            sent?;
-                            if let Some((unit, key)) = &receipt.policy {
-                                airship_engine::observations::request(
-                                    &service.writer,
-                                    airship_engine::observations::Request::Policy(
-                                        airship_engine::observations::policy::Request::Arm {
-                                            unit: unit.clone(),
-                                            key: key.clone(),
-                                        },
-                                    ),
-                                )
-                                .await
-                                .map_err(io::Error::other)?;
-                            }
-                            if let Some(operation) = &receipt.job {
-                                let current = units::snapshot(&service)
-                                    .await
-                                    .map_err(|failure| io::Error::other(failure.message))?;
-                                if current.jobs.iter().any(|job| {
-                                    job.operation == *operation && job.phase == "accepted"
-                                }) {
-                                    let advanced = airship_engine::units::request(
-                                        &service.writer,
-                                        airship_engine::units::Request::JobPhase {
-                                            operation: operation.clone(),
-                                            from: "accepted".into(),
-                                            phase: "ready".into(),
+                            match outcome.await.map_err(io::Error::other)? {
+                                Ok(result) => data = result,
+                                Err(mut failure) => {
+                                    failure.details = json!({"operation_id":receipt.operation.as_str(),"inspect":format!("airship operation show {}",receipt.operation.as_str())});
+                                    let envelope =
+                                        Envelope::failure(command, &service.host, failure);
+                                    return wire::send(
+                                        &mut stream,
+                                        Message::Reply {
+                                            id,
+                                            exit: envelope.exit_code(),
+                                            envelope,
+                                            operation_id: Some(receipt.operation.clone()),
                                         },
                                     )
                                     .await;
-                                    match advanced {
-                                        Ok(_) | Err(storage::Error::RevisionChanged) => {}
-                                        Err(failure) => return Err(io::Error::other(failure)),
-                                    }
-                                }
-                                let worker = service.clone();
-                                let operation = operation.clone();
-                                let (completed, outcome) = tokio::sync::oneshot::channel();
-                                {
-                                    let mut jobs = service.jobs.lock().await;
-                                    while jobs.try_join_next().is_some() {}
-                                    jobs.spawn(async move {
-                                        let _ = completed
-                                            .send(units::run_job(&worker, &operation).await);
-                                    });
-                                }
-                                let outcome = outcome.await.map_err(io::Error::other)?;
-                                match outcome {
-                                    Ok(result) => data = result,
-                                    Err(failure) => {
-                                        let envelope =
-                                            Envelope::failure(command, &service.host, failure);
-                                        return wire::send(
-                                            &mut stream,
-                                            Message::Reply {
-                                                id,
-                                                exit: envelope.exit_code(),
-                                                envelope,
-                                                operation_id: Some(receipt.operation.clone()),
-                                            },
-                                        )
-                                        .await;
-                                    }
                                 }
                             }
                         }
-                        (
-                            Envelope::success(command, &service.host, data),
-                            receipt.map(|receipt| receipt.operation),
-                        )
+                        if let Some((unit, key)) = &receipt.policy {
+                            airship_engine::observations::request(
+                                &service.writer,
+                                airship_engine::observations::Request::Policy(
+                                    airship_engine::observations::policy::Request::Arm {
+                                        unit: unit.clone(),
+                                        key: key.clone(),
+                                    },
+                                ),
+                            )
+                            .await
+                            .map_err(io::Error::other)?;
+                        }
+                        if let Some(operation) = &receipt.job {
+                            let current = units::snapshot(&service)
+                                .await
+                                .map_err(|failure| io::Error::other(failure.message))?;
+                            if current
+                                .jobs
+                                .iter()
+                                .any(|job| job.operation == *operation && job.phase == "accepted")
+                            {
+                                let advanced = airship_engine::units::request(
+                                    &service.writer,
+                                    airship_engine::units::Request::JobPhase {
+                                        operation: operation.clone(),
+                                        from: "accepted".into(),
+                                        phase: "ready".into(),
+                                    },
+                                )
+                                .await;
+                                match advanced {
+                                    Ok(_) | Err(storage::Error::RevisionChanged) => {}
+                                    Err(failure) => return Err(io::Error::other(failure)),
+                                }
+                            }
+                            let worker = service.clone();
+                            let operation = operation.clone();
+                            let (completed, outcome) = tokio::sync::oneshot::channel();
+                            {
+                                let mut jobs = service.jobs.lock().await;
+                                while jobs.try_join_next().is_some() {}
+                                jobs.spawn(async move {
+                                    let _ =
+                                        completed.send(units::run_job(&worker, &operation).await);
+                                });
+                            }
+                            let outcome = outcome.await.map_err(io::Error::other)?;
+                            match outcome {
+                                Ok(result) => data = result,
+                                Err(failure) => {
+                                    let envelope =
+                                        Envelope::failure(command, &service.host, failure);
+                                    return wire::send(
+                                        &mut stream,
+                                        Message::Reply {
+                                            id,
+                                            exit: envelope.exit_code(),
+                                            envelope,
+                                            operation_id: Some(receipt.operation.clone()),
+                                        },
+                                    )
+                                    .await;
+                                }
+                            }
+                        }
                     }
-                    Err(failure) => (Envelope::failure(command, &service.host, failure), None),
-                };
+                    (
+                        Envelope::success(command, &service.host, data),
+                        receipt.map(|receipt| receipt.operation),
+                    )
+                }
+                Err(failure) => (Envelope::failure(command, &service.host, failure), None),
+            };
             wire::send(
                 &mut stream,
                 Message::Reply {
@@ -704,6 +739,7 @@ impl Service {
         }
     }
     async fn status(&self) -> Result<Status, ErrorRecord> {
+        delivery::reconcile_all(self).await?;
         match self
             .writer
             .submit(DbRequest::ReadStatus)
@@ -741,6 +777,7 @@ struct Receipt {
     shutdown: bool,
     job: Option<String>,
     policy: Option<(String, String)>,
+    delivery: Option<String>,
 }
 
 type DispatchResult = Result<(Value, Option<Receipt>), ErrorRecord>;
@@ -844,7 +881,7 @@ async fn dispatch_secret(
                 .await?
                 .units
                 .into_iter()
-                .find(|unit| unit.closed.is_none() && unit.name == name)
+                .find(|unit| unit.closed.is_none() && (unit.name == name || unit.id == name))
                 .map(|unit| unit.id)
         } else {
             None
@@ -857,7 +894,17 @@ async fn dispatch_secret(
         external(caller)?;
     }
     if spec.operator_flag && !operator {
-        return Err(error("operator_only", "--operator is required"));
+        return Err(error(
+            if matches!(
+                invocation.command,
+                CommandId::Answer | CommandId::DecisionsResolve
+            ) {
+                "operator_flag_required"
+            } else {
+                "operator_only"
+            },
+            "--operator is required",
+        ));
     }
     let mutation = matches!(
         invocation.command,
@@ -880,11 +927,22 @@ async fn dispatch_secret(
             | CommandId::ProvidersAdd
             | CommandId::ProvidersKey
             | CommandId::ProvidersRm
-    ) || invocation.command == CommandId::FrameworkSettings
+            | CommandId::Send
+            | CommandId::QueueEdit
+            | CommandId::QueueCancel
+            | CommandId::QueueReorder
+            | CommandId::DecisionsResolve
+            | CommandId::Interrupt
+    ) || (invocation.command == CommandId::FrameworkSettings
         && invocation
             .arguments
             .get("value")
-            .is_some_and(|value| !value.is_null());
+            .is_some_and(|value| !value.is_null()))
+        || (invocation.command == CommandId::Dialog
+        && invocation
+            .arguments
+            .get("choose")
+            .is_some_and(|value| !value.is_null()));
     if mutation {
         caller
             .admit_with_helpers(
@@ -921,6 +979,23 @@ async fn dispatch_secret(
     }
     if invocation.command == CommandId::ModelsDefaults {
         return runtime_cmds::dispatch(service).await;
+    }
+    if matches!(
+        invocation.command,
+        CommandId::Send
+            | CommandId::QueueLs
+            | CommandId::QueueEdit
+            | CommandId::QueueCancel
+            | CommandId::QueueReorder
+            | CommandId::Answer
+            | CommandId::DecisionsLs
+            | CommandId::DecisionsGet
+            | CommandId::DecisionsResolve
+            | CommandId::Transcript
+            | CommandId::Dialog
+            | CommandId::Interrupt
+    ) {
+        return delivery::dispatch(service, caller, invocation, key).await;
     }
     if invocation.command == CommandId::Set {
         return observations::policy::queue(service, caller, invocation, key).await;
@@ -1020,15 +1095,11 @@ async fn dispatch_secret(
             json!({"for":text(invocation,"for_"),"format":text(invocation,"format"),"text":format!("Airship manages units on configured hosts.\n\nCaller: {}\n\n{commands}\n\nUse airship send for managed input. Never answer decisions from callbacks.\nInspect airship commands --json and airship help for command contracts.",public_whoami(caller,&service.host)?),"generated_from":{"version":env!("CARGO_PKG_VERSION"),"framework":service.units.as_ref().map(|context|&context.framework)}})
         }
         CommandId::Ask => {
-            if caller.restrictions().oneshot
-                || caller.restrictions().read_only
-                || caller
-                    .restrictions()
-                    .capabilities
-                    .as_ref()
-                    .is_some_and(|caps| !caps.contains("ask"))
-            {
-                return Err(error("operator_only", "caller may not ask"));
+            if caller.restrictions().oneshot {
+                return Err(error("lane_cannot_ask", "oneshot units cannot ask"));
+            }
+            if caller.restrictions().read_only {
+                return Err(error("operator_only", "read-only caller cannot ask"));
             }
             let label = text(invocation, "as_");
             if matches!(caller.principal(), Principal::External { .. }) && label.is_empty() {
@@ -1056,9 +1127,30 @@ async fn dispatch_secret(
                     caller_host: origin_host.clone(),
                     via_unit: None,
                 },
-                Principal::Unit { unit_id, .. } if label.is_empty() => Asker::Unit {
-                    unit: unit_id.clone(),
-                },
+                Principal::Unit { unit_id, .. } => {
+                    let unit = units::snapshot(service)
+                        .await?
+                        .units
+                        .into_iter()
+                        .find(|unit| unit.id == *unit_id && unit.closed.is_none())
+                        .ok_or_else(|| error("caller_unverified", "unit unavailable"))?;
+                    if unit.spec.oneshot {
+                        return Err(error("lane_cannot_ask", "oneshot units cannot ask"));
+                    }
+                    if unit.spec.capabilities.contains("inbox") {
+                        Asker::Unit {
+                            unit: unit_id.clone(),
+                        }
+                    } else if label.is_empty() {
+                        return Err(error("as_required", "ask without inbox requires --as"));
+                    } else {
+                        Asker::External {
+                            label: label.into(),
+                            caller_host: service.host.clone(),
+                            via_unit: Some(unit_id.clone()),
+                        }
+                    }
+                }
                 _ => {
                     return Err(error(
                         "operator_only",
@@ -1120,13 +1212,14 @@ async fn dispatch_secret(
             let operation = OperationId::try_from(receipt.operation_id.clone())
                 .map_err(|e| error("internal", e.to_string()))?;
             return Ok((
-                json!({"decision": public_decision(&receipt.result)}),
+                json!({"decision": public_decision(&receipt.result),"delivery":receipt.result.delivery,"hint":if receipt.result.delivery=="poll" {format!("airship decisions get {} --wait 3600",receipt.result.id)}else{format!("the answer arrives as a message starting with [answer {}]",receipt.result.id)}}),
                 Some(Receipt {
                     operation,
                     cursor: cursor(receipt.cursor),
                     shutdown: false,
                     job: None,
                     policy: None,
+                    delivery: None,
                 }),
             ));
         }
@@ -1168,6 +1261,7 @@ async fn dispatch_secret(
                     shutdown,
                     job: None,
                     policy: None,
+                    delivery: None,
                 }),
             ));
         }
@@ -1216,7 +1310,7 @@ async fn dispatch_secret(
 }
 
 pub fn public_decision(decision: &Decision) -> Value {
-    json!({"id": decision.id, "host": decision.host, "asker": decision.input.asker, "question": decision.input.question, "recommendation": decision.input.recommendation, "options": decision.input.options, "context": decision.input.context, "status": decision.status, "created_at": decision.created_at, "updated_at": decision.updated_at, "answer": decision.answer, "answered_at": decision.answered_at, "answered_by": decision.answered_by, "delivery": decision.delivery, "delivered": decision.delivered, "delivered_at": decision.delivered_at, "delivered_via": decision.delivered_via})
+    airship_engine::delivery::decision_public(decision, now(), None)
 }
 
 fn public_operation(operation: Operation) -> Result<Value, ErrorRecord> {
@@ -1263,6 +1357,15 @@ fn public_operation(operation: Operation) -> Result<Value, ErrorRecord> {
             let command = value["command"].as_str().unwrap_or("start").to_owned();
             return Ok(
                 json!({"id":operation.id,"command":command,"phase":operation.phase,"outcome":operation.outcome,"result":value["result"],"created_at":operation.created_at,"updated_at":operation.updated_at}),
+            );
+        }
+        Some(value)
+            if value.get("decision").is_some()
+                || value.get("unit").is_some()
+                || value.get("answered").is_some() =>
+        {
+            return Ok(
+                json!({"id":operation.id,"phase":operation.phase,"outcome":operation.outcome,"result":value,"created_at":operation.created_at,"updated_at":operation.updated_at}),
             );
         }
         Some(value) => {

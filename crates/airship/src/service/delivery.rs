@@ -1,0 +1,1394 @@
+use super::*;
+use airship_engine::{
+    delivery::{
+        self, Action, Attempt, Evidence, Intent, Mutation, Reply, Request, Source, attachments,
+    },
+    observations::Projection,
+    runtimes::{Observation, ReadAdapter},
+    units::Unit,
+};
+
+async fn request(service: &Service, request: Request) -> Result<Reply, ErrorRecord> {
+    delivery::request(&service.writer, request)
+        .await
+        .map_err(storage_error)
+}
+async fn decisions(service: &Service) -> Result<Vec<Decision>, ErrorRecord> {
+    match request(service, Request::Decisions).await? {
+        Reply::Decisions(decisions) => Ok(decisions),
+        _ => Err(error("internal", "decision reply")),
+    }
+}
+async fn queue(service: &Service, unit: &str) -> Result<delivery::Queue, ErrorRecord> {
+    match request(service, Request::Queue(unit.into())).await? {
+        Reply::Queue(queue) => Ok(queue),
+        _ => Err(error("internal", "queue reply")),
+    }
+}
+pub(super) async fn public_queue(service: &Service, unit: &Unit) -> Result<Value, ErrorRecord> {
+    let mut value = serde_json::to_value(queue(service, &unit.id).await?)
+        .map_err(|failure| error("internal", failure.to_string()))?;
+    value["unit"] = json!(unit.name);
+    Ok(value)
+}
+async fn attempts(service: &Service, unit: &str) -> Result<Vec<Attempt>, ErrorRecord> {
+    match request(service, Request::Attempts(unit.into())).await? {
+        Reply::Attempts(attempts) => Ok(attempts),
+        _ => Err(error("internal", "attempt reply")),
+    }
+}
+async fn public_decision(service: &Service, decision: &Decision) -> Result<Value, ErrorRecord> {
+    let attempt = if let Asker::Unit { unit } = &decision.input.asker {
+        attempts(service, unit)
+            .await?
+            .into_iter()
+            .find(|attempt| attempt.decisions.contains(&decision.id))
+    } else {
+        None
+    };
+    Ok(delivery::decision_public(decision, now(), attempt.as_ref()))
+}
+async fn find_unit(service: &Service, target: &str) -> Result<Unit, ErrorRecord> {
+    let name = target
+        .strip_prefix(&format!("{}:", service.host))
+        .unwrap_or(target);
+    units::snapshot(service)
+        .await?
+        .units
+        .into_iter()
+        .find(|unit| unit.closed.is_none() && (unit.name == name || unit.id == name))
+        .ok_or_else(|| {
+            error(
+                if name.contains('%') {
+                    "not_managed"
+                } else {
+                    "unit_not_found"
+                },
+                "managed unit unavailable",
+            )
+        })
+}
+fn number(invocation: &Invocation, name: &str) -> Option<u64> {
+    invocation.arguments.get(name).and_then(|value| {
+        value
+            .as_u64()
+            .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
+    })
+}
+fn strings(invocation: &Invocation, name: &str) -> Vec<String> {
+    invocation
+        .arguments
+        .get(name)
+        .and_then(Value::as_array)
+        .map(|values| {
+            values
+                .iter()
+                .filter_map(Value::as_str)
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+fn source(projection: &Projection) -> Option<Source> {
+    let path = projection.data["observation"]["transcript"]
+        .as_str()
+        .or_else(|| projection.data["transcript"].as_str())?;
+    let metadata = std::fs::metadata(path).ok()?;
+    if !metadata.is_file() {
+        return None;
+    }
+    Some(Source {
+        path: path.into(),
+        device: metadata.dev(),
+        inode: metadata.ino(),
+        offset: metadata.len(),
+    })
+}
+fn adapter(service: &Service, unit: &Unit) -> Result<ReadAdapter, ErrorRecord> {
+    service
+        .units
+        .as_ref()
+        .and_then(|context| context.read_adapters.get(&unit.spec.runtime))
+        .copied()
+        .ok_or_else(|| error("not_running", "runtime adapter unavailable"))
+}
+
+async fn gate(service: &Service, unit: &Unit) -> Result<(String, Projection), ErrorRecord> {
+    let context = service
+        .units
+        .as_ref()
+        .ok_or_else(|| error("not_running", "unit context unavailable"))?;
+    let projection = observations::projection(service, unit).await?;
+    let mut observation: Observation =
+        serde_json::from_value(projection.data["observation"].clone()).unwrap_or(Observation {
+            activity: "unknown".into(),
+            reason: String::new(),
+            since: None,
+            blocked: None,
+            draft: String::new(),
+            turn_active: None,
+            session_id: None,
+            transcript: None,
+            ctx_tokens: None,
+            last_message: String::new(),
+            model_seen: None,
+        });
+    let root = units::snapshot(service)
+        .await?
+        .launches
+        .into_iter()
+        .find(|launch| launch.id == unit.launch_id)
+        .and_then(|launch| launch.root)
+        .ok_or_else(|| error("not_running", "launch root unavailable"))?;
+    let process = root.managed().map_err(storage_error)?.process;
+    let server = context.launcher.server.clone();
+    let saved = unit.clone();
+    let adapter = adapter(service, unit)?;
+    let (running, frame) = tokio::task::spawn_blocking(move || -> Result<_, ErrorRecord> {
+        let pane = server
+            .read()
+            .panes()
+            .map_err(|_| error("not_running", "pane unavailable"))?
+            .into_iter()
+            .find(|pane| {
+                Some(&pane.id) == saved.pane.as_ref()
+                    && pane.launch == saved.launch_id
+                    && pane.unit == saved.name
+            })
+            .ok_or_else(|| error("not_running", "pane unavailable"))?;
+        let running = !pane.dead
+            && pane.pid == process.pid
+            && NativeProcessInspector
+                .inspect(pane.pid)
+                .is_ok_and(|current| current.identity == process);
+        let frame = server
+            .read()
+            .capture(&pane.id, 120, false)
+            .map_err(|_| error("not_running", "screen unavailable"))?;
+        Ok((running, frame))
+    })
+    .await
+    .map_err(|_| error("internal", "ready gate failed"))??;
+    adapter.delivery_screen(&frame, &mut observation, now() as i64);
+    let complete = projection.data["complete"] == true
+        && projection.data["continuation"] != true
+        && projection.data["reconciliation"] != true
+        && observation.session_id == unit.session_id
+        && unit.session_id.is_some();
+    let mut reason = delivery::ready(running, &unit.phase, complete, &observation).to_owned();
+    if reason.is_empty() && !adapter.ready(&observation, &projection.data) {
+        reason = "busy".into();
+    }
+    Ok((reason, projection))
+}
+async fn revalidate(service: &Service, caller: &mut VerifiedCaller) -> Result<(), ErrorRecord> {
+    caller
+        .revalidate_with_helpers(
+            &NativeProcessInspector,
+            &scope(&service.host, service.uid, &service.current_roots().await?),
+            &framework::roots(service).await?,
+        )
+        .map_err(|failure| error(failure.code(), failure.to_string()))
+}
+
+pub async fn dispatch(
+    service: &Service,
+    caller: &mut VerifiedCaller,
+    invocation: &Invocation,
+    key: Option<airship_protocol::ipc::RequestKey>,
+) -> DispatchResult {
+    let dry_run = invocation.options.get("dry_run") == Some(&Value::Bool(true));
+    if matches!(
+        invocation.command,
+        CommandId::DecisionsLs | CommandId::DecisionsGet
+    ) {
+        if !dry_run {
+            reconcile_all(service).await?;
+        }
+        if invocation.command == CommandId::DecisionsLs {
+            let status = text(invocation, "status");
+            let asker = text(invocation, "asker");
+            let mut values = Vec::new();
+            for decision in decisions(service).await? {
+                let matches = match status {
+                    "" | "open" => matches!(
+                        decision.status.as_str(),
+                        "open" | "moving" | "delivery_unknown"
+                    ),
+                    "all" => true,
+                    status => decision.status == status,
+                };
+                let by = match &decision.input.asker {
+                    Asker::Unit { unit } => unit.as_str(),
+                    Asker::External { label, .. } => label.as_str(),
+                    Asker::Core => "core",
+                };
+                if matches && (asker.is_empty() || asker == by) {
+                    values.push(public_decision(service, &decision).await?);
+                }
+            }
+            return Ok((json!({"decisions":values}), None));
+        }
+        let id = text(invocation, "id");
+        let waiting = invocation
+            .arguments
+            .get("wait")
+            .is_some_and(|value| !value.is_null());
+        let seconds = invocation
+            .arguments
+            .get("wait")
+            .and_then(|value| {
+                value
+                    .as_str()
+                    .map(str::to_owned)
+                    .or_else(|| value.as_u64().map(|number| number.to_string()))
+            })
+            .and_then(|text| text.strip_suffix('s').unwrap_or(&text).parse::<u64>().ok())
+            .unwrap_or(0)
+            .min(86400);
+        let until = tokio::time::Instant::now() + Duration::from_secs(seconds);
+        loop {
+            let decision = decisions(service)
+                .await?
+                .into_iter()
+                .find(|decision| decision.id == id)
+                .ok_or_else(|| error("decision_not_found", "decision unavailable"))?;
+            if waiting && decision.status == "delivery_unknown" {
+                return Err(error(
+                    "decision_delivery_unknown",
+                    "Check Terminal, then explicitly resolve the decision",
+                ));
+            }
+            if !waiting || decision.status == "answered" || decision.status == "resolved" {
+                let value = if decision.delivery == "poll" && decision.status == "answered" {
+                    match request(service, Request::Poll(id.into())).await? {
+                        Reply::Result(value) => value,
+                        _ => return Err(error("internal", "poll reply")),
+                    }
+                } else {
+                    public_decision(service, &decision).await?
+                };
+                return Ok((json!({"decision":value}), None));
+            }
+            if tokio::time::Instant::now() >= until {
+                let mut failure = error("not_answered", "decision not answered");
+                failure.details = json!({"decision":public_decision(service,&decision).await?});
+                return Err(failure);
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            revalidate(service, caller).await?;
+            reconcile_all(service).await?;
+        }
+    }
+    if invocation.command == CommandId::Transcript {
+        let unit = find_unit(service, text(invocation, "target")).await?;
+        if !dry_run {
+            reconcile(service, &unit).await?;
+        }
+        let projection = observations::projection(service, &unit).await?;
+        let airship_engine::observations::Reply::Events(mut events) =
+            airship_engine::observations::request(
+                &service.writer,
+                airship_engine::observations::Request::Events {
+                    unit: unit.id.clone(),
+                    launch: unit.launch_id.clone(),
+                },
+            )
+            .await
+            .map_err(storage_error)?
+        else {
+            return Err(error("internal", "transcript reply"));
+        };
+        if let Some(session) = unit.session_id.as_ref() {
+            let Reply::Receipts(receipts) = request(
+                service,
+                Request::Receipts {
+                    unit: unit.id.clone(),
+                    session: session.clone(),
+                },
+            )
+            .await?
+            else {
+                return Err(error("internal", "attachment receipt reply"));
+            };
+            for event in &mut events {
+                if event["kind"] != "user" {
+                    continue;
+                }
+                if let Some(receipt) = receipts.iter().find(|receipt| {
+                    receipt.attempt.fence.launch == unit.launch_id
+                        && event["id"] == receipt.native_id
+                        && event["text"] == receipt.attempt.text
+                        && event["ts"].as_f64() == Some(receipt.ts)
+                }) {
+                    event["text"] = json!(receipt.attempt.original);
+                    event["attachments"] = json!(receipt.attempt.attachments);
+                }
+            }
+        }
+        let before = text(invocation, "before");
+        if !before.is_empty() {
+            let index = events
+                .iter()
+                .position(|event| event["id"] == before)
+                .ok_or_else(|| error("invalid_value", "unknown transcript cursor"))?;
+            events.truncate(index);
+        }
+        let tail = number(invocation, "tail").unwrap_or(200).min(1000) as usize;
+        let more = events.len() > tail;
+        if more {
+            events.drain(..events.len() - tail);
+        }
+        return Ok((
+            json!({"unit":unit.name,"host":service.host,"runtime":unit.spec.runtime,"session_id":unit.session_id,"events":events,"has_more":more,"before":events.first().and_then(|event|event["id"].as_str()),"cursor":events.last().and_then(|event|event["id"].as_str()),"available":projection.data["complete"]==true}),
+            None,
+        ));
+    }
+    let unit = if matches!(
+        invocation.command,
+        CommandId::Send
+            | CommandId::QueueLs
+            | CommandId::QueueEdit
+            | CommandId::QueueCancel
+            | CommandId::QueueReorder
+            | CommandId::Dialog
+            | CommandId::Interrupt
+    ) {
+        Some(find_unit(service, text(invocation, "target")).await?)
+    } else {
+        None
+    };
+    if invocation.command == CommandId::QueueLs {
+        return Ok((
+            public_queue(
+                service,
+                &unit.ok_or_else(|| error("internal", "queue target"))?,
+            )
+            .await?,
+            None,
+        ));
+    }
+    revalidate(service, caller).await?;
+    if invocation.command == CommandId::Dialog && number(invocation, "choose").is_none() {
+        let unit = unit
+            .as_ref()
+            .ok_or_else(|| error("unit_not_found", "target unavailable"))?;
+        let (_, frame, mut observed) = control_frame(service, unit).await?;
+        adapter(service, unit)?.delivery_screen(&frame, &mut observed, now() as i64);
+        return Ok((json!({"unit":unit.name,"blocked":observed.blocked}), None));
+    }
+    let action = match invocation.command {
+        CommandId::Send => {
+            let unit = unit
+                .as_ref()
+                .ok_or_else(|| error("unit_not_found", "target unavailable"))?;
+            if flag(invocation, "stdin") || !text(invocation, "file").is_empty() {
+                return Err(error(
+                    "bad_args",
+                    "message file/stdin must be retained by the invoking CLI",
+                ));
+            }
+            let text = text(invocation, "text").to_owned();
+            delivery::forbid_forgery(&text).map_err(storage_error)?;
+            let mut attachments = Vec::new();
+            for path in strings(invocation, "attach") {
+                attachments.push(
+                    attachments::local(Path::new(&path), &service.host, None)
+                        .map_err(storage_error)?,
+                );
+            }
+            for range in strings(invocation, "attach_range") {
+                let mut parts = range.rsplitn(3, ':');
+                let end = parts
+                    .next()
+                    .and_then(|part| part.parse::<u64>().ok())
+                    .ok_or_else(|| error("attachment_range_invalid", "invalid range"))?;
+                let start = parts
+                    .next()
+                    .and_then(|part| part.parse::<u64>().ok())
+                    .ok_or_else(|| error("attachment_range_invalid", "invalid range"))?;
+                let path = parts
+                    .next()
+                    .ok_or_else(|| error("attachment_range_invalid", "invalid range"))?;
+                attachments.push(
+                    attachments::local(Path::new(path), &service.host, Some((start, end)))
+                        .map_err(storage_error)?,
+                );
+            }
+            for descriptor in strings(invocation, "attachment") {
+                attachments.push(
+                    serde_json::from_str(&descriptor)
+                        .map_err(|_| error("invalid_value", "invalid attachment descriptor"))?,
+                );
+            }
+            attachments::validate(&attachments, &service.host).map_err(storage_error)?;
+            let reason = match gate(service, unit).await {
+                Ok((reason, _)) => reason,
+                Err(failure)
+                    if matches!(failure.code.as_str(), "not_running" | "busy" | "starting") =>
+                {
+                    failure.code
+                }
+                Err(failure) => return Err(failure),
+            };
+            if reason == "unit_moving" {
+                return Err(error("unit_moving", "unit is leased by a move"));
+            }
+            let pending = decisions(service).await?.iter().any(|decision| {
+                decision.status == "answered"
+                    && !decision.delivered
+                    && matches!(&decision.input.asker,Asker::Unit{unit:asker} if asker==&unit.id)
+            }) || queue(service, &unit.id)
+                .await?
+                .messages
+                .iter()
+                .any(|message| message.status != "delivered");
+            if !flag(invocation, "queue") && (!reason.is_empty() || pending) {
+                return Err(error(
+                    if pending { "busy" } else { &reason },
+                    "input gate closed",
+                ));
+            }
+            if flag(invocation, "draft") && flag(invocation, "queue") {
+                return Err(error("bad_args", "draft cannot be queued"));
+            }
+            Action::Send {
+                unit: unit.id.clone(),
+                text,
+                attachments,
+                draft: flag(invocation, "draft"),
+            }
+        }
+        CommandId::QueueEdit => Action::Edit {
+            unit: unit
+                .as_ref()
+                .ok_or_else(|| error("unit_not_found", "target unavailable"))?
+                .id
+                .clone(),
+            revision: number(invocation, "revision")
+                .ok_or_else(|| error("invalid_value", "revision required"))?,
+            id: text(invocation, "message_id").into(),
+            text: text(invocation, "text").into(),
+        },
+        CommandId::QueueCancel => Action::Cancel {
+            unit: unit
+                .as_ref()
+                .ok_or_else(|| error("unit_not_found", "target unavailable"))?
+                .id
+                .clone(),
+            revision: number(invocation, "revision")
+                .ok_or_else(|| error("invalid_value", "revision required"))?,
+            id: text(invocation, "message_id").into(),
+        },
+        CommandId::QueueReorder => Action::Reorder {
+            unit: unit
+                .as_ref()
+                .ok_or_else(|| error("unit_not_found", "target unavailable"))?
+                .id
+                .clone(),
+            revision: number(invocation, "revision")
+                .ok_or_else(|| error("invalid_value", "revision required"))?,
+            ids: strings(invocation, "message_ids"),
+        },
+        CommandId::Dialog | CommandId::Interrupt => {
+            let unit = unit
+                .as_ref()
+                .ok_or_else(|| error("unit_not_found", "target unavailable"))?;
+            let (_, frame, observed) = control_frame(service, unit).await?;
+            let kind = if invocation.command == CommandId::Dialog {
+                "dialog"
+            } else {
+                "interrupt"
+            };
+            if kind == "dialog" {
+                let previous = request(
+                    service,
+                    Request::Control(airship_engine::delivery::controls::Request::Find {
+                        unit: unit.id.clone(),
+                        launch: unit.launch_id.clone(),
+                        kind: "dialog".into(),
+                        fingerprint: text(invocation, "fingerprint").into(),
+                        choice: number(invocation, "choose").map(|choice| choice as usize),
+                    }),
+                )
+                .await?;
+                let closed_receipt = matches!(&previous,Reply::Result(value) if value["confirmed"]==true && value["key"]=="Enter");
+                let blocked = if let Some(blocked) = observed.blocked {
+                    blocked
+                } else if closed_receipt {
+                    let key = key.ok_or_else(|| error("invalid_value", "request key required"))?;
+                    let action = Action::Control {
+                        unit: unit.id.clone(),
+                        launch: unit.launch_id.clone(),
+                        session: unit.session_id.clone(),
+                        kind: "dialog".into(),
+                        choice: number(invocation, "choose").map(|choice| choice as usize),
+                        fingerprint: Some(text(invocation, "fingerprint").into()),
+                    };
+                    return admit(service, caller, action, key, dry_run).await;
+                } else {
+                    return Err(error(
+                        "dialog_closed",
+                        "dialog closed without matching receipt",
+                    ));
+                };
+                if blocked.fingerprint != text(invocation, "fingerprint") {
+                    return Err(error("dialog_changed", "dialog changed"));
+                }
+                if adapter(service, unit)?
+                    .dialog_key(&frame, number(invocation, "choose").unwrap_or(0) as usize)
+                    .is_none()
+                {
+                    return Err(error("dialog_unanswerable", "unsupported dialog menu"));
+                }
+            } else if observed.blocked.is_some() {
+                return Err(error("dialog_open", "dialog open"));
+            }
+            if matches!(unit.phase.as_str(), "moving" | "refreshing") {
+                return Err(error(
+                    if unit.phase == "moving" {
+                        "unit_moving"
+                    } else {
+                        "refreshing"
+                    },
+                    "unit unavailable for input",
+                ));
+            }
+            Action::Control {
+                unit: unit.id.clone(),
+                launch: unit.launch_id.clone(),
+                session: unit.session_id.clone(),
+                kind: kind.into(),
+                choice: number(invocation, "choose").map(|value| value as usize),
+                fingerprint: invocation
+                    .arguments
+                    .get("fingerprint")
+                    .and_then(Value::as_str)
+                    .map(String::from),
+            }
+        }
+        CommandId::Answer => {
+            if flag(invocation, "accept_all") {
+                Action::AnswerBatch {
+                    ids: text(invocation, "ids")
+                        .split(',')
+                        .filter(|id| !id.is_empty())
+                        .map(String::from)
+                        .collect(),
+                    asker: (!text(invocation, "asker").is_empty())
+                        .then(|| text(invocation, "asker").to_owned()),
+                }
+            } else {
+                Action::Answer {
+                    id: text(invocation, "id").into(),
+                    text: invocation
+                        .arguments
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .map(String::from),
+                    accept: flag(invocation, "accept"),
+                    choose: number(invocation, "choose")
+                        .and_then(|value| usize::try_from(value).ok()),
+                }
+            }
+        }
+        CommandId::DecisionsResolve => Action::Resolve {
+            id: text(invocation, "id").into(),
+        },
+        _ => return Err(error("bad_args", "unsupported delivery command")),
+    };
+    let key = key.ok_or_else(|| error("invalid_value", "request key required"))?;
+    admit(service, caller, action, key, dry_run).await
+}
+async fn admit(
+    service: &Service,
+    caller: &VerifiedCaller,
+    action: Action,
+    key: airship_protocol::ipc::RequestKey,
+    dry_run: bool,
+) -> DispatchResult {
+    let operator = matches!(
+        action,
+        Action::Answer { .. } | Action::Resolve { .. } | Action::AnswerBatch { .. }
+    ) || matches!(&action,Action::Control{kind,..} if kind=="dialog");
+    let mutation = Mutation {
+        authorization: Authorization::for_caller(caller, operator, None)
+            .map_err(storage_error)?
+            .at_policy(framework::policy(service).await?),
+        generation: service.generation.clone(),
+        key: RequestKey {
+            random: key.random,
+            issued_at: key.issued_at,
+        },
+        action,
+        dry_run,
+    };
+    match request(service, Request::Mutate(Box::new(mutation))).await? {
+        Reply::Accepted {
+            operation,
+            result,
+            seq,
+        } => Ok((
+            result,
+            Some(Receipt {
+                operation: OperationId::try_from(operation.clone())
+                    .map_err(|failure| error("internal", failure.to_string()))?,
+                cursor: Cursor {
+                    generation: service.generation.clone(),
+                    seq,
+                },
+                shutdown: false,
+                job: None,
+                policy: None,
+                delivery: Some(operation),
+            }),
+        )),
+        Reply::Result(value) => Ok((value, None)),
+        _ => Err(error("internal", "delivery admission reply")),
+    }
+}
+
+pub async fn run_job(service: &Service, operation: &str) -> Result<Value, ErrorRecord> {
+    request(service, Request::Arm(operation.into())).await?;
+    let Reply::Result(job) = request(service, Request::Job(operation.into())).await? else {
+        return Err(error("internal", "delivery job reply"));
+    };
+    let action: Action = serde_json::from_value(job["action"].clone())
+        .map_err(|failure| error("internal", failure.to_string()))?;
+    let mut result = job["result"].clone();
+    match action {
+        Action::Send { unit, .. } => {
+            if let Ok(unit) = find_unit(service, &unit).await {
+                flush(service, &unit).await?;
+                let until = tokio::time::Instant::now() + Duration::from_secs(5);
+                loop {
+                    let queue = queue(service, &unit.id).await?;
+                    let Some(message) = queue
+                        .messages
+                        .iter()
+                        .find(|message| message.operation == operation)
+                    else {
+                        break;
+                    };
+                    if message.status == "pending" {
+                        result["status"] = json!("pending");
+                    } else if let Some(result) = result.as_object_mut() {
+                        result.remove("status");
+                    }
+                    result["result"] = json!(match message.status.as_str() {
+                        "delivered" => "sent",
+                        "delivery_unknown" => "unconfirmed",
+                        _ => "queued",
+                    });
+                    result["revision"] = json!(queue.revision);
+                    if message.draft && message.status == "delivered" {
+                        result["result"] = json!("drafted");
+                    }
+                    if message.status != "delivery_unknown"
+                        || message.draft
+                        || tokio::time::Instant::now() >= until
+                    {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    reconcile(service, &unit).await?;
+                }
+            }
+        }
+        Action::Answer { id, .. } => {
+            let started = tokio::time::Instant::now();
+            let saved = decisions(service)
+                .await?
+                .into_iter()
+                .find(|decision| decision.id == id)
+                .ok_or_else(|| error("decision_not_found", "decision unavailable"))?;
+            if let Asker::Unit { unit } = &saved.input.asker
+                && let Ok(unit) = find_unit(service, unit).await
+            {
+                flush(service, &unit).await?;
+            }
+            let until = started + Duration::from_secs(10);
+            loop {
+                let saved = decisions(service)
+                    .await?
+                    .into_iter()
+                    .find(|decision| decision.id == id)
+                    .ok_or_else(|| error("decision_not_found", "decision unavailable"))?;
+                result["decision"] = public_decision(service, &saved).await?;
+                result["delivery"] = json!(if saved.delivery == "poll" {
+                    "poll"
+                } else if saved.delivered {
+                    "sent"
+                } else if saved.status == "delivery_unknown" {
+                    "unconfirmed"
+                } else {
+                    "queued"
+                });
+                if saved.status != "delivery_unknown"
+                    || saved.delivered
+                    || tokio::time::Instant::now() >= until
+                    || saved.updated_at.saturating_add(10) <= now()
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                if let Asker::Unit { unit } = &saved.input.asker
+                    && let Ok(unit) = find_unit(service, unit).await
+                {
+                    reconcile(service, &unit).await?;
+                }
+            }
+        }
+        Action::AnswerBatch { .. } => {
+            let started = tokio::time::Instant::now();
+            let selected: Vec<String> = result["answered"]
+                .as_array()
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|item| item["decision"]["id"].as_str().map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default();
+            for unit in units::snapshot(service)
+                .await?
+                .units
+                .iter()
+                .filter(|unit| unit.closed.is_none())
+            {
+                flush(service, unit).await?;
+            }
+            loop {
+                let current = decisions(service).await?;
+                let mut answered = Vec::new();
+                let mut waiting = false;
+                for saved in current
+                    .iter()
+                    .filter(|decision| selected.contains(&decision.id))
+                {
+                    waiting |= saved.status == "delivery_unknown"
+                        && saved.updated_at.saturating_add(10) > now();
+                    answered.push(json!({"decision":public_decision(service,saved).await?,"delivery":if saved.delivery=="poll"{"poll"}else if saved.delivered{"sent"}else if saved.status=="delivery_unknown"{"unconfirmed"}else{"queued"}}));
+                }
+                result["answered"] = json!(answered);
+                if !waiting || started.elapsed() >= Duration::from_secs(10) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                reconcile_all(service).await?;
+            }
+        }
+        Action::Control {
+            unit,
+            launch,
+            session,
+            kind,
+            choice,
+            fingerprint,
+        } => {
+            let unit = find_unit(service, &unit).await?;
+            if unit.launch_id != launch || unit.session_id != session {
+                return Err(error(
+                    "not_running",
+                    "control target launch or session changed",
+                ));
+            }
+            result = run_control(
+                service,
+                operation,
+                &unit,
+                &kind,
+                choice,
+                fingerprint.as_deref().unwrap_or_default(),
+            )
+            .await?;
+        }
+        _ => {}
+    }
+    if let Action::Send { unit, text, .. } = serde_json::from_value::<Action>(job["action"].clone())
+        .map_err(|_| error("internal", "delivery job action"))?
+    {
+        result["bytes"] = json!(text.len());
+        if let Ok(unit) = find_unit(service, &unit).await {
+            result["unit"] = json!(unit.name);
+            if result["result"] == "queued" {
+                result["reason"] = json!(
+                    gate(service, &unit)
+                        .await
+                        .map(|(reason, _)| reason)
+                        .unwrap_or_else(|failure| failure.code)
+                );
+            }
+        }
+    }
+    if result["result"] == "unconfirmed" {
+        return Err(error(
+            "not_submitted",
+            "native input outcome is unknown; inspect Terminal and the operation before sending anything else",
+        ));
+    }
+    Ok(result)
+}
+
+async fn make_intent(
+    service: &Service,
+    unit: &Unit,
+    projection: &Projection,
+    channel: &str,
+    message: Option<String>,
+    native_text: Option<String>,
+    attachments: Vec<attachments::Attachment>,
+) -> Result<Option<Attempt>, ErrorRecord> {
+    let process = units::snapshot(service)
+        .await?
+        .launches
+        .into_iter()
+        .find(|launch| launch.id == unit.launch_id)
+        .and_then(|launch| launch.root)
+        .ok_or_else(|| error("not_running", "launch root unavailable"))?;
+    let intent = Intent {
+        fence: projection.fence.clone(),
+        channel: channel.into(),
+        source: source(projection),
+        process,
+        pane: unit
+            .pane
+            .clone()
+            .ok_or_else(|| error("not_running", "pane unavailable"))?,
+        socket: unit.spec.socket.clone(),
+        runtime: unit.spec.runtime.clone(),
+        message,
+        native_text,
+        attachments,
+    };
+    match request(service, Request::Intent(Box::new(intent))).await? {
+        Reply::Attempt(attempt) => Ok(attempt.map(|attempt| *attempt)),
+        _ => Err(error("internal", "intent reply")),
+    }
+}
+
+pub async fn hook(
+    service: &Service,
+    unit: &Unit,
+    event: &str,
+    payload: &Value,
+) -> Result<Value, ErrorRecord> {
+    reconcile(service, unit).await?;
+    if event == "UserPromptSubmit" {
+        let pending = attempts(service, &unit.id).await?;
+        if let Some(attempt) = pending.last().filter(|attempt| {
+            attempt.attachments.is_empty()
+                && attempt.channel == "terminal"
+                && payload["prompt"].as_str() == Some(&attempt.text)
+        }) {
+            request(
+                service,
+                Request::Confirm(Box::new(Evidence {
+                    attempt: attempt.id.clone(),
+                    unit: unit.id.clone(),
+                    launch: unit.launch_id.clone(),
+                    session: unit.session_id.clone().unwrap_or_default(),
+                    source: None,
+                    native_id: String::new(),
+                    ts: now() as f64,
+                    text: attempt.text.clone(),
+                    user: true,
+                    token: Some(attempt.id.clone()),
+                })),
+            )
+            .await?;
+        }
+    }
+    if event == "UserPromptSubmit" {
+        let projection = observations::projection(service, unit).await?;
+        request(
+            service,
+            Request::Supersede {
+                fence: projection.fence,
+            },
+        )
+        .await?;
+    }
+    if !matches!(event, "Stop" | "SessionStart") || !unit.spec.capabilities.contains("inbox") {
+        return Ok(Value::Null);
+    }
+    let projection = observations::projection(service, unit).await?;
+    let Some(attempt) = make_intent(service, unit, &projection, event, None, None, vec![]).await?
+    else {
+        return Ok(Value::Null);
+    };
+    Ok(if event == "Stop" {
+        json!({"decision":"block","reason":attempt.text})
+    } else {
+        json!({"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":attempt.text}})
+    })
+}
+
+pub async fn reconcile(service: &Service, unit: &Unit) -> Result<(), ErrorRecord> {
+    let projection = observations::projection(service, unit).await?;
+    if projection.data["complete"] != true
+        || projection.data["continuation"] == true
+        || projection.data["reconciliation"] == true
+        || projection.fence.session.is_none()
+    {
+        return Ok(());
+    }
+    let adapter = adapter(service, unit)?;
+    for attempt in attempts(service, &unit.id).await? {
+        if attempt.fence.launch != unit.launch_id || attempt.fence.session != unit.session_id {
+            continue;
+        }
+        let Some(source) = attempt.source.clone() else {
+            continue;
+        };
+        let session = unit.session_id.clone().unwrap_or_default();
+        let events = tokio::task::spawn_blocking(move || adapter.receipt_events(&source, &session))
+            .await
+            .map_err(|_| error("internal", "receipt reader failed"))?
+            .unwrap_or_default();
+        for (source, event) in events {
+            if event.kind != "user" || event.truncated || event.text != attempt.text {
+                continue;
+            }
+            request(
+                service,
+                Request::Confirm(Box::new(Evidence {
+                    attempt: attempt.id.clone(),
+                    unit: unit.id.clone(),
+                    launch: unit.launch_id.clone(),
+                    session: unit.session_id.clone().unwrap_or_default(),
+                    source: Some(source),
+                    native_id: event.id,
+                    ts: event.ts,
+                    text: event.text,
+                    user: true,
+                    token: None,
+                })),
+            )
+            .await?;
+        }
+    }
+    Ok(())
+}
+pub async fn reconcile_all(service: &Service) -> Result<(), ErrorRecord> {
+    if service.units.is_none() {
+        return Ok(());
+    }
+    for unit in units::snapshot(service)
+        .await?
+        .units
+        .iter()
+        .filter(|unit| unit.closed.is_none())
+    {
+        reconcile(service, unit).await?;
+    }
+    Ok(())
+}
+pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
+    if service.units.is_none() {
+        return Ok(());
+    }
+    for unit in units::snapshot(service)
+        .await?
+        .units
+        .iter()
+        .filter(|unit| unit.closed.is_none() && unit.phase == "live")
+    {
+        flush(service, unit).await?;
+    }
+    Ok(())
+}
+pub async fn flush(service: &Service, unit: &Unit) -> Result<(), ErrorRecord> {
+    let Some(context) = &service.units else {
+        return Ok(());
+    };
+    let Ok(_guard) = context.gate.try_lock() else {
+        return Ok(());
+    };
+    let unit = find_unit(service, &unit.id).await?;
+    reconcile(service, &unit).await?;
+    let (reason, projection) = match gate(service, &unit).await {
+        Ok(result) => result,
+        Err(_) => return Ok(()),
+    };
+    if !reason.is_empty() {
+        return Ok(());
+    }
+    let attempt = if let Some(attempt) =
+        make_intent(service, &unit, &projection, "terminal", None, None, vec![]).await?
+    {
+        attempt
+    } else {
+        let queue = queue(service, &unit.id).await?;
+        let Some(message) = queue
+            .messages
+            .iter()
+            .find(|message| message.status != "delivered")
+        else {
+            return Ok(());
+        };
+        if message.status != "pending" {
+            return Ok(());
+        }
+        let retained = match attachments::validate(&message.attachments, &service.host) {
+            Ok(retained) => retained,
+            Err(failure) => {
+                let failure = storage_error(failure);
+                request(
+                    service,
+                    Request::MessageError {
+                        unit: unit.id.clone(),
+                        id: message.id.clone(),
+                        code: failure.code,
+                    },
+                )
+                .await?;
+                return Ok(());
+            }
+        };
+        let snapshots =
+            attachments::snapshots(&context.launcher.paths, &message.attachments, retained)
+                .map_err(storage_error)?;
+        let native = adapter(service, &unit)?.attachment_text(&message.text, &snapshots);
+        let Some(attempt) = make_intent(
+            service,
+            &unit,
+            &projection,
+            if message.draft { "draft" } else { "terminal" },
+            Some(message.id.clone()),
+            Some(native),
+            snapshots,
+        )
+        .await?
+        else {
+            return Ok(());
+        };
+        attempt
+    };
+    let server = context.launcher.server.clone();
+    let saved = unit.clone();
+    let proof = attempt.clone();
+    let adapter = adapter(service, &unit)?;
+    let draft = queue(service, &unit.id)
+        .await?
+        .messages
+        .iter()
+        .any(|message| Some(&message.id) == attempt.message.as_ref() && message.draft);
+    let writer = service.writer.clone();
+    let _result=tokio::task::spawn_blocking(move ||->Result<(),ErrorRecord>{
+        let process=proof.process.managed().map_err(storage_error)?.process;
+        let owned=server.own(&proof.pane,&saved.name,&proof.fence.launch,process).map_err(|_|error("not_running","input identity changed"))?;
+        let check=||{
+            if proof.message.is_some() {
+                let storage::DbReply::Delivery(Reply::Decisions(decisions))=writer.submit_blocking(storage::DbRequest::Delivery(Request::Decisions)).map_err(|_|airship_engine::host::tmux::Error::GateClosed)? else {return Err(airship_engine::host::tmux::Error::GateClosed);};
+                if decisions.iter().any(|decision|decision.status=="answered"&&!decision.delivered&&matches!(&decision.input.asker,Asker::Unit{unit} if unit==&proof.fence.unit)) {return Err(airship_engine::host::tmux::Error::GateClosed);}
+            }
+            let frame=server.read().capture(&proof.pane,120,false)?;
+            let mut observed:Observation=serde_json::from_value(projection.data["observation"].clone()).map_err(|_|airship_engine::host::tmux::Error::GateClosed)?;
+            adapter.delivery_screen(&frame,&mut observed,now() as i64);
+            if delivery::ready(true,&saved.phase,true,&observed).is_empty(){Ok(())}else{Err(airship_engine::host::tmux::Error::GateClosed)}
+        };
+        server.send_literal(&owned,&proof.text,check).map_err(|_|error("not_submitted","input outcome unknown"))?;
+        if !draft {
+            std::thread::sleep(adapter.delivery_delay());
+            server.send_key(&owned,"Enter",||Ok(())).map_err(|_|error("not_submitted","submit outcome unknown"))?;
+        }
+        Ok(())
+    }).await;
+    if draft {
+        let (_, _, observed) = control_frame(service, &unit).await?;
+        if observed.draft == attempt.text {
+            request(
+                service,
+                Request::ConfirmDraft {
+                    attempt: attempt.id.clone(),
+                    fence: attempt.fence.clone(),
+                    text: observed.draft,
+                },
+            )
+            .await?;
+        }
+    }
+    Ok(())
+}
+
+async fn control_frame(
+    service: &Service,
+    unit: &Unit,
+) -> Result<(airship_engine::storage::LaunchRoot, String, Observation), ErrorRecord> {
+    let projection = observations::projection(service, unit).await?;
+    let mut observation: Observation =
+        serde_json::from_value(projection.data["observation"].clone())
+            .map_err(|_| error("busy", "observation unavailable"))?;
+    let root = units::snapshot(service)
+        .await?
+        .launches
+        .into_iter()
+        .find(|launch| launch.id == unit.launch_id)
+        .and_then(|launch| launch.root)
+        .ok_or_else(|| error("not_running", "launch root unavailable"))?;
+    let process = root.managed().map_err(storage_error)?.process;
+    let server = service
+        .units
+        .as_ref()
+        .ok_or_else(|| error("not_running", "unit context unavailable"))?
+        .launcher
+        .server
+        .clone();
+    let saved = unit.clone();
+    let frame = tokio::task::spawn_blocking(move || -> Result<String, ErrorRecord> {
+        let pane = server
+            .read()
+            .panes()
+            .map_err(|_| error("not_running", "pane unavailable"))?
+            .into_iter()
+            .find(|pane| {
+                Some(&pane.id) == saved.pane.as_ref()
+                    && pane.launch == saved.launch_id
+                    && pane.unit == saved.name
+                    && !pane.dead
+            })
+            .ok_or_else(|| error("not_running", "pane unavailable"))?;
+        if pane.pid != process.pid
+            || !NativeProcessInspector
+                .inspect(pane.pid)
+                .is_ok_and(|current| current.identity == process)
+        {
+            return Err(error("not_running", "runtime identity changed"));
+        }
+        server
+            .read()
+            .capture(&pane.id, 120, false)
+            .map_err(|_| error("not_running", "screen unavailable"))
+    })
+    .await
+    .map_err(|_| error("internal", "control observation failed"))??;
+    adapter(service, unit)?.delivery_screen(&frame, &mut observation, now() as i64);
+    Ok((root, frame, observation))
+}
+async fn run_control(
+    service: &Service,
+    operation: &str,
+    unit: &Unit,
+    kind: &str,
+    choice: Option<usize>,
+    fingerprint: &str,
+) -> Result<Value, ErrorRecord> {
+    use airship_engine::delivery::controls;
+    let context = service
+        .units
+        .as_ref()
+        .ok_or_else(|| error("not_running", "unit context unavailable"))?;
+    let _guard = context.gate.lock().await;
+    let unit = find_unit(service, &unit.id).await?;
+    let Reply::Result(prior) = request(
+        service,
+        Request::Control(controls::Request::Find {
+            unit: unit.id.clone(),
+            launch: unit.launch_id.clone(),
+            kind: kind.into(),
+            fingerprint: fingerprint.into(),
+            choice,
+        }),
+    )
+    .await?
+    else {
+        return Err(error("internal", "control lookup reply"));
+    };
+    if !prior.is_null() {
+        let prior: controls::Step = serde_json::from_value(prior)
+            .map_err(|_| error("internal", "invalid control receipt"))?;
+        if prior.confirmed && matches!(prior.key.as_str(), "Enter" | "Escape") {
+            return Ok(
+                json!({"unit":unit.name,"result":if kind=="dialog"{"chosen"}else{"interrupted"},"chose":choice,"cleared":true}),
+            );
+        }
+        return Err(error(
+            if kind == "dialog" {
+                "dialog_unconfirmed"
+            } else {
+                "interrupt_timeout"
+            },
+            "previous key delivery is uncertain; inspect Terminal",
+        ));
+    }
+    let adapter = adapter(service, &unit)?;
+    let mut last: Option<controls::Step> = None;
+    for _ in 0..32 {
+        let (root, frame, observation) = control_frame(service, &unit).await?;
+        if kind == "dialog" {
+            let Some(blocked) = observation.blocked.as_ref() else {
+                if let Some(step) = last.as_ref().filter(|step| step.key == "Enter") {
+                    request(
+                        service,
+                        Request::Control(controls::Request::Confirm {
+                            id: step.id.clone(),
+                            fence: step.fence.clone(),
+                        }),
+                    )
+                    .await?;
+                    return Ok(
+                        json!({"unit":unit.name,"result":"chosen","chose":choice,"cleared":true}),
+                    );
+                }
+                return Err(error(
+                    "dialog_closed",
+                    "dialog closed without matching submit evidence",
+                ));
+            };
+            if blocked.fingerprint != fingerprint {
+                return Err(error("dialog_changed", "dialog changed"));
+            }
+        } else if observation.blocked.is_some() {
+            return Err(error("dialog_open", "dialog open"));
+        } else if observation.turn_active == Some(false) && last.is_none() {
+            return Ok(json!({"unit":unit.name,"result":"not_working","cleared":true}));
+        }
+        let key = if kind == "dialog" {
+            adapter
+                .dialog_key(&frame, choice.unwrap_or(0))
+                .ok_or_else(|| error("dialog_unanswerable", "unsupported menu"))?
+        } else {
+            "Escape"
+        };
+        if let Some(previous) = &last {
+            if previous.key == "Enter"
+                || previous.key == "Escape"
+                || observation
+                    .blocked
+                    .as_ref()
+                    .and_then(|blocked| adapter.dialog_position(&frame, blocked.options.len()))
+                    != previous.position.and_then(|position| {
+                        if previous.key == "Down" {
+                            position.checked_add(1)
+                        } else {
+                            position.checked_sub(1)
+                        }
+                    })
+            {
+                return Err(error(
+                    if kind == "dialog" {
+                        "dialog_unconfirmed"
+                    } else {
+                        "interrupt_timeout"
+                    },
+                    "previous key unconfirmed; inspect Terminal",
+                ));
+            }
+            request(
+                service,
+                Request::Control(controls::Request::Confirm {
+                    id: previous.id.clone(),
+                    fence: previous.fence.clone(),
+                }),
+            )
+            .await?;
+        }
+        let projection = observations::projection(service, &unit).await?;
+        let step = controls::Step {
+            id: String::new(),
+            operation: operation.into(),
+            fence: projection.fence,
+            kind: kind.into(),
+            fingerprint: fingerprint.into(),
+            choice,
+            key: key.into(),
+            position: observation
+                .blocked
+                .as_ref()
+                .and_then(|blocked| adapter.dialog_position(&frame, blocked.options.len())),
+            process: root,
+            pane: unit
+                .pane
+                .clone()
+                .ok_or_else(|| error("not_running", "pane unavailable"))?,
+            confirmed: false,
+            created_at: now(),
+        };
+        let Reply::Result(saved) = request(
+            service,
+            Request::Control(controls::Request::Intent(Box::new(step))),
+        )
+        .await?
+        else {
+            return Err(error("internal", "key intent reply"));
+        };
+        let step: controls::Step =
+            serde_json::from_value(saved).map_err(|_| error("internal", "invalid key intent"))?;
+        let server = context.launcher.server.clone();
+        let saved = step.clone();
+        let name = unit.name.clone();
+        let expected = fingerprint.to_owned();
+        let kind = kind.to_owned();
+        let _outcome = tokio::task::spawn_blocking(move || -> Result<(), ErrorRecord> {
+            let owned = server
+                .own(
+                    &saved.pane,
+                    &name,
+                    &saved.fence.launch,
+                    saved.process.managed().map_err(storage_error)?.process,
+                )
+                .map_err(|_| error("not_running", "key identity changed"))?;
+            server
+                .send_key(&owned, &saved.key, || {
+                    let frame = server.read().capture(&saved.pane, 120, false)?;
+                    let mut observed = observation.clone();
+                    adapter.delivery_screen(&frame, &mut observed, now() as i64);
+                    if kind == "dialog"
+                        && (observed
+                            .blocked
+                            .as_ref()
+                            .is_none_or(|blocked| blocked.fingerprint != expected)
+                            || adapter.dialog_key(&frame, saved.choice.unwrap_or(0))
+                                != Some(saved.key.as_str()))
+                    {
+                        return Err(airship_engine::host::tmux::Error::GateClosed);
+                    }
+                    Ok(())
+                })
+                .map_err(|_| error("dialog_unconfirmed", "key outcome unknown"))
+        })
+        .await;
+        if step.key == "Enter" || step.key == "Escape" {
+            let until = tokio::time::Instant::now()
+                + Duration::from_secs(if step.key == "Enter" { 3 } else { 4 });
+            while tokio::time::Instant::now() < until {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                let (_, observed_frame, observed) = control_frame(service, &unit).await?;
+                let closed = if step.kind == "dialog" {
+                    observed.blocked.is_none()
+                } else {
+                    observed.turn_active == Some(false)
+                        || adapter.interrupt_complete(&observed_frame)
+                };
+                if closed {
+                    request(
+                        service,
+                        Request::Control(controls::Request::Confirm {
+                            id: step.id.clone(),
+                            fence: step.fence.clone(),
+                        }),
+                    )
+                    .await?;
+                    return Ok(
+                        json!({"unit":unit.name,"result":if step.kind=="dialog"{"chosen"}else{"interrupted"},"chose":choice,"cleared":true}),
+                    );
+                }
+            }
+            return Err(error(
+                if step.kind == "dialog" {
+                    "dialog_unconfirmed"
+                } else {
+                    "interrupt_timeout"
+                },
+                "key outcome unknown; inspect Terminal",
+            ));
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        last = Some(step);
+    }
+    Err(error(
+        "dialog_unconfirmed",
+        "navigation bound reached; inspect Terminal",
+    ))
+}

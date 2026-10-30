@@ -194,7 +194,7 @@ pub async fn hook(
             "ended" => "stopped",
             _ => "idle",
         };
-        projection.data["observation"] = json!({"activity":activity,"reason":"","session_id":session,"since":now(),"turn_active":activity=="working","transcript":projection.data["transcript"],"ctx_tokens":projection.data["ctx_tokens"],"last_message":projection.data["last_message"],"blocked":null});
+        projection.data["observation"] = json!({"activity":activity,"reason":"","session_id":session,"since":now(),"turn_active":activity=="working","transcript":projection.data["transcript"],"ctx_tokens":projection.data["ctx_tokens"],"last_message":projection.data["last_message"],"blocked":null,"draft":""});
     }
     caller
         .revalidate(
@@ -213,7 +213,26 @@ pub async fn hook(
     )
     .await
     .map_err(storage_error)?;
-    Ok((Value::Null, None))
+    let response = delivery::hook(service, unit, event, payload).await?;
+    if !response.is_null() {
+        let mut projection = self::projection(service, unit).await?;
+        projection.data["state"] = json!("working");
+        projection.data["complete"] = json!(false);
+        projection.data["observation"]["activity"] = json!("working");
+        projection.data["observation"]["turn_active"] = json!(true);
+        observations::request(
+            &service.writer,
+            Request::Commit {
+                projection: Box::new(projection),
+                events: vec![],
+                retain: None,
+                reset: false,
+            },
+        )
+        .await
+        .map_err(storage_error)?;
+    }
+    Ok((response, None))
 }
 
 pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
@@ -552,6 +571,14 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
 pub async fn public_unit(service: &Service, unit: &Unit) -> Result<Value, ErrorRecord> {
     let projection = projection(service, unit).await?;
     let mut value = observations::public_unit(unit, Some(&projection));
+    value["queue"] = delivery::public_queue(service, unit).await?;
+    if let Some(adapter) = service
+        .units
+        .as_ref()
+        .and_then(|context| context.read_adapters.get(&unit.spec.runtime))
+    {
+        value["attachment_support"] = adapter.attachment_support();
+    }
     if let Some(pending) = policy::pending(service, &unit.id).await? {
         if !pending.applied {
             value["pending"] = json!({"model":pending.spec.model,"effort":pending.spec.effort,"apply":pending.apply});

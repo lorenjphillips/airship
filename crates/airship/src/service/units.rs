@@ -1390,6 +1390,7 @@ pub(super) async fn receipt(service: &Service, id: String) -> Result<Receipt, Er
         shutdown: false,
         job: None,
         policy: None,
+        delivery: None,
     })
 }
 

@@ -1,0 +1,145 @@
+use super::*;
+use crate::{
+    operations::random_hex,
+    storage::{db as integer, unsigned},
+};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use serde_json::json;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Step {
+    pub id: String,
+    pub operation: String,
+    pub fence: Fence,
+    pub kind: String,
+    pub fingerprint: String,
+    pub choice: Option<usize>,
+    pub key: String,
+    pub position: Option<usize>,
+    pub process: storage::LaunchRoot,
+    pub pane: String,
+    pub confirmed: bool,
+    pub created_at: u64,
+}
+pub enum Request {
+    Find {
+        unit: String,
+        launch: String,
+        kind: String,
+        fingerprint: String,
+        choice: Option<usize>,
+    },
+    Intent(Box<Step>),
+    Confirm {
+        id: String,
+        fence: Fence,
+    },
+}
+impl Request {
+    pub(crate) fn bytes(&self) -> Result<usize> {
+        Ok(match self {
+            Self::Intent(step) => serde_json::to_vec(step)?.len(),
+            _ => 4096,
+        })
+    }
+}
+pub(super) fn apply(db: &mut Connection, request: Request, now: u64) -> Result<Reply> {
+    match request {
+        Request::Find {
+            unit,
+            launch,
+            kind,
+            fingerprint,
+            choice,
+        } => {
+            let payload:Option<String>=db.query_row("SELECT payload FROM delivery_controls WHERE unit=?1 AND launch=?2 AND kind=?3 AND fingerprint=?4 AND choice IS ?5 ORDER BY rowid DESC LIMIT 1",params![unit,launch,kind,fingerprint,choice.map(|choice|integer(choice as u64)).transpose()?],|row|row.get(0)).optional()?;
+            Ok(Reply::Result(
+                payload
+                    .map(|payload| serde_json::from_str(&payload))
+                    .transpose()?
+                    .unwrap_or(Value::Null),
+            ))
+        }
+        Request::Intent(mut step) => {
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let fence = &step.fence;
+            let valid:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM units WHERE id=?1 AND launch_id=?2 AND session_id=?3 AND revision=?4 AND closed IS NULL AND phase='live')",params![fence.unit,fence.launch,fence.session,integer(fence.unit_revision)?],|row|row.get(0))?;
+            let authorized:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM operations o JOIN delivery_jobs j ON j.operation=o.id JOIN meta m ON m.singleton=1 WHERE o.id=?1 AND j.armed=1 AND o.policy_revision=m.policy_revision)",[&step.operation],|row|row.get(0))?;
+            if !valid
+                || !authorized
+                || step.process.unit_id != fence.unit
+                || step.process.launch_id != fence.launch
+                || !matches!(step.key.as_str(), "Enter" | "Escape" | "Up" | "Down")
+            {
+                return Err(Error::RevisionChanged);
+            }
+            let count: u64 = tx.query_row(
+                "SELECT count(*) FROM delivery_controls WHERE unit=?1 AND confirmed=0",
+                [&fence.unit],
+                |row| unsigned(row, 0),
+            )?;
+            if count >= 200 {
+                return Err(Error::StoreBusy);
+            }
+            step.id = format!("k-{}", random_hex(16)?);
+            step.created_at = now;
+            step.confirmed = false;
+            tx.execute(
+                "INSERT INTO delivery_controls VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,0)",
+                params![
+                    step.id,
+                    step.operation,
+                    fence.unit,
+                    fence.launch,
+                    fence.session,
+                    step.kind,
+                    step.fingerprint,
+                    step.choice
+                        .map(|choice| integer(choice as u64))
+                        .transpose()?,
+                    serde_json::to_string(&step)?
+                ],
+            )?;
+            tx.execute("INSERT INTO delivery_input_tokens VALUES(?1,?2) ON CONFLICT(unit) DO UPDATE SET token=excluded.token",params![fence.unit,step.id])?;
+            tx.execute("UPDATE operations SET phase='delivery_unknown',outcome='unknown',revision=revision+1,updated_at=?1 WHERE id=?2",params![integer(now)?,step.operation])?;
+            super::store::event(&tx, "delivery.key_intent", &step.id, 1, now)?;
+            tx.commit()?;
+            Ok(Reply::Result(serde_json::to_value(step)?))
+        }
+        Request::Confirm { id, fence } => {
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let payload: Option<String> = tx
+                .query_row(
+                    "SELECT payload FROM delivery_controls WHERE id=?1",
+                    [&id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let Some(payload) = payload else {
+                return Ok(Reply::Updated(false));
+            };
+            let mut step: Step = serde_json::from_str(&payload)?;
+            let valid:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM units WHERE id=?1 AND launch_id=?2 AND session_id=?3 AND closed IS NULL)",params![fence.unit,fence.launch,fence.session],|row|row.get(0))?;
+            if !valid
+                || step.fence.unit != fence.unit
+                || step.fence.launch != fence.launch
+                || step.fence.session != fence.session
+                || step.confirmed
+            {
+                return Ok(Reply::Updated(false));
+            }
+            step.confirmed = true;
+            tx.execute(
+                "UPDATE delivery_controls SET payload=?1,confirmed=1 WHERE id=?2",
+                params![serde_json::to_string(&step)?, id],
+            )?;
+            let result = json!({"unit":fence.unit,"result":if step.kind=="dialog"{"chosen"}else{"interrupted"},"chose":step.choice,"cleared":true});
+            if matches!(step.key.as_str(), "Enter" | "Escape") {
+                tx.execute("UPDATE operations SET phase='succeeded',outcome='confirmed',result=?1,revision=revision+1,updated_at=?2 WHERE id=?3",params![result.to_string(),integer(now)?,step.operation])?;
+            }
+            super::store::event(&tx, "delivery.key_confirmed", &id, 2, now)?;
+            tx.commit()?;
+            Ok(Reply::Updated(true))
+        }
+    }
+}

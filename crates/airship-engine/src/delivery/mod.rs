@@ -1,0 +1,270 @@
+pub mod attachments;
+pub mod controls;
+pub(crate) mod store;
+pub use store::decision_public;
+
+use crate::{
+    decisions::Decision,
+    observations::Fence,
+    operations::{Authorization, RequestKey},
+    storage::{self, Error, Result},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+pub fn forbid_forgery(text: &str) -> Result<()> {
+    if text.match_indices('[').any(|(index, _)| {
+        let tail = text[index + 1..].trim_start();
+        tail.get(..6)
+            .is_some_and(|word| word.eq_ignore_ascii_case("answer"))
+            && tail[6..]
+                .chars()
+                .next()
+                .is_none_or(|next| !next.is_alphanumeric() && next != '_')
+    }) {
+        return Err(Error::AnswerForgery);
+    }
+    Ok(())
+}
+
+pub fn ready(
+    running: bool,
+    phase: &str,
+    complete: bool,
+    observation: &crate::runtimes::Observation,
+) -> &'static str {
+    if !running {
+        "not_running"
+    } else if phase == "moving" {
+        "unit_moving"
+    } else if phase == "refreshing" {
+        "refreshing"
+    } else if observation.blocked.is_some() {
+        "dialog_open"
+    } else if observation.activity == "starting" {
+        "starting"
+    } else if !complete || observation.turn_active != Some(false) {
+        "busy"
+    } else if !observation.draft.is_empty() {
+        "draft_in_input"
+    } else {
+        ""
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Message {
+    pub id: String,
+    pub text: String,
+    pub attachments: Vec<attachments::Attachment>,
+    pub status: String,
+    #[serde(rename = "created", alias = "created_at")]
+    pub created_at: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivered_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    pub operation: String,
+    pub draft: bool,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Queue {
+    pub unit: String,
+    pub revision: u64,
+    pub messages: Vec<Message>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum Action {
+    Send {
+        unit: String,
+        text: String,
+        attachments: Vec<attachments::Attachment>,
+        draft: bool,
+    },
+    Edit {
+        unit: String,
+        revision: u64,
+        id: String,
+        text: String,
+    },
+    Cancel {
+        unit: String,
+        revision: u64,
+        id: String,
+    },
+    Reorder {
+        unit: String,
+        revision: u64,
+        ids: Vec<String>,
+    },
+    Answer {
+        id: String,
+        text: Option<String>,
+        accept: bool,
+        choose: Option<usize>,
+    },
+    Resolve {
+        id: String,
+    },
+    AnswerBatch {
+        ids: Vec<String>,
+        asker: Option<String>,
+    },
+    Control {
+        unit: String,
+        launch: String,
+        session: Option<String>,
+        kind: String,
+        choice: Option<usize>,
+        fingerprint: Option<String>,
+    },
+}
+#[derive(Clone, Debug)]
+pub struct Mutation {
+    pub authorization: Authorization,
+    pub generation: String,
+    pub key: RequestKey,
+    pub action: Action,
+    pub dry_run: bool,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Source {
+    pub path: String,
+    pub device: u64,
+    pub inode: u64,
+    pub offset: u64,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Attempt {
+    pub id: String,
+    pub fence: Fence,
+    pub channel: String,
+    pub text: String,
+    pub created_at: u64,
+    pub runtime: String,
+    pub pane: String,
+    pub socket: String,
+    pub process: crate::storage::LaunchRoot,
+    pub source: Option<Source>,
+    pub baseline: Vec<String>,
+    pub decisions: Vec<String>,
+    pub message: Option<String>,
+    pub attachments: Vec<attachments::Attachment>,
+    pub original: String,
+    pub confirmed: bool,
+}
+#[derive(Clone, Debug)]
+pub struct Intent {
+    pub fence: Fence,
+    pub channel: String,
+    pub source: Option<Source>,
+    pub process: crate::storage::LaunchRoot,
+    pub pane: String,
+    pub socket: String,
+    pub runtime: String,
+    pub message: Option<String>,
+    pub native_text: Option<String>,
+    pub attachments: Vec<attachments::Attachment>,
+}
+#[derive(Clone, Debug)]
+pub struct Evidence {
+    pub attempt: String,
+    pub unit: String,
+    pub launch: String,
+    pub session: String,
+    pub source: Option<Source>,
+    pub native_id: String,
+    pub ts: f64,
+    pub text: String,
+    pub user: bool,
+    pub token: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct NativeReceipt {
+    pub attempt: Attempt,
+    pub native_id: String,
+    pub ts: f64,
+}
+
+pub enum Request {
+    Control(controls::Request),
+    Mutate(Box<Mutation>),
+    Queue(String),
+    Decisions,
+    Arm(String),
+    Job(String),
+    Intent(Box<Intent>),
+    Confirm(Box<Evidence>),
+    Supersede {
+        fence: Fence,
+    },
+    ConfirmDraft {
+        attempt: String,
+        fence: Fence,
+        text: String,
+    },
+    Attempts(String),
+    Receipts {
+        unit: String,
+        session: String,
+    },
+    Poll(String),
+    MessageError {
+        unit: String,
+        id: String,
+        code: String,
+    },
+}
+#[derive(Clone, Debug)]
+pub enum Reply {
+    Accepted {
+        operation: String,
+        result: Value,
+        seq: u64,
+    },
+    Queue(Queue),
+    Decisions(Vec<Decision>),
+    Attempt(Option<Box<Attempt>>),
+    Attempts(Vec<Attempt>),
+    Receipts(Vec<NativeReceipt>),
+    Result(Value),
+    Updated(bool),
+}
+impl Request {
+    pub(crate) fn changes_state(&self) -> bool {
+        match self {
+            Self::Queue(_)
+            | Self::Decisions
+            | Self::Job(_)
+            | Self::Attempts(_)
+            | Self::Receipts { .. } => false,
+            Self::Mutate(mutation) => !mutation.dry_run,
+            _ => true,
+        }
+    }
+    pub(crate) fn bytes(&self) -> Result<usize> {
+        let bytes = match self {
+            Self::Control(request) => request.bytes()?,
+            Self::Mutate(mutation) => serde_json::to_vec(&mutation.action)?.len() + 4096,
+            Self::Intent(intent) => {
+                serde_json::to_vec(&(&intent.native_text, &intent.attachments))?.len() + 4096
+            }
+            Self::Confirm(evidence) => evidence.text.len() + evidence.native_id.len() + 4096,
+            _ => 4096,
+        };
+        if bytes > 4 * 1024 * 1024 {
+            return Err(Error::StoreBusy);
+        }
+        Ok(bytes)
+    }
+}
+pub async fn request(writer: &storage::Writer, request: Request) -> Result<Reply> {
+    match writer.submit(storage::DbRequest::Delivery(request)).await? {
+        storage::DbReply::Delivery(reply) => Ok(reply),
+        _ => Err(Error::InvalidRequest("delivery reply")),
+    }
+}

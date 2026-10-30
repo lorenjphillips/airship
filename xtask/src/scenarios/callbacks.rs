@@ -28,9 +28,12 @@ pub(super) fn prepare(root: &Path, home: &Path, executable: &Path) -> io::Result
     fs::write(
         directory.join("guarded.sh"),
         format!(
-            "#!/bin/sh\nprintf started > {}\n\"$AIRSHIP_BIN\" ask --question Synthetic --rec Continue --json > {}\nprintf '%s' '{{\"api\":1,\"ok\":true,\"result\":{{\"refuse\":{{\"code\":\"fixture_refusal\",\"message\":\"probe complete\"}}}}}}'\n",
+            "#!/bin/sh\nprintf started > {}\n\"$AIRSHIP_BIN\" ask --question Synthetic --rec Continue --json > {}\n{} delivery-scenario --callback {} \"$AIRSHIP_BIN\" > {} || exit 125\nprintf '%s' '{{\"api\":1,\"ok\":true,\"result\":{{\"refuse\":{{\"code\":\"fixture_refusal\",\"message\":\"probe complete\"}}}}}}'\n",
             quote(&root.join("forbidden-resolver")),
-            quote(&root.join("forbidden-decision"))
+            quote(&root.join("forbidden-decision")),
+            quote(executable),
+            quote(root),
+            quote(&root.join("delivery-helper.stdout"))
         ),
     )?;
     fs::write(

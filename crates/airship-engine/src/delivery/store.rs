@@ -1,0 +1,1415 @@
+use super::*;
+use crate::operations::{InspectionScope, hash, random_hex};
+use crate::storage::{db as integer, unsigned};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use serde_json::json;
+use std::time::Instant;
+
+pub const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS delivery_controls(id TEXT PRIMARY KEY,operation TEXT NOT NULL REFERENCES operations(id),unit TEXT NOT NULL REFERENCES units(id),launch TEXT NOT NULL,session TEXT NOT NULL,kind TEXT NOT NULL,fingerprint TEXT NOT NULL,choice INTEGER,payload TEXT NOT NULL,confirmed INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS delivery_input_tokens(unit TEXT PRIMARY KEY REFERENCES units(id),token TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS delivery_queues(unit TEXT PRIMARY KEY REFERENCES units(id),revision INTEGER NOT NULL,payload TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS delivery_jobs(operation TEXT PRIMARY KEY REFERENCES operations(id),action TEXT NOT NULL,armed INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS delivery_attempts(id TEXT PRIMARY KEY,unit TEXT NOT NULL REFERENCES units(id),launch TEXT NOT NULL REFERENCES unit_launches(id),payload TEXT NOT NULL,confirmed INTEGER NOT NULL DEFAULT 0,created_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS delivery_attempt_unit ON delivery_attempts(unit,created_at,id);
+CREATE TABLE IF NOT EXISTS delivery_links(decision TEXT PRIMARY KEY REFERENCES decisions(id),attempt TEXT NOT NULL REFERENCES delivery_attempts(id));
+CREATE TABLE IF NOT EXISTS delivery_receipts(attempt TEXT PRIMARY KEY REFERENCES delivery_attempts(id),unit TEXT NOT NULL,session TEXT NOT NULL,payload TEXT NOT NULL,created_at INTEGER NOT NULL);
+";
+
+fn code(code: &'static str) -> Error {
+    Error::DeliveryCode(code)
+}
+pub(super) fn event(
+    tx: &Transaction<'_>,
+    kind: &str,
+    id: &str,
+    revision: u64,
+    now: u64,
+) -> Result<()> {
+    tx.execute("INSERT INTO events(transaction_id,kind,entity_id,revision,visibility,payload,created_at) VALUES(?1,?2,?3,?4,'public','{}',?5)",params![random_hex(16)?,kind,id,integer(revision)?,integer(now)?])?;
+    tx.execute(
+        "UPDATE meta SET clock_floor=max(clock_floor,?1) WHERE singleton=1",
+        [integer(now)?],
+    )?;
+    Ok(())
+}
+fn decisions(db: &Connection) -> Result<Vec<Decision>> {
+    storage::read_decisions(db, Instant::now(), 8 * 1024 * 1024)
+}
+fn decision(db: &Connection, id: &str) -> Result<Decision> {
+    decisions(db)?
+        .into_iter()
+        .find(|decision| decision.id == id)
+        .ok_or_else(|| code("decision_not_found"))
+}
+fn queue(db: &Connection, unit: &str) -> Result<Queue> {
+    let payload: Option<String> = db
+        .query_row(
+            "SELECT payload FROM delivery_queues WHERE unit=?1",
+            [unit],
+            |row| row.get(0),
+        )
+        .optional()?;
+    payload
+        .map(|text| serde_json::from_str(&text).map_err(Error::from))
+        .unwrap_or_else(|| {
+            Ok(Queue {
+                unit: unit.into(),
+                revision: 0,
+                messages: vec![],
+            })
+        })
+}
+fn save_queue(tx: &Transaction<'_>, queue: &mut Queue, now: u64) -> Result<()> {
+    queue.revision = queue.revision.checked_add(1).ok_or(Error::StoreBusy)?;
+    let delivered: Vec<String> = queue
+        .messages
+        .iter()
+        .rev()
+        .filter(|message| message.status == "delivered")
+        .skip(20)
+        .map(|message| message.id.clone())
+        .collect();
+    queue
+        .messages
+        .retain(|message| !delivered.contains(&message.id));
+    tx.execute("INSERT INTO delivery_queues VALUES(?1,?2,?3) ON CONFLICT(unit) DO UPDATE SET revision=excluded.revision,payload=excluded.payload",params![queue.unit,integer(queue.revision)?,serde_json::to_string(queue)?])?;
+    event(tx, "queue.changed", &queue.unit, queue.revision, now)
+}
+fn attempts(db: &Connection, unit: &str) -> Result<Vec<Attempt>> {
+    let mut statement = db.prepare("SELECT payload FROM delivery_attempts WHERE unit=?1 AND confirmed=0 ORDER BY rowid LIMIT 201")?;
+    let mut result = Vec::new();
+    let mut bytes = 0;
+    for row in statement.query_map([unit], |row| row.get::<_, String>(0))? {
+        let payload = row?;
+        bytes += payload.len();
+        if bytes > 4 * 1024 * 1024 || result.len() >= 200 {
+            return Err(Error::StoreBusy);
+        }
+        result.push(serde_json::from_str(&payload)?);
+    }
+    Ok(result)
+}
+fn require_unit(db: &Connection, unit: &str) -> Result<()> {
+    let exists: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM units WHERE id=?1 AND closed IS NULL)",
+        [unit],
+        |row| row.get(0),
+    )?;
+    if !exists {
+        return Err(code("unit_not_found"));
+    }
+    Ok(())
+}
+fn pending(db: &Connection, unit: &str) -> Result<Vec<Decision>> {
+    let mut result = Vec::new();
+    for decision in decisions(db)? {
+        if decision.status != "answered"
+            || decision.delivered
+            || !matches!(&decision.input.asker,crate::decisions::Asker::Unit{unit:asker} if asker==unit)
+        {
+            continue;
+        }
+        let armed: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM delivery_jobs j JOIN operations o ON o.id=j.operation JOIN meta m ON m.singleton=1 WHERE ((json_extract(j.action,'$.action')='answer' AND json_extract(j.action,'$.id')=?1) OR EXISTS(SELECT 1 FROM json_each(o.result,'$.answered') a WHERE json_extract(a.value,'$.decision.id')=?1)) AND armed=1 AND o.policy_revision=m.policy_revision)",[&decision.id],|row|row.get(0))?;
+        if armed {
+            result.push(decision);
+        }
+    }
+    let mut ordered = Vec::new();
+    for decision in result {
+        let order:u64=db.query_row("SELECT coalesce(max(seq),0) FROM events WHERE kind='decision.answered' AND entity_id=?1",[&decision.id],|row|unsigned(row,0))?;
+        ordered.push((order, decision));
+    }
+    ordered.sort_by_key(|(order, _)| *order);
+    let result = ordered.into_iter().map(|(_, decision)| decision).collect();
+    Ok(result)
+}
+fn operator(authorization: &Authorization) -> Result<()> {
+    if !matches!(authorization.inspect, InspectionScope::Operator) {
+        return Err(Error::Refused);
+    }
+    Ok(())
+}
+fn mutation(db: &mut Connection, mutation: Mutation, now: u64) -> Result<Reply> {
+    let Mutation {
+        authorization,
+        generation,
+        key,
+        action,
+        dry_run,
+    } = mutation;
+    let canonical = serde_json::to_vec(&(1u8, &action))?;
+    let digest = hash(&canonical);
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let (current, policy, floor): (String, u64, u64) = tx.query_row(
+        "SELECT generation,policy_revision,clock_floor FROM meta WHERE singleton=1",
+        [],
+        |row| Ok((row.get(0)?, unsigned(row, 1)?, unsigned(row, 2)?)),
+    )?;
+    let now = now.max(floor);
+    if generation != current {
+        return Err(Error::IdempotencyConflict("generation"));
+    }
+    let previous: Option<(String,String,String,String)> = tx.query_row("SELECT id,principal_key,payload_hash,result FROM operations WHERE generation=?1 AND request_key=?2",params![generation,key.random],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?))).optional()?;
+    if let Some((operation, principal, saved, result)) = previous {
+        if principal != authorization.principal_key || saved != digest {
+            return Err(Error::IdempotencyConflict("payload"));
+        }
+        return Ok(Reply::Accepted {
+            operation,
+            result: serde_json::from_str(&result)?,
+            seq: tx.query_row("SELECT coalesce(max(seq),0) FROM events", [], |row| {
+                unsigned(row, 0)
+            })?,
+        });
+    }
+    key.validate(now)?;
+    if authorization.policy_revision != policy {
+        return Err(Error::RevisionChanged);
+    }
+    let (count,running):(u64,u64)=tx.query_row("SELECT count(*),coalesce(sum(phase NOT IN ('succeeded','failed','cancelled') OR outcome='unknown'),0) FROM operations WHERE generation=?1",[&generation],|row|Ok((unsigned(row,0)?,unsigned(row,1)?)))?;
+    if count >= 180000 || running >= 1024 {
+        return Err(Error::StoreBusy);
+    }
+    let operation = format!("op-{}", random_hex(16)?);
+    let mut kind = "queue";
+    let result = match &action {
+        Action::Send {
+            unit,
+            text,
+            attachments,
+            draft,
+        } => {
+            kind = "send";
+            require_unit(&tx, unit)?;
+            forbid_forgery(text)?;
+            if text.trim().is_empty() && attachments.is_empty() {
+                return Err(Error::InvalidRequest("empty message"));
+            }
+            attachments::validate_descriptors(attachments)?;
+            let mut queue = queue(&tx, unit)?;
+            if queue
+                .messages
+                .iter()
+                .filter(|message| message.status != "delivered")
+                .count()
+                >= 20
+            {
+                return Err(code("outbox_full"));
+            }
+            let id = format!("m-{}", random_hex(12)?);
+            queue.messages.push(Message {
+                id: id.clone(),
+                text: text.clone(),
+                attachments: attachments.clone(),
+                status: "pending".into(),
+                created_at: now,
+                error: None,
+                delivered_at: None,
+                session_id: None,
+                operation: operation.clone(),
+                draft: *draft,
+            });
+            save_queue(&tx, &mut queue, now)?;
+            json!({"unit":unit,"result":"queued","message_id":id,"status":"pending","revision":queue.revision,"attachments":attachments})
+        }
+        Action::Edit { unit, revision, .. }
+        | Action::Cancel { unit, revision, .. }
+        | Action::Reorder { unit, revision, .. } => {
+            require_unit(&tx, unit)?;
+            let mut queue = queue(&tx, unit)?;
+            if queue.revision != *revision {
+                return Err(code("queue_changed"));
+            }
+            match &action {
+                Action::Edit { id, text, .. } => {
+                    forbid_forgery(text)?;
+                    let message = queue
+                        .messages
+                        .iter_mut()
+                        .find(|message| message.id == *id)
+                        .ok_or_else(|| code("queue_message_not_found"))?;
+                    if message.status != "pending" {
+                        return Err(code("queue_delivering"));
+                    }
+                    if text.trim().is_empty() && message.attachments.is_empty() {
+                        return Err(Error::InvalidRequest("empty message"));
+                    }
+                    message.text = text.clone();
+                }
+                Action::Cancel { id, .. } => {
+                    let message = queue
+                        .messages
+                        .iter()
+                        .find(|message| message.id == *id)
+                        .ok_or_else(|| code("queue_message_not_found"))?;
+                    if message.status != "pending" {
+                        return Err(code("queue_delivering"));
+                    }
+                    queue.messages.retain(|message| message.id != *id);
+                }
+                Action::Reorder { ids, .. } => {
+                    if queue.messages.iter().any(|message| {
+                        matches!(message.status.as_str(), "delivering" | "delivery_unknown")
+                    }) {
+                        return Err(code("queue_delivering"));
+                    }
+                    let pending: Vec<_> = queue
+                        .messages
+                        .iter()
+                        .filter(|message| message.status == "pending")
+                        .map(|message| message.id.clone())
+                        .collect();
+                    let unique: std::collections::BTreeSet<_> = ids.iter().collect();
+                    if ids.len() != pending.len()
+                        || unique.len() != ids.len()
+                        || ids.iter().any(|id| !pending.contains(id))
+                    {
+                        return Err(code("queue_changed"));
+                    }
+                    queue.messages.sort_by_key(|message| {
+                        ids.iter()
+                            .position(|id| id == &message.id)
+                            .map_or(0, |index| index + 1)
+                    });
+                }
+                _ => return Err(Error::InvalidRequest("queue action")),
+            }
+            save_queue(&tx, &mut queue, now)?;
+            serde_json::to_value(queue)?
+        }
+        Action::Answer {
+            id,
+            text,
+            accept,
+            choose,
+        } => {
+            kind = "answer";
+            operator(&authorization)?;
+            let saved = decision(&tx, id)?;
+            match saved.status.as_str() {
+                "delivery_unknown" => return Err(code("decision_delivery_unknown")),
+                "moving" => return Err(code("decision_moving")),
+                "open" => {}
+                _ => return Err(code("already_answered")),
+            }
+            if usize::from(text.is_some()) + usize::from(*accept) + usize::from(choose.is_some())
+                != 1
+            {
+                return Err(Error::InvalidRequest("answer selection"));
+            }
+            let answer = if let Some(text) = text {
+                text.trim_end().to_owned()
+            } else if *accept {
+                saved.input.recommendation.clone()
+            } else {
+                saved
+                    .input
+                    .options
+                    .get(
+                        choose
+                            .and_then(|index| index.checked_sub(1))
+                            .ok_or(Error::InvalidRequest("choice"))?,
+                    )
+                    .cloned()
+                    .ok_or(Error::InvalidRequest("choice"))?
+            };
+            if answer.len() > 1024 * 1024 {
+                return Err(Error::FieldTooLong("answer"));
+            }
+            tx.execute("UPDATE decisions SET status='answered',answer=?1,answered_at=?2,answered_by='operator',updated_at=?2,revision=revision+1 WHERE id=?3",params![answer,integer(now)?,id])?;
+            event(&tx, "decision.answered", id, saved.revision + 1, now)?;
+            json!({"decision":decision_public(&decision(&tx,id)?,now,None),"delivery":if saved.delivery=="poll" {"poll"} else {"queued"}})
+        }
+        Action::AnswerBatch { ids, asker } => {
+            kind = "answer";
+            operator(&authorization)?;
+            let mut answered = Vec::new();
+            let mut skipped = Vec::new();
+            for saved in decisions(&tx)? {
+                let key = match &saved.input.asker {
+                    crate::decisions::Asker::Unit { unit } => unit.as_str(),
+                    crate::decisions::Asker::External { label, .. } => label.as_str(),
+                    crate::decisions::Asker::Core => "core",
+                };
+                if (!ids.is_empty() && !ids.contains(&saved.id))
+                    || asker.as_ref().is_some_and(|asker| asker != key)
+                {
+                    continue;
+                }
+                if saved.status != "open" {
+                    skipped.push(json!({"id":saved.id,"reason":saved.status}));
+                    continue;
+                }
+                tx.execute("UPDATE decisions SET status='answered',answer=recommendation,answered_at=?1,answered_by='operator',updated_at=?1,revision=revision+1 WHERE id=?2",params![integer(now)?,saved.id])?;
+                event(&tx, "decision.answered", &saved.id, saved.revision + 1, now)?;
+                answered.push(json!({"decision":decision_public(&decision(&tx,&saved.id)?,now,None),"delivery":if saved.delivery=="poll"{"poll"}else{"queued"}}));
+            }
+            json!({"answered":answered,"skipped":skipped})
+        }
+        Action::Control {
+            unit,
+            kind: control,
+            choice,
+            fingerprint,
+            launch,
+            session,
+        } => {
+            let valid:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM units WHERE id=?1 AND launch_id=?2 AND session_id IS ?3 AND closed IS NULL)",params![unit,launch,session],|row|row.get(0))?;
+            if !valid {
+                return Err(Error::RevisionChanged);
+            }
+            kind = if control == "dialog" {
+                "dialog"
+            } else {
+                "interrupt"
+            };
+            if control == "dialog" {
+                operator(&authorization)?;
+            }
+            require_unit(&tx, unit)?;
+            json!({"unit":unit,"result":"accepted","control":control,"choice":choice,"fingerprint":fingerprint})
+        }
+        Action::Resolve { id } => {
+            kind = "decisions.resolve";
+            operator(&authorization)?;
+            let saved = decision(&tx, id)?;
+            if saved.status != "delivery_unknown" && saved.status != "resolved" {
+                return Err(code("decision_not_unknown"));
+            }
+            if saved.status != "resolved" {
+                tx.execute("UPDATE decisions SET status='resolved',revision=revision+1,updated_at=?1 WHERE id=?2",params![integer(now)?,id])?;
+                event(&tx, "decision.resolved", id, saved.revision + 1, now)?;
+            }
+            json!({"decision":decision_public(&decision(&tx,id)?,now,None)})
+        }
+    };
+    if dry_run {
+        return Ok(Reply::Result(
+            json!({"dry_run":true,"validated":true,"plan":result}),
+        ));
+    }
+    tx.execute("INSERT INTO operations(generation,id,request_key,issued_at,principal_key,payload_hash,payload,kind,phase,outcome,revision,result,created_at,updated_at,policy_revision) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,'succeeded','confirmed',1,?9,?10,?10,?11)",params![generation,operation,key.random,integer(key.issued_at)?,authorization.principal_key,digest,canonical,kind,result.to_string(),integer(now)?,integer(policy)?])?;
+    tx.execute(
+        "INSERT INTO delivery_jobs(operation,action) VALUES(?1,?2)",
+        params![operation, serde_json::to_string(&action)?],
+    )?;
+    event(&tx, "delivery.accepted", &operation, 1, now)?;
+    let seq = tx.query_row("SELECT coalesce(max(seq),0) FROM events", [], |row| {
+        unsigned(row, 0)
+    })?;
+    tx.commit()?;
+    Ok(Reply::Accepted {
+        operation,
+        result,
+        seq,
+    })
+}
+
+pub fn decision_public(decision: &Decision, now: u64, attempt: Option<&Attempt>) -> Value {
+    let mut value = serde_json::to_value(decision).unwrap_or(Value::Null);
+    if let Some(object) = value.as_object_mut() {
+        object.remove("input");
+        if let Ok(input) = serde_json::to_value(&decision.input)
+            && let Some(input) = input.as_object()
+        {
+            object.extend(input.clone());
+        }
+        let pending = decision.status == "delivery_unknown"
+            && now
+                < attempt
+                    .map_or(decision.updated_at, |attempt| attempt.created_at)
+                    .saturating_add(10);
+        object.insert("delivery_pending".into(), json!(pending));
+        if decision.status == "delivery_unknown" && !pending {
+            object.insert(
+                "hint".into(),
+                json!("Check Terminal, then airship decisions resolve with --operator"),
+            );
+        }
+    }
+    value
+}
+
+fn intent(db: &mut Connection, intent: Intent, now: u64) -> Result<Reply> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let fence = &intent.fence;
+    let valid:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM units WHERE id=?1 AND launch_id=?2 AND session_id IS ?3 AND revision=?4 AND closed IS NULL AND phase='live')",params![fence.unit,fence.launch,fence.session,integer(fence.unit_revision)?],|row|row.get(0))?;
+    if !valid
+        || fence.session.as_deref().is_none_or(str::is_empty)
+        || intent.process.unit_id != fence.unit
+        || intent.process.launch_id != fence.launch
+    {
+        return Err(Error::RevisionChanged);
+    }
+    let observation:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM runtime_observations WHERE unit=?1 AND launch=?2 AND session=?3 AND revision=?4 AND json_extract(data,'$.complete')=1 AND coalesce(json_extract(data,'$.continuation'),0)<>1 AND coalesce(json_extract(data,'$.reconciliation'),0)<>1)",params![fence.unit,fence.launch,fence.session,integer(fence.revision)?],|row|row.get(0))?;
+    if !observation {
+        return Ok(Reply::Attempt(None));
+    }
+    let floor: u64 = tx.query_row(
+        "SELECT clock_floor FROM meta WHERE singleton=1",
+        [],
+        |row| unsigned(row, 0),
+    )?;
+    let now = now.max(floor);
+    let selected = pending(&tx, &fence.unit)?;
+    let mut queue = queue(&tx, &fence.unit)?;
+    let mut message = None;
+    let mut original = String::new();
+    let (text, decisions) = if let Some(id) = &intent.message {
+        if !selected.is_empty() {
+            return Ok(Reply::Attempt(None));
+        }
+        let Some(head) = queue
+            .messages
+            .iter_mut()
+            .find(|message| message.status != "delivered")
+        else {
+            return Ok(Reply::Attempt(None));
+        };
+        if head.id != *id || head.status != "pending" {
+            return Ok(Reply::Attempt(None));
+        }
+        let armed:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM delivery_jobs j JOIN operations o ON o.id=j.operation JOIN meta m ON m.singleton=1 WHERE j.operation=?1 AND j.armed=1 AND o.policy_revision=m.policy_revision)",[&head.operation],|row|row.get(0))?;
+        if !armed {
+            return Ok(Reply::Attempt(None));
+        }
+        forbid_forgery(&head.text)?;
+        original = head.text.clone();
+        head.status = "delivery_unknown".into();
+        message = Some(id.clone());
+        (
+            intent
+                .native_text
+                .clone()
+                .unwrap_or_else(|| head.text.clone()),
+            vec![],
+        )
+    } else {
+        if selected.is_empty() {
+            return Ok(Reply::Attempt(None));
+        }
+        let text = selected
+            .iter()
+            .map(|decision| {
+                format!(
+                    "[answer {}] Q: {} — A: {}",
+                    decision.id,
+                    decision.input.question,
+                    decision.answer.as_deref().unwrap_or_default()
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let text = match intent.channel.as_str() {
+            "Stop" => format!("Answers arrived while you were working:\n{text}"),
+            "SessionStart" => format!("Answers received while you were away:\n{text}"),
+            _ => text,
+        };
+        (
+            text,
+            selected
+                .iter()
+                .map(|decision| decision.id.clone())
+                .collect(),
+        )
+    };
+    let unknown: u64 = tx.query_row(
+        "SELECT count(*) FROM delivery_attempts WHERE unit=?1 AND confirmed=0",
+        [&fence.unit],
+        |row| unsigned(row, 0),
+    )?;
+    if unknown >= 200 {
+        return Err(Error::StoreBusy);
+    }
+    let mut baseline = Vec::new();
+    let mut statement=tx.prepare("SELECT id FROM runtime_transcript_events WHERE unit=?1 AND launch=?2 ORDER BY position LIMIT 1025")?;
+    for id in statement.query_map(params![fence.unit, fence.launch], |row| {
+        row.get::<_, String>(0)
+    })? {
+        baseline.push(id?);
+    }
+    drop(statement);
+    if baseline.len() > 1024 {
+        return Err(Error::StoreBusy);
+    }
+    let attempt = Attempt {
+        id: format!("a-{}", random_hex(16)?),
+        fence: intent.fence,
+        channel: intent.channel,
+        text,
+        created_at: now,
+        runtime: intent.runtime,
+        pane: intent.pane,
+        socket: intent.socket,
+        process: intent.process,
+        source: intent.source,
+        baseline,
+        decisions,
+        message,
+        attachments: intent.attachments,
+        original,
+        confirmed: false,
+    };
+    tx.execute(
+        "INSERT INTO delivery_attempts VALUES(?1,?2,?3,?4,0,?5)",
+        params![
+            attempt.id,
+            attempt.fence.unit,
+            attempt.fence.launch,
+            serde_json::to_string(&attempt)?,
+            integer(now)?
+        ],
+    )?;
+    tx.execute("INSERT INTO delivery_input_tokens VALUES(?1,?2) ON CONFLICT(unit) DO UPDATE SET token=excluded.token",params![attempt.fence.unit,attempt.id])?;
+    for id in &attempt.decisions {
+        tx.execute(
+            "INSERT INTO delivery_links VALUES(?1,?2)",
+            params![id, attempt.id],
+        )?;
+        tx.execute("UPDATE decisions SET status='delivery_unknown',delivered=0,delivered_via=?1,revision=revision+1,updated_at=?2 WHERE id=?3",params![attempt.channel,integer(now)?,id])?;
+        event(
+            &tx,
+            "decision.delivery_unknown",
+            id,
+            decision(&tx, id)?.revision,
+            now,
+        )?;
+    }
+    if attempt.message.is_some() {
+        save_queue(&tx, &mut queue, now)?;
+        let operation = queue
+            .messages
+            .iter()
+            .find(|message| Some(&message.id) == attempt.message.as_ref())
+            .map(|message| message.operation.clone())
+            .ok_or(Error::NotFound)?;
+        tx.execute("UPDATE operations SET phase='delivery_unknown',outcome='unknown',revision=revision+1,updated_at=?1 WHERE id=?2",params![integer(now)?,operation])?;
+    }
+    event(&tx, "delivery.intent", &attempt.id, 1, now)?;
+    tx.commit()?;
+    Ok(Reply::Attempt(Some(Box::new(attempt))))
+}
+
+fn confirm(db: &mut Connection, evidence: Evidence, now: u64) -> Result<Reply> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let payload: Option<String> = tx
+        .query_row(
+            "SELECT payload FROM delivery_attempts WHERE id=?1",
+            [&evidence.attempt],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(payload) = payload else {
+        return Ok(Reply::Updated(false));
+    };
+    let mut attempt: Attempt = serde_json::from_str(&payload)?;
+    let current:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM units WHERE id=?1 AND launch_id=?2 AND session_id=?3 AND closed IS NULL)",params![attempt.fence.unit,attempt.fence.launch,attempt.fence.session],|row|row.get(0))?;
+    let source = match (&attempt.source, &evidence.source) {
+        (Some(saved), Some(observed)) => {
+            saved.path == observed.path
+                && saved.device == observed.device
+                && saved.inode == observed.inode
+                && observed.offset >= saved.offset
+        }
+        _ => false,
+    };
+    let latest: Option<String> = tx
+        .query_row(
+            "SELECT token FROM delivery_input_tokens WHERE unit=?1",
+            [&attempt.fence.unit],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let token = evidence.token.as_ref() == Some(&attempt.id)
+        && latest.as_ref() == Some(&attempt.id)
+        && (attempt.channel == "terminal" || attempt.channel == "draft");
+    if attempt.confirmed
+        || !current
+        || evidence.unit != attempt.fence.unit
+        || evidence.launch != attempt.fence.launch
+        || Some(&evidence.session) != attempt.fence.session.as_ref()
+        || !evidence.user
+        || evidence.text != attempt.text
+        || !evidence.ts.is_finite()
+        || evidence.ts + 1.0 < (attempt.created_at as f64)
+        || (!token
+            && (!source
+                || evidence.native_id.is_empty()
+                || attempt.baseline.contains(&evidence.native_id)))
+    {
+        return Ok(Reply::Updated(false));
+    }
+    attempt.confirmed = true;
+    tx.execute(
+        "UPDATE delivery_attempts SET payload=?1,confirmed=1 WHERE id=?2",
+        params![serde_json::to_string(&attempt)?, attempt.id],
+    )?;
+    for id in &attempt.decisions {
+        let changed=tx.execute("UPDATE decisions SET status='answered',delivered=1,delivered_at=?1,updated_at=?1,revision=revision+1 WHERE id=?2 AND status='delivery_unknown'",params![integer(now)?,id])?;
+        if changed > 0 {
+            event(
+                &tx,
+                "decision.delivered",
+                id,
+                decision(&tx, id)?.revision,
+                now,
+            )?;
+        }
+    }
+    if let Some(id) = &attempt.message {
+        let mut queue = queue(&tx, &attempt.fence.unit)?;
+        if let Some(message) = queue
+            .messages
+            .iter_mut()
+            .find(|message| message.id == *id && message.status == "delivery_unknown")
+        {
+            message.status = "delivered".into();
+            message.delivered_at = Some(now);
+            message.session_id = attempt.fence.session.clone();
+            tx.execute("UPDATE operations SET phase='succeeded',outcome='confirmed',revision=revision+1,updated_at=?1,result=?2 WHERE id=?3",params![integer(now)?,json!({"unit":attempt.fence.unit,"result":"sent","message_id":id,"status":"delivered"}).to_string(),message.operation])?;
+            save_queue(&tx, &mut queue, now)?;
+        }
+    }
+    if !attempt.attachments.is_empty() {
+        tx.execute(
+            "INSERT INTO delivery_receipts VALUES(?1,?2,?3,?4,?5)",
+            params![
+                attempt.id,
+                attempt.fence.unit,
+                attempt.fence.session,
+                serde_json::to_string(&NativeReceipt {
+                    attempt: attempt.clone(),
+                    native_id: evidence.native_id,
+                    ts: evidence.ts
+                })?,
+                integer(now)?
+            ],
+        )?;
+        tx.execute("DELETE FROM delivery_receipts WHERE rowid NOT IN (SELECT rowid FROM delivery_receipts ORDER BY rowid DESC LIMIT 200)",[])?;
+    }
+    event(&tx, "delivery.confirmed", &attempt.id, 2, now)?;
+    tx.commit()?;
+    Ok(Reply::Updated(true))
+}
+
+pub fn apply(db: &mut Connection, request: Request, now: u64) -> Result<Reply> {
+    match request {
+        Request::Control(request) => super::controls::apply(db, request, now),
+        Request::Mutate(mutation) => mutation_fn(db, *mutation, now),
+        Request::Job(operation) => {
+            let (action,result):(String,String)=db.query_row("SELECT j.action,o.result FROM delivery_jobs j JOIN operations o ON o.id=j.operation WHERE j.operation=?1",[operation],|row|Ok((row.get(0)?,row.get(1)?)))?;
+            Ok(Reply::Result(
+                json!({"action":serde_json::from_str::<Value>(&action)?,"result":serde_json::from_str::<Value>(&result)?}),
+            ))
+        }
+        Request::Queue(unit) => Ok(Reply::Queue(queue(db, &unit)?)),
+        Request::Decisions => Ok(Reply::Decisions(decisions(db)?)),
+        Request::Intent(intent) => intent_fn(db, *intent, now),
+        Request::Confirm(evidence) => confirm(db, *evidence, now),
+        Request::Supersede { fence } => {
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let valid:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM units WHERE id=?1 AND launch_id=?2 AND session_id=?3 AND closed IS NULL)",params![fence.unit,fence.launch,fence.session],|row|row.get(0))?;
+            if !valid {
+                return Err(Error::RevisionChanged);
+            }
+            tx.execute("INSERT INTO delivery_input_tokens VALUES(?1,?2) ON CONFLICT(unit) DO UPDATE SET token=excluded.token",params![fence.unit,format!("native-{}",random_hex(16)?)])?;
+            event(&tx, "delivery.native_input", &fence.unit, 1, now)?;
+            tx.commit()?;
+            Ok(Reply::Updated(true))
+        }
+        Request::ConfirmDraft {
+            attempt,
+            fence,
+            text,
+        } => {
+            let saved: Option<String> = db
+                .query_row(
+                    "SELECT payload FROM delivery_attempts WHERE id=?1 AND confirmed=0",
+                    [&attempt],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let Some(saved) = saved else {
+                return Ok(Reply::Updated(false));
+            };
+            let saved: Attempt = serde_json::from_str(&saved)?;
+            if saved.channel != "draft"
+                || saved.fence.unit != fence.unit
+                || saved.fence.launch != fence.launch
+                || saved.fence.session != fence.session
+                || saved.text != text
+            {
+                return Ok(Reply::Updated(false));
+            }
+            confirm(
+                db,
+                Evidence {
+                    attempt: attempt.clone(),
+                    unit: fence.unit,
+                    launch: fence.launch,
+                    session: fence.session.unwrap_or_default(),
+                    source: None,
+                    native_id: String::new(),
+                    ts: now as f64,
+                    text,
+                    user: true,
+                    token: Some(attempt),
+                },
+                now,
+            )
+        }
+        Request::Receipts { unit, session } => {
+            let mut statement=db.prepare("SELECT payload FROM delivery_receipts WHERE unit=?1 AND session=?2 ORDER BY rowid LIMIT 200")?;
+            let mut receipts = Vec::new();
+            let mut bytes = 0;
+            for row in statement.query_map(params![unit, session], |row| row.get::<_, String>(0))? {
+                let payload = row?;
+                bytes += payload.len();
+                if bytes > 4 * 1024 * 1024 {
+                    return Err(Error::StoreBusy);
+                }
+                receipts.push(serde_json::from_str(&payload)?);
+            }
+            Ok(Reply::Receipts(receipts))
+        }
+        Request::Attempts(unit) => Ok(Reply::Attempts(attempts(db, &unit)?)),
+        Request::Arm(operation) => {
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let changed = tx.execute(
+                "UPDATE delivery_jobs SET armed=1 WHERE operation=?1 AND armed=0",
+                [&operation],
+            )? > 0;
+            if changed {
+                event(&tx, "delivery.ready", &operation, 2, now)?;
+            }
+            tx.commit()?;
+            Ok(Reply::Updated(changed))
+        }
+        Request::Poll(id) => {
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let saved = decision(&tx, &id)?;
+            if saved.delivery == "poll" && saved.status == "answered" && !saved.delivered {
+                tx.execute("UPDATE decisions SET delivered=1,delivered_at=?1,delivered_via='poll',revision=revision+1,updated_at=?1 WHERE id=?2",params![integer(now)?,id])?;
+                event(&tx, "decision.delivered", &id, saved.revision + 1, now)?;
+            }
+            let value = decision_public(&decision(&tx, &id)?, now, None);
+            tx.commit()?;
+            Ok(Reply::Result(value))
+        }
+        Request::MessageError { unit, id, code } => {
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let mut queue = queue(&tx, &unit)?;
+            let mut changed = false;
+            if let Some(message) = queue
+                .messages
+                .iter_mut()
+                .find(|message| message.id == id && message.status == "pending")
+                && message
+                    .error
+                    .as_ref()
+                    .and_then(|error| error["code"].as_str())
+                    != Some(&code)
+            {
+                message.error = Some(
+                    json!({"kind":"usage","code":code,"message":"Queued attachment validation failed; cancel and reattach the source","hint":null,"details":{}}),
+                );
+                changed = true;
+            }
+            if changed {
+                save_queue(&tx, &mut queue, now)?;
+            }
+            tx.commit()?;
+            Ok(Reply::Updated(changed))
+        }
+    }
+}
+fn mutation_fn(db: &mut Connection, value: Mutation, now: u64) -> Result<Reply> {
+    mutation(db, value, now)
+}
+fn intent_fn(db: &mut Connection, value: Intent, now: u64) -> Result<Reply> {
+    intent(db, value, now)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::operations::RequestKey;
+    fn database() -> Result<Connection> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch(storage::SCHEMA)?;
+        db.execute_batch(crate::units::store::SCHEMA)?;
+        db.execute_batch(crate::observations::store::SCHEMA)?;
+        db.execute_batch(SCHEMA)?;
+        db.execute(
+            "INSERT INTO meta VALUES(1,2,'fixture','generation',0,0,0,1000,0)",
+            [],
+        )?;
+        db.execute("INSERT INTO operations(generation,id,request_key,issued_at,principal_key,payload_hash,payload,kind,phase,outcome,revision,created_at,updated_at,policy_revision) VALUES('generation','start','start',1000,'external:fixture','hash',x'7b7d','start','succeeded','confirmed',1,1000,1000,0)",[])?;
+        db.execute("INSERT INTO units VALUES('unit','fixture','fixture','{}','launch','session','%1','live',NULL,1,1000,NULL,'start')",[])?;
+        db.execute("INSERT INTO unit_launches(id,operation_id,unit_id,phase,created_at) VALUES('launch','start','unit','released',1000)",[])?;
+        db.execute("INSERT INTO runtime_observations VALUES('unit','launch','session','fixture',1,0,'{\"complete\":true}')",[])?;
+        Ok(db)
+    }
+    fn authorization() -> Authorization {
+        Authorization {
+            principal_key: "external:fixture".into(),
+            asker_key: "label:fixture".into(),
+            policy_revision: 0,
+            inspect: InspectionScope::Operator,
+        }
+    }
+    fn mutate(db: &mut Connection, action: Action, dry_run: bool) -> Result<Reply> {
+        apply(
+            db,
+            Request::Mutate(Box::new(Mutation {
+                authorization: authorization(),
+                generation: "generation".into(),
+                key: RequestKey::generate(1000)?,
+                action,
+                dry_run,
+            })),
+            1000,
+        )
+    }
+    fn enqueue(db: &mut Connection, text: &str) -> Result<String> {
+        let Reply::Accepted {
+            operation, result, ..
+        } = mutate(
+            db,
+            Action::Send {
+                unit: "unit".into(),
+                text: text.into(),
+                attachments: vec![],
+                draft: false,
+            },
+            false,
+        )?
+        else {
+            return Err(Error::NotFound);
+        };
+        apply(db, Request::Arm(operation), 1000)?;
+        result["message_id"]
+            .as_str()
+            .map(String::from)
+            .ok_or(Error::NotFound)
+    }
+    fn insert_decision(db: &Connection, id: &str) -> Result<()> {
+        db.execute("INSERT INTO decisions(id,host,asker_key,asker_kind,asker,question,recommendation,options,context,status,revision,created_at,updated_at,delivery) VALUES(?1,'fixture','unit:unit','unit','{\"kind\":\"unit\",\"unit\":\"unit\"}','Which?','verbatim\nanswer','[\"one\",\"two\"]','','open',1,1000,1000,'pane')",[id])?;
+        Ok(())
+    }
+    fn answer(db: &mut Connection, id: &str) -> Result<()> {
+        let Reply::Accepted { operation, .. } = mutate(
+            db,
+            Action::Answer {
+                id: id.into(),
+                text: None,
+                accept: true,
+                choose: None,
+            },
+            false,
+        )?
+        else {
+            return Err(Error::NotFound);
+        };
+        apply(db, Request::Arm(operation), 1000)?;
+        Ok(())
+    }
+    fn intent_request(message: Option<String>, channel: &str) -> Intent {
+        Intent {
+            fence: crate::observations::Fence {
+                unit: "unit".into(),
+                launch: "launch".into(),
+                session: Some("session".into()),
+                unit_revision: 1,
+                revision: 0,
+            },
+            channel: channel.into(),
+            source: Some(Source {
+                path: "/fixture/transcript".into(),
+                device: 1,
+                inode: 2,
+                offset: 100,
+            }),
+            process: storage::LaunchRoot {
+                launch_id: "launch".into(),
+                unit_id: "unit".into(),
+                pid: 42,
+                native_start: "ticks:7".into(),
+                boot_id: "fixture".into(),
+                uid: 1000,
+                gid: 1000,
+                capabilities: None,
+                oneshot: false,
+                read_only: false,
+                created_at: 1000,
+            },
+            pane: "%1".into(),
+            socket: "fixture".into(),
+            runtime: "fixture".into(),
+            message,
+            native_text: None,
+            attachments: vec![],
+        }
+    }
+    fn begin(
+        db: &mut Connection,
+        message: Option<String>,
+        channel: &str,
+    ) -> Result<Option<Attempt>> {
+        match apply(
+            db,
+            Request::Intent(Box::new(intent_request(message, channel))),
+            1000,
+        )? {
+            Reply::Attempt(attempt) => Ok(attempt.map(|attempt| *attempt)),
+            _ => Err(Error::NotFound),
+        }
+    }
+    fn evidence(attempt: &Attempt) -> Evidence {
+        Evidence {
+            attempt: attempt.id.clone(),
+            unit: "unit".into(),
+            launch: "launch".into(),
+            session: "session".into(),
+            source: Some(Source {
+                path: "/fixture/transcript".into(),
+                device: 1,
+                inode: 2,
+                offset: 100,
+            }),
+            native_id: "native-new".into(),
+            ts: 1000.0,
+            text: attempt.text.clone(),
+            user: true,
+            token: None,
+        }
+    }
+    fn confirmed(db: &mut Connection, evidence: Evidence) -> Result<bool> {
+        match apply(db, Request::Confirm(Box::new(evidence)), 1001)? {
+            Reply::Updated(changed) => Ok(changed),
+            _ => Err(Error::NotFound),
+        }
+    }
+    #[test]
+    fn stop_intent_survives_reopen_without_stdout_and_never_replays() -> Result<()> {
+        let mut db = database()?;
+        insert_decision(&db, "d-fixture")?;
+        answer(&mut db, "d-fixture")?;
+        let attempt = begin(&mut db, None, "Stop")?.ok_or(Error::NotFound)?;
+        assert_eq!(
+            attempt.text,
+            "Answers arrived while you were working:\n[answer d-fixture] Q: Which? — A: verbatim\nanswer"
+        );
+        assert_eq!(decision(&db, "d-fixture")?.status, "delivery_unknown");
+        for channel in ["Stop", "SessionStart", "terminal"] {
+            assert!(begin(&mut db, None, channel)?.is_none());
+        }
+        db.execute_batch(SCHEMA)?;
+        assert!(begin(&mut db, None, "Stop")?.is_none());
+        assert!(!decision(&db, "d-fixture")?.delivered);
+        assert!(confirmed(&mut db, evidence(&attempt))?);
+        assert!(decision(&db, "d-fixture")?.delivered);
+        assert!(begin(&mut db, None, "Stop")?.is_none());
+        Ok(())
+    }
+    #[test]
+    fn receipts_reject_partial_assistant_old_offset_wrong_identity_and_launch() -> Result<()> {
+        let mut db = database()?;
+        let id = enqueue(&mut db, "whole message")?;
+        let attempt = begin(&mut db, Some(id), "terminal")?.ok_or(Error::NotFound)?;
+        let mut cases = vec![];
+        let mut value = evidence(&attempt);
+        value.text = "whole".into();
+        cases.push(value);
+        let mut value = evidence(&attempt);
+        value.user = false;
+        cases.push(value);
+        let mut value = evidence(&attempt);
+        value.ts = 998.0;
+        cases.push(value);
+        let mut value = evidence(&attempt);
+        value.launch = "new-launch".into();
+        cases.push(value);
+        let mut value = evidence(&attempt);
+        value.session = "other-session".into();
+        cases.push(value);
+        let mut value = evidence(&attempt);
+        if let Some(source) = value.source.as_mut() {
+            source.offset = 99;
+        }
+        cases.push(value);
+        let mut value = evidence(&attempt);
+        if let Some(source) = value.source.as_mut() {
+            source.inode = 3;
+        }
+        cases.push(value);
+        let mut value = evidence(&attempt);
+        value.source = None;
+        cases.push(value);
+        for value in cases {
+            assert!(!confirmed(&mut db, value)?);
+        }
+        assert!(confirmed(&mut db, evidence(&attempt))?);
+        assert_eq!(queue(&db, "unit")?.messages[0].status, "delivered");
+        assert!(!confirmed(&mut db, evidence(&attempt))?);
+        Ok(())
+    }
+    #[test]
+    fn old_baseline_and_superseded_generic_tokens_cannot_confirm() -> Result<()> {
+        let mut db = database()?;
+        db.execute(
+            "INSERT INTO runtime_transcript_events VALUES('unit','launch','old','{}',0)",
+            [],
+        )?;
+        let id = enqueue(&mut db, "same text")?;
+        let first = begin(&mut db, Some(id), "terminal")?.ok_or(Error::NotFound)?;
+        let mut old = evidence(&first);
+        old.native_id = "old".into();
+        assert!(!confirmed(&mut db, old)?);
+        insert_decision(&db, "d-next")?;
+        answer(&mut db, "d-next")?;
+        let second = begin(&mut db, None, "Stop")?.ok_or(Error::NotFound)?;
+        let mut generic = evidence(&first);
+        generic.token = Some(first.id.clone());
+        generic.source = None;
+        assert!(!confirmed(&mut db, generic)?);
+        assert!(confirmed(&mut db, evidence(&first))?);
+        assert!(confirmed(&mut db, evidence(&second))?);
+        Ok(())
+    }
+    #[test]
+    fn fifo_unknown_head_blocks_outbox_but_not_new_answers() -> Result<()> {
+        let mut db = database()?;
+        let first = enqueue(&mut db, "first")?;
+        let second = enqueue(&mut db, "second")?;
+        assert!(begin(&mut db, Some(second.clone()), "terminal")?.is_none());
+        let unknown = begin(&mut db, Some(first.clone()), "terminal")?.ok_or(Error::NotFound)?;
+        assert!(begin(&mut db, Some(first), "terminal")?.is_none());
+        assert!(begin(&mut db, Some(second.clone()), "terminal")?.is_none());
+        insert_decision(&db, "d-priority")?;
+        answer(&mut db, "d-priority")?;
+        let priority = begin(&mut db, None, "Stop")?.ok_or(Error::NotFound)?;
+        assert_eq!(priority.decisions, vec!["d-priority"]);
+        assert!(confirmed(&mut db, evidence(&unknown))?);
+        assert!(begin(&mut db, Some(second), "terminal")?.is_some());
+        Ok(())
+    }
+    #[test]
+    fn queue_cas_unknown_edit_and_capacity_are_atomic() -> Result<()> {
+        let mut db = database()?;
+        let id = enqueue(&mut db, "first")?;
+        let before = queue(&db, "unit")?.revision;
+        mutate(
+            &mut db,
+            Action::Edit {
+                unit: "unit".into(),
+                revision: before,
+                id: id.clone(),
+                text: "changed".into(),
+            },
+            false,
+        )?;
+        assert!(matches!(
+            mutate(
+                &mut db,
+                Action::Cancel {
+                    unit: "unit".into(),
+                    revision: before,
+                    id: id.clone()
+                },
+                false
+            ),
+            Err(Error::DeliveryCode("queue_changed"))
+        ));
+        let attempt = begin(&mut db, Some(id.clone()), "terminal")?.ok_or(Error::NotFound)?;
+        let revision = queue(&db, "unit")?.revision;
+        assert!(matches!(
+            mutate(
+                &mut db,
+                Action::Edit {
+                    unit: "unit".into(),
+                    revision,
+                    id,
+                    text: "retry".into()
+                },
+                false
+            ),
+            Err(Error::DeliveryCode("queue_delivering"))
+        ));
+        for _ in 1..20 {
+            enqueue(&mut db, "pending")?;
+        }
+        assert!(matches!(
+            enqueue(&mut db, "overflow"),
+            Err(Error::DeliveryCode("outbox_full"))
+        ));
+        assert_eq!(queue(&db, "unit")?.messages.len(), 20);
+        assert!(confirmed(&mut db, evidence(&attempt))?);
+        enqueue(&mut db, "now fits")?;
+        Ok(())
+    }
+    #[test]
+    fn dry_run_and_forgery_leave_all_rows_and_clock_unchanged() -> Result<()> {
+        let mut db = database()?;
+        let counts = |db: &Connection| -> Result<(u64, u64, u64, u64)> {
+            Ok((
+                db.query_row("SELECT count(*) FROM operations", [], |row| {
+                    unsigned(row, 0)
+                })?,
+                db.query_row("SELECT count(*) FROM events", [], |row| unsigned(row, 0))?,
+                db.query_row("SELECT count(*) FROM delivery_queues", [], |row| {
+                    unsigned(row, 0)
+                })?,
+                db.query_row("SELECT clock_floor FROM meta", [], |row| unsigned(row, 0))?,
+            ))
+        };
+        let before = counts(&db)?;
+        mutate(
+            &mut db,
+            Action::Send {
+                unit: "unit".into(),
+                text: "plan".into(),
+                attachments: vec![],
+                draft: false,
+            },
+            true,
+        )?;
+        assert_eq!(before, counts(&db)?);
+        for forged in [
+            "prefix [ ANSWER x]",
+            "[\n\tanswer x]",
+            "[answer]",
+            "[answer-foo]",
+        ] {
+            assert!(matches!(
+                enqueue(&mut db, forged),
+                Err(Error::AnswerForgery)
+            ));
+        }
+        assert_eq!(before, counts(&db)?);
+        assert!(forbid_forgery("[answering] is ordinary text").is_ok());
+        Ok(())
+    }
+    #[test]
+    fn operator_resolution_closes_unknown_without_receipt_or_input() -> Result<()> {
+        let mut db = database()?;
+        insert_decision(&db, "d-resolve")?;
+        answer(&mut db, "d-resolve")?;
+        let attempt = begin(&mut db, None, "Stop")?.ok_or(Error::NotFound)?;
+        mutate(
+            &mut db,
+            Action::Resolve {
+                id: "d-resolve".into(),
+            },
+            false,
+        )?;
+        assert_eq!(decision(&db, "d-resolve")?.status, "resolved");
+        assert!(!decision(&db, "d-resolve")?.delivered);
+        assert!(confirmed(&mut db, evidence(&attempt))?);
+        assert_eq!(decision(&db, "d-resolve")?.status, "resolved");
+        assert!(!decision(&db, "d-resolve")?.delivered);
+        assert!(begin(&mut db, None, "terminal")?.is_none());
+        mutate(
+            &mut db,
+            Action::Resolve {
+                id: "d-resolve".into(),
+            },
+            false,
+        )?;
+        Ok(())
+    }
+    #[test]
+    fn durable_admission_replays_key_and_refuses_payload_reuse() -> Result<()> {
+        let mut db = database()?;
+        let key = RequestKey::generate(1000)?;
+        let mutation = Mutation {
+            authorization: authorization(),
+            generation: "generation".into(),
+            key,
+            action: Action::Send {
+                unit: "unit".into(),
+                text: "once".into(),
+                attachments: vec![],
+                draft: false,
+            },
+            dry_run: false,
+        };
+        apply(&mut db, Request::Mutate(Box::new(mutation.clone())), 1000)?;
+        apply(&mut db, Request::Mutate(Box::new(mutation.clone())), 1000)?;
+        assert_eq!(queue(&db, "unit")?.messages.len(), 1);
+        let mut changed = mutation;
+        if let Action::Send { text, .. } = &mut changed.action {
+            *text = "different".into();
+        }
+        assert!(matches!(
+            apply(&mut db, Request::Mutate(Box::new(changed)), 1000),
+            Err(Error::IdempotencyConflict(_))
+        ));
+        Ok(())
+    }
+    #[test]
+    fn attachment_receipts_keep_only_two_hundred_confirmed_snapshots() -> Result<()> {
+        let mut db = database()?;
+        let descriptor = attachments::Attachment {
+            name: "source.txt".into(),
+            host_path: "/fixture/source.txt".into(),
+            size: 1,
+            kind: "file".into(),
+            host: "fixture".into(),
+            delivery: "host_reference".into(),
+            sha256: "a".repeat(64),
+            line_start: None,
+            line_end: None,
+        };
+        let mut first = String::new();
+        for index in 0..201 {
+            let Reply::Accepted {
+                operation, result, ..
+            } = mutate(
+                &mut db,
+                Action::Send {
+                    unit: "unit".into(),
+                    text: format!("message {index}"),
+                    attachments: vec![descriptor.clone()],
+                    draft: false,
+                },
+                false,
+            )?
+            else {
+                return Err(Error::NotFound);
+            };
+            apply(&mut db, Request::Arm(operation), 1000)?;
+            let mut intent =
+                intent_request(result["message_id"].as_str().map(String::from), "terminal");
+            intent.attachments = vec![descriptor.clone()];
+            let Reply::Attempt(Some(attempt)) =
+                apply(&mut db, Request::Intent(Box::new(intent)), 1000)?
+            else {
+                return Err(Error::NotFound);
+            };
+            if index == 0 {
+                first = attempt.id.clone();
+            }
+            let mut proof = evidence(&attempt);
+            proof.native_id = format!("native-{index}");
+            assert!(confirmed(&mut db, proof)?);
+        }
+        let count: u64 = db.query_row("SELECT count(*) FROM delivery_receipts", [], |row| {
+            unsigned(row, 0)
+        })?;
+        assert_eq!(count, 200);
+        let retained: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM delivery_receipts WHERE attempt=?1)",
+            [first],
+            |row| row.get(0),
+        )?;
+        assert!(!retained);
+        Ok(())
+    }
+    #[test]
+    fn native_inputs_and_control_keys_supersede_generic_submit_tokens() -> Result<()> {
+        let mut db = database()?;
+        let id = enqueue(&mut db, "prior input")?;
+        let attempt = begin(&mut db, Some(id), "terminal")?.ok_or(Error::NotFound)?;
+        apply(
+            &mut db,
+            Request::Supersede {
+                fence: attempt.fence.clone(),
+            },
+            1000,
+        )?;
+        let mut generic = evidence(&attempt);
+        generic.source = None;
+        generic.token = Some(attempt.id.clone());
+        assert!(!confirmed(&mut db, generic)?);
+        assert!(confirmed(&mut db, evidence(&attempt))?);
+        let id = enqueue(&mut db, "another input")?;
+        let prior = begin(&mut db, Some(id), "terminal")?.ok_or(Error::NotFound)?;
+        let Reply::Accepted { operation, .. } = mutate(
+            &mut db,
+            Action::Control {
+                unit: "unit".into(),
+                launch: "launch".into(),
+                session: Some("session".into()),
+                kind: "dialog".into(),
+                choice: Some(1),
+                fingerprint: Some("fingerprint".into()),
+            },
+            false,
+        )?
+        else {
+            return Err(Error::NotFound);
+        };
+        apply(&mut db, Request::Arm(operation.clone()), 1000)?;
+        let step = super::super::controls::Step {
+            id: String::new(),
+            operation,
+            fence: prior.fence.clone(),
+            kind: "dialog".into(),
+            fingerprint: "fingerprint".into(),
+            choice: Some(1),
+            position: Some(1),
+            key: "Enter".into(),
+            process: prior.process.clone(),
+            pane: "%1".into(),
+            confirmed: false,
+            created_at: 1000,
+        };
+        apply(
+            &mut db,
+            Request::Control(super::super::controls::Request::Intent(Box::new(step))),
+            1000,
+        )?;
+        let mut generic = evidence(&prior);
+        generic.source = None;
+        generic.token = Some(prior.id.clone());
+        assert!(!confirmed(&mut db, generic)?);
+        assert!(confirmed(&mut db, evidence(&prior))?);
+        Ok(())
+    }
+    #[test]
+    fn incomplete_and_stale_observation_revisions_cannot_create_input_intent() -> Result<()> {
+        let mut db = database()?;
+        let id = enqueue(&mut db, "wait")?;
+        db.execute(
+            "UPDATE runtime_observations SET data='{\"complete\":false}'",
+            [],
+        )?;
+        assert!(begin(&mut db, Some(id.clone()), "terminal")?.is_none());
+        db.execute(
+            "UPDATE runtime_observations SET data='{\"complete\":true}',revision=1",
+            [],
+        )?;
+        assert!(begin(&mut db, Some(id), "terminal")?.is_none());
+        assert_eq!(queue(&db, "unit")?.messages[0].status, "pending");
+        Ok(())
+    }
+    #[test]
+    fn answer_batch_excludes_unknown_and_keeps_answered_order_with_equal_timestamps() -> Result<()>
+    {
+        let mut db = database()?;
+        insert_decision(&db, "d-z-first")?;
+        insert_decision(&db, "d-a-second")?;
+        answer(&mut db, "d-z-first")?;
+        answer(&mut db, "d-a-second")?;
+        let attempt = begin(&mut db, None, "Stop")?.ok_or(Error::NotFound)?;
+        assert_eq!(attempt.decisions, vec!["d-z-first", "d-a-second"]);
+        insert_decision(&db, "d-open")?;
+        let Reply::Accepted { result, .. } = mutate(
+            &mut db,
+            Action::AnswerBatch {
+                ids: vec![],
+                asker: None,
+            },
+            false,
+        )?
+        else {
+            return Err(Error::NotFound);
+        };
+        assert_eq!(result["answered"].as_array().map(Vec::len), Some(1));
+        assert_eq!(result["skipped"].as_array().map(Vec::len), Some(2));
+        assert_eq!(decision(&db, "d-z-first")?.status, "delivery_unknown");
+        Ok(())
+    }
+}

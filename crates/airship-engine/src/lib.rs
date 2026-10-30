@@ -1,5 +1,6 @@
 pub mod config;
 pub mod decisions;
+pub mod delivery;
 pub mod events;
 pub mod framework;
 pub mod host;

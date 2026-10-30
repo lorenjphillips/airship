@@ -1,5 +1,6 @@
 pub mod claude;
 pub mod codex;
+mod delivery;
 pub mod providers;
 pub mod roster;
 pub mod signin;

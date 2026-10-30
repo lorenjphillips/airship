@@ -47,6 +47,18 @@ fn run(args: &[String]) -> std::io::Result<()> {
         )));
     }
     match args.first().map(String::as_str) {
+        Some("test-delivery") if args.len() == 1 => {
+            xtask::scenarios::delivery::run_suite()?;
+            #[cfg(target_os = "macos")]
+            {
+                let evidence = xtask::safety::Fixture::new(&[])?;
+                cargo_leg::run("delivery", evidence.root())?;
+                evidence.cleanup()?;
+            }
+            Ok(())
+        }
+        Some("test-delivery-linux") if args.len() == 1 => xtask::scenarios::delivery::run_suite(),
+        Some("delivery-scenario") => xtask::scenarios::delivery::scenario(&args[1..]),
         Some("test-config") if args.len() == 1 => config::run_suite(),
         Some("test-config-mutations") if args.len() == 1 => config::run_mutations_suite(),
         Some("config-scenario") => config::scenario(&args[1..]),
