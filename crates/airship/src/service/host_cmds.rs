@@ -34,6 +34,7 @@ fn runtime_probes(service: &Service) -> Vec<ssh::RuntimeProbe> {
         .filter(|(name, _)| roster::visible(name, false))
         .map(|(name, adapter)| ssh::RuntimeProbe {
             name: name.clone(),
+            version_argv: roster::native_argv(*adapter, "version"),
             executable: roster::native_argv(*adapter, "version")
                 .first()
                 .cloned()
@@ -296,9 +297,41 @@ fn append_report(rows: &mut Vec<Check>, route: &str, report: Value) -> Result<()
     Ok(())
 }
 
+pub(super) async fn revalidate_mutation(
+    service: &Service,
+    caller: &mut VerifiedCaller,
+) -> Result<(), ErrorRecord> {
+    if matches!(
+        caller.verification_evidence(),
+        identity::VerificationEvidence::Delegated(_)
+    ) {
+        caller
+            .admit_privileged_mutation(
+                &NativeProcessInspector,
+                &scope(&service.host, service.uid, &[]),
+            )
+            .map_err(|e| error(e.code(), e.to_string()))?;
+    } else {
+        caller
+            .admit_with_helpers(
+                &NativeProcessInspector,
+                &scope(&service.host, service.uid, &service.current_roots().await?),
+                &framework::roots(service).await?,
+            )
+            .map_err(|e| error(e.code(), e.to_string()))?;
+    }
+    if caller.restrictions().read_only {
+        return Err(error(
+            "operator_only",
+            "read-only callers cannot change host state",
+        ));
+    }
+    Ok(())
+}
+
 async fn propose(
     service: &Service,
-    caller: &VerifiedCaller,
+    caller: &mut VerifiedCaller,
     request: &Invocation,
     key: Option<airship_protocol::ipc::RequestKey>,
 ) -> DispatchResult {
@@ -405,6 +438,7 @@ async fn propose(
         return Err(error("already_exists", "host is already in the inventory"));
     }
     let report = preflight(service, alias).await?;
+    revalidate_mutation(service, caller).await?;
     create.input.action = Some(json!({"kind":"host.add","host_id":id,"ssh":alias,"check":report}));
     if flag(request, "dry_run") {
         return Ok((
@@ -437,7 +471,7 @@ async fn propose(
 
 async fn approve(
     service: &Service,
-    caller: &VerifiedCaller,
+    caller: &mut VerifiedCaller,
     request: &Invocation,
     key: Option<airship_protocol::ipc::RequestKey>,
 ) -> DispatchResult {
@@ -499,6 +533,8 @@ async fn approve(
         Err(failure) => (None, failure),
     };
     let key = key.ok_or_else(|| error("bad_args", "machine approval requires a request key"))?;
+    revalidate_mutation(service, caller).await?;
+    external(caller)?;
     let reply = service
         .writer
         .submit(DbRequest::HostProposalFailure(

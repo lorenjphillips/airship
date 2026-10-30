@@ -762,3 +762,41 @@ pub fn shell_status_script(adapter: ReadAdapter) -> &'static str {
         }
     }
 }
+
+pub fn compare_shell_context(adapter: ReadAdapter) -> bool {
+    matches!(adapter, ReadAdapter::Claude)
+}
+
+pub fn context_diagnostic(
+    adapter: ReadAdapter,
+    managed: Option<bool>,
+    shell: Option<bool>,
+) -> Option<String> {
+    if !compare_shell_context(adapter) {
+        return None;
+    }
+    let state = |value| match value {
+        Some(true) => "signed in",
+        Some(false) => "not signed in",
+        None => "unknown",
+    };
+    Some(format!(
+        "Native status: managed context {}; shell context {}. GUI-service managed sessions use the login keychain; SSH-shell sessions use file credentials. Shell sign-in does not establish managed sign-in. A failed managed probe remains unknown.",
+        state(managed),
+        state(shell)
+    ))
+}
+
+#[cfg(test)]
+mod context_tests {
+    use super::*;
+
+    #[test]
+    fn managed_unknown_is_not_replaced_by_shell_sign_in() {
+        let detail = context_diagnostic(ReadAdapter::Claude, None, Some(true)).unwrap_or_default();
+        assert!(detail.contains("managed context unknown; shell context signed in"));
+        assert!(detail.contains("login keychain"));
+        assert!(!compare_shell_context(ReadAdapter::Codex));
+        assert!(context_diagnostic(ReadAdapter::Codex, Some(true), Some(false)).is_none());
+    }
+}

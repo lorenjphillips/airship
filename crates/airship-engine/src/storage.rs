@@ -1519,12 +1519,17 @@ impl Database {
                 }
             }
             DbRequest::HostProposalFailure(request) => {
-                let result = crate::doctor::proposals::record_failure(
-                    &mut self.connection,
-                    request,
-                    self.clock.now(),
-                )
-                .map(DbReply::ConfigControlled);
+                let result = (|| {
+                    self._owner.validate()?;
+                    self.reconcile_commit()?;
+                    self.checkpoint_if_due(4 * 1024 * 1024)?;
+                    crate::doctor::proposals::record_failure(
+                        &mut self.connection,
+                        request,
+                        self.clock.now(),
+                    )
+                    .map(DbReply::ConfigControlled)
+                })();
                 for subscriber in self.subscribers.iter().filter_map(Weak::upgrade) {
                     subscriber.invalidate();
                 }

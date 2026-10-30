@@ -209,14 +209,104 @@ async fn shell_probe(
     .map_err(|_| error("internal", "runtime diagnostic worker failed"))?
 }
 
+async fn runtime_rows(
+    service: &Service,
+    name: &str,
+    adapter: ReadAdapter,
+    managed: Option<bool>,
+) -> Vec<Check> {
+    let mut rows = Vec::new();
+    let version = match managed {
+        Some(true) => super::runtime_cmds::native_probe(service, adapter, "version", None).await,
+        Some(false) => shell_probe(adapter, "version").await,
+        None => Err(error(
+            "not_ready",
+            "managed tmux context could not be inspected",
+        )),
+    };
+    let installed = version.as_ref().is_ok_and(|output| output.exit == Some(0));
+    rows.push(
+        Check::new(
+            &format!("runtime.{name}"),
+            if installed { Level::Pass } else { Level::Warn },
+            if installed {
+                format!("{name} is installed")
+            } else {
+                format!("{name} is unavailable in the selected context")
+            },
+        )
+        .detail(
+            version
+                .as_ref()
+                .ok()
+                .and_then(|output| roster::native_version(&output.stdout, &output.stderr))
+                .unwrap_or_default(),
+        )
+        .remedy(format!("install {name} and check the runtime PATH")),
+    );
+    let status = if installed {
+        match managed {
+            Some(true) => super::runtime_cmds::native_probe(service, adapter, "status", None).await,
+            Some(false) => shell_probe(adapter, "status").await,
+            None => Err(error("not_ready", "managed context unavailable")),
+        }
+        .ok()
+        .and_then(|output| signin::status(adapter, output.exit, &output.stdout, &output.stderr))
+    } else {
+        None
+    };
+    let scope = if matches!(managed, Some(false)) {
+        "calling shell"
+    } else {
+        "managed tmux"
+    };
+    let comparison = if cfg!(target_os = "macos")
+        && managed == Some(true)
+        && signin::compare_shell_context(adapter)
+    {
+        let shell = shell_probe(adapter, "status")
+            .await
+            .ok()
+            .and_then(|output| {
+                signin::status(adapter, output.exit, &output.stdout, &output.stderr)
+            });
+        signin::context_diagnostic(adapter, status, shell)
+    } else {
+        None
+    };
+    rows.push(
+        Check::new(
+            &format!("runtime.{name}.login"),
+            match status {
+                Some(true) => Level::Pass,
+                Some(false) => Level::Warn,
+                None => Level::Info,
+            },
+            match status {
+                Some(true) => format!("{name} is signed in ({scope})"),
+                Some(false) => format!("{name} is not signed in ({scope})"),
+                None => format!("{name} sign-in is unknown ({scope})"),
+            },
+        )
+        .remedy(format!(
+            "airship runtimes sign-in {name} --host {}",
+            service.host
+        )),
+    );
+    if let Some(detail) = comparison
+        && let Some(row) = rows.last_mut()
+    {
+        row.detail = detail;
+    }
+    rows
+}
+
 pub(super) async fn local(service: &Service) -> Result<Vec<Check>, ErrorRecord> {
     let home = service.home.clone();
     let host = service.host.clone();
     let uid = service.uid;
-    let mut rows =
-        tokio::task::spawn_blocking(move || local_files(&home, &host, uid, &NativeRunner))
-            .await
-            .map_err(|_| error("internal", "local diagnostic worker failed"))?;
+    let files = tokio::task::spawn_blocking(move || local_files(&home, &host, uid, &NativeRunner));
+    let mut rows = Vec::new();
     rows.push(Check::new("service", Level::Pass, "Host service answered"));
     match service.status().await {
         Ok(status) => {
@@ -256,6 +346,11 @@ pub(super) async fn local(service: &Service) -> Result<Vec<Check>, ErrorRecord> 
             Level::Warn,
             "Runtime diagnostic context is unavailable",
         ));
+        rows.extend(
+            files
+                .await
+                .map_err(|_| error("internal", "local diagnostic worker failed"))?,
+        );
         return Ok(rows);
     };
     let managed = context
@@ -263,71 +358,23 @@ pub(super) async fn local(service: &Service) -> Result<Vec<Check>, ErrorRecord> 
         .server
         .on_blocking_pool(|server| server.read().running())
         .await;
-    for (name, adapter) in &context.read_adapters {
-        if !roster::visible(name, std::env::var("AIRSHIP_TEST").as_deref() == Ok("1")) {
-            continue;
-        }
-        let version = match &managed {
-            Ok(true) => super::runtime_cmds::native_probe(service, *adapter, "version", None).await,
-            Ok(false) => shell_probe(*adapter, "version").await,
-            Err(_) => Err(error(
-                "not_ready",
-                "managed tmux context could not be inspected",
-            )),
-        };
-        let installed = version.as_ref().is_ok_and(|output| output.exit == Some(0));
-        rows.push(
-            Check::new(
-                &format!("runtime.{name}"),
-                if installed { Level::Pass } else { Level::Warn },
-                if installed {
-                    format!("{name} is installed")
-                } else {
-                    format!("{name} is unavailable in the selected context")
-                },
-            )
-            .remedy(format!("install {name} and check the runtime PATH")),
-        );
-        let status = if installed {
-            match &managed {
-                Ok(true) => {
-                    super::runtime_cmds::native_probe(service, *adapter, "status", None).await
-                }
-                Ok(false) => shell_probe(*adapter, "status").await,
-                Err(_) => Err(error("not_ready", "managed context unavailable")),
-            }
-            .ok()
-            .and_then(|output| {
-                signin::status(*adapter, output.exit, &output.stdout, &output.stderr)
-            })
-        } else {
-            None
-        };
-        let scope = if matches!(&managed, Ok(false)) {
-            "calling shell"
-        } else {
-            "managed tmux"
-        };
-        rows.push(
-            Check::new(
-                &format!("runtime.{name}.login"),
-                match status {
-                    Some(true) => Level::Pass,
-                    Some(false) => Level::Warn,
-                    None => Level::Info,
-                },
-                match status {
-                    Some(true) => format!("{name} is signed in ({scope})"),
-                    Some(false) => format!("{name} is not signed in ({scope})"),
-                    None => format!("{name} sign-in is unknown ({scope})"),
-                },
-            )
-            .remedy(format!(
-                "airship runtimes sign-in {name} --host {}",
-                service.host
-            )),
-        );
+    let managed = managed.ok();
+    let probes = context
+        .read_adapters
+        .iter()
+        .filter(|(name, _)| {
+            roster::visible(name, std::env::var("AIRSHIP_TEST").as_deref() == Ok("1"))
+        })
+        .map(|(name, adapter)| runtime_rows(service, name, *adapter, managed))
+        .collect();
+    for checks in super::runtime_cmds::gather(probes).await {
+        rows.extend(checks);
     }
+    rows.extend(
+        files
+            .await
+            .map_err(|_| error("internal", "local diagnostic worker failed"))?,
+    );
     Ok(rows)
 }
 
@@ -339,31 +386,132 @@ pub(super) async fn dispatch(
     if flag(invocation, "live") && !flag(invocation, "canary") {
         return Err(error("bad_args", "--live requires --canary"));
     }
-    let mut repaired = if flag(invocation, "repair") {
-        external(caller)?;
-        repair(service).await?
+    let mut canary = if flag(invocation, "canary") {
+        canaries(service, caller, flag(invocation, "live")).await?
     } else {
         Vec::new()
     };
-    if flag(invocation, "canary") {
-        return Err(ErrorRecord::not_implemented(
-            "durable canary lifecycle and owned teardown",
-        ));
-    }
+    let mut repaired = if flag(invocation, "repair") {
+        external(caller)?;
+        repair(service, caller).await?
+    } else {
+        Vec::new()
+    };
     let mut rows = local(service).await?;
     rows.append(&mut repaired);
+    rows.append(&mut canary);
     if flag(invocation, "mesh") {
         rows.extend(super::host_cmds::mesh(service, caller).await?);
     }
     Ok((Report::new(rows, flag(invocation, "strict")).value()?, None))
 }
 
-async fn repair(service: &Service) -> Result<Vec<Check>, ErrorRecord> {
+fn canary_rows(runtime: &str, data: &Value) -> Result<Vec<Check>, ErrorRecord> {
+    let steps = data["steps"]
+        .as_array()
+        .filter(|steps| !steps.is_empty())
+        .ok_or_else(|| error("internal", "canary returned no steps"))?;
+    let mut rows = Vec::new();
+    for step in steps {
+        let name = step["name"]
+            .as_str()
+            .filter(|name| !name.is_empty() && name.len() <= 200)
+            .ok_or_else(|| error("internal", "canary omitted its step name"))?;
+        let ok = step["ok"]
+            .as_bool()
+            .ok_or_else(|| error("internal", "canary omitted its step outcome"))?;
+        let ms = step["ms"]
+            .as_u64()
+            .ok_or_else(|| error("internal", "canary omitted its step duration"))?;
+        let slug: String = name
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() {
+                    c.to_ascii_lowercase()
+                } else {
+                    '-'
+                }
+            })
+            .collect();
+        rows.push(
+            Check::new(
+                &format!("canary.{runtime}.{}", slug.trim_matches('-')),
+                if ok { Level::Pass } else { Level::Fail },
+                format!("{runtime} canary: {name} ({ms} ms)"),
+            )
+            .detail(step["detail"].as_str().unwrap_or_default())
+            .remedy(format!("airship tour --runtime {runtime}")),
+        );
+    }
+    Ok(rows)
+}
+
+async fn canaries(
+    service: &Service,
+    caller: &mut VerifiedCaller,
+    live: bool,
+) -> Result<Vec<Check>, ErrorRecord> {
+    let runtimes = if live {
+        service
+            .units
+            .as_ref()
+            .ok_or_else(|| error("not_ready", "runtime context is unavailable"))?
+            .runtimes
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>()
+    } else {
+        vec!["stub".into()]
+    };
+    let mut rows = Vec::new();
+    for runtime in runtimes {
+        let invocation = Invocation {
+            command: CommandId::Tour,
+            arguments: [
+                ("runtime".into(), json!(runtime)),
+                ("keep".into(), json!(false)),
+            ]
+            .into_iter()
+            .collect(),
+            options: Default::default(),
+        };
+        let key = RequestKey::generate(SystemClock.now()).map_err(storage_error)?;
+        let key = airship_protocol::ipc::RequestKey {
+            random: key.random,
+            issued_at: key.issued_at,
+        };
+        let (data, receipt) = Box::pin(super::dispatch(
+            service,
+            caller,
+            &invocation,
+            Some(key),
+            None,
+        ))
+        .await?;
+        if receipt.is_some() {
+            return Err(ErrorRecord::not_implemented(
+                "canary completion through durable tour operation receipts",
+            ));
+        }
+        rows.extend(canary_rows(&runtime, &data)?);
+    }
+    if rows.is_empty() {
+        return Err(error(
+            "runtime_not_installed",
+            "no runtimes are available for live canaries",
+        ));
+    }
+    Ok(rows)
+}
+
+async fn repair(service: &Service, caller: &mut VerifiedCaller) -> Result<Vec<Check>, ErrorRecord> {
     let context = service
         .units
         .as_ref()
         .ok_or_else(|| error("not_ready", "verified terminal context is unavailable"))?;
     let _guard = context.gate.lock().await;
+    super::host_cmds::revalidate_mutation(service, caller).await?;
+    external(caller)?;
     let snapshot = units::snapshot(service).await?;
     let launcher = context.launcher.clone();
     tokio::task::spawn_blocking(move || {
@@ -445,4 +593,82 @@ pub(crate) fn offline(
         host,
         Report::new(rows, flag(invocation, "strict")).value()?,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use airship_engine::doctor::probe::Output;
+
+    struct OfflineRunner;
+    impl Runner for OfflineRunner {
+        fn run(
+            &self,
+            _executable: &str,
+            _arguments: &[String],
+            _timeout: Duration,
+        ) -> io::Result<Output> {
+            Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "fixture probe unavailable",
+            ))
+        }
+    }
+
+    #[test]
+    fn local_rows_with_no_installation_keep_all_findings_and_make_no_native_calls()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = std::env::temp_dir().join(format!(
+            "airship-doctor-{}",
+            RequestKey::generate(SystemClock.now())?.random
+        ));
+        std::fs::create_dir(&root)?;
+        let uid = std::fs::metadata(&root)?.uid();
+        let paths = Paths::resolve(&root.join("home"), uid)?;
+        let rows = local_files(paths.home(), "local", uid, &OfflineRunner);
+        let report = Report::new(rows, false);
+        assert_eq!(report.verdict, "fail");
+        assert!(report.checks.iter().any(|row| row.id == "init.missing"));
+        assert!(report.checks.iter().any(|row| row.id == "tmux.version"));
+        assert!(
+            report
+                .checks
+                .iter()
+                .any(|row| row.id == "storage.home" && row.level == Level::Pass)
+        );
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn synthetic_canary_steps_keep_failures_and_cleanup_outcomes() -> Result<(), ErrorRecord> {
+        let rows = canary_rows(
+            "synthetic",
+            &json!({"steps":[{"name":"Start unit","ok":true,"ms":2},{"name":"Send input","ok":false,"ms":3,"detail":"fixture refusal"},{"name":"Cleanup","ok":true,"ms":4}]}),
+        )?;
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].id, "canary.synthetic.start-unit");
+        assert_eq!(rows[1].level, Level::Fail);
+        assert_eq!(rows[1].detail, "fixture refusal");
+        assert_eq!(rows[2].level, Level::Pass);
+        assert!(canary_rows("synthetic", &json!({"steps":[]})).is_err());
+        assert!(canary_rows("synthetic", &json!({"steps":[{"name":"Unknown","ms":1}]})).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn failed_doctor_envelope_keeps_every_check() -> Result<(), ErrorRecord> {
+        let data = Report::new(
+            vec![
+                Check::new("service", Level::Fail, "Service unavailable"),
+                Check::new("config", Level::Pass, "Valid configuration"),
+            ],
+            false,
+        )
+        .value()?;
+        let response = envelope("box-a", data.clone());
+        assert_eq!(response.exit_code(), 6);
+        assert_eq!(response.data, data);
+        Ok(())
+    }
 }

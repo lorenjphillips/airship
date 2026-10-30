@@ -708,7 +708,7 @@ mod model_write_tests {
     }
 }
 
-async fn gather<F: std::future::Future>(futures: Vec<F>) -> Vec<F::Output> {
+pub(super) async fn gather<F: std::future::Future>(futures: Vec<F>) -> Vec<F::Output> {
     use std::task::Poll;
     let mut pending = futures
         .into_iter()

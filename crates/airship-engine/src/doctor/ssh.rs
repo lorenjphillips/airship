@@ -5,6 +5,7 @@ use std::time::Duration;
 pub struct RuntimeProbe {
     pub name: String,
     pub executable: String,
+    pub version_argv: Vec<String>,
     pub status_script: String,
 }
 
@@ -34,7 +35,13 @@ pub fn script(runtimes: &[RuntimeProbe]) -> String {
         {
             continue;
         }
-        script.push_str(&format!("if command -v {} >/dev/null 2>&1; then printf 'runtime.{}\\tpass\\n'; printf 'runtime.{}.login\\t'; {}; else printf 'runtime.{}\\twarn\\n'; fi; ", quote(&runtime.executable), runtime.name, runtime.name, runtime.status_script, runtime.name));
+        let version = runtime
+            .version_argv
+            .iter()
+            .map(|part| quote(part))
+            .collect::<Vec<_>>()
+            .join(" ");
+        script.push_str(&format!("if command -v {} >/dev/null 2>&1; then printf 'runtime.{}\\tpass\\n'; if {} >/dev/null 2>&1; then printf 'runtime.{}.version\\tpass\\n'; else printf 'runtime.{}.version\\tinfo\\n'; fi; printf 'runtime.{}.login\\t'; {}; else printf 'runtime.{}\\twarn\\n'; fi; ", quote(&runtime.executable), runtime.name, version, runtime.name, runtime.name, runtime.name, runtime.status_script, runtime.name));
     }
     script
 }
@@ -44,6 +51,20 @@ pub fn check(
     alias: &str,
     runtimes: &[RuntimeProbe],
 ) -> Result<Report, ErrorRecord> {
+    if runtimes.iter().any(|runtime| {
+        runtime.version_argv.is_empty()
+            || runtime.executable.is_empty()
+            || runtime.name.is_empty()
+            || !runtime
+                .name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    }) {
+        return Err(crate::config::document::error(
+            "invalid_value",
+            "invalid runtime prerequisite probe",
+        ));
+    }
     if !valid_alias(alias) {
         return Err(crate::config::document::error(
             "invalid_value",
@@ -111,10 +132,19 @@ pub fn check(
                 let Some(runtime) = runtimes.iter().find(|runtime| {
                     id == format!("runtime.{}", runtime.name)
                         || id == format!("runtime.{}.login", runtime.name)
+                        || id == format!("runtime.{}.version", runtime.name)
                 }) else {
                     return Err(unreachable());
                 };
-                if id.ends_with(".login") {
+                if id.ends_with(".version") {
+                    (
+                        format!("{} version probe", runtime.name),
+                        format!(
+                            "check the {} executable and its --version output",
+                            runtime.name
+                        ),
+                    )
+                } else if id.ends_with(".login") {
                     (
                         format!("{} shell-context sign-in", runtime.name),
                         format!(
@@ -199,6 +229,7 @@ mod tests {
         let runtimes = [RuntimeProbe {
             name: "synthetic".into(),
             executable: "fixture-runtime".into(),
+            version_argv: vec!["fixture-runtime".into(), "--version".into()],
             status_script: "printf 'info\\n'".into(),
         }];
         let report = check(&runner, "box-b", &runtimes).map_err(|e| io::Error::other(e.message))?;

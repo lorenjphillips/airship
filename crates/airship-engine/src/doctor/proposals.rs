@@ -82,6 +82,14 @@ pub(crate) fn record_failure(
         return Ok(serde_json::from_str(&result)?);
     }
     request.key.validate(now)?;
+    let count: u64 = tx.query_row(
+        "SELECT count(*) FROM operations WHERE generation=?1",
+        [&generation],
+        |row| unsigned(row, 0),
+    )?;
+    if count >= 180000 {
+        return Err(storage::Error::StoreBusy);
+    }
     let decision = storage::read_decisions(&tx, Instant::now(), 8 * 1024 * 1024)?
         .into_iter()
         .find(|row| row.id == request.decision)
