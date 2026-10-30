@@ -363,7 +363,8 @@ fn queue(unit: &Unit, value: &Value) -> Result<Queue> {
             }
             let text: String = fields.required("text")?;
             crate::delivery::forbid_forgery(&text)?;
-            let attachments = fields.optional("attachments")?.unwrap_or_default();
+            let attachments: Vec<crate::delivery::attachments::Attachment> =
+                fields.optional("attachments")?.unwrap_or_default();
             crate::delivery::attachments::validate_descriptors(&attachments)?;
             if !attachments.is_empty() {
                 return Err(Error::MigrationRequired);
