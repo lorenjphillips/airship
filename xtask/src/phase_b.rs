@@ -123,7 +123,6 @@ fn failures(
     index: &BTreeMap<String, Vec<String>>,
 ) -> Vec<Failure> {
     let mut found = Vec::new();
-    let mut seen = BTreeSet::new();
     let lines: Vec<_> = output.lines().collect();
     for (position, line) in lines.iter().enumerate() {
         if let Ok(value) = serde_json::from_str::<Value>(line)
@@ -148,25 +147,30 @@ fn failures(
                 step: step.into(),
             });
         }
-        let name = line
+        let block = line
+            .strip_prefix("---- ")
+            .and_then(|line| line.strip_suffix(" stdout ----"));
+        let summary = line
             .strip_prefix("test ")
-            .and_then(|line| line.strip_suffix(" ... FAILED"))
-            .or_else(|| {
-                line.strip_prefix("---- ")
-                    .and_then(|line| line.strip_suffix(" stdout ----"))
-            });
-        if let Some(name) = name
-            && seen.insert(name.to_owned())
-        {
+            .and_then(|line| line.strip_suffix(" ... FAILED"));
+        let name = block.or_else(|| {
+            summary.filter(|name| {
+                !lines
+                    .iter()
+                    .any(|line| *line == format!("---- {name} stdout ----"))
+            })
+        });
+        if let Some(name) = name {
             let leaf = name.rsplit("::").next().unwrap_or(name);
             let candidates = index.get(leaf);
             let mut file = candidates
                 .and_then(|files| (files.len() == 1).then(|| files[0].clone()))
                 .unwrap_or_else(|| format!("workspace/{name}"));
-            let detail = lines
-                .iter()
-                .position(|line| *line == format!("---- {name} stdout ----"));
-            let start = detail.map_or(position, |position| position + 1);
+            let start = if block.is_some() {
+                position + 1
+            } else {
+                position
+            };
             let end = lines[start..]
                 .iter()
                 .position(|line| line.starts_with("---- ") || *line == "failures:")
@@ -343,7 +347,7 @@ mod tests {
     fn discovers_suites_and_deduplicates_platform_arms() {
         assert_eq!(
             suites(
-                "Some(\"test-units\") Some(\"test-safety\") Some(\"test-units\") Some(\"test-units-linux\")"
+                "entry.starts_with(\"test-\") Some(\"test-units\") Some(\"test-safety\") Some(\"test-units\") Some(\"test-units-linux\")"
             ),
             vec!["test-safety", "test-units"]
         );
@@ -365,5 +369,13 @@ mod tests {
         assert_eq!(group(&rows[0].file), "crates/airship/src");
         assert_eq!(rows[1].file, "crates/airship-engine/src/sample.rs");
         assert_eq!(rows[1].first_error_lines, vec!["assertion failed: sample"]);
+    }
+    #[test]
+    fn keeps_identical_test_names_from_separate_crates() {
+        let output = "test tests::same ... FAILED\n---- tests::same stdout ----\nthread 'tests::same' panicked at crates/first/src/lib.rs:4:2:\nfirst failure\nfailures:\ntest tests::same ... FAILED\n---- tests::same stdout ----\nthread 'tests::same' panicked at crates/second/src/lib.rs:8:2:\nsecond failure\nfailures:\n";
+        let rows = failures("test", output, Path::new("/fixture"), &BTreeMap::new());
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].file, "crates/first/src/lib.rs");
+        assert_eq!(rows[1].file, "crates/second/src/lib.rs");
     }
 }
