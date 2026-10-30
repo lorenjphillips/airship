@@ -487,7 +487,8 @@ credentials. A shell sign-in does not establish managed sign-in. A failed manage
 unknown. To sign in for managed units, run `airship runtimes sign-in claude --host H`; the app's
 Sign in action uses the same per-host managed-server flow. No credential contents are inspected,
 copied or printed. `host check --ssh ALIAS` is a pre-install shell-context prerequisite probe;
-use registered-host `host check H` after deployment to check the managed context.
+use registered-host `host check H` after deployment to check the managed context. Its `install`
+row fails on an older Airship install, so approval stops before changing the inventory.
 
 ### 6.1 Setup
 

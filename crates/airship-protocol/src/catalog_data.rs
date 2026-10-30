@@ -1733,7 +1733,7 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: CommandId::HostCheck,
         path: &["host", "check"],
-        summary: "Reachability, Python, tmux, runtimes, scheduler, version skew",
+        summary: "Reachability, tmux, runtimes, scheduler, version skew",
         args: &[
             ArgSpec {
                 name: "id",

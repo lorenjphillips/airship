@@ -306,7 +306,7 @@ Agent safe: true. Operator only: false. Internal: false. Output schema: host.
 
 ## host check
 
-Reachability, Python, tmux, runtimes, scheduler, version skew
+Reachability, tmux, runtimes, scheduler, version skew
 
 Agent safe: true. Operator only: false. Internal: false. Output schema: check.
 

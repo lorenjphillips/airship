@@ -24,7 +24,7 @@ fn quote(value: &str) -> String {
 
 pub fn script(runtimes: &[RuntimeProbe]) -> String {
     let mut script = String::from(
-        "PATH=\"$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\"; export PATH; LC_ALL=C; export LC_ALL; os=$(uname -s); arch=$(uname -m); case \"$os:$arch\" in Darwin:arm64|Darwin:x86_64|Linux:x86_64|Linux:aarch64) printf 'platform\\tpass\\n';; *) printf 'platform\\tfail\\n';; esac; if command -v tmux >/dev/null 2>&1; then v=$(tmux -V 2>/dev/null); case \"$v\" in 'tmux '[0-9]*.[0-9]*) v=${v#tmux }; major=${v%%.*}; minor=${v#*.}; minor=${minor%%[!0-9]*}; if [ \"$major\" -gt 3 ] 2>/dev/null || { [ \"$major\" = 3 ] && [ \"$minor\" -ge 2 ] 2>/dev/null; }; then printf 'tmux\\tpass\\n'; else printf 'tmux\\tfail\\n'; fi;; *) printf 'tmux\\tfail\\n';; esac; else printf 'tmux\\tfail\\n'; fi; case \"$os\" in Darwin) if command -v brew >/dev/null 2>&1; then printf 'packages\\tpass\\n'; else printf 'packages\\twarn\\n'; fi;; Linux) if systemctl --user show-environment >/dev/null 2>&1; then printf 'services\\tpass\\n'; else printf 'services\\twarn\\n'; fi; if [ \"$(loginctl show-user \"$(id -u)\" --property=Linger --value 2>/dev/null)\" = yes ]; then printf 'linger\\tpass\\n'; else printf 'linger\\twarn\\n'; fi;; esac; ",
+        "PATH=\"$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\"; export PATH; LC_ALL=C; export LC_ALL; os=$(uname -s); arch=$(uname -m); case \"$os:$arch\" in Darwin:arm64|Darwin:x86_64|Linux:x86_64|Linux:aarch64) printf 'platform\\tpass\\n';; *) printf 'platform\\tfail\\n';; esac; if command -v tmux >/dev/null 2>&1; then v=$(tmux -V 2>/dev/null); case \"$v\" in 'tmux '[0-9]*.[0-9]*) v=${v#tmux }; major=${v%%.*}; minor=${v#*.}; minor=${minor%%[!0-9]*}; if [ \"$major\" -gt 3 ] 2>/dev/null || { [ \"$major\" = 3 ] && [ \"$minor\" -ge 2 ] 2>/dev/null; }; then printf 'tmux\\tpass\\n'; else printf 'tmux\\tfail\\n'; fi;; *) printf 'tmux\\tfail\\n';; esac; else printf 'tmux\\tfail\\n'; fi; case \"$os\" in Darwin) if command -v brew >/dev/null 2>&1; then printf 'packages\\tpass\\n'; else printf 'packages\\twarn\\n'; fi;; Linux) if systemctl --user show-environment >/dev/null 2>&1; then printf 'services\\tpass\\n'; else printf 'services\\twarn\\n'; fi; if [ \"$(loginctl show-user \"$(id -u)\" --property=Linger --value 2>/dev/null)\" = yes ]; then printf 'linger\\tpass\\n'; else printf 'linger\\twarn\\n'; fi;; esac; h=\"$HOME/.airship\"; if [ -L \"$h/bin/airship\" ] || [ -f \"$h/bin/airship.pyz\" ] || [ -f \"$h/lib/airship.pyz\" ]; then printf 'install\\tfail\\n'; elif [ -e \"$h/bin/airship\" ]; then case \"$(AIRSHIP_HOME=\"$h\" \"$h/bin/airship\" version --json 2>/dev/null)\" in *'\"python\":null'*) printf 'install\\tpass\\n';; *) printf 'install\\tfail\\n';; esac; elif [ -e \"$h/install.json\" ]; then printf 'install\\tfail\\n'; else printf 'install\\tpass\\n'; fi; ",
     );
     for runtime in runtimes {
         if runtime.name.is_empty()
@@ -116,6 +116,10 @@ pub fn check(
                 "tmux 3.2 or newer".to_owned(),
                 "install tmux 3.2 or newer".to_owned(),
             ),
+            "install" => (
+                "No older Airship install".to_owned(),
+                "stop the work on this machine, back up its Airship home and uninstall it, then check again".to_owned(),
+            ),
             "packages" => (
                 "Homebrew is available".to_owned(),
                 "install Homebrew using its official instructions".to_owned(),
@@ -162,6 +166,8 @@ pub fn check(
         };
         let title = if level == Level::Pass {
             title
+        } else if id == "install" {
+            "Older Airship install is present".to_owned()
         } else if level == Level::Info {
             format!("{title}: unknown")
         } else {
@@ -171,6 +177,7 @@ pub fn check(
     }
     if !seen.contains("platform")
         || !seen.contains("tmux")
+        || !seen.contains("install")
         || runtimes
             .iter()
             .any(|runtime| !seen.contains(format!("runtime.{}", runtime.name).as_str()))
@@ -224,7 +231,7 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let runner = Fixture {
             arguments: Mutex::new(Vec::new()),
-            body: "platform\tpass\ntmux\tfail\nruntime.synthetic\twarn\n",
+            body: "platform\tpass\ntmux\tfail\ninstall\tpass\nruntime.synthetic\twarn\n",
         };
         let runtimes = [RuntimeProbe {
             name: "synthetic".into(),
@@ -246,6 +253,37 @@ mod tests {
         );
         assert_eq!(arguments[arguments.len() - 2], "box-b");
         Ok(())
+    }
+
+    #[test]
+    fn older_install_fails_the_probe_with_a_recovery_step() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let runner = Fixture {
+            arguments: Mutex::new(Vec::new()),
+            body: "platform\tpass\ntmux\tpass\ninstall\tfail\n",
+        };
+        let report = check(&runner, "box-b", &[]).map_err(|e| io::Error::other(e.message))?;
+        assert_eq!(report.verdict, "fail");
+        let row = report
+            .checks
+            .iter()
+            .find(|check| check.id == "install")
+            .ok_or("install row")?;
+        assert_eq!(row.title, "Older Airship install is present");
+        assert!(row.remedy.as_deref().is_some_and(|r| r.contains("back up")));
+        Ok(())
+    }
+
+    #[test]
+    fn missing_install_row_is_refused() {
+        let runner = Fixture {
+            arguments: Mutex::new(Vec::new()),
+            body: "platform\tpass\ntmux\tpass\n",
+        };
+        assert_eq!(
+            check(&runner, "box-b", &[]).err().map(|e| e.code),
+            Some("unreachable".into())
+        );
     }
 
     #[test]
