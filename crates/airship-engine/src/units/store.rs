@@ -258,6 +258,19 @@ fn event(transaction: &Transaction<'_>, unit: &str, phase: &str, now: u64) -> Re
 }
 
 fn archive(transaction: &Transaction<'_>, unit: &Unit, now: u64) -> Result<()> {
+    if let Some(payload) = transaction
+        .query_row(
+            "SELECT payload FROM unit_session_state WHERE unit=?1",
+            [&unit.id],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?
+    {
+        let saved: super::session_ops::State = serde_json::from_str(&payload)?;
+        if saved.adoption.is_some() {
+            transaction.execute("INSERT INTO unit_history_details VALUES(?1,?2) ON CONFLICT(launch) DO UPDATE SET payload=excluded.payload",params![unit.launch_id,serde_json::json!({"origin":"adopted","adopted_as":unit.name}).to_string()])?;
+        }
+    }
     transaction.execute("INSERT OR IGNORE INTO unit_history(id,unit_id,launch_id,name,host,role,runtime,cwd,session_id,started,closed,model,tags) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",params![format!("h-{}",random_hex(6)?),unit.id,unit.launch_id,unit.name,unit.host,unit.spec.role,unit.spec.runtime,unit.spec.cwd,unit.session_id,db(unit.started)?,db(now)?,unit.spec.model,serde_json::to_string(&unit.spec.tags)?])?;
     Ok(())
 }
@@ -839,6 +852,9 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
                 .ok_or(Error::RevisionChanged)?;
             if !matches!(saved.phase.as_str(), "live" | "stopped" | "closed") {
                 return Err(Error::RevisionChanged);
+            }
+            if command=="restart" {
+                crate::notifications::emit(&transaction,&crate::notifications::Event {kind:"restarted".into(),level:"quiet".into(),unit:Some(saved.name.clone()),title:format!("{} restarted",saved.name),body:String::new(),key:format!("restarted:{}:{}",saved.name,saved.launch_id),data:serde_json::json!({"launch":saved.launch_id})},now)?;
             }
             transaction.execute("UPDATE operations SET phase='succeeded',outcome='confirmed',revision=revision+1,result=?1,updated_at=?2 WHERE id=?3",params![serde_json::json!({"command":command,"result":result}).to_string(),db(now)?,operation])?;
             transaction.execute("UPDATE unit_jobs SET phase='finished' WHERE operation=?1",[&operation])?;

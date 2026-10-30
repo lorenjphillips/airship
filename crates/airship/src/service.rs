@@ -1708,6 +1708,14 @@ async fn dispatch_inner(
             .map_err(|failure| error("internal", failure.to_string()))??
         }
         CommandId::Status => {
+            if invocation.options.get("client").and_then(Value::as_str) == Some("app") {
+                airship_engine::notifications::request(
+                    &service.writer,
+                    airship_engine::notifications::Request::AppSeen,
+                )
+                .await
+                .map_err(storage_error)?;
+            }
             let status = service.status().await?;
             json!({"hosts": [delivery::host_status(service, &status, flag(invocation, "brief")).await?]})
         }

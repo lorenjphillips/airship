@@ -1,3 +1,4 @@
+pub mod framework;
 use crate::units::{Unit, session_ops::State};
 use serde::{Deserialize, Serialize};
 
@@ -53,6 +54,7 @@ pub fn plan(
         return (Action::Stopped, next);
     }
     if !dead {
+        next.restart_giveup = false;
         next.exited_seen = None;
         if state.restart_launch.as_deref() != Some(unit.launch_id.as_str()) {
             next.restart_times.clear();
@@ -60,15 +62,16 @@ pub fn plan(
         }
         return (Action::Live, next);
     }
+    let seen = *next.exited_seen.get_or_insert(now);
     if fast || state.disabled || state.in_place || !unit.spec.capabilities.contains("restart") {
         return (Action::Stopped, next);
     }
     next.restart_times
         .retain(|time| time.saturating_add(policy.restart_window) > now);
     if next.restart_times.len() >= policy.max_restarts {
+        next.restart_giveup = true;
         return (Action::Giveup, next);
     }
-    let seen = *next.exited_seen.get_or_insert(now);
     if now < seen.saturating_add(policy.restart_after) {
         return (Action::Waiting, next);
     }

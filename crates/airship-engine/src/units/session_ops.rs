@@ -29,6 +29,10 @@ pub struct State {
     pub aliases: Vec<String>,
     #[serde(default)]
     pub adoption: Option<crate::host::tmux::Adoption>,
+    #[serde(default)]
+    pub alias_launches: BTreeMap<String, String>,
+    #[serde(default)]
+    pub framework_sent_at: u64,
     pub disabled: bool,
     pub in_place: bool,
     pub origin: Option<String>,
@@ -41,6 +45,8 @@ pub struct State {
     pub restart_times: Vec<u64>,
     #[serde(default)]
     pub restart_launch: Option<String>,
+    #[serde(default)]
+    pub restart_giveup: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -68,6 +74,16 @@ pub struct Mutation {
 
 #[derive(Clone, Debug)]
 pub enum Request {
+    RetireAlias {
+        unit: String,
+        alias: String,
+        launch: String,
+    },
+    FrameworkMessage {
+        unit: String,
+        launch: String,
+        min_gap: u64,
+    },
     AdoptionComplete {
         operation: String,
         replacement: String,
@@ -118,7 +134,9 @@ impl Request {
         match self {
             Self::Read(_) => false,
             Self::Mutate(mutation) => !mutation.dry_run,
-            Self::AdoptionComplete { .. }
+            Self::RetireAlias { .. }
+            | Self::FrameworkMessage { .. }
+            | Self::AdoptionComplete { .. }
             | Self::Adopted { .. }
             | Self::Claim(_)
             | Self::WorkResult { .. }
@@ -129,6 +147,12 @@ impl Request {
     }
     pub(super) fn bytes(&self) -> Result<usize> {
         Ok(match self {
+            Self::RetireAlias {
+                unit,
+                alias,
+                launch,
+            } => unit.len() + alias.len() + launch.len(),
+            Self::FrameworkMessage { unit, launch, .. } => unit.len() + launch.len() + 128,
             Self::AdoptionComplete { result, .. } => serde_json::to_vec(result)?.len() + 4096,
             Self::Adopted { adoption, .. } => serde_json::to_vec(adoption)?.len() + 4096,
             Self::Read(unit) | Self::Claim(unit) => unit.len(),
@@ -213,7 +237,13 @@ fn apply_action(
                     )?;
                     let mut saved = state(transaction, unit)?;
                     if prior != name && !saved.aliases.contains(&prior) {
-                        saved.aliases.push(prior);
+                        saved.aliases.push(prior.clone());
+                        let launch: String = transaction.query_row(
+                            "SELECT launch_id FROM units WHERE id=?1",
+                            [unit],
+                            |row| row.get(0),
+                        )?;
+                        saved.alias_launches.insert(prior, launch);
                     }
                     if saved.aliases.len() > 100 {
                         return Err(Error::StoreBusy);
@@ -260,6 +290,44 @@ pub(super) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
     }
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let reply = match request {
+        Request::RetireAlias {
+            unit,
+            alias,
+            launch,
+        } => {
+            let mut saved = state(&transaction, &unit)?;
+            if saved.alias_launches.get(&alias) != Some(&launch) {
+                return Err(Error::RevisionChanged);
+            }
+            saved.aliases.retain(|name| name != &alias);
+            saved.alias_launches.remove(&alias);
+            transaction.execute(
+                "UPDATE unit_session_state SET payload=?1 WHERE unit=?2",
+                params![serde_json::to_string(&saved)?, unit],
+            )?;
+            Reply::State(saved)
+        }
+        Request::FrameworkMessage {
+            unit,
+            launch,
+            min_gap,
+        } => {
+            super::move_hooks::require_available(&transaction, &unit)?;
+            let valid:bool=transaction.query_row("SELECT EXISTS(SELECT 1 FROM units WHERE id=?1 AND launch_id=?2 AND closed IS NULL AND phase='live')",params![unit,launch],|row|row.get(0))?;
+            let mut saved = state(&transaction, &unit)?;
+            if !valid
+                || saved.disabled
+                || saved.refresh.is_some()
+                || saved.framework_sent_at != 0
+                    && now < saved.framework_sent_at.saturating_add(min_gap)
+            {
+                return Err(Error::RevisionChanged);
+            }
+            saved.framework_sent_at = now;
+            transaction.execute("INSERT INTO unit_session_state VALUES(?1,?2) ON CONFLICT(unit) DO UPDATE SET payload=excluded.payload",params![unit,serde_json::to_string(&saved)?])?;
+            Reply::State(saved)
+        }
+
         Request::AdoptionComplete {
             operation,
             replacement,
@@ -347,6 +415,41 @@ pub(super) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
                     transaction.execute("UPDATE operations SET phase='succeeded',outcome='succeeded',result=?1,updated_at=?2 WHERE request_key=?3 AND kind='refresh' AND phase='running'",params![serde_json::json!({"command":"refresh","result":{"unit":target,"mode":"handoff","phase":"handoff"}}).to_string(),db(now)?,next.id])?;
                 }
             }
+            if cycle.is_none()
+                && let Some(previous) = &saved.refresh
+            {
+                let name: String = transaction.query_row(
+                    "SELECT name FROM units WHERE id=?1",
+                    [&unit],
+                    |row| row.get(0),
+                )?;
+                let success = previous.phase == "resuming";
+                crate::notifications::emit(
+                    &transaction,
+                    &crate::notifications::Event {
+                        kind: if success {
+                            "refreshed"
+                        } else {
+                            "refresh_giveup"
+                        }
+                        .into(),
+                        level: if success { "quiet" } else { "normal" }.into(),
+                        unit: Some(name.clone()),
+                        title: format!(
+                            "{name}: {}",
+                            if success {
+                                "context refreshed"
+                            } else {
+                                "refresh stopped"
+                            }
+                        ),
+                        body: String::new(),
+                        key: format!("refresh:{name}:{}", previous.id),
+                        data: serde_json::json!({"cycle":previous.id}),
+                    },
+                    now,
+                )?;
+            }
             saved.refresh = cycle;
             saved.cooldown_until = cooldown_until;
             transaction.execute("INSERT INTO unit_session_state VALUES(?1,?2) ON CONFLICT(unit) DO UPDATE SET payload=excluded.payload",params![unit,serde_json::to_string(&saved)?])?;
@@ -365,6 +468,47 @@ pub(super) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
                 return Err(Error::RevisionChanged);
             }
             let mut saved = state(&transaction, &unit)?;
+            let name: String =
+                transaction.query_row("SELECT name FROM units WHERE id=?1", [&unit], |row| {
+                    row.get(0)
+                })?;
+            if saved.exited_seen.is_none() && next.exited_seen.is_some() {
+                crate::notifications::emit(
+                    &transaction,
+                    &crate::notifications::Event {
+                        kind: "exited".into(),
+                        level: "normal".into(),
+                        unit: Some(name.clone()),
+                        title: format!("{name} exited"),
+                        body: String::new(),
+                        key: format!("exited:{name}:{launch}"),
+                        data: serde_json::json!({"launch":launch}),
+                    },
+                    now,
+                )?;
+            }
+            if next.restart_giveup && !saved.restart_giveup {
+                crate::notifications::emit(
+                    &transaction,
+                    &crate::notifications::Event {
+                        kind: "restart_giveup".into(),
+                        level: "urgent".into(),
+                        unit: Some(name.clone()),
+                        title: format!("{name} restart limit reached"),
+                        body: "Restart this unit explicitly to reset the restart limit".into(),
+                        key: format!("giveup:{name}"),
+                        data: serde_json::json!({}),
+                    },
+                    now,
+                )?;
+            }
+            if !next.restart_giveup {
+                transaction.execute(
+                    "DELETE FROM notification_dedupe WHERE key=?1",
+                    [format!("giveup:{name}")],
+                )?;
+            }
+            saved.restart_giveup = next.restart_giveup;
             saved.exited_seen = next.exited_seen;
             saved.restart_times = next.restart_times;
             saved.restart_launch = next.restart_launch;
@@ -624,6 +768,16 @@ pub fn run_command(
     directory: &std::path::Path,
     timeout: std::time::Duration,
 ) -> std::io::Result<std::process::Output> {
+    run_command_input(program, arguments, directory, timeout, &[])
+}
+
+pub fn run_command_input(
+    program: &std::path::Path,
+    arguments: &[String],
+    directory: &std::path::Path,
+    timeout: std::time::Duration,
+    input: &[u8],
+) -> std::io::Result<std::process::Output> {
     use crate::host::process::{NativeProcessInspector, ProcessInspector};
     use nix::fcntl::{FcntlArg, OFlag, fcntl};
     use std::{
@@ -663,11 +817,23 @@ pub fn run_command(
         }
     };
     let result = (|| {
-        child
-            .stdin
-            .take()
-            .ok_or_else(|| std::io::Error::other("helper gate unavailable"))?
-            .write_all(b"release\n")?;
+        let mut stdin = Some(
+            child
+                .stdin
+                .take()
+                .ok_or_else(|| std::io::Error::other("helper gate unavailable"))?,
+        );
+        if let Some(pipe) = &stdin {
+            let flags = fcntl(pipe, FcntlArg::F_GETFL).map_err(std::io::Error::other)?;
+            fcntl(
+                pipe,
+                FcntlArg::F_SETFL(OFlag::from_bits_truncate(flags) | OFlag::O_NONBLOCK),
+            )
+            .map_err(std::io::Error::other)?;
+        }
+        let mut pending = b"release\n".to_vec();
+        pending.extend_from_slice(input);
+        let mut written = 0;
         let mut stdout = child
             .stdout
             .take()
@@ -691,6 +857,17 @@ pub fn run_command(
         let mut errors = Vec::new();
         let until = Instant::now() + timeout;
         loop {
+            if let Some(pipe) = stdin.as_mut() {
+                match pipe.write(&pending[written..]) {
+                    Ok(0) => return Err(std::io::Error::other("helper input closed")),
+                    Ok(count) => written += count,
+                    Err(failure) if failure.kind() == std::io::ErrorKind::WouldBlock => {}
+                    Err(failure) => return Err(failure),
+                }
+                if written == pending.len() {
+                    stdin = None;
+                }
+            }
             let status = child.try_wait()?;
             let mut buffer = [0u8; 8192];
             let mut eof = 0;
@@ -746,6 +923,7 @@ mod transaction_tests {
     fn database() -> Result<(Connection, Unit)> {
         let mut connection = Connection::open_in_memory()?;
         connection.execute_batch(storage::SCHEMA)?;
+        connection.execute_batch(crate::notifications::SCHEMA)?;
         connection.execute_batch(super::super::store::SCHEMA)?;
         connection.execute_batch(super::super::move_hooks::SCHEMA)?;
         connection.execute(

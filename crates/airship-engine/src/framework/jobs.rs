@@ -25,6 +25,12 @@ pub struct Intent {
 }
 #[derive(Clone, Debug)]
 pub enum Request {
+    Due {
+        framework: String,
+        hook: String,
+        hook_id: String,
+        interval: u64,
+    },
     Policy,
     Admission {
         authorization: crate::operations::Authorization,
@@ -52,6 +58,7 @@ pub enum Request {
 }
 #[derive(Clone, Debug)]
 pub enum Reply {
+    Due(bool),
     Policy(u64),
     Roots(Vec<HelperRoot>),
     Cached {
@@ -70,7 +77,11 @@ impl Request {
     pub(crate) fn changes_state(&self) -> bool {
         !matches!(
             self,
-            Self::Policy | Self::Admission { .. } | Self::Roots | Self::Cached { .. }
+            Self::Due { .. }
+                | Self::Policy
+                | Self::Admission { .. }
+                | Self::Roots
+                | Self::Cached { .. }
         )
     }
     pub(crate) fn bytes(&self) -> Result<usize> {
@@ -100,6 +111,12 @@ impl Request {
                     + serde_json::to_vec(logs)?.len()
                     + failure.as_ref().map_or(0, String::len)
             }
+            Self::Due {
+                framework,
+                hook,
+                hook_id,
+                ..
+            } => framework.len() + hook.len() + hook_id.len() + 128,
             Self::Cached {
                 framework,
                 hook,
@@ -132,6 +149,17 @@ fn check_scope(connection: &Connection, scope: &CallbackScope) -> Result<()> {
 }
 pub(crate) fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<Reply> {
     match request {
+        Request::Due {
+            framework,
+            hook,
+            hook_id,
+            interval,
+        } => {
+            let last: Option<u64> = connection.query_row("SELECT max(created_at) FROM framework_jobs WHERE framework=?1 AND hook=?2 AND hook_id=?3",params![framework,hook,hook_id],|row|row.get::<_,Option<i64>>(0)).map(|value|value.and_then(|value|u64::try_from(value).ok()))?;
+            Ok(Reply::Due(
+                last.is_none_or(|last| now >= last.saturating_add(interval)),
+            ))
+        }
         Request::Admission {
             authorization,
             generation,
