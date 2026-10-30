@@ -184,7 +184,10 @@ pub fn inspect_ancestry(peer: PeerCredentials, inspector: &impl ProcessInspector
         let Ok(snapshot) = inspector.inspect(pid) else {
             break;
         };
-        if snapshot.identity.pid != pid || snapshot.identity.boot_id.is_empty() {
+        if snapshot.identity.pid != pid
+            || snapshot.identity.boot_id.is_empty()
+            || !snapshot.executable.is_absolute()
+        {
             break;
         }
         if let Some(child) = evidence.ancestry.last() {
@@ -216,6 +219,34 @@ pub fn inspect_ancestry(peer: PeerCredentials, inspector: &impl ProcessInspector
     evidence
 }
 
+fn is_system_ssh(path: &std::path::Path) -> bool {
+    let Some(path) = path.to_str() else {
+        return false;
+    };
+    let path = path.strip_suffix(" (deleted)").unwrap_or(path);
+    if matches!(path, "/usr/sbin/sshd" | "/sbin/sshd") {
+        return true;
+    }
+    let path = std::path::Path::new(path);
+    matches!(
+        path.file_name().and_then(std::ffi::OsStr::to_str),
+        Some("sshd-session" | "sshd-auth")
+    ) && path.parent().is_some_and(|parent| {
+        matches!(
+            parent.to_str(),
+            Some(
+                "/usr/libexec"
+                    | "/usr/lib/openssh"
+                    | "/usr/libexec/openssh"
+                    | "/usr/lib/ssh"
+                    | "/usr/libexec/ssh"
+                    | "/usr/lib64/ssh"
+                    | "/usr/lib64/openssh"
+            )
+        )
+    })
+}
+
 pub fn verify_local(
     peer: PeerCredentials,
     inspector: &impl ProcessInspector,
@@ -234,7 +265,13 @@ pub fn verify_local(
         roots: Vec::new(),
         privileged_used: false,
     };
-    if caller.evidence.coverage != Coverage::Complete {
+    if caller.evidence.coverage != Coverage::Complete
+        || caller
+            .evidence
+            .ancestry
+            .iter()
+            .any(|snapshot| is_system_ssh(&snapshot.executable))
+    {
         return Ok(caller);
     }
     let mut restrictions = Restrictions::default();

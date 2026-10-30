@@ -1,0 +1,309 @@
+use std::ffi::OsStr;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Read, Write};
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+use crate::safety::{Fixture, OwnedChild};
+
+#[cfg(target_os = "macos")]
+use airship_engine::host::process;
+#[cfg(target_os = "linux")]
+#[path = "../../crates/airship-engine/src/host/process.rs"]
+pub mod process;
+use process::{NativeProcessInspector, NativeStartIdentity, ProcessInspector, ProcessSnapshot};
+
+fn require(condition: bool, message: &str) -> io::Result<()> {
+    if condition {
+        Ok(())
+    } else {
+        Err(io::Error::other(message))
+    }
+}
+
+fn start_key(start: &NativeStartIdentity) -> String {
+    match start {
+        NativeStartIdentity::LinuxTicks(ticks) => format!("ticks:{ticks}"),
+        NativeStartIdentity::MacOs {
+            seconds,
+            microseconds,
+        } => format!("time:{seconds}:{microseconds}"),
+    }
+}
+
+fn guarded() -> io::Result<()> {
+    require(
+        std::env::var_os("AIRSHIP_TEST_NO_SERVICES").as_deref() == Some(OsStr::new("1")),
+        "identity probe missing service guard",
+    )?;
+    let mut input = String::new();
+    require(
+        io::stdin().read_to_string(&mut input)? == 0,
+        "identity probe requires closed stdin",
+    )?;
+    #[cfg(target_os = "linux")]
+    crate::safety::container::verify_boundary()?;
+    Ok(())
+}
+
+pub fn run_suite() -> io::Result<()> {
+    guarded()?;
+    let executable = std::env::current_exe()?.canonicalize()?;
+    let fixture = Fixture::new(&[])?;
+    let receipt = fixture.root().join("home/.airship/identity.receipt");
+    let status = fixture.run(
+        executable.as_os_str(),
+        &["identity-parent".into(), receipt.as_os_str().to_owned()],
+        Duration::from_secs(30),
+    )?;
+    if status.success() {
+        require(
+            fs::read_to_string(&receipt)? == "kernel identity verified",
+            "identity receipt missing",
+        )?;
+        fixture.cleanup()?;
+        println!(
+            "caller-platform native self/parent identity passed ({})",
+            std::env::consts::OS
+        );
+    } else {
+        for entry in fs::read_dir(fixture.root())? {
+            let entry = entry?;
+            if entry.file_name().to_str().is_some_and(|name| {
+                (name.starts_with("stderr-") || name.starts_with("stdout-"))
+                    && name.ends_with(".log")
+            }) {
+                eprint!("{}", fs::read_to_string(entry.path())?);
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    crate::safety::container::run_identity()?;
+    require(
+        status.success(),
+        "native identity fixture failed; inspect retained evidence",
+    )?;
+    Ok(())
+}
+
+pub fn parent(receipt: &str) -> io::Result<()> {
+    guarded()?;
+    let own = NativeProcessInspector.inspect(std::process::id())?;
+    let executable = std::env::current_exe()?.canonicalize()?;
+    let mut command = Command::new(executable);
+    command
+        .env_clear()
+        .env("AIRSHIP_TEST_NO_SERVICES", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit());
+    for key in [
+        "HOME",
+        "AIRSHIP_HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_CACHE_HOME",
+        "XDG_DATA_HOME",
+        "XDG_STATE_HOME",
+        "XDG_RUNTIME_DIR",
+        "XDG_CONFIG_DIRS",
+        "XDG_DATA_DIRS",
+        "TMUX_TMPDIR",
+        "TMPDIR",
+        "TMP",
+        "TEMP",
+        "PATH",
+        "LANG",
+    ] {
+        if let Some(value) = std::env::var_os(key) {
+            command.env(key, value);
+        }
+    }
+    command.args([
+        "identity-probe",
+        receipt,
+        &own.identity.pid.to_string(),
+        &own.identity.boot_id,
+        &start_key(&own.identity.start),
+        &own.identity.uid.to_string(),
+    ]);
+    let mut child = OwnedChild::spawn(&mut command)?;
+    require(
+        child.wait(Duration::from_secs(20))?.success(),
+        "native identity child failed",
+    )
+}
+
+pub fn probe(args: &[String]) -> io::Result<()> {
+    guarded()?;
+    require(args.len() == 5, "invalid identity probe arguments")?;
+    let expected_parent: u32 = args[1].parse().map_err(io::Error::other)?;
+    let inspector = NativeProcessInspector;
+    let own = inspector.inspect(std::process::id())?;
+    let parent = inspector.inspect(expected_parent)?;
+    require(
+        own.parent_pid == expected_parent,
+        "kernel parent PID mismatch",
+    )?;
+    require(
+        parent.identity.boot_id == args[2]
+            && start_key(&parent.identity.start) == args[3]
+            && parent.identity.uid.to_string() == args[4],
+        "kernel parent start/boot/UID mismatch",
+    )?;
+    require(
+        own.identity.boot_id == parent.identity.boot_id,
+        "kernel boot identity mismatch",
+    )?;
+    require(
+        own.executable == std::env::current_exe()?.canonicalize()?,
+        "kernel self executable mismatch",
+    )?;
+    for snapshot in [&own, &parent] {
+        kernel_values(snapshot)?;
+        require(
+            inspector.inspect(snapshot.identity.pid)? == *snapshot,
+            "native identity changed",
+        )?;
+    }
+    println!("caller-platform contained self/parent kernel values passed");
+    #[cfg(target_os = "macos")]
+    {
+        use airship_engine::identity::{Coverage, PeerCredentials, inspect_ancestry};
+        let evidence = inspect_ancestry(
+            PeerCredentials {
+                uid: own.identity.uid,
+                gid: own.gid,
+                pid: Some(own.identity.pid),
+            },
+            &inspector,
+        );
+        if evidence.coverage != Coverage::Complete {
+            for snapshot in &evidence.ancestry {
+                kernel_values(snapshot)?;
+                eprintln!(
+                    "ancestry sample pid={} parent={} start={} reread={}",
+                    snapshot.identity.pid,
+                    snapshot.parent_pid,
+                    start_key(&snapshot.identity.start),
+                    inspector
+                        .inspect(snapshot.identity.pid)
+                        .is_ok_and(|current| current == *snapshot)
+                );
+            }
+            if let Some(last) = evidence.ancestry.last() {
+                match inspector.inspect(last.parent_pid) {
+                    Ok(parent) => eprintln!(
+                        "next ancestry parent pid={} start={}",
+                        parent.identity.pid,
+                        start_key(&parent.identity.start)
+                    ),
+                    Err(error) => eprintln!("next ancestry parent unavailable: {error}"),
+                }
+            }
+            use airship_engine::identity::{ManagedRoots, verify_local};
+            let managed = ManagedRoots {
+                origin_host: "fixture-host",
+                owner_uid: own.identity.uid,
+                roots: &[],
+            };
+            let mut caller =
+                verify_local(evidence.peer, &inspector, &managed).map_err(io::Error::other)?;
+            require(
+                !caller.verified()
+                    && caller.restrictions().read_only
+                    && caller
+                        .admit_privileged_mutation(&inspector, &managed)
+                        .is_err(),
+                "incomplete native ancestry granted authority",
+            )?;
+            println!(
+                "caller-platform macOS sampled ancestry matches kernel; incomplete proof refuses privilege"
+            );
+            return Err(io::Error::other(
+                "PENDING: macOS complete native ancestry unavailable",
+            ));
+        }
+        require(
+            evidence.ancestry.len() >= 3 && evidence.ancestry.get(1) == Some(&parent),
+            "macOS native ancestry lost parent",
+        )?;
+        for snapshot in &evidence.ancestry {
+            kernel_values(snapshot)?;
+        }
+        println!("caller-platform macOS complete kernel ancestry passed");
+    }
+    let receipt = Path::new(&args[0]);
+    let home = std::env::var_os("AIRSHIP_HOME")
+        .ok_or_else(|| io::Error::other("identity fixture home missing"))?;
+    require(
+        receipt.parent() == Some(Path::new(&home)),
+        "identity receipt escaped fixture",
+    )?;
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(receipt)?
+        .write_all(b"kernel identity verified")
+}
+
+#[cfg(target_os = "macos")]
+fn kernel_values(snapshot: &ProcessSnapshot) -> io::Result<()> {
+    use libproc::{
+        bsd_info::BSDInfo,
+        proc_pid::{pidinfo, pidpath},
+    };
+    let pid = i32::try_from(snapshot.identity.pid).map_err(io::Error::other)?;
+    let native = pidinfo::<BSDInfo>(pid, 0).map_err(io::Error::other)?;
+    require(
+        snapshot.identity.uid == native.pbi_uid
+            && snapshot.gid == native.pbi_gid
+            && snapshot.parent_pid == native.pbi_ppid
+            && snapshot.identity.start
+                == NativeStartIdentity::MacOs {
+                    seconds: native.pbi_start_tvsec,
+                    microseconds: native.pbi_start_tvusec,
+                }
+            && snapshot.executable == Path::new(&pidpath(pid).map_err(io::Error::other)?),
+        "libproc kernel values mismatch",
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn kernel_values(snapshot: &ProcessSnapshot) -> io::Result<()> {
+    let base = format!("/proc/{}", snapshot.identity.pid);
+    let stat = fs::read_to_string(format!("{base}/stat"))?;
+    let fields: Vec<_> = stat
+        .rsplit_once(')')
+        .ok_or_else(|| io::Error::other("invalid kernel stat"))?
+        .1
+        .split_whitespace()
+        .collect();
+    let number = |index: usize| -> io::Result<u64> {
+        fields
+            .get(index)
+            .ok_or_else(|| io::Error::other("missing kernel stat field"))?
+            .parse()
+            .map_err(io::Error::other)
+    };
+    let status = fs::read_to_string(format!("{base}/status"))?;
+    let effective = |field: &str| -> io::Result<u32> {
+        status
+            .lines()
+            .find_map(|line| line.strip_prefix(field))
+            .and_then(|line| line.split_whitespace().nth(1))
+            .ok_or_else(|| io::Error::other("missing kernel account field"))?
+            .parse()
+            .map_err(io::Error::other)
+    };
+    require(
+        snapshot.parent_pid as u64 == number(1)?
+            && snapshot.identity.start == NativeStartIdentity::LinuxTicks(number(19)?)
+            && snapshot.identity.uid == effective("Uid:")?
+            && snapshot.gid == effective("Gid:")?
+            && snapshot.executable == fs::read_link(format!("{base}/exe"))?
+            && snapshot.identity.boot_id
+                == fs::read_to_string("/proc/sys/kernel/random/boot_id")?.trim(),
+        "proc kernel values mismatch",
+    )
+}

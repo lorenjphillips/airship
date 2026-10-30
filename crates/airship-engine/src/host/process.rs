@@ -1,14 +1,12 @@
-use std::io;
+use std::{io, path::PathBuf};
 
-use serde::{Deserialize, Serialize};
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NativeStartIdentity {
     LinuxTicks(u64),
     MacOs { seconds: u64, microseconds: u64 },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProcessIdentity {
     pub boot_id: String,
     pub pid: u32,
@@ -21,6 +19,7 @@ pub struct ProcessSnapshot {
     pub identity: ProcessIdentity,
     pub parent_pid: u32,
     pub gid: u32,
+    pub executable: PathBuf,
 }
 
 pub trait ProcessInspector {
@@ -62,13 +61,17 @@ fn boot_uuid(value: &str) -> io::Result<String> {
 
 #[cfg(target_os = "macos")]
 fn inspect_native(pid: u32) -> io::Result<ProcessSnapshot> {
-    use libproc::libproc::{bsd_info::BSDInfo, proc_pid::pidinfo};
+    use libproc::libproc::{
+        bsd_info::BSDInfo,
+        proc_pid::{pidinfo, pidpath},
+    };
     use sysctl::Sysctl;
 
     let boot_id = sysctl::Ctl::new("kern.bootsessionuuid")
         .and_then(|ctl| ctl.value_string())
         .map_err(io::Error::other)?;
-    let info = pidinfo::<BSDInfo>(pid as i32, 0).map_err(io::Error::other)?;
+    let info = pidinfo::<BSDInfo>(pid as i32, 0)
+        .map_err(|error| io::Error::other(format!("read process metadata: {error}")))?;
     if info.pbi_pid != pid || info.pbi_status == 5 || info.pbi_start_tvusec >= 1_000_000 {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
@@ -87,6 +90,11 @@ fn inspect_native(pid: u32) -> io::Result<ProcessSnapshot> {
         },
         parent_pid: info.pbi_ppid,
         gid: info.pbi_gid,
+        executable: PathBuf::from(
+            pidpath(pid as i32).map_err(|error| {
+                io::Error::other(format!("read process executable path: {error}"))
+            })?,
+        ),
     })
 }
 
@@ -111,11 +119,18 @@ fn inspect_native(pid: u32) -> io::Result<ProcessSnapshot> {
     let stat = read(&format!("{base}/stat"), 8192)?;
     let status = read(&format!("{base}/status"), 65536)?;
     let boot = read("/proc/sys/kernel/random/boot_id", 128)?;
-    parse_linux(pid, &stat, &status, &boot)
+    let executable = std::fs::read_link(format!("{base}/exe"))?;
+    parse_linux(pid, &stat, &status, &boot, executable)
 }
 
 #[cfg(any(target_os = "linux", test))]
-fn parse_linux(pid: u32, stat: &str, status: &str, boot: &str) -> io::Result<ProcessSnapshot> {
+fn parse_linux(
+    pid: u32,
+    stat: &str,
+    status: &str,
+    boot: &str,
+    executable: PathBuf,
+) -> io::Result<ProcessSnapshot> {
     let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid process metadata");
     let (head, tail) = stat.rsplit_once(')').ok_or_else(invalid)?;
     let (stat_pid, _) = head.split_once(" (").ok_or_else(invalid)?;
@@ -156,6 +171,7 @@ fn parse_linux(pid: u32, stat: &str, status: &str, boot: &str) -> io::Result<Pro
         },
         parent_pid: u32::try_from(number(1)?).map_err(|_| invalid())?,
         gid: effective("Gid:")?,
+        executable,
     })
 }
 
@@ -179,6 +195,7 @@ mod tests {
             stat,
             "Uid:\t99\t12\t99\t99\nGid:\t99\t13\t99\t99\n",
             "12345678-1234-1234-1234-123456789abc",
+            "/usr/bin/test-process".into(),
         )?;
         assert_eq!(
             value.identity.start,
@@ -187,8 +204,17 @@ mod tests {
         assert_eq!(value.identity.uid, 12);
         assert_eq!(value.gid, 13);
         assert_eq!(value.parent_pid, 1);
-        assert!(parse_linux(43, stat, "", "").is_err());
-        assert!(parse_linux(42, &stat.replace(" S ", " Z "), "", "").is_err());
+        assert!(parse_linux(43, stat, "", "", "/usr/bin/test-process".into()).is_err());
+        assert!(
+            parse_linux(
+                42,
+                &stat.replace(" S ", " Z "),
+                "",
+                "",
+                "/usr/bin/test-process".into()
+            )
+            .is_err()
+        );
         Ok(())
     }
 

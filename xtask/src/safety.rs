@@ -1,4 +1,4 @@
-mod container;
+pub(crate) mod container;
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -473,7 +473,7 @@ fn start_identity(pid: u32) -> Result<String> {
 }
 
 impl OwnedChild {
-    fn spawn(command: &mut Command) -> Result<Self> {
+    pub(crate) fn spawn(command: &mut Command) -> Result<Self> {
         let mut child = command.spawn()?;
         let start = match start_identity(child.id()) {
             Ok(start) => start,
@@ -508,7 +508,7 @@ impl OwnedChild {
         Ok(())
     }
 
-    fn wait(&mut self, timeout: Duration) -> Result<ExitStatus> {
+    pub(crate) fn wait(&mut self, timeout: Duration) -> Result<ExitStatus> {
         self.wait_polling(timeout, Duration::from_millis(10))
     }
 

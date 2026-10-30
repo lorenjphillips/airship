@@ -57,6 +57,7 @@ fn snapshot(pid: u32, parent_pid: u32) -> ProcessSnapshot {
         },
         parent_pid,
         gid: 20,
+        executable: "/usr/bin/test-process".into(),
     }
 }
 
@@ -389,5 +390,99 @@ fn macos_microseconds_are_part_of_start_identity() -> Result<(), CallerUnverifie
     };
     inspector.change = Some((30, changed));
     assert!(!verify_local(peer(), &inspector, &managed(&[]))?.verified());
+    Ok(())
+}
+
+#[test]
+fn system_ssh_daemon_and_helpers_refuse_privileged_and_unit_identity()
+-> Result<(), CallerUnverified> {
+    for executable in [
+        "/usr/sbin/sshd",
+        "/sbin/sshd",
+        "/usr/libexec/sshd-session",
+        "/usr/libexec/sshd-auth",
+        "/usr/lib/openssh/sshd-session",
+        "/usr/libexec/openssh/sshd-auth",
+        "/usr/lib/ssh/sshd-auth",
+        "/usr/sbin/sshd (deleted)",
+    ] {
+        let mut inspector = FakeInspector::normal();
+        let mut ancestor = snapshot(10, 1);
+        ancestor.executable = executable.into();
+        inspector.processes.insert(10, ancestor);
+        for roots in [vec![], vec![root(20, "unit-a")]] {
+            let managed = managed(&roots);
+            let mut caller = verify_local(peer(), &inspector, &managed)?;
+            assert_eq!(caller.evidence().coverage, Coverage::Complete);
+            assert!(!caller.verified(), "{executable}");
+            assert!(caller.restrictions().read_only);
+            assert!(
+                caller
+                    .admit_privileged_mutation(&inspector, &managed)
+                    .is_err()
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn non_system_ssh_names_do_not_match() -> Result<(), CallerUnverified> {
+    for executable in [
+        "/tmp/sshd",
+        "/tmp/sshd-session",
+        "/tmp/sshd-auth",
+        "/usr/sbin/sshd-other",
+        "/usr/libexec/custom/sshd-session",
+    ] {
+        let mut inspector = FakeInspector::normal();
+        let mut ancestor = snapshot(10, 1);
+        ancestor.executable = executable.into();
+        inspector.processes.insert(10, ancestor);
+        let caller = verify_local(peer(), &inspector, &managed(&[]))?;
+        assert!(
+            matches!(caller.principal(), Principal::External { .. }),
+            "{executable}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn unreadable_ancestor_executable_is_incomplete() -> Result<(), CallerUnverified> {
+    let mut inspector = FakeInspector::normal();
+    inspector.denied = Some(10);
+    let caller = verify_local(peer(), &inspector, &managed(&[]))?;
+    assert_eq!(caller.evidence().coverage, Coverage::Incomplete);
+    assert!(!caller.verified());
+    let mut inspector = FakeInspector::normal();
+    let mut ancestor = snapshot(10, 1);
+    ancestor.executable.clear();
+    inspector.processes.insert(10, ancestor);
+    assert_eq!(
+        verify_local(peer(), &inspector, &managed(&[]))?
+            .evidence()
+            .coverage,
+        Coverage::Incomplete
+    );
+    Ok(())
+}
+
+#[test]
+fn executable_changes_invalidate_sample_and_existing_connection() -> Result<(), CallerUnverified> {
+    let mut inspector = FakeInspector::normal();
+    let mut ancestor = snapshot(10, 1);
+    ancestor.executable = "/usr/sbin/sshd".into();
+    inspector.change = Some((10, ancestor.clone()));
+    assert_eq!(
+        verify_local(peer(), &inspector, &managed(&[]))?
+            .evidence()
+            .coverage,
+        Coverage::Incomplete
+    );
+    let mut caller = verify_local(peer(), &FakeInspector::normal(), &managed(&[]))?;
+    inspector.change = None;
+    inspector.processes.insert(10, ancestor);
+    assert!(caller.revalidate(&inspector, &managed(&[])).is_err());
     Ok(())
 }

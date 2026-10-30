@@ -43,6 +43,9 @@ fn run(args: &[String]) -> std::io::Result<()> {
             "contract is macOS-only for now; Linux contract checks are pending",
         )),
         Some("test-safety") if args.len() == 1 => xtask::safety::run_suite(),
+        Some("test-identity") if args.len() == 1 => xtask::identity::run_suite(),
+        Some("identity-parent") if args.len() == 2 => xtask::identity::parent(&args[1]),
+        Some("identity-probe") => xtask::identity::probe(&args[1..]),
         Some("safety-launch") => xtask::safety::launch(&args[1..]),
         Some("safety-helper") => xtask::safety::helper(&args[1..]),
         #[cfg(target_os = "macos")]

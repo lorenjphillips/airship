@@ -14,3 +14,4 @@ nix = { version = "=0.31.3", default-features = false, features = ["resource"] }
 airship-protocol = { path = "../crates/airship-protocol" }
 serde.workspace = true
 serde_json.workspace = true
+airship-engine = { path = "../crates/airship-engine" }

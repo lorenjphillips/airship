@@ -1,5 +1,5 @@
 #[cfg(target_os = "linux")]
-pub(super) fn verify_boundary() -> std::io::Result<()> {
+pub(crate) fn verify_boundary() -> std::io::Result<()> {
     let mounts = std::fs::read_to_string("/proc/self/mountinfo")?;
     let root_readonly = mounts.lines().any(|line| {
         let fields: Vec<_> = line.split_whitespace().collect();
@@ -100,6 +100,16 @@ pub(super) fn verify_boundary() -> std::io::Result<()> {
 
 #[cfg(target_os = "macos")]
 pub(super) fn run() -> std::io::Result<()> {
+    run_case("test-safety")
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn run_identity() -> std::io::Result<()> {
+    run_case("test-identity")
+}
+
+#[cfg(target_os = "macos")]
+fn run_case(scenario: &str) -> std::io::Result<()> {
     use super::{Fixture, OwnedChild, Result, require, token};
     use std::path::Path;
     use std::process::{Command, Stdio};
@@ -150,11 +160,39 @@ pub(super) fn run() -> std::io::Result<()> {
         .stdout(std::fs::File::create(&stdout_log)?)
         .stderr(std::fs::File::create(&stderr_log)?);
     command.arg("run").arg("--cidfile").arg(&cidfile);
-    command.args([ "--rm", "--name", &name, "--network", "none", "--read-only",
-        "--cpus", "2", "--memory", "2g", "--pids-limit", "128", "--security-opt", "no-new-privileges",
-        "--mount", &mount, "--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=512m,mode=1777",
-        "--workdir", "/worktree", "--env", "AIRSHIP_TEST_NO_SERVICES=1", "--env", "RUSTUP_TOOLCHAIN=1.99.1", image,
-        "/bin/sh", "-ec", "rustc --version; mkdir /tmp/build; rustc --edition=2024 --crate-name xtask --crate-type lib xtask/src/lib.rs -o /tmp/build/libxtask.rlib; rustc --edition=2024 xtask/src/main.rs --extern xtask=/tmp/build/libxtask.rlib -o /tmp/build/xtask; exec /tmp/build/xtask test-safety"]);
+    let bootstrap = format!(
+        "rustc --version; mkdir /tmp/build; rustc --edition=2024 --crate-name xtask --crate-type lib xtask/src/lib.rs -o /tmp/build/libxtask.rlib; rustc --edition=2024 xtask/src/main.rs --extern xtask=/tmp/build/libxtask.rlib -o /tmp/build/xtask; exec /tmp/build/xtask {scenario}"
+    );
+    command.args([
+        "--rm",
+        "--name",
+        &name,
+        "--network",
+        "none",
+        "--read-only",
+        "--cpus",
+        "2",
+        "--memory",
+        "2g",
+        "--pids-limit",
+        "128",
+        "--security-opt",
+        "no-new-privileges",
+        "--mount",
+        &mount,
+        "--tmpfs",
+        "/tmp:rw,exec,nosuid,nodev,size=512m,mode=1777",
+        "--workdir",
+        "/worktree",
+        "--env",
+        "AIRSHIP_TEST_NO_SERVICES=1",
+        "--env",
+        "RUSTUP_TOOLCHAIN=1.99.1",
+        image,
+        "/bin/sh",
+        "-ec",
+        &bootstrap,
+    ]);
     let result: Result<_> = (|| {
         let mut child = OwnedChild::spawn(&mut command)?;
         child.wait(Duration::from_secs(180))
