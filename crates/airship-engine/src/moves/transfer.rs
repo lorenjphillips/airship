@@ -107,6 +107,15 @@ pub struct File {
     pub path: PathBuf,
     pub sha256: String,
     pub bytes: u64,
+    pub blocks: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Missing {
+    pub path: PathBuf,
+    pub offset: u64,
+    pub bytes: u64,
+    pub sha256: String,
 }
 
 pub fn inventory(root: &Path) -> Result<Vec<File>> {
@@ -118,6 +127,14 @@ pub fn inventory(root: &Path) -> Result<Vec<File>> {
                 path,
                 sha256: crate::operations::hash(&bytes),
                 bytes: bytes.len() as u64,
+                blocks: if bytes.is_empty() {
+                    vec![crate::operations::hash(&[])]
+                } else {
+                    bytes
+                        .chunks(128 * 1024)
+                        .map(crate::operations::hash)
+                        .collect()
+                },
             })
         })
         .collect()
@@ -141,7 +158,7 @@ pub fn cache_chunk(cache: &Path, digest: &str, chunk: &Chunk) -> Result<()> {
     Ok(())
 }
 
-pub fn reconcile(root: &Path, cache: &Path, inventory: &[File]) -> Result<Vec<PathBuf>> {
+pub fn reconcile(root: &Path, cache: &Path, inventory: &[File]) -> Result<Vec<Missing>> {
     use std::collections::{BTreeMap, BTreeSet};
     let mut expected = BTreeMap::new();
     let mut total = 0u64;
@@ -154,6 +171,13 @@ pub fn reconcile(root: &Path, cache: &Path, inventory: &[File]) -> Result<Vec<Pa
             || inventory.len() > 20000
             || entry.bytes > 100 * 1024 * 1024
             || total > 500 * 1024 * 1024
+            || entry.blocks.len() as u64 != entry.bytes.div_ceil(128 * 1024).max(1)
+            || entry.blocks.iter().any(|digest| {
+                digest.len() != 64
+                    || !digest
+                        .bytes()
+                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+            })
             || entry.sha256.len() != 64
             || !entry
                 .sha256
@@ -198,9 +222,10 @@ pub fn reconcile(root: &Path, cache: &Path, inventory: &[File]) -> Result<Vec<Pa
     }
     prune(root)?;
     let mut missing = Vec::new();
+    let mut requested = BTreeSet::new();
     let retained: BTreeSet<_> = inventory
         .iter()
-        .map(|entry| entry.sha256.as_str())
+        .flat_map(|entry| entry.blocks.iter().map(String::as_str))
         .collect();
     for entry in inventory {
         if root
@@ -210,18 +235,41 @@ pub fn reconcile(root: &Path, cache: &Path, inventory: &[File]) -> Result<Vec<Pa
         {
             continue;
         }
-        let cached = Path::new(&entry.sha256);
-        if cache.join(cached).try_exists().map_err(session::error)? {
-            let bytes = session::read(cache, cached)?;
-            if bytes.len() as u64 != entry.bytes || crate::operations::hash(&bytes) != entry.sha256
+        let mut assembled = Vec::new();
+        let mut complete = true;
+        for (index, digest) in entry.blocks.iter().enumerate() {
+            let offset = (index * 128 * 1024) as u64;
+            let length = (entry.bytes - offset).min(128 * 1024);
+            let cached = Path::new(digest);
+            if cache.join(cached).try_exists().map_err(session::error)? {
+                let bytes = session::read(cache, cached)?;
+                if bytes.len() as u64 != length || crate::operations::hash(&bytes) != *digest {
+                    return Err(session::error(
+                        "retained pre-copy block differs from final inventory",
+                    ));
+                }
+                assembled.extend_from_slice(&bytes);
+            } else {
+                complete = false;
+                if requested.insert(digest.clone()) {
+                    missing.push(Missing {
+                        path: entry.path.clone(),
+                        offset,
+                        bytes: length,
+                        sha256: digest.clone(),
+                    });
+                }
+            }
+        }
+        if complete {
+            if assembled.len() as u64 != entry.bytes
+                || crate::operations::hash(&assembled) != entry.sha256
             {
                 return Err(session::error(
-                    "retained pre-copy content differs from final inventory",
+                    "assembled pre-copy content differs from final inventory",
                 ));
             }
-            session::put(root, &entry.path, &bytes)?;
-        } else {
-            missing.push(entry.path.clone());
+            session::put(root, &entry.path, &assembled)?;
         }
     }
     for path in files(cache)? {
@@ -277,7 +325,10 @@ mod tests {
         let final_files = inventory(&source)?;
         let missing = reconcile(&destination, &cache, &final_files)?;
         assert_eq!(
-            missing,
+            missing
+                .iter()
+                .map(|entry| entry.path.clone())
+                .collect::<Vec<_>>(),
             vec![
                 PathBuf::from("added"),
                 PathBuf::from("changed"),
@@ -290,21 +341,80 @@ mod tests {
             session::read(&destination, Path::new("session/turns"))?,
             b"history"
         );
-        for path in missing {
-            let bytes = session::read(&source, &path)?;
-            receive(
-                &destination,
-                &path,
+        for entry in missing {
+            let bytes = session::read(&source, &entry.path)?;
+            let bytes =
+                bytes[entry.offset as usize..(entry.offset + entry.bytes) as usize].to_vec();
+            cache_chunk(
+                &cache,
+                &entry.sha256,
                 &Chunk {
                     offset: 0,
-                    total: bytes.len() as u64,
-                    sha256: crate::operations::hash(&bytes),
+                    total: entry.bytes,
+                    sha256: entry.sha256.clone(),
                     bytes,
                 },
             )?;
         }
+        assert!(reconcile(&destination, &cache, &final_files)?.is_empty());
         assert_eq!(inventory(&destination)?, final_files);
         assert!(reconcile(&destination, &cache, &final_files)?.is_empty());
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn appended_session_transfers_only_the_changed_tail_block()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let root = std::env::temp_dir().join(format!(
+            "airship-precopy-tail-{}",
+            crate::operations::random_hex(8)?
+        ));
+        fs::create_dir(&root)?;
+        let root = root.canonicalize()?;
+        let source = session::directory(&root, Path::new("source"))?;
+        let cache = session::directory(&root, Path::new("cache"))?;
+        let destination = session::directory(&root, Path::new("destination"))?;
+        let mut bytes = vec![b'a'; 128 * 1024];
+        bytes.extend(vec![b'b'; 128 * 1024]);
+        bytes.extend(b"previous turn");
+        for part in bytes.chunks(128 * 1024) {
+            let digest = crate::operations::hash(part);
+            cache_chunk(
+                &cache,
+                &digest,
+                &Chunk {
+                    offset: 0,
+                    total: part.len() as u64,
+                    sha256: digest.clone(),
+                    bytes: part.to_vec(),
+                },
+            )?;
+        }
+        bytes.extend(b"next turn");
+        session::put(&source, Path::new("session/turns"), &bytes)?;
+        let inventory = inventory(&source)?;
+        let missing = reconcile(&destination, &cache, &inventory)?;
+        assert_eq!(missing.len(), 1);
+        let needed = &missing[0];
+        assert_eq!(needed.offset, 256 * 1024);
+        assert_eq!(needed.bytes, b"previous turnnext turn".len() as u64);
+        let tail = &bytes[needed.offset as usize..];
+        cache_chunk(
+            &cache,
+            &needed.sha256,
+            &Chunk {
+                offset: 0,
+                total: tail.len() as u64,
+                sha256: needed.sha256.clone(),
+                bytes: tail.to_vec(),
+            },
+        )?;
+        assert!(reconcile(&destination, &cache, &inventory)?.is_empty());
+        assert_eq!(
+            session::read(&destination, Path::new("session/turns"))?,
+            bytes
+        );
         fs::remove_dir_all(root)?;
         Ok(())
     }
@@ -324,8 +434,9 @@ mod tests {
         session::put(&cache, Path::new(&digest), b"tampered")?;
         let file = File {
             path: "file".into(),
-            sha256: digest,
+            sha256: digest.clone(),
             bytes: 8,
+            blocks: vec![digest],
         };
         assert!(reconcile(&destination, &cache, &[file.clone()]).is_err());
         assert!(!destination.join("file").exists());
