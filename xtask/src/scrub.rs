@@ -50,7 +50,10 @@ struct Rules {
 }
 
 fn hash(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 fn regex(pattern: &str) -> io::Result<Regex> {
     Regex::new(pattern).map_err(io::Error::other)
@@ -690,7 +693,7 @@ mod tests {
         assert!(!hits.is_empty());
         hits.clear();
         let mut zip = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
-        zip.start_file("fixture.txt", zip::write::SimpleFileOptions::default())
+        zip.start_file("fixture.txt", zip::write::FileOptions::default())
             .map_err(io::Error::other)?;
         zip.write_all(b"zorblax")?;
         let bytes = zip.finish().map_err(io::Error::other)?.into_inner();
