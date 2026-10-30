@@ -1624,3 +1624,20 @@ waiting pass; text ls shows `moving → D (waiting: <reason>)`. Clear the reason
 Current-turn working/idle observations remain recorded under a move lease without triggering
 input/restart/handoff. Native speed, pre-copy, fail-fast export and context-fit contracts are
 moves.md §12.6 and Gate 3 G3-MOVE-SPEED, not claimed legacy-reference performance.
+
+### Retained-session index lifecycle
+
+Native session ownership is retained transactionally for every observed unit/launch/session
+binding, including session replacement within a launch. Historical references carry the recorded
+runtime configuration and working directory; discovery never establishes ownership. Forgetting
+closed history removes that launch's retained ownership, prevents reimport from its closed unit
+row, and invalidates derived cursors when the last owner of a native session is removed.
+
+The service's derived `state/transcripts.sqlite3` uses private permissions and immutable event
+versions. Search and historical transcript cursors expire after fifteen minutes; at most 32
+snapshots and 128 cursor positions are retained. Expired, evicted or rebuilt-index cursors return
+`invalid_value`. A new query observes transcript replacements while existing snapshot pages keep
+their original event versions and ownership labels. Native byte offsets and chronological event
+positions are distinct, so multiple events emitted from one JSONL record page independently.
+Adapter continuation retains at most 128 pending tool calls and 4 MiB of tool context; exceeding
+adapter context bounds produces a coverage warning. It never launches a runtime to repair history.

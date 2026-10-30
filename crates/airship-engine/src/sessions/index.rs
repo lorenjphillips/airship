@@ -91,7 +91,7 @@ pub(super) fn open(paths: &Paths, now: u64) -> Result<Connection> {
     connection.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;
 CREATE TABLE IF NOT EXISTS index_meta(singleton INTEGER PRIMARY KEY,generation TEXT NOT NULL,version INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS sources(id TEXT PRIMARY KEY,path TEXT NOT NULL,stamp TEXT NOT NULL,offset INTEGER NOT NULL,target INTEGER NOT NULL,complete INTEGER NOT NULL,warning TEXT);
-CREATE TABLE IF NOT EXISTS versions(source TEXT NOT NULL,id TEXT NOT NULL,born INTEGER NOT NULL,dead INTEGER,position INTEGER NOT NULL,ts REAL NOT NULL,payload TEXT NOT NULL,text TEXT NOT NULL,folded TEXT NOT NULL,PRIMARY KEY(source,id,born));
+CREATE TABLE IF NOT EXISTS versions(source TEXT NOT NULL,id TEXT NOT NULL,born INTEGER NOT NULL,dead INTEGER,position INTEGER NOT NULL,ts REAL NOT NULL,byte_offset INTEGER NOT NULL,payload TEXT NOT NULL,text TEXT NOT NULL,folded TEXT NOT NULL,PRIMARY KEY(source,id,born));
 CREATE INDEX IF NOT EXISTS version_order ON versions(ts DESC,source,id);
 CREATE INDEX IF NOT EXISTS version_source ON versions(source,dead,position);
 CREATE TABLE IF NOT EXISTS token_totals(source TEXT NOT NULL,id TEXT NOT NULL,tokens INTEGER NOT NULL,observed REAL,PRIMARY KEY(source,id));
@@ -146,7 +146,7 @@ fn version(index: &Connection) -> Result<u64> {
 
 pub(super) fn warn(warnings: &mut Vec<Value>, runtime: &str, session: &str, reason: &str) {
     if warnings.len() < 20 {
-        warnings.push(json!({"runtime":runtime,"session_id":session,"reason":reason}));
+        warnings.push(json!(format!("{runtime}/{session}: {reason}")));
     }
 }
 fn stamp(metadata: &std::fs::Metadata) -> String {
@@ -336,6 +336,13 @@ pub(super) fn ingest(
                 &reference.session,
                 "transcript_changed_retry",
             );
+            prepare(
+                index,
+                std::slice::from_ref(reference),
+                warnings,
+                deadline,
+                0,
+            )?;
             return Ok(false);
         }
         let pending = {
@@ -394,6 +401,11 @@ pub(super) fn ingest(
                     continue;
                 }
             };
+            if start == 0 && !adapter.retained_header(&record, &reference.session) {
+                warning = Some("session_header_mismatch");
+                done = true;
+                break;
+            }
             if !adapter.retained_record(&record, &reference.session) {
                 warning = Some("session_mismatch_or_subagent");
                 continue;
@@ -412,7 +424,15 @@ pub(super) fn ingest(
                 if old.as_ref().is_some_and(|(old, _)| old == &payload) {
                     continue;
                 }
-                let position = old.as_ref().map_or(start, |(_, position)| *position);
+                let position = if let Some((_, position)) = &old {
+                    *position
+                } else {
+                    transaction.query_row(
+                        "SELECT coalesce(max(position)+1,0) FROM versions WHERE source=?1",
+                        [&key],
+                        |row| unsigned(row, 0),
+                    )?
+                };
                 let epoch = version(&transaction)?;
                 transaction.execute(
                     "UPDATE versions SET dead=?1 WHERE source=?2 AND id=?3 AND dead IS NULL",
@@ -421,13 +441,14 @@ pub(super) fn ingest(
                 let text = searchable(&event);
                 let folded = super::fold::fold(&text);
                 transaction.execute(
-                    "INSERT INTO versions VALUES(?1,?2,?3,NULL,?4,?5,?6,?7,?8)",
+                    "INSERT INTO versions VALUES(?1,?2,?3,NULL,?4,?5,?6,?7,?8,?9)",
                     params![
                         key,
                         event["id"].as_str(),
                         db(epoch)?,
                         db(position)?,
                         event["ts"].as_f64().unwrap_or(0.0),
+                        db(start)?,
                         payload,
                         text,
                         folded
@@ -478,4 +499,29 @@ fn searchable(event: &Value) -> String {
         }
     }
     text
+}
+
+pub(super) fn synchronize_retention(index: &Connection, authority: &Connection) -> Result<()> {
+    let retained: BTreeSet<_> = references(authority, "")?
+        .iter()
+        .map(Reference::key)
+        .collect();
+    let mut statement = index.prepare("SELECT id FROM sources")?;
+    let ids = statement
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let mut purged = false;
+    for id in ids {
+        if retained.contains(&id) {
+            continue;
+        }
+        index.execute("DELETE FROM sources WHERE id=?1", [&id])?;
+        index.execute("DELETE FROM versions WHERE source=?1", [&id])?;
+        index.execute("DELETE FROM token_totals WHERE source=?1", [&id])?;
+        purged = true;
+    }
+    if purged {
+        index.execute_batch("DELETE FROM snapshots; DELETE FROM cursors;")?;
+    }
+    Ok(())
 }

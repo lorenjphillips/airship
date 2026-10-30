@@ -10,7 +10,9 @@ pub(super) async fn resolve(
         .iter()
         .find(|spec| spec.id == invocation.command)
         .ok_or_else(|| error("bad_args", "unknown command"))?;
-    if spec.host_flag == HostFlag::Param || spec.scope == Scope::Controller {
+    if spec.host_flag == HostFlag::Param && invocation.command != CommandId::Search
+        || spec.scope == Scope::Controller
+    {
         return Ok(service.host.clone());
     }
     let explicit = invocation.options.get("host").and_then(Value::as_str);

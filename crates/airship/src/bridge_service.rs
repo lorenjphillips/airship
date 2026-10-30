@@ -373,8 +373,10 @@ fn selection(service: &Service, invocation: &Invocation) -> String {
     let spec = catalog::COMMANDS
         .iter()
         .find(|spec| spec.id == invocation.command);
-    if spec.is_some_and(|spec| spec.host_flag == HostFlag::Param || spec.scope == Scope::Controller)
-    {
+    if spec.is_some_and(|spec| {
+        spec.host_flag == HostFlag::Param && invocation.command != CommandId::Search
+            || spec.scope == Scope::Controller
+    }) {
         return service.host.clone();
     }
     invocation
@@ -516,15 +518,21 @@ async fn fanout(
     let principal = caller.principal().clone();
     let mut tasks = JoinSet::new();
     let permits = Arc::new(Semaphore::new(8));
-    let order = config.hosts.clone();
-    for host in config.hosts {
+    let hosts = super::sessions::search_hosts(invocation, config.hosts)?;
+    let order = hosts.clone();
+    for host in hosts {
         let permits = permits.clone();
         let service = service.clone();
-        let mut invocation = invocation.clone();
+        let Some(mut invocation) = super::sessions::search_invocation(invocation, &host)? else {
+            let host = host.clone();
+            tasks.spawn(async move { (host.clone(), Ok(Envelope::success("search", &host, json!({"results":[],"complete":true,"before":null,"cursor":null,"warnings":[]})))) });
+            continue;
+        };
         let key = key.clone();
         let principal = principal.clone();
         let accepted = accepted.clone();
         invocation.options.insert("host".into(), json!(host));
+        let search = invocation.command == CommandId::Search;
         tasks.spawn(async move {
             let result = async {
                 let _permit = permits
@@ -575,8 +583,14 @@ async fn fanout(
                     Ok(_) => Err(error("delegation_invalid", "invalid remote reply")),
                     Err(failure) => Err(failure),
                 }
-            }
-            .await;
+            };
+            let result = if search {
+                tokio::time::timeout(Duration::from_secs(8), result)
+                    .await
+                    .unwrap_or_else(|_| Err(error("timeout", "search host deadline exceeded")))
+            } else {
+                result.await
+            };
             (host, result)
         });
     }
@@ -584,6 +598,9 @@ async fn fanout(
     while let Some(result) = tasks.join_next().await {
         let (host, result) = result.map_err(|e| error("internal", e.to_string()))?;
         results.insert(host, result);
+    }
+    if invocation.command == CommandId::Search {
+        return super::sessions::aggregate_search(invocation, &service.host, order, results);
     }
     aggregate(invocation.command, &service.host, order, results)
 }

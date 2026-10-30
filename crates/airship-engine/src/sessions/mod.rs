@@ -9,15 +9,21 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS retained_session_purges(unit TEXT NOT NULL,launch TEXT NOT NULL,PRIMARY KEY(unit,launch));
 CREATE TABLE IF NOT EXISTS retained_sessions(unit TEXT NOT NULL,launch TEXT NOT NULL,runtime TEXT NOT NULL,session TEXT NOT NULL,name TEXT NOT NULL,host TEXT NOT NULL,cwd TEXT NOT NULL,env TEXT NOT NULL,path TEXT,offset INTEGER NOT NULL DEFAULT 0,started INTEGER NOT NULL,observed INTEGER NOT NULL,ended INTEGER,PRIMARY KEY(unit,launch,runtime,session));
 CREATE INDEX IF NOT EXISTS retained_session_lookup ON retained_sessions(name,runtime,session);
-CREATE TRIGGER IF NOT EXISTS retain_session_insert AFTER INSERT ON units WHEN NEW.session_id IS NOT NULL BEGIN
+CREATE TRIGGER IF NOT EXISTS retain_session_insert AFTER INSERT ON units WHEN NEW.session_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM retained_session_purges WHERE unit=NEW.id AND launch=NEW.launch_id) BEGIN
  INSERT OR IGNORE INTO retained_sessions(unit,launch,runtime,session,name,host,cwd,env,started,observed,ended) VALUES(NEW.id,NEW.launch_id,json_extract(NEW.spec,'$.runtime'),NEW.session_id,NEW.name,NEW.host,json_extract(NEW.spec,'$.cwd'),coalesce(json_extract(NEW.spec,'$.launch.env'),'{}'),NEW.started,NEW.started,NEW.closed);
 END;
 CREATE TRIGGER IF NOT EXISTS retain_session_update BEFORE UPDATE ON units BEGIN
- INSERT OR IGNORE INTO retained_sessions(unit,launch,runtime,session,name,host,cwd,env,started,observed,ended) SELECT OLD.id,OLD.launch_id,json_extract(OLD.spec,'$.runtime'),OLD.session_id,OLD.name,OLD.host,json_extract(OLD.spec,'$.cwd'),coalesce(json_extract(OLD.spec,'$.launch.env'),'{}'),OLD.started,OLD.started,OLD.closed WHERE OLD.session_id IS NOT NULL;
- INSERT OR IGNORE INTO retained_sessions(unit,launch,runtime,session,name,host,cwd,env,started,observed,ended) SELECT NEW.id,NEW.launch_id,json_extract(NEW.spec,'$.runtime'),NEW.session_id,NEW.name,NEW.host,json_extract(NEW.spec,'$.cwd'),coalesce(json_extract(NEW.spec,'$.launch.env'),'{}'),NEW.started,NEW.started,NEW.closed WHERE NEW.session_id IS NOT NULL;
+ INSERT OR IGNORE INTO retained_sessions(unit,launch,runtime,session,name,host,cwd,env,started,observed,ended) SELECT OLD.id,OLD.launch_id,json_extract(OLD.spec,'$.runtime'),OLD.session_id,OLD.name,OLD.host,json_extract(OLD.spec,'$.cwd'),coalesce(json_extract(OLD.spec,'$.launch.env'),'{}'),OLD.started,OLD.started,OLD.closed WHERE OLD.session_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM retained_session_purges WHERE unit=OLD.id AND launch=OLD.launch_id);
+ INSERT OR IGNORE INTO retained_sessions(unit,launch,runtime,session,name,host,cwd,env,started,observed,ended) SELECT NEW.id,NEW.launch_id,json_extract(NEW.spec,'$.runtime'),NEW.session_id,NEW.name,NEW.host,json_extract(NEW.spec,'$.cwd'),coalesce(json_extract(NEW.spec,'$.launch.env'),'{}'),NEW.started,NEW.started,NEW.closed WHERE NEW.session_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM retained_session_purges WHERE unit=NEW.id AND launch=NEW.launch_id);
+ UPDATE retained_sessions SET ended=observed WHERE unit=OLD.id AND launch=OLD.launch_id AND session=OLD.session_id AND (NEW.session_id IS NOT OLD.session_id OR NEW.launch_id<>OLD.launch_id);
  UPDATE retained_sessions SET name=NEW.name,ended=coalesce(NEW.closed,ended) WHERE unit=NEW.id;
+END;
+CREATE TRIGGER IF NOT EXISTS retain_session_forget BEFORE DELETE ON unit_history BEGIN
+ INSERT OR IGNORE INTO retained_session_purges SELECT OLD.unit_id,OLD.launch_id WHERE NOT EXISTS(SELECT 1 FROM units WHERE id=OLD.unit_id AND launch_id=OLD.launch_id AND closed IS NULL);
+ DELETE FROM retained_sessions WHERE unit=OLD.unit_id AND launch=OLD.launch_id AND EXISTS(SELECT 1 FROM retained_session_purges WHERE unit=OLD.unit_id AND launch=OLD.launch_id);
 END;
 ";
 
@@ -83,8 +89,8 @@ pub(crate) fn observe(
 }
 
 fn seed(connection: &Connection) -> storage::Result<()> {
-    connection.execute("INSERT OR IGNORE INTO retained_sessions(unit,launch,runtime,session,name,host,cwd,env,started,observed,ended) SELECT id,launch_id,json_extract(spec,'$.runtime'),session_id,name,host,json_extract(spec,'$.cwd'),coalesce(json_extract(spec,'$.launch.env'),'{}'),started,started,closed FROM units WHERE session_id IS NOT NULL", [])?;
-    connection.execute("INSERT OR IGNORE INTO retained_sessions(unit,launch,runtime,session,name,host,cwd,env,started,observed,ended) SELECT h.unit_id,h.launch_id,h.runtime,h.session_id,h.name,h.host,h.cwd,coalesce(json_extract(s.spec,'$.launch.env'),'{}'),h.started,h.closed,h.closed FROM unit_history h LEFT JOIN unit_launch_specs s ON s.launch=h.launch_id WHERE h.session_id IS NOT NULL", [])?;
+    connection.execute("INSERT OR IGNORE INTO retained_sessions(unit,launch,runtime,session,name,host,cwd,env,started,observed,ended) SELECT id,launch_id,json_extract(spec,'$.runtime'),session_id,name,host,json_extract(spec,'$.cwd'),coalesce(json_extract(spec,'$.launch.env'),'{}'),started,started,closed FROM units WHERE session_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM retained_session_purges p WHERE p.unit=units.id AND p.launch=units.launch_id)", [])?;
+    connection.execute("INSERT OR IGNORE INTO retained_sessions(unit,launch,runtime,session,name,host,cwd,env,started,observed,ended) SELECT h.unit_id,h.launch_id,h.runtime,h.session_id,h.name,h.host,h.cwd,coalesce(json_extract(s.spec,'$.launch.env'),'{}'),h.started,h.closed,h.closed FROM unit_history h LEFT JOIN unit_launch_specs s ON s.launch=h.launch_id WHERE h.session_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM retained_session_purges p WHERE p.unit=h.unit_id AND p.launch=h.launch_id)", [])?;
     Ok(())
 }
 
@@ -102,3 +108,6 @@ pub(crate) fn apply(
         Request::Usage { host } => usage::run(connection, paths, &host, now),
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,354 @@
+use super::*;
+use crate::{
+    operations::random_hex,
+    storage::{Error, Result},
+};
+use serde_json::json;
+use std::{
+    fs::{self, OpenOptions},
+    io::Write,
+    os::unix::fs::{MetadataExt, PermissionsExt},
+    path::PathBuf,
+};
+
+struct Fixture {
+    root: PathBuf,
+    paths: Paths,
+    database: Connection,
+}
+impl Fixture {
+    fn new() -> Result<Self> {
+        let root = std::env::temp_dir().join(format!("airship-retained-{}", random_hex(12)?));
+        fs::create_dir(&root)?;
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o700))?;
+        let paths = Paths::resolve(&root.join("home"), fs::metadata(&root)?.uid())?;
+        let database = Connection::open_in_memory()?;
+        database.execute_batch(crate::storage::SCHEMA)?;
+        database.execute_batch(crate::units::store::SCHEMA)?;
+        database.execute_batch(crate::observations::store::SCHEMA)?;
+        database.execute_batch(SCHEMA)?;
+        database.execute("INSERT INTO operations(generation,id,request_key,issued_at,principal_key,payload_hash,payload,kind,phase,outcome,revision,created_at,updated_at,policy_revision) VALUES('generation','operation','request',1,'external:fixture','hash',x'7b7d','start','succeeded','confirmed',1,1,1,0)",[])?;
+        Ok(Self {
+            root,
+            paths,
+            database,
+        })
+    }
+    fn unit(&self, id: &str, session: &str) -> Result<()> {
+        let spec = json!({"runtime":"claude","cwd":self.root,"launch":{"env":{"HOME":self.root}}});
+        self.database.execute("INSERT INTO units VALUES(?1,?1,'local',?2,?3,?4,'%1','live',NULL,1,1,NULL,'operation')",params![id,spec.to_string(),format!("launch-{id}"),session])?;
+        self.database.execute("INSERT INTO unit_launches(id,operation_id,unit_id,phase,created_at) VALUES(?1,'operation',?2,'released',1)",params![format!("launch-{id}"),id])?;
+        Ok(())
+    }
+    fn file(&self, session: &str, records: &[Value]) -> Result<PathBuf> {
+        let path = self.root.join(format!("{session}.jsonl"));
+        let mut file = fs::File::create(&path)?;
+        for record in records {
+            serde_json::to_writer(&mut file, record)?;
+            file.write_all(b"\n")?;
+        }
+        self.database.execute(
+            "UPDATE retained_sessions SET path=?1 WHERE session=?2",
+            params![path.to_string_lossy(), session],
+        )?;
+        Ok(path)
+    }
+    fn append(&self, path: &std::path::Path, record: Value) -> Result<()> {
+        let mut file = OpenOptions::new().append(true).open(path)?;
+        serde_json::to_writer(&mut file, &record)?;
+        file.write_all(b"\n")?;
+        Ok(())
+    }
+    fn search(&self, query: &str, limit: usize, before: &str) -> Result<Value> {
+        let mut before = before.to_owned();
+        for _ in 0..32 {
+            let value = search::run(
+                &self.database,
+                &self.paths,
+                Search {
+                    host: "local".into(),
+                    query: query.into(),
+                    unit: String::new(),
+                    limit,
+                    before,
+                },
+                1000,
+            )?;
+            if value["complete"] == true {
+                return Ok(value);
+            }
+            before = value["before"].as_str().ok_or(Error::Closed)?.to_owned();
+        }
+        Err(Error::StoreBusy)
+    }
+    fn transcript(
+        &self,
+        session: &str,
+        tail: usize,
+        before: &str,
+        full: &str,
+        around: &str,
+    ) -> Result<Value> {
+        search::transcript(
+            &self.database,
+            &self.paths,
+            Transcript {
+                host: "local".into(),
+                unit: "unit".into(),
+                session: session.into(),
+                tail,
+                before: before.into(),
+                full: full.into(),
+                around: around.into(),
+            },
+            1000,
+        )
+    }
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+fn message(session: &str, id: &str, at: u64, body: &str) -> Value {
+    json!({"type":"assistant","sessionId":session,"uuid":id,"timestamp":at,"message":{"id":id,"content":[{"type":"text","text":body}]}})
+}
+fn token<'a>(value: &'a Value, field: &str) -> Result<&'a str> {
+    value[field].as_str().ok_or(Error::Closed)
+}
+
+#[test]
+fn clear_retains_both_sessions_and_closed_units_still_have_transcripts() -> Result<()> {
+    let fixture = Fixture::new()?;
+    fixture.unit("unit", "old")?;
+    fixture.file(
+        "old",
+        &[message("old", "old-event", 1, "retained old message")],
+    )?;
+    fixture.database.execute(
+        "UPDATE units SET session_id='new',closed=10,phase='closed' WHERE id='unit'",
+        [],
+    )?;
+    fixture.file(
+        "new",
+        &[message("new", "new-event", 2, "retained new message")],
+    )?;
+    let results = fixture.search("retained", 30, "")?;
+    assert_eq!(results["results"].as_array().map(Vec::len), Some(2));
+    let old = fixture.transcript("old", 20, "", "", "")?;
+    assert_eq!(old["events"][0]["text"], "retained old message");
+    assert_eq!(old["session_id"], "old");
+    Ok(())
+}
+
+#[test]
+fn cursor_pins_event_versions_and_ownership_across_append_and_rename() -> Result<()> {
+    let fixture = Fixture::new()?;
+    fixture.unit("unit", "session")?;
+    let path = fixture.file(
+        "session",
+        &(1..=3)
+            .map(|at| message("session", &format!("event-{at}"), at, "needle"))
+            .collect::<Vec<_>>(),
+    )?;
+    let first = fixture.search("needle", 1, "")?;
+    assert_eq!(first["results"][0]["ts"], 3.0);
+    fixture.append(&path, message("session", "new", 100, "needle"))?;
+    fixture
+        .database
+        .execute("UPDATE units SET name='renamed' WHERE id='unit'", [])?;
+    let latest = fixture.search("needle", 1, "")?;
+    assert_eq!(latest["results"][0]["ts"], 100.0);
+    let second = fixture.search("needle", 1, token(&first, "before")?)?;
+    assert_eq!(second["results"][0]["ts"], 2.0);
+    assert_eq!(second["results"][0]["unit"], "unit");
+    assert!(
+        fixture
+            .search("different", 1, token(&first, "before")?)
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn unicode_folds_map_expansions_to_original_scalar_ranges() -> Result<()> {
+    let fixture = Fixture::new()?;
+    fixture.unit("unit", "session")?;
+    fixture.file(
+        "session",
+        &[message("session", "event", 1, "A Straße Σς ﬃ end")],
+    )?;
+    let found = fixture.search("STRASSE", 30, "")?;
+    assert_eq!(found["results"][0]["ranges"], json!([[2, 8]]));
+    assert_eq!(
+        fixture.search("σσ", 30, "")?["results"]
+            .as_array()
+            .map(Vec::len),
+        Some(1)
+    );
+    assert_eq!(
+        fixture.search("ffi", 30, "")?["results"]
+            .as_array()
+            .map(Vec::len),
+        Some(1)
+    );
+    assert!(fixture.search(" ", 30, "").is_err());
+    assert!(fixture.search(&"x".repeat(257), 30, "").is_err());
+    Ok(())
+}
+
+#[test]
+fn same_record_blocks_page_individually_and_full_lifts_text_cap() -> Result<()> {
+    let fixture = Fixture::new()?;
+    fixture.unit("unit", "session")?;
+    let mut record = message("session", "event", 1, "first");
+    record["message"]["content"] = json!([{"type":"text","text":"first"},{"type":"thinking","thinking":"middle"},{"type":"text","text":"x".repeat(20000)}]);
+    fixture.file("session", &[record])?;
+    let last = fixture.transcript("session", 1, "", "", "")?;
+    assert_eq!(
+        last["events"][0]["text"].as_str().map(str::len),
+        Some(16384)
+    );
+    let full = fixture.transcript("session", 1, "", token(&last["events"][0], "id")?, "")?;
+    assert_eq!(
+        full["events"][0]["text"].as_str().map(str::len),
+        Some(20000)
+    );
+    let middle = fixture.transcript("session", 1, token(&last, "before")?, "", "")?;
+    assert_eq!(middle["events"][0]["text"], "middle");
+    let first = fixture.transcript("session", 1, token(&middle, "before")?, "", "")?;
+    assert_eq!(first["events"][0]["text"], "first");
+    assert!(first["before"].is_null());
+    let around = fixture.transcript("session", 100, "", "", token(&middle["events"][0], "id")?)?;
+    assert_eq!(around["events"].as_array().map(Vec::len), Some(3));
+    Ok(())
+}
+
+#[test]
+fn usage_counts_streaming_message_maxima_and_unique_sessions() -> Result<()> {
+    let fixture = Fixture::new()?;
+    fixture.unit("unit", "session")?;
+    fixture.unit("second", "session")?;
+    let mut first = message("session", "message", 1, "text");
+    first["requestId"] = json!("request");
+    first["message"]["usage"] = json!({"input_tokens":10,"output_tokens":2,"cache_read_input_tokens":4,"cache_creation_input_tokens":3});
+    let mut update = first.clone();
+    update["message"]["usage"]["output_tokens"] = json!(5);
+    fixture.file("session", &[first, update])?;
+    let usage = usage::run(&fixture.database, &fixture.paths, "local", 1000)?;
+    assert_eq!(usage["hosts"][0]["tokens"], 22);
+    assert_eq!(usage["hosts"][0]["tokens_complete"], true);
+    assert_eq!(usage["hosts"][0]["units"].as_array().map(Vec::len), Some(2));
+    Ok(())
+}
+
+#[test]
+fn malformed_and_compressed_sources_report_string_warnings() -> Result<()> {
+    let fixture = Fixture::new()?;
+    fixture.unit("unit", "session")?;
+    let path = fixture.file("session", &[message("session", "event", 1, "needle")])?;
+    OpenOptions::new()
+        .append(true)
+        .open(&path)?
+        .write_all(b"invalid json\n")?;
+    let found = fixture.search("needle", 30, "")?;
+    assert!(
+        found["warnings"]
+            .as_array()
+            .is_some_and(|warnings| warnings.iter().all(Value::is_string) && !warnings.is_empty())
+    );
+    let compressed = fixture.root.join("session.jsonl.zst");
+    fs::write(&compressed, b"synthetic compressed placeholder")?;
+    fixture.database.execute(
+        "UPDATE retained_sessions SET path=?1",
+        [compressed.to_string_lossy().as_ref()],
+    )?;
+    let found = fixture.search("needle", 30, "")?;
+    assert_eq!(found["results"], json!([]));
+    assert!(
+        found["warnings"]
+            .to_string()
+            .contains("compressed_transcript")
+    );
+    Ok(())
+}
+
+#[test]
+fn missing_totals_and_empty_hosts_stay_unknown() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let empty = usage::run(&fixture.database, &fixture.paths, "local", 1000)?;
+    assert!(empty["hosts"][0]["tokens"].is_null());
+    assert_eq!(empty["hosts"][0]["tokens_complete"], false);
+    fixture.unit("unit", "missing")?;
+    let missing = usage::run(&fixture.database, &fixture.paths, "local", 1000)?;
+    assert!(missing["hosts"][0]["tokens"].is_null());
+    assert_eq!(missing["hosts"][0]["tokens_complete"], false);
+    Ok(())
+}
+
+#[test]
+fn index_rebuild_rejects_old_cursors_and_files_are_private() -> Result<()> {
+    let fixture = Fixture::new()?;
+    fixture.unit("unit", "session")?;
+    fixture.file(
+        "session",
+        &[
+            message("session", "one", 1, "needle"),
+            message("session", "two", 2, "needle"),
+        ],
+    )?;
+    let first = fixture.search("needle", 1, "")?;
+    assert_eq!(
+        fs::metadata(fixture.paths.session_index())?.mode() & 0o777,
+        0o600
+    );
+    fs::remove_file(fixture.paths.session_index())?;
+    assert!(
+        fixture
+            .search("needle", 1, token(&first, "before")?)
+            .is_err()
+    );
+    assert_eq!(
+        fixture.search("needle", 30, "")?["results"]
+            .as_array()
+            .map(Vec::len),
+        Some(2)
+    );
+    Ok(())
+}
+
+#[test]
+fn forget_prunes_ownership_and_invalidates_cached_cursors() -> Result<()> {
+    let fixture = Fixture::new()?;
+    fixture.unit("unit", "session")?;
+    fixture.file(
+        "session",
+        &[
+            message("session", "one", 1, "needle"),
+            message("session", "two", 2, "needle"),
+        ],
+    )?;
+    fixture
+        .database
+        .execute("UPDATE units SET closed=10 WHERE id='unit'", [])?;
+    fixture.database.execute("INSERT INTO unit_history VALUES('history','unit','launch-unit','unit','local','agent','claude','/fixture','session',1,10,NULL,'{}')",[])?;
+    let first = fixture.search("needle", 1, "")?;
+    fixture
+        .database
+        .execute("DELETE FROM unit_history WHERE id='history'", [])?;
+    assert!(
+        fixture
+            .search("needle", 1, token(&first, "before")?)
+            .is_err()
+    );
+    seed(&fixture.database)?;
+    assert_eq!(
+        fixture
+            .database
+            .query_row("SELECT count(*) FROM retained_sessions", [], |row| row
+                .get::<_, u64>(0))?,
+        0
+    );
+    Ok(())
+}

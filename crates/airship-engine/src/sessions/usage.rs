@@ -45,6 +45,7 @@ fn window(mut value: Value, now: u64) -> Value {
 pub(super) fn run(connection: &Connection, paths: &Paths, host: &str, now: u64) -> Result<Value> {
     let references = index::references(connection, "")?;
     let mut index = index::open(paths, now)?;
+    index::synchronize_retention(&index, connection)?;
     let mut warnings = Vec::new();
     let deadline = Instant::now() + Duration::from_secs(2);
     let prepared = index::prepare(&mut index, &references, &mut warnings, deadline, 0)?;

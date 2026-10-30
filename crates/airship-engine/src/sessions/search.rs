@@ -95,6 +95,7 @@ pub(super) fn run(
     let scope =
         hash(serde_json::to_vec(&json!([request.host, request.unit, request.query]))?.as_slice());
     let mut index = index::open(paths, now)?;
+    index::synchronize_retention(&index, connection)?;
     let token = if request.before.is_empty() {
         let references = index::references(connection, &request.unit)?;
         let root = random_hex(24)?;
@@ -240,7 +241,7 @@ pub(super) fn transcript(
     request: Transcript,
     now: u64,
 ) -> Result<Value> {
-    if request.session.is_empty() || request.tail == 0 {
+    if request.session.is_empty() || request.tail == 0 || request.tail > i64::MAX as usize {
         return Err(invalid());
     }
     if !request.around.is_empty() && (!request.full.is_empty() || !request.before.is_empty())
@@ -248,39 +249,65 @@ pub(super) fn transcript(
     {
         return Err(Error::DeliveryCode("bad_args"));
     }
-    let references: Vec<_> = index::references(connection, &request.unit)?
-        .into_iter()
-        .filter(|reference| reference.session == request.session)
-        .collect();
-    if references.is_empty() {
-        return Err(invalid());
-    }
-    let reference = &references[0];
-    let key = reference.key();
+    let scope = hash(
+        serde_json::to_vec(&json!([
+            "transcript",
+            request.host,
+            request.unit,
+            request.session
+        ]))?
+        .as_slice(),
+    );
     let mut index = index::open(paths, now)?;
-    let mut warnings = Vec::new();
-    let deadline = Instant::now() + Duration::from_secs(2);
-    if index::prepare(&mut index, &references, &mut warnings, deadline, 0)? != references.len()
-        || !index::ingest(&mut index, &references, &mut warnings, deadline)?
-    {
-        return Err(Error::DeliveryCode("timeout"));
-    }
-    let generation: String =
-        index.query_row("SELECT generation FROM index_meta", [], |row| row.get(0))?;
-    let scope = hash(format!("{generation}\0{key}").as_bytes());
-    let page = timed(&index, || {
-        let before = if request.before.is_empty() {
-            None
-        } else {
-            Some(
-                request
-                    .before
-                    .strip_prefix(&format!("{scope}:"))
-                    .ok_or_else(invalid)?
-                    .parse::<u64>()
-                    .map_err(|_| invalid())?,
-            )
-        };
+    index::synchronize_retention(&index, connection)?;
+    let token = if request.before.is_empty() {
+        let references: Vec<_> = index::references(connection, &request.unit)?
+            .into_iter()
+            .filter(|reference| reference.session == request.session)
+            .collect();
+        if references.is_empty()
+            || references
+                .iter()
+                .any(|reference| reference.key() != references[0].key())
+        {
+            return Err(invalid());
+        }
+        let mut warnings = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        if index::prepare(&mut index, &references, &mut warnings, deadline, 0)? != references.len()
+            || !index::ingest(&mut index, &references, &mut warnings, deadline)?
+        {
+            return Err(Error::DeliveryCode("timeout"));
+        }
+        let root = random_hex(24)?;
+        let version =
+            index.query_row("SELECT version FROM index_meta", [], |row| unsigned(row, 0))?;
+        index.execute(
+            "INSERT INTO snapshots VALUES(?1,?2,?3,?4,?5,?6,?7)",
+            params![
+                root,
+                scope,
+                db(version)?,
+                serde_json::to_string(&references)?,
+                serde_json::to_string(&warnings)?,
+                i64::try_from(references.len()).map_err(|_| invalid())?,
+                db(now)?
+            ],
+        )?;
+        cursor(&index, &root, None, now)?
+    } else {
+        request.before.clone()
+    };
+    let (root, version, references, warnings, _, boundary) = saved(&index, &token, &scope)?;
+    let version = version.ok_or_else(invalid)?;
+    let references: Vec<index::Reference> = serde_json::from_str(&references)?;
+    let reference = references.first().ok_or_else(invalid)?;
+    let key = reference.key();
+    let before: Option<u64> = boundary
+        .map(|value| serde_json::from_str::<u64>(&value))
+        .transpose()?;
+    let warnings: Vec<Value> = serde_json::from_str(&warnings)?;
+    let (events, oldest, more) = timed(&index, || {
         let selected = if request.full.is_empty() {
             &request.around
         } else {
@@ -289,46 +316,38 @@ pub(super) fn transcript(
         let selected: Option<u64> = if selected.is_empty() {
             None
         } else {
-            Some(
-                index
-                    .query_row(
-                        "SELECT position FROM versions WHERE source=?1 AND id=?2 AND dead IS NULL",
-                        params![key, selected],
-                        |row| unsigned(row, 0),
-                    )
-                    .optional()?
-                    .ok_or_else(invalid)?,
-            )
+            Some(index.query_row("SELECT position FROM versions WHERE source=?1 AND id=?2 AND born<=?3 AND (dead IS NULL OR dead>?3)",params![key,selected,db(version)?],|row|unsigned(row,0)).optional()?.ok_or_else(invalid)?)
         };
         let count = if !request.full.is_empty() {
             1
         } else if !request.around.is_empty() {
             request.tail.min(100) + 1
         } else {
-            request.tail.min(1000)
+            request.tail
         };
-        let mut events = Vec::new();
-        let mut bytes = 0;
-        let mut statement = index.prepare("SELECT position,payload FROM versions WHERE source=?1 AND dead IS NULL AND (?2 IS NULL OR position<?2) AND (?3 IS NULL OR position<=?3) ORDER BY position DESC,id DESC LIMIT ?4")?;
         let end = if request.around.is_empty() {
             selected
         } else {
-            let mut context = index.prepare("SELECT position FROM versions WHERE source=?1 AND dead IS NULL AND position>=?2 ORDER BY position LIMIT ?3")?;
-            context
+            let mut context = index.prepare("SELECT position FROM versions WHERE source=?1 AND born<=?2 AND (dead IS NULL OR dead>?2) AND position>=?3 ORDER BY position LIMIT ?4")?;
+            let positions = context
                 .query_map(
                     params![
                         key,
+                        db(version)?,
                         selected.map(db).transpose()?,
                         i64::try_from(count / 2 + 1).map_err(|_| invalid())?
                     ],
                     |row| unsigned(row, 0),
                 )?
-                .collect::<std::result::Result<Vec<_>, _>>()?
-                .last()
-                .copied()
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            positions.last().copied()
         };
+        let mut events = Vec::new();
+        let mut bytes = 0;
+        let mut statement = index.prepare("SELECT position,payload FROM versions WHERE source=?1 AND born<=?2 AND (dead IS NULL OR dead>?2) AND (?3 IS NULL OR position<?3) AND (?4 IS NULL OR position<=?4) ORDER BY position DESC LIMIT ?5")?;
         let mut rows = statement.query(params![
             key,
+            db(version)?,
             before.map(db).transpose()?,
             end.map(db).transpose()?,
             i64::try_from(count).map_err(|_| invalid())?
@@ -347,16 +366,17 @@ pub(super) fn transcript(
             events.push(event);
         }
         events.reverse();
-        let more = oldest.map(|position|index.query_row("SELECT EXISTS(SELECT 1 FROM versions WHERE source=?1 AND dead IS NULL AND position<?2)",params![key,db(position)?],|row|row.get::<_,bool>(0))).transpose()?.unwrap_or(false);
-        Ok(
-            json!({"events":events,"before":if more {oldest.map(|position|format!("{scope}:{position}"))} else {None},"cursor":oldest.map(|position|format!("{scope}:{position}"))}),
-        )
+        let more = oldest.map(|position|index.query_row("SELECT EXISTS(SELECT 1 FROM versions WHERE source=?1 AND born<=?2 AND (dead IS NULL OR dead>?2) AND position<?3)",params![key,db(version)?,db(position)?],|row|row.get::<_,bool>(0))).transpose()?.unwrap_or(false);
+        Ok((events, oldest, more))
     })?;
-    let mut value = json!({"unit":reference.name,"host":request.host,"runtime":reference.runtime,"session_id":request.session,"warnings":warnings});
-    if let Some(fields) = page.as_object() {
-        for (key, field) in fields {
-            value[key] = field.clone();
-        }
-    }
-    Ok(value)
+    let before = if more {
+        oldest
+            .map(|position| cursor(&index, &root, Some(&json!(position)), now))
+            .transpose()?
+    } else {
+        None
+    };
+    Ok(
+        json!({"unit":reference.name,"host":request.host,"runtime":reference.runtime,"session_id":request.session,"events":events,"before":before,"cursor":token,"warnings":warnings}),
+    )
 }

@@ -205,6 +205,22 @@ impl ReadAdapter {
             }
         }
     }
+    pub fn retained_header(self, record: &Value, session: &str) -> bool {
+        match self {
+            Self::Claude => self.retained_record(record, session),
+            Self::Codex => {
+                let source = record["payload"]
+                    .get("thread_source")
+                    .or_else(|| record["payload"].get("source"))
+                    .unwrap_or(&Value::Null);
+                record["type"] == "session_meta"
+                    && record["payload"]["id"] == session
+                    && source != "subagent"
+                    && source.get("subagent").is_none()
+                    && source.get("sub_agent").is_none()
+            }
+        }
+    }
     pub fn retained_record(self, record: &Value, session: &str) -> bool {
         match self {
             Self::Claude => {
