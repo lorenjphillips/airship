@@ -347,7 +347,7 @@ fn forget_prunes_ownership_and_invalidates_cached_cursors() -> Result<()> {
         fixture
             .database
             .query_row("SELECT count(*) FROM retained_sessions", [], |row| row
-                .get::<_, u64>(0))?,
+                .get::<_, i64>(0))?,
         0
     );
     Ok(())
