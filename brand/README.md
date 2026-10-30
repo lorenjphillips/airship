@@ -1,6 +1,6 @@
 # airship brand
 
-The mark is **Formation**: three identical upward chevrons arranged in an equilateral triangle. The modules represent independent units working together. The identity is monochrome, geometric and readable without the wordmark. The lowercase wordmark is Manrope SemiBold (600), typeset with −0.015 em tracking and converted to filled vector outlines.
+The mark is **Formation**: three identical upward chevrons arranged in an equilateral triangle. The modules represent independent units working together. The identity is monochrome, geometric and readable without the wordmark. The lowercase wordmark is Manrope SemiBold (600), typeset with −0.015 em tracking, custom 45° cuts on the upper corners of both i dots, and converted to filled vector outlines. The restrained cuts echo Formation without changing the font’s readable letter proportions.
 
 ## Canonical source
 
@@ -55,7 +55,7 @@ Use one colour. Ink is `#17171B`; paper is `#F5F5F7`. Keep a quarter of the visi
 
 Never alter one module independently, tilt the group, stretch it, add a fourth unit, or close the spaces. Place the wordmark only in a supplied lockup. Keep it lowercase and neutral; an accent is allowed only for the standalone symbol. Avoid gradients within the mark, shadows in ordinary logo usage and decorative outlines. Blueprint is the sole app-icon outline treatment.
 
-Horizontal lockups fit a 16-unit-high mark beside the wordmark with a 5.2-unit gap. The symbol's bottom aligns with the letter baseline. The stacked lockup uses a 26-unit-high mark with a 7-unit gap. `BrandLockup` uses the same measurements in-app.
+Horizontal lockups fit a 16-unit-high mark beside the wordmark with a 5.2-unit gap. The visible symbol and full wordmark share one vertical center. Use the supplied combined SVG instead of positioning a separate icon beside text. The stacked lockup uses a 26-unit-high mark with a 7-unit gap. `BrandLockup` uses the same measurements in-app.
 
 The three path ids are `leader`, `left`, and `right`. A future loader can use a quiet sequential opacity pulse while preserving the formation; keep all three visible and provide a static Reduce Motion state. The canonical logo assets are static.
 

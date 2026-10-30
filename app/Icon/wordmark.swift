@@ -4,13 +4,49 @@ let url = URL(fileURLWithPath: CommandLine.arguments[1])
 let descriptors = CTFontManagerCreateFontDescriptorsFromURL(url as CFURL)! as! [CTFontDescriptor]
 let font = CTFontCreateWithFontDescriptor(descriptors[0], 100, nil)
 let line = CTLineCreateWithAttributedString(NSAttributedString(string: "airship", attributes: [.font: font, .kern: -1.5]))
+// The two i dots receive matching 45-degree upper-corner cuts.
+// Keep the original font metrics and every other letter contour unchanged.
+var iCharacter: UniChar = 105
+var iGlyph: CGGlyph = 0
+CTFontGetGlyphsForCharacters(font, &iCharacter, &iGlyph, 1)
+func outline(_ glyph: CGGlyph) -> CGPath? {
+    guard let original = CTFontCreatePathForGlyph(font, glyph, nil) else { return nil }
+    guard glyph == iGlyph else { return original }
+    let result = CGMutablePath()
+    var contour = CGMutablePath()
+    original.applyWithBlock { pointer in
+        let e = pointer.pointee
+        switch e.type {
+        case .moveToPoint: contour = CGMutablePath(); contour.move(to: e.points[0])
+        case .addLineToPoint: contour.addLine(to: e.points[0])
+        case .addQuadCurveToPoint: contour.addQuadCurve(to: e.points[1], control: e.points[0])
+        case .addCurveToPoint: contour.addCurve(to: e.points[2], control1: e.points[0], control2: e.points[1])
+        case .closeSubpath:
+            contour.closeSubpath()
+            let b = contour.boundingBoxOfPath
+            if b.minY > CTFontGetXHeight(font) {
+                let cut = min(b.width, b.height) * 0.24
+                let dot = CGMutablePath()
+                dot.move(to: CGPoint(x: b.minX + cut, y: b.maxY))
+                dot.addLine(to: CGPoint(x: b.maxX - cut, y: b.maxY))
+                dot.addLine(to: CGPoint(x: b.maxX, y: b.maxY - cut))
+                dot.addLine(to: CGPoint(x: b.maxX, y: b.minY))
+                dot.addLine(to: CGPoint(x: b.minX, y: b.minY))
+                dot.addLine(to: CGPoint(x: b.minX, y: b.maxY - cut))
+                dot.closeSubpath(); result.addPath(dot)
+            } else { result.addPath(contour) }
+        @unknown default: break
+        }
+    }
+    return result
+}
 let path = CGMutablePath()
 for run in CTLineGetGlyphRuns(line) as! [CTRun] {
     let n = CTRunGetGlyphCount(run)
     var glyphs = [CGGlyph](repeating: 0, count:n), positions = [CGPoint](repeating:.zero,count:n)
     CTRunGetGlyphs(run, CFRange(location:0,length:0), &glyphs)
     CTRunGetPositions(run, CFRange(location:0,length:0), &positions)
-    for i in 0..<n { if let glyph = CTFontCreatePathForGlyph(font,glyphs[i],nil) {
+    for i in 0..<n { if let glyph = outline(glyphs[i]) {
         path.addPath(glyph,transform:CGAffineTransform(translationX:positions[i].x,y:positions[i].y))
     } }
 }

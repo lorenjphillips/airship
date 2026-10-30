@@ -45,7 +45,7 @@ import Foundation
             let x = (ww - w) / 2
             return svg("<g transform=\"translate(\(number(x - b.minX*s)) \(number(-b.minY*s))) scale(\(number(s)))\">\(paths(color: color))</g><g transform=\"translate(0 33)\">\(word(color))</g>", box: "0 0 \(number(ww)) 51.3")
         }
-        return svg("<g transform=\"translate(\(number(-b.minX*s)) \(number(-b.minY*s))) scale(\(number(s)))\">\(paths(color: color))</g><g transform=\"translate(\(number(w+5.2)) \(number(16-BrandWordmark.baseline)))\">\(word(color))</g>", box: "0 0 \(number(w+5.2+ww)) \(number(16-BrandWordmark.baseline+BrandWordmark.size.height))")
+        return svg("<g transform=\"translate(\(number(-b.minX*s)) \(number((BrandWordmark.size.height-h)/2-b.minY*s))) scale(\(number(s)))\">\(paths(color: color))</g><g transform=\"translate(\(number(w+5.2)) 0)\">\(word(color))</g>", box: "0 0 \(number(w+5.2+ww)) \(number(BrandWordmark.size.height))")
     }
     static func png(size: Int, height: Int? = nil, background: Bool, markColor: NSColor, draw: (CGContext) -> Void) -> Data {
         let height = height ?? size
