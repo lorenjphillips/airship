@@ -59,6 +59,9 @@ else
   for bundle in "$target"/Contents/{Frameworks,PlugIns,XPCServices,Library}/*(N); do
     codesign "${common[@]}" --entitlements "$entitlements" --sign "$identity" "$bundle"
   done
+  if [[ -x "$target/Contents/Resources/cli/airship" ]]; then
+    (cd "$target/Contents/Resources/cli" && shasum -a 256 airship install.sh > SHA256SUMS)
+  fi
   codesign "${common[@]}" --entitlements "$entitlements" --sign "$identity" "$target"
 fi
 codesign --verify --strict --verbose=2 "$target"
