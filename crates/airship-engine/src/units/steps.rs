@@ -1,0 +1,257 @@
+use super::*;
+use crate::operations::RunnerStep;
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use storage::{Error, Result, db, unsigned};
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Step {
+    pub revision: u64,
+    pub unit_id: String,
+    pub launch_id: String,
+    pub key: String,
+    pub session_id: String,
+    pub runtime: String,
+    pub provider: Option<String>,
+    pub phase: String,
+    pub result: Option<Value>,
+}
+impl Step {
+    pub fn authority(&self) -> RunnerStep {
+        RunnerStep {
+            unit_id: self.unit_id.clone(),
+            launch_id: self.launch_id.clone(),
+            key: self.key.clone(),
+            session_id: self.session_id.clone(),
+            unfinished: self.phase != "finished",
+            provider: self.provider.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum Request {
+    Read {
+        unit: String,
+        key: String,
+    },
+    Begin {
+        authorization: Authorization,
+        step: Step,
+        again: bool,
+    },
+    Transition {
+        authorization: Authorization,
+        unit: String,
+        launch: String,
+        key: String,
+        revision: u64,
+        phase: String,
+        result: Option<Value>,
+    },
+}
+impl Request {
+    pub(super) fn changes_state(&self) -> bool {
+        !matches!(self, Self::Read { .. })
+    }
+    pub(super) fn bytes(&self) -> Result<usize> {
+        Ok(match self {
+            Self::Read { unit, key } => unit.len() + key.len(),
+            Self::Begin { step, .. } => serde_json::to_vec(step)?.len() + 4096,
+            Self::Transition {
+                unit,
+                launch,
+                key,
+                phase,
+                result,
+                ..
+            } => {
+                unit.len()
+                    + launch.len()
+                    + key.len()
+                    + phase.len()
+                    + serde_json::to_vec(result)?.len()
+                    + 4096
+            }
+        })
+    }
+}
+
+pub async fn request(writer: &storage::Writer, request: Request) -> Result<Option<Step>> {
+    match super::request(writer, super::Request::Runner(Box::new(request))).await? {
+        Reply::Runner(step) => Ok(step),
+        _ => Err(Error::Closed),
+    }
+}
+
+fn read(connection: &Connection, unit: &str, key: &str) -> Result<Option<Step>> {
+    connection.query_row(
+        "SELECT payload FROM runner_steps WHERE unit=?1 AND key=?2 ORDER BY revision DESC LIMIT 1",
+        params![unit, key], |row| row.get::<_,String>(0),
+    ).optional()?.map(|payload| serde_json::from_str(&payload).map_err(Error::from)).transpose()
+}
+fn authorize(
+    connection: &Connection,
+    authorization: &Authorization,
+    unit: &str,
+    launch: &str,
+) -> Result<()> {
+    let policy: u64 = connection.query_row(
+        "SELECT policy_revision FROM meta WHERE singleton=1",
+        [],
+        |row| unsigned(row, 0),
+    )?;
+    if authorization.policy_revision() != policy
+        || authorization.principal_key != format!("unit:{unit}:{launch}")
+    {
+        return Err(Error::Refused);
+    }
+    let specification: Option<String> = connection.query_row(
+        "SELECT spec FROM units WHERE id=?1 AND launch_id=?2 AND closed IS NULL AND phase='live'",
+        params![unit,launch], |row| row.get(0),
+    ).optional()?;
+    let spec: Spec = serde_json::from_str(&specification.ok_or(Error::Refused)?)?;
+    if spec.runner.is_none() {
+        return Err(Error::Refused);
+    }
+    Ok(())
+}
+fn append(transaction: &Transaction<'_>, step: &Step, now: u64) -> Result<()> {
+    let count: u64 = transaction.query_row("SELECT count(*) FROM runner_steps", [], |row| {
+        unsigned(row, 0)
+    })?;
+    if count >= 180000 {
+        return Err(Error::StoreBusy);
+    }
+    transaction.execute("INSERT INTO runner_steps(unit,key,revision,launch,unfinished,payload,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7)",params![step.unit_id,step.key,db(step.revision)?,step.launch_id,step.phase!="finished",serde_json::to_string(step)?,db(now)?])?;
+    transaction.execute(
+        "UPDATE units SET revision=revision+1 WHERE id=?1",
+        [&step.unit_id],
+    )?;
+    transaction.execute("INSERT INTO events(transaction_id,kind,entity_id,revision,visibility,payload,created_at) SELECT ?1,'runner.step',id,revision,'public',?2,?3 FROM units WHERE id=?4",params![crate::operations::random_hex(16)?,serde_json::json!({"key":step.key,"phase":step.phase,"launch":step.launch_id}).to_string(),db(now)?,step.unit_id])?;
+    Ok(())
+}
+
+pub(super) fn rebind(
+    transaction: &Transaction<'_>,
+    unit: &str,
+    previous: &str,
+    launch: &str,
+    now: u64,
+) -> Result<()> {
+    let mut statement = transaction.prepare("SELECT payload FROM runner_steps AS steps WHERE unit=?1 AND launch=?2 AND unfinished=1 AND revision=(SELECT max(revision) FROM runner_steps WHERE unit=steps.unit AND key=steps.key) LIMIT 10001")?;
+    let rows = statement
+        .query_map(params![unit, previous], |row| row.get::<_, String>(0))?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    if rows.len() > 10000 {
+        return Err(Error::StoreBusy);
+    }
+    drop(statement);
+    for payload in rows {
+        let mut step: Step = serde_json::from_str(&payload)?;
+        step.revision = step.revision.checked_add(1).ok_or(Error::StoreBusy)?;
+        step.launch_id = launch.into();
+        append(transaction, &step, now)?;
+    }
+    Ok(())
+}
+
+pub(super) fn apply(
+    connection: &mut Connection,
+    request: Request,
+    now: u64,
+) -> Result<Option<Step>> {
+    if let Request::Read { unit, key } = &request {
+        return read(connection, unit, key);
+    }
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let result = match request {
+        Request::Begin {
+            authorization,
+            mut step,
+            again,
+        } => {
+            authorize(&transaction, &authorization, &step.unit_id, &step.launch_id)?;
+            if step.key.is_empty()
+                || step.key.len() > 256
+                || step.session_id.is_empty()
+                || step.session_id.len() > 256
+                || step.runtime.is_empty()
+                || step.runtime.len() > 64
+                || step
+                    .provider
+                    .as_ref()
+                    .is_some_and(|value| value.len() > 256)
+                || step.phase != "intent"
+                || step.result.is_some()
+                || step.revision != 0
+            {
+                return Err(Error::InvalidRequest("runner_step"));
+            }
+            if let Some(saved) = read(&transaction, &step.unit_id, &step.key)? {
+                if saved.launch_id != step.launch_id
+                    || saved.runtime != step.runtime
+                    || saved.provider != step.provider
+                {
+                    return Err(Error::Refused);
+                }
+                if saved.phase != "finished" || !again {
+                    transaction.commit()?;
+                    return Ok(Some(saved));
+                }
+                step.revision = saved.revision.checked_add(1).ok_or(Error::StoreBusy)?;
+            } else {
+                let pending: u64 = transaction.query_row(
+                    "SELECT count(*) FROM runner_steps AS steps WHERE unit=?1 AND unfinished=1 AND revision=(SELECT max(revision) FROM runner_steps WHERE unit=steps.unit AND key=steps.key)",
+                    [&step.unit_id], |row|unsigned(row,0),
+                )?;
+                if pending != 0 {
+                    return Err(Error::RevisionChanged);
+                }
+                step.revision = 1;
+            }
+            append(&transaction, &step, now)?;
+            step
+        }
+        Request::Transition {
+            authorization,
+            unit,
+            launch,
+            key,
+            revision,
+            phase,
+            result,
+        } => {
+            authorize(&transaction, &authorization, &unit, &launch)?;
+            let mut saved = read(&transaction, &unit, &key)?.ok_or(Error::NotFound)?;
+            if saved.launch_id != launch || saved.phase == "finished" {
+                return Err(Error::Refused);
+            }
+            if saved.revision != revision {
+                return Err(Error::RevisionChanged);
+            }
+            if !matches!(
+                (saved.phase.as_str(), phase.as_str()),
+                ("intent", "running")
+                    | ("running", "unfinished")
+                    | ("unfinished", "running")
+                    | ("running", "finished")
+            ) || (phase == "finished") != result.is_some()
+                || serde_json::to_vec(&result)?.len() > 1024 * 1024
+            {
+                return Err(Error::InvalidRequest("runner_transition"));
+            }
+            saved.revision = saved.revision.checked_add(1).ok_or(Error::StoreBusy)?;
+            saved.phase = phase;
+            saved.result = result;
+            append(&transaction, &saved, now)?;
+            saved
+        }
+        Request::Read { .. } => return Err(Error::InvalidRequest("runner_request")),
+    };
+    transaction.execute(
+        "UPDATE meta SET clock_floor=?1 WHERE singleton=1",
+        [db(now)?],
+    )?;
+    transaction.commit()?;
+    Ok(Some(result))
+}

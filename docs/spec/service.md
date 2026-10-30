@@ -120,6 +120,15 @@ checks a current unit/launch/unfinished-step/session record and route; runner pe
 route implementation must supply that authoritative record rather than constructing it from
 request hints.
 
+The single writer stores runner steps as append-only `(unit, key, revision)` records. Each record
+retains the launch, exact native session, runtime, provider, phase and optional completed result.
+An intent precedes execution; running and unfinished remain resumable, while finished retains its
+result. A repeated unfinished key returns its recorded session, including with `--again`; only a
+finished key with `--again` creates another intent. Competing unfinished keys are refused. Launch
+replacement appends a new binding for unfinished steps in the same transaction as the checked
+unit launch transition, retaining native session identity. Policy, unit and launch are checked
+again by the writer before every transition, and the step revision fences concurrent completion.
+
 Never await an external hook while holding the SQLite writer, a DB transaction, unit claim or
 input claim. Run hooks on bounded blocking contexts with their existing per-hook deadlines;
 synchronous callbacks remain reentrant and a hung hook cannot stall delivery or unrelated work.

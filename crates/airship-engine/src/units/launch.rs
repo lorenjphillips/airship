@@ -68,6 +68,9 @@ impl Prepared {
         runtime: &dyn Runtime,
         resume: bool,
     ) -> Result<Option<String>, crate::runtimes::AdapterError> {
+        if spec.runner.is_some() {
+            return Ok(spec.launch.session_id.clone());
+        }
         let mut input = spec.launch.clone();
         input.unit_dir = paths
             .home()
@@ -107,6 +110,72 @@ impl Prepared {
         directory(&unit, uid)?;
         let root = unit.join(launch);
         directory(&root, uid)?;
+        if let Some(runner) = &spec.runner {
+            let mut specification = runner.specification.clone();
+            let prompt = unit.join("prompt.md");
+            if !resume || !prompt.exists() {
+                durable(
+                    &prompt,
+                    spec.launch.prompt.as_deref().unwrap_or_default().as_bytes(),
+                )?;
+            }
+            specification["unit"] = serde_json::json!(name);
+            specification["prompt_file"] = serde_json::json!(prompt);
+            specification["cwd"] = serde_json::json!(spec.cwd);
+            specification["mode"] = serde_json::json!(spec.permissions);
+            specification["parent"] = serde_json::json!(spec.parent);
+            durable(
+                &unit.join("spec.json"),
+                &serde_json::to_vec(&specification)?,
+            )?;
+            if let Some(failure) = &runner.failure {
+                durable(&unit.join("result.json"), &serde_json::to_vec(failure)?)?;
+            }
+            let mut env = spec.launch.env.clone();
+            for (key, value) in [
+                ("AIRSHIP_SPEC", unit.join("spec.json").display().to_string()),
+                ("AIRSHIP_UNIT_DIR", unit.display().to_string()),
+                ("AIRSHIP_FRAMEWORK_DIR", runner.directory.clone()),
+                ("AIRSHIP_LAUNCH", launch.into()),
+                ("AIRSHIP_PARENT", spec.parent.clone().unwrap_or_default()),
+                ("AIRSHIP_MODE", spec.permissions.clone()),
+                ("AIRSHIP_RESUME", if resume { "1" } else { "0" }.into()),
+            ] {
+                env.insert(key.into(), value);
+            }
+            let argv = if let Some(shell) = &runner.login_shell {
+                vec![
+                    shell.clone(),
+                    "-l".into(),
+                    "-c".into(),
+                    format!(
+                        "exec {}",
+                        runner
+                            .argv
+                            .iter()
+                            .map(|arg| quote(arg))
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    ),
+                ]
+            } else {
+                runner.argv.clone()
+            };
+            return Self::stage(
+                &root,
+                &spec.cwd,
+                launch,
+                LaunchPlan {
+                    argv,
+                    env,
+                    files: BTreeMap::new(),
+                    stdin: Some("/dev/null".into()),
+                    session_id: spec.launch.session_id.clone(),
+                    notes: Vec::new(),
+                    secret_env: BTreeMap::new(),
+                },
+            );
+        }
         let mut launch_spec = spec.launch.clone();
         launch_spec.unit_dir = root.display().to_string();
         launch_spec

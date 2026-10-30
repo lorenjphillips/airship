@@ -441,3 +441,167 @@ fn session_binding_requires_current_launch_revision_prior_session_and_transition
     assert_eq!(bound.spec.launch.session_id, bound.session_id);
     Ok(())
 }
+
+#[test]
+fn runner_steps_preserve_session_and_fence_launch_key_and_completion() -> Result<()> {
+    use super::super::steps::{self, Step};
+    let mut connection = database()?;
+    let mut request = begin_request("runner")?;
+    let specification = request.spec.as_mut().ok_or(Error::Closed)?;
+    specification.oneshot = true;
+    specification.role = "lane".into();
+    specification.runner = Some(Runner {
+        argv: vec!["/fixture/runner".into()],
+        directory: "/fixture".into(),
+        specification: serde_json::json!({}),
+        login_shell: None,
+        failure: None,
+    });
+    let Reply::Accepted { unit, .. } =
+        apply(&mut connection, Request::Begin(Box::new(request)), 1000)?
+    else {
+        return Err(Error::Closed);
+    };
+    connection.execute("UPDATE units SET phase='live' WHERE id=?1", [&unit.id])?;
+    let authorization = Authorization {
+        principal_key: format!("unit:{}:{}", unit.id, unit.launch_id),
+        asker_key: format!("unit:{}", unit.id),
+        policy_revision: 0,
+        inspect: InspectionScope::Unit(unit.id.clone()),
+    };
+    let intent = Step {
+        revision: 0,
+        unit_id: unit.id.clone(),
+        launch_id: unit.launch_id.clone(),
+        key: "agent".into(),
+        session_id: "native-session".into(),
+        runtime: "fixture".into(),
+        provider: Some("synthetic".into()),
+        phase: "intent".into(),
+        result: None,
+    };
+    let first = steps::apply(
+        &mut connection,
+        steps::Request::Begin {
+            authorization: authorization.clone(),
+            step: intent.clone(),
+            again: false,
+        },
+        1001,
+    )?
+    .ok_or(Error::Closed)?;
+    assert_eq!(first.revision, 1);
+    let mut substitute = intent.clone();
+    substitute.session_id = "fresh-session".into();
+    assert_eq!(
+        steps::apply(
+            &mut connection,
+            steps::Request::Begin {
+                authorization: authorization.clone(),
+                step: substitute,
+                again: true
+            },
+            1002
+        )?
+        .ok_or(Error::Closed)?
+        .session_id,
+        "native-session"
+    );
+    let mut stale = authorization.clone();
+    stale.principal_key = "unit:other:launch".into();
+    assert!(matches!(
+        steps::apply(
+            &mut connection,
+            steps::Request::Begin {
+                authorization: stale,
+                step: intent.clone(),
+                again: false
+            },
+            1002
+        ),
+        Err(Error::Refused)
+    ));
+    let transition = |revision, phase: &str, result| steps::Request::Transition {
+        authorization: authorization.clone(),
+        unit: unit.id.clone(),
+        launch: unit.launch_id.clone(),
+        key: "agent".into(),
+        revision,
+        phase: phase.into(),
+        result,
+    };
+    let running = steps::apply(&mut connection, transition(1, "running", None), 1003)?
+        .ok_or(Error::Closed)?;
+    assert!(running.authority().unfinished);
+    assert!(matches!(
+        steps::apply(
+            &mut connection,
+            transition(1, "finished", Some(serde_json::json!({}))),
+            1004
+        ),
+        Err(Error::RevisionChanged)
+    ));
+    let finished = steps::apply(
+        &mut connection,
+        transition(2, "finished", Some(serde_json::json!({"exit":0}))),
+        1004,
+    )?
+    .ok_or(Error::Closed)?;
+    assert!(!finished.authority().unfinished);
+    assert!(matches!(
+        steps::apply(&mut connection, transition(3, "running", None), 1005),
+        Err(Error::Refused)
+    ));
+    assert_eq!(
+        steps::apply(
+            &mut connection,
+            steps::Request::Begin {
+                authorization: authorization.clone(),
+                step: intent.clone(),
+                again: false
+            },
+            1005
+        )?
+        .ok_or(Error::Closed)?
+        .result,
+        finished.result
+    );
+    let again = steps::apply(
+        &mut connection,
+        steps::Request::Begin {
+            authorization,
+            step: intent,
+            again: true,
+        },
+        1006,
+    )?
+    .ok_or(Error::Closed)?;
+    assert_eq!(again.revision, 4);
+    let new_launch = crate::units::new_launch_id()?;
+    let transaction = connection.transaction()?;
+    transaction.execute("INSERT INTO unit_launches(id,operation_id,unit_id,previous,phase,created_at) VALUES(?1,?2,?3,?4,'intent',1007)",params![new_launch,unit.operation_id,unit.id,unit.launch_id])?;
+    steps::rebind(&transaction, &unit.id, &unit.launch_id, &new_launch, 1007)?;
+    transaction.commit()?;
+    let rebound = steps::apply(
+        &mut connection,
+        steps::Request::Read {
+            unit: unit.id.clone(),
+            key: "agent".into(),
+        },
+        1008,
+    )?
+    .ok_or(Error::Closed)?;
+    assert_eq!(rebound.session_id, "native-session");
+    assert_eq!(rebound.launch_id, new_launch);
+    let count: u64 = connection.query_row("SELECT count(*) FROM runner_steps", [], |row| {
+        unsigned(row, 0)
+    })?;
+    assert_eq!(count, 5);
+    let events: u64 = connection.query_row(
+        "SELECT count(*) FROM events WHERE kind='runner.step'",
+        [],
+        |row| unsigned(row, 0),
+    )?;
+    assert_eq!(events, count);
+    Ok(())
+}

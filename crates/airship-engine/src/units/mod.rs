@@ -1,4 +1,5 @@
 mod launch;
+pub mod steps;
 pub(crate) mod store;
 
 use crate::{
@@ -44,6 +45,17 @@ pub struct Spec {
     pub capabilities: BTreeSet<String>,
     pub oneshot: bool,
     pub launch: crate::runtimes::LaunchSpec,
+    #[serde(default)]
+    pub runner: Option<Runner>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Runner {
+    pub argv: Vec<String>,
+    pub directory: String,
+    pub specification: Value,
+    pub login_shell: Option<String>,
+    pub failure: Option<Value>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -111,6 +123,7 @@ pub enum SessionEvidence {
 
 #[derive(Clone, Debug)]
 pub enum Request {
+    Runner(Box<steps::Request>),
     Replay {
         authorization: Authorization,
         generation: String,
@@ -202,6 +215,7 @@ pub struct History {
 
 #[derive(Clone, Debug)]
 pub enum Reply {
+    Runner(Option<steps::Step>),
     Missing,
     StopEvidence(Value),
     VerificationRoots(Vec<crate::identity::ManagedRoot>),
@@ -236,7 +250,7 @@ pub fn valid_name(name: &str) -> bool {
 pub fn public_unit(unit: &Unit) -> Value {
     let stopped = matches!(unit.phase.as_str(), "stopped" | "closed");
     let mut value = serde_json::json!({"id":format!("{}:{}",unit.host,unit.name),"name":unit.name,"host":unit.host,"role":unit.spec.role,"runtime":unit.spec.runtime,"model":unit.spec.model,"effort":unit.spec.effort,"ctx_limit":null,"permissions":{"mode":unit.spec.permissions,"read_only":false,"source":"host","matches_host":true,"exceeds_host":false,"pending":null,"degraded":null},"tier":unit.spec.tier,"weight":unit.spec.weight,"activity":if stopped {"stopped"} else if unit.phase == "live" {"starting"} else {"unknown"},"reason":unit.diagnostic.as_deref().unwrap_or(""),"session_id":unit.session_id,"origin":"launched","caps":{"refresh":unit.spec.capabilities.contains("refresh"),"inbox":unit.spec.capabilities.contains("inbox"),"restart":unit.spec.capabilities.contains("restart"),"oneshot":unit.spec.oneshot},"tags":unit.spec.tags,"parent":unit.spec.parent,"dir":unit.spec.cwd,"started":unit.started,"auto":true,"pending":null});
-    let extra = serde_json::json!({"framework":{"chips":[],"data":{}},"server":"airship","socket":unit.spec.socket,"target":format!("{}:0",unit.name),"pane_id":unit.pane,"process_kind":"session","may_ask":unit.spec.capabilities.contains("ask")&&!unit.spec.oneshot,"blocked":null,"since":null,"last_message":"","ctx_tokens":null,"ctx_window":null,"window_source":null,"ctx_limit_source":null,"model_source":null,"model_warning":null,"result":null,"caps_reason":null,"refresh":{"phase":"","cooldown_until":null},"move":null,"pane":unit.pane,"launch_id":unit.launch_id});
+    let extra = serde_json::json!({"framework":{"chips":[],"data":{}},"server":"airship","socket":unit.spec.socket,"target":format!("{}:0",unit.name),"pane_id":unit.pane,"process_kind":if unit.spec.runner.is_some(){"runner"}else{"session"},"may_ask":unit.spec.capabilities.contains("ask")&&!unit.spec.oneshot,"blocked":null,"since":null,"last_message":"","ctx_tokens":null,"ctx_window":null,"window_source":null,"ctx_limit_source":null,"model_source":null,"model_warning":null,"result":null,"caps_reason":null,"refresh":{"phase":"","cooldown_until":null},"move":null,"pane":unit.pane,"launch_id":unit.launch_id});
     if let (Value::Object(base), Value::Object(extra)) = (&mut value, extra) {
         base.extend(extra);
     }
@@ -244,6 +258,16 @@ pub fn public_unit(unit: &Unit) -> Value {
         for (key, input) in inputs {
             value[key] = input;
         }
+    }
+    if let Some(result) = unit
+        .spec
+        .runner
+        .as_ref()
+        .and_then(|runner| runner.failure.as_ref())
+    {
+        value["result"] = result.clone();
+        value["activity"] = serde_json::json!("failed");
+        value["reason"] = result["summary"].clone();
     }
     value
 }
@@ -258,6 +282,7 @@ pub async fn request(writer: &storage::Writer, request: Request) -> storage::Res
 impl Request {
     pub(crate) fn changes_state(&self) -> bool {
         match self {
+            Self::Runner(request) => request.changes_state(),
             Self::Read
             | Self::ReadStopEvidence { .. }
             | Self::VerificationRoots
@@ -269,6 +294,7 @@ impl Request {
     }
     pub(crate) fn bytes(&self) -> storage::Result<usize> {
         Ok(match self {
+            Self::Runner(request) => request.bytes()?,
             Self::Begin(request) => {
                 serde_json::to_vec(&request.payload)?.len()
                     + serde_json::to_vec(&request.spec)?.len()

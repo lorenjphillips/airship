@@ -6,6 +6,7 @@ use storage::{Error, Result, db, optional_unsigned, unsigned};
 pub const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS unit_session_bindings(launch TEXT PRIMARY KEY REFERENCES unit_launches(id),session TEXT NOT NULL,evidence TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS unit_launch_specs(launch TEXT PRIMARY KEY REFERENCES unit_launches(id),spec TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS runner_steps(unit TEXT NOT NULL REFERENCES units(id),key TEXT NOT NULL,revision INTEGER NOT NULL,launch TEXT NOT NULL REFERENCES unit_launches(id),unfinished INTEGER NOT NULL,payload TEXT NOT NULL,created_at INTEGER NOT NULL,PRIMARY KEY(unit,key,revision));
 CREATE TABLE IF NOT EXISTS unit_stop_evidence(launch TEXT PRIMARY KEY REFERENCES unit_launches(id),payload TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS unit_jobs(operation TEXT PRIMARY KEY REFERENCES operations(id),unit TEXT NOT NULL,command TEXT NOT NULL,launch TEXT NOT NULL,spec TEXT NOT NULL,phase TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS units(id TEXT PRIMARY KEY,name TEXT NOT NULL,host TEXT NOT NULL,spec TEXT NOT NULL,launch_id TEXT NOT NULL,session_id TEXT,pane TEXT,phase TEXT NOT NULL,diagnostic TEXT,revision INTEGER NOT NULL,started INTEGER NOT NULL,closed INTEGER,operation_id TEXT NOT NULL);
@@ -472,6 +473,9 @@ fn begin(connection: &mut Connection, request: Begin, now: u64) -> Result<Reply>
 }
 
 pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<Reply> {
+    if let Request::Runner(request) = request {
+        return super::steps::apply(connection, *request, now).map(Reply::Runner);
+    }
     if matches!(request, Request::VerificationRoots) {
         return Ok(Reply::VerificationRoots(verification_roots(connection)?));
     }
@@ -617,6 +621,7 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
             transaction.execute("INSERT INTO unit_launch_specs VALUES(?1,?2)",params![launch,serde_json::to_string(&spec)?])?;
             transaction.execute("UPDATE units SET launch_id=?1,phase='launch_intent',revision=revision+1,spec=?3 WHERE id=?2",params![launch,unit,serde_json::to_string(&spec)?])?;
             transaction.execute("UPDATE unit_jobs SET phase='prepared' WHERE operation=?1",[&operation])?;
+            super::steps::rebind(&transaction, &unit, &saved.launch_id, &launch, now)?;
             event(&transaction, &saved.id, "launch_intent", now)?;
         }
         Request::Client { launch, root } => {
@@ -721,7 +726,7 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
             transaction.execute("UPDATE unit_jobs SET phase='finished' WHERE operation=?1",[&operation])?;
             event(&transaction, &unit, &saved.phase, now)?;
         }
-        Request::Begin(_) | Request::VerificationRoots | Request::ReadStopEvidence {..} | Request::Replay { .. } | Request::JobResult { .. } | Request::Read => return Err(Error::InvalidRequest("request")),
+        Request::Runner(_) | Request::Begin(_) | Request::VerificationRoots | Request::ReadStopEvidence {..} | Request::Replay { .. } | Request::JobResult { .. } | Request::Read => return Err(Error::InvalidRequest("request")),
     }
     transaction.commit()?;
     Ok(Reply::Updated)

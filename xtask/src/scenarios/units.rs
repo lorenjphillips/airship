@@ -1,5 +1,7 @@
 #[path = "callbacks.rs"]
 mod callbacks;
+#[path = "runners.rs"]
+mod runners;
 use crate::safety::{Fixture, OwnedChild};
 use airship_engine::host::{
     process::{NativeProcessInspector, ProcessInspector},
@@ -200,10 +202,15 @@ pub fn run_suite() -> io::Result<()> {
         "/usr/bin/env".into(),
         "/bin/sleep".into(),
         "/bin/cat".into(),
+        "/bin/mv".into(),
+        "/usr/bin/false".into(),
         "/usr/bin/sqlite3".into(),
     ])?;
     callbacks::prepare(fixture.root(), &fixture.root().join("home/.airship"), &exe)?;
+    runners::prepare(fixture.root(), &fixture.root().join("home/.airship"))?;
     for name in [
+        "runner.sh",
+        "interpreter",
         "probe.sh",
         "crash.sh",
         "hang.sh",
@@ -506,6 +513,7 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
         .map_err(error)?
         .managed(Hosting::Unregistered);
     callbacks::prepare(root, &airship_home, &std::env::current_exe()?)?;
+    runners::prepare(root, &airship_home)?;
     let mut daemon = service(&airship, root)?;
     cli(&airship, &["service", "stop", "--operator"])?;
     require(
@@ -734,6 +742,7 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
             .is_some_and(|records| records.len() == 2),
         "history rows were lost",
     )?;
+    runners::exercise(&airship, root, &mut daemon, &server)?;
     callbacks::lifecycle_policy(&airship_home)?;
     callbacks::policy_change(root, &airship_home)?;
     callbacks::inbox(&airship, root, &airship_home)?;

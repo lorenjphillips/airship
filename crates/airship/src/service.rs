@@ -836,6 +836,7 @@ async fn dispatch(
             | CommandId::ServiceStop
             | CommandId::Answer
             | CommandId::Start
+            | CommandId::Lane
             | CommandId::Stop
             | CommandId::Restart
             | CommandId::Close
@@ -858,6 +859,7 @@ async fn dispatch(
     if matches!(
         invocation.command,
         CommandId::Start
+            | CommandId::Lane
             | CommandId::Stop
             | CommandId::Restart
             | CommandId::Close

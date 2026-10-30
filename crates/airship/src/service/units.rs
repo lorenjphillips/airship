@@ -277,7 +277,12 @@ fn resolve(
         return Err(error("role_not_found", "unknown framework role"));
     }
     let kind = role.map(|role| role.kind.as_str()).unwrap_or(requested);
-    if role.is_some_and(|role| role.run.is_some() || role.kind == "lane") {
+    if invocation.command == CommandId::Lane && kind != "lane" {
+        return Err(error("role_refused", "lane requires a lane role"));
+    }
+    if invocation.command != CommandId::Lane
+        && role.is_some_and(|role| role.run.is_some() || role.kind == "lane")
+    {
         return Err(error(
             "role_refused",
             "runner roles must use the lane command",
@@ -313,7 +318,9 @@ fn resolve(
         })
         .or_else(|| Some("claude".into()))
         .ok_or_else(|| error("runtime_not_installed", "runtime is unavailable"))?;
-    if !runtimes.contains_key(&runtime) {
+    if !runtimes.contains_key(&runtime)
+        && !(runtime == "none" && role.is_some_and(|role| role.run.is_some()))
+    {
         return Err(error(
             "runtime_not_installed",
             "runtime adapter is unavailable",
@@ -425,7 +432,7 @@ fn resolve(
             .to_owned();
         let mut scope = authority.scope;
         scope.framework_label = label;
-        let request = json!({"api":1,"hook":"role.resolve","id":requested,"dry_run":invocation.options.get("dry_run")==Some(&Value::Bool(true)),"now":SystemClock.now(),"core":{"version":env!("CARGO_PKG_VERSION")},"framework":{"name":framework.document["name"],"version":framework.document["version"],"dir":entry.directory},"host":{"id":host},"settings":framework.values,"state":{},"input":{"role":requested,"ref":"","flags":{},"caller":{"unit":parent,"kind":if parent.is_some(){"unit"}else{"external"},"cwd":option(invocation,"cwd").unwrap_or_else(||".".into()),"repo":{}}}});
+        let request = json!({"api":1,"hook":"role.resolve","id":requested,"dry_run":invocation.options.get("dry_run")==Some(&Value::Bool(true)),"now":SystemClock.now(),"core":{"version":env!("CARGO_PKG_VERSION")},"framework":{"name":framework.document["name"],"version":framework.document["version"],"dir":entry.directory},"host":{"id":host},"settings":framework.values,"state":{},"input":{"role":requested,"ref":text(invocation,"ref"),"flags":invocation.arguments,"caller":{"unit":parent,"kind":if parent.is_some(){"unit"}else{"external"},"cwd":option(invocation,"cwd").unwrap_or_else(||".".into()),"repo":{}}}});
         resolved = super::framework::dispatch(
             &authority.writer,
             &context,
@@ -620,8 +627,80 @@ fn resolve(
         ),
     ])
     .collect();
+    let runner = if let Some(entry) = framework
+        .entry_point(&format!(
+            "/roles/{}/run",
+            requested.replace('~', "~0").replace('/', "~1")
+        ))
+        .map_err(|failure| error(&failure.code, failure.message))?
+    {
+        let python = host_config["frameworks"]["python"]
+            .as_str()
+            .or_else(|| raw["frameworks"]["python"].as_str())
+            .map(PathBuf::from);
+        let executable =
+            std::env::current_exe().map_err(|failure| error("internal", failure.to_string()))?;
+        let runner_path = std::env::join_paths(
+            std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).map(|path| {
+                if path.is_absolute() {
+                    path
+                } else {
+                    cwd.join(path)
+                }
+            }),
+        )
+        .map_err(|failure| error("invalid_value", failure.to_string()))?;
+        let runner_invocation = crate::framework_builtin::invocation(
+            &entry,
+            &executable,
+            python.as_deref(),
+            &runner_path,
+        );
+        let (argv, failure) = match runner_invocation {
+            Ok(invocation) => (
+                std::iter::once(invocation.program.display().to_string())
+                    .chain(
+                        invocation
+                            .arguments
+                            .iter()
+                            .map(|arg| arg.to_string_lossy().into_owned()),
+                    )
+                    .collect(),
+                None,
+            ),
+            Err(failure) if failure.code == "hook_interpreter_missing" => (
+                vec!["/usr/bin/false".into()],
+                Some(
+                    json!({"status":"failed","summary":failure.message,"error":{"code":failure.code,"hint":failure.hint},"chips":[],"links":[],"blocked":[],"assumed":[],"denied":[],"data":{}}),
+                ),
+            ),
+            Err(failure) => return Err(error(&failure.code, failure.message)),
+        };
+        let login_shell = if role
+            .is_some_and(|role| role.fields.get("login_shell") == Some(&Value::Bool(true)))
+        {
+            let shell = std::env::var("SHELL")
+                .map_err(|_| error("invalid_value", "login shell is unavailable"))?;
+            if !Path::new(&shell).is_absolute() {
+                return Err(error("invalid_value", "login shell must be absolute"));
+            }
+            Some(shell)
+        } else {
+            None
+        };
+        Some(units::Runner {
+            argv,
+            directory: entry.directory.display().to_string(),
+            login_shell,
+            failure,
+            specification: json!({"role":requested,"kind":kind,"ref":text(invocation,"ref"),"flags":invocation.arguments,"vars":resolved["vars"],"runtime":runtime,"model":model,"effort":effort,"tier":tier,"ctx_limit":null,"weight":option(invocation,"weight"),"settings":framework.values,"framework":framework.identity,"repo":resolved["repo"],"branch":resolved["branch"],"base":resolved["base"]}),
+        })
+    } else {
+        None
+    };
     Ok((
         Spec {
+            runner,
             socket: String::new(),
             inputs,
             role: kind.into(),
@@ -679,7 +758,11 @@ pub async fn dispatch(
 ) -> DispatchResult {
     let mutation = matches!(
         invocation.command,
-        CommandId::Start | CommandId::Stop | CommandId::Restart | CommandId::Close
+        CommandId::Start
+            | CommandId::Lane
+            | CommandId::Stop
+            | CommandId::Restart
+            | CommandId::Close
     );
     if mutation && caller.restrictions().read_only {
         return Err(error(
@@ -756,7 +839,7 @@ pub async fn dispatch(
         issued_at: key.issued_at,
     };
     let command = match invocation.command {
-        CommandId::Start => "start",
+        CommandId::Start | CommandId::Lane => "start",
         CommandId::Stop => "stop",
         CommandId::Restart => "restart",
         CommandId::Close => "close",
@@ -912,6 +995,11 @@ pub async fn dispatch(
         let runtime = context
             .runtimes
             .get(&spec.runtime)
+            .or_else(|| {
+                spec.runner
+                    .as_ref()
+                    .and_then(|_| context.runtimes.values().next())
+            })
             .ok_or_else(|| error("runtime_not_installed", "runtime adapter is unavailable"))?;
         let runtime = ConfiguredRuntime {
             runtime: runtime.clone(),
@@ -1086,6 +1174,12 @@ pub(super) async fn execute_job(service: &Service, operation: &str) -> Result<Va
             let runtime = context
                 .runtimes
                 .get(&job.spec.runtime)
+                .or_else(|| {
+                    job.spec
+                        .runner
+                        .as_ref()
+                        .and_then(|_| context.runtimes.values().next())
+                })
                 .ok_or_else(|| error("runtime_not_installed", "runtime adapter is unavailable"))?
                 .clone();
             let limits = serde_json::to_value(&job.spec.inputs)
