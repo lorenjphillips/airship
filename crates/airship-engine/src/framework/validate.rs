@@ -351,9 +351,9 @@ pub(super) fn entrypoints(
                         )
                     })
                 {
-                    return Err(Failure::invalid(
-                        "unknown or untrusted native framework mode",
-                    ));
+                    return Err(Failure::invalid(format!(
+                        "unknown or untrusted native framework mode {mode} at {path}"
+                    )));
                 }
             }
             entrypoints(value, &path, provenance, builtin_root, modes)?;

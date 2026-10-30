@@ -238,6 +238,7 @@ pub fn run_suite() -> io::Result<()> {
     runners::prepare(fixture.root(), &fixture.root().join("home/.airship"))?;
     for name in [
         "runner.sh",
+        "native-gate.sh",
         "interpreter",
         "probe.sh",
         "crash.sh",
