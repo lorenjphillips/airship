@@ -939,10 +939,10 @@ async fn dispatch_secret(
             .get("value")
             .is_some_and(|value| !value.is_null()))
         || (invocation.command == CommandId::Dialog
-        && invocation
-            .arguments
-            .get("choose")
-            .is_some_and(|value| !value.is_null()));
+            && invocation
+                .arguments
+                .get("choose")
+                .is_some_and(|value| !value.is_null()));
     if mutation {
         caller
             .admit_with_helpers(

@@ -1053,8 +1053,6 @@ impl Database {
             }
             DbRequest::Moves(request) => {
                 let changed = request.changes_state();
-            DbRequest::Delivery(request) => {
-                let changes_state = request.changes_state();
                 let result = (|| {
                     self.reconcile_commit()?;
                     self.checkpoint_if_due(4 * 1024 * 1024)?;
@@ -1066,6 +1064,21 @@ impl Database {
                         .map(DbReply::Moves)
                 })();
                 if changed && result.is_ok() {
+                    for subscriber in self.subscribers.iter().filter_map(Weak::upgrade) {
+                        subscriber.invalidate();
+                    }
+                }
+                reply.send(result);
+            }
+            DbRequest::Delivery(request) => {
+                let changes_state = request.changes_state();
+                let result = (|| {
+                    self.reconcile_commit()?;
+                    self.checkpoint_if_due(4 * 1024 * 1024)?;
+                    if self.outstanding_wal_bytes.saturating_add(4 * 1024 * 1024) > 64 * 1024 * 1024
+                    {
+                        return Err(Error::StoreBusy);
+                    }
                     crate::delivery::store::apply(&mut self.connection, request, self.clock.now())
                         .map(DbReply::Delivery)
                 })();
