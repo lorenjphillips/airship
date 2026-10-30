@@ -18,3 +18,26 @@ rusqlite = { version = "=0.41.1", features = ["bundled"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 libproc = "=0.14.11"
 nix = { version = "=0.31.3", default-features = false, features = ["resource"] }
+
+[dependencies.fancy-regex]
+version = "=0.14.0"
+
+[dependencies.sha2]
+version = "=0.11.1"
+
+[dependencies.glob]
+version = "=0.3.4"
+
+[dependencies.flate2]
+version = "=1.0.35"
+
+[dependencies.zip]
+version = "=2.2.2"
+default-features = false
+features = ["deflate"]
+
+[dependencies.plist]
+version = "=1.7.0"
+
+[dependencies.tar]
+version = "=0.4.43"

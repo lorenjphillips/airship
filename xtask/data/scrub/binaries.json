@@ -1,0 +1,13 @@
+{
+ "version": 1,
+ "note": "sha256 of retired icon and palette assets; any file or history blob with one of these digests fails.",
+ "retired": [
+  "1d49d3e034b3f5543dcaf71a67ad6ee84ab64de196edb7b8e9e9db62da65f426",
+  "2565f7c2af07d276b20466a9d8e8e6d8743e1764575939448588ce2978c6b522",
+  "2de17a4b134a45a38ffa9b35c5af42bf2e44c5493babaab476e91268374c2d91",
+  "58b2f31e55bf1778a5255724210a48ee0916ab6a6e7999682ffbd98fd14039d2",
+  "58dc2ec0f53c43aebc27ee16b3ebf9101e3721e3d2cefbb6b2de3e1a4c2fb374",
+  "bcd4e9ec3be66194fc1651d0932b4d6d6880fe349d8a3a7e8a3c7883a3e7ca7d",
+  "c4e3ba5069a3443373a106ceab733de58143d40817639bad6011e073211c4aea"
+ ]
+}

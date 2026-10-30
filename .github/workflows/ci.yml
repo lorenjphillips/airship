@@ -24,18 +24,15 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
-      - uses: actions/setup-python@42375524e23c412d93fb67b49958b491fce71c38  # v5.4.0
-        with:
-          python-version: '3.12'
       - name: Scrub every incoming commit
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           if [ -n "$BASE" ] && git cat-file -e "$BASE^{commit}" 2>/dev/null; then
-            python tests/scrub/scan.py --commits "$BASE..$HEAD"
+            cargo xtask scrub --commits "$BASE..$HEAD"
           else
-            python tests/scrub/scan.py --history --all-objects
+            cargo xtask scrub --history --all-objects
           fi
   native:
     needs: scrub

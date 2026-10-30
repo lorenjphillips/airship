@@ -6,4 +6,4 @@ brand_work=$(mktemp -d "${TMPDIR:-/tmp}/airship-brand.XXXXXXXX")
 trap 'rm -rf "$brand_work"' EXIT
 swiftc -O "$repo/app/Icon/Mark.swift" "$repo/app/Icon/export.swift" -o "$brand_work/export"
 "$brand_work/export" "${1:-$repo/brand}"
-if [ "$#" -eq 0 ]; then python3 "$repo/brand/package.py"; fi
+if [ "$#" -eq 0 ]; then (cd "$repo" && cargo xtask release brand); fi

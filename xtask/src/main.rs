@@ -17,6 +17,7 @@ mod cutover;
 mod hooks;
 mod phase_b;
 mod release;
+mod scrub;
 #[cfg(target_os = "linux")]
 #[path = "scenarios/service.rs"]
 mod service;
@@ -66,6 +67,7 @@ fn run(args: &[String]) -> std::io::Result<()> {
         Some("cutover-scenario") => cutover::scenario(&args[1..]),
         Some("phase-b") if args.len() == 1 => phase_b::run(),
         Some("release") => release::run(&args[1..]),
+        Some("scrub") => scrub::run(&args[1..]),
         Some("test-delivery") if args.len() == 1 => {
             xtask::scenarios::delivery::run_suite()?;
             #[cfg(target_os = "macos")]
