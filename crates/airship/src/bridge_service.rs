@@ -293,7 +293,14 @@ async fn connect_remote(
     service: &Service,
     host: &str,
 ) -> Result<AuthenticatedChannel<transport::ssh::SshStream>, ErrorRecord> {
-    let context = context(service).await?;
+    connect_with_context(service, host, context(service).await?).await
+}
+
+async fn connect_with_context(
+    service: &Service,
+    host: &str,
+    context: Context,
+) -> Result<AuthenticatedChannel<transport::ssh::SshStream>, ErrorRecord> {
     let peer = context.trust.enrollment(host).map_err(failure)?;
     let stream = ssh(&service.home, host, &peer)?
         .spawn_in_home(Path::new(&peer.endpoint.identity.home))
@@ -318,6 +325,19 @@ pub(super) async fn forward(
     body: Option<String>,
     accepted: tokio::sync::mpsc::Sender<(Message, tokio::sync::oneshot::Sender<()>)>,
 ) -> Result<Message, ErrorRecord> {
+    forward_with_context(service, caller, invocation, key, host, body, accepted, None).await
+}
+
+pub(super) async fn forward_with_context(
+    service: &Service,
+    caller: &mut VerifiedCaller,
+    invocation: Invocation,
+    key: airship_protocol::ipc::RequestKey,
+    host: &str,
+    body: Option<String>,
+    accepted: tokio::sync::mpsc::Sender<(Message, tokio::sync::oneshot::Sender<()>)>,
+    alternate: Option<Context>,
+) -> Result<Message, ErrorRecord> {
     if matches!(caller.principal(), Principal::MoveJob { .. }) {
         identity::revalidate_move_job(&service.writer, caller, invocation.command, body.as_deref())
             .await
@@ -325,7 +345,29 @@ pub(super) async fn forward(
     } else {
         revalidate(service, caller, &invocation).await?;
     }
-    let mut channel = connect_remote(service, host).await?;
+    let alternate_origin = alternate
+        .as_ref()
+        .map(|context| context.identity.endpoint().identity.host.clone());
+    if alternate_origin.is_some()
+        && (invocation.command != CommandId::InternalHostApply
+            || !matches!(caller.principal(), Principal::External { .. })
+            || body
+                .as_deref()
+                .and_then(|value| serde_json::from_str::<Value>(value).ok())
+                .is_none_or(|body| {
+                    body["schema"] != "airship/controller-rename/v1" || body["phase"] != "migrate"
+                }))
+    {
+        return Err(error(
+            "delegation_invalid",
+            "replacement identity is scoped to controller migration",
+        ));
+    }
+    let mut channel = if let Some(context) = alternate {
+        connect_with_context(service, host, context).await?
+    } else {
+        connect_remote(service, host).await?
+    };
     if matches!(caller.principal(), Principal::MoveJob { .. }) {
         identity::revalidate_move_job(&service.writer, caller, invocation.command, body.as_deref())
             .await
@@ -333,6 +375,27 @@ pub(super) async fn forward(
     } else {
         revalidate(service, caller, &invocation).await?;
     }
+    let rotated_caller = if let Some(origin) = alternate_origin {
+        let roots = service.current_roots().await?;
+        let mut verified = identity::verify_local_with_helpers(
+            caller
+                .evidence()
+                .map_err(|e| error(e.code(), e.to_string()))?
+                .peer,
+            &NativeProcessInspector,
+            &scope(&origin, service.uid, &roots),
+            &framework::roots(service).await?,
+        )
+        .map_err(|e| error(e.code(), e.to_string()))?;
+        external(&verified)?;
+        verified.narrow(&identity::CallerHints {
+            restrictions: caller.restrictions().clone(),
+            ..Default::default()
+        });
+        Some(verified)
+    } else {
+        None
+    };
     let policy_revision = framework::policy(service).await?;
     let remaining =
         if let VerificationEvidence::Delegated(evidence) = caller.verification_evidence() {
@@ -360,7 +423,7 @@ pub(super) async fn forward(
                 remaining: remaining.saturating_sub(Duration::from_millis(10)),
                 policy_revision,
             },
-            caller,
+            rotated_caller.as_ref().unwrap_or(caller),
             move |message| {
                 let accepted = accepted.clone();
                 let observed = observed.clone();

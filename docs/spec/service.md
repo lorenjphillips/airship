@@ -664,3 +664,27 @@ report, clears a prior inline failure and answers through the normal durable del
 transaction. Failure leaves the decision open with its inline error. Rechecking authority inside
 one accepted host operation uses process/channel revalidation, without admitting a second request
 on the caller's single-mutation connection.
+
+## Enrolled controller identity migration
+
+Controller placeholder migration uses `transport::inventory::Request::RotateHost` before any
+peer ID migration. A persisted rotation intent fixes the replacement host, generation, public
+certificate and enrolled peer snapshot. Private key material stays in private identity files.
+The replacement certificate includes the exact old and new host/home SANs so a local crash
+between identity activation and configuration publication can still reopen the old store.
+
+An old-controller authenticated channel may stage the replacement pin for the same home and
+generation. This appends a rotated peer-trust revision while retaining the old pin. A channel
+authenticated by the replacement endpoint must migrate that peer's applied controller and
+inventory IDs; the peer then appends revocation of the old endpoint. Both transitions are
+idempotent and invalidate existing channel authority. A caller retries the persisted transition
+over a fresh authenticated channel; a lost reply is never treated as proof of success. The
+controller probes the replacement-authenticated migration first on retries, so a committed peer
+transition remains recoverable after the old pin has been revoked.
+
+The controller records each migrated peer acknowledgement before activating its replacement
+private identity. The writer compares the entire current enrolled inventory with its persisted
+snapshot and refuses concurrent trust changes. Local configuration publication then performs
+the existing stable-ID migration and commits the rotation. Pending rotation fences unrelated
+writer mutations and periodic jobs, including across service restart. Offline enrolled rename
+requires the foreground service so the CLI never assumes service-channel identity.

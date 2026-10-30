@@ -49,6 +49,18 @@ pub async fn dispatch(
             return Err(failure);
         }
     }
+    if invocation.command == CommandId::HostAdd
+        && service.host == "local"
+        && service.home.join("identity").exists()
+        && invocation.options.get("dry_run") != Some(&json!(true))
+    {
+        external(caller)?;
+        let target = airship_engine::install::controller_target(
+            &service.home,
+            Some(text(invocation, "id")),
+        )?;
+        rotate_controller(service, caller, &target).await?;
+    }
     let action = match invocation.command {
         CommandId::ConfigSet | CommandId::ConfigUnset => {
             let value = (invocation.command == CommandId::ConfigSet).then(|| {
@@ -442,9 +454,20 @@ pub(super) async fn remote(
     host: &str,
     body: Option<String>,
 ) -> Result<Value, ErrorRecord> {
+    remote_context(service, caller, invocation, host, body, None).await
+}
+
+async fn remote_context(
+    service: &Service,
+    caller: &mut VerifiedCaller,
+    invocation: Invocation,
+    host: &str,
+    body: Option<String>,
+    alternate: Option<airship_engine::transport::inventory::Context>,
+) -> Result<Value, ErrorRecord> {
     let key = RequestKey::generate(SystemClock.now()).map_err(storage_error)?;
     let (accepted, mut notices) = tokio::sync::mpsc::channel(8);
-    let forwarded = bridge::forward(
+    let forwarded = bridge::forward_with_context(
         service,
         caller,
         invocation,
@@ -455,6 +478,7 @@ pub(super) async fn remote(
         host,
         body,
         accepted,
+        alternate,
     );
     let mut forwarded = Box::pin(forwarded);
     loop {
@@ -575,6 +599,43 @@ pub(super) async fn apply_host(
         return Err(error("delegation_invalid", "delegated target mismatch"));
     }
     if let Some(body) = body.and_then(|body| serde_json::from_str::<Value>(body).ok()) {
+        if body["schema"] == "airship/controller-rename/v1" {
+            let previous: airship_protocol::ipc::HostHome =
+                serde_json::from_value(body["previous"].clone())
+                    .map_err(|_| error("bad_args", "invalid previous controller"))?;
+            let replacement: airship_engine::transport::Enrollment =
+                serde_json::from_value(body["replacement"].clone())
+                    .map_err(|_| error("bad_args", "invalid replacement controller"))?;
+            let migration = body["phase"] == "migrate";
+            if body["self"] != service.host
+                || (!migration && binding.origin.identity != previous)
+                || (migration && binding.origin != replacement.endpoint)
+                || !["rotate", "migrate"].contains(&body["phase"].as_str().unwrap_or_default())
+            {
+                return Err(error(
+                    "delegation_invalid",
+                    "controller rotation channel does not match its phase",
+                ));
+            }
+            let action = if migration {
+                airship_engine::transport::inventory::Request::MigrateHost {
+                    previous,
+                    replacement,
+                }
+            } else {
+                airship_engine::transport::inventory::Request::RotateHost {
+                    previous,
+                    replacement,
+                }
+            };
+            airship_engine::transport::inventory::request(&service.writer, action)
+                .await
+                .map_err(storage_error)?;
+            return Ok((
+                json!({"phase":body["phase"],"replacement":body["replacement"],"host":service.host}),
+                None,
+            ));
+        }
         if body["schema"] == "airship/uninstall/v1" {
             let document = airship_engine::config::document::Document::load(&service.home)?;
             let enrolled = airship_engine::config::document::read(&service.home.join("host.json"))?;
@@ -676,4 +737,54 @@ pub(super) async fn retry(service: &Service) -> Result<(), ErrorRecord> {
     external(&caller)?;
     push_pending(service, &mut caller, true).await?;
     Ok(())
+}
+
+pub(super) async fn rotate_controller(
+    service: &Service,
+    caller: &mut VerifiedCaller,
+    target: &str,
+) -> Result<(), ErrorRecord> {
+    use airship_engine::transport::inventory::{
+        self, Reply as TrustReply, Request as TrustRequest,
+    };
+    external(caller)?;
+    service
+        .identity_maintenance
+        .store(true, std::sync::atomic::Ordering::Release);
+    service
+        .maintenance
+        .store(true, std::sync::atomic::Ordering::Release);
+    let result=async {
+        let TrustReply::Rename(plan)=inventory::request(&service.writer,TrustRequest::PrepareRename(target.into())).await.map_err(storage_error)? else {return Err(error("internal","unexpected controller rotation reply"))};
+        for peer in &plan.peers {
+            let host=&peer.endpoint.identity.host;
+            let apply=Invocation {command:CommandId::InternalHostApply,arguments:Default::default(),options:Default::default()};
+            let mut acknowledged=false;
+            for _ in 0..3 {
+                let migrate=json!({"schema":"airship/controller-rename/v1","self":host,"previous":plan.previous,"replacement":plan.replacement,"phase":"migrate"});
+                if let Ok(data)=remote_context(service,caller,apply.clone(),host,Some(migrate.to_string()),Some(plan.context.clone())).await {
+                    if data["phase"]!="migrate" || data["replacement"]!=migrate["replacement"] {return Err(error("delegation_invalid","controller rotation acknowledgement differs"));}
+                    acknowledged=true;break;
+                }
+                let rotate=json!({"schema":"airship/controller-rename/v1","self":host,"previous":plan.previous,"replacement":plan.replacement,"phase":"rotate"});
+                let _=remote_context(service,caller,apply.clone(),host,Some(rotate.to_string()),None).await;
+            }
+            if !acknowledged {return Err(error("unreachable","controller trust rotation is pending; retry the same command"));}
+            inventory::request(&service.writer,TrustRequest::RenameAcknowledged(host.into())).await.map_err(storage_error)?;
+        }
+        inventory::request(&service.writer,TrustRequest::ActivateRename(target.into())).await.map_err(storage_error)?;
+        Ok(())
+    }.await;
+    if airship_engine::transport::rename::pending_target(&service.home)
+        .map_err(storage_error)?
+        .is_none()
+    {
+        service
+            .maintenance
+            .store(false, std::sync::atomic::Ordering::Release);
+        service
+            .identity_maintenance
+            .store(false, std::sync::atomic::Ordering::Release);
+    }
+    result
 }

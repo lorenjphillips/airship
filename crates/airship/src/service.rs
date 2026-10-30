@@ -110,6 +110,7 @@ struct Service {
     jobs: tokio::sync::Mutex<JoinSet<()>>,
     maintenance: std::sync::atomic::AtomicBool,
     maintenance_owner: bool,
+    identity_maintenance: std::sync::atomic::AtomicBool,
     config_retry: std::sync::atomic::AtomicBool,
     uninstall: std::sync::Mutex<Option<airship_engine::install::uninstall::Plan>>,
 }
@@ -205,6 +206,9 @@ pub(super) async fn run_inner(
     }
     let paths =
         Paths::resolve(home, own.identity.uid).map_err(|e| error("internal", e.to_string()))?;
+    let identity_pending = airship_engine::transport::rename::pending_target(paths.home())
+        .map_err(storage_error)?
+        .is_some();
     let decision_config = units::raw_config(home)?;
     let decision_limit = |key: &str, default: u32| -> Result<u32, ErrorRecord> {
         decision_config["decisions"]
@@ -242,7 +246,7 @@ pub(super) async fn run_inner(
         )
         .map_err(storage_error)?,
     );
-    if !maintenance_owner {
+    if !maintenance_owner && !identity_pending {
         airship_engine::framework::jobs::request(
             &writer,
             airship_engine::framework::jobs::Request::Recover,
@@ -276,7 +280,7 @@ pub(super) async fn run_inner(
         roots.clone(),
         config.framework.clone(),
     )?;
-    if !maintenance_owner {
+    if !maintenance_owner && !identity_pending {
         let reconciler = unit_context.launcher.clone();
         tokio::task::spawn_blocking(move || reconciler.reconcile())
             .await
@@ -293,8 +297,9 @@ pub(super) async fn run_inner(
         generation: generation.clone(),
         ingress: Arc::new(Semaphore::new(8 * 1024 * 1024)),
         jobs: tokio::sync::Mutex::new(JoinSet::new()),
-        maintenance: std::sync::atomic::AtomicBool::new(maintenance_owner),
+        maintenance: std::sync::atomic::AtomicBool::new(maintenance_owner || identity_pending),
         maintenance_owner,
+        identity_maintenance: std::sync::atomic::AtomicBool::new(identity_pending),
         config_retry: std::sync::atomic::AtomicBool::new(false),
         uninstall: std::sync::Mutex::new(None),
         stop,
@@ -1350,13 +1355,17 @@ async fn dispatch_inner(
                 invocation.command,
                 CommandId::Uninstall | CommandId::InternalHostApply
             ))
+        && !(service
+            .identity_maintenance
+            .load(std::sync::atomic::Ordering::Acquire)
+            && matches!(invocation.command, CommandId::Init | CommandId::HostAdd))
         && service
             .maintenance
             .load(std::sync::atomic::Ordering::Acquire)
     {
         return Err(error(
             "busy",
-            "uninstall maintenance has stopped mutation admission",
+            "installation maintenance has stopped mutation admission",
         ));
     }
     if mutation {
@@ -2193,6 +2202,7 @@ mod tests {
             jobs: tokio::sync::Mutex::new(JoinSet::new()),
             maintenance: std::sync::atomic::AtomicBool::new(false),
             maintenance_owner: false,
+            identity_maintenance: std::sync::atomic::AtomicBool::new(false),
             config_retry: std::sync::atomic::AtomicBool::new(false),
             uninstall: std::sync::Mutex::new(None),
         };

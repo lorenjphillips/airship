@@ -135,6 +135,11 @@ pub fn initial_host(home: &Path) -> Result<String, ErrorRecord> {
     if config.host != "local" || !Document::load(home)?.controller {
         return Ok(config.host);
     }
+    if let Some(target) = crate::transport::rename::pending_target(home)
+        .map_err(|_| document::error("config_invalid", "controller rotation record unavailable"))?
+    {
+        return Ok(target);
+    }
     #[cfg(target_os = "macos")]
     let hostname = {
         use sysctl::Sysctl;
@@ -185,6 +190,23 @@ pub fn initial_host(home: &Path) -> Result<String, ErrorRecord> {
         suffix += 1;
     }
     Ok(host)
+}
+
+pub fn controller_target(home: &Path, added: Option<&str>) -> Result<String, ErrorRecord> {
+    let mut next = initial_host(home)?;
+    let document = Document::load(home)?;
+    let base = next.clone();
+    let mut suffix = 2;
+    while added == Some(next.as_str()) || document.raw["hosts"].get(&next).is_some() {
+        let ending = format!("-{suffix}");
+        next = format!(
+            "{}{}",
+            base.chars().take(32 - ending.len()).collect::<String>(),
+            ending
+        );
+        suffix += 1;
+    }
+    Ok(next)
 }
 
 pub fn preview(

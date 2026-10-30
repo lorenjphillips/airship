@@ -106,9 +106,14 @@ The writer atomically updates host fields, scoped decision identities, saved lau
 and pending policy fences after publishing the renamed configuration. Pane host tags have
 individual durable intents and are reconciled only against matching unit and launch receipts.
 A foreground service reload is required after renaming; its managed units continue running.
-An existing enrolled native transport identity requires its authenticated rename and trust
-rotation workflow before controller renaming; until that workflow is supplied, renaming
-refuses before publishing files. Interrupted configuration publication admits only its recorded old/new identity pair during
+An existing enrolled native transport identity first prepares a replacement private identity.
+Through authenticated `_host apply`, every enrolled peer stages the replacement certificate in
+its append-only trust inventory. A connection authenticated by that replacement must then
+migrate the peer's controller and inventory IDs before revoking its previous controller pin.
+Only after explicit acknowledgements from all recorded peers may the local writer activate the
+replacement identity and migrate local IDs. Partial rotation keeps a persistent target and peer
+receipts; retry resumes the same replacement identity. Scheduled work and unrelated mutations
+remain fenced until the rename finishes. Unit processes and native sessions continue running. Interrupted configuration publication admits only its recorded old/new identity pair during
 writer recovery. Existing event text and decision prose are never rewritten.
 In-flight moves must finish before controller renaming (exit 13 `move_in_progress`);
 the migration leaves their records intact.

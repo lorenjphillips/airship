@@ -115,9 +115,14 @@ pub(crate) fn apply(
         previous_host.clone()
     };
     let migration = (host != previous_host).then(|| (previous_host.clone(), host.clone()));
-    if migration.is_some() && paths.home().join("identity").exists() {
-        return Ok(Err(ErrorRecord::not_implemented(
-            "controller identity migration with enrolled transport identity",
+    if migration.is_some()
+        && paths.home().join("identity").exists()
+        && !crate::transport::rename::ready(paths.home(), &host)?
+        && !request.dry_run
+    {
+        return Ok(Err(document::error(
+            "busy",
+            "authenticated controller trust rotation is required before identity migration",
         )));
     }
     if migration.is_some()

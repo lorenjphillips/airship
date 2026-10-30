@@ -169,6 +169,11 @@ pub(crate) fn apply(
     transaction.execute("UPDATE operations SET principal_key=?2||substr(principal_key,length(?1)+1) WHERE substr(principal_key,1,length(?1))=?1", params![old_prefix,new_prefix])?;
     transaction.execute("INSERT INTO controller_tag_intents SELECT id,pane,name,launch_id,?1,'intent' FROM units WHERE host=?1 AND pane IS NOT NULL AND closed IS NULL ON CONFLICT(unit) DO UPDATE SET pane=excluded.pane,name=excluded.name,launch=excluded.launch,host=excluded.host,phase='intent'", params![new])?;
     transaction.execute("UPDATE meta SET host_identity=?1 WHERE singleton=1", [new])?;
+    let rotation:bool=transaction.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='controller_transport_rename')",[],|r|r.get(0))?;
+    if rotation {
+        transaction.execute("UPDATE controller_transport_rename SET phase='committed' WHERE old_host=?1 AND new_host=?2 AND phase='activated'",params![old,new])?;
+    }
+
     transaction.execute("DELETE FROM config_host_push WHERE host=?1", [old])?;
     transaction.execute(
         "UPDATE permission_state SET host=?2 WHERE host=?1",

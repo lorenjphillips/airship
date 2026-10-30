@@ -217,24 +217,22 @@ fn prepare(
         }
     ) && document.raw["self"].as_str().unwrap_or("local") == "local"
     {
-        if paths.home().join("identity").exists() {
-            return Err(ErrorRecord::not_implemented(
-                "controller identity migration with enrolled transport identity",
+        let added = if let Action::Host { id, .. } = action {
+            Some(id.as_str())
+        } else {
+            None
+        };
+        let next = crate::install::controller_target(paths.home(), added)?;
+        if paths.home().join("identity").exists()
+            && !crate::transport::rename::ready(paths.home(), &next).map_err(|_| {
+                document::error("config_invalid", "controller rotation record unavailable")
+            })?
+            && !dry_run
+        {
+            return Err(document::error(
+                "busy",
+                "authenticated controller trust rotation is required before identity migration",
             ));
-        }
-        let mut next = crate::install::initial_host(paths.home())?;
-        if let Action::Host { id, .. } = action {
-            let base = next.clone();
-            let mut suffix = 2;
-            while &next == id || document.raw["hosts"].get(&next).is_some() {
-                let ending = format!("-{suffix}");
-                next = format!(
-                    "{}{}",
-                    base.chars().take(32 - ending.len()).collect::<String>(),
-                    ending
-                );
-                suffix += 1;
-            }
         }
         super::identity::rename_document(&mut document.raw, &next)?;
         migration = Some(("local".into(), next));

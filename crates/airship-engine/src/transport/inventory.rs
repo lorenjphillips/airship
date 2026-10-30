@@ -36,6 +36,17 @@ pub enum Request {
     Enroll(Enrollment),
     Rotate(Enrollment),
     Revoke(HostHome),
+    PrepareRename(String),
+    RotateHost {
+        previous: HostHome,
+        replacement: Enrollment,
+    },
+    MigrateHost {
+        previous: HostHome,
+        replacement: Enrollment,
+    },
+    RenameAcknowledged(String),
+    ActivateRename(String),
 }
 
 impl Request {
@@ -49,6 +60,17 @@ impl Request {
             Self::Bootstrap(document) => serde_json::to_vec(document)?.len(),
             Self::Enroll(document) | Self::Rotate(document) => serde_json::to_vec(document)?.len(),
             Self::Revoke(peer) => serde_json::to_vec(peer)?.len(),
+            Self::RotateHost {
+                previous,
+                replacement,
+            }
+            | Self::MigrateHost {
+                previous,
+                replacement,
+            } => serde_json::to_vec(&(previous, replacement))?.len(),
+            Self::PrepareRename(host)
+            | Self::RenameAcknowledged(host)
+            | Self::ActivateRename(host) => host.len(),
             _ => 0,
         };
         if bytes > 512 * 1024 {
@@ -68,6 +90,7 @@ pub enum Reply {
     Context(Option<Context>),
     Inventory(Vec<PeerRecord>),
     Updated,
+    Rename(super::rename::Plan),
 }
 
 pub async fn request(writer: &Writer, request: Request) -> Result<Reply> {
@@ -77,7 +100,7 @@ pub async fn request(writer: &Writer, request: Request) -> Result<Reply> {
     }
 }
 
-fn records(connection: &Connection, latest: bool) -> Result<Vec<PeerRecord>> {
+pub(super) fn records(connection: &Connection, latest: bool) -> Result<Vec<PeerRecord>> {
     let sql = if latest {
         "SELECT host,home,generation,certificate,state,revision FROM peer_trust WHERE revision IN (SELECT max(revision) FROM peer_trust GROUP BY host,home) AND state!='revoked' ORDER BY revision"
     } else {
@@ -115,7 +138,11 @@ fn records(connection: &Connection, latest: bool) -> Result<Vec<PeerRecord>> {
     Ok(records)
 }
 
-fn open(connection: &Connection, paths: &Paths, runtime: &mut Option<Context>) -> Result<()> {
+pub(super) fn open(
+    connection: &Connection,
+    paths: &Paths,
+    runtime: &mut Option<Context>,
+) -> Result<()> {
     if runtime.is_some() || !paths.home().join("identity").exists() {
         return Ok(());
     }
@@ -234,6 +261,16 @@ pub(crate) fn apply(
     }
     if let Request::Bootstrap(payload) = request {
         return bootstrap(connection, paths, owner, runtime, payload, now);
+    }
+    if matches!(
+        &request,
+        Request::PrepareRename(_)
+            | Request::RotateHost { .. }
+            | Request::MigrateHost { .. }
+            | Request::RenameAcknowledged(_)
+            | Request::ActivateRename(_)
+    ) {
+        return super::rename::apply(connection, paths, owner, runtime, request, now);
     }
     if matches!(request, Request::InitializeIdentity) {
         if !paths.home().join("identity").exists() {

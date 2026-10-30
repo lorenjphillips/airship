@@ -59,6 +59,9 @@ impl Plan {
         }
         if self.keep_data {
             for directory in &self.directories {
+                if self.preserved_work.contains(&directory.path) {
+                    continue;
+                }
                 self.home.verify()?;
                 directory.verify()?;
                 fs::remove_dir_all(&directory.path)?;
@@ -78,6 +81,9 @@ impl Plan {
                 } else {
                     fs::remove_file(path)?;
                 }
+            }
+            if fs::read_dir(&self.home.path)?.next().is_none() {
+                fs::remove_dir(&self.home.path)?;
             }
         }
         if let Some(parent) = self.home.path.parent() {
@@ -200,6 +206,8 @@ pub(crate) fn apply(
             if protected.exists() && !preserved_work.contains(&protected) {
                 preserved_work.push(protected);
             }
+        } else if path.exists() && !preserved_work.contains(&path) {
+            preserved_work.push(path);
         }
     }
     let saved: Option<String> = connection
@@ -244,7 +252,7 @@ pub(crate) fn apply(
         kept,
         preserved_work,
     };
-    let data = json!({"dry_run":request.dry_run,"keep_data":request.keep_data,"files_outside_home":plan.removed,"kept":plan.kept,"preserved_work":plan.preserved_work,"maintenance":!request.dry_run,"completed":false});
+    let data = json!({"dry_run":request.dry_run,"keep_data":request.keep_data,"files_outside_home":plan.removed,"kept":plan.kept,"preserved_work":plan.preserved_work,"preservation_reason":"repository cleanliness and reachability are not proven; work and refs retained","maintenance":!request.dry_run,"completed":false});
     if request.dry_run {
         return Ok(Ok((data, None)));
     }

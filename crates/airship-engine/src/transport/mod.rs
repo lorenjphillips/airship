@@ -4,6 +4,7 @@ mod identity;
 pub mod inventory;
 pub mod move_scope;
 pub mod provider_input;
+pub mod rename;
 pub mod ssh;
 mod trust;
 

@@ -957,6 +957,7 @@ struct Database {
     #[cfg(test)]
     checkpoint_count: usize,
     uncertain_commit: Option<(String, String)>,
+    rename_pending: bool,
     uninstall_pending: bool,
     release_owner: bool,
     _owner: OwnerLock,
@@ -1031,6 +1032,7 @@ impl Database {
         transaction.execute_batch(crate::sessions::SCHEMA)?;
         transaction.execute_batch(crate::delivery::store::SCHEMA)?;
         transaction.execute_batch(crate::transport::inventory::SCHEMA)?;
+        transaction.execute_batch(crate::transport::rename::SCHEMA)?;
         let existing: Option<(u64, String)> = transaction
             .query_row(
                 "SELECT schema_version,host_identity FROM meta WHERE singleton=1",
@@ -1089,6 +1091,7 @@ impl Database {
         let last_checkpoint = clock.now();
         let wal_frame_bytes =
             connection.query_row("PRAGMA page_size", [], |row| unsigned(row, 0))? + 24;
+        let rename_pending = crate::transport::rename::pending_target(paths.home())?.is_some();
         Ok(Self {
             _watchdog: watchdog,
             connection,
@@ -1109,6 +1112,7 @@ impl Database {
             #[cfg(test)]
             checkpoint_count: 0,
             uncertain_commit: None,
+            rename_pending,
             uninstall_pending,
             release_owner: false,
             _owner: owner,
@@ -1148,6 +1152,42 @@ impl Database {
         drop(charge);
         if let Err(error) = self._owner.validate() {
             reply.send(Err(error.into()));
+            return;
+        }
+        if self.rename_pending
+            && !matches!(
+                &request,
+                DbRequest::ReadStatus
+                    | DbRequest::LoadLaunchRoots
+                    | DbRequest::Maintain
+                    | DbRequest::Install(_)
+                    | DbRequest::Units(
+                        crate::units::Request::Read | crate::units::Request::VerificationRoots
+                    )
+                    | DbRequest::Framework(
+                        crate::framework::jobs::Request::Policy
+                            | crate::framework::jobs::Request::Roots
+                    )
+                    | DbRequest::Transport(
+                        crate::transport::inventory::Request::Open
+                            | crate::transport::inventory::Request::List
+                            | crate::transport::inventory::Request::PrepareRename(_)
+                            | crate::transport::inventory::Request::RenameAcknowledged(_)
+                            | crate::transport::inventory::Request::ActivateRename(_)
+                    )
+            )
+            && !matches!(
+                &request,
+                DbRequest::ConfigWrite(crate::config::write::Request {
+                    action: crate::config::write::Action::Host {
+                        action: crate::config::write::HostAction::Add,
+                        ..
+                    },
+                    ..
+                })
+            )
+        {
+            reply.send(Err(Error::StoreBusy));
             return;
         }
         if self.uninstall_pending
@@ -1315,6 +1355,8 @@ impl Database {
                     )
                     .map(DbReply::Transport)
                 })();
+                self.rename_pending = crate::transport::rename::pending_target(self.paths.home())
+                    .map_or(true, |target| target.is_some());
                 if changed {
                     for subscriber in self.subscribers.iter().filter_map(Weak::upgrade) {
                         subscriber.invalidate();
@@ -1429,6 +1471,8 @@ impl Database {
                     )
                     .map(DbReply::Installed)
                 })();
+                self.rename_pending = crate::transport::rename::pending_target(self.paths.home())
+                    .map_or(true, |target| target.is_some());
                 if matches!(&result, Ok(DbReply::Installed(Ok(_)))) {
                     self.uninstall_pending =
                         crate::install::uninstall::pending(self.paths.home()).unwrap_or(true);
@@ -1509,6 +1553,8 @@ impl Database {
                     )
                     .map(DbReply::ConfigWritten)
                 })();
+                self.rename_pending = crate::transport::rename::pending_target(self.paths.home())
+                    .map_or(true, |target| target.is_some());
                 for subscriber in self.subscribers.iter().filter_map(Weak::upgrade) {
                     subscriber.invalidate();
                 }

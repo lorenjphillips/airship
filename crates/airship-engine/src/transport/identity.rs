@@ -96,6 +96,18 @@ impl ServiceIdentity {
         owner: &crate::paths::OwnerLock,
         sync: &mut impl FnMut(&std::path::Path, &File) -> std::io::Result<()>,
     ) -> Result<Self> {
+        Self::generate_at(paths, host, generation, owner, "identity", None, sync)
+    }
+
+    pub(crate) fn generate_at(
+        paths: &Paths,
+        host: &str,
+        generation: &str,
+        owner: &crate::paths::OwnerLock,
+        directory: &str,
+        alternate: Option<&str>,
+        sync: &mut impl FnMut(&std::path::Path, &File) -> std::io::Result<()>,
+    ) -> Result<Self> {
         owner.validate().map_err(|_| Error::Identity)?;
         let endpoint = Endpoint {
             identity: HostHome {
@@ -109,13 +121,24 @@ impl ServiceIdentity {
             _ => return Err(Error::Identity),
         };
         let key = rcgen::KeyPair::generate().map_err(|_| Error::Identity)?;
-        let mut params = rcgen::CertificateParams::new(vec![name]).map_err(|_| Error::Identity)?;
+        let mut names = vec![name];
+        if let Some(host) = alternate {
+            let alias = HostHome {
+                host: host.into(),
+                home: endpoint.identity.home.clone(),
+            };
+            match server_name(&alias)? {
+                ServerName::DnsName(name) => names.push(name.as_ref().to_owned()),
+                _ => return Err(Error::Identity),
+            }
+        }
+        let mut params = rcgen::CertificateParams::new(names).map_err(|_| Error::Identity)?;
         params.extended_key_usages = vec![
             rcgen::ExtendedKeyUsagePurpose::ServerAuth,
             rcgen::ExtendedKeyUsagePurpose::ClientAuth,
         ];
         let cert = params.self_signed(&key).map_err(|_| Error::Identity)?;
-        let dir = paths.home().join("identity");
+        let dir = paths.home().join(directory);
         fs::DirBuilder::new().mode(0o700).create(&dir)?;
         for (name, bytes) in [
             ("service.der", cert.der().to_vec()),
@@ -139,17 +162,21 @@ impl ServiceIdentity {
             .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_DIRECTORY)
             .open(paths.home())?;
         sync(paths.home(), &parent)?;
-        Self::load(paths, endpoint)
+        Self::load_at(paths, endpoint, directory)
     }
 
     pub fn load(paths: &Paths, endpoint: Endpoint) -> Result<Self> {
+        Self::load_at(paths, endpoint, "identity")
+    }
+
+    pub(crate) fn load_at(paths: &Paths, endpoint: Endpoint, directory: &str) -> Result<Self> {
         paths.validate().map_err(|_| Error::Identity)?;
         if Some(endpoint.identity.home.as_str()) != paths.home().to_str()
             || endpoint.generation.is_empty()
         {
             return Err(Error::Identity);
         }
-        let dir = paths.home().join("identity");
+        let dir = paths.home().join(directory);
         let owner = fs::metadata(paths.home())?.uid();
         let metadata = fs::symlink_metadata(&dir)?;
         if !metadata.is_dir()

@@ -89,12 +89,19 @@ fn request(
 
 pub(super) async fn dispatch(
     service: &Service,
-    caller: &VerifiedCaller,
+    caller: &mut VerifiedCaller,
     invocation: &Invocation,
 ) -> DispatchResult {
     external(caller)?;
     if caller.restrictions().read_only {
         return Err(error("operator_only", "read-only caller cannot initialize"));
+    }
+    if service.host == "local"
+        && service.home.join("identity").exists()
+        && invocation.options.get("dry_run") != Some(&json!(true))
+    {
+        let target = install::initial_host(&service.home)?;
+        config::rotate_controller(service, caller, &target).await?;
     }
     let request = request(
         invocation,
