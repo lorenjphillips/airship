@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "self": "local",
+  "framework": "default",
+  "framework_settings": {},
+  "framework_overrides": {},
+  "defaults": {"orchestrator_runtime":"claude","lane_runtime":"codex","agent_runtime":"claude"},
+  "models": {
+    "claude":{"default":{"model":null,"effort":null},"orchestrator":{"model":null,"effort":null},"lane":{"model":null,"effort":null},"agent":{"model":null,"effort":null},"windows":{},"extra":[]},
+    "codex":{"default":{"model":null,"effort":null},"orchestrator":{"model":null,"effort":null},"lane":{"model":null,"effort":null},"agent":{"model":null,"effort":null},"windows":{},"extra":[]}
+  },
+  "context":{"claude":{"limit":null,"limit_pct":70},"codex":{"limit":null,"limit_pct":null}},
+  "tiers":{},
+  "decisions":{"max_open":5,"max_open_external":20,"keep_days":90},
+  "notify":{"desktop":"auto","command":null,"command_level":"normal"},
+  "tick":{"every_minutes":10,"fast_seconds":60,"restart_after_minutes":30,"max_restarts":3},
+  "history":{"keep":60},
+  "tmux":{"socket":"airship","watch":["default"],"history_limit":50000,"capture_budget":40},
+  "moves":{"idle_wait_s":14400,"verify_s":90,"transport_window_s":600,"install_timeout_s":900,"max_carry_mb":500,"warn_carry_mb":100,"max_file_mb":10,"carry_ignored":true,"max_history_mb":2000,"disk_floor_gb":5,"retain_days":7,"reservation_ttl_s":7200,"self_heal_min":30,"auto_resume":true,"parallel_per_dest":2},
+  "hosts":{"local":{}}
+}

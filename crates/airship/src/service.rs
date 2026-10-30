@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 use std::{
     io,
     os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt},
-    path::Path,
+    path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
 };
@@ -75,6 +75,7 @@ fn scope<'a>(host: &'a str, uid: u32, roots: &'a [ManagedRoot]) -> ManagedRoots<
 
 struct Service {
     writer: Writer,
+    home: PathBuf,
     host: String,
     uid: u32,
     roots: Vec<ManagedRoot>,
@@ -198,6 +199,7 @@ pub async fn run(home: &Path, config: &Config, dry_run: bool) -> Result<Value, E
     let (stop, mut shutdown) = watch::channel(false);
     let service = Arc::new(Service {
         writer,
+        home: paths.home().to_path_buf(),
         host: config.host.clone(),
         uid: own.identity.uid,
         roots,
@@ -568,6 +570,7 @@ async fn dispatch(
         .get("host")
         .and_then(Value::as_str)
         .is_some_and(|host| host != service.host)
+        && invocation.command != CommandId::ConfigGet
     {
         return Err(error(
             "host_not_found",
@@ -624,6 +627,30 @@ async fn dispatch(
             .map_err(|e| error(e.code(), e.to_string()))?;
     }
     let result = match invocation.command {
+        CommandId::ConfigGet | CommandId::ConfigValidate | CommandId::HostLs => {
+            let home = service.home.clone();
+            let invocation = invocation.clone();
+            tokio::task::spawn_blocking(move || {
+                if invocation.command == CommandId::ConfigValidate {
+                    return Ok(airship_engine::config::document::validation(&home));
+                }
+                let document = airship_engine::config::document::Document::load(&home)?;
+                let operator = std::env::var("USER").unwrap_or_default();
+                if invocation.command == CommandId::HostLs {
+                    airship_engine::config::document::host_list(&document, &operator, &home)
+                } else {
+                    document.get(
+                        invocation.arguments.get("key").and_then(Value::as_str),
+                        invocation.options.get("host").and_then(Value::as_str),
+                        flag(&invocation, "resolved"),
+                        &operator,
+                        &home,
+                    )
+                }
+            })
+            .await
+            .map_err(|failure| error("internal", failure.to_string()))??
+        }
         CommandId::Status => {
             let status = service.status().await?;
             json!({"hosts": [host_status(&status, flag(invocation, "brief"))]})
@@ -1062,6 +1089,7 @@ mod tests {
         let (stop, _) = watch::channel(false);
         let service = Service {
             writer,
+            home: home.clone(),
             host: "local".into(),
             uid: own.identity.uid,
             roots: vec![replacement],

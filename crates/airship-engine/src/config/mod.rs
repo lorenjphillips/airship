@@ -1,8 +1,14 @@
 use airship_protocol::public::{ErrorRecord, Warning};
 use serde::de::{DeserializeSeed, IgnoredAny, MapAccess, Visitor};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
+
+pub mod document;
+pub mod models;
+pub mod permissions;
+
+#[cfg(test)]
+mod tests;
 
 pub struct Config {
     pub host: String,
@@ -88,27 +94,7 @@ impl Config {
                 ));
             }
             let digest_data = json!({"host": raw["host"], "inventory": raw["inventory"], "settings": raw["settings"]});
-            let canonical = serde_json::to_string(&digest_data)
-                .map_err(|e| invalid(e.to_string(), path, None, "config_invalid"))?;
-            let mut ascii = String::new();
-            for c in canonical.chars() {
-                if c.is_ascii() {
-                    ascii.push(c);
-                } else {
-                    for unit in c.encode_utf16(&mut [0; 2]) {
-                        ascii.push_str(&format!("\\u{unit:04x}"));
-                    }
-                }
-            }
-            if raw["digest"]
-                != format!(
-                    "sha256:{}",
-                    Sha256::digest(ascii.as_bytes())
-                        .iter()
-                        .map(|byte| format!("{byte:02x}"))
-                        .collect::<String>()
-                )
-            {
+            if raw["digest"] != document::digest(&digest_data)? {
                 return Err(invalid(
                     "host document digest mismatch".into(),
                     path,
@@ -165,6 +151,10 @@ impl Config {
             raw["self"] = identity;
             raw["hosts"] = inventory;
         }
+        document::validate(&raw).map_err(|mut failure| {
+            failure.details["path"] = json!(path);
+            failure
+        })?;
         let mut problems = Vec::new();
         if !raw.is_object() {
             problems.push("config: must be an object".to_owned());
@@ -242,10 +232,10 @@ impl Config {
                         ));
                     }
                     for key in ["ssh", "label", "python", "worktree_root"] {
-                        if entry
-                            .get(key)
-                            .is_some_and(|v| !v.as_str().is_some_and(|s| !s.is_empty()))
-                        {
+                        if entry.get(key).is_some_and(|v| {
+                            !(key == "python" && v.is_null())
+                                && !v.as_str().is_some_and(|s| !s.is_empty())
+                        }) {
                             problems.push(format!("hosts.{id}.{key}: must be a nonempty string"));
                         }
                     }

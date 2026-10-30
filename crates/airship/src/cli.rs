@@ -351,6 +351,34 @@ fn execute_at(
             config = Config::load(home).ok();
             return Err(error);
         }
+        if spec.id == CommandId::ConfigValidate {
+            config = Config::load(home).ok();
+            if strings(&matches, "host").first().is_some_and(|host| {
+                host != config
+                    .as_ref()
+                    .map_or("local", |config| config.host.as_str())
+            }) {
+                let loaded = Config::load(home)?;
+                return crate::client::run(home, &loaded, invocation(spec, &matches));
+            }
+            return Ok(config::document::validation(home));
+        }
+        if spec.id == CommandId::ConfigGet && bool_arg(&matches, "raw") {
+            config = Config::load(home).ok();
+            let path = home.join(if home.join("config.json").exists() {
+                "config.json"
+            } else {
+                "host.json"
+            });
+            let source = match std::fs::read_to_string(path) {
+                Ok(source) => source,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => "{}".into(),
+                Err(error) => {
+                    return Err(config::document::error("config_invalid", error.to_string()));
+                }
+            };
+            return Ok(json!({"raw":source}));
+        }
         let mut loaded = Config::load(home)?;
         if let Some(name) = framework_override.filter(|s| !s.is_empty()) {
             loaded.framework = name.into();

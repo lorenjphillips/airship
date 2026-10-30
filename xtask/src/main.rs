@@ -8,6 +8,8 @@ use std::process::{Command, ExitCode, Stdio};
 mod bench;
 #[path = "safety/cargo_leg.rs"]
 mod cargo_leg;
+#[path = "scenarios/config.rs"]
+mod config;
 mod contract;
 #[cfg(target_os = "linux")]
 #[path = "scenarios/service.rs"]
@@ -43,6 +45,8 @@ fn run(args: &[String]) -> std::io::Result<()> {
         )));
     }
     match args.first().map(String::as_str) {
+        Some("test-config") if args.len() == 1 => config::run_suite(),
+        Some("config-scenario") => config::scenario(&args[1..]),
         Some("contract") => {
             contract::run(&args[1..])?;
             #[cfg(target_os = "macos")]

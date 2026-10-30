@@ -11,6 +11,14 @@ fn main() -> std::process::ExitCode {
             .any(|v| v == "--json");
     let outcome =
         airship::cli::execute(&args, std::env::var("AIRSHIP_TEST").is_ok_and(|v| v == "1"));
+    if outcome.ok
+        && outcome.command == "config get"
+        && let Some(raw) = outcome.data["raw"].as_str()
+    {
+        return std::process::ExitCode::from(u8::from(
+            io::stdout().lock().write_all(raw.as_bytes()).is_err(),
+        ));
+    }
     if !json {
         for warning in &outcome.warnings {
             let _ = writeln!(

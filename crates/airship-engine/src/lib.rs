@@ -4,6 +4,7 @@ pub mod events;
 pub mod framework;
 pub mod host;
 pub mod identity;
+pub mod install;
 pub mod operations;
 pub mod paths;
 pub mod runtimes;
