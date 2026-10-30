@@ -201,6 +201,7 @@ private struct TerminalHost: NSViewRepresentable {
         view.delegate = context.coordinator
         view.onDropFiles = onDrop
         view.onSubmit = onSubmit
+        view.configuration = TerminalSurfaceOptions(backend: .inMemory(InMemoryTerminalSession(write: { _ in }, resize: { _ in })))
         if mock {
             let session = InMemoryTerminalSession(write: { _ in }, resize: { _ in })
             context.coordinator.mockSession = session
@@ -216,17 +217,23 @@ private struct TerminalHost: NSViewRepresentable {
                     let recovery = "airship " + Shell.join(CLIArgs.full(AttachPlan.arguments(for: term), host: term.host))
                     let session = InMemoryTerminalSession(write: { _ in }, resize: { _ in })
                     coordinator.mockSession = session
+                    view.controller = nil
                     view.configuration = TerminalSurfaceOptions(backend: .inMemory(session))
+                    view.controller = AirshipTerminal.controller(fontSize: coordinator.appliedFontSize)
                     session.receive(message + "\r\n" + hint + "\r\n" + recovery + "\r\n")
                     coordinator.onEnded()
                     return
                 }
+                view.controller = nil
+                var environment = CLIArgs.environment()
+                environment.removeValue(forKey: "AIRSHIP_JSON")
                 view.configuration = TerminalSurfaceOptions(
                     workingDirectory: NSHomeDirectory(),
-                    envVars: CLIArgs.environment().merging(["TERM": "xterm-ghostty", "COLORTERM": "truecolor"]) { _, value in value },
+                    envVars: environment.merging(["TERM": "xterm-ghostty", "COLORTERM": "truecolor"]) { _, value in value },
                     command: coordinator.watchingExit("/bin/sh -c " + Shell.q(command)),
                     waitAfterCommand: true
                 )
+                view.controller = AirshipTerminal.controller(fontSize: coordinator.appliedFontSize)
             }
         } else { context.coordinator.onEnded() }
 

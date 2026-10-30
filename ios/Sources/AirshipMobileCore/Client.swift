@@ -160,7 +160,8 @@ public struct MobileClient: Sendable {
         try validate(text)
         let result: ReadResult<MutationData> = try await request("send", command: "send", body: ["target": target.id, "text": text])
         guard ["sent", "queued"].contains(result.value.result ?? ""),
-              result.value.unit == nil || result.value.unit == target.id else { throw MobileError.uncertain }
+              result.value.unit == nil || result.value.unit == target.id || result.value.unit == target.unit,
+              result.value.host == nil || result.value.host == target.host else { throw MobileError.uncertain }
         return result.value
     }
     public func answer(_ target: DecisionReference, text: String) async throws -> MutationData {

@@ -14,7 +14,7 @@ Themes live in `DesignSystem/Themes.swift`: ten original MIT palettes define com
 
 The Formation brand mark lives in `Icon/Mark.swift` and `brand/`. Render icons from `app/` with `swiftc -O -o .build/render-icon Icon/Mark.swift Icon/render.swift && .build/render-icon`. Keep terminal licenses and notices. Use synthetic fixtures only; regenerate them with `Fixtures/generate.sh`.
 
-Checks: `nice -n 10 swift build -j 4`, `swift test` where XCTest is installed. `swift build --build-tests -j 4` reports a missing XCTest module on a command-line-tools-only host. GUI clipboard coverage is opt-in with `AIRSHIP_GUI_TESTS=1 swift test --filter TerminalClipboardTests`; normal tests need no window, real host, tmux server or runtime session.
+Checks: `Tests/check.sh harnesses` runs isolated standalone regressions; `Tests/check.sh swiftpm` runs the full suite where XCTest is installed. `swift build --build-tests -j 4` reports a missing XCTest module on a command-line-tools-only host. GUI clipboard coverage is opt-in with `AIRSHIP_GUI_TESTS=1 swift test --filter TerminalClipboardTests`; normal tests need no window, real host, tmux server or runtime session.
 
 Preview: `AIRSHIP_MOCK=1 AIRSHIP_PREVIEW=1 AIRSHIP_APPEARANCE=dark AIRSHIP_SNAPSHOT=/tmp/airship.png .build/debug/Airship`. Resolve the binary with `swift build --show-bin-path` when the toolchain uses a different build layout. `AIRSHIP_PREVIEW_SCREEN=<name>` picks a screen (`AIRSHIP_PREVIEW_LIST=1` lists them) and `Preview/render-all.sh <dir>` renders all of them light and dark, small and large; the switches are documented in `../docs/spec/app.md` §18. Window screens render in a real titled window with its toolbar, drawn active using the selected theme. Mock mode must never run an agent session.
 
@@ -86,7 +86,7 @@ recovery, with one quiet footer, keeping Chat visible; only the outer approval r
 Chat and Needs You immediately. Full feed frames reconcile blocked state and invalidate pending dialog reads; a read
 keeps a matching visible card. Consume a stale-frame fence once, request fresh status and
 allow later blocks; never retain an indefinite answered-fingerprint tombstone. `app/Tests/check.sh full` runs production dialog,
-launch and attachment regressions under the shared Swift lock; keep its injected-CLI paths isolated.
+launch and attachment regressions with disposable homes and inherited containment; keep its injected-CLI paths isolated.
 
 New: guard queued launches synchronously and close the old transcript follower synchronously before
 awaiting launch; the returned unit seeds the sidebar immediately. Draft resolution reads config and cached or concurrent models/defaults before first Send. Existing-chat transcript loading is independent of roster loading.

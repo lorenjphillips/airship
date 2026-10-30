@@ -64,4 +64,21 @@ final class CLIInstallTests: XCTestCase {
         XCTAssertTrue(result.ok)
         XCTAssertEqual(CLIInstaller.outcome(status: result.status, out: String(decoding: result.out, as: UTF8.self), err: result.err, timedOut: result.timedOut, command: "install.sh"), .installed(wrapper: root.appendingPathComponent("home/bin/airship").path, pathHint: nil))
     }
+    func testStagedNativeInstallerUsesOnlyDisposableHome() async throws {
+        guard ProcessInfo.processInfo.environment["AIRSHIP_TEST_CONTAINED"] == "1",
+              ProcessInfo.processInfo.environment["AIRSHIP_TEST_NO_SERVICES"] == "1",
+              let staged = ProcessInfo.processInfo.environment["AIRSHIP_STAGED_APP"],
+              let bundle = Bundle(path: staged), let cli = BundledCLI.directory(bundle: bundle) else {
+            throw XCTSkip("PENDING: contained staged native bundle required")
+        }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("airship-native-install-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let result = await CLIInstaller.install(home: root.path, cli: cli)
+        guard case .installed(let executable, _) = result else { return XCTFail(result.message) }
+        XCTAssertEqual(executable, root.appendingPathComponent("bin/airship").path)
+        XCTAssertTrue(FileManager.default.isExecutableFile(atPath: executable))
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: executable)), try Data(contentsOf: cli.appendingPathComponent("airship")))
+    }
+
 }

@@ -4,6 +4,10 @@ enum TmuxHost {
     static let flag = "--tmux-server"
     static var label: String { AppIdentity.tmuxLabel }
     static func runServer() -> Never {
+        if ProcessInfo.processInfo.environment["AIRSHIP_TEST_NO_SERVICES"] == "1" {
+            fputs("Airship: service mutations are disabled in tests\n", stderr)
+            exit(6)
+        }
         let fm = FileManager.default
         guard let executable = ["/opt/homebrew/bin/tmux", "/usr/local/bin/tmux", "/usr/bin/tmux"].first(where: fm.isExecutableFile(atPath:)) else {
             fputs("Airship: tmux not found; install tmux 3.2 or newer\n", stderr); exit(1)

@@ -33,12 +33,20 @@ import Foundation
         guard case .failed = CLIInstaller.outcome(status: -2, out: "", err: "", timedOut: true, command: cmd) else { fatalError("timeout is a failure") }
         guard case .failed(let message, _, _) = CLIInstaller.outcome(status: 3, out: "", err: "", timedOut: false, command: cmd), message == "The installer exited with status 3" else { fatalError("exit status message") }
 
-        let cli = URL(fileURLWithPath: "/Applications/Airship.app/Contents/Resources/cli")
         let env = CLIInstaller.environment(home: "/tmp/h", base: ["PATH": "/usr/bin", "AIRSHIP_RELEASE_URL": "https://x"])
         check(env["AIRSHIP_HOME"] == "/tmp/h" && env["AIRSHIP_RELEASE_URL"] == nil && env["PATH"]!.hasPrefix("/opt/homebrew/bin:/usr/local/bin:"), "install environment")
 
         check(CLIInstaller.command(cli: URL(fileURLWithPath: "/bundle/cli")) == ["/bundle/cli/install.sh", "--from", "/bundle/cli", "--no-init"], "native install command")
         check(await CLIInstaller.install(home: "/fixture/never", cli: nil) == .notBundled, "not bundled")
+        if let staged = ProcessInfo.processInfo.environment["AIRSHIP_STAGED_APP"], let bundle = Bundle(path: staged), let directory = BundledCLI.directory(bundle: bundle) {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent("airship-staged-install-\(UUID().uuidString)")
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let result = await CLIInstaller.install(home: root.path, cli: directory)
+            guard case .installed(let executable, _) = result else { fatalError(result.message) }
+            check(executable == root.appendingPathComponent("bin/airship").path, "native install destination")
+            check(try Data(contentsOf: URL(fileURLWithPath: executable)) == Data(contentsOf: directory.appendingPathComponent("airship")), "native installed bytes")
+        }
         print("CLIInstall regressions passed")
     }
 }

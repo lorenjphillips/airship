@@ -171,6 +171,8 @@ final class NativeChecks {
         try FileManager.default.createDirectory(at: sources.deletingLastPathComponent(), withIntermediateDirectories: true)
         try FileManager.default.copyItem(at: app.appendingPathComponent("Sources/Airship"), to: sources)
         try FileManager.default.copyItem(at: app.appendingPathComponent("Resources"), to: root.appendingPathComponent("Resources"))
+        try FileManager.default.copyItem(at: app.appendingPathComponent("Icon"), to: root.appendingPathComponent("Icon"))
+        try FileManager.default.copyItem(at: app.appendingPathComponent("Fixtures"), to: root.appendingPathComponent("Fixtures"))
         let launcher = sources.appendingPathComponent("AirshipApp.swift")
         let original = try String(contentsOf: launcher, encoding: .utf8)
         try original.replacingOccurrences(of: "@main enum Launcher", with: "enum Launcher").write(to: launcher, atomically: true, encoding: .utf8)

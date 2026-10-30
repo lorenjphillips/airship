@@ -202,6 +202,7 @@ public struct PeekData: Codable, Equatable, Sendable {
 }
 
 public struct MutationData: Codable, Equatable, Sendable {
+    public var host: String?
     public var unit: String?
     public var result: String?
     public var delivery: String?

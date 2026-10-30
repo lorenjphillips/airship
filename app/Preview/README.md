@@ -82,7 +82,7 @@ Shortcut discovery previews: `shortcuts` shows the full grouped catalog and stat
 
 ```sh
 Preview/render-all.sh --no-build --screens shortcuts,shortcuts-chat,palette-chat --contrasts normal,high <output-directory>
-app/Tests/check.sh harnesses
+Tests/check.sh harnesses
 ```
 
 The standalone shortcut harness compiles the production catalog/chord matcher with UI counts read from their sources. It audits expanded digit ranges, active scope overlap, system/text reservations, menu equivalents, terminal pass-through, label length and intentional no-key reasons without XCTest or a window. `Tests/check.sh gui` additionally checks mock native menu keys and composer/history/terminal keyboard routing. Trace JSON includes draft, browsing, selected tool, mode and responder state for these checks.
@@ -142,10 +142,10 @@ Review at least two render/critique/fix rounds, including sidebar and toolbar cr
 `AIRSHIP_PREVIEW_BINARY` for a long matrix while another build runs. Dialog answers use 28 pt rows,
 14 pt caps and a single footer. No empty fixed-height wells or nested choice scrolling.
 
-`app/Tests/check.sh full` compiles production Store, ChatSession and SessionLaunch with a
+`Tests/check.sh full` compiles production Store, ChatSession and SessionLaunch with a
 synthetic entrypoint and injected CLI, without XCTest, services, real runtime sessions or accounts.
 One build covers dialog/feed reconciliation, late reads, duplicate New, attachment routing and
-optional roster ordering; suspended replies replace timing sleeps. It writes `.renders/timings-swift.json`.
+optional roster ordering; suspended replies replace timing sleeps. It keeps timing output in its disposable check directory.
 
 Fresh-session screens use the empty transcript fixture. The recovered-login fixture timestamps
 the block before synthetic sign-in completion, so it must show Restart session, not Sign in.

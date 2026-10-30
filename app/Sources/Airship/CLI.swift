@@ -217,7 +217,10 @@ enum CLIArgs {
 
     static func missingResult(_ result: ShellResult, args: [String]) -> Envelope {
         let mutations: Set<String> = ["start", "lane", "send", "stop", "close", "restart", "refresh", "rename", "set", "auto", "answer", "dialog", "queue", "interrupt", "adopt", "upload", "move", "evacuate", "init"]
-        let uncertain = result.status != -1 && mutations.contains(args.first ?? "") && !args.contains("--dry-run")
+        let head = args.prefix(2).joined(separator: " ")
+        let reads: Set<String> = ["move check", "move ls", "move show", "move wait", "queue ls"]
+        let readOnly = reads.contains(head) || args.first == "dialog" && !args.contains("--choose")
+        let uncertain = result.status != -1 && mutations.contains(args.first ?? "") && !readOnly && !args.contains("--dry-run")
         let operation = result.err.split(separator: "\n").last(where: { $0.hasPrefix("operation: ") }).map { String($0.dropFirst("operation: ".count)) }
         let inspect = operation.map { "airship operation show " + Shell.q($0) } ?? "airship operation ls"
         if uncertain {

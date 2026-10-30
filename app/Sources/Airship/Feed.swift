@@ -302,21 +302,23 @@ final class Feed: @unchecked Sendable {
             diff.forget(id)
             deliverState(true)
         case .resync:
-            diff = FrameDiff()
-            deliverState(false)
-            deliver(parsed)
-            relaunch()
+            resynchronize()
             return
         case .final(let envelope):
             if ["resync_required", "cursor_expired"].contains(envelope.code ?? "") {
-                diff = FrameDiff()
-                deliver(.resync)
-                deliverState(false)
-                relaunch()
+                resynchronize()
                 return
             }
         }
         deliver(parsed)
+    }
+
+    private func resynchronize() {
+        generation += 1
+        diff = FrameDiff()
+        deliver(.resync)
+        teardown()
+        scheduleRestart(generation: generation)
     }
 
     private func deliver(_ line: FeedLine) {

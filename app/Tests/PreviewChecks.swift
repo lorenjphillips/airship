@@ -149,7 +149,7 @@ extension NativeChecks {
             for (key, value) in strings { try equal(result.value(key), value, screen + " " + key) }
             for (key, value) in flags { try equal(result.flag(key), value, screen + " " + key) }
             for (key, value) in numbers { try equal(result.count(key), value, screen + " " + key) }
-            try require(result.actions(["search", "start", "stop", "send", "interrupt", "queue"]).isEmpty, screen + " unexpected action")
+            try require(result.actions(["search", "start", "stop", "send", "interrupt", "queue", "attach", "unit-commands"]).isEmpty, screen + " unexpected action")
             if screen == "chat-long", keys.contains("--before") || keys.contains("cmd+opt+shift+up") { try equal(result.calls.filter { $0.first == "transcript" && $0.contains("--before") }.count, 1, "History page") }
             if screen == "chat-long", keys.contains("t:retry") { try require(result.count("findCount") > 1, "Loaded find matches") }
             if screen == "chat-dialog" { try require(!result.calls.contains { $0.first == "dialog" && $0.contains("--choose") }, "Composer digits answered dialog") }

@@ -225,6 +225,17 @@ final class ClientTests {
         }
     }
 
+    func testNativeSendReceiptAcceptsScopedUnitName() async throws {
+        let target = try UnitReference(host: "workshop", unit: "planner")
+        let transport = RecordingTransport { reply($0, payload: #"{"unit":"planner","host":"workshop","result":"queued"}"#) }
+        let receipt = try await client(transport).send(to: target, text: "Keep the exact text  ")
+        try expectEqual(receipt.unit, "planner")
+        try expectEqual(receipt.result, "queued")
+        let wrongHost = RecordingTransport { reply($0, payload: #"{"unit":"planner","host":"build-box","result":"sent"}"#) }
+        do { _ = try await client(wrongHost).send(to: target, text: "hello"); try fail("Wrong host receipt") }
+        catch let error as MobileError { try expectTrue(error.isUncertain) }
+    }
+
     func testNativeOperationUncertaintyRetainsInspectionWithoutRetry() async throws {
         let transport = RecordingTransport { request in
             reply(request, ok: false, status: 503, error: #"{"kind":"unreachable","code":"operation_outcome_unknown","message":"Delivery could not be confirmed","details":{"operation_id":"op-synthetic","inspect":"airship operation show op-synthetic"}}"#)

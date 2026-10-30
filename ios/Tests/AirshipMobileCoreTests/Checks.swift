@@ -56,6 +56,7 @@ struct MobileChecks {
         await run("answer receipt identity and delivery", client.testAnswerRequiresMatchingAnsweredDecisionAndKnownDelivery)
         await run("ephemeral session and redirect delegate", client.testSessionDisablesPersistenceAndDelegateNeverFollowsRedirects)
         await run("interactive demo and offline", client.testDemoExercisesReadsWritesAndOfflineWithoutServices)
+        await run("native send scoped unit receipt", client.testNativeSendReceiptAcceptsScopedUnitName)
         await run("native operation inspection without replay", client.testNativeOperationUncertaintyRetainsInspectionWithoutRetry)
         await run("native partial host cache precedence", client.testNativeFailedHostMergesReturnedFieldsBeforeCache)
         let keychain = KeychainTests()
