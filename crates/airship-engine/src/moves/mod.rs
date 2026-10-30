@@ -179,6 +179,12 @@ pub enum Evidence {
         session_id: Option<String>,
         receipt: String,
     },
+    GoPrepared {
+        launch: String,
+        session: String,
+        source: crate::delivery::Source,
+        text: String,
+    },
     Delivered {
         attempt: String,
         receipt: String,

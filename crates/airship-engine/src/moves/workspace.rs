@@ -430,3 +430,21 @@ mod tests {
         Ok(())
     }
 }
+
+pub fn bundle_digest(bundle: &Path) -> Result<String> {
+    let manifest = load(bundle)?;
+    let session_bytes = session::read(bundle, Path::new("session.json"))?;
+    let blob: session::SessionBlob = serde_json::from_slice(&session_bytes).map_err(error)?;
+    if blob.files.len() > 4096 {
+        return Err(error("session manifest exceeds file count bound"));
+    }
+    for entry in &blob.files {
+        let bytes = session::read(bundle, &Path::new("session").join(&entry.path))?;
+        if bytes.len() as u64 != entry.bytes || crate::operations::hash(&bytes) != entry.sha256 {
+            return Err(error("session manifest digest mismatch"));
+        }
+    }
+    Ok(crate::operations::hash(
+        &serde_json::to_vec(&(manifest, blob)).map_err(error)?,
+    ))
+}

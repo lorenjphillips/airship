@@ -92,7 +92,7 @@ pub(crate) fn relative(path: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn directory(root: &Path, relative_path: &Path) -> Result<PathBuf> {
+pub fn directory(root: &Path, relative_path: &Path) -> Result<PathBuf> {
     relative(relative_path)?;
     let mut current = root.to_path_buf();
     for part in relative_path.components() {
@@ -110,7 +110,7 @@ pub(crate) fn directory(root: &Path, relative_path: &Path) -> Result<PathBuf> {
     Ok(current)
 }
 
-pub(crate) fn read(root: &Path, path: &Path) -> Result<Vec<u8>> {
+pub fn read(root: &Path, path: &Path) -> Result<Vec<u8>> {
     relative(path)?;
     let path = root.join(path);
     if path.canonicalize().map_err(error)? != path {
@@ -140,7 +140,7 @@ pub(crate) fn read(root: &Path, path: &Path) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-pub(crate) fn put(root: &Path, path: &Path, bytes: &[u8]) -> Result<bool> {
+pub fn put(root: &Path, path: &Path, bytes: &[u8]) -> Result<bool> {
     relative(path)?;
     if let Some(parent) = path.parent().filter(|path| !path.as_os_str().is_empty()) {
         directory(root, parent)?;

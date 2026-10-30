@@ -288,6 +288,7 @@ pub async fn run(home: &Path, config: &Config, dry_run: bool) -> Result<Value, E
                     {
                         continue;
                     }
+                    let _ = moves::poll(&periodic_service).await;
                     let _ = units::reconcile(&periodic_service).await;
                     let _ = delivery::poll(&periodic_service).await;
                     if let Err(failure) = observations::poll(&periodic_service).await {
@@ -1206,9 +1207,18 @@ async fn dispatch_secret(
     }
     if matches!(
         invocation.command,
-        CommandId::MoveLs | CommandId::MoveShow | CommandId::InternalMoveShow
+        CommandId::Move
+            | CommandId::MoveCheck
+            | CommandId::MoveLs
+            | CommandId::MoveShow
+            | CommandId::MoveWait
+            | CommandId::MoveResume
+            | CommandId::MoveCancel
+            | CommandId::MoveRollback
+            | CommandId::Evacuate
+            | CommandId::InternalMoveShow
     ) {
-        return moves::dispatch(service, invocation).await;
+        return moves::dispatch(service, caller, invocation, key).await;
     }
     let result = match invocation.command {
         CommandId::ConfigGet | CommandId::ConfigValidate | CommandId::HostLs => {

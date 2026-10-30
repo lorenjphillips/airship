@@ -1411,9 +1411,9 @@ pub(super) async fn receipt(service: &Service, id: String) -> Result<Receipt, Er
     })
 }
 
-struct ConfiguredRuntime {
-    runtime: Arc<dyn Runtime + Send + Sync>,
-    limits: Value,
+pub(super) struct ConfiguredRuntime {
+    pub(super) runtime: Arc<dyn Runtime + Send + Sync>,
+    pub(super) limits: Value,
 }
 impl airship_engine::runtimes::RuntimeRead for ConfiguredRuntime {
     fn read_adapter(&self) -> airship_engine::runtimes::ReadAdapter {

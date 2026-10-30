@@ -139,7 +139,36 @@ fn show(id: &str, view: View) -> Value {
         "events":view.events,"phases":phases,"recovery":recovery})
 }
 
-pub(super) async fn dispatch(service: &Service, invocation: &Invocation) -> DispatchResult {
+pub(super) async fn dispatch(
+    service: &Service,
+    caller: &VerifiedCaller,
+    invocation: &Invocation,
+    key: Option<airship_protocol::ipc::RequestKey>,
+) -> DispatchResult {
+    if invocation.command == CommandId::MoveCheck {
+        let (_, _, _, report) = preflight(service, invocation).await?;
+        return Ok((report, None));
+    }
+    if invocation.command == CommandId::MoveWait {
+        let timeout = airship_engine::delivery::wait_duration(invocation.arguments.get("timeout"))
+            .map_err(storage_error)?;
+        return wait_move(
+            service,
+            text(invocation, "id"),
+            if timeout.is_zero() {
+                Duration::from_secs(120)
+            } else {
+                timeout
+            },
+        )
+        .await;
+    }
+    if !matches!(
+        invocation.command,
+        CommandId::MoveLs | CommandId::MoveShow | CommandId::InternalMoveShow
+    ) {
+        return mutate(service, caller, invocation, key).await;
+    }
     let request = if invocation.command == CommandId::MoveLs {
         Request::List { active_only: false }
     } else {
@@ -274,4 +303,1423 @@ mod tests {
             "airship move resume mv-sample"
         );
     }
+}
+
+async fn record(service: &Service, id: &str, role: Role) -> Result<Record, ErrorRecord> {
+    match moves::request(
+        &service.writer,
+        Request::Read {
+            id: id.into(),
+            role,
+        },
+    )
+    .await
+    .map_err(failure)?
+    {
+        Reply::Record(record) => Ok(*record),
+        _ => Err(error("internal", "unexpected move record")),
+    }
+}
+
+async fn view(service: &Service, id: &str) -> Result<View, ErrorRecord> {
+    match moves::request(&service.writer, Request::Inspect { id: id.into() })
+        .await
+        .map_err(failure)?
+    {
+        Reply::View(view) => Ok(*view),
+        _ => Err(error("internal", "unexpected move inspection")),
+    }
+}
+
+fn artifact(service: &Service, id: &str, name: &str) -> Result<PathBuf, ErrorRecord> {
+    if !id.starts_with("mv-")
+        || id.len() > 128
+        || !id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+    {
+        return Err(error("invalid_value", "invalid move identity"));
+    }
+    Ok(service.home.join("moves").join(id).join(name))
+}
+
+fn adapter_error(failure: airship_engine::runtimes::AdapterError) -> ErrorRecord {
+    error(&failure.code, failure.message)
+}
+
+async fn unit(service: &Service, id: &str) -> Result<airship_engine::units::Unit, ErrorRecord> {
+    units::snapshot(service)
+        .await?
+        .units
+        .into_iter()
+        .find(|unit| unit.id == id && unit.closed.is_none())
+        .ok_or_else(|| error("not_found", "move unit is unavailable"))
+}
+
+async fn native(
+    service: &Service,
+    unit: &airship_engine::units::Unit,
+    verify: bool,
+) -> Result<(moves::session::SessionRef, String, bool), ErrorRecord> {
+    let context = service
+        .units
+        .as_ref()
+        .ok_or_else(|| error("internal", "unit context unavailable"))?;
+    let runtime = context
+        .runtimes
+        .get(&unit.spec.runtime)
+        .ok_or_else(|| error("runtime_not_installed", "runtime adapter unavailable"))?
+        .clone();
+    let root = units::snapshot(service)
+        .await?
+        .launches
+        .into_iter()
+        .find(|launch| launch.id == unit.launch_id)
+        .and_then(|launch| launch.root)
+        .ok_or_else(|| error("preflight_failed", "move requires a verified launch root"))?;
+    let server = context.launcher.server.clone();
+    let unit = unit.clone();
+    tokio::task::spawn_blocking(move || {
+        let managed = root.managed().map_err(storage_error)?;
+        let process = NativeProcessInspector
+            .inspect(managed.process.pid)
+            .map_err(|failure| error("preflight_failed", failure.to_string()))?;
+        if process.identity != managed.process {
+            return Err(error("preflight_failed", "move process identity changed"));
+        }
+        let panes = server
+            .read()
+            .panes()
+            .map_err(|failure| error("preflight_failed", failure.to_string()))?;
+        let pane = panes
+            .iter()
+            .find(|pane| {
+                Some(&pane.id) == unit.pane.as_ref()
+                    && pane.launch == unit.launch_id
+                    && pane.unit == unit.name
+                    && !pane.dead
+            })
+            .ok_or_else(|| error("preflight_failed", "move pane is unavailable"))?;
+        let processes = airship_engine::observations::process::descendants(&managed.process)
+            .map_err(|failure| error("preflight_failed", failure.to_string()))?;
+        for member in &processes {
+            let current = NativeProcessInspector
+                .inspect(member.pid)
+                .map_err(|failure| error("preflight_failed", failure.to_string()))?;
+            if current.identity != *member {
+                return Err(error("preflight_failed", "runtime ancestry changed"));
+            }
+            let executable = current
+                .executable
+                .file_name()
+                .and_then(|value| value.to_str())
+                .unwrap_or_default();
+            if matches!(
+                executable,
+                "git" | "docker" | "terraform" | "pulumi" | "kubectl" | "helm" | "gh" | "glab"
+            ) {
+                return Err(error(
+                    "not_ready",
+                    "move waits for a workspace operation or external effect",
+                ));
+            }
+        }
+        let frame = server
+            .read()
+            .capture(&pane.id, 100, false)
+            .map_err(|failure| error("preflight_failed", failure.to_string()))?;
+        let adapter = runtime.read_adapter();
+        let config = adapter.config_home(&unit.spec.launch.env);
+        let mut opened = Vec::new();
+        if adapter.requires_open_files() {
+            for process in &processes {
+                opened.extend(
+                    airship_engine::observations::process::open_files(process)
+                        .map_err(|failure| error("preflight_failed", failure.to_string()))?,
+                );
+                if opened.len() > 1024 {
+                    return Err(error(
+                        "preflight_failed",
+                        "session descriptor bound reached",
+                    ));
+                }
+            }
+        }
+        let state = json!({"session_id":unit.session_id});
+        let input = airship_engine::runtimes::ReadInput {
+            config: &config,
+            cwd: Path::new(&unit.spec.cwd),
+            launch: &unit.launch_id,
+            pane: &pane.id,
+            pane_pid: pane.pid,
+            processes: &processes,
+            opened: &opened,
+            expected_session: unit.session_id.as_deref(),
+            frame: &frame,
+            running: true,
+            recent: true,
+            now: SystemClock.now() as i64,
+            state: &state,
+        };
+        if verify {
+            runtime
+                .verify_resumed(&input, unit.session_id.as_deref().unwrap_or_default())
+                .map_err(adapter_error)?;
+        }
+        let reference = runtime.session_ref(&input).map_err(adapter_error)?;
+        let ready = adapter.interrupt_complete(&frame);
+        let identity = format!(
+            "{}-{}-{}",
+            root.boot_id,
+            root.pid,
+            root.native_start.replace([':', '.'], "-")
+        );
+        Ok((reference, identity, ready))
+    })
+    .await
+    .map_err(|failure| error("internal", failure.to_string()))?
+}
+
+async fn effect(
+    service: &Service,
+    source: &Record,
+    destination: &Record,
+    step: &moves::Step,
+    replay: bool,
+) -> Result<moves::Evidence, ErrorRecord> {
+    use moves::{Evidence, Phase, State};
+    let id = &source.binding.id;
+    let context = service
+        .units
+        .as_ref()
+        .ok_or_else(|| error("internal", "unit context unavailable"))?;
+    match step.key.phase {
+        Phase::Quiesce | Phase::Fence | Phase::Finalize => Ok(step.evidence.clone()),
+        Phase::Freeze => {
+            let saved = unit(service, &source.binding.unit).await?;
+            let reference: moves::session::SessionRef =
+                serde_json::from_value(source.spec["session_ref"].clone())
+                    .map_err(|failure| error("internal", failure.to_string()))?;
+            let runtime = context
+                .runtimes
+                .get(&saved.spec.runtime)
+                .ok_or_else(|| error("runtime_not_installed", "runtime adapter unavailable"))?
+                .clone();
+            let launcher = context.launcher.clone();
+            let identity = source.spec["process_identity"]
+                .as_str()
+                .ok_or_else(|| error("preflight_failed", "freeze identity is missing"))?
+                .to_owned();
+            let proof = tokio::task::spawn_blocking(move || {
+                launcher.stop(&saved).map_err(storage_error)?;
+                let stopped = SystemClock.now();
+                runtime
+                    .session_quiescent(&reference)
+                    .map_err(adapter_error)?;
+                Ok::<_, ErrorRecord>(moves::FreezeProof {
+                    launch: saved.launch_id,
+                    process_identity: identity,
+                    source_stopped_at: stopped,
+                    session_quiescent_at: SystemClock.now(),
+                })
+            })
+            .await
+            .map_err(|failure| error("internal", failure.to_string()))??;
+            moves::request(
+                &service.writer,
+                Request::Decisions {
+                    id: id.clone(),
+                    driver: source.driver.clone(),
+                    restore: false,
+                },
+            )
+            .await
+            .map_err(failure)?;
+            Ok(Evidence::Frozen(proof))
+        }
+        Phase::Snapshot => {
+            let saved = unit(service, &source.binding.unit).await?;
+            let runtime = context
+                .runtimes
+                .get(&saved.spec.runtime)
+                .ok_or_else(|| error("runtime_not_installed", "runtime adapter unavailable"))?
+                .clone();
+            let bundle = artifact(service, id, "bundle")?;
+            let home = service.home.clone();
+            let source_path = PathBuf::from(&saved.spec.cwd);
+            let launcher = context.launcher.clone();
+            let reference: moves::session::SessionRef =
+                serde_json::from_value(source.spec["session_ref"].clone())
+                    .map_err(|failure| error("internal", failure.to_string()))?;
+            let freeze = source
+                .freeze
+                .clone()
+                .ok_or_else(|| error("preflight_failed", "freeze proof missing"))?;
+            let digest = tokio::task::spawn_blocking(move || {
+                let relative = bundle
+                    .strip_prefix(&home)
+                    .map_err(|failure| error("internal", failure.to_string()))?;
+                moves::session::directory(&home, relative).map_err(adapter_error)?;
+                launcher.stop(&saved).map_err(storage_error)?;
+                runtime
+                    .session_quiescent(&reference)
+                    .map_err(adapter_error)?;
+                let manifest = if bundle.join("workspace.json").exists() {
+                    moves::workspace::load(&bundle).map_err(adapter_error)?
+                } else {
+                    moves::workspace::snapshot(&source_path, &bundle).map_err(adapter_error)?
+                };
+                moves::workspace::verify(&source_path, &manifest).map_err(adapter_error)?;
+                let blob = runtime
+                    .export_session(&reference, &bundle)
+                    .map_err(adapter_error)?;
+                moves::session::put(
+                    &bundle,
+                    Path::new("session.json"),
+                    &serde_json::to_vec(&blob)
+                        .map_err(|failure| error("internal", failure.to_string()))?,
+                )
+                .map_err(adapter_error)?;
+                moves::workspace::bundle_digest(&bundle).map_err(adapter_error)
+            })
+            .await
+            .map_err(|failure| error("internal", failure.to_string()))??;
+            Ok(Evidence::Manifest {
+                sha256: digest,
+                freeze,
+            })
+        }
+        Phase::Transfer => {
+            let bundle = artifact(service, id, "bundle")?;
+            let digest = moves::workspace::bundle_digest(&bundle).map_err(adapter_error)?;
+            if source.manifest_sha256.as_deref() != Some(&digest) {
+                return Err(error(
+                    "preflight_failed",
+                    "staged manifest differs from the source",
+                ));
+            }
+            Ok(Evidence::Manifest {
+                sha256: digest,
+                freeze: source
+                    .freeze
+                    .clone()
+                    .ok_or_else(|| error("preflight_failed", "freeze proof missing"))?,
+            })
+        }
+        Phase::Prepare => {
+            let bundle = artifact(service, id, "bundle")?;
+            let workspace = artifact(service, id, "workspace")?;
+            let digest = destination
+                .manifest_sha256
+                .clone()
+                .ok_or_else(|| error("preflight_failed", "manifest missing"))?;
+            let home = service.home.clone();
+            let saved: airship_engine::units::Unit =
+                serde_json::from_value(source.spec["unit"].clone())
+                    .map_err(|failure| error("internal", failure.to_string()))?;
+            let runtime = context
+                .runtimes
+                .get(&saved.spec.runtime)
+                .ok_or_else(|| error("runtime_not_installed", "runtime adapter unavailable"))?
+                .clone();
+            let config = runtime.read_adapter().config_home(&saved.spec.launch.env);
+            let workspace_copy = workspace.clone();
+            tokio::task::spawn_blocking(move || {
+                moves::session::directory(
+                    &home,
+                    workspace_copy
+                        .strip_prefix(&home)
+                        .map_err(|failure| error("internal", failure.to_string()))?,
+                )
+                .map_err(adapter_error)?;
+                if moves::workspace::bundle_digest(&bundle).map_err(adapter_error)? != digest {
+                    return Err(error("preflight_failed", "prepare bundle digest mismatch"));
+                }
+                let manifest = moves::workspace::load(&bundle).map_err(adapter_error)?;
+                if std::fs::read_dir(&workspace_copy)
+                    .map_err(|failure| error("internal", failure.to_string()))?
+                    .next()
+                    .is_none()
+                {
+                    moves::workspace::prepare(
+                        &bundle,
+                        &workspace_copy,
+                        &moves::workspace::digest(&manifest).map_err(adapter_error)?,
+                    )
+                    .map_err(adapter_error)?;
+                } else {
+                    moves::workspace::verify(&workspace_copy, &manifest).map_err(adapter_error)?;
+                }
+                let blob: moves::session::SessionBlob = serde_json::from_slice(
+                    &moves::session::read(&bundle, Path::new("session.json"))
+                        .map_err(adapter_error)?,
+                )
+                .map_err(|failure| error("preflight_failed", failure.to_string()))?;
+                runtime
+                    .import_session(&blob, &bundle, &config, &workspace_copy)
+                    .map_err(adapter_error)?;
+                runtime
+                    .verify_session_files(&blob, &config, &workspace_copy)
+                    .map_err(adapter_error)?;
+                Ok::<_, ErrorRecord>(())
+            })
+            .await
+            .map_err(|failure| error("internal", failure.to_string()))??;
+            Ok(Evidence::Prepared {
+                workspace_digest: destination
+                    .manifest_sha256
+                    .clone()
+                    .ok_or_else(|| error("preflight_failed", "manifest missing"))?,
+                created: vec![json!({"kind":"workspace","path":workspace,"source_kept":true})],
+            })
+        }
+        Phase::Start => {
+            launch_unit(
+                service,
+                source,
+                step.launch_id
+                    .as_deref()
+                    .ok_or_else(|| error("internal", "immutable move launch missing"))?,
+                false,
+            )
+            .await?;
+            Ok(step.evidence.clone())
+        }
+        Phase::Verify => {
+            let saved = unit(service, &source.binding.unit).await?;
+            native(service, &saved, true).await?;
+            Ok(Evidence::Verified {
+                launch: saved.launch_id.clone(),
+                session_id: saved.session_id,
+                receipt: format!("native-{}", saved.launch_id),
+            })
+        }
+        Phase::Go => {
+            let Evidence::GoPrepared {
+                launch,
+                session,
+                source: transcript,
+                text,
+            } = &step.evidence
+            else {
+                return Err(error("internal", "go transcript baseline missing"));
+            };
+            let saved = unit(service, &source.binding.unit).await?;
+            if saved.launch_id != *launch || saved.session_id.as_deref() != Some(session) {
+                return Err(error("move_frozen", "go launch identity changed"));
+            }
+            let runtime = context
+                .runtimes
+                .get(&saved.spec.runtime)
+                .ok_or_else(|| error("runtime_not_installed", "runtime adapter unavailable"))?
+                .clone();
+            if !replay {
+                native(service, &saved, true).await?;
+                let launcher = context.launcher.clone();
+                let id = id.clone();
+                let saved = saved.clone();
+                let text = text.clone();
+                tokio::task::spawn_blocking(move || launcher.move_input(&saved, &id, &text))
+                    .await
+                    .map_err(|failure| error("internal", failure.to_string()))?
+                    .map_err(storage_error)?;
+            }
+            let transcript = transcript.clone();
+            let text = text.clone();
+            let session = session.clone();
+            let receipt = tokio::task::spawn_blocking(move || {
+                let until = std::time::Instant::now() + Duration::from_secs(3);
+                loop {
+                    let events = runtime
+                        .read_adapter()
+                        .receipt_events(&transcript, &session)
+                        .map_err(|failure| error("move_frozen", failure.to_string()))?;
+                    if let Some((_, event)) = events
+                        .into_iter()
+                        .find(|(_, event)| event.kind == "user" && event.text == text)
+                    {
+                        return Ok::<_, ErrorRecord>(event.id);
+                    }
+                    if std::time::Instant::now() >= until {
+                        return Err(error(
+                            "move_frozen",
+                            "move continuation receipt is unknown; input will not be replayed",
+                        ));
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            })
+            .await
+            .map_err(|failure| error("internal", failure.to_string()))??;
+            moves::request(
+                &service.writer,
+                Request::Decisions {
+                    id: id.clone(),
+                    driver: source.driver.clone(),
+                    restore: true,
+                },
+            )
+            .await
+            .map_err(failure)?;
+            Ok(Evidence::Delivered {
+                attempt: format!("go-{id}"),
+                receipt,
+            })
+        }
+        Phase::Release => {
+            if !matches!(destination.state, State::Live | State::Committed) {
+                return Err(error("move_frozen", "destination has no live receipt"));
+            }
+            Ok(step.evidence.clone())
+        }
+        _ => Err(error("not_implemented", "move phase is unavailable")),
+    }
+}
+
+async fn launch_unit(
+    service: &Service,
+    source: &Record,
+    id: &str,
+    rollback: bool,
+) -> Result<(), ErrorRecord> {
+    let saved: airship_engine::units::Unit = serde_json::from_value(source.spec["unit"].clone())
+        .map_err(|failure| error("internal", failure.to_string()))?;
+    let mut spec = saved.spec.clone();
+    if !rollback {
+        spec.cwd = artifact(service, &source.binding.id, "workspace")?
+            .display()
+            .to_string();
+        spec.launch.cwd = spec.cwd.clone();
+    }
+    spec.launch.prompt = None;
+    spec.launch.resume_id = saved.session_id.clone();
+    spec.launch.session_id = saved.session_id.clone();
+    let Reply::Launch { unit, launch } = moves::request(
+        &service.writer,
+        Request::UnitLaunch {
+            id: source.binding.id.clone(),
+            driver: source.driver.clone(),
+            launch: id.into(),
+            rollback,
+            spec: Box::new(spec),
+        },
+    )
+    .await
+    .map_err(failure)?
+    else {
+        return Err(error("internal", "move launch response missing"));
+    };
+    let context = service
+        .units
+        .as_ref()
+        .ok_or_else(|| error("internal", "unit context unavailable"))?;
+    let runtime = context
+        .runtimes
+        .get(&unit.spec.runtime)
+        .ok_or_else(|| error("runtime_not_installed", "runtime adapter unavailable"))?
+        .clone();
+    let runtime = units::ConfiguredRuntime {
+        runtime,
+        limits: serde_json::to_value(&unit.spec.inputs)
+            .map_err(|failure| error("internal", failure.to_string()))?,
+    };
+    let launcher = context.launcher.clone();
+    tokio::task::spawn_blocking(move || {
+        if matches!(launch.phase.as_str(), "receipt" | "released" | "client") {
+            return launcher
+                .receipt(&unit, &launch, true)
+                .map_err(storage_error);
+        }
+        if launch.phase != "intent" {
+            return Err(error(
+                "move_frozen",
+                "move launch outcome requires native reconciliation",
+            ));
+        }
+        let prepared = airship_engine::units::Prepared::build(
+            &launcher.paths,
+            &unit.name,
+            &unit.launch_id,
+            &unit.spec,
+            &runtime,
+            true,
+        )
+        .map_err(storage_error)?;
+        launcher
+            .spawn(&unit, &launch, prepared)
+            .map_err(storage_error)
+    })
+    .await
+    .map_err(|failure| error("internal", failure.to_string()))?
+}
+
+async fn transition(
+    service: &Service,
+    current: &Record,
+    phase: moves::Phase,
+    to: State,
+    evidence: moves::Evidence,
+    launch: Option<String>,
+) -> Result<(), ErrorRecord> {
+    let step = moves::Step {
+        key: moves::StepKey {
+            move_id: current.binding.id.clone(),
+            role: current.role,
+            phase,
+            phase_epoch: 1,
+        },
+        driver: current.driver.clone(),
+        expected_revision: current.revision,
+        to,
+        launch_id: launch,
+        evidence,
+    };
+    let Reply::Attempt { attempt, replay } =
+        moves::request(&service.writer, Request::Intent(Box::new(step)))
+            .await
+            .map_err(failure)?
+    else {
+        return Err(error("internal", "move intent reply missing"));
+    };
+    resolve_effect(service, *attempt, replay).await
+}
+
+async fn resolve_effect(
+    service: &Service,
+    attempt: moves::Attempt,
+    replay: bool,
+) -> Result<(), ErrorRecord> {
+    if attempt.outcome == moves::Outcome::Completed {
+        return Ok(());
+    }
+    let source = record(service, &attempt.step.key.move_id, Role::Source).await?;
+    let destination = record(service, &attempt.step.key.move_id, Role::Destination).await?;
+    let result = effect(service, &source, &destination, &attempt.step, replay).await;
+    let (outcome, evidence, message) = match &result {
+        Ok(evidence) => (moves::Outcome::Completed, evidence.clone(), None),
+        Err(failure) => (
+            moves::Outcome::Unknown,
+            moves::Evidence::None,
+            Some(failure.message.chars().take(4096).collect::<String>()),
+        ),
+    };
+    moves::request(
+        &service.writer,
+        Request::Resolve {
+            key: attempt.step.key,
+            driver: source.driver,
+            outcome,
+            failure: message,
+            evidence,
+        },
+    )
+    .await
+    .map_err(failure)?;
+    result.map(|_| ())
+}
+
+async fn advance(service: &Service, id: &str) -> Result<(), ErrorRecord> {
+    use moves::{Evidence, Phase};
+    let context = service
+        .units
+        .as_ref()
+        .ok_or_else(|| error("internal", "unit context unavailable"))?;
+    let _guard = context.gate.lock().await;
+    let view = view(service, id).await?;
+    let source = view
+        .source
+        .ok_or_else(|| error("move_not_found", "source move record missing"))?;
+    let destination = match view.destination {
+        Some(destination) => destination,
+        None if !source.state.terminal() => {
+            let saved: airship_engine::units::Unit =
+                serde_json::from_value(source.spec["unit"].clone())
+                    .map_err(|failure| error("internal", failure.to_string()))?;
+            let raw = airship_engine::config::document::Document::load(&service.home)?.resolved(
+                Some(&service.host),
+                &std::env::var("USER").unwrap_or_default(),
+                &service.home,
+            )?;
+            let host = &raw["hosts"][&service.host];
+            let create = moves::Create {
+                binding: source.binding.clone(),
+                role: Role::Destination,
+                driver: source.driver.clone(),
+                spec: source.spec.clone(),
+                report: source.report.clone(),
+                expected_unit_revision: Some(saved.revision),
+                destination_name: source.name.clone(),
+                weight: saved.spec.weight,
+                slots: host["slots"].as_u64().unwrap_or(2),
+                heavy_slots: host["heavy_slots"].as_u64().unwrap_or(1),
+            };
+            match moves::request(&service.writer, Request::Create(Box::new(create)))
+                .await
+                .map_err(failure)?
+            {
+                Reply::Record(record) => *record,
+                _ => return Err(error("internal", "destination recovery response missing")),
+            }
+        }
+        None => return Ok(()),
+    };
+    if source.binding.source != service.host || source.binding.destination != service.host {
+        return Err(error(
+            "not_implemented",
+            "cross-host move bodies are unavailable",
+        ));
+    }
+    if let Some(attempt) = view.attempts.into_iter().find(|attempt| {
+        matches!(
+            attempt.outcome,
+            moves::Outcome::Intended | moves::Outcome::Unknown
+        )
+    }) {
+        return resolve_effect(service, attempt, true).await;
+    }
+    match source.state {
+        State::Leased => {
+            return transition(
+                service,
+                &source,
+                Phase::Quiesce,
+                State::Quiescing,
+                Evidence::None,
+                None,
+            )
+            .await;
+        }
+        State::Quiescing => {
+            let saved = unit(service, &source.binding.unit).await?;
+            let (_, _, ready) = native(service, &saved, false).await?;
+            if !ready && source.spec["request"]["arguments"]["when"] != "now" {
+                moves::request(
+                    &service.writer,
+                    Request::Wait {
+                        id: id.into(),
+                        expected_revision: source.revision,
+                        driver: source.driver,
+                        reason: Some("waiting for idle".into()),
+                    },
+                )
+                .await
+                .map_err(failure)?;
+                return Ok(());
+            }
+            return transition(
+                service,
+                &source,
+                Phase::Freeze,
+                State::Frozen,
+                Evidence::None,
+                None,
+            )
+            .await;
+        }
+        State::Frozen => {
+            return transition(
+                service,
+                &source,
+                Phase::Snapshot,
+                State::Snapshotted,
+                Evidence::None,
+                None,
+            )
+            .await;
+        }
+        State::Cancelled | State::RolledBack => return Ok(()),
+        State::RollingBack => return rollback_launch(service, &source).await,
+        _ => {}
+    }
+    match destination.state {
+        State::Reserved if source.state == State::Snapshotted => {
+            transition(
+                service,
+                &destination,
+                Phase::Transfer,
+                State::Staged,
+                Evidence::None,
+                None,
+            )
+            .await
+        }
+        State::Staged => {
+            transition(
+                service,
+                &destination,
+                Phase::Prepare,
+                State::Prepared,
+                Evidence::None,
+                None,
+            )
+            .await
+        }
+        State::Prepared if source.state == State::Snapshotted => {
+            transition(
+                service,
+                &source,
+                Phase::Fence,
+                State::Committing,
+                Evidence::None,
+                None,
+            )
+            .await
+        }
+        State::Prepared if source.state == State::Committing => {
+            let fence = source
+                .fence
+                .ok_or_else(|| error("move_frozen", "source fence missing"))?;
+            let launch = source.spec["launch_id"]
+                .as_str()
+                .ok_or_else(|| error("internal", "move launch identity missing"))?
+                .to_owned();
+            transition(
+                service,
+                &destination,
+                Phase::Start,
+                State::Starting,
+                Evidence::Fence(fence),
+                Some(launch),
+            )
+            .await
+        }
+        State::Starting => {
+            transition(
+                service,
+                &destination,
+                Phase::Verify,
+                State::Verified,
+                Evidence::None,
+                None,
+            )
+            .await
+        }
+        State::Verified => {
+            use std::os::unix::fs::MetadataExt;
+            let saved = unit(service, &source.binding.unit).await?;
+            let (reference, _, _) = native(service, &saved, true).await?;
+            let path = reference
+                .files
+                .first()
+                .ok_or_else(|| error("preflight_failed", "move transcript missing"))?;
+            let path = reference.config.join(path);
+            let metadata = std::fs::symlink_metadata(&path)
+                .map_err(|failure| error("preflight_failed", failure.to_string()))?;
+            let text = format!(
+                "Your session moved from {} to {}. Your workspace is now {}. Continue the previous task. The source workspace was retained.",
+                source.binding.source, source.binding.destination, saved.spec.cwd
+            );
+            let evidence = Evidence::GoPrepared {
+                launch: saved.launch_id,
+                session: saved
+                    .session_id
+                    .ok_or_else(|| error("preflight_failed", "move session missing"))?,
+                source: airship_engine::delivery::Source {
+                    path: path.display().to_string(),
+                    device: metadata.dev(),
+                    inode: metadata.ino(),
+                    offset: metadata.len(),
+                },
+                text,
+            };
+            transition(
+                service,
+                &destination,
+                Phase::Go,
+                State::Live,
+                evidence,
+                None,
+            )
+            .await
+        }
+        State::Live if source.state == State::Committing => {
+            let proof = moves::DestinationProof {
+                binding: destination.binding.clone(),
+                manifest_sha256: destination
+                    .manifest_sha256
+                    .clone()
+                    .ok_or_else(|| error("move_frozen", "manifest missing"))?,
+                destination_revision: destination.revision,
+                state: destination.state,
+                process_stopped: false,
+            };
+            transition(
+                service,
+                &source,
+                Phase::Release,
+                State::Released,
+                Evidence::Destination(proof),
+                None,
+            )
+            .await
+        }
+        State::Live if source.state == State::Released => {
+            transition(
+                service,
+                &destination,
+                Phase::Finalize,
+                State::Committed,
+                Evidence::None,
+                None,
+            )
+            .await
+        }
+        State::Committed | State::Aborted | State::Expired => Ok(()),
+        _ => Err(error(
+            "move_frozen",
+            "move records require explicit recovery",
+        )),
+    }
+}
+
+pub(super) async fn poll(service: &Service) -> Result<(), ErrorRecord> {
+    let Reply::Records(records) =
+        moves::request(&service.writer, Request::List { active_only: true })
+            .await
+            .map_err(failure)?
+    else {
+        return Err(error("internal", "unexpected move job list"));
+    };
+    let ids: std::collections::BTreeSet<_> = records
+        .into_iter()
+        .map(|record| record.binding.id)
+        .collect();
+    for id in ids.into_iter().take(16) {
+        let _ = advance(service, &id).await;
+    }
+    Ok(())
+}
+
+fn outcome(view: &View, detached: bool) -> Result<Value, ErrorRecord> {
+    let source = view
+        .source
+        .as_ref()
+        .ok_or_else(|| error("move_not_found", "move source missing"))?;
+    let destination = view.destination.as_ref();
+    let result = match (source.state, destination.map(|record| record.state)) {
+        (State::Released, Some(State::Committed)) => "moved",
+        (State::RolledBack, _) => "rolled_back",
+        (State::Cancelled, _) => "cancelled",
+        _ if detached => "detached",
+        _ => "in_progress",
+    };
+    Ok(
+        json!({"move_id":source.binding.id,"unit":source.name,"from":source.binding.source,"to":source.binding.destination,"target":format!("{}:{}",source.binding.destination,destination.map(|record|record.name.as_str()).unwrap_or(&source.name)),"outcome":result,"session_id":destination.and_then(|record|record.session_id.as_ref()),"seconds":source.updated.saturating_sub(source.created),"report":source.report,"notes":["Source workspace retained"],"left_behind":[],"phases":[]}),
+    )
+}
+
+async fn wait_move(service: &Service, id: &str, timeout: Duration) -> DispatchResult {
+    let until = tokio::time::Instant::now() + timeout;
+    loop {
+        let view = view(service, id).await?;
+        let data = outcome(&view, false)?;
+        match data["outcome"].as_str() {
+            Some("moved" | "cancelled") => return Ok((data, None)),
+            Some("rolled_back") => {
+                let mut failure = error(
+                    "move_rolled_back",
+                    "move rolled back; the source session was restored",
+                );
+                failure.details = data;
+                return Err(failure);
+            }
+            _ => {}
+        }
+        if tokio::time::Instant::now() >= until {
+            let mut failure = error(
+                "move_in_progress",
+                "move continues as a durable service job",
+            );
+            failure.details = data;
+            return Err(failure);
+        }
+        if let Err(failure) = advance(service, id).await {
+            if failure.code != "not_ready" {
+                return Err(failure);
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+fn move_id(timestamp: u64, name: &str, key: &str) -> String {
+    let days = timestamp / 86400;
+    let z = days as i64 + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let mut year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = mp + if mp < 10 { 3 } else { -9 };
+    year += i64::from(month <= 2);
+    let seconds = timestamp % 86400;
+    format!(
+        "mv-{year:04}{month:02}{day:02}T{:02}{:02}{:02}-{}-{}",
+        seconds / 3600,
+        seconds / 60 % 60,
+        seconds % 60,
+        name.chars().take(32).collect::<String>(),
+        key.get(..4).unwrap_or_default()
+    )
+}
+
+async fn preflight(
+    service: &Service,
+    invocation: &Invocation,
+) -> Result<
+    (
+        airship_engine::units::Unit,
+        moves::session::SessionRef,
+        String,
+        Value,
+    ),
+    ErrorRecord,
+> {
+    let target = text(invocation, "target");
+    let name = target
+        .strip_prefix(&format!("{}:", service.host))
+        .unwrap_or(target);
+    let saved = units::snapshot(service)
+        .await?
+        .units
+        .into_iter()
+        .find(|unit| unit.closed.is_none() && (unit.name == name || unit.id == name))
+        .ok_or_else(|| error("unit_not_found", "move target is unavailable"))?;
+    let destination = text(invocation, "to");
+    if !matches!(destination, "auto" | "all") && destination != service.host {
+        return Err(error(
+            "not_implemented",
+            "cross-host bulk move transport is unavailable; source is untouched",
+        ));
+    }
+    if saved.phase != "live" {
+        return Err(error("not_running", "move requires a live unit"));
+    }
+    if saved.spec.runner.is_some() || saved.spec.oneshot {
+        return Err(error(
+            "not_implemented",
+            "runner move holds and carried exec sessions are unavailable",
+        ));
+    }
+    for option in ["rename", "model", "effort", "ctx_limit", "leave", "note"] {
+        if invocation
+            .arguments
+            .get(option)
+            .is_some_and(|value| !value.is_null() && value != "" && value != &json!([]))
+        {
+            return Err(error(
+                "not_implemented",
+                format!("move --{} is unavailable", option.replace('_', "-")),
+            ));
+        }
+    }
+    if matches!(text(invocation, "carry"), "handoff" | "fresh") || flag(invocation, "fresh") {
+        return Err(error(
+            "not_implemented",
+            "move requires exact native resume",
+        ));
+    }
+    let (reference, identity, ready) = native(service, &saved, false).await?;
+    let context = service
+        .units
+        .as_ref()
+        .ok_or_else(|| error("internal", "unit context unavailable"))?;
+    let runtime = context
+        .runtimes
+        .get(&saved.spec.runtime)
+        .ok_or_else(|| error("runtime_not_installed", "runtime adapter unavailable"))?;
+    let strategy = runtime
+        .carry_strategy(&reference, runtime.idle_resume())
+        .map_err(adapter_error)?;
+    if flag(invocation, "strict") && !reference.warnings.is_empty() {
+        return Err(error(
+            "preflight_failed",
+            "session sidecars contain omitted symlinks",
+        ));
+    }
+    let report = json!({"schema":"airship/move-check/v1","unit":saved.name,"from":service.host,"to":service.host,"verdict":if ready {"ok"} else {"wait"},"checks":[{"id":"session.id","level":"pass","title":"Exact native session is available"},{"id":"dest.same_host","level":"info","title":"Both move roles use this service"},{"id":"ws.source_kept","level":"info","title":"Source workspace is retained"},{"id":"shared.idle","level":if ready {"pass"} else {"wait"},"title":if ready {"Ready for freeze"} else {"Waiting for idle"}}],"session":{"id":reference.id,"strategy":strategy.strategy},"warnings":reference.warnings});
+    Ok((saved, reference, identity, report))
+}
+
+async fn mutate(
+    service: &Service,
+    caller: &VerifiedCaller,
+    invocation: &Invocation,
+    key: Option<airship_protocol::ipc::RequestKey>,
+) -> DispatchResult {
+    caller
+        .require_verified()
+        .map_err(|failure| error(failure.code(), failure.to_string()))?;
+    if caller.restrictions().read_only {
+        return Err(error(
+            "operator_only",
+            "read-only callers cannot mutate moves",
+        ));
+    }
+    if invocation.command == CommandId::Evacuate {
+        return evacuate(service, invocation).await;
+    }
+    if invocation.command == CommandId::Move {
+        let key = key.ok_or_else(|| error("bad_args", "move requires a request key"))?;
+        if key.random.len() != 32
+            || !key.random.bytes().all(|byte| byte.is_ascii_hexdigit())
+            || key.issued_at.saturating_add(86400) < SystemClock.now()
+            || key.issued_at > SystemClock.now().saturating_add(300)
+        {
+            return Err(error(
+                "idempotency_conflict",
+                "invalid or expired move request key",
+            ));
+        }
+        let context = service
+            .units
+            .as_ref()
+            .ok_or_else(|| error("internal", "unit context unavailable"))?;
+        let guard = context.gate.lock().await;
+        let target = text(invocation, "target");
+        let name = target.rsplit(':').next().unwrap_or(target);
+        let id = move_id(key.issued_at, name, &key.random);
+        let request = serde_json::to_value(invocation)
+            .map_err(|failure| error("internal", failure.to_string()))?;
+        let principal = match caller.principal() {
+            Principal::Unit { unit_id, .. } => format!("unit:{unit_id}"),
+            Principal::External { origin_host, .. } => format!("external:{origin_host}"),
+            _ => return Err(error("operator_only", "this caller cannot drive moves")),
+        };
+        match view(service, &id).await {
+            Ok(existing) => {
+                let source = existing
+                    .source
+                    .as_ref()
+                    .ok_or_else(|| error("move_frozen", "source record missing"))?;
+                if source.spec["request"] != request
+                    || source.spec["principal"] != principal
+                    || source.spec["launch_id"] != key.random
+                {
+                    return Err(error("idempotency_conflict", "move request key was reused"));
+                }
+            }
+            Err(missing) if missing.code == "move_not_found" => {
+                let (saved, reference, identity, report) = preflight(service, invocation).await?;
+                if invocation.options.get("dry_run") == Some(&Value::Bool(true)) {
+                    return Ok((report, None));
+                }
+                let raw = airship_engine::config::document::Document::load(&service.home)?
+                    .resolved(
+                        Some(&service.host),
+                        &std::env::var("USER").unwrap_or_default(),
+                        &service.home,
+                    )?;
+                let host = &raw["hosts"][&service.host];
+                let driver = moves::Driver {
+                    host: service.host.clone(),
+                    operation: format!("op-{}", key.random),
+                    service_generation: service.generation.clone(),
+                    epoch: 1,
+                    beat: SystemClock.now(),
+                };
+                let binding = moves::Binding {
+                    id: id.clone(),
+                    unit: saved.id.clone(),
+                    source: service.host.clone(),
+                    destination: service.host.clone(),
+                    source_generation: service.generation.clone(),
+                    destination_generation: service.generation.clone(),
+                    source_launch: saved.launch_id.clone(),
+                };
+                let spec = json!({"unit":saved,"session_ref":reference,"process_identity":identity,"session_id":saved.session_id,"request":request,"principal":principal,"launch_id":key.random});
+                let mut create = moves::Create {
+                    binding,
+                    role: Role::Source,
+                    driver,
+                    spec,
+                    report,
+                    expected_unit_revision: Some(saved.revision),
+                    destination_name: saved.name.clone(),
+                    weight: saved.spec.weight.clone(),
+                    slots: host["slots"].as_u64().unwrap_or(2),
+                    heavy_slots: host["heavy_slots"].as_u64().unwrap_or(1),
+                };
+                moves::request(&service.writer, Request::Create(Box::new(create.clone())))
+                    .await
+                    .map_err(failure)?;
+                create.role = Role::Destination;
+                if let Err(failed) =
+                    moves::request(&service.writer, Request::Create(Box::new(create))).await
+                {
+                    let source = record(service, &id, Role::Source).await?;
+                    cancel_source(service, &source).await?;
+                    return Err(failure(failed));
+                }
+            }
+            Err(failure) => return Err(failure),
+        }
+        drop(guard);
+        if flag(invocation, "detach")
+            || matches!(caller.principal(),Principal::Unit { unit_id,.. } if view(service,&id).await?.source.as_ref().is_some_and(|source|&source.binding.unit==unit_id))
+        {
+            return Ok((outcome(&view(service, &id).await?, true)?, None));
+        }
+        return wait_move(service, &id, Duration::from_secs(120)).await;
+    }
+    let id = text(invocation, "id");
+    if invocation.command == CommandId::MoveResume {
+        if invocation.options.get("dry_run") == Some(&Value::Bool(true)) {
+            return Ok((outcome(&view(service, id).await?, false)?, None));
+        }
+        advance(service, id).await?;
+        return wait_move(service, id, Duration::from_secs(120)).await;
+    }
+    let context = service
+        .units
+        .as_ref()
+        .ok_or_else(|| error("internal", "unit context unavailable"))?;
+    let _guard = context.gate.lock().await;
+    let source = record(service, id, Role::Source).await?;
+    if invocation.options.get("dry_run") == Some(&Value::Bool(true)) {
+        return Ok((outcome(&view(service, id).await?, false)?, None));
+    }
+    match invocation.command {
+        CommandId::MoveCancel => {
+            if !matches!(
+                source.state,
+                State::Leased | State::Quiescing | State::Cancelled
+            ) {
+                return Err(error(
+                    "preflight_failed",
+                    "move has frozen; use move rollback",
+                ));
+            }
+            if source.state != State::Cancelled {
+                let view = view(service, id).await?;
+                if view.attempts.iter().any(|attempt| {
+                    matches!(
+                        attempt.outcome,
+                        moves::Outcome::Intended | moves::Outcome::Unknown
+                    )
+                }) {
+                    return Err(error(
+                        "move_frozen",
+                        "freeze effects must be reconciled before cancellation",
+                    ));
+                }
+                cancel_source(service, &source).await?;
+                let destination = record(service, id, Role::Destination).await?;
+                cancel_destination(service, &destination).await?;
+            }
+        }
+        CommandId::MoveRollback => rollback(service, &source).await?,
+        _ => return Err(error("not_implemented", "move command is unavailable")),
+    }
+    Ok((outcome(&view(service, id).await?, false)?, None))
+}
+
+async fn pure_transition(
+    service: &Service,
+    record: &Record,
+    phase: moves::Phase,
+    to: State,
+    evidence: moves::Evidence,
+) -> Result<(), ErrorRecord> {
+    let step = moves::Step {
+        key: moves::StepKey {
+            move_id: record.binding.id.clone(),
+            role: record.role,
+            phase,
+            phase_epoch: 2,
+        },
+        driver: record.driver.clone(),
+        expected_revision: record.revision,
+        to,
+        launch_id: None,
+        evidence: evidence.clone(),
+    };
+    moves::request(&service.writer, Request::Intent(Box::new(step.clone())))
+        .await
+        .map_err(failure)?;
+    moves::request(
+        &service.writer,
+        Request::Resolve {
+            key: step.key,
+            driver: step.driver,
+            outcome: moves::Outcome::Completed,
+            failure: None,
+            evidence,
+        },
+    )
+    .await
+    .map_err(failure)?;
+    Ok(())
+}
+
+async fn cancel_source(service: &Service, source: &Record) -> Result<(), ErrorRecord> {
+    pure_transition(
+        service,
+        source,
+        moves::Phase::Finalize,
+        State::Cancelled,
+        moves::Evidence::None,
+    )
+    .await
+}
+
+async fn cancel_destination(service: &Service, destination: &Record) -> Result<(), ErrorRecord> {
+    if destination.state.terminal() {
+        return Ok(());
+    }
+    pure_transition(
+        service,
+        destination,
+        moves::Phase::Finalize,
+        State::Aborted,
+        moves::Evidence::None,
+    )
+    .await
+}
+
+async fn rollback(service: &Service, source: &Record) -> Result<(), ErrorRecord> {
+    use moves::{Evidence, Phase};
+    if source.state == State::RolledBack {
+        return Ok(());
+    }
+    if matches!(source.state, State::Leased | State::Quiescing) {
+        return Err(error(
+            "preflight_failed",
+            "move has not frozen; use move cancel",
+        ));
+    }
+    let view = view(service, &source.binding.id).await?;
+    if view.attempts.iter().any(|attempt| {
+        matches!(
+            attempt.outcome,
+            moves::Outcome::Intended | moves::Outcome::Unknown
+        )
+    }) {
+        return Err(error(
+            "move_frozen",
+            "unknown effects require reconciliation before rollback",
+        ));
+    }
+    let destination = view
+        .destination
+        .ok_or_else(|| error("move_frozen", "destination record unavailable"))?;
+    if matches!(
+        destination.state,
+        State::Verified | State::Live | State::Committed
+    ) {
+        return Err(error(
+            "preflight_failed",
+            "destination verified; finish the move instead of rolling back",
+        ));
+    }
+    if destination.state == State::Starting {
+        let saved = unit(service, &source.binding.unit).await?;
+        let launcher = service
+            .units
+            .as_ref()
+            .ok_or_else(|| error("internal", "unit context unavailable"))?
+            .launcher
+            .clone();
+        let launch = saved.launch_id.clone();
+        tokio::task::spawn_blocking(move || launcher.stop(&saved))
+            .await
+            .map_err(|failure| error("internal", failure.to_string()))?
+            .map_err(storage_error)?;
+        pure_transition(
+            service,
+            &destination,
+            Phase::Finalize,
+            State::Aborted,
+            Evidence::Stopped {
+                launch: launch.clone(),
+                process_identity: format!("stopped-{launch}"),
+            },
+        )
+        .await?;
+    } else {
+        cancel_destination(service, &destination).await?;
+    }
+    let destination = record(service, &source.binding.id, Role::Destination).await?;
+    let evidence = if source.state == State::Committing {
+        Evidence::Destination(moves::DestinationProof {
+            binding: destination.binding.clone(),
+            manifest_sha256: destination
+                .manifest_sha256
+                .clone()
+                .ok_or_else(|| error("move_frozen", "manifest missing"))?,
+            destination_revision: destination.revision,
+            state: destination.state,
+            process_stopped: true,
+        })
+    } else {
+        Evidence::None
+    };
+    if source.state != State::RollingBack {
+        pure_transition(service, source, Phase::Freeze, State::RollingBack, evidence).await?;
+    }
+    rollback_launch(
+        service,
+        &record(service, &source.binding.id, Role::Source).await?,
+    )
+    .await
+}
+
+async fn rollback_launch(service: &Service, source: &Record) -> Result<(), ErrorRecord> {
+    let launch = source.spec["launch_id"]
+        .as_str()
+        .ok_or_else(|| error("internal", "rollback launch identity missing"))?;
+    let value = u128::from_str_radix(launch, 16)
+        .map_err(|_| error("internal", "rollback launch identity invalid"))?
+        ^ (1u128 << 127);
+    let launch = format!("{value:032x}");
+    launch_unit(service, source, &launch, true).await?;
+    native(service, &unit(service, &source.binding.unit).await?, true).await?;
+    moves::request(
+        &service.writer,
+        Request::Decisions {
+            id: source.binding.id.clone(),
+            driver: source.driver.clone(),
+            restore: true,
+        },
+    )
+    .await
+    .map_err(failure)?;
+    pure_transition(
+        service,
+        source,
+        moves::Phase::Finalize,
+        State::RolledBack,
+        moves::Evidence::Restored {
+            launch: launch.clone(),
+            receipt: format!("native-{launch}"),
+        },
+    )
+    .await
+}
+
+async fn evacuate(service: &Service, invocation: &Invocation) -> DispatchResult {
+    let snapshot = units::snapshot(service).await?;
+    let mut candidates: Vec<_> = snapshot
+        .units
+        .into_iter()
+        .filter(|unit| unit.closed.is_none() && unit.phase == "live")
+        .collect();
+    candidates.sort_by_key(|unit| {
+        (
+            unit.spec.weight.as_deref() != Some("heavy"),
+            unit.name.clone(),
+        )
+    });
+    let plan:Vec<_>=candidates.iter().map(|unit|json!({"unit":unit.name,"to":null,"reason":"Cross-host bulk move transport is unavailable"})).collect();
+    if invocation.options.get("dry_run") == Some(&Value::Bool(true)) {
+        return Ok((json!({"plan":plan,"units":[]}), None));
+    }
+    let mut failure = error(
+        "not_implemented",
+        "evacuation requires cross-host bulk move transport; all source units are untouched",
+    );
+    failure.details = json!({"plan":plan});
+    Err(failure)
 }
