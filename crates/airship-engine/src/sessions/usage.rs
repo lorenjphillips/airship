@@ -121,7 +121,7 @@ pub(super) fn run(connection: &Connection, paths: &Paths, host: &str, now: u64) 
         };
         let projection: Option<String> = connection
             .query_row(
-                "SELECT data FROM runtime_observations WHERE unit=?1 AND runtime=?2",
+                "SELECT data FROM retained_usage WHERE unit=?1 AND runtime=?2",
                 params![reference.unit, reference.runtime],
                 |row| row.get(0),
             )
@@ -133,7 +133,7 @@ pub(super) fn run(connection: &Connection, paths: &Paths, host: &str, now: u64) 
         let account = adapter.retained_account(
             source.as_ref().map(|(path, _, _)| Path::new(path)),
             &reference.session,
-            &projection["usage"],
+            &projection,
         );
         let account_key = (
             reference.runtime.clone(),

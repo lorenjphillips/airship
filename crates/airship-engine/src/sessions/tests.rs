@@ -465,3 +465,39 @@ fn a_transcript_for_another_session_never_establishes_ownership() -> Result<()> 
     assert!(fixture.transcript("unowned", 20, "", "", "").is_err());
     Ok(())
 }
+
+#[test]
+fn sanitized_quota_windows_survive_a_replaced_unit_launch() -> Result<()> {
+    let fixture = Fixture::new()?;
+    fixture.unit("unit", "session")?;
+    fixture.file("session", &[message("session", "event", 1, "text")])?;
+    observe(
+        &fixture.database,
+        &crate::observations::Projection {
+            fence: crate::observations::Fence {
+                unit: "unit".into(),
+                launch: "launch-unit".into(),
+                session: Some("session".into()),
+                unit_revision: 1,
+                revision: 0,
+            },
+            runtime: "claude".into(),
+            data: json!({"usage":{"plan":null,"observed_at":1000,"windows":[{"id":"five_hour","used_percent":42,"window_minutes":300,"resets_at":1100,"observed_at":1000}]}}),
+        },
+        1000,
+    )?;
+    fixture.database.execute(
+        "UPDATE units SET launch_id='replacement' WHERE id='unit'",
+        [],
+    )?;
+    let usage = usage::run(&fixture.database, &fixture.paths, "local", 1200)?;
+    assert_eq!(
+        usage["hosts"][0]["accounts"][0]["windows"][0]["reported_used_percent"],
+        42
+    );
+    assert_eq!(
+        usage["hosts"][0]["accounts"][0]["windows"][0]["state"],
+        "reset_passed"
+    );
+    Ok(())
+}

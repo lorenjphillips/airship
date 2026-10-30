@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS retained_usage(unit TEXT NOT NULL,runtime TEXT NOT NULL,data TEXT NOT NULL,observed REAL NOT NULL,PRIMARY KEY(unit,runtime));
 CREATE TABLE IF NOT EXISTS retained_session_purges(unit TEXT NOT NULL,launch TEXT NOT NULL,PRIMARY KEY(unit,launch));
 CREATE TABLE IF NOT EXISTS retained_sessions(unit TEXT NOT NULL,launch TEXT NOT NULL,runtime TEXT NOT NULL,session TEXT NOT NULL,name TEXT NOT NULL,host TEXT NOT NULL,cwd TEXT NOT NULL,env TEXT NOT NULL,path TEXT,offset INTEGER NOT NULL DEFAULT 0,started INTEGER NOT NULL,observed INTEGER NOT NULL,ended INTEGER,PRIMARY KEY(unit,launch,runtime,session));
 CREATE INDEX IF NOT EXISTS retained_session_lookup ON retained_sessions(name,runtime,session);
@@ -24,6 +25,7 @@ END;
 CREATE TRIGGER IF NOT EXISTS retain_session_forget BEFORE DELETE ON unit_history BEGIN
  INSERT OR IGNORE INTO retained_session_purges SELECT OLD.unit_id,OLD.launch_id WHERE NOT EXISTS(SELECT 1 FROM units WHERE id=OLD.unit_id AND launch_id=OLD.launch_id AND closed IS NULL);
  DELETE FROM retained_sessions WHERE unit=OLD.unit_id AND launch=OLD.launch_id AND EXISTS(SELECT 1 FROM retained_session_purges WHERE unit=OLD.unit_id AND launch=OLD.launch_id);
+ DELETE FROM retained_usage WHERE unit=OLD.unit_id AND NOT EXISTS(SELECT 1 FROM retained_sessions WHERE unit=OLD.unit_id AND runtime=retained_usage.runtime);
 END;
 ";
 
@@ -81,6 +83,17 @@ pub(crate) fn observe(
     };
     connection.execute_batch(SCHEMA)?;
     seed(connection)?;
+    if let Some(observed) = projection.data["usage"]["observed_at"]
+        .as_f64()
+        .filter(|observed| observed.is_finite())
+    {
+        if projection.data["usage"]["windows"]
+            .as_array()
+            .is_some_and(|windows| !windows.is_empty())
+        {
+            connection.execute("INSERT INTO retained_usage VALUES(?1,?2,?3,?4) ON CONFLICT(unit,runtime) DO UPDATE SET data=excluded.data,observed=excluded.observed WHERE excluded.observed>=observed AND data<>excluded.data",params![projection.fence.unit,projection.runtime,serde_json::to_string(&projection.data["usage"])?,observed])?;
+        }
+    }
     let path = projection.data["observation"]["transcript"]
         .as_str()
         .or_else(|| projection.data["transcript"].as_str());

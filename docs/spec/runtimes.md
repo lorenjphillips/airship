@@ -1116,3 +1116,8 @@ The native model setting reader accepts top-level basic or literal TOML strings;
 unsupported syntax leaves the native default unknown and does not substitute a
 configured model. Terminal helpers use the platform PTY utility with echo disabled
 and `/dev/null` as its recording destination.
+
+The service retains the latest sanitized statusline usage projection per unit/runtime across
+launch and native-session replacement. A replacement launch without quota fields does not erase
+or refresh that observation. Retained usage reads deduplicate account windows by their own source
+timestamps; removing the last retained ownership for that unit/runtime removes its saved projection.
