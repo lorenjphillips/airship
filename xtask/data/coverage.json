@@ -21901,9 +21901,14 @@
       "owner": "service-storage",
       "wave": 1,
       "scenario": "CMD-service-run-case-01",
-      "expected": "A verified external caller runs a foreground service and receives its final envelope on stop without manager installation.",
-      "status": "pending",
-      "evidence": [],
+      "expected": "A verified external caller runs a foreground service and receives its final envelope on stop without manager installation. Catalog metadata is implemented; execution and service authorization scenarios remain pending.",
+      "status": "implemented",
+      "evidence": [
+        {
+          "commit": "55e78e2c304d1d49143fa9c4448a2120e9a817ee",
+          "check": "cargo test -p airship --test contracts native_service_operation_catalog"
+        }
+      ],
       "scenarios": [
         {
           "id": "CMD-service-run-case-01",
@@ -21928,9 +21933,14 @@
       "owner": "service-storage",
       "wave": 1,
       "scenario": "CMD-service-status-case-01",
-      "expected": "An offline read reports running, host and available generation/socket/schema metadata without starting a service.",
-      "status": "pending",
-      "evidence": [],
+      "expected": "An offline read reports running, host and available generation/socket/schema metadata without starting a service. Catalog metadata is implemented; execution and service authorization scenarios remain pending.",
+      "status": "implemented",
+      "evidence": [
+        {
+          "commit": "55e78e2c304d1d49143fa9c4448a2120e9a817ee",
+          "check": "cargo test -p airship --test contracts native_service_operation_catalog"
+        }
+      ],
       "scenarios": [
         {
           "id": "CMD-service-status-case-01",
@@ -21955,9 +21965,14 @@
       "owner": "service-storage",
       "wave": 1,
       "scenario": "CMD-service-stop-case-01",
-      "expected": "An authorized operator stops the service while preserving units and their sessions.",
-      "status": "pending",
-      "evidence": [],
+      "expected": "An authorized operator stops the service while preserving units and their sessions. Catalog metadata is implemented; execution and service authorization scenarios remain pending.",
+      "status": "implemented",
+      "evidence": [
+        {
+          "commit": "55e78e2c304d1d49143fa9c4448a2120e9a817ee",
+          "check": "cargo test -p airship --test contracts native_service_operation_catalog"
+        }
+      ],
       "scenarios": [
         {
           "id": "CMD-service-stop-case-01",
@@ -22090,9 +22105,14 @@
       "owner": "service-storage",
       "wave": 1,
       "scenario": "CMD-operation-show-case-01",
-      "expected": "The original principal inspects a stored operation outcome without repeating its effects.",
-      "status": "pending",
-      "evidence": [],
+      "expected": "The original principal inspects a stored operation outcome without repeating its effects. Catalog metadata is implemented; execution and service authorization scenarios remain pending.",
+      "status": "implemented",
+      "evidence": [
+        {
+          "commit": "55e78e2c304d1d49143fa9c4448a2120e9a817ee",
+          "check": "cargo test -p airship --test contracts native_service_operation_catalog"
+        }
+      ],
       "scenarios": [
         {
           "id": "CMD-operation-show-case-01",
@@ -28949,9 +28969,14 @@
       "owner": "service-storage",
       "wave": 1,
       "scenario": "CMD-operation-ls-case-01",
-      "expected": "A principal-scoped read lists unknown operations by default and only narrows results with a unit filter.",
-      "status": "pending",
-      "evidence": [],
+      "expected": "A principal-scoped read lists unknown operations by default and only narrows results with a unit filter. Catalog metadata is implemented; execution and service authorization scenarios remain pending.",
+      "status": "implemented",
+      "evidence": [
+        {
+          "commit": "55e78e2c304d1d49143fa9c4448a2120e9a817ee",
+          "check": "cargo test -p airship --test contracts native_service_operation_catalog"
+        }
+      ],
       "scenarios": [
         {
           "id": "CMD-operation-ls-case-01",
@@ -30833,6 +30858,248 @@
           "id": "FOLLOW-xtask-guard-env-case-01",
           "action": "Remove AIRSHIP_TEST_NO_SERVICES from the caller environment and run cargo xtask test-identity with closed stdin; repeat test-safety and verify launcher diagnostics for a missing guard.",
           "expected": "Every xtask test-* and bench entry supplies AIRSHIP_TEST_NO_SERVICES=1 to its children without requiring caller configuration; missing-guard diagnostics identify the launcher."
+        }
+      ]
+    },
+    {
+      "id": "argument:service stop:operator",
+      "kind": "argument",
+      "owner": "service-storage",
+      "wave": 1,
+      "scenario": "CAT-service-stop-operator",
+      "expected": "Catalog parsing and discovery declare the argument; service behavior remains pending.",
+      "status": "implemented",
+      "evidence": [
+        {
+          "commit": "55e78e2c304d1d49143fa9c4448a2120e9a817ee",
+          "check": "cargo test -p airship --test contracts native_service_operation_catalog"
+        }
+      ],
+      "scenarios": [
+        {
+          "id": "CAT-service-stop-operator",
+          "action": "Parse the declared argument and inspect command discovery metadata.",
+          "expected": "The catalog preserves its declared type, choices, default and safety metadata."
+        }
+      ]
+    },
+    {
+      "id": "argument:operation show:operation_id",
+      "kind": "argument",
+      "owner": "service-storage",
+      "wave": 1,
+      "scenario": "CAT-operation-show-operation_id",
+      "expected": "Catalog parsing and discovery declare the argument; service behavior remains pending.",
+      "status": "implemented",
+      "evidence": [
+        {
+          "commit": "55e78e2c304d1d49143fa9c4448a2120e9a817ee",
+          "check": "cargo test -p airship --test contracts native_service_operation_catalog"
+        }
+      ],
+      "scenarios": [
+        {
+          "id": "CAT-operation-show-operation_id",
+          "action": "Parse the declared argument and inspect command discovery metadata.",
+          "expected": "The catalog preserves its declared type, choices, default and safety metadata."
+        }
+      ]
+    },
+    {
+      "id": "argument:operation show:operator",
+      "kind": "argument",
+      "owner": "service-storage",
+      "wave": 1,
+      "scenario": "CAT-operation-show-operator",
+      "expected": "Catalog parsing and discovery declare the argument; service behavior remains pending.",
+      "status": "implemented",
+      "evidence": [
+        {
+          "commit": "55e78e2c304d1d49143fa9c4448a2120e9a817ee",
+          "check": "cargo test -p airship --test contracts native_service_operation_catalog"
+        }
+      ],
+      "scenarios": [
+        {
+          "id": "CAT-operation-show-operator",
+          "action": "Parse the declared argument and inspect command discovery metadata.",
+          "expected": "The catalog preserves its declared type, choices, default and safety metadata."
+        }
+      ]
+    },
+    {
+      "id": "argument:operation ls:state",
+      "kind": "argument",
+      "owner": "service-storage",
+      "wave": 1,
+      "scenario": "CAT-operation-ls-state",
+      "expected": "Catalog parsing and discovery declare the argument; service behavior remains pending.",
+      "status": "implemented",
+      "evidence": [
+        {
+          "commit": "55e78e2c304d1d49143fa9c4448a2120e9a817ee",
+          "check": "cargo test -p airship --test contracts native_service_operation_catalog"
+        }
+      ],
+      "scenarios": [
+        {
+          "id": "CAT-operation-ls-state",
+          "action": "Parse the declared argument and inspect command discovery metadata.",
+          "expected": "The catalog preserves its declared type, choices, default and safety metadata."
+        }
+      ]
+    },
+    {
+      "id": "argument:operation ls:unit",
+      "kind": "argument",
+      "owner": "service-storage",
+      "wave": 1,
+      "scenario": "CAT-operation-ls-unit",
+      "expected": "Catalog parsing and discovery declare the argument; service behavior remains pending.",
+      "status": "implemented",
+      "evidence": [
+        {
+          "commit": "55e78e2c304d1d49143fa9c4448a2120e9a817ee",
+          "check": "cargo test -p airship --test contracts native_service_operation_catalog"
+        }
+      ],
+      "scenarios": [
+        {
+          "id": "CAT-operation-ls-unit",
+          "action": "Parse the declared argument and inspect command discovery metadata.",
+          "expected": "The catalog preserves its declared type, choices, default and safety metadata."
+        }
+      ]
+    },
+    {
+      "id": "argument:operation ls:operator",
+      "kind": "argument",
+      "owner": "service-storage",
+      "wave": 1,
+      "scenario": "CAT-operation-ls-operator",
+      "expected": "Catalog parsing and discovery declare the argument; service behavior remains pending.",
+      "status": "implemented",
+      "evidence": [
+        {
+          "commit": "55e78e2c304d1d49143fa9c4448a2120e9a817ee",
+          "check": "cargo test -p airship --test contracts native_service_operation_catalog"
+        }
+      ],
+      "scenarios": [
+        {
+          "id": "CAT-operation-ls-operator",
+          "action": "Parse the declared argument and inspect command discovery metadata.",
+          "expected": "The catalog preserves its declared type, choices, default and safety metadata."
+        }
+      ]
+    },
+    {
+      "id": "schema:service-run",
+      "kind": "schema",
+      "owner": "service-storage",
+      "wave": 1,
+      "scenario": "CAT-schema-service-run",
+      "expected": "Native output schema is registered; successful service output validation remains pending.",
+      "status": "implemented",
+      "evidence": [
+        {
+          "commit": "55e78e2c304d1d49143fa9c4448a2120e9a817ee",
+          "check": "cargo test -p airship --test contracts native_service_operation_catalog"
+        }
+      ],
+      "scenarios": [
+        {
+          "id": "CAT-schema-service-run",
+          "action": "Discover the native schema through its command output_schema reference.",
+          "expected": "The declared schema exists and parses as JSON."
+        }
+      ]
+    },
+    {
+      "id": "schema:service-status",
+      "kind": "schema",
+      "owner": "service-storage",
+      "wave": 1,
+      "scenario": "CAT-schema-service-status",
+      "expected": "Native output schema is registered; successful service output validation remains pending.",
+      "status": "implemented",
+      "evidence": [
+        {
+          "commit": "55e78e2c304d1d49143fa9c4448a2120e9a817ee",
+          "check": "cargo test -p airship --test contracts native_service_operation_catalog"
+        }
+      ],
+      "scenarios": [
+        {
+          "id": "CAT-schema-service-status",
+          "action": "Discover the native schema through its command output_schema reference.",
+          "expected": "The declared schema exists and parses as JSON."
+        }
+      ]
+    },
+    {
+      "id": "schema:service-stop",
+      "kind": "schema",
+      "owner": "service-storage",
+      "wave": 1,
+      "scenario": "CAT-schema-service-stop",
+      "expected": "Native output schema is registered; successful service output validation remains pending.",
+      "status": "implemented",
+      "evidence": [
+        {
+          "commit": "55e78e2c304d1d49143fa9c4448a2120e9a817ee",
+          "check": "cargo test -p airship --test contracts native_service_operation_catalog"
+        }
+      ],
+      "scenarios": [
+        {
+          "id": "CAT-schema-service-stop",
+          "action": "Discover the native schema through its command output_schema reference.",
+          "expected": "The declared schema exists and parses as JSON."
+        }
+      ]
+    },
+    {
+      "id": "schema:operation-show",
+      "kind": "schema",
+      "owner": "service-storage",
+      "wave": 1,
+      "scenario": "CAT-schema-operation-show",
+      "expected": "Native output schema is registered; successful service output validation remains pending.",
+      "status": "implemented",
+      "evidence": [
+        {
+          "commit": "55e78e2c304d1d49143fa9c4448a2120e9a817ee",
+          "check": "cargo test -p airship --test contracts native_service_operation_catalog"
+        }
+      ],
+      "scenarios": [
+        {
+          "id": "CAT-schema-operation-show",
+          "action": "Discover the native schema through its command output_schema reference.",
+          "expected": "The declared schema exists and parses as JSON."
+        }
+      ]
+    },
+    {
+      "id": "schema:operation-ls",
+      "kind": "schema",
+      "owner": "service-storage",
+      "wave": 1,
+      "scenario": "CAT-schema-operation-ls",
+      "expected": "Native output schema is registered; successful service output validation remains pending.",
+      "status": "implemented",
+      "evidence": [
+        {
+          "commit": "55e78e2c304d1d49143fa9c4448a2120e9a817ee",
+          "check": "cargo test -p airship --test contracts native_service_operation_catalog"
+        }
+      ],
+      "scenarios": [
+        {
+          "id": "CAT-schema-operation-ls",
+          "action": "Discover the native schema through its command output_schema reference.",
+          "expected": "The declared schema exists and parses as JSON."
         }
       ]
     }
