@@ -32081,6 +32081,160 @@
           "expected": "Refuse native registration, start, stop, removal and hosting requests in test mode before effects."
         }
       ]
+    },
+    {
+      "id": "behavior:native-hooks:launch-admission",
+      "kind": "behavior",
+      "owner": "runtime-adapters",
+      "wave": 2,
+      "scenario": "HOOKS-NATIVE-ADMISSION",
+      "expected": "Verified current-launch hooks update observations; copied settings, a foreign resume and old settings after replacement are inert; service outage is empty exit zero.",
+      "status": "tested",
+      "evidence": [
+        {
+          "commit": "977f1f21876925167fc7fbcdbea51364d0e6212f",
+          "check": "cargo xtask test-observations"
+        }
+      ],
+      "scenarios": [
+        {
+          "id": "HOOKS-NATIVE-ADMISSION",
+          "action": "Run the declared native isolated check with synthetic sources and mandatory containment for executable scenarios.",
+          "expected": "Verified current-launch hooks update observations; copied settings, a foreign resume and old settings after replacement are inert; service outage is empty exit zero."
+        }
+      ]
+    },
+    {
+      "id": "behavior:native-hooks:statusline-chain",
+      "kind": "behavior",
+      "owner": "runtime-adapters",
+      "wave": 2,
+      "scenario": "HOOKS-NATIVE-STATUSLINE",
+      "expected": "StatusLine preserves byte-identical stdin, stdout, stderr and child exit for malformed and oversized input, collector outage and a command longer than the collector deadline; only allowlisted usage/window fields persist.",
+      "status": "tested",
+      "evidence": [
+        {
+          "commit": "977f1f21876925167fc7fbcdbea51364d0e6212f",
+          "check": "cargo xtask test-observations"
+        }
+      ],
+      "scenarios": [
+        {
+          "id": "HOOKS-NATIVE-STATUSLINE",
+          "action": "Run the declared native isolated check with synthetic sources and mandatory containment for executable scenarios.",
+          "expected": "StatusLine preserves byte-identical stdin, stdout, stderr and child exit for malformed and oversized input, collector outage and a command longer than the collector deadline; only allowlisted usage/window fields persist."
+        }
+      ]
+    },
+    {
+      "id": "behavior:native-observations:reopen-deduplication",
+      "kind": "behavior",
+      "owner": "runtime-adapters",
+      "wave": 2,
+      "scenario": "OBSERVATION-REOPEN",
+      "expected": "A reopened projection replay does not duplicate committed native events, and subsequent append retains both earlier and later events.",
+      "status": "tested",
+      "evidence": [
+        {
+          "commit": "977f1f21876925167fc7fbcdbea51364d0e6212f",
+          "check": "cargo test -p airship-engine --lib reopen_replay_then_append_keeps_exact_native_events"
+        }
+      ],
+      "scenarios": [
+        {
+          "id": "OBSERVATION-REOPEN",
+          "action": "Run the declared native isolated check with synthetic sources and mandatory containment for executable scenarios.",
+          "expected": "A reopened projection replay does not duplicate committed native events, and subsequent append retains both earlier and later events."
+        }
+      ]
+    },
+    {
+      "id": "behavior:native-observations:source-order",
+      "kind": "behavior",
+      "owner": "runtime-adapters",
+      "wave": 2,
+      "scenario": "OBSERVATION-SOURCE-ORDER",
+      "expected": "Equal native timestamps preserve source ordering and completed reconciliation applies an exact replacement order.",
+      "status": "tested",
+      "evidence": [
+        {
+          "commit": "977f1f21876925167fc7fbcdbea51364d0e6212f",
+          "check": "cargo test -p airship-engine --lib equal_timestamps_preserve_source_order_across_reconciliation"
+        }
+      ],
+      "scenarios": [
+        {
+          "id": "OBSERVATION-SOURCE-ORDER",
+          "action": "Run the declared native isolated check with synthetic sources and mandatory containment for executable scenarios.",
+          "expected": "Equal native timestamps preserve source ordering and completed reconciliation applies an exact replacement order."
+        }
+      ]
+    },
+    {
+      "id": "behavior:native-observations:reconciliation",
+      "kind": "behavior",
+      "owner": "runtime-adapters",
+      "wave": 2,
+      "scenario": "OBSERVATION-RECONCILIATION",
+      "expected": "Oversized records leave following records reachable with a visible incomplete projection; rewriting the source reconciles the projection; service restart preserves observations. Aggregate discovery/read scheduling budgets remain pending.",
+      "status": "tested",
+      "evidence": [
+        {
+          "commit": "977f1f21876925167fc7fbcdbea51364d0e6212f",
+          "check": "cargo xtask test-observations"
+        }
+      ],
+      "scenarios": [
+        {
+          "id": "OBSERVATION-RECONCILIATION",
+          "action": "Run the declared native isolated check with synthetic sources and mandatory containment for executable scenarios.",
+          "expected": "Oversized records leave following records reachable with a visible incomplete projection; rewriting the source reconciles the projection; service restart preserves observations. Aggregate discovery/read scheduling budgets remain pending."
+        }
+      ]
+    },
+    {
+      "id": "behavior:native-observations:codex-open-file",
+      "kind": "behavior",
+      "owner": "runtime-adapters",
+      "wave": 2,
+      "scenario": "OBSERVATION-CODEX-OPEN-FILE",
+      "expected": "A resumed synthetic Codex rollout is accepted with current launch/process and open-file device/inode evidence, rechecked after reading. Fresh-session binding remains pending.",
+      "status": "tested",
+      "evidence": [
+        {
+          "commit": "977f1f21876925167fc7fbcdbea51364d0e6212f",
+          "check": "cargo xtask test-observations"
+        }
+      ],
+      "scenarios": [
+        {
+          "id": "OBSERVATION-CODEX-OPEN-FILE",
+          "action": "Run the declared native isolated check with synthetic sources and mandatory containment for executable scenarios.",
+          "expected": "A resumed synthetic Codex rollout is accepted with current launch/process and open-file device/inode evidence, rechecked after reading. Fresh-session binding remains pending."
+        }
+      ]
+    },
+    {
+      "id": "behavior:native-observations:pending-model-policy",
+      "kind": "behavior",
+      "owner": "runtime-adapters",
+      "wave": 2,
+      "scenario": "OBSERVATION-PENDING-MODEL-POLICY",
+      "expected": "An explicit idle model change retains process, session and pending change while its transcript is unavailable, including service restart; restoration retries on the same session with a replacement launch. Host permission integration and full G0-LAUNCH-03 remain pending.",
+      "status": "tested",
+      "evidence": [
+        {
+          "commit": "977f1f21876925167fc7fbcdbea51364d0e6212f",
+          "check": "cargo xtask test-observations"
+        }
+      ],
+      "scenarios": [
+        {
+          "id": "OBSERVATION-PENDING-MODEL-POLICY",
+          "action": "Run the declared native isolated check with synthetic sources and mandatory containment for executable scenarios.",
+          "expected": "An explicit idle model change retains process, session and pending change while its transcript is unavailable, including service restart; restoration retries on the same session with a replacement launch. Host permission integration and full G0-LAUNCH-03 remain pending."
+        }
+      ]
     }
   ]
 }
