@@ -861,7 +861,10 @@ async fn dispatch_secret(
     }
     let mutation = matches!(
         invocation.command,
-        CommandId::ConfigSet
+        CommandId::HostAdd
+            | CommandId::HostSet
+            | CommandId::HostRm
+            | CommandId::ConfigSet
             | CommandId::ConfigUnset
             | CommandId::ConfigPush
             | CommandId::Ask
@@ -931,7 +934,12 @@ async fn dispatch_secret(
     }
     if matches!(
         invocation.command,
-        CommandId::ConfigSet | CommandId::ConfigUnset | CommandId::ConfigPush
+        CommandId::ConfigSet
+            | CommandId::ConfigUnset
+            | CommandId::ConfigPush
+            | CommandId::HostAdd
+            | CommandId::HostSet
+            | CommandId::HostRm
     ) {
         return config::dispatch(service, caller, invocation, key).await;
     }
@@ -1223,6 +1231,26 @@ fn public_operation(operation: Operation) -> Result<Value, ErrorRecord> {
             let receipt: storage::StopReceipt = serde_json::from_value(value)
                 .map_err(|failure| error("internal", failure.to_string()))?;
             ("service stop", Some(receipt.result))
+        }
+        Some(value)
+            if value
+                .get("command")
+                .and_then(Value::as_str)
+                .is_some_and(|command| {
+                    [
+                        "config set",
+                        "config unset",
+                        "config push",
+                        "host add",
+                        "host set",
+                        "host rm",
+                    ]
+                    .contains(&command)
+                }) =>
+        {
+            return Ok(
+                json!({"id":operation.id,"command":value["command"],"phase":operation.phase,"outcome":operation.outcome,"result":value["result"],"created_at":operation.created_at,"updated_at":operation.updated_at}),
+            );
         }
         Some(value)
             if value

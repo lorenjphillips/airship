@@ -23,9 +23,23 @@ pub struct Edit {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum HostAction {
+    Add,
+    Set,
+    Remove { force: bool },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Action {
     Edit(Edit),
-    Push { host: Option<String> },
+    Push {
+        host: Option<String>,
+    },
+    Host {
+        action: HostAction,
+        id: String,
+        fields: serde_json::Map<String, Value>,
+    },
 }
 
 pub struct Request {
@@ -43,6 +57,7 @@ pub struct Request {
 pub(crate) enum Cutpoint {
     Intent,
     Published,
+    ConfigPublished,
 }
 
 pub(crate) const SCHEMA: &str = "
@@ -156,10 +171,14 @@ struct Prepared {
     content: String,
     write_config: bool,
     hosts: Vec<(String, String, String, String, bool)>,
-    result: Value,
 }
 
-fn prepare(paths: &Paths, action: &Action, now: u64) -> Result<Prepared, ErrorRecord> {
+fn prepare(
+    paths: &Paths,
+    action: &Action,
+    now: u64,
+    applied: &Value,
+) -> Result<Prepared, ErrorRecord> {
     let before = source_hash(
         &source(&paths.home().join("config.json"))
             .map_err(|e| document::error("config_invalid", e.to_string()))?,
@@ -171,7 +190,7 @@ fn prepare(paths: &Paths, action: &Action, now: u64) -> Result<Prepared, ErrorRe
             "configuration changes require the controller",
         ));
     }
-    let (write_config, selected, result) = match action {
+    let (write_config, selected) = match action {
         Action::Edit(edit) => {
             if edit.host.as_ref().is_some_and(|host| {
                 document.raw["hosts"].get(host).is_none()
@@ -180,17 +199,79 @@ fn prepare(paths: &Paths, action: &Action, now: u64) -> Result<Prepared, ErrorRe
                 return Err(document::error("host_not_found", "unknown host overlay"));
             }
             document.raw = document.changed(&edit.key, edit.value.clone(), edit.host.as_deref())?;
-            (
-                true,
-                edit.host.as_deref(),
-                json!({"key":edit.key,"value":edit.value}),
-            )
+            (true, edit.host.as_deref())
         }
-        Action::Push { host } => (
-            false,
-            host.as_deref().filter(|host| *host != "all"),
-            json!({}),
-        ),
+        Action::Push { host } => (false, host.as_deref().filter(|host| *host != "all")),
+        Action::Host { action, id, fields } => {
+            if !super::valid_id(id) || (id == "local" && matches!(action, HostAction::Add)) {
+                return Err(document::error(
+                    "invalid_value",
+                    "invalid inventory host id",
+                ));
+            }
+            if fields.keys().any(|key| {
+                ![
+                    "ssh",
+                    "label",
+                    "slots",
+                    "heavy_slots",
+                    "min_free_pct",
+                    "min_disk_gb",
+                    "tags",
+                    "accepts",
+                    "evacuate_target",
+                    "extra_path",
+                ]
+                .contains(&key.as_str())
+            }) {
+                return Err(document::error("unknown_key", "unknown host option"));
+            }
+            let identity = document.raw["self"].as_str().unwrap_or("local").to_owned();
+            if matches!(action, HostAction::Add) && identity == "local" {
+                return Err(ErrorRecord::not_implemented(
+                    "controller identity migration before host add",
+                ));
+            }
+            let exists = document.raw["hosts"].get(id).is_some();
+            match action {
+                HostAction::Add if exists => {
+                    return Err(document::error("already_exists", "host already exists"));
+                }
+                HostAction::Set | HostAction::Remove { .. } if !exists => {
+                    return Err(document::error("host_not_found", "unknown inventory host"));
+                }
+                HostAction::Remove { .. } if id == &identity => {
+                    return Err(document::error(
+                        "invalid_value",
+                        "cannot remove the controller",
+                    ));
+                }
+                HostAction::Remove { force: false } => {
+                    return Err(ErrorRecord::not_implemented(
+                        "remote live-unit enumeration before host removal",
+                    ));
+                }
+                HostAction::Remove { .. } => {
+                    if let Some(hosts) = document.raw["hosts"].as_object_mut() {
+                        hosts.remove(id);
+                    }
+                }
+                HostAction::Add | HostAction::Set => {
+                    if document.raw["hosts"].is_null() {
+                        document.raw["hosts"] = json!({});
+                    }
+                    if !exists {
+                        document.raw["hosts"][id] = json!({});
+                    }
+                    let entry = document.raw["hosts"][id].as_object_mut().ok_or_else(|| {
+                        document::error("config_invalid", "host entry must be an object")
+                    })?;
+                    entry.extend(fields.clone());
+                }
+            }
+            document::validate(&document.raw)?;
+            (true, None)
+        }
     };
     let operator = std::env::var("USER").unwrap_or_default();
     let resolved = document.resolved(None, &operator, paths.home())?;
@@ -199,6 +280,7 @@ fn prepare(paths: &Paths, action: &Action, now: u64) -> Result<Prepared, ErrorRe
         return Err(document::error("host_not_found", "unknown push host"));
     }
     let mut hosts = Vec::new();
+    let mut host_bytes = 0usize;
     for (id, _) in resolved["hosts"]
         .as_object()
         .into_iter()
@@ -211,8 +293,7 @@ fn prepare(paths: &Paths, action: &Action, now: u64) -> Result<Prepared, ErrorRe
         }
         let host_document = document.host_document(id, now, &operator, paths.home())?;
         if local {
-            let previous = document::read(&paths.home().join("host.json"))?;
-            let old_mode = previous["host"]["permissions"]["mode"]
+            let old_mode = applied["hosts"][id]["permissions"]["mode"]
                 .as_str()
                 .unwrap_or("ask");
             let new_mode = host_document["host"]["permissions"]["mode"]
@@ -232,11 +313,19 @@ fn prepare(paths: &Paths, action: &Action, now: u64) -> Result<Prepared, ErrorRe
         } else {
             "absent".into()
         };
+        let serialized = serde_json::to_string_pretty(&host_document)
+            .map_err(|error| document::error("internal", error.to_string()))?;
+        host_bytes = host_bytes.saturating_add(serialized.len());
+        if host_bytes > 4 * 1024 * 1024 {
+            return Err(document::error(
+                "store_busy",
+                "host publication exceeds the writer batch budget",
+            ));
+        }
         hosts.push((
             id.clone(),
             previous,
-            serde_json::to_string_pretty(&host_document)
-                .map_err(|e| document::error("internal", e.to_string()))?,
+            serialized,
             host_document["digest"].as_str().unwrap_or_default().into(),
             local,
         ));
@@ -265,7 +354,6 @@ fn prepare(paths: &Paths, action: &Action, now: u64) -> Result<Prepared, ErrorRe
         content,
         write_config,
         hosts,
-        result,
     })
 }
 
@@ -282,11 +370,27 @@ pub(crate) fn apply(
         Action::Edit(edit) if edit.value.is_some() => "config set",
         Action::Edit(_) => "config unset",
         Action::Push { .. } => "config push",
+        Action::Host { action, .. } => match action {
+            HostAction::Add => "host add",
+            HostAction::Set => "host set",
+            HostAction::Remove { .. } => "host rm",
+        },
     };
     let payload_hash = hash(payload.as_bytes());
     let existing: Option<(String,String,String,Option<String>)> = connection.query_row("SELECT id,principal_key,payload_hash,result FROM operations WHERE generation=?1 AND request_key=?2", params![request.generation,request.key.random], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?))).optional()?;
     let prepared = if existing.is_none() {
-        match prepare(paths, &request.action, now) {
+        let applied: Option<String> = connection
+            .query_row(
+                "SELECT content FROM config_saved WHERE singleton=1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let applied: Value = applied
+            .map(|content| serde_json::from_str(&content))
+            .transpose()?
+            .unwrap_or(Value::Null);
+        match prepare(paths, &request.action, now, &applied) {
             Ok(prepared) => Some(prepared),
             Err(error) => return Ok(Err(error)),
         }
@@ -316,7 +420,8 @@ pub(crate) fn apply(
             return Err(storage::Error::IdempotencyConflict("payload_or_principal"));
         }
         if let Some(result) = result {
-            return Ok(serde_json::from_str(&result)?);
+            let receipt: Value = serde_json::from_str(&result)?;
+            return Ok(serde_json::from_value(receipt["result"].clone())?);
         }
         if request.dry_run {
             return Ok(Ok(json!({"dry_run":true,"pending":true})));
@@ -371,7 +476,7 @@ pub(crate) fn apply(
             )?;
             transaction.execute("INSERT INTO config_host_push(host,digest,stale) VALUES(?1,?2,1) ON CONFLICT(host) DO UPDATE SET digest=excluded.digest,stale=1", params![id,digest])?;
         }
-        transaction.execute("INSERT INTO events(transaction_id,kind,entity_id,revision,visibility,payload,created_at) VALUES(?1,'config.publication_intent',?1,1,'public',?2,?3)", params![operation,serde_json::to_string(&prepared.result)?,db(now)?])?;
+        transaction.execute("INSERT INTO events(transaction_id,kind,entity_id,revision,visibility,payload,created_at) VALUES(?1,'config.publication_intent',?1,1,'public',?2,?3)", params![operation,"{}",db(now)?])?;
         operation
     };
     transaction.commit()?;
@@ -382,6 +487,10 @@ pub(crate) fn apply(
     }
     if write_config {
         publish(paths, owner, &operation, &before, &content)?;
+    }
+    #[cfg(test)]
+    if request.cutpoint == Some(Cutpoint::ConfigPublished) {
+        return Err(storage::Error::Closed);
     }
     let hosts = connection.prepare("SELECT host,before_hash,content,digest,local FROM config_host_publications WHERE operation=?1 ORDER BY host")?.query_map([&operation], |row| Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,String>(2)?,row.get::<_,String>(3)?,row.get::<_,bool>(4)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
     for (_, before, content, _, local) in &hosts {
@@ -412,6 +521,7 @@ pub(crate) fn apply(
     let mut data = match &request.action {
         Action::Edit(edit) => json!({"key":edit.key,"value":edit.value}),
         Action::Push { .. } => json!({}),
+        Action::Host { id, .. } => json!({"id":id}),
     };
     data["revision"] = json!(revision);
     data["pushed"] = json!(pushed);
@@ -434,6 +544,14 @@ pub(crate) fn apply(
             )?;
         }
     }
+    if let Action::Host {
+        action: HostAction::Remove { .. },
+        id,
+        ..
+    } = &request.action
+    {
+        transaction.execute("DELETE FROM config_host_push WHERE host=?1", [id])?;
+    }
     transaction.execute("INSERT INTO config_saved VALUES(1,?1,?2,?3) ON CONFLICT(singleton) DO UPDATE SET revision=excluded.revision,content=excluded.content,digest=excluded.digest", params![db(revision)?,content,hash(content.as_bytes())])?;
     transaction.execute(
         "UPDATE config_publications SET phase='applied',content='' WHERE operation=?1",
@@ -443,10 +561,42 @@ pub(crate) fn apply(
         "UPDATE config_host_publications SET content='' WHERE operation=?1",
         [&operation],
     )?;
-    transaction.execute("UPDATE operations SET phase='succeeded',outcome='succeeded',revision=2,result=?2,updated_at=?3 WHERE id=?1", params![operation,serde_json::to_string(&result)?,db(now)?])?;
+    transaction.execute("UPDATE operations SET phase='succeeded',outcome='succeeded',revision=2,result=?2,updated_at=?3 WHERE id=?1", params![operation,serde_json::to_string(&json!({"command":command,"result":result}))?,db(now)?])?;
     transaction.execute("INSERT INTO events(transaction_id,kind,entity_id,revision,visibility,payload,created_at) VALUES(?1,'config.saved','config',?2,'public','{}',?3)", params![operation,db(revision)?,db(now)?])?;
     transaction.commit()?;
     Ok(result)
+}
+
+pub(crate) fn recover(
+    connection: &mut Connection,
+    paths: &Paths,
+    owner: &OwnerLock,
+    now: u64,
+) -> storage::Result<()> {
+    let rows = connection.prepare("SELECT o.generation,o.request_key,o.issued_at,o.principal_key,o.policy_revision,o.payload FROM operations o JOIN config_publications p ON p.operation=o.id WHERE p.phase='intent' ORDER BY o.created_at,o.id LIMIT 2")?
+        .query_map([], |row| Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?,unsigned(row,2)?,row.get::<_,String>(3)?,unsigned(row,4)?,row.get::<_,String>(5)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (generation, random, issued_at, principal_key, policy_revision, payload) in rows {
+        let request = Request {
+            authorization: Authorization {
+                principal_key,
+                asker_key: "recovery".into(),
+                policy_revision,
+                inspect: crate::operations::InspectionScope::External,
+            },
+            generation,
+            key: RequestKey { random, issued_at },
+            action: serde_json::from_str(&payload)?,
+            dry_run: false,
+            #[cfg(test)]
+            cutpoint: None,
+        };
+        match apply(connection, paths, owner, request, now) {
+            Ok(_) | Err(storage::Error::RevisionChanged) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

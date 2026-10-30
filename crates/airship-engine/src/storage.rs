@@ -951,6 +951,7 @@ impl Database {
         }
         transaction.commit()?;
         paths.prepare_database()?;
+        crate::config::write::recover(&mut connection, &paths, &owner, clock.now())?;
         let readers = vec![Reader::open(&paths)?, Reader::open(&paths)?];
         let watchdog = Watchdog::new(
             readers

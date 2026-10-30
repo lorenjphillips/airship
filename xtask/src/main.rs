@@ -48,6 +48,7 @@ fn run(args: &[String]) -> std::io::Result<()> {
     }
     match args.first().map(String::as_str) {
         Some("test-config") if args.len() == 1 => config::run_suite(),
+        Some("test-config-mutations") if args.len() == 1 => config::run_mutations_suite(),
         Some("config-scenario") => config::scenario(&args[1..]),
         Some("contract") => {
             contract::run(&args[1..])?;

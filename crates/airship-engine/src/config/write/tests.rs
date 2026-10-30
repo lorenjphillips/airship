@@ -179,8 +179,12 @@ fn publication_reconciles_receipt_and_preserves_intervening_edit() -> TestResult
 }
 
 #[test]
-fn explicit_retry_reconciles_both_crash_boundaries() -> TestResult {
-    for cutpoint in [Cutpoint::Intent, Cutpoint::Published] {
+fn startup_reconciles_both_crash_boundaries_without_duplicate_revision() -> TestResult {
+    for cutpoint in [
+        Cutpoint::Intent,
+        Cutpoint::ConfigPublished,
+        Cutpoint::Published,
+    ] {
         let fixture = Fixture::new()?;
         let writer = fixture.writer()?;
         let mut request = fixture.request(&writer, Some(json!("fixture")))?;
@@ -192,19 +196,18 @@ fn explicit_retry_reconciles_both_crash_boundaries() -> TestResult {
         ));
         assert_eq!(
             fixture.paths.home().join("config.json").exists(),
-            cutpoint == Cutpoint::Published
+            cutpoint != Cutpoint::Intent
         );
         drop(writer);
         let writer = fixture.writer()?;
-        assert!(matches!(
-            writer.submit_blocking(DbRequest::ConfigWrite(
-                fixture.request(&writer, Some(json!("new")))?
-            )),
-            Err(storage::Error::StoreBusy)
-        ));
+        assert!(fixture.paths.home().join("host.json").exists());
         let mut retry = fixture.request(&writer, Some(json!("fixture")))?;
         retry.key = key;
         assert_eq!(apply(&writer, retry)?["revision"], 1);
+        assert_eq!(
+            apply(&writer, fixture.request(&writer, Some(json!("new")))?)?["revision"],
+            2
+        );
     }
     Ok(())
 }
@@ -282,5 +285,104 @@ fn remote_targets_are_durably_stale_and_partial_replays_do_not_republish() -> Te
         )?,
         1
     );
+    Ok(())
+}
+
+#[test]
+fn host_capacity_updates_publish_and_protect_inventory_ownership() -> TestResult {
+    let fixture = Fixture::new()?;
+    let writer = fixture.writer()?;
+    let mut request = fixture.request(&writer, None)?;
+    request.action = Action::Host {
+        action: HostAction::Set,
+        id: "local".into(),
+        fields: serde_json::from_value(json!({"slots":7,"tags":["fixture"]}))?,
+    };
+    let DbReply::ConfigWritten(Err(error)) =
+        writer.submit_blocking(DbRequest::ConfigWrite(request))?
+    else {
+        return Err("empty inventory must refuse unknown host".into());
+    };
+    assert_eq!(error.code, "host_not_found");
+    fs::write(
+        fixture.paths.home().join("config.json"),
+        "{\"hosts\":{\"local\":{}}}",
+    )?;
+    let mut request = fixture.request(&writer, None)?;
+    request.action = Action::Host {
+        action: HostAction::Set,
+        id: "local".into(),
+        fields: serde_json::from_value(json!({"slots":7,"tags":["fixture"]}))?,
+    };
+    apply(&writer, request)?;
+    assert_eq!(
+        document::read(&fixture.paths.home().join("host.json")).map_err(|e| e.message)?["host"]["slots"],
+        7
+    );
+    for (action, id, fields, code) in [
+        (
+            HostAction::Add,
+            "local",
+            json!({"ssh":"fixture"}),
+            "invalid_value",
+        ),
+        (
+            HostAction::Set,
+            "local",
+            json!({"permissions":{"mode":"unattended"}}),
+            "unknown_key",
+        ),
+        (
+            HostAction::Set,
+            "local",
+            json!({"slots":-1}),
+            "config_invalid",
+        ),
+    ] {
+        let before = fs::read(fixture.paths.home().join("config.json"))?;
+        let mut request = fixture.request(&writer, None)?;
+        request.action = Action::Host {
+            action,
+            id: id.into(),
+            fields: serde_json::from_value(fields)?,
+        };
+        let DbReply::ConfigWritten(Err(error)) =
+            writer.submit_blocking(DbRequest::ConfigWrite(request))?
+        else {
+            return Err("expected host refusal".into());
+        };
+        assert_eq!(error.code, code);
+        assert_eq!(fs::read(fixture.paths.home().join("config.json"))?, before);
+    }
+    Ok(())
+}
+
+#[test]
+fn recovery_keeps_intervening_config_edits_and_pending_intent() -> TestResult {
+    let fixture = Fixture::new()?;
+    let writer = fixture.writer()?;
+    let mut request = fixture.request(&writer, Some(json!("fixture")))?;
+    request.cutpoint = Some(Cutpoint::Intent);
+    assert!(
+        writer
+            .submit_blocking(DbRequest::ConfigWrite(request))
+            .is_err()
+    );
+    drop(writer);
+    fs::write(
+        fixture.paths.home().join("config.json"),
+        "{\"operator\":\"edited\"}",
+    )?;
+    let writer = fixture.writer()?;
+    assert_eq!(
+        fs::read_to_string(fixture.paths.home().join("config.json"))?,
+        "{\"operator\":\"edited\"}"
+    );
+    assert!(matches!(
+        writer.submit_blocking(DbRequest::ConfigWrite(
+            fixture.request(&writer, Some(json!("new")))?
+        )),
+        Err(storage::Error::StoreBusy)
+    ));
     Ok(())
 }

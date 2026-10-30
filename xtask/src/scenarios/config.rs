@@ -17,23 +17,35 @@ fn require(value: bool, message: &str) -> io::Result<()> {
 }
 
 pub fn run_suite() -> io::Result<()> {
+    run_suite_mode(false)
+}
+
+pub fn run_mutations_suite() -> io::Result<()> {
+    run_suite_mode(true)
+}
+
+fn run_suite_mode(mutations: bool) -> io::Result<()> {
     let executable = std::env::current_exe()?.canonicalize()?;
     let binary = executable
         .parent()
         .ok_or_else(|| io::Error::other("binary directory missing"))?
         .join("airship")
         .canonicalize()?;
-    let python = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-        .map(|path| path.join("python3.12"))
-        .find(|path| path.is_file())
-        .ok_or_else(|| io::Error::other("PENDING: reference interpreter unavailable"))?
-        .canonicalize()?;
-    let fixture = Fixture::new(&[binary.clone(), python.clone()])?;
-    let arguments = [
-        "config-scenario".into(),
-        binary.into_os_string(),
-        python.into_os_string(),
-    ];
+    let (executables, argument) = if mutations {
+        (vec![binary.clone()], "--mutations".into())
+    } else {
+        let python = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+            .map(|path| path.join("python3.12"))
+            .find(|path| path.is_file())
+            .ok_or_else(|| io::Error::other("PENDING: reference interpreter unavailable"))?
+            .canonicalize()?;
+        (
+            vec![binary.clone(), python.clone()],
+            python.into_os_string(),
+        )
+    };
+    let fixture = Fixture::new(&executables)?;
+    let arguments = ["config-scenario".into(), binary.into_os_string(), argument];
     #[cfg(target_os = "macos")]
     let status = {
         let result =
@@ -67,7 +79,14 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
         std::env::var("AIRSHIP_TEST_NO_SERVICES").as_deref() == Ok("1"),
         "service guard missing",
     )?;
-    let config = json!({"self":"box-a","hosts":{"box-a":{},"box-b":{"ssh":"fixture-worker","slots":4,"context":{"claude":{"limit_pct":50}}}},"history":{"keep":12}});
+    let mutations = args[1] == "--mutations";
+    let mut config = json!({"self":"box-a","hosts":{"box-a":{},"box-b":{"ssh":"fixture-worker","slots":4,"context":{"claude":{"limit_pct":50}}}},"history":{"keep":12}});
+    if mutations {
+        config["hosts"]
+            .as_object_mut()
+            .ok_or_else(|| io::Error::other("fixture hosts missing"))?
+            .remove("box-b");
+    }
     let bytes = serde_json::to_vec(&config)?;
     fs::write(home.join("config.json"), &bytes)?;
     let child = Command::new(&args[0])
@@ -91,40 +110,45 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
         )?;
         std::thread::sleep(Duration::from_millis(10));
     }
-    for argv in [
-        vec!["config", "get", "history.keep"],
-        vec!["config", "get"],
-        vec!["config", "get", "history.keep", "--resolved"],
-        vec!["config", "get", "context.claude.limit_pct", "--resolved"],
-        vec![
-            "config",
-            "get",
-            "context.claude.limit_pct",
-            "--resolved",
-            "--host",
-            "box-b",
-        ],
-        vec!["config", "validate"],
-        vec!["host", "ls"],
-    ] {
-        let native = capture(&args[0], &[], &argv)?;
-        let reference = capture(&args[1], &["-m", "airship"], &argv)?;
-        let native: Value = serde_json::from_slice(&native)?;
-        let reference: Value = serde_json::from_slice(&reference)?;
-        require(
-            native == reference,
-            &format!("reference mismatch for {argv:?}: native={native}, reference={reference}"),
-        )?;
-        require(
-            fs::read(home.join("config.json"))? == bytes,
-            "config read modified source",
-        )?;
-        require(
-            !home.join("host.json").exists(),
-            "read published host configuration",
-        )?;
+    if mutations {
+        mutation_cases(&args[0], &home, &bytes)?;
+    } else {
+        for argv in [
+            vec!["config", "get", "history.keep"],
+            vec!["config", "get"],
+            vec!["config", "get", "history.keep", "--resolved"],
+            vec!["config", "get", "context.claude.limit_pct", "--resolved"],
+            vec![
+                "config",
+                "get",
+                "context.claude.limit_pct",
+                "--resolved",
+                "--host",
+                "box-b",
+            ],
+            vec!["config", "validate"],
+            vec!["host", "ls"],
+        ] {
+            let native = capture(&args[0], &[], &argv)?;
+            let reference = capture(&args[1], &["-m", "airship"], &argv)?;
+            let native: Value = serde_json::from_slice(&native)?;
+            let reference: Value = serde_json::from_slice(&reference)?;
+            require(
+                native == reference,
+                &format!("reference mismatch for {argv:?}: native={native}, reference={reference}"),
+            )?;
+            require(
+                fs::read(home.join("config.json"))? == bytes,
+                "config read modified source",
+            )?;
+            require(
+                !home.join("host.json").exists(),
+                "read published host configuration",
+            )?;
+        }
     }
     capture(&args[0], &[], &["service", "stop", "--operator"])?;
+    let deadline = Instant::now() + Duration::from_secs(5);
     while service.child.try_wait()?.is_none() {
         require(
             Instant::now() < deadline,
@@ -162,6 +186,15 @@ impl Drop for ServiceChild {
 }
 
 fn capture(program: &str, prefix: &[&str], arguments: &[&str]) -> io::Result<Vec<u8>> {
+    capture_status(program, prefix, arguments, 0)
+}
+
+fn capture_status(
+    program: &str,
+    prefix: &[&str],
+    arguments: &[&str],
+    status: i32,
+) -> io::Result<Vec<u8>> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .ok_or_else(|| io::Error::other("repository missing"))?;
@@ -177,11 +210,83 @@ fn capture(program: &str, prefix: &[&str], arguments: &[&str]) -> io::Result<Vec
         .stderr(Stdio::piped())
         .output()?;
     require(
-        output.status.success(),
+        output.status.code() == Some(status),
         &format!(
             "config command failed: {}",
             String::from_utf8_lossy(&output.stderr)
         ),
     )?;
     Ok(output.stdout)
+}
+
+fn mutation_cases(binary: &str, home: &Path, before: &[u8]) -> io::Result<()> {
+    let dry: Value = serde_json::from_slice(&capture(
+        binary,
+        &[],
+        &["config", "set", "history.keep", "13", "--dry-run"],
+    )?)?;
+    require(
+        dry["data"]["dry_run"] == true,
+        "config dry run was not identified",
+    )?;
+    require(
+        fs::read(home.join("config.json"))? == before,
+        "config dry run changed config",
+    )?;
+    require(
+        !home.join("host.json").exists(),
+        "config dry run published host settings",
+    )?;
+    capture(binary, &[], &["config", "set", "history.keep", "13"])?;
+    let published: Value = serde_json::from_slice(&fs::read(home.join("host.json"))?)?;
+    require(
+        published["settings"]["history"]["keep"] == 13,
+        "set did not apply local settings",
+    )?;
+    capture(binary, &[], &["config", "unset", "history.keep"])?;
+    let raw: Value = serde_json::from_slice(&fs::read(home.join("config.json"))?)?;
+    require(
+        raw["history"].get("keep").is_none(),
+        "unset retained source key",
+    )?;
+    capture(binary, &[], &["host", "set", "box-a", "--slots", "5"])?;
+    let published: Value = serde_json::from_slice(&fs::read(home.join("host.json"))?)?;
+    require(
+        published["host"]["slots"] == 5,
+        "host set did not publish capacity",
+    )?;
+    let before = fs::read(home.join("config.json"))?;
+    capture_status(
+        binary,
+        &[],
+        &[
+            "config",
+            "set",
+            "hosts.box-a.permissions.mode",
+            "unattended",
+        ],
+        6,
+    )?;
+    require(
+        fs::read(home.join("config.json"))? == before,
+        "protected key changed config",
+    )?;
+    let partial: Value = serde_json::from_slice(&capture_status(
+        binary,
+        &[],
+        &["host", "add", "box-b", "--ssh", "fixture-worker"],
+        8,
+    )?)?;
+    require(
+        partial["error"]["details"]["stale"] == json!(["box-b"]),
+        "host add did not retain stale remote target",
+    )?;
+    capture(binary, &[], &["host", "rm", "box-b", "--force"])?;
+    let raw: Value = serde_json::from_slice(&fs::read(home.join("config.json"))?)?;
+    require(
+        raw["hosts"].get("box-b").is_none(),
+        "forced inventory removal retained worker",
+    )?;
+    capture(binary, &[], &["config", "push", "--host", "box-a"])?;
+    Ok(())
 }

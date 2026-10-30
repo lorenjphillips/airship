@@ -1,6 +1,6 @@
 use super::*;
 use airship_engine::{
-    config::write::{Action, Edit, Request},
+    config::write::{Action, Edit, HostAction, Request},
     operations::{Authorization, RequestKey},
 };
 
@@ -39,6 +39,74 @@ pub async fn dispatch(
             })
         }
         CommandId::ConfigPush => Action::Push { host },
+        CommandId::HostAdd | CommandId::HostSet | CommandId::HostRm => {
+            if invocation.arguments.contains_key("permissions") {
+                external(caller)?;
+                return Err(ErrorRecord::not_implemented(
+                    "audited host permission apply",
+                ));
+            }
+            if flag(invocation, "uninstall") {
+                external(caller)?;
+                return Err(ErrorRecord::not_implemented(
+                    "host uninstall before removal",
+                ));
+            }
+            let mut fields = serde_json::Map::new();
+            for name in [
+                "ssh",
+                "label",
+                "slots",
+                "heavy_slots",
+                "min_free_pct",
+                "min_disk_gb",
+                "tags",
+                "accepts",
+                "evacuate_target",
+                "extra_path",
+            ] {
+                if let Some(value) = invocation
+                    .arguments
+                    .get(name)
+                    .filter(|value| !value.is_null())
+                {
+                    let value = if ["tags", "accepts", "extra_path"].contains(&name) {
+                        json!(
+                            value
+                                .as_str()
+                                .unwrap_or_default()
+                                .split(',')
+                                .filter(|part| !part.is_empty())
+                                .collect::<Vec<_>>()
+                        )
+                    } else if name == "evacuate_target" {
+                        json!(value == "on")
+                    } else if ["slots", "heavy_slots", "min_free_pct", "min_disk_gb"]
+                        .contains(&name)
+                    {
+                        let number = value
+                            .as_i64()
+                            .or_else(|| value.as_str().and_then(|value| value.parse().ok()))
+                            .ok_or_else(|| error("invalid_value", "invalid host capacity"))?;
+                        json!(number)
+                    } else {
+                        value.clone()
+                    };
+                    fields.insert(name.into(), value);
+                }
+            }
+            Action::Host {
+                id: text(invocation, "id").into(),
+                fields,
+                action: match invocation.command {
+                    CommandId::HostAdd => HostAction::Add,
+                    CommandId::HostSet => HostAction::Set,
+                    _ => HostAction::Remove {
+                        force: flag(invocation, "force"),
+                    },
+                },
+            }
+        }
         _ => return Err(error("bad_args", "unknown configuration mutation")),
     };
     let authorization = Authorization::for_caller(caller, false, None)
@@ -54,7 +122,7 @@ pub async fn dispatch(
                 issued_at: key.issued_at,
             },
             action,
-            dry_run: flag(invocation, "dry_run"),
+            dry_run: invocation.options.get("dry_run") == Some(&Value::Bool(true)),
         }))
         .await
         .map_err(storage_error)?;
