@@ -23,6 +23,10 @@ fn binary(prefix: &str) -> io::Result<PathBuf> {
         .parent()
         .ok_or_else(|| io::Error::other("missing target directory"))?
         .join("deps");
+    newest_binary(&directory, prefix)
+}
+
+fn newest_binary(directory: &Path, prefix: &str) -> io::Result<PathBuf> {
     let mut candidates = Vec::new();
     for entry in fs::read_dir(directory)? {
         let path = entry?.path();
@@ -33,16 +37,14 @@ fn binary(prefix: &str) -> io::Result<PathBuf> {
             && path.is_file()
             && path.metadata()?.permissions().mode() & 0o111 != 0
         {
-            candidates.push(path);
+            candidates.push((path.metadata()?.modified()?, path));
         }
     }
-    require(
-        candidates.len() == 1,
-        "build exactly one hook test executable per crate",
-    )?;
+    candidates.sort();
     candidates
         .pop()
-        .ok_or_else(|| io::Error::other("missing hook test executable"))
+        .map(|(_, path)| path)
+        .ok_or_else(|| io::Error::other(format!("build hook test executable matching {prefix}")))
 }
 
 pub(crate) fn run_suite() -> io::Result<()> {
@@ -175,4 +177,51 @@ pub(crate) fn run_suite() -> io::Result<()> {
         "hook fixture root identity changed",
     )?;
     fs::remove_dir_all(root)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn hook_binary_uses_newest_executable_among_retained_builds() -> io::Result<()> {
+        let token = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(io::Error::other)?
+            .as_nanos();
+        let directory =
+            std::env::temp_dir().join(format!("as-hook-binaries-{}-{token}", std::process::id()));
+        fs::create_dir(&directory)?;
+        let result = (|| {
+            require(
+                newest_binary(&directory, "engine-").is_err(),
+                "missing executable accepted",
+            )?;
+            for (name, seconds, executable) in [
+                ("engine-old", 1, true),
+                ("engine-current", 2, true),
+                ("engine-current.d", 3, true),
+                ("engine-object", 4, false),
+                ("other-current", 5, true),
+            ] {
+                let path = directory.join(name);
+                let file = fs::File::create(&path)?;
+                file.set_times(
+                    fs::FileTimes::new().set_modified(UNIX_EPOCH + Duration::from_secs(seconds)),
+                )?;
+                fs::set_permissions(
+                    &path,
+                    fs::Permissions::from_mode(if executable { 0o700 } else { 0o600 }),
+                )?;
+            }
+            assert_eq!(
+                newest_binary(&directory, "engine-")?,
+                directory.join("engine-current")
+            );
+            Ok(())
+        })();
+        fs::remove_dir_all(&directory)?;
+        result
+    }
 }
