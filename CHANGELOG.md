@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Adopt Formation, the three-chevron identity, across Mac and iOS icons, app lockups and
+  GitHub branding. Export matching SVGs, favicons, social previews and a downloadable brand kit
+  from the shared geometry source.
 - Honor the host permission mode when resolving role access: a role's `allow` narrowing now applies
   only to `ask` and `auto` launches, so orchestrators on Full Access hosts are no longer read-only.
   Status and `show` report the applied mode and `permissions.read_only`. Running units keep their

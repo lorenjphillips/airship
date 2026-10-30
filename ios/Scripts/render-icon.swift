@@ -2,7 +2,7 @@ import AppKit
 import CoreGraphics
 import Foundation
 
-// iOS applies its own icon mask. Draw Ink edge to edge, using the canonical Apex paths.
+// iOS applies its own icon mask. Draw Ink edge to edge, using the canonical Formation paths.
 @main
 struct MobileIconRenderer {
     static func main() throws {
@@ -18,7 +18,7 @@ struct MobileIconRenderer {
         let gradient = CGGradient(colorsSpace: space, colors: [top, bottom] as CFArray, locations: [0, 1])!
         context.drawLinearGradient(gradient, start: .zero, end: CGPoint(x: 0, y: size), options: [])
         context.setFillColor(CGColor(red: 245 / 255, green: 245 / 255, blue: 247 / 255, alpha: 1))
-        context.addPath(BrandMark.path(in: CGRect(x: 171, y: 160, width: 682, height: 682)))
+        context.addPath(BrandMark.path(in: CGRect(x: 128, y: 128, width: 768, height: 768)))
         context.fillPath()
         let bitmap = NSBitmapImageRep(cgImage: context.makeImage()!)
         try bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: CommandLine.arguments[1]))

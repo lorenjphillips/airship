@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The Apex mark in app chrome (system.md §4.2): `BrandMarkShape` from `Icon/Mark.swift`, filled with `P.text`.
+/// The Formation mark in app chrome (system.md §4.2): `BrandMarkShape` from `Icon/Mark.swift`, filled with `P.text`.
 /// 24 pt on Setup, where the mark stands alone; the header and About use `BrandLockup`. Nothing else draws the logo.
 struct PanelMarkView: View {
     var size: CGFloat = 16
@@ -35,7 +35,7 @@ struct BrandLockup: View {
     var stacked = false
     var color: Color = P.text
 
-    private var markBounds: CGRect { BrandMark.bounds(.standard) }   // 21.2 × 19 grid units
+    private var markBounds: CGRect { BrandMark.bounds(.standard) }
 
     var body: some View {
         Group {

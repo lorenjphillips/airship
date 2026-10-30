@@ -12,7 +12,7 @@ Native window structure, custom controls from `DesignSystem/`. Keep `NavigationS
 
 Themes live in `DesignSystem/Themes.swift`: ten original MIT palettes define complete app chrome and terminal palettes. Apply changes to the existing Ghostty controller; never recreate a terminal to recolor it. `airship-dark` is neutral near-black and the first-launch default; OS sync is opt-in. `ThemeState` persists the theme and OS-sync pair; the existing Appearance shortcuts remain. Add new controls to `controls-states` and render every theme in both window sizes.
 
-The Apex brand mark lives in `Icon/Mark.swift` and `brand/`. Render icons from `app/` with `swiftc -O -o .build/render-icon Icon/Mark.swift Icon/render.swift && .build/render-icon`. Keep terminal licenses and notices. Use synthetic fixtures only; regenerate them with `python3 Fixtures/generate.py`.
+The Formation brand mark lives in `Icon/Mark.swift` and `brand/`. Render icons from `app/` with `swiftc -O -o .build/render-icon Icon/Mark.swift Icon/render.swift && .build/render-icon`. Keep terminal licenses and notices. Use synthetic fixtures only; regenerate them with `python3 Fixtures/generate.py`.
 
 Checks: `nice -n 10 swift build -j 4`, `swift test` where XCTest is installed. `swift build --build-tests -j 4` reports a missing XCTest module on a command-line-tools-only host. GUI clipboard coverage is opt-in with `AIRSHIP_GUI_TESTS=1 swift test --filter TerminalClipboardTests`; normal tests need no window, real host, tmux server or runtime session.
 

@@ -29,7 +29,7 @@ Inventory of literal SF Symbol references and the complete custom glyph family. 
 
 Custom `Glyph` family: chevronRight, chevronDown, chevronLeft, close, more, search, plus, minus, check, arrowRight, arrowUp, arrowDown, info, refresh, folder, file, sidebar, external, clock. Retain functional affordances; remove decorative palette info glyphs. Toolbar glyphs share a 14 pt visual box and regular weight.
 
-Custom marks: Apex brand geometry (setup/About only); `CheckMark` diagnostic grades (retain); `PermissionMark` mode marks (retain in forms/settings/palette); `StatusGlyph` activity (replace all rings/arcs with a 6 pt dot in a fixed 16 pt column). Sidebar host mode labels have no glyph.
+Custom marks: Formation brand geometry (setup/About only); `CheckMark` diagnostic grades (retain); `PermissionMark` mode marks (retain in forms/settings/palette); `StatusGlyph` activity (replace all rings/arcs with a 6 pt dot in a fixed 16 pt column). Sidebar host mode labels have no glyph.
 
 Additional dynamic SF Symbol references audited (ternary expressions and enum properties):
 
@@ -45,7 +45,7 @@ Additional dynamic SF Symbol references audited (ternary expressions and enum pr
 | `magnifyingglass` | Existing AppKit search cell | Removed; filter is text-only, toolbar search remains functional |
 | Native Show/Hide Sidebar | SidebarCommands / unified toolbar | Retain system command and shortcut; one functional toolbar control |
 
-Custom glyph call sites are the shared `GlyphView` controls, Settings steppers, command palette, Info, diagnostic marks, toast/error close/copy actions, chips with external links, Explorer navigation and the design-system gallery. Each uses the single 19-member `Glyph` enum listed above. The activity legend now uses the same dot family as the sidebar; spinner arcs remain only in explicit loading controls, never unit rows. Apex/wordmark geometry remains limited to setup/About and icon assets.
+Custom glyph call sites are the shared `GlyphView` controls, Settings steppers, command palette, Info, diagnostic marks, toast/error close/copy actions, chips with external links, Explorer navigation and the design-system gallery. Each uses the single 19-member `Glyph` enum listed above. The activity legend now uses the same dot family as the sidebar; spinner arcs remain only in explicit loading controls, never unit rows. Formation/wordmark geometry remains limited to setup/About and icon assets.
 
 ## Native conversation additions
 

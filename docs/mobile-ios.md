@@ -144,7 +144,7 @@ which collapses to a stack in compact widths and presents list/detail columns wh
 allows. There is no device-name detection, pose API, fixed screen geometry or orientation
 lock. Selection and in-memory drafts use host-qualified identities.
 
-The Apex and wordmark source is linked from `app/Icon/Mark.swift`; colours match
+The Formation and wordmark source is linked from `app/Icon/Mark.swift`; colours match
 `docs/design/system.md`. The icon is Ink with a full-bleed background and the system's
 own mask, following Apple's
 [asset-catalog guidance](https://developer.apple.com/documentation/xcode/configuring-your-app-icon).

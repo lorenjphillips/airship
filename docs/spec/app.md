@@ -578,7 +578,7 @@ CLI's recorded `server rehost app` flow after the app is copied to Applications.
 
 ### 17.1 Mark
 
-The Apex mark, wordmark, lockups and six app icon variants are specified in
+The Formation mark, wordmark, lockups and six app icon variants are specified in
 [the binding design system](../design/system.md#4-brand). Geometry lives in
 `app/Icon/Mark.swift`; compile it together with `app/Icon/render.swift` to generate
 `app/Resources/Airship.icns`, `app/Resources/AppIcons/` and the matching assets in `brand/`.
@@ -703,7 +703,7 @@ The predecessor's sources (`app/Sources/<P>`, written with the `<P>` placeholder
 | Tests/…/TerminalClipboardTests.swift | keep | Tests/AirshipTests/ | Plus the pure tests (§18). |
 | Package.swift | keep | Package.swift | Rename to Airship. Same Ghostty pin. |
 | build.sh | rewrite | build.sh | §16. |
-| Icon/*, Resources/*.icns | cut | Icon/Mark.swift, Icon/render.swift, Resources/Airship.icns, Resources/AppIcons/ | Apex mark and alternate icons; design system §4. |
+| Icon/*, Resources/*.icns | cut | Icon/Mark.swift, Icon/render.swift, Resources/Airship.icns, Resources/AppIcons/ | Formation mark and alternate icons; design system §4. |
 | Fixtures/*.json | cut | Fixtures/ | Regenerated synthetic fixtures (§18). |
 | AGENTS.md, CLAUDE.md | rewrite | app/AGENTS.md, app/CLAUDE.md (`@AGENTS.md`) | Describe this spec's files, design language, notification policy, build and dev aids. |
 

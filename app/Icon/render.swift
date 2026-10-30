@@ -1,4 +1,4 @@
-// Renders the app icon and the alternate icons from the Apex mark (docs/design/system.md §4.3–4.4).
+// Renders the app icon and the alternate icons from the Formation mark (docs/design/system.md §4.3–4.4).
 // Run from app/:
 //   swiftc -O -o .build/render-icon Icon/Mark.swift Icon/render.swift && .build/render-icon
 // Writes Resources/Airship.icns and Icon/icon-1024.png (the default tile, "Ink") and, for every variant in
@@ -26,38 +26,28 @@ extension Tile.Mark {
     var colour: UInt32 { switch self { case .fill(let c), .outline(let c): return c } }
 }
 
-/// The 16 and 32 px reps are drawn pixel by pixel rather than from the scaled geometry (docs/design/system.md §4.1):
-/// a row is `(width, notch)` centred on the axis, `nil` is the lifted cut, and a notch of 0 is a solid row. The
-/// apex is a true triangle (1 → 3 → 5 px), the cut is one or two whole pixels, the legs stay 2 or 3 px and the
-/// notch opens from the crossbar, so the mark reads as an A rather than a tent with a dash above it.
+/// Whole-pixel triads preserve three identical modules in tiny Dock/Finder reps.
 struct PixelMark {
-    let width: Int
-    let rows: [(width: Int, notch: Int)?]
-    let origin: (x: Int, y: Int)   // top-left pixel of the mark on the icon canvas (y down)
-    var height: Int { rows.count }
-
-    /// 16 px: a 12 px tile at (2, 2); the mark is 9 × 9 at (3, 3), one row of air above and two below.
-    static let px16 = PixelMark(width: 9, rows: [(1, 0), (3, 0), nil, (5, 0), (5, 1), (7, 3), (7, 3), (9, 5), (9, 5)], origin: (3, 3))
-    /// 32 px: a 26 px tile at (3, 3); the mark is 21 × 18 at (5, 6), the cut two rows, the legs three px wide.
-    static let px32 = PixelMark(width: 21, rows: [(1, 0), (3, 0), (3, 0), (5, 0), nil, nil, (9, 0), (9, 0), (11, 3), (11, 5), (13, 7), (13, 7), (15, 9), (17, 11), (17, 11), (19, 13), (19, 13), (21, 15)], origin: (5, 6))
-
+    let rows: [(width: Int, notch: Int)]
+    let moduleWidth: Int
+    let origins: [(x: Int, y: Int)]
+    static let px16 = PixelMark(rows: [(2, 0), (4, 0), (4, 2)], moduleWidth: 4,
+                               origins: [(6, 4), (3, 8), (9, 8)])
+    static let px32 = PixelMark(rows: [(2, 0), (4, 0), (6, 0), (8, 0), (8, 2), (8, 4), (8, 6)], moduleWidth: 8,
+                               origins: [(12, 6), (6, 16), (18, 16)])
     static func forSize(_ pixels: Int) -> PixelMark? { pixels == 16 ? px16 : pixels == 32 ? px32 : nil }
-
-    /// Fills the mark's pixels in `colour` on a y-up context that is already scaled from `pixels` to 1024 canvas units.
     func draw(in cg: CGContext, pixels: Int, colour: NSColor) {
         let unit = 1024 / CGFloat(pixels)
-        cg.saveGState()
-        cg.setShouldAntialias(false)
-        cg.setFillColor(colour.cgColor)
-        for (i, row) in rows.enumerated() {
-            guard let row else { continue }
-            let y = CGFloat(pixels - 1 - (origin.y + i)) * unit
-            let left = origin.x + (width - row.width) / 2
-            func fill(_ x0: Int, _ count: Int) { cg.fill(CGRect(x: CGFloat(x0) * unit, y: y, width: CGFloat(count) * unit, height: unit)) }
-            if row.notch == 0 { fill(left, row.width) }
-            else {
-                let leg = (row.width - row.notch) / 2
-                fill(left, leg); fill(left + leg + row.notch, leg)
+        cg.saveGState(); cg.setShouldAntialias(false); cg.setFillColor(colour.cgColor)
+        for origin in origins {
+            for (i, row) in rows.enumerated() {
+                let y = CGFloat(pixels - 1 - (origin.y + i)) * unit
+                let left = origin.x + (moduleWidth - row.width) / 2
+                func fill(_ x: Int, _ width: Int) {
+                    cg.fill(CGRect(x: CGFloat(x) * unit, y: y, width: CGFloat(width) * unit, height: unit))
+                }
+                if row.notch == 0 { fill(left, row.width) }
+                else { let leg = (row.width - row.notch) / 2; fill(left, leg); fill(left + leg + row.notch, leg) }
             }
         }
         cg.restoreGState()
@@ -158,7 +148,7 @@ func render(_ tile: Tile, pixels: Int) -> NSBitmapImageRep {
     }
     cg.restoreGState()
 
-    // The mark: bottom width 590 px (1 unit = 27.8 px) with a 12 px optical lift. The 16 and 32 px reps are
+    // The mark: 590 px overall width, centered on its visual axis. The 16 and 32 px reps are
     // hand-set pixel grids (`PixelMark`); every other size draws the geometry table.
     if let grid = PixelMark.forSize(pixels) {
         grid.draw(in: cg, pixels: pixels, colour: color(tile.mark.smallSize.colour))
@@ -166,8 +156,8 @@ func render(_ tile: Tile, pixels: Int) -> NSBitmapImageRep {
         return rep
     }
     let variant: BrandMark.Variant = small ? .tiny : .standard
-    let unit: CGFloat = small ? 30 : 27.8
-    let box = CGRect(x: 512 - 12 * unit, y: 512 - 12 * unit + (small ? 8 : 12), width: 24 * unit, height: 24 * unit)
+    let unit: CGFloat = 590 / BrandMark.bounds(variant).width
+    let box = CGRect(x: 512 - 12 * unit, y: 512 - 12 * unit, width: 24 * unit, height: 24 * unit)
     switch small ? tile.mark.smallSize : tile.mark {
     case .fill(let c):
         let path = BrandMark.path(in: box, variant: variant, flipped: true)
@@ -179,7 +169,7 @@ func render(_ tile: Tile, pixels: Int) -> NSBitmapImageRep {
         }
         cg.addPath(path); cg.setFillColor(color(c).cgColor); cg.fillPath()
     case .outline(let c):
-        cg.addPath(BrandMark.outline(in: box, lineWidth: 1.5, variant: variant, flipped: true))   // 1.5 units ≈ 42 px
+        cg.addPath(BrandMark.outline(in: box, lineWidth: 0.65, variant: variant, flipped: true))   // Keep the three outlined modules separate.
         cg.setFillColor(color(c).cgColor); cg.fillPath()
     }
     NSGraphicsContext.restoreGraphicsState()

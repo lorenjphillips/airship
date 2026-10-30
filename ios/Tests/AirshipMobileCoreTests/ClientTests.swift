@@ -136,7 +136,7 @@ final class ClientTests {
 
     func testUnknownWriteOutcomeDoesNotRetry() async throws {
         let unit = try UnitReference(host: "workshop", unit: "planner")
-        for handler: @Sendable (URLRequest) async throws -> HTTPResult in [
+        let handlers: [@Sendable (URLRequest) async throws -> HTTPResult] = [
             { _ in throw URLError(.networkConnectionLost) },
             { reply($0, schema: "airship/v2") },
             { reply($0, command: "stop") },
@@ -146,7 +146,8 @@ final class ClientTests {
             { reply($0, ok: false, error: #"{"kind":"not_ready","code":"not_submitted"}"#) },
             { reply($0, ok: false, error: #"{"kind":"future_error","code":"new_code"}"#) },
             { HTTPResult(data: Data("Bad gateway".utf8), response: HTTPURLResponse(url: $0.url!, statusCode: 502, httpVersion: nil, headerFields: nil)!) },
-        ] {
+        ]
+        for handler in handlers {
             let transport = RecordingTransport(handler)
             do { _ = try await client(transport).send(to: unit, text: "hello"); try fail("Expected uncertainty") }
             catch let error as MobileError { try expectTrue(error.isUncertain) }
@@ -156,12 +157,13 @@ final class ClientTests {
     }
 
     func testReadRejectsWrongSchemaOriginAndOversizedResponse() async throws {
-        for handler: @Sendable (URLRequest) async throws -> HTTPResult in [
+        let handlers: [@Sendable (URLRequest) async throws -> HTTPResult] = [
             { reply($0, schema: "airship/v2") },
             { reply($0, command: "decisions ls") },
             { reply($0, url: URL(string: "https://other.example/v1/status")!) },
             { HTTPResult(data: Data(repeating: 32, count: MobileClient.responseLimit + 1), response: HTTPURLResponse(url: $0.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!) },
-        ] {
+        ]
+        for handler in handlers {
             do { _ = try await client(RecordingTransport(handler)).status(); try fail("Expected invalid response") }
             catch let error as MobileError { try expectEqual(error.kind, .invalidResponse) }
         }

@@ -310,35 +310,25 @@ A ⌘Q tap never quits (app.md §13). It shows a borderless, non-activating pane
 
 ## 4. Brand
 
-The dirigible is removed everywhere: `Icon/mark.svg` (deleted), `Icon/render.swift` (rewritten), `Resources/Airship.icns`, the `airplane` symbol in onboarding, `app.md` §17.1. The app never ships a PNG of its own logo. The mark's geometry lives in one table in `Icon/Mark.swift`; the icon renderer compiles it, the app draws it through `BrandMarkShape` (the file is symlinked at `DesignSystem/BrandMark.swift`), and the hand-authored SVGs in `brand/` carry the same paths. Usage rules are in `brand/README.md`.
+The mark is **Formation**: three identical upward chevrons in a triangular formation. It represents independent units working together. The canonical geometry lives in `Icon/Mark.swift`, shared with SwiftUI and iOS. `Icon/export.swift` exports the matching SVG paths and marketing PNGs; `Icon/render.swift` produces the Mac icon family. Run `brand/generate.sh` after changing geometry. Usage rules are in `brand/README.md`.
 
-### 4.1 The mark: Apex
+### 4.1 The mark: Formation
 
-A solid capital A whose apex is lifted clear of the legs by one horizontal cut. It reads as an A, as a peak with something riding just above it ("a little above everything"), and as lift-off. Not a ship, balloon, plane or cloud. One colour; at 16 px it is still three rows (apex, cut, crossbar); distinctive at 1024.
+Each chevron is the same six-point polygon, translated only. On the 24-unit canvas, its width is 8, rise 4 and vertical thickness 3.2. All diagonals are 45 degrees. The upper origin is (8, 2.7); the lower origins are (2.8, 11.70666) and (13.2, 11.70666). The three module centers form an equilateral triangle: horizontal step 5.2, vertical step `5.2 × √3`. The overall bounds are 18.4 × 16.20666 units. The centerline is x = 12; the asymmetric top/bottom canvas padding optically balances the triangular group.
 
-Geometry on a 24-unit grid (origin top-left, y down):
+All six corners have a 0.16-unit fillet. The small variant uses thickness 3.6 and square corners; tiny uses 3.8. Shape, angle, scale and orientation are identical across the three modules. Never move, rotate, stretch or resize one module independently. Clear space is a quarter of the visible mark's height. Use one colour; `text` in chrome, paper on dark and ink on light. Accent is allowed only for a standalone mark.
 
-| Element | Standard | Small (≤ 16 pt / 20 px) |
-|---|---|---|
-| apex point · baseline · half-width at the baseline | (12, 2) · y 21 · 10.6 | same |
-| the cut (the lift) | y 8.2 → 10.4 | y 7.6 → 10.8 |
-| leg width (horizontal) | 5.5 | 6.0 |
-| inner notch apex (where the legs' inner edges meet) | y ≈ 11.9 | y ≈ 12.8 |
-| radii: apex · baseline · notch · cut corners · inner baseline | 1.9 · 1.3 · 0.8 · 0.3 · 0.5 | 1.9 · 1.3 · 1.0 · 0 · 0.5 |
-
-The 16 and 32 px icon reps are not scaled from the table at all (scaling turned the apex into a floating 2 × 2 dash over a chunky inverted U): `Icon/render.swift` sets them pixel by pixel (`PixelMark`). Each row is `(width, notch)` centred on the axis; `nil` is the cut. 16 px: a 12 px tile at (2, 2), the mark 9 × 9 at (3, 3): apex 1 → 3 px, a 1 px cut, a 5 px crossbar, then 2 px legs whose notch opens 1 → 3 → 5 px. 32 px: a 26 px tile at (3, 3), the mark 21 × 18 at (5, 6): apex 1 → 3 → 3 → 5, a 2 px cut, two 9 px crossbar rows, then 3 px legs. The tile snaps to whole pixels and drops its highlight and shadow at these sizes. The `tiny` geometry row (cut y 6.8 → 11.4, legs 7.0 u, notch radius 1.2) stays for any other sub-40 px use. The renderer writes `.build/icon-<id>-{16,32}@8x.png` for every tile to check the grids by eye.
-
-The band between the cut and the notch is the A's crossbar; the cut is the signature and is never closed, tilted or equalised. Bounding box 21.2 × 19 u, centred on x = 12 and lifted 0.5 u above the canvas centre for optical centring. Variants: `standard`, `small`, `outline` (the same shapes stroked at 1.5 u with round joins; Blueprint icon only). Colour: `text` in app chrome; `#F5F5F7` on dark tiles; `#17171B` on light tiles; the accent only when the mark stands alone. Clear space = a quarter of the mark's height on every side. Minimum 12 pt in chrome.
+At 16 and 32 px the Mac icon renderer uses explicit whole-pixel modules. Each size repeats exactly the same module three times. At 16 px the 4 × 3 module rows are `(2,0), (4,0), (4,2)` at origins (6,4), (3,8), (9,8). At 32 px the 8 × 7 rows are `(2,0), (4,0), (6,0), (8,0), (8,2), (8,4), (8,6)` at (12,6), (6,16), (18,16). Each row is `(width, central notch)`. The renderer saves magnified pixel proofs under `.build/`.
 
 ### 4.2 Wordmark
 
-Brand surfaces (site, README, DMG, About, social) use `brand/wordmark.svg`: a hand-drawn geometric monoline "airship" (x-height 10, ascender 14, descender 4, stroke 2.5, flat terminals, single-storey a, square i-dots floating 1.7 u above the x-height so they rhyme with the lifted apex). No font is embedded or required. Lockups: horizontal (mark 16 u tall on the baseline, gap 5.2 u) and stacked (mark 26 u, gap 7 u, centred), both in `brand/`. The wordmark is never set in the accent and never uppercase.
+Brand surfaces (site, README, DMG, About, social) use `brand/wordmark.svg`: a hand-drawn geometric monoline "airship" (x-height 10, ascender 14, descender 4, stroke 2.5, flat terminals, single-storey a, square i-dots floating 1.7 u above the x-height for a consistent geometric rhythm). No font is embedded or required. Lockups: horizontal (mark 16 u tall on the baseline, gap 5.2 u) and stacked (mark 26 u, gap 7 u, centred), both in `brand/`. The wordmark is never set in the accent and never uppercase.
 
 In-app the wordmark is never typeset: `Icon/Mark.swift` carries the wordmark's path data (`BrandWordmark`, verbatim from `brand/wordmark.svg`) beside the mark's geometry, and one component, `BrandLockup`, draws both lockups in `P.text`. The main window carries no wordmark (its title is the selection's name); About shows the stacked lockup with the mark 48 pt tall (26 units, so 1.85 pt per unit); the setup screen shows the mark alone at 24 pt. Nowhere else; no watermarks in empty states.
 
 ### 4.3 App icon: Ink (default)
 
-Apple's 1024 grid: an 824 px tile at (100, 100) with continuous (three-segment Bézier) corners of radius 184, drawn by `Icon/render.swift`. Tile: vertical gradient `#1C1C23` (top) → `#0E0E12` (bottom), a 1 px inner highlight (white 8 %, strongest at the top edge) and, at 128 px and above, a soft shadow under the tile (black 28 %, blur 24, y −10) as the Dock expects. Mark `fill` in `#F5F5F7`, baseline width 590 px (1 u = 27.8 px), centred with a 12 px optical lift, under a soft shadow (black 22 %, blur 14, y −6). No texture, gloss or highlight blob. At 16 and 32 px the pixel grids of §4.1 replace the geometry and shadows and the highlight drop. Sizes 16–1024 (+@2x). Ships as `Resources/Airship.icns`; `CFBundleIconFile` stays `Airship`; `Icon/icon-1024.png` is the marketing export.
+Apple's 1024 grid: an 824 px tile at (100, 100) with continuous (three-segment Bézier) corners of radius 184, drawn by `Icon/render.swift`. Tile: vertical gradient `#1C1C23` (top) → `#0E0E12` (bottom), a 1 px inner highlight (white 8 %, strongest at the top edge) and, at 128 px and above, a soft shadow under the tile (black 28 %, blur 24, y −10) as the Dock expects. Mark `fill` in `#F5F5F7`, overall width 590 px, centred on the 24-unit canvas, under a soft shadow (black 22 %, blur 14, y −6). No texture, gloss or highlight blob. At 16 and 32 px the pixel grids of §4.1 replace the geometry and shadows and the highlight drop. Sizes 16–1024 (+@2x). Ships as `Resources/Airship.icns`; `CFBundleIconFile` stays `Airship`; `Icon/icon-1024.png` is the marketing export.
 
 Regenerate from `app/`: `swiftc -O -o .build/render-icon Icon/Mark.swift Icon/render.swift && .build/render-icon` (also `build.sh --icon`).
 
@@ -353,7 +343,7 @@ Same geometry; only tile and mark change. Rendered ahead of time by `Icon/render
 | `graphite` | Graphite | `#9C9CA5` → `#7A7A83`, inner highlight white 12 % | `#1B1B20` fill (a mid-grey tile with the dark mark, so it stays apart from Ink at 16 and 32 px) |
 | `indigo` | Indigo | `#5563E3` → `#3542B3` | `#FFFFFF` fill |
 | `dusk` | Dusk | vertical `#1B1F3B` (0 %) → `#2B2A4A` (55 %) → `#C86B4A` (100 %) | `#FFF4E8` fill |
-| `blueprint` | Blueprint | `#2440A7` flat with a 64 px grid at white 7 % (2 px lines) | `outline`, 1.5 u (≈ 42 px) stroke, `#FFFFFF`; filled at ≤ 32 px |
+| `blueprint` | Blueprint | `#2440A7` flat with a 64 px grid at white 7 % (2 px lines) | `outline`, 0.65 u (≈ 42 px) stroke, `#FFFFFF`; filled at ≤ 32 px |
 
 Dusk is the only warm colour in the system and appears nowhere else.
 
@@ -724,7 +714,7 @@ Resolutions:
 10. §18: `AIRSHIP_SETUP` replaces `AIRSHIP_FIRSTRUN`; add `AIRSHIP_ICON`, `AIRSHIP_WIDTH`.
 11. §19: `Palette.swift` → `DesignSystem/Tokens.swift`; list the new files; `Onboarding.swift` → `Setup.swift`; `Icon/mark.svg` deleted, `Icon/Mark.swift` added, `Icon/render.swift` compiled with it.
 12. `cli.md`: `airship --version` accepted alongside `version`; `doctor` text output formats values and shows remedies only on non-pass checks. `config.md`: LaunchAgent labels follow the bundle id.
-13. `app/AGENTS.md`: the icon paragraph → the Apex mark, `Icon/Mark.swift` and the `render.swift` command; add the no-stock-control rule and the grep test.
+13. `app/AGENTS.md`: the icon paragraph → the Formation mark, `Icon/Mark.swift` and the `render.swift` command; add the no-stock-control rule and the grep test.
 
 ## 12. Beta shell and guided tour
 

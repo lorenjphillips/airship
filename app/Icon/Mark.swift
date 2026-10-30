@@ -1,7 +1,7 @@
-// The airship mark, "Apex": a solid capital A whose apex is lifted clear of the legs (brand/README.md,
+// The airship mark, "Formation": three identical chevrons in a balanced triad (brand/README.md,
 // docs/design/system.md §4). One geometry table drives everything that draws it: the icon renderer
 // (`Icon/render.swift`, compiled together with this file), the app header and About screen (this file is
-// symlinked into `Sources/Airship/DesignSystem/BrandMark.swift`), and the hand-authored SVGs under `brand/`.
+// symlinked into `Sources/Airship/DesignSystem/BrandMark.swift`), and the generated SVGs under `brand/` (Icon/export.swift).
 // Coordinates are a 24-unit grid, origin top-left, y down. Never redraw the mark from a PNG.
 import CoreGraphics
 import Foundation
@@ -10,54 +10,50 @@ import SwiftUI
 #endif
 
 enum BrandMark {
-    /// The variants of the mark. `standard` is the brand mark; `small` widens the gap and the legs so three
-    /// pixel rows (apex, gap, crossbar) survive at 16 pt in chrome; `tiny` is for the 16 and 32 px icon reps,
-    /// where the mark is under 11 px tall: the cut is at least two device pixels and the legs three.
+    /// One geometry, with stronger small-size strokes and no tiny corner fillets.
     enum Variant { case standard, small, tiny }
 
-    /// The geometry table. Values are grid units on a 24 × 24 canvas.
+    /// Formation: three identical 45-degree chevrons whose centers form an equilateral triangle.
+    /// Values are grid units on a 24 × 24 canvas. Every surface exports this same table.
     struct Geometry {
-        let apexX: CGFloat = 12        // axis of symmetry
-        let top: CGFloat = 2           // y of the apex point
-        let base: CGFloat = 21         // y of the baseline
-        let halfWidth: CGFloat = 10.6  // half the width at the baseline
-        let gapTop: CGFloat            // the lift: the horizontal cut between apex and legs
-        let gapBottom: CGFloat
-        let legWidth: CGFloat          // horizontal thickness of each leg
-        let rApex: CGFloat = 1.9       // corner radii
-        let rBase: CGFloat = 1.3
-        let rNotch: CGFloat
-        let rCut: CGFloat              // the four corners that meet the cut
-        let rInnerBase: CGFloat = 0.5
-        static let standard = Geometry(gapTop: 8.2, gapBottom: 10.4, legWidth: 5.5, rNotch: 0.8, rCut: 0.3)
-        static let small = Geometry(gapTop: 7.6, gapBottom: 10.8, legWidth: 6.0, rNotch: 1.0, rCut: 0)
-        static let tiny = Geometry(gapTop: 6.8, gapBottom: 11.4, legWidth: 7.0, rNotch: 1.2, rCut: 0)
+        let moduleWidth: CGFloat = 8
+        let rise: CGFloat = 4
+        let thickness: CGFloat
+        let horizontalStep: CGFloat = 5.2
+        let top: CGFloat = 2.7
+        let radius: CGFloat
+        var rowDrop: CGFloat { horizontalStep * sqrt(3) }
+        var origins: [CGPoint] {
+            [CGPoint(x: 8, y: top),
+             CGPoint(x: 8 - horizontalStep, y: top + rowDrop),
+             CGPoint(x: 8 + horizontalStep, y: top + rowDrop)]
+        }
+        static let standard = Geometry(thickness: 3.2, radius: 0.16)
+        static let small = Geometry(thickness: 3.6, radius: 0)
+        static let tiny = Geometry(thickness: 3.8, radius: 0)
     }
 
     static func geometry(_ v: Variant) -> Geometry {
         switch v { case .standard: return .standard; case .small: return .small; case .tiny: return .tiny }
     }
 
-    /// The mark's bounding box on the 24-grid (the gap is inside it).
     static func bounds(_ v: Variant = .standard) -> CGRect {
         let g = geometry(v)
-        return CGRect(x: g.apexX - g.halfWidth, y: g.top, width: 2 * g.halfWidth, height: g.base - g.top)
+        return CGRect(x: 8 - g.horizontalStep, y: g.top,
+                      width: g.moduleWidth + 2 * g.horizontalStep,
+                      height: g.rowDrop + g.rise + g.thickness)
     }
 
-    /// Both pieces (apex, then legs with the crossbar) as grid-unit polygons with per-vertex fillet radii.
+    /// Leader, lower-left, lower-right. Translation is the only difference between modules.
     static func polygons(_ v: Variant = .standard) -> [(points: [CGPoint], radii: [CGFloat])] {
         let g = geometry(v)
-        let k = g.halfWidth / (g.base - g.top)          // horizontal run per unit of drop
-        func hw(_ y: CGFloat) -> CGFloat { (y - g.top) * k }
-        let notchY = g.top + g.legWidth / k            // where the inner edges of the legs meet
-        let apex: [CGPoint] = [CGPoint(x: g.apexX, y: g.top), CGPoint(x: g.apexX + hw(g.gapTop), y: g.gapTop), CGPoint(x: g.apexX - hw(g.gapTop), y: g.gapTop)]
-        let body: [CGPoint] = [
-            CGPoint(x: g.apexX - hw(g.gapBottom), y: g.gapBottom), CGPoint(x: g.apexX + hw(g.gapBottom), y: g.gapBottom),
-            CGPoint(x: g.apexX + g.halfWidth, y: g.base), CGPoint(x: g.apexX + g.halfWidth - g.legWidth, y: g.base),
-            CGPoint(x: g.apexX, y: notchY),
-            CGPoint(x: g.apexX - g.halfWidth + g.legWidth, y: g.base), CGPoint(x: g.apexX - g.halfWidth, y: g.base),
-        ]
-        return [(apex, [g.rApex, g.rCut, g.rCut]), (body, [g.rCut, g.rCut, g.rBase, g.rInnerBase, g.rNotch, g.rInnerBase, g.rBase])]
+        let module = [CGPoint(x: 0, y: g.rise), CGPoint(x: g.moduleWidth / 2, y: 0),
+                      CGPoint(x: g.moduleWidth, y: g.rise), CGPoint(x: g.moduleWidth, y: g.rise + g.thickness),
+                      CGPoint(x: g.moduleWidth / 2, y: g.thickness), CGPoint(x: 0, y: g.rise + g.thickness)]
+        return g.origins.map { origin in
+            (module.map { CGPoint(x: $0.x + origin.x, y: $0.y + origin.y) },
+             Array(repeating: g.radius, count: module.count))
+        }
     }
 
     /// The mark as one path, scaled so the 24-unit grid fills `rect` (y down, as in SwiftUI and SVG).
@@ -180,7 +176,7 @@ enum BrandWordmark {
 
 #if canImport(SwiftUI)
 /// The mark as a SwiftUI `Shape`; fill it with `P.text` in app chrome. Sizes at or under 16 pt use the `small`
-/// variant. `tight` fits the mark's own bounds (21.2 × 19 grid units) to the rect instead of the 24-unit canvas,
+/// variant. `tight` fits the mark's own bounds to the rect instead of the 24-unit canvas,
 /// which the lockups use to place the mark on the wordmark's baseline (system.md §4.2).
 struct BrandMarkShape: Shape {
     var variant: BrandMark.Variant? = nil
