@@ -105,6 +105,7 @@ pub struct TranscriptEvent {
 }
 
 pub trait Runtime: RuntimeRead {
+    fn configure_environment(&self, _: &std::path::Path, _: &mut BTreeMap<String, String>) {}
     fn allocate_session(&self) -> Result<Option<String>, AdapterError> {
         Ok(None)
     }

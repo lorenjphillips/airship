@@ -168,6 +168,13 @@ pub fn initialize(
     };
     let runtimes: BTreeMap<String, Arc<dyn Runtime + Send + Sync>> = BTreeMap::from([
         (
+            "stub".into(),
+            Arc::new(airship_engine::server::tour::Stub {
+                executable: std::env::current_exe()
+                    .map_err(|failure| error("internal", failure.to_string()))?,
+            }) as Arc<dyn Runtime + Send + Sync>,
+        ),
+        (
             "claude".into(),
             Arc::new(adapter.clone()) as Arc<dyn Runtime + Send + Sync>,
         ),
@@ -1113,6 +1120,10 @@ pub async fn dispatch(
                     .and_then(|_| context.runtimes.values().next())
             })
             .ok_or_else(|| error("runtime_not_installed", "runtime adapter is unavailable"))?;
+        runtime.configure_environment(
+            &context.launcher.paths.home().join("units").join(&name),
+            &mut spec.launch.env,
+        );
         let runtime = ConfiguredRuntime {
             runtime: runtime.clone(),
             limits: serde_json::to_value(&spec.inputs)

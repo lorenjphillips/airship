@@ -457,6 +457,31 @@ pub fn execute(
     invocation: Invocation,
 ) -> airship_protocol::public::Envelope {
     let command = invocation.command;
+    if command == CommandId::Tour && invocation.options.get("dry_run") != Some(&Value::Bool(true)) {
+        let result = runtime().and_then(|runtime| {
+            runtime.block_on(async {
+                request(home, invocation.clone()).await?;
+                service::server_cmds::live_tour(home, &config.host, &invocation).await
+            })
+        });
+        return match result {
+            Ok(data) => {
+                airship_protocol::public::Envelope::success(command.wire(), &config.host, data)
+            }
+            Err(failure) => {
+                let retained = failure.details.get("data").cloned();
+                let mut envelope = airship_protocol::public::Envelope::failure(
+                    command.wire(),
+                    &config.host,
+                    failure,
+                );
+                if let Some(data) = retained {
+                    envelope.data = data;
+                }
+                envelope
+            }
+        };
+    }
     if command == CommandId::Transcript
         && invocation.arguments.get("follow") == Some(&Value::Bool(true))
     {

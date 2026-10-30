@@ -13,7 +13,7 @@ mod placement;
 mod repo_cmds;
 mod runners;
 mod runtime_cmds;
-mod server_cmds;
+pub(crate) mod server_cmds;
 pub(crate) mod session_cmds;
 mod sessions;
 mod terminal;

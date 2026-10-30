@@ -1,6 +1,7 @@
 mod files;
 mod hosting;
 pub mod mobile;
+pub mod tour;
 
 use crate::{
     operations::{Authorization, InspectionScope},
