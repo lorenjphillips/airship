@@ -334,6 +334,8 @@ stamp gap. Read `show-environment -t <name> AIRSHIP_LAUNCH` and verify pane_pid/
 the receipt; mirror verified launch ID to @airship_launch for the recoverable pane index.
 Released-launch reconciliation may batch session-environment receipt reads, but every fast-path
 match requires that authoritative receipt as well as pane tags and exact process identity.
+Periodic launch reconciliation queues fairly behind observation work on the lifecycle gate, so
+a continuously dirty observer cannot starve receipt validation or launch-authority revocation.
 Admission collects launch roots, retained descendants and current live runner-step roots in one
 writer request, preserving launch and lifecycle fences without per-unit writer round trips.
 

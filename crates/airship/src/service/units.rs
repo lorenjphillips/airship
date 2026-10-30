@@ -1636,9 +1636,7 @@ pub async fn reconcile(service: &Service) -> Result<(), ErrorRecord> {
         .units
         .as_ref()
         .ok_or_else(|| error("internal", "unit context unavailable"))?;
-    let Ok(guard) = context.gate.try_lock() else {
-        return Ok(());
-    };
+    let guard = context.gate.lock().await;
     units::request(&service.writer, Request::ExpireAccepted)
         .await
         .map_err(unit_error)?;
