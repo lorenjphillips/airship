@@ -50,6 +50,13 @@
   session without a message. The app never defaults into a running lane's worktree.
 - `start` refuses a folder inside a live unit's own worktree, naming that unit;
   `--allow-shared-worktree` overrides it.
+- `doctor --mesh` from the controller no longer reports reachable peers as unreachable: the peer
+  probe uses a single read-only doctor hop.
+- The default build runner creates a missing owner label for its PR, or opens the PR without it and
+  warns, instead of failing a lane whose work is already committed; reruns retry only the PR step.
+- Empty detail pages center their message and actions.
+- Switching a unit to Terminal closes its Chat follower immediately, so stale Chat or dialog reads
+  cannot reappear.
 
 ## 1.0.0
 
