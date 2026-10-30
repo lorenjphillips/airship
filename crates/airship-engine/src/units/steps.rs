@@ -200,14 +200,14 @@ pub(super) fn apply(
                 }
                 step.revision = saved.revision.checked_add(1).ok_or(Error::StoreBusy)?;
             } else {
-                let pending: u64 = transaction.query_row(
-                    "SELECT count(*) FROM runner_steps AS steps WHERE unit=?1 AND unfinished=1 AND revision=(SELECT max(revision) FROM runner_steps WHERE unit=steps.unit AND key=steps.key)",
-                    [&step.unit_id], |row|unsigned(row,0),
-                )?;
-                if pending != 0 {
-                    return Err(Error::RevisionChanged);
-                }
                 step.revision = 1;
+            }
+            let pending: u64 = transaction.query_row(
+                "SELECT count(*) FROM runner_steps AS steps WHERE unit=?1 AND key<>?2 AND unfinished=1 AND revision=(SELECT max(revision) FROM runner_steps WHERE unit=steps.unit AND key=steps.key)",
+                params![step.unit_id,step.key], |row|unsigned(row,0),
+            )?;
+            if pending != 0 {
+                return Err(Error::RevisionChanged);
             }
             append(&transaction, &step, now)?;
             step

@@ -445,7 +445,23 @@ fn session_binding_requires_current_launch_revision_prior_session_and_transition
 #[test]
 fn runner_steps_preserve_session_and_fence_launch_key_and_completion() -> Result<()> {
     use super::super::steps::{self, Step};
-    let mut connection = database()?;
+    use std::os::unix::fs::OpenOptionsExt;
+    let path = std::env::temp_dir().join(format!(
+        "airship-runner-{}.sqlite3",
+        crate::operations::random_hex(16)?
+    ));
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)?;
+    let mut connection = Connection::open(&path)?;
+    connection.execute_batch(storage::SCHEMA)?;
+    connection.execute_batch(SCHEMA)?;
+    connection.execute(
+        "INSERT INTO meta VALUES(1,2,'local','generation',0,0,0,1000,0)",
+        [],
+    )?;
     let mut request = begin_request("runner")?;
     let specification = request.spec.as_mut().ok_or(Error::Closed)?;
     specification.oneshot = true;
@@ -603,5 +619,21 @@ fn runner_steps_preserve_session_and_fence_launch_key_and_completion() -> Result
         |row| unsigned(row, 0),
     )?;
     assert_eq!(events, count);
+    drop(connection);
+    let mut reopened = Connection::open(&path)?;
+    let recovered = steps::apply(
+        &mut reopened,
+        steps::Request::Read {
+            unit: unit.id,
+            key: "agent".into(),
+        },
+        1009,
+    )?
+    .ok_or(Error::Closed)?;
+    assert_eq!(recovered.session_id, rebound.session_id);
+    assert_eq!(recovered.launch_id, rebound.launch_id);
+    assert!(recovered.authority().unfinished);
+    drop(reopened);
+    std::fs::remove_file(path)?;
     Ok(())
 }
