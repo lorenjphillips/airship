@@ -4,7 +4,7 @@ mod search;
 mod usage;
 
 use crate::{paths::Paths, storage};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -82,7 +82,7 @@ pub(crate) fn observe(
         return Ok(());
     };
     connection.execute_batch(SCHEMA)?;
-    seed(connection)?;
+    connection.execute("INSERT OR IGNORE INTO retained_sessions(unit,launch,runtime,session,name,host,cwd,env,started,observed,ended) SELECT id,launch_id,json_extract(spec,'$.runtime'),session_id,name,host,json_extract(spec,'$.cwd'),coalesce(json_extract(spec,'$.launch.env'),'{}'),started,started,closed FROM units WHERE id=?1 AND session_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM retained_session_purges p WHERE p.unit=units.id AND p.launch=units.launch_id)",[&projection.fence.unit])?;
     if let Some(observed) = projection.data["usage"]["observed_at"]
         .as_f64()
         .filter(|observed| observed.is_finite())
@@ -91,7 +91,39 @@ pub(crate) fn observe(
             .as_array()
             .is_some_and(|windows| !windows.is_empty())
         {
-            connection.execute("INSERT INTO retained_usage VALUES(?1,?2,?3,?4) ON CONFLICT(unit,runtime) DO UPDATE SET data=excluded.data,observed=excluded.observed WHERE excluded.observed>=observed AND data<>excluded.data",params![projection.fence.unit,projection.runtime,serde_json::to_string(&projection.data["usage"])?,observed])?;
+            let previous: Option<String> = connection
+                .query_row(
+                    "SELECT data FROM retained_usage WHERE unit=?1 AND runtime=?2",
+                    params![projection.fence.unit, projection.runtime],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let previous: Value = previous
+                .map(|value| serde_json::from_str(&value))
+                .transpose()?
+                .unwrap_or(Value::Null);
+            let mut usage = projection.data["usage"].clone();
+            let mut windows = previous["windows"].as_array().cloned().unwrap_or_default();
+            if let Some(updates) = usage["windows"].as_array() {
+                for update in updates {
+                    if let Some(old) = windows.iter_mut().find(|old| old["id"] == update["id"]) {
+                        if old["observed_at"].as_f64().unwrap_or(0.0)
+                            <= update["observed_at"].as_f64().unwrap_or(0.0)
+                        {
+                            *old = update.clone();
+                        }
+                    } else if windows.len() < 64 {
+                        windows.push(update.clone());
+                    }
+                }
+            }
+            let observed = observed.max(previous["observed_at"].as_f64().unwrap_or(0.0));
+            usage["observed_at"] = serde_json::json!(observed);
+            usage["windows"] = serde_json::json!(windows);
+            if usage["plan"].is_null() {
+                usage["plan"] = previous["plan"].clone();
+            }
+            connection.execute("INSERT INTO retained_usage VALUES(?1,?2,?3,?4) ON CONFLICT(unit,runtime) DO UPDATE SET data=excluded.data,observed=excluded.observed WHERE data<>excluded.data",params![projection.fence.unit,projection.runtime,serde_json::to_string(&usage)?,observed])?;
         }
     }
     let path = projection.data["observation"]["transcript"]

@@ -501,3 +501,30 @@ fn sanitized_quota_windows_survive_a_replaced_unit_launch() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn a_partial_statusline_preserves_each_older_window_timestamp() -> Result<()> {
+    let fixture = Fixture::new()?;
+    fixture.unit("unit", "session")?;
+    let mut projection = crate::observations::Projection {
+        fence: crate::observations::Fence {
+            unit: "unit".into(),
+            launch: "launch-unit".into(),
+            session: Some("session".into()),
+            unit_revision: 1,
+            revision: 0,
+        },
+        runtime: "claude".into(),
+        data: json!({"usage":{"plan":null,"observed_at":1000,"windows":[{"id":"five_hour","used_percent":42,"window_minutes":300,"resets_at":1100,"observed_at":1000}]}}),
+    };
+    observe(&fixture.database, &projection, 1000)?;
+    projection.data = json!({"usage":{"plan":null,"observed_at":1200,"windows":[{"id":"seven_day","used_percent":15,"window_minutes":10080,"resets_at":2000,"observed_at":1200}]}});
+    observe(&fixture.database, &projection, 1200)?;
+    let usage = usage::run(&fixture.database, &fixture.paths, "local", 1200)?;
+    let windows = &usage["hosts"][0]["accounts"][0]["windows"];
+    assert_eq!(windows.as_array().map(Vec::len), Some(2));
+    assert_eq!(windows[0]["observed_at"], 1000.0);
+    assert_eq!(windows[0]["state"], "reset_passed");
+    assert_eq!(windows[1]["state"], "fresh");
+    Ok(())
+}
