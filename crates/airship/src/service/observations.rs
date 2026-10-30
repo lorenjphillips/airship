@@ -233,6 +233,30 @@ fn file_stamp(path: &Path) -> Option<(u64, u64, u64, i64, i64, i64, i64)> {
     ))
 }
 
+fn verify_open_rollout(
+    path: &Path,
+    opened: &[airship_engine::runtimes::OpenFile],
+) -> Result<(), ErrorRecord> {
+    let matching: Vec<_> = opened.iter().filter(|opened| opened.path == path).collect();
+    if matching.is_empty()
+        || matching.iter().any(|entry| {
+            entry.path != matching[0].path
+                || entry.device != matching[0].device
+                || entry.inode != matching[0].inode
+        })
+        || !std::fs::metadata(&matching[0].path).is_ok_and(|metadata| {
+            use std::os::unix::fs::MetadataExt;
+            metadata.dev() == matching[0].device && metadata.ino() == matching[0].inode
+        })
+    {
+        return Err(error(
+            "caller_unverified",
+            "runtime open file evidence changed",
+        ));
+    }
+    Ok(())
+}
+
 fn deferred(unit: &Unit, state: &Value) -> airship_engine::runtimes::ReadTurn {
     let mut observation = serde_json::from_value::<airship_engine::runtimes::Observation>(
         state["observation"].clone(),
@@ -884,22 +908,7 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
         if adapter.requires_open_files()
             && let Some(path) = turn.observation.transcript.as_deref()
         {
-            let matching: Vec<_> = opened
-                .iter()
-                .filter(|opened| opened.path == Path::new(path))
-                .collect();
-            if matching.is_empty()
-                || matching.iter().any(|entry| *entry != matching[0])
-                || !std::fs::metadata(&matching[0].path).is_ok_and(|metadata| {
-                    use std::os::unix::fs::MetadataExt;
-                    metadata.dev() == matching[0].device && metadata.ino() == matching[0].inode
-                })
-            {
-                return Err(error(
-                    "caller_unverified",
-                    "runtime open file evidence changed",
-                ));
-            }
+            verify_open_rollout(Path::new(path), &opened)?;
         }
         if running
             && !processes.iter().all(|process| {
@@ -1329,6 +1338,68 @@ mod tests {
             assert_eq!(turn.observation.activity, "idle");
             assert_eq!(turn.observation.session_id.as_deref(), Some(session));
             assert_eq!(turn.observation.transcript.as_deref(), path.to_str());
+            Ok(())
+        })();
+        std::fs::remove_dir_all(&root)?;
+        result
+    }
+
+    #[test]
+    fn codex_open_rollout_accepts_shared_file_and_rejects_conflicting_identity()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use airship_engine::{
+            host::process::{NativeStartIdentity, ProcessIdentity},
+            runtimes::{OpenFile, codex::session::FileIdentity},
+        };
+        let root = std::env::temp_dir().join(format!(
+            "airship-open-rollout-{}",
+            airship_engine::operations::random_hex(8)?
+        ));
+        std::fs::create_dir(&root)?;
+        let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+            let path = root.join("rollout-time-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.jsonl");
+            std::fs::write(&path, b"synthetic rollout\n")?;
+            let identity = FileIdentity::at(&path)?;
+            let first = OpenFile {
+                process: ProcessIdentity {
+                    pid: 900001,
+                    uid: 501,
+                    boot_id: "fixture-boot".into(),
+                    start: NativeStartIdentity::LinuxTicks(123),
+                },
+                path: path.clone(),
+                device: identity.device,
+                inode: identity.inode,
+            };
+            let second = OpenFile {
+                process: ProcessIdentity {
+                    pid: 900002,
+                    start: NativeStartIdentity::LinuxTicks(456),
+                    ..first.process.clone()
+                },
+                ..first.clone()
+            };
+            verify_open_rollout(&path, &[first.clone(), second.clone()])
+                .map_err(|failure| failure.message)?;
+            assert!(verify_open_rollout(&path, &[]).is_err());
+            for conflicting in [
+                OpenFile {
+                    device: second.device.wrapping_add(1),
+                    ..second.clone()
+                },
+                OpenFile {
+                    inode: second.inode.wrapping_add(1),
+                    ..second.clone()
+                },
+            ] {
+                assert!(verify_open_rollout(&path, &[first.clone(), conflicting]).is_err());
+            }
+            let other = root.join("rollout-time-11111111-2222-3333-4444-555555555555.jsonl");
+            std::fs::write(&other, b"different rollout\n")?;
+            assert!(verify_open_rollout(&other, &[first.clone(), second.clone()]).is_err());
+            std::fs::rename(&path, root.join("previous.jsonl"))?;
+            std::fs::write(&path, b"replaced rollout\n")?;
+            assert!(verify_open_rollout(&path, &[first, second]).is_err());
             Ok(())
         })();
         std::fs::remove_dir_all(&root)?;
