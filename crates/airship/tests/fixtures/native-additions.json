@@ -27,6 +27,22 @@
         "type": "boolean"
       },
       "/$defs/caller/required": "verified"
+    },
+    "status": {
+      "/$defs/unit/properties/wait_reason": {
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "unit": {
+      "/$defs/unit/properties/wait_reason": {
+        "type": [
+          "string",
+          "null"
+        ]
+      }
     }
   }
 }
