@@ -1208,6 +1208,7 @@ async fn transition(
         .await?;
         return Ok(());
     }
+    test_fault(service, &current.binding.id, phase, "before")?;
     let Reply::Attempt { attempt, replay } =
         moves::request(&service.writer, Request::Intent(Box::new(step)))
             .await
@@ -1247,6 +1248,8 @@ async fn resolve_effect(
             Some(failure.message.chars().take(4096).collect::<String>()),
         ),
     };
+    let fault_id = attempt.step.key.move_id.clone();
+    let fault_phase = attempt.step.key.phase;
     moves::request(
         &service.writer,
         Request::Resolve {
@@ -1259,6 +1262,7 @@ async fn resolve_effect(
     )
     .await
     .map_err(failure)?;
+    test_fault(service, &fault_id, fault_phase, "after")?;
     result.map(|_| ())
 }
 
@@ -1976,7 +1980,9 @@ async fn mutate(
                 }
             }
             Err(missing) if missing.code == "move_not_found" => {
+                test_fault(service, &id, moves::Phase::Preflight, "before")?;
                 let (saved, reference, identity, report) = preflight(service, invocation).await?;
+                test_fault(service, &id, moves::Phase::Preflight, "after")?;
                 if invocation.options.get("dry_run") == Some(&Value::Bool(true)) {
                     return Ok((report, None));
                 }
@@ -2056,6 +2062,7 @@ async fn mutate(
                     slots: host["slots"].as_u64().unwrap_or(2),
                     heavy_slots: host["heavy_slots"].as_u64().unwrap_or(1),
                 };
+                test_fault(service, &id, moves::Phase::Reserve, "before")?;
                 moves::request(&service.writer, Request::Create(Box::new(create.clone())))
                     .await
                     .map_err(failure)?;
@@ -2081,6 +2088,7 @@ async fn mutate(
             }
             Err(failure) => return Err(failure),
         }
+        test_fault(service, &id, moves::Phase::Reserve, "after")?;
         drop(guard);
         if flag(invocation, "detach")
             || matches!(caller.principal(),Principal::Unit { unit_id,.. } if view(service,&id).await?.source.as_ref().is_some_and(|source|&source.binding.unit==unit_id))
@@ -3301,4 +3309,87 @@ async fn collect_evacuation(
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+}
+
+fn test_fault(
+    service: &Service,
+    id: &str,
+    phase: moves::Phase,
+    seam: &str,
+) -> Result<(), ErrorRecord> {
+    use std::{fs::OpenOptions, io::Write, os::unix::fs::OpenOptionsExt};
+    if std::env::var("AIRSHIP_TEST").as_deref() != Ok("1")
+        || std::env::var("AIRSHIP_TEST_NO_SERVICES").as_deref() != Ok("1")
+    {
+        return Ok(());
+    }
+    let phase = serde_json::to_value(phase).map_err(|e| error("internal", e.to_string()))?;
+    let phase = phase
+        .as_str()
+        .ok_or_else(|| error("internal", "fault phase encoding"))?;
+    let Ok(spec) = std::env::var("AIRSHIP_MOVE_FAULT") else {
+        return Ok(());
+    };
+    let Some((selected, kind)) = spec.split_once(':') else {
+        return Ok(());
+    };
+    if selected != phase || !kind.ends_with(seam) {
+        return Ok(());
+    }
+    let user_home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .ok_or_else(|| error("internal", "fault fixture home missing"))?;
+    let parent = user_home
+        .parent()
+        .ok_or_else(|| error("internal", "fault fixture root missing"))?;
+    if !parent
+        .file_name()
+        .is_some_and(|name| name.to_string_lossy().starts_with("as-safe-"))
+        || !service.home.starts_with(&user_home)
+    {
+        return Err(error(
+            "operator_only",
+            "move fault injection requires the contained disposable fixture",
+        ));
+    }
+    let path = artifact(service, id, &format!("fault-{phase}-{kind}"))?;
+    moves::session::directory(
+        &service.home,
+        path.parent()
+            .ok_or_else(|| error("internal", "fault marker parent"))?
+            .strip_prefix(&service.home)
+            .map_err(|e| error("internal", e.to_string()))?,
+    )
+    .map_err(adapter_error)?;
+    let mut file = match OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(nix::libc::O_NOFOLLOW)
+        .open(&path)
+    {
+        Ok(file) => file,
+        Err(failure) if failure.kind() == std::io::ErrorKind::AlreadyExists => return Ok(()),
+        Err(failure) => return Err(error("internal", failure.to_string())),
+    };
+    file.write_all(spec.as_bytes())
+        .and_then(|()| file.sync_all())
+        .map_err(|e| error("internal", e.to_string()))?;
+    if kind.starts_with("service_")
+        || kind.starts_with("source_reboot_")
+        || kind.starts_with("destination_reboot_")
+    {
+        nix::sys::signal::kill(nix::unistd::Pid::this(), nix::sys::signal::Signal::SIGKILL)
+            .map_err(|e| error("internal", e.to_string()))?;
+    }
+    Err(error(
+        if kind.starts_with("refuse_") {
+            "preflight_failed"
+        } else if kind.starts_with("fail_") {
+            "partial"
+        } else {
+            "operation_outcome_unknown"
+        },
+        "injected disposable move fault",
+    ))
 }

@@ -58,7 +58,12 @@ pub(super) fn runtime(root: &Path, fake: &Path, arguments: &[String]) -> io::Res
         .exec())
 }
 
-pub(super) fn run(root: &Path, airship: &Path) -> io::Result<()> {
+pub(super) fn run(
+    root: &Path,
+    airship: &Path,
+    daemon: &mut OwnedChild,
+    server: &airship_engine::host::tmux::ManagedServer,
+) -> io::Result<()> {
     let home = PathBuf::from(std::env::var_os("HOME").ok_or_else(|| error("move fixture home"))?)
         .canonicalize()?;
     let source = root.join("move-source");
@@ -176,6 +181,187 @@ pub(super) fn run(root: &Path, airship: &Path) -> io::Result<()> {
         "fake runtime did not resume exact native session",
     )?;
     cli(airship, &["close", "move-smoke"])?;
+    crash_matrix(root, airship, daemon, server)?;
     fs::remove_file(root.join("move-runtime"))?;
+    Ok(())
+}
+
+fn fault_service(executable: &Path, root: &Path, fault: &str) -> io::Result<OwnedChild> {
+    let mut command = Command::new(executable);
+    command
+        .args(["service", "run"])
+        .env("SHELL", "/bin/sh")
+        .env("AIRSHIP_TEST", "1")
+        .env("AIRSHIP_MOVE_FAULT", fault)
+        .env("AIRSHIP_TEST_NO_SERVICES", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(
+            fs::OpenOptions::new()
+                .append(true)
+                .create(true)
+                .open(root.join("move-crashes.stderr"))?,
+        );
+    let child = OwnedChild::spawn(&mut command)?;
+    wait(|| Ok(cli(executable, &["ls"]).ok().map(|_| ())))?;
+    Ok(child)
+}
+
+fn crash_matrix(
+    root: &Path,
+    airship: &Path,
+    daemon: &mut OwnedChild,
+    server: &airship_engine::host::tmux::ManagedServer,
+) -> io::Result<()> {
+    require(
+        std::env::var("AIRSHIP_TEST_NO_SERVICES").as_deref() == Ok("1"),
+        "move crash matrix requires containment service guard",
+    )?;
+    let home =
+        PathBuf::from(std::env::var_os("HOME").ok_or_else(|| error("move crash home missing"))?);
+    let phases = [
+        "preflight",
+        "reserve",
+        "quiesce",
+        "freeze",
+        "snapshot",
+        "transfer",
+        "prepare",
+        "fence",
+        "start",
+        "verify",
+        "go",
+        "release",
+        "finalize",
+    ];
+    for phase in phases {
+        for seam in ["before", "after"] {
+            let name = format!("move-crash-{phase}-{seam}");
+            let source = root.join(&name);
+            fs::create_dir(&source)?;
+            let original = format!("Synthetic move source for {phase}:{seam}\n").into_bytes();
+            fs::write(source.join("work.txt"), &original)?;
+            cli(
+                airship,
+                &[
+                    "start",
+                    &name,
+                    "--runtime",
+                    "claude",
+                    "--resume",
+                    SESSION,
+                    "--idle",
+                    "--cwd",
+                    source.to_str().ok_or_else(|| error("crash source path"))?,
+                ],
+            )?;
+            wait(|| {
+                Ok(cli(airship, &["move", "check", &name, "--to", "local"])
+                    .ok()
+                    .map(|_| ()))
+            })?;
+            cli(airship, &["service", "stop", "--operator"])?;
+            require(
+                daemon.wait(Duration::from_secs(10))?.success(),
+                "fixture service failed to stop before injected crash",
+            )?;
+            *daemon = fault_service(airship, root, &format!("{phase}:service_{seam}"))?;
+            let _ = cli_envelope(airship, &["move", &name, "--to", "local", "--detach"]);
+            require(
+                !daemon.wait(Duration::from_secs(30))?.success(),
+                "injected service crash did not terminate fixture",
+            )?;
+            require(
+                fs::read(source.join("work.txt"))? == original,
+                "service crash modified the source workspace",
+            )?;
+            *daemon = service(airship, root)?;
+            let moves = cli(airship, &["move", "ls", "--recent"])?;
+            let existing = moves["moves"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|record| record["unit"] == name)
+                .and_then(|record| record["id"].as_str())
+                .map(String::from);
+            let id = if let Some(id) = existing {
+                id
+            } else {
+                let data = cli(airship, &["move", &name, "--to", "local", "--detach"])?;
+                data["move_id"]
+                    .as_str()
+                    .ok_or_else(|| error("restarted move ID missing"))?
+                    .into()
+            };
+            let until = Instant::now() + Duration::from_secs(40);
+            loop {
+                let shown = cli(airship, &["move", "show", &id])?;
+                let panes = server.read().panes().map_err(error)?;
+                require(
+                    panes
+                        .iter()
+                        .filter(|pane| pane.unit == name && !pane.dead)
+                        .count()
+                        <= 1,
+                    "G1: injected crash produced two live copies",
+                )?;
+                require(
+                    fs::read(source.join("work.txt"))? == original,
+                    "G2: source changed before release",
+                )?;
+                if shown["dst_record"]["state"] == "committed" {
+                    break;
+                }
+                require(
+                    Instant::now() < until,
+                    &format!("phase crash failed to recover {phase}:{seam}: {shown}"),
+                )?;
+                thread::sleep(Duration::from_millis(100));
+            }
+            let after = cli(airship, &["show", &name])?;
+            require(
+                after["unit"]["session_id"] == SESSION,
+                "crash recovery changed the native session",
+            )?;
+            let destination = after["unit"]["cwd"]
+                .as_str()
+                .or(after["spec"]["cwd"].as_str())
+                .ok_or_else(|| error("crash destination missing"))?;
+            require(
+                fs::read(Path::new(destination).join("work.txt"))? == original,
+                "G3: recovered workspace differs",
+            )?;
+            let slug =
+                airship_engine::runtimes::claude::session::project_key(Path::new(destination))
+                    .ok_or_else(|| error("crash destination slug"))?;
+            let transcript = home
+                .join(".claude/projects")
+                .join(slug)
+                .join(format!("{SESSION}.jsonl"));
+            let bytes = fs::read(&transcript)?;
+            let events: Vec<Value> = bytes
+                .split(|byte| *byte == b'\n')
+                .filter(|line| !line.is_empty())
+                .map(serde_json::from_slice)
+                .collect::<Result<_, _>>()?;
+            require(
+                events
+                    .iter()
+                    .filter(|event| event["type"] == "user")
+                    .count()
+                    == 1,
+                "crash recovery repeated continuation input",
+            )?;
+            let launch = after["unit"]["launch_id"].clone();
+            let resumed = cli(airship, &["move", "resume", &id])?;
+            require(
+                resumed["outcome"] == "moved"
+                    && cli(airship, &["show", &name])?["unit"]["launch_id"] == launch
+                    && fs::read(&transcript)? == bytes,
+                "terminal resume changed the outcome or replayed work",
+            )?;
+            cli(airship, &["close", &name])?;
+        }
+    }
     Ok(())
 }

@@ -379,7 +379,7 @@ exec {} -N "$@"
             .stdin(Stdio::null())
             .stdout(fs::File::create(&stdout)?)
             .stderr(fs::File::create(&stderr)?);
-        let status = OwnedChild::spawn(&mut command)?.wait(Duration::from_secs(300))?;
+        let status = OwnedChild::spawn(&mut command)?.wait(Duration::from_secs(900))?;
         require(
             status.success(),
             &format!(
@@ -398,7 +398,7 @@ exec {} -N "$@"
             airship.into_os_string(),
             tmux.into_os_string(),
         ],
-        Duration::from_secs(300),
+        Duration::from_secs(900),
         "units-passed",
     )?;
     fixture.cleanup()?;
@@ -1205,7 +1205,7 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
     cli(&airship, &["close", "orphan-unit"])?;
     fs::remove_file(root.join("orphan-runtime"))?;
     sessions::run(root, &airship)?;
-    moves::run(root, &airship)?;
+    moves::run(root, &airship, &mut daemon, &server)?;
     let before = fs::read(root.join("runtime-receipt.json"))?;
     let script = airship_home
         .join("units/fixture")

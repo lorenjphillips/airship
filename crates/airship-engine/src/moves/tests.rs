@@ -1258,7 +1258,6 @@ fn source_self_heal_wins_atomically_against_a_late_fence() -> Result<()> {
             step.evidence.clone(),
         )?;
     }
-    let source = record(&connection, Role::Source)?;
     let fence = cutover_step(&connection, 5)?;
     intent(&mut connection, &fence)?;
     let source = record(&connection, Role::Source)?;
@@ -1294,5 +1293,246 @@ fn source_self_heal_wins_atomically_against_a_late_fence() -> Result<()> {
         .is_err()
     );
     assert_eq!(record(&connection, Role::Source)?.state, State::RollingBack);
+    Ok(())
+}
+
+#[test]
+fn thirteen_phase_fault_matrix_preserves_single_live_copy_and_source_bytes() -> TestResult {
+    let root = std::env::temp_dir().canonicalize()?.join(format!(
+        "airship-move-matrix-{}",
+        crate::operations::random_hex(8)?
+    ));
+    std::fs::create_dir(&root)?;
+    let workspace = root.join("source-work");
+    let original = b"Synthetic source bytes retained through every move fault\n";
+    std::fs::write(&workspace, original)?;
+    let faults = [
+        "refuse",
+        "fail",
+        "short_unknown",
+        "unknown_window",
+        "driver_before",
+        "driver_after",
+        "source_reboot",
+        "destination_reboot",
+        "forced_rollback",
+        "second_driver",
+        "controller_sleep",
+    ];
+    for phase in 0usize..13 {
+        for fault in faults {
+            let mut connection = database()?;
+            setup(&mut connection)?;
+            let cut = phase.saturating_sub(2);
+            let mut source_live = true;
+            let mut destination_live = false;
+            for index in 0..cut {
+                let step = cutover_step(&connection, index)?;
+                intent(&mut connection, &step)?;
+                if index == 1 {
+                    source_live = false;
+                }
+                if index == 6 {
+                    destination_live = true;
+                }
+                assert!(usize::from(source_live) + usize::from(destination_live) <= 1);
+                resolve(
+                    &mut connection,
+                    &step,
+                    Outcome::Completed,
+                    step.evidence.clone(),
+                )?;
+            }
+            let pending = if phase >= 2 {
+                let step = cutover_step(&connection, cut)?;
+                if fault == "second_driver" {
+                    let mut other = step.clone();
+                    other.driver.epoch += 1;
+                    other.driver.operation = "op-second-driver".into();
+                    assert!(intent(&mut connection, &other).is_err());
+                }
+                if !matches!(fault, "refuse" | "fail") {
+                    intent(&mut connection, &step)?;
+                    if fault != "driver_before" {
+                        if cut == 1 {
+                            source_live = false;
+                        }
+                        if cut == 6 {
+                            destination_live = true;
+                        }
+                    }
+                    if matches!(
+                        fault,
+                        "short_unknown" | "unknown_window" | "controller_sleep"
+                    ) {
+                        resolve(&mut connection, &step, Outcome::Unknown, Evidence::None)?;
+                    }
+                    if matches!(fault, "driver_after" | "destination_reboot") {
+                        if cut == 1 {
+                            source_live = false;
+                        }
+                        if cut == 6 {
+                            destination_live = true;
+                        }
+                        resolve(
+                            &mut connection,
+                            &step,
+                            Outcome::Completed,
+                            step.evidence.clone(),
+                        )?;
+                    }
+                }
+                Some(step)
+            } else {
+                None
+            };
+            assert!(usize::from(source_live) + usize::from(destination_live) <= 1);
+            let database_path = root.join(format!("phase-{phase}-{fault}.sqlite"));
+            connection.backup("main", &database_path, rusqlite::backup::NO_PROGRESS)?;
+            drop(connection);
+            let mut reopened = Connection::open(&database_path)?;
+            reopened.execute_batch("PRAGMA foreign_keys=ON")?;
+            let source = record(&reopened, Role::Source)?;
+            if matches!(fault, "unknown_window" | "controller_sleep")
+                && matches!(source.state, State::Frozen | State::Snapshotted)
+            {
+                store::apply(
+                    &mut reopened,
+                    Request::SelfHeal {
+                        id: source.binding.id.clone(),
+                        revision: source.revision,
+                        stale_before: 2000,
+                    },
+                    4000,
+                )?;
+                assert!(!destination_live);
+                let Reply::View(view) = store::apply(
+                    &mut reopened,
+                    Request::Inspect {
+                        id: source.binding.id.clone(),
+                    },
+                    4001,
+                )?
+                else {
+                    return Err("matrix move view missing".into());
+                };
+                for pending in view.attempts.into_iter().filter(|attempt| {
+                    attempt.step.key.role == Role::Destination
+                        && matches!(attempt.outcome, Outcome::Intended | Outcome::Unknown)
+                }) {
+                    resolve(
+                        &mut reopened,
+                        &pending.step,
+                        Outcome::Failed,
+                        Evidence::None,
+                    )?;
+                }
+                let destination = record(&reopened, Role::Destination)?;
+                let abort = step(
+                    &reopened,
+                    Role::Destination,
+                    Phase::Finalize,
+                    State::Aborted,
+                    Evidence::None,
+                )?;
+                intent(&mut reopened, &abort)?;
+                resolve(
+                    &mut reopened,
+                    &abort,
+                    Outcome::Completed,
+                    abort.evidence.clone(),
+                )?;
+                assert!(!matches!(
+                    destination.state,
+                    State::Starting | State::Verified | State::Live
+                ));
+                let restored = step(
+                    &reopened,
+                    Role::Source,
+                    Phase::Finalize,
+                    State::RolledBack,
+                    Evidence::Restored {
+                        launch: "launch-restored".into(),
+                        receipt: "native-restored".into(),
+                    },
+                )?;
+                intent(&mut reopened, &restored)?;
+                source_live = true;
+                resolve(
+                    &mut reopened,
+                    &restored,
+                    Outcome::Completed,
+                    restored.evidence.clone(),
+                )?;
+                assert_eq!(record(&reopened, Role::Source)?.state, State::RolledBack);
+                assert_eq!(std::fs::read(&workspace)?, original);
+                assert!(source_live && !destination_live);
+                continue;
+            }
+            if fault == "forced_rollback"
+                && matches!(
+                    record(&reopened, Role::Destination)?.state,
+                    State::Verified | State::Live | State::Committed
+                )
+            {
+                let abort = step(
+                    &reopened,
+                    Role::Destination,
+                    Phase::Finalize,
+                    State::Aborted,
+                    Evidence::None,
+                )?;
+                assert!(intent(&mut reopened, &abort).is_err());
+            }
+            if let Some(pending) = pending {
+                intent(&mut reopened, &pending)?;
+                if cut == 1 {
+                    source_live = false;
+                }
+                if cut == 6 {
+                    destination_live = true;
+                }
+                assert!(usize::from(source_live) + usize::from(destination_live) <= 1);
+                resolve(
+                    &mut reopened,
+                    &pending,
+                    Outcome::Completed,
+                    pending.evidence.clone(),
+                )?;
+            }
+            for index in if phase >= 2 { cut + 1 } else { 0 }..11 {
+                let step = cutover_step(&reopened, index)?;
+                intent(&mut reopened, &step)?;
+                if index == 1 {
+                    source_live = false;
+                }
+                if index == 6 {
+                    destination_live = true;
+                }
+                assert!(usize::from(source_live) + usize::from(destination_live) <= 1);
+                assert_eq!(std::fs::read(&workspace)?, original);
+                resolve(
+                    &mut reopened,
+                    &step,
+                    Outcome::Completed,
+                    step.evidence.clone(),
+                )?;
+            }
+            assert_eq!(record(&reopened, Role::Source)?.state, State::Released);
+            assert_eq!(
+                record(&reopened, Role::Destination)?.state,
+                State::Committed
+            );
+            let source = record(&reopened, Role::Source)?;
+            let destination = record(&reopened, Role::Destination)?;
+            let decision = recovery::next(source.state, Peer::State(destination.state), false);
+            assert_eq!(decision, Action::Done);
+            assert_eq!(record(&reopened, Role::Source)?, source);
+            assert_eq!(record(&reopened, Role::Destination)?, destination);
+            assert!(!source_live && destination_live);
+            assert_eq!(std::fs::read(&workspace)?, original);
+        }
+    }
+    std::fs::remove_dir_all(root)?;
     Ok(())
 }
