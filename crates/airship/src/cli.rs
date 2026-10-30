@@ -352,6 +352,23 @@ fn execute_at(
             config = Config::load(home).ok();
             return Err(error);
         }
+        if spec.id == CommandId::InternalRuntimeHelper {
+            let socket = strings(&matches, "socket")
+                .first()
+                .cloned()
+                .unwrap_or_default();
+            let nonce = strings(&matches, "nonce")
+                .first()
+                .cloned()
+                .unwrap_or_default();
+            crate::client::runtime()?
+                .block_on(airship_engine::host::probe::helper(
+                    Path::new(&socket),
+                    &nonce,
+                ))
+                .map_err(|_| ErrorRecord::usage("runtime helper failed"))?;
+            return Ok(json!({"completed":true}));
+        }
         if spec.id == CommandId::ConfigValidate {
             config = Config::load(home).ok();
             if strings(&matches, "host").first().is_some_and(|host| {
@@ -600,6 +617,7 @@ fn dispatch(
         | CommandId::RuntimesSignInStatus
         | CommandId::RuntimesSignIn
         | CommandId::InternalSignIn
+        | CommandId::InternalRuntimeHelper
         | CommandId::ModelsLs
         | CommandId::ModelsDefaults
         | CommandId::ModelsUse

@@ -393,6 +393,7 @@ fn list_operations(
 }
 
 pub enum DbRequest {
+    RuntimeCache(crate::runtimes::roster::CacheRequest),
     Providers(crate::runtimes::providers::Request),
     Install(crate::install::Request),
     Uninstall(crate::install::uninstall::Request),
@@ -428,6 +429,7 @@ pub enum DbRequest {
 }
 
 pub enum DbReply {
+    RuntimeCache(Option<serde_json::Value>),
     Providers(
         std::result::Result<
             crate::runtimes::providers::Reply,
@@ -541,6 +543,7 @@ impl RequestCharge {
         };
         let bytes = 1024
             + match request {
+                DbRequest::RuntimeCache(request) => crate::runtimes::roster::cache_bytes(request)?,
                 DbRequest::Providers(request) => crate::runtimes::providers::bytes(request)?,
                 DbRequest::Install(request) => request.bytes()?,
                 DbRequest::Uninstall(request) => request.authorization.principal_key.len() + 1024,
@@ -979,6 +982,7 @@ impl Database {
         transaction.execute_batch(crate::units::move_hooks::SCHEMA)?;
         transaction.execute_batch(crate::config::write::SCHEMA)?;
         transaction.execute_batch(crate::runtimes::providers::SCHEMA)?;
+        transaction.execute_batch(crate::runtimes::roster::CACHE_SCHEMA)?;
         transaction.execute_batch(crate::install::SCHEMA)?;
         transaction.execute_batch(crate::install::uninstall::SCHEMA)?;
         transaction.execute_batch(crate::moves::store::SCHEMA)?;
@@ -1101,6 +1105,15 @@ impl Database {
         let reader = &self.readers[self.reader_index];
         self.reader_index = (self.reader_index + 1) % self.readers.len();
         match request {
+            DbRequest::RuntimeCache(request) => {
+                let result = (|| {
+                    self.reconcile_commit()?;
+                    self.checkpoint_if_due(4 * 1024 * 1024)?;
+                    crate::runtimes::roster::cache(&self.connection, request, self.clock.now())
+                        .map(DbReply::RuntimeCache)
+                })();
+                reply.send(result);
+            }
             DbRequest::Providers(request) => {
                 let result = (|| {
                     self.reconcile_commit()?;

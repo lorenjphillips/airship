@@ -71,6 +71,12 @@ impl Paths {
         &self.home
     }
 
+    pub(crate) fn helper_socket(&self) -> Result<PathBuf> {
+        self.validate()?;
+        let nonce = crate::operations::random_hex(12).map_err(|_| Error::InvalidPath)?;
+        Ok(self.home.join("run").join(format!("helper-{nonce}.sock")))
+    }
+
     pub(crate) fn secrets(&self) -> PathBuf {
         self.home.join("secrets")
     }

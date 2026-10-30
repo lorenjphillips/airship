@@ -396,6 +396,58 @@ impl ManagedServer {
             std::thread::sleep(Duration::from_millis(100));
         }
     }
+    pub(crate) fn scratch_helper(
+        &self,
+        name: &str,
+        launch: &str,
+        argv: &[String],
+    ) -> Result<OwnedPane> {
+        token(name)?;
+        token(launch)?;
+        if name.len() > 40 || argv.is_empty() {
+            return Err(Error::Invalid("invalid helper launch"));
+        }
+        let mut args = vec![
+            "-N".into(),
+            "new-session".into(),
+            "-d".into(),
+            "-s".into(),
+            name.into(),
+            "-e".into(),
+            format!("AIRSHIP_LAUNCH={launch}"),
+        ];
+        args.extend(exec_args(argv));
+        self.0.invoke(args)?;
+        let row = self
+            .read()
+            .panes()?
+            .into_iter()
+            .find(|row| row.session == name)
+            .ok_or(Error::IdentityChanged)?;
+        let identity = NativeProcessInspector.inspect(row.pid)?.identity;
+        let owned = self.own(&row.id, name, launch, identity)?;
+        self.0.invoke(vec![
+            "set-option".into(),
+            "-w".into(),
+            "-t".into(),
+            owned.pane.clone(),
+            "remain-on-exit".into(),
+            "on".into(),
+        ])?;
+        Ok(owned)
+    }
+    pub(crate) fn finish_helper(&self, owned: &OwnedPane) -> Result<()> {
+        let row = self
+            .read()
+            .panes()?
+            .into_iter()
+            .find(|row| row.id == owned.pane)
+            .ok_or(Error::IdentityChanged)?;
+        if !row.dead {
+            self.stop(owned)?;
+        }
+        self.close_stopped(&owned.pane, &owned.unit, &owned.launch)
+    }
     pub fn new_session(&self, name: &str, launch: &str, argv: &[String]) -> Result<()> {
         self.0
             .invoke(self.session_args(name, launch, argv)?)
@@ -773,4 +825,16 @@ fn exec_args(argv: &[String]) -> Vec<String> {
         .map(str::to_owned)
         .chain(argv.iter().map(|arg| literal_arg(arg)))
         .collect()
+}
+
+impl OwnedPane {
+    pub(crate) fn process(&self) -> &ProcessIdentity {
+        &self.identity
+    }
+    pub(crate) fn pane(&self) -> &str {
+        &self.pane
+    }
+}
+pub(crate) fn stop_helper_process(identity: &ProcessIdentity) -> io::Result<()> {
+    process_stop::stop_tree(identity, Duration::from_millis(500))
 }

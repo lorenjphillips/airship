@@ -97,6 +97,7 @@ pub enum CommandId {
     RuntimesSignIn,
     #[serde(rename = "_sign-in")]
     InternalSignIn,
+    InternalRuntimeHelper,
     #[serde(rename = "models ls")]
     ModelsLs,
     #[serde(rename = "models defaults")]
@@ -344,6 +345,7 @@ impl CommandId {
         Self::RuntimesSignInStatus,
         Self::RuntimesSignIn,
         Self::InternalSignIn,
+        Self::InternalRuntimeHelper,
         Self::ModelsLs,
         Self::ModelsDefaults,
         Self::ModelsUse,
@@ -493,6 +495,7 @@ impl CommandId {
             Self::RuntimesSignInStatus => "runtimes sign-in-status",
             Self::RuntimesSignIn => "runtimes sign-in",
             Self::InternalSignIn => "_sign-in",
+            Self::InternalRuntimeHelper => "_runtime-helper",
             Self::ModelsLs => "models ls",
             Self::ModelsDefaults => "models defaults",
             Self::ModelsUse => "models use",

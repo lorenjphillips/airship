@@ -1102,3 +1102,17 @@ required. Never hold a DB transaction or unit claim while awaiting external fram
 Runtime hooks/transcript/filesystem notifications are observations; rotation/truncation/partial
 records or watcher overflow trigger bounded reconciliation rather than invented state.
 Acceptance scenarios and platform process-identity evidence are owned by testing.md §11.
+
+Native managed probes use the catalogued `_runtime-helper SOCKET NONCE` process in a
+service-owned scratch pane on the existing managed tmux server. The helper cannot
+start a server. The service pins its kernel peer PID and process identity before
+sending a bounded private request. At most four helpers run at once. Native
+stdout/stderr travel through the private socket, with a byte cap and a deadline;
+raw native output is never logged or persisted. Missing managed context fails
+closed without a shell-context fallback. Classified tool, roster and command
+results are cached in SQLite with the runtime version and at most ten minutes of
+freshness. Native file reads use runtime homes obtained from that managed context.
+The native model setting reader accepts top-level basic or literal TOML strings;
+unsupported syntax leaves the native default unknown and does not substitute a
+configured model. Terminal helpers use the platform PTY utility with echo disabled
+and `/dev/null` as its recording destination.

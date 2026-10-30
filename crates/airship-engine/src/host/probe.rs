@@ -1,0 +1,570 @@
+use super::{
+    process::{NativeProcessInspector, ProcessIdentity, ProcessInspector},
+    tmux::{ManagedServer, OwnedPane},
+};
+use crate::paths::Paths;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::{
+    collections::BTreeMap,
+    io,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::{Duration, Instant},
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{UnixListener, UnixStream},
+    sync::mpsc,
+};
+
+const FRAME_LIMIT: usize = 128 * 1024;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Spec {
+    pub argv: Vec<String>,
+    pub cwd: PathBuf,
+    pub environment: BTreeMap<String, String>,
+    pub timeout_ms: u64,
+    pub byte_limit: usize,
+    pub terminal: bool,
+    #[serde(default)]
+    pub read_environment: Vec<String>,
+}
+impl Spec {
+    pub fn validate(&self) -> io::Result<()> {
+        if (self.argv.is_empty() && self.read_environment.is_empty())
+            || self.read_environment.len() > 5
+            || self.read_environment.iter().any(|key| {
+                ![
+                    "HOME",
+                    "PATH",
+                    "CODEX_HOME",
+                    "CLAUDE_CONFIG_DIR",
+                    "ANTHROPIC_MODEL",
+                ]
+                .contains(&key.as_str())
+            })
+            || self.argv.len() > 64
+            || self
+                .argv
+                .iter()
+                .any(|arg| arg.len() > 8192 || arg.contains('\0'))
+            || !self.cwd.is_absolute()
+            || !(1..=600000).contains(&self.timeout_ms)
+            || self.byte_limit == 0
+            || self.byte_limit > 2 * 1024 * 1024
+            || self.environment.iter().any(|(key, value)| {
+                !["BROWSER", "AIRSHIP_TEST_NO_SERVICES"].contains(&key.as_str())
+                    || value.len() > 4096
+                    || value.contains('\0')
+            })
+        {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+}
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Event {
+    Output { stdout: Vec<u8>, stderr: Vec<u8> },
+    Complete { exit: Option<i32>, timed_out: bool },
+}
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum Input {
+    Code { text: String },
+    Cancel,
+}
+
+pub struct Helper {
+    server: ManagedServer,
+    owned: OwnedPane,
+    stream: UnixStream,
+    socket: PathBuf,
+    received: usize,
+    limit: usize,
+    deadline: Instant,
+    _permit: tokio::sync::OwnedSemaphorePermit,
+}
+impl Helper {
+    pub async fn open(server: ManagedServer, paths: &Paths, executable: &Path) -> io::Result<Self> {
+        static HELPERS: std::sync::OnceLock<std::sync::Arc<tokio::sync::Semaphore>> =
+            std::sync::OnceLock::new();
+        let permit = HELPERS
+            .get_or_init(|| std::sync::Arc::new(tokio::sync::Semaphore::new(4)))
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|_| invalid())?;
+        let socket = paths.helper_socket().map_err(|_| invalid())?;
+        let nonce = crate::operations::random_hex(16).map_err(|_| invalid())?;
+        let listener = UnixListener::bind(&socket)?;
+        std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))?;
+        let name = format!("probe-{}", &nonce[..24]);
+        let argv = vec![
+            executable.display().to_string(),
+            "_runtime-helper".into(),
+            socket.display().to_string(),
+            nonce.clone(),
+        ];
+        let launch = nonce.clone();
+        let owned = match server
+            .on_blocking_pool(move |server| server.scratch_helper(&name, &launch, &argv))
+            .await
+        {
+            Ok(owned) => owned,
+            Err(_) => {
+                let _ = std::fs::remove_file(&socket);
+                return Err(invalid());
+            }
+        };
+        let accepted = tokio::time::timeout(Duration::from_secs(5), listener.accept()).await;
+        let result = async {
+            let (mut stream, _) = accepted.map_err(|_| invalid())??;
+            let peer = crate::identity::PeerCredentials::from_stream(&stream)?;
+            if peer.pid != Some(owned.process().pid) || peer.uid != owned.process().uid {
+                return Err(invalid());
+            }
+            let supplied: String =
+                tokio::time::timeout(Duration::from_secs(2), receive(&mut stream))
+                    .await
+                    .map_err(|_| invalid())??;
+            if supplied != nonce {
+                return Err(invalid());
+            }
+            Ok(stream)
+        }
+        .await;
+        match result {
+            Ok(stream) => Ok(Self {
+                server,
+                owned,
+                stream,
+                socket,
+                received: 0,
+                limit: 1,
+                deadline: Instant::now() + Duration::from_secs(5),
+                _permit: permit,
+            }),
+            Err(error) => {
+                let _ = server
+                    .on_blocking_pool(move |server| server.finish_helper(&owned))
+                    .await;
+                let _ = std::fs::remove_file(socket);
+                Err(error)
+            }
+        }
+    }
+    pub fn process(&self) -> &ProcessIdentity {
+        self.owned.process()
+    }
+    pub fn pane(&self) -> &str {
+        self.owned.pane()
+    }
+    pub async fn begin(&mut self, spec: &Spec) -> io::Result<()> {
+        spec.validate()?;
+        self.limit = spec.byte_limit;
+        self.deadline =
+            Instant::now() + Duration::from_millis(spec.timeout_ms) + Duration::from_secs(2);
+        send(&mut self.stream, spec).await
+    }
+    pub async fn next(&mut self) -> io::Result<Event> {
+        let remaining = self.deadline.saturating_duration_since(Instant::now());
+        let event: Event = tokio::time::timeout(remaining, receive(&mut self.stream))
+            .await
+            .map_err(|_| invalid())??;
+        if let Event::Output { stdout, stderr } = &event {
+            self.received = self
+                .received
+                .saturating_add(stdout.len())
+                .saturating_add(stderr.len());
+            if self.received > self.limit {
+                return Err(invalid());
+            }
+        }
+        Ok(event)
+    }
+    pub async fn code(&mut self, text: String) -> io::Result<()> {
+        if text.is_empty() || text.len() > 8192 || text.chars().any(char::is_control) {
+            return Err(invalid());
+        }
+        send(&mut self.stream, &Input::Code { text }).await
+    }
+    pub async fn cancel(&mut self) -> io::Result<()> {
+        send(&mut self.stream, &Input::Cancel).await
+    }
+    pub async fn finish(mut self) -> io::Result<()> {
+        let _ = self.stream.shutdown().await;
+        let owned = self.owned.clone();
+        let result = self
+            .server
+            .on_blocking_pool(move |server| server.finish_helper(&owned))
+            .await
+            .map_err(|_| invalid());
+        let _ = std::fs::remove_file(&self.socket);
+        result
+    }
+}
+impl Drop for Helper {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.socket);
+    }
+}
+
+pub struct Output {
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+    pub exit: Option<i32>,
+}
+impl std::fmt::Display for Output {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("bounded runtime probe output")
+    }
+}
+pub async fn run(
+    server: ManagedServer,
+    paths: &Paths,
+    executable: &Path,
+    spec: Spec,
+) -> io::Result<Output> {
+    let mut helper = Helper::open(server, paths, executable).await?;
+    let result = async {
+        helper.begin(&spec).await?;
+        let mut output = Output {
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+            exit: None,
+        };
+        loop {
+            match helper.next().await? {
+                Event::Output { stdout, stderr } => {
+                    output.stdout.extend(stdout);
+                    output.stderr.extend(stderr);
+                }
+                Event::Complete { exit, timed_out } => {
+                    if timed_out {
+                        return Err(invalid());
+                    }
+                    output.exit = exit;
+                    return Ok(output);
+                }
+            }
+        }
+    }
+    .await;
+    let cleanup = helper.finish().await;
+    match result {
+        Ok(output) => {
+            cleanup?;
+            Ok(output)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn invalid() -> io::Error {
+    io::Error::other("managed runtime helper unavailable")
+}
+async fn send(
+    stream: &mut (impl tokio::io::AsyncWrite + Unpin),
+    value: &impl Serialize,
+) -> io::Result<()> {
+    let bytes = serde_json::to_vec(value).map_err(|_| invalid())?;
+    if bytes.is_empty() || bytes.len() > FRAME_LIMIT {
+        return Err(invalid());
+    }
+    stream
+        .write_all(&(bytes.len() as u32).to_be_bytes())
+        .await?;
+    stream.write_all(&bytes).await
+}
+async fn receive<T: DeserializeOwned>(
+    stream: &mut (impl tokio::io::AsyncRead + Unpin),
+) -> io::Result<T> {
+    let size = stream.read_u32().await? as usize;
+    if size == 0 || size > FRAME_LIMIT {
+        return Err(invalid());
+    }
+    let mut bytes = vec![0; size];
+    stream.read_exact(&mut bytes).await?;
+    serde_json::from_slice(&bytes).map_err(|_| invalid())
+}
+fn quoted(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+pub async fn helper(socket: &Path, nonce: &str) -> io::Result<()> {
+    if !socket.is_absolute()
+        || nonce.len() != 32
+        || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        return Err(invalid());
+    }
+    let mut stream = UnixStream::connect(socket).await?;
+    send(&mut stream, &nonce).await?;
+    let spec: Spec = tokio::time::timeout(Duration::from_secs(5), receive(&mut stream))
+        .await
+        .map_err(|_| invalid())??;
+    spec.validate()?;
+    if !spec.read_environment.is_empty() {
+        let values: BTreeMap<String, String> = spec
+            .read_environment
+            .iter()
+            .filter_map(|key| {
+                std::env::var(key)
+                    .ok()
+                    .filter(|value| value.len() <= 8192)
+                    .map(|value| (key.clone(), value))
+            })
+            .collect();
+        let bytes = serde_json::to_vec(&values).map_err(|_| invalid())?;
+        send(
+            &mut stream,
+            &Event::Output {
+                stdout: bytes,
+                stderr: Vec::new(),
+            },
+        )
+        .await?;
+        send(
+            &mut stream,
+            &Event::Complete {
+                exit: Some(0),
+                timed_out: false,
+            },
+        )
+        .await?;
+        let _ = tokio::time::timeout(Duration::from_secs(5), receive::<Input>(&mut stream)).await;
+        return Ok(());
+    }
+    let mut command = if spec.terminal {
+        let line = format!(
+            "stty -echo; exec {}",
+            spec.argv
+                .iter()
+                .map(|arg| quoted(arg))
+                .collect::<Vec<_>>()
+                .join(" ")
+        );
+        let mut command = tokio::process::Command::new("/usr/bin/script");
+        #[cfg(target_os = "macos")]
+        command.args(["-q", "/dev/null", "/bin/sh", "-c", &line]);
+        #[cfg(target_os = "linux")]
+        command.args(["-q", "-e", "-c", &line, "/dev/null"]);
+        command
+    } else {
+        let mut command = tokio::process::Command::new(&spec.argv[0]);
+        command.args(&spec.argv[1..]);
+        command
+    };
+    command
+        .current_dir(&spec.cwd)
+        .envs(&spec.environment)
+        .stdin(if spec.terminal {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    if std::env::var_os("AIRSHIP_TEST_NO_SERVICES").as_deref() == Some(std::ffi::OsStr::new("1")) {
+        command.env("AIRSHIP_TEST_NO_SERVICES", "1");
+    }
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            send(
+                &mut stream,
+                &Event::Complete {
+                    exit: Some(127),
+                    timed_out: false,
+                },
+            )
+            .await?;
+            let _ =
+                tokio::time::timeout(Duration::from_secs(5), receive::<Input>(&mut stream)).await;
+            return Ok(());
+        }
+        Err(error) => return Err(error),
+    };
+    let identity = NativeProcessInspector
+        .inspect(child.id().ok_or_else(invalid)?)
+        .ok()
+        .map(|process| process.identity);
+    let mut stdin = child.stdin.take();
+    let (tx, mut rx) = mpsc::channel(8);
+    for (stdout, pipe) in [
+        (
+            true,
+            child
+                .stdout
+                .take()
+                .map(|pipe| Box::new(pipe) as Box<dyn tokio::io::AsyncRead + Send + Unpin>),
+        ),
+        (
+            false,
+            child
+                .stderr
+                .take()
+                .map(|pipe| Box::new(pipe) as Box<dyn tokio::io::AsyncRead + Send + Unpin>),
+        ),
+    ] {
+        let mut pipe = pipe.ok_or_else(invalid)?;
+        let tx = tx.clone();
+        tokio::spawn(async move {
+            loop {
+                let mut bytes = vec![0; 4096];
+                let read = pipe.read(&mut bytes).await;
+                match read {
+                    Ok(0) | Err(_) => {
+                        let _ = tx.send((stdout, None)).await;
+                        break;
+                    }
+                    Ok(size) => {
+                        bytes.truncate(size);
+                        if tx.send((stdout, Some(bytes))).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+    }
+    drop(tx);
+    let (mut reader, mut writer) = stream.into_split();
+    let (input_tx, mut input_rx) = mpsc::channel(2);
+    tokio::spawn(async move {
+        loop {
+            let input = receive::<Input>(&mut reader).await;
+            let done = input.is_err();
+            if input_tx.send(input).await.is_err() || done {
+                break;
+            }
+        }
+    });
+    let deadline = Instant::now() + Duration::from_millis(spec.timeout_ms);
+    let mut bytes = 0usize;
+    let mut ended = 0;
+    let mut status = None;
+    let outcome = loop {
+        if Instant::now() >= deadline {
+            break (None, true);
+        }
+        while let Ok(input) = input_rx.try_recv() {
+            match input {
+                Ok(Input::Code { text })
+                    if spec.terminal
+                        && !text.is_empty()
+                        && text.len() <= 8192
+                        && !text.chars().any(char::is_control) =>
+                {
+                    if let Some(stdin) = stdin.as_mut() {
+                        if stdin
+                            .write_all(format!("{text}\n").as_bytes())
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                }
+                _ => {
+                    if let Some(identity) = &identity {
+                        let identity = identity.clone();
+                        let _ = tokio::task::spawn_blocking(move || {
+                            super::tmux::stop_helper_process(&identity)
+                        })
+                        .await;
+                    }
+                    let _ = child.kill().await;
+                    let _ = child.wait().await;
+                    return Err(invalid());
+                }
+            }
+        }
+        if let Ok(Some((stdout, chunk))) =
+            tokio::time::timeout(Duration::from_millis(20), rx.recv()).await
+        {
+            if let Some(chunk) = chunk {
+                bytes = bytes.saturating_add(chunk.len());
+                if bytes > spec.byte_limit {
+                    break (None, true);
+                }
+                let event = if stdout {
+                    Event::Output {
+                        stdout: chunk,
+                        stderr: Vec::new(),
+                    }
+                } else {
+                    Event::Output {
+                        stdout: Vec::new(),
+                        stderr: chunk,
+                    }
+                };
+                if send(&mut writer, &event).await.is_err() {
+                    break (None, true);
+                }
+            } else {
+                ended += 1;
+            }
+        }
+        if status.is_none() {
+            status = child.try_wait()?;
+        }
+        if ended == 2
+            && let Some(status) = status
+        {
+            break (status.code(), false);
+        }
+    };
+    if outcome.1 {
+        if let Some(identity) = identity {
+            let _ =
+                tokio::task::spawn_blocking(move || super::tmux::stop_helper_process(&identity))
+                    .await;
+        }
+        let _ = child.kill().await;
+        let _ = child.wait().await;
+    }
+    send(
+        &mut writer,
+        &Event::Complete {
+            exit: outcome.0,
+            timed_out: outcome.1,
+        },
+    )
+    .await?;
+    let _ = tokio::time::timeout(Duration::from_secs(5), input_rx.recv()).await;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn specs_bound_every_helper_input() {
+        let mut spec = Spec {
+            argv: vec!["synthetic-runtime".into(), "--version".into()],
+            cwd: PathBuf::from("/tmp"),
+            environment: BTreeMap::new(),
+            timeout_ms: 5000,
+            byte_limit: 65536,
+            terminal: false,
+            read_environment: Vec::new(),
+        };
+        assert!(spec.validate().is_ok());
+        spec.timeout_ms = 600001;
+        assert!(spec.validate().is_err());
+        spec.timeout_ms = 5000;
+        spec.argv.push("x".repeat(8193));
+        assert!(spec.validate().is_err());
+        spec.argv.pop();
+        spec.environment.insert("SECRET".into(), "excluded".into());
+        assert!(spec.validate().is_err());
+        assert_eq!(quoted("a'b"), "'a'\\''b'");
+    }
+}

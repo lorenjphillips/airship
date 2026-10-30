@@ -1158,6 +1158,12 @@ async fn dispatch_secret(
     ) {
         return runtime_cmds::model_write(service, caller, invocation, key).await;
     }
+    if matches!(
+        invocation.command,
+        CommandId::RuntimesLs | CommandId::ModelsLs
+    ) {
+        return runtime_cmds::runtime_reads(service, invocation).await;
+    }
     if invocation.command == CommandId::ModelsDefaults {
         return runtime_cmds::dispatch(service).await;
     }
