@@ -1,3 +1,6 @@
+mod import;
+pub(crate) use import::import;
+
 use super::*;
 use crate::operations::{InspectionScope, hash, random_hex};
 use crate::storage::{db as integer, unsigned};

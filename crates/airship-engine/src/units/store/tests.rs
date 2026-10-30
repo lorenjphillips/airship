@@ -852,3 +852,47 @@ fn not_attempted_requires_recorded_client_and_fences_stale_proofs() -> Result<()
     );
     Ok(())
 }
+
+#[test]
+fn stopped_import_preserves_history_session_and_has_no_jobs() -> Result<()> {
+    let mut connection = database()?;
+    let request = begin_request("sample")?;
+    let spec = *request.spec.ok_or(Error::MigrationRequired)?;
+    let mut spec = spec;
+    spec.launch.resume_id = spec.launch.session_id.clone();
+    let history = serde_json::json!({"id":"h-fixture","name":"sample","last_line":"retained text","exit":7,"resumable":true});
+    let unit = Unit {
+        id: "imported".into(),
+        name: "sample".into(),
+        host: "local".into(),
+        spec,
+        launch_id: request.launch_id,
+        session_id: Some("session-fixture".into()),
+        pane: None,
+        phase: "closed".into(),
+        diagnostic: None,
+        revision: 1,
+        started: 1,
+        closed: Some(2),
+        operation_id: "import-operation".into(),
+    };
+    let tx = connection.transaction()?;
+    import_stopped(
+        &tx,
+        &[Stopped {
+            unit,
+            history: Some(history.clone()),
+        }],
+    )?;
+    tx.commit()?;
+    let saved = snapshot(&connection)?;
+    assert!(saved.jobs.is_empty());
+    assert_eq!(
+        saved.units[0].session_id.as_deref(),
+        Some("session-fixture")
+    );
+    assert_eq!(saved.history[0].record, history);
+    assert!(saved.launches[0].root.is_none());
+    assert!(saved.launches[0].client.is_none());
+    Ok(())
+}
