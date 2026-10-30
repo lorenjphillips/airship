@@ -12,6 +12,7 @@ pub mod moves;
 pub mod observations;
 pub mod operations;
 pub mod paths;
+pub mod repos;
 pub mod runtimes;
 pub mod secrets;
 pub mod storage;

@@ -81,7 +81,7 @@ pub(super) fn raw_config(home: &Path) -> Result<Value, ErrorRecord> {
         Ok(raw)
     }
 }
-fn executable(name: &str) -> PathBuf {
+pub(super) fn executable(name: &str) -> PathBuf {
     std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
         .filter(|path| path.is_absolute())
         .map(|path| path.join(name))

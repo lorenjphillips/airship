@@ -9,6 +9,7 @@ mod host_cmds;
 pub(crate) mod install;
 mod moves;
 mod observations;
+mod repo_cmds;
 mod runtime_cmds;
 mod terminal;
 mod units;
@@ -1121,6 +1122,8 @@ async fn dispatch_secret(
             | CommandId::ConfigUnset
             | CommandId::ConfigPush
             | CommandId::Ask
+            | CommandId::RepoTrust
+            | CommandId::RepoUntrust
             | CommandId::ServiceStop
             | CommandId::Answer
             | CommandId::Start
@@ -1186,6 +1189,12 @@ async fn dispatch_secret(
     }
     if invocation.command == CommandId::Uninstall {
         return install::uninstall(service, caller, invocation).await;
+    }
+    if matches!(
+        invocation.command,
+        CommandId::RepoLs | CommandId::RepoTrust | CommandId::RepoUntrust
+    ) {
+        return repo_cmds::dispatch(service, caller, invocation).await;
     }
     if invocation.command == CommandId::Init {
         return install::dispatch(service, caller, invocation).await;

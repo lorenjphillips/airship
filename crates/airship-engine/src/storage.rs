@@ -393,6 +393,7 @@ fn list_operations(
 }
 
 pub enum DbRequest {
+    Repos(crate::repos::Request),
     SignIn(crate::runtimes::signin::Request),
     RuntimeCache(crate::runtimes::roster::CacheRequest),
     Providers(crate::runtimes::providers::Request),
@@ -432,6 +433,7 @@ pub enum DbRequest {
 }
 
 pub enum DbReply {
+    Repos(serde_json::Value),
     SignIn(
         std::result::Result<crate::runtimes::signin::Reply, airship_protocol::public::ErrorRecord>,
     ),
@@ -551,6 +553,7 @@ impl RequestCharge {
         };
         let bytes = 1024
             + match request {
+                DbRequest::Repos(request) => request.bytes()?,
                 DbRequest::SignIn(request) => crate::runtimes::signin::bytes(request)?,
                 DbRequest::RuntimeCache(request) => crate::runtimes::roster::cache_bytes(request)?,
                 DbRequest::Providers(request) => crate::runtimes::providers::bytes(request)?,
@@ -998,6 +1001,7 @@ impl Database {
         transaction.execute_batch(crate::runtimes::providers::SCHEMA)?;
         transaction.execute_batch(crate::runtimes::roster::CACHE_SCHEMA)?;
         transaction.execute_batch(crate::runtimes::signin::SCHEMA)?;
+        transaction.execute_batch(crate::repos::SCHEMA)?;
         transaction.execute_batch(crate::install::SCHEMA)?;
         transaction.execute_batch(crate::install::uninstall::SCHEMA)?;
         transaction.execute_batch(crate::moves::store::SCHEMA)?;
@@ -1345,6 +1349,19 @@ impl Database {
                     self.clock.now(),
                 )
                 .map(DbReply::HostApplied);
+                reply.send(result);
+            }
+            DbRequest::Repos(request) => {
+                let result = crate::repos::apply(
+                    &mut self.connection,
+                    &self._owner,
+                    request,
+                    self.clock.now(),
+                )
+                .map(DbReply::Repos);
+                for subscriber in self.subscribers.iter().filter_map(Weak::upgrade) {
+                    subscriber.invalidate();
+                }
                 reply.send(result);
             }
             DbRequest::ConfigControl(request) => {
