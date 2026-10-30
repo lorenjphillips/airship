@@ -597,6 +597,7 @@ async fn effect(
         Phase::Freeze => {
             let saved = unit(service, &source.binding.unit).await?;
             if !replay
+                && !source.spec["session_ref"]["id"].is_null()
                 && saved.spec.runner.is_none()
                 && source.spec["request"]["arguments"]["when"] == "now"
             {
@@ -644,15 +645,6 @@ async fn effect(
             let reference: moves::session::SessionRef =
                 serde_json::from_value(source.spec["session_ref"].clone())
                     .map_err(|failure| error("internal", failure.to_string()))?;
-            let runtime = context
-                .runtimes
-                .get(
-                    source.spec["session_runtime"]
-                        .as_str()
-                        .unwrap_or(&saved.spec.runtime),
-                )
-                .ok_or_else(|| error("runtime_not_installed", "runtime adapter unavailable"))?
-                .clone();
             let launcher = context.launcher.clone();
             let identity = source.spec["process_identity"]
                 .as_str()
@@ -661,9 +653,7 @@ async fn effect(
             let proof = tokio::task::spawn_blocking(move || {
                 launcher.stop(&saved).map_err(storage_error)?;
                 let stopped = SystemClock.now();
-                runtime
-                    .session_quiescent(&reference)
-                    .map_err(adapter_error)?;
+                moves::session::quiescent(&reference).map_err(adapter_error)?;
                 Ok::<_, ErrorRecord>(moves::FreezeProof {
                     launch: saved.launch_id,
                     process_identity: identity,
@@ -694,8 +684,7 @@ async fn effect(
                         .as_str()
                         .unwrap_or(&saved.spec.runtime),
                 )
-                .ok_or_else(|| error("runtime_not_installed", "runtime adapter unavailable"))?
-                .clone();
+                .cloned();
             let bundle = artifact(service, id, "bundle")?;
             let home = service.home.clone();
             let source_path = PathBuf::from(&saved.spec.cwd);
@@ -739,9 +728,7 @@ async fn effect(
                     .map_err(|failure| error("internal", failure.to_string()))?;
                 moves::session::directory(&home, relative).map_err(adapter_error)?;
                 launcher.stop(&saved).map_err(storage_error)?;
-                runtime
-                    .session_quiescent(&reference)
-                    .map_err(adapter_error)?;
+                moves::session::quiescent(&reference).map_err(adapter_error)?;
                 let manifest = if bundle.join("workspace.json").exists() {
                     moves::workspace::load(&bundle).map_err(adapter_error)?
                 } else {
@@ -749,8 +736,20 @@ async fn effect(
                         .map_err(adapter_error)?
                 };
                 moves::workspace::verify(&source_path, &manifest).map_err(adapter_error)?;
-                let blob = runtime
-                    .export_session(&reference, &bundle)
+                let blob = if let Some(runtime) = runtime {
+                    runtime
+                        .export_session(&reference, &bundle)
+                        .map_err(adapter_error)?
+                } else if reference.id.is_none() && reference.files.is_empty() {
+                    moves::session::export(&reference, &saved.spec.runtime, &bundle)
+                        .map_err(adapter_error)?
+                } else {
+                    return Err(error(
+                        "runtime_not_installed",
+                        "session runtime unavailable",
+                    ));
+                };
+                moves::carry::export(&home.join("units").join(&saved.name), &bundle)
                     .map_err(adapter_error)?;
                 moves::session::put(
                     &bundle,
@@ -821,9 +820,11 @@ async fn effect(
                         .as_str()
                         .unwrap_or(&saved.spec.runtime),
                 )
-                .ok_or_else(|| error("runtime_not_installed", "runtime adapter unavailable"))?
-                .clone();
-            let config = runtime.read_adapter().config_home(&BTreeMap::new());
+                .cloned();
+            let config = runtime
+                .as_ref()
+                .map(|runtime| runtime.read_adapter().config_home(&BTreeMap::new()))
+                .unwrap_or_else(|| service.home.clone());
             let workspace_copy = workspace.clone();
             tokio::task::spawn_blocking(move || {
                 moves::session::directory(
@@ -856,12 +857,17 @@ async fn effect(
                         .map_err(adapter_error)?,
                 )
                 .map_err(|failure| error("preflight_failed", failure.to_string()))?;
-                runtime
-                    .import_session(&blob, &bundle, &config, &workspace_copy)
-                    .map_err(adapter_error)?;
-                runtime
-                    .verify_session_files(&blob, &config, &workspace_copy)
-                    .map_err(adapter_error)?;
+                if !blob.files.is_empty() || blob.id.is_some() {
+                    let runtime = runtime.ok_or_else(|| {
+                        error("runtime_not_installed", "session runtime unavailable")
+                    })?;
+                    runtime
+                        .import_session(&blob, &bundle, &config, &workspace_copy)
+                        .map_err(adapter_error)?;
+                    runtime
+                        .verify_session_files(&blob, &config, &workspace_copy)
+                        .map_err(adapter_error)?;
+                }
                 Ok::<_, ErrorRecord>(())
             })
             .await
@@ -900,6 +906,37 @@ async fn effect(
                 .await
                 .map_err(storage_error)?;
             }
+            if source.binding.source != source.binding.destination
+                || source.name != destination.name
+            {
+                let unit_dir = service.home.join("units").join(&destination.name);
+                moves::session::directory(
+                    &service.home,
+                    unit_dir
+                        .strip_prefix(&service.home)
+                        .map_err(|e| error("internal", e.to_string()))?,
+                )
+                .map_err(adapter_error)?;
+                let workspace_text = workspace.display().to_string();
+                let home_text = service.home.display().to_string();
+                let user_home = std::env::var("HOME").unwrap_or_default();
+                moves::carry::import(
+                    &bundle,
+                    &unit_dir,
+                    &[
+                        (saved.spec.cwd.as_str(), workspace_text.as_str()),
+                        (
+                            source.spec["home"].as_str().unwrap_or_default(),
+                            home_text.as_str(),
+                        ),
+                        (
+                            source.spec["user_home"].as_str().unwrap_or_default(),
+                            user_home.as_str(),
+                        ),
+                    ],
+                )
+                .map_err(adapter_error)?;
+            }
             rehydrate(service, source, &workspace).await?;
             Ok(Evidence::Prepared {
                 workspace_digest: destination
@@ -935,6 +972,15 @@ async fn effect(
         }
         Phase::Go if matches!(step.evidence, Evidence::RunnerGoPrepared { .. }) => {
             if source.spec["command"] == true {
+                if !source.spec["unit"]["spec"]["runner"].is_null() {
+                    airship_engine::units::steps::release(
+                        &service.writer,
+                        &source.binding.unit,
+                        id,
+                    )
+                    .await
+                    .map_err(storage_error)?;
+                }
                 launch_unit(
                     service,
                     source,
@@ -1104,6 +1150,54 @@ async fn launch_unit(
     };
     spec.launch.resume_id = exact_resume.then(|| session.clone()).flatten();
     spec.launch.session_id = session;
+    let destination = record(service, &source.binding.id, Role::Destination).await?;
+    let name = if rollback {
+        &source.name
+    } else {
+        &destination.name
+    };
+    spec.launch.unit = name.clone();
+    spec.socket = context_socket(service)?;
+    for (key, value) in [
+        ("AIRSHIP_HOME", service.home.display().to_string()),
+        ("AIRSHIP_HOST", service.host.clone()),
+        ("AIRSHIP_UNIT", name.clone()),
+        (
+            "AIRSHIP_BIN",
+            std::env::current_exe()
+                .map_err(|e| error("internal", e.to_string()))?
+                .display()
+                .to_string(),
+        ),
+    ] {
+        spec.launch.env.insert(key.into(), value);
+    }
+    if !rollback {
+        let user_home = std::env::var("HOME").unwrap_or_default();
+        let mut value =
+            serde_json::to_value(&spec.launch).map_err(|e| error("internal", e.to_string()))?;
+        moves::options::remap(&mut value, &saved.spec.cwd, &spec.cwd);
+        if let Some(home) = source.spec["user_home"].as_str() {
+            moves::options::remap(&mut value, home, &user_home);
+        }
+        spec.launch =
+            serde_json::from_value(value).map_err(|e| error("internal", e.to_string()))?;
+    }
+    let context = service
+        .units
+        .as_ref()
+        .ok_or_else(|| error("internal", "unit context unavailable"))?;
+    let runtime = context.runtimes.get(&spec.runtime).or_else(|| {
+        spec.runner
+            .as_ref()
+            .and_then(|_| context.runtimes.values().next())
+    });
+    if !airship_engine::units::plain::is_plain(&spec) {
+        let runtime =
+            runtime.ok_or_else(|| error("runtime_not_installed", "runtime adapter unavailable"))?;
+        runtime.configure_environment(&service.home.join("units").join(name), &mut spec.launch.env);
+        spec.launch.brief = Some(move_brief(service, &saved, &spec, name)?);
+    }
     let Reply::Launch { unit, launch } = moves::request(
         &service.writer,
         Request::UnitLaunch {
@@ -1135,13 +1229,17 @@ async fn launch_unit(
     let runtime = context
         .runtimes
         .get(&unit.spec.runtime)
-        .ok_or_else(|| error("runtime_not_installed", "runtime adapter unavailable"))?
-        .clone();
-    let runtime = units::ConfiguredRuntime {
-        runtime,
-        limits: serde_json::to_value(&unit.spec.inputs)
-            .map_err(|failure| error("internal", failure.to_string()))?,
-    };
+        .or_else(|| {
+            unit.spec
+                .runner
+                .as_ref()
+                .and_then(|_| context.runtimes.values().next())
+        })
+        .cloned()
+        .map(|runtime| units::ConfiguredRuntime {
+            runtime,
+            limits: json!(unit.spec.inputs),
+        });
     let launcher = context.launcher.clone();
     tokio::task::spawn_blocking(move || {
         if matches!(launch.phase.as_str(), "receipt" | "released" | "client") {
@@ -1155,15 +1253,27 @@ async fn launch_unit(
                 "move launch outcome requires native reconciliation",
             ));
         }
-        let prepared = airship_engine::units::Prepared::build(
-            &launcher.paths,
-            &unit.name,
-            &unit.launch_id,
-            &unit.spec,
-            &runtime,
-            exact_resume,
-        )
-        .map_err(storage_error)?;
+        let prepared = if airship_engine::units::plain::is_plain(&unit.spec) {
+            airship_engine::units::Prepared::build_plain(
+                &launcher.paths,
+                &unit.name,
+                &unit.launch_id,
+                &unit.spec,
+            )
+            .map_err(storage_error)?
+        } else {
+            let runtime = runtime
+                .ok_or_else(|| error("runtime_not_installed", "runtime adapter unavailable"))?;
+            airship_engine::units::Prepared::build(
+                &launcher.paths,
+                &unit.name,
+                &unit.launch_id,
+                &unit.spec,
+                &runtime,
+                exact_resume,
+            )
+            .map_err(storage_error)?
+        };
         launcher
             .spawn(&unit, &launch, prepared)
             .map_err(storage_error)
@@ -1371,6 +1481,8 @@ async fn advance(service: &Service, id: &str) -> Result<(), ErrorRecord> {
         return resolve_effect(service, attempt, true).await;
     }
     if destination.binding.destination == service.host
+        && SystemClock.now().saturating_sub(source.driver.beat) < 120
+        && !source.state.terminal()
         && destination
             .expires
             .is_some_and(|expires| expires < SystemClock.now().saturating_add(3600))
@@ -1685,6 +1797,39 @@ pub(super) async fn poll(service: &Service) -> Result<(), ErrorRecord> {
     let days = raw["moves"]["retain_days"].as_u64().unwrap_or(7).max(1);
     let mut ids = std::collections::BTreeSet::new();
     for record in records {
+        if record.role == Role::Destination
+            && matches!(
+                record.state,
+                State::Reserved | State::Staged | State::Prepared
+            )
+            && record
+                .expires
+                .is_some_and(|expires| expires <= SystemClock.now())
+        {
+            if let Some(context) = &service.units {
+                let _guard = context.gate.lock().await;
+                let view = view(service, &record.binding.id).await?;
+                if view.attempts.iter().any(|attempt| {
+                    attempt.step.key.role == Role::Destination
+                        && matches!(
+                            attempt.outcome,
+                            moves::Outcome::Intended | moves::Outcome::Unknown
+                        )
+                }) {
+                    let _ = abort_local(service, &record).await;
+                } else {
+                    let _ = pure_transition(
+                        service,
+                        &record,
+                        moves::Phase::Finalize,
+                        State::Expired,
+                        moves::Evidence::None,
+                    )
+                    .await;
+                }
+            }
+            continue;
+        }
         if record.role == Role::Source && record.state == State::Released {
             let retained = record.clone();
             let home = service.home.clone();
@@ -1843,6 +1988,10 @@ async fn preflight(
     if saved.phase != "live" {
         return Err(error("not_running", "move requires a live unit"));
     }
+    let (on_move, _) = move_policy(service, &saved)?;
+    if on_move == "refuse" {
+        return Err(error("preflight_failed", "the unit role refuses moves"));
+    }
 
     if let Some(name) = invocation
         .arguments
@@ -1881,13 +2030,24 @@ async fn preflight(
         .units
         .as_ref()
         .ok_or_else(|| error("internal", "unit context unavailable"))?;
-    let runtime = context
-        .runtimes
-        .get(&saved.spec.runtime)
-        .ok_or_else(|| error("runtime_not_installed", "runtime adapter unavailable"))?;
-    let mut strategy = runtime
-        .carry_strategy(&reference, runtime.idle_resume())
-        .map_err(adapter_error)?;
+    let mut strategy = if reference.id.is_none() {
+        moves::session::strategy(&reference, true).map_err(adapter_error)?
+    } else {
+        let runtime = context
+            .runtimes
+            .get(&saved.spec.runtime)
+            .or_else(|| {
+                saved
+                    .spec
+                    .runner
+                    .as_ref()
+                    .and_then(|_| context.runtimes.values().next())
+            })
+            .ok_or_else(|| error("runtime_not_installed", "session runtime unavailable"))?;
+        runtime
+            .carry_strategy(&reference, runtime.idle_resume())
+            .map_err(adapter_error)?
+    };
     if text(invocation, "carry") == "handoff" {
         strategy.strategy = moves::session::CarryStrategy::Handoff;
         strategy.reason = "explicit handoff request".into();
@@ -2043,7 +2203,8 @@ async fn mutate(
                     .join("units")
                     .join(&saved.name)
                     .join("handoff.md");
-                let spec = json!({"destination_session_id":destination_session,"strategy":strategy,"handoff_path":handoff_path,"handoff_before":handoff_stamp(&handoff_path),"unit":saved,"session_ref":reference,"process_identity":identity,"session_id":saved.session_id,"request":request,"principal":principal,"launch_id":key.random,"session_runtime":held_step.as_ref().map(|step|step.runtime.as_str()).unwrap_or(&saved.spec.runtime),"held_step":held_step,"home":service.home,"user_home":std::env::var("HOME").unwrap_or_default(),"orchestrator":saved.spec.role=="orchestrator","runner":saved.spec.runner.is_some(),"command":saved.spec.runner.is_none() && saved.spec.oneshot});
+                let (on_move, resume_note) = move_policy(service, &saved)?;
+                let spec = json!({"on_move":on_move,"resume_note":resume_note,"destination_session_id":destination_session,"strategy":strategy,"handoff_path":handoff_path,"handoff_before":handoff_stamp(&handoff_path),"unit":saved,"session_ref":reference,"process_identity":identity,"session_id":saved.session_id,"request":request,"principal":principal,"launch_id":key.random,"session_runtime":held_step.as_ref().map(|step|step.runtime.as_str()).unwrap_or_else(|| if context.runtimes.contains_key(&saved.spec.runtime) { &saved.spec.runtime } else { context.runtimes.keys().next().map(String::as_str).unwrap_or(&saved.spec.runtime) }),"held_step":held_step,"home":service.home,"user_home":std::env::var("HOME").unwrap_or_default(),"orchestrator":saved.spec.role=="orchestrator","runner":saved.spec.runner.is_some() && !airship_engine::units::plain::is_plain(&saved.spec),"command":airship_engine::units::plain::is_plain(&saved.spec) || saved.spec.runner.is_none() && saved.spec.oneshot});
                 let mut create = moves::Create {
                     binding,
                     role: Role::Source,
@@ -2799,16 +2960,14 @@ async fn destination_generation(
 }
 
 fn context_socket(service: &Service) -> Result<String, ErrorRecord> {
-    Ok(service
+    let context = service
         .units
         .as_ref()
-        .ok_or_else(|| error("internal", "unit context unavailable"))?
-        .launcher
-        .paths
-        .home()
-        .join("run/service.sock")
-        .display()
-        .to_string())
+        .ok_or_else(|| error("internal", "unit context unavailable"))?;
+    Ok(match context.launcher.server.socket() {
+        airship_engine::host::tmux::Socket::Name(name) => name.clone(),
+        airship_engine::host::tmux::Socket::Path(path) => path.display().to_string(),
+    })
 }
 
 async fn selected_destination(
@@ -2933,8 +3092,7 @@ async fn empty_session(
     let runtime = context
         .runtimes
         .get(&saved.spec.runtime)
-        .or_else(|| context.runtimes.values().next())
-        .ok_or_else(|| error("runtime_not_installed", "runtime adapter unavailable"))?;
+        .or_else(|| context.runtimes.values().next());
     let root = units::snapshot(service)
         .await?
         .launches
@@ -2951,7 +3109,9 @@ async fn empty_session(
     Ok((
         moves::session::SessionRef {
             id: None,
-            config: runtime.read_adapter().config_home(&saved.spec.launch.env),
+            config: runtime
+                .map(|runtime| runtime.read_adapter().config_home(&saved.spec.launch.env))
+                .unwrap_or_else(|| service.home.clone()),
             files: Vec::new(),
             locks: Vec::new(),
             live_records: None,
@@ -3036,21 +3196,23 @@ async fn runner_verified(
             &moves::session::read(&bundle, Path::new("session.json")).map_err(adapter_error)?,
         )
         .map_err(|e| error("internal", e.to_string()))?;
-        let runtime = context
-            .runtimes
-            .get(
-                source.spec["session_runtime"]
-                    .as_str()
-                    .unwrap_or(&saved.spec.runtime),
-            )
-            .ok_or_else(|| error("runtime_not_installed", "runner runtime unavailable"))?;
-        runtime
-            .verify_session_files(
-                &blob,
-                &runtime.read_adapter().config_home(&BTreeMap::new()),
-                Path::new(&saved.spec.cwd),
-            )
-            .map_err(adapter_error)?;
+        if !blob.files.is_empty() || blob.id.is_some() {
+            let runtime = context
+                .runtimes
+                .get(
+                    source.spec["session_runtime"]
+                        .as_str()
+                        .unwrap_or(&saved.spec.runtime),
+                )
+                .ok_or_else(|| error("runtime_not_installed", "runner runtime unavailable"))?;
+            runtime
+                .verify_session_files(
+                    &blob,
+                    &runtime.read_adapter().config_home(&BTreeMap::new()),
+                    Path::new(&saved.spec.cwd),
+                )
+                .map_err(adapter_error)?;
+        }
     }
     Ok(moves::Evidence::Verified {
         launch: saved.launch_id.clone(),
@@ -3392,4 +3554,89 @@ fn test_fault(
         },
         "injected disposable move fault",
     ))
+}
+
+fn move_framework(
+    service: &Service,
+    saved: &airship_engine::units::Unit,
+) -> Result<airship_engine::framework::Framework, ErrorRecord> {
+    let raw = units::raw_config(&service.home)?;
+    let mut loader = airship_engine::framework::Loader::new(&service.home);
+    loader.native_modes = airship_framework_default::NATIVE_MODES
+        .iter()
+        .copied()
+        .collect();
+    loader.bundled = airship_framework_default::RESOURCES
+        .iter()
+        .map(|resource| (resource.path, resource.bytes))
+        .collect();
+    loader.setting_overrides = raw["framework_settings"].clone();
+    let framework = loader.active(
+        saved.spec.framework.split('@').next().unwrap_or("none"),
+        &raw["framework_overrides"],
+    );
+    if framework.failure.is_some() {
+        return Ok(loader.active("none", &Value::Null));
+    }
+    Ok(framework)
+}
+
+fn move_policy(
+    service: &Service,
+    saved: &airship_engine::units::Unit,
+) -> Result<(String, String), ErrorRecord> {
+    let framework = move_framework(service, saved)?;
+    let role = framework.roles.get(&saved.spec.role);
+    let policy = role
+        .and_then(|role| role.fields.get("on_move"))
+        .and_then(Value::as_str)
+        .unwrap_or(if saved.spec.runner.is_some() || saved.spec.oneshot {
+            "restart"
+        } else {
+            "resume"
+        });
+    if !matches!(policy, "resume" | "restart" | "refuse") {
+        return Err(error("preflight_failed", "invalid role move policy"));
+    }
+    let note = framework
+        .read_text("/move/resume_note")
+        .map_err(|e| error(&e.code, e.message))?
+        .unwrap_or_default();
+    let variables = json!({"unit":{"name":saved.name,"role":saved.spec.role},"host":{"id":service.host},"from":service.host});
+    let note = airship_engine::framework::render(&note, &variables)
+        .map_err(|e| error(&e.code, e.message))?;
+    Ok((policy.into(), note))
+}
+
+fn move_brief(
+    service: &Service,
+    saved: &airship_engine::units::Unit,
+    spec: &airship_engine::units::Spec,
+    name: &str,
+) -> Result<String, ErrorRecord> {
+    let framework = move_framework(service, saved)?;
+    let raw = airship_engine::config::document::Document::load(&service.home)?.resolved(
+        Some(&service.host),
+        "",
+        &service.home,
+    )?;
+    let mut context =
+        airship_engine::units::brief::context(&framework, &raw, &service.host, &service.home);
+    let kind = framework
+        .roles
+        .get(&spec.role)
+        .map(|role| role.kind.as_str())
+        .unwrap_or(&spec.role);
+    let unit_dir = service.home.join("units").join(name);
+    context["unit"] = json!({"name":name,"role":spec.role,"kind":kind,"runtime":spec.runtime,"dir":spec.cwd,"unit_dir":unit_dir,"handoff_path":unit_dir.join("handoff.md"),"parent":spec.parent,"caps":{"refresh":spec.capabilities.contains("refresh"),"inbox":spec.capabilities.contains("inbox"),"restart":spec.capabilities.contains("restart")}});
+    context["ctx_limit"] = json!(spec.inputs.ctx_limit);
+    context["runtime"][&spec.runtime] = json!(true);
+    context["permission"] = json!({"mode":spec.permissions,"ask":spec.permissions=="ask","auto":spec.permissions=="auto","unattended":spec.permissions=="unattended"});
+    context["vars"] = spec
+        .runner
+        .as_ref()
+        .map(|runner| runner.specification["vars"].clone())
+        .unwrap_or_else(|| json!({}));
+    airship_engine::units::brief::compose(&framework, &spec.role, kind, &context)
+        .map_err(|e| error(&e.code, e.message))
 }

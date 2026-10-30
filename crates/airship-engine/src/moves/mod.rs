@@ -1,3 +1,4 @@
+pub mod carry;
 pub(crate) mod command;
 pub mod deps;
 pub mod options;

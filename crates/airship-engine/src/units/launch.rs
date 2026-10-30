@@ -133,6 +133,36 @@ impl Prepared {
         }
         .map(|plan| plan.session_id)
     }
+    pub fn build_plain(
+        paths: &Paths,
+        name: &str,
+        launch: &str,
+        spec: &Spec,
+    ) -> storage::Result<Self> {
+        if !valid_name(name)
+            || launch.len() != 32
+            || !launch.bytes().all(|byte| byte.is_ascii_hexdigit())
+            || !super::plain::is_plain(spec)
+        {
+            return Err(storage::Error::InvalidRequest("launch"));
+        }
+        paths.validate()?;
+        let uid = fs::metadata(paths.home())?.uid();
+        let units = paths.home().join("units");
+        directory(&units, uid)?;
+        let unit = units.join(name);
+        directory(&unit, uid)?;
+        let root = unit.join(launch);
+        directory(&root, uid)?;
+        super::plain::prepare(paths, spec)?;
+        Self::stage(
+            &root,
+            &spec.cwd,
+            launch,
+            super::plain::plan(spec, &root, launch)?,
+        )
+    }
+
     pub fn build(
         paths: &Paths,
         name: &str,
