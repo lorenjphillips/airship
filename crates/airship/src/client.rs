@@ -91,6 +91,20 @@ pub async fn status(home: &Path, host: &str) -> Result<Value, ErrorRecord> {
 }
 
 pub async fn request(home: &Path, invocation: Invocation) -> Result<Value, ErrorRecord> {
+    let envelope = request_envelope(home, invocation).await?;
+    if envelope.ok {
+        Ok(envelope.data)
+    } else {
+        Err(envelope
+            .error
+            .unwrap_or_else(|| error("internal", "service returned no error")))
+    }
+}
+
+async fn request_envelope(
+    home: &Path,
+    invocation: Invocation,
+) -> Result<airship_protocol::public::Envelope, ErrorRecord> {
     let secret_input = provider_input(&invocation, &mut io::stdin().lock())?;
     let waited_decision = invocation.command == CommandId::DecisionsGet;
     let response_timeout = if waited_decision {
@@ -101,7 +115,29 @@ pub async fn request(home: &Path, invocation: Invocation) -> Result<Value, Error
     } else {
         Duration::from_secs(30)
     };
-    let (mut stream, generation, _) = connect(home).await?;
+    let (mut stream, generation, origin) = connect(home).await?;
+    let destination = invocation
+        .options
+        .get("host")
+        .and_then(Value::as_str)
+        .or_else(|| {
+            invocation
+                .arguments
+                .get("target")
+                .and_then(Value::as_str)
+                .and_then(|target| target.split_once(':').map(|(host, _)| host))
+        })
+        .filter(|host| *host != origin && *host != "all")
+        .map(str::to_owned);
+    let inspect = |operation: Option<&airship_protocol::ipc::OperationId>| {
+        let command = operation.map_or_else(
+            || "airship operation ls".to_owned(),
+            |id| format!("airship operation show {}", id.as_str()),
+        );
+        destination
+            .as_ref()
+            .map_or(command.clone(), |host| format!("{command} --host {host}"))
+    };
     let key = RequestKey::generate(service::now()).map_err(service::storage_error)?;
     wire::send(
         &mut stream,
@@ -127,14 +163,20 @@ pub async fn request(home: &Path, invocation: Invocation) -> Result<Value, Error
                 eprintln!("operation: {}", operation_id.as_str());
                 accepted = Some(operation_id);
             }
-            Ok(Ok(Message::Reply { envelope, .. })) => {
-                return if envelope.ok {
-                    Ok(envelope.data)
-                } else {
-                    Err(envelope
-                        .error
-                        .unwrap_or_else(|| error("internal", "service returned no error")))
-                };
+            Ok(Ok(Message::Reply { mut envelope, .. })) => {
+                if let Some(failure) = &mut envelope.error
+                    && (accepted.is_some() || failure.code == "operation_outcome_unknown")
+                {
+                    if !failure.details.is_object() {
+                        failure.details = json!({});
+                    }
+                    failure.details["request_key"] =
+                        json!({"random":key.random,"issued_at":key.issued_at});
+                    failure.details["operation_id"] =
+                        json!(accepted.as_ref().map(|id| id.as_str()));
+                    failure.details["inspect"] = json!(inspect(accepted.as_ref()));
+                }
+                return Ok(envelope);
             }
             _ => {
                 if waited_decision {
@@ -144,7 +186,7 @@ pub async fn request(home: &Path, invocation: Invocation) -> Result<Value, Error
                     "operation_outcome_unknown",
                     "connection ended before a result was received",
                 );
-                failure.details = json!({"request_key": {"random": key.random, "issued_at": key.issued_at}, "operation_id": accepted.as_ref().map(|id| id.as_str()), "inspect": accepted.as_ref().map_or_else(|| "airship operation ls".into(), |id| format!("airship operation show {}", id.as_str()))});
+                failure.details = json!({"request_key": {"random": key.random, "issued_at": key.issued_at}, "operation_id": accepted.as_ref().map(|id| id.as_str()), "inspect": inspect(accepted.as_ref())});
                 return Err(failure);
             }
         }
@@ -329,6 +371,38 @@ async fn watch_once(
             }
         }
     }
+}
+
+pub fn execute(
+    home: &Path,
+    config: &airship_engine::config::Config,
+    invocation: Invocation,
+) -> airship_protocol::public::Envelope {
+    let command = invocation.command;
+    let routed = invocation
+        .options
+        .get("host")
+        .and_then(Value::as_str)
+        .is_some_and(|host| host != config.host);
+    let envelope = if !routed
+        && (matches!(command, CommandId::ServiceRun | CommandId::ServiceStatus)
+            || command == CommandId::Status
+                && invocation.arguments.get("watch") == Some(&Value::Bool(true)))
+    {
+        return match run(home, config, invocation) {
+            Ok(data) => {
+                airship_protocol::public::Envelope::success(command.wire(), &config.host, data)
+            }
+            Err(error) => {
+                airship_protocol::public::Envelope::failure(command.wire(), &config.host, error)
+            }
+        };
+    } else {
+        runtime().and_then(|runtime| runtime.block_on(request_envelope(home, invocation)))
+    };
+    envelope.unwrap_or_else(|failure| {
+        airship_protocol::public::Envelope::failure(command.wire(), &config.host, failure)
+    })
 }
 
 pub fn run(

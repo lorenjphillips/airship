@@ -85,7 +85,18 @@ impl ServiceIdentity {
         sync: &mut impl FnMut(&std::path::Path, &File) -> std::io::Result<()>,
     ) -> Result<Self> {
         paths.validate().map_err(|_| Error::Identity)?;
-        let _owner = paths.acquire_owner().map_err(|_| Error::Identity)?;
+        let owner = paths.acquire_owner().map_err(|_| Error::Identity)?;
+        Self::generate_owned(paths, host, generation, &owner, sync)
+    }
+
+    pub(crate) fn generate_owned(
+        paths: &Paths,
+        host: &str,
+        generation: &str,
+        owner: &crate::paths::OwnerLock,
+        sync: &mut impl FnMut(&std::path::Path, &File) -> std::io::Result<()>,
+    ) -> Result<Self> {
+        owner.validate().map_err(|_| Error::Identity)?;
         let endpoint = Endpoint {
             identity: HostHome {
                 host: host.into(),

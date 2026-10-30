@@ -1,3 +1,5 @@
+#[path = "bridge_service.rs"]
+mod bridge;
 mod config;
 mod delivery;
 mod framework;
@@ -223,29 +225,16 @@ pub async fn run(home: &Path, config: &Config, dry_run: bool) -> Result<Value, E
         DbReply::Status(status) => status.cursor.generation,
         _ => return Err(error("internal", "unexpected startup status")),
     };
+    airship_engine::transport::inventory::request(
+        &writer,
+        airship_engine::transport::inventory::Request::Open,
+    )
+    .await
+    .map_err(storage_error)?;
     writer
         .submit(DbRequest::Maintain)
         .await
         .map_err(storage_error)?;
-    let socket = paths.home().join("run/service.sock");
-    match std::fs::symlink_metadata(&socket) {
-        Ok(metadata) if metadata.file_type().is_socket() && metadata.uid() == own.identity.uid => {
-            std::fs::remove_file(&socket).map_err(|e| error("internal", e.to_string()))?
-        }
-        Ok(_) => {
-            return Err(error(
-                "internal",
-                "service socket path is not an owned socket",
-            ));
-        }
-        Err(failure) if failure.kind() == io::ErrorKind::NotFound => {}
-        Err(failure) => return Err(error("internal", failure.to_string())),
-    }
-    let listener = UnixListener::bind(&socket).map_err(|e| error("internal", e.to_string()))?;
-    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))
-        .map_err(|e| error("internal", e.to_string()))?;
-    let socket_identity =
-        std::fs::symlink_metadata(&socket).map_err(|e| error("internal", e.to_string()))?;
     let (stop, mut shutdown) = watch::channel(false);
     let roots = Arc::new(std::sync::RwLock::new(roots));
     let unit_context = units::initialize(
@@ -295,6 +284,8 @@ pub async fn run(home: &Path, config: &Config, dry_run: bool) -> Result<Value, E
             }
         }
     });
+    let listener = bridge::Listener::bind_service(&paths)?;
+    let bridge_listener = bridge::Listener::bind(&paths)?;
     let admission = Arc::new(Semaphore::new(32));
     let mut tasks = JoinSet::new();
     let mut signal = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
@@ -308,7 +299,16 @@ pub async fn run(home: &Path, config: &Config, dry_run: bool) -> Result<Value, E
         };
         match race(
             signal.recv(),
-            race(shutdown.changed(), race(completed, listener.accept())),
+            race(
+                shutdown.changed(),
+                race(
+                    completed,
+                    race(
+                        listener.listener.accept(),
+                        bridge_listener.listener.accept(),
+                    ),
+                ),
+            ),
         )
         .await
         {
@@ -316,18 +316,27 @@ pub async fn run(home: &Path, config: &Config, dry_run: bool) -> Result<Value, E
             Right(Left(_)) => break "stop",
             Right(Right(Left(_))) => {}
             Right(Right(Right(accepted))) => {
+                let (accepted, delegated) = match accepted {
+                    Left(accepted) => (accepted, false),
+                    Right(accepted) => (accepted, true),
+                };
                 let (stream, _) = accepted.map_err(|e| error("internal", e.to_string()))?;
                 if let Ok(permit) = admission.clone().try_acquire_owned() {
                     let service = service.clone();
                     tasks.spawn(async move {
                         let _permit = permit;
-                        let _ = connection(stream, service).await;
+                        let _ = if delegated {
+                            bridge::inbound(stream, service).await
+                        } else {
+                            connection(stream, service).await
+                        };
                     });
                 }
             }
         }
     };
     drop(listener);
+    drop(bridge_listener);
     service.stop.send_replace(true);
     let drained = tokio::time::timeout(Duration::from_secs(10), async {
         while tasks.join_next().await.is_some() {}
@@ -349,11 +358,6 @@ pub async fn run(home: &Path, config: &Config, dry_run: bool) -> Result<Value, E
         .submit(DbRequest::Maintain)
         .await
         .map_err(storage_error)?;
-    if let Ok(metadata) = std::fs::symlink_metadata(&socket)
-        && (metadata.dev(), metadata.ino()) == (socket_identity.dev(), socket_identity.ino())
-    {
-        std::fs::remove_file(&socket).map_err(|e| error("internal", e.to_string()))?;
-    }
     let pending_operations = units::snapshot(&service)
         .await?
         .jobs
@@ -440,6 +444,21 @@ async fn connection(mut stream: UnixStream, service: Arc<Service>) -> io::Result
             secret_input,
         } => {
             let command = invocation.command.wire();
+            if timeout_ms > 0
+                && timeout_ms <= 30000
+                && generation == service.generation
+                && bridge::route(
+                    &service,
+                    &mut caller,
+                    &invocation,
+                    request_key.clone(),
+                    &id,
+                    &mut stream,
+                )
+                .await?
+            {
+                return Ok(());
+            }
             let result = if timeout_ms == 0 || timeout_ms > 30000 {
                 Err(error("invalid_value", "request timeout outside bounds"))
             } else if generation != service.generation {
@@ -452,139 +471,17 @@ async fn connection(mut stream: UnixStream, service: Arc<Service>) -> io::Result
                     &mut caller,
                     &invocation,
                     request_key,
+                    None,
                     secret_input,
                 )
                 .await
             };
-            let (envelope, operation_id) = match result {
-                Ok((mut data, receipt)) => {
-                    if let Some(receipt) = &receipt {
-                        let sent = wire::send(
-                            &mut stream,
-                            Message::Accepted {
-                                id: id.clone(),
-                                operation_id: receipt.operation.clone(),
-                                cursor: receipt.cursor.clone(),
-                            },
-                        )
-                        .await;
-                        if receipt.shutdown {
-                            service.stop.send_replace(true);
-                        }
-                        sent?;
-                        if let Some(operation) = &receipt.delivery {
-                            let worker = service.clone();
-                            let operation = operation.clone();
-                            let (completed, outcome) = tokio::sync::oneshot::channel();
-                            {
-                                let mut jobs = service.jobs.lock().await;
-                                while jobs.try_join_next().is_some() {}
-                                jobs.spawn(async move {
-                                    let _ = completed
-                                        .send(delivery::run_job(&worker, &operation).await);
-                                });
-                            }
-                            match outcome.await.map_err(io::Error::other)? {
-                                Ok(result) => data = result,
-                                Err(mut failure) => {
-                                    failure.details = json!({"operation_id":receipt.operation.as_str(),"inspect":format!("airship operation show {}",receipt.operation.as_str())});
-                                    let envelope =
-                                        Envelope::failure(command, &service.host, failure);
-                                    return wire::send(
-                                        &mut stream,
-                                        Message::Reply {
-                                            id,
-                                            exit: envelope.exit_code(),
-                                            envelope,
-                                            operation_id: Some(receipt.operation.clone()),
-                                        },
-                                    )
-                                    .await;
-                                }
-                            }
-                        }
-                        if let Some((unit, key)) = &receipt.policy {
-                            airship_engine::observations::request(
-                                &service.writer,
-                                airship_engine::observations::Request::Policy(
-                                    airship_engine::observations::policy::Request::Arm {
-                                        unit: unit.clone(),
-                                        key: key.clone(),
-                                    },
-                                ),
-                            )
-                            .await
-                            .map_err(io::Error::other)?;
-                        }
-                        if let Some(operation) = &receipt.job {
-                            let current = units::snapshot(&service)
-                                .await
-                                .map_err(|failure| io::Error::other(failure.message))?;
-                            if current
-                                .jobs
-                                .iter()
-                                .any(|job| job.operation == *operation && job.phase == "accepted")
-                            {
-                                let advanced = airship_engine::units::request(
-                                    &service.writer,
-                                    airship_engine::units::Request::JobPhase {
-                                        operation: operation.clone(),
-                                        from: "accepted".into(),
-                                        phase: "ready".into(),
-                                    },
-                                )
-                                .await;
-                                match advanced {
-                                    Ok(_) | Err(storage::Error::RevisionChanged) => {}
-                                    Err(failure) => return Err(io::Error::other(failure)),
-                                }
-                            }
-                            let worker = service.clone();
-                            let operation = operation.clone();
-                            let (completed, outcome) = tokio::sync::oneshot::channel();
-                            {
-                                let mut jobs = service.jobs.lock().await;
-                                while jobs.try_join_next().is_some() {}
-                                jobs.spawn(async move {
-                                    let _ =
-                                        completed.send(units::run_job(&worker, &operation).await);
-                                });
-                            }
-                            let outcome = outcome.await.map_err(io::Error::other)?;
-                            match outcome {
-                                Ok(result) => data = result,
-                                Err(failure) => {
-                                    let envelope =
-                                        Envelope::failure(command, &service.host, failure);
-                                    return wire::send(
-                                        &mut stream,
-                                        Message::Reply {
-                                            id,
-                                            exit: envelope.exit_code(),
-                                            envelope,
-                                            operation_id: Some(receipt.operation.clone()),
-                                        },
-                                    )
-                                    .await;
-                                }
-                            }
-                        }
-                    }
-                    (
-                        Envelope::success(command, &service.host, data),
-                        receipt.map(|receipt| receipt.operation),
-                    )
-                }
-                Err(failure) => (Envelope::failure(command, &service.host, failure), None),
-            };
-            wire::send(
-                &mut stream,
-                Message::Reply {
-                    id,
-                    exit: envelope.exit_code(),
-                    envelope,
-                    operation_id,
-                },
+            finish(
+                &service,
+                result,
+                id,
+                command,
+                &mut ReplySink::Local(&mut stream),
             )
             .await?;
         }
@@ -747,6 +644,153 @@ async fn connection(mut stream: UnixStream, service: Arc<Service>) -> io::Result
     Ok(())
 }
 
+enum ReplySink<'a> {
+    Local(&'a mut UnixStream),
+    Delegated(
+        &'a mut airship_engine::transport::AuthenticatedChannel<UnixStream>,
+        &'a airship_engine::transport::DelegatedCaller,
+    ),
+}
+impl ReplySink<'_> {
+    async fn send(&mut self, message: Message) -> io::Result<()> {
+        match self {
+            Self::Local(stream) => wire::send(*stream, message).await,
+            Self::Delegated(channel, request) => channel
+                .respond(request, message)
+                .await
+                .map_err(io::Error::other),
+        }
+    }
+}
+
+async fn finish(
+    service: &Arc<Service>,
+    result: DispatchResult,
+    id: String,
+    command: &str,
+    sink: &mut ReplySink<'_>,
+) -> io::Result<()> {
+    let (envelope, operation_id) = match result {
+        Ok((mut data, receipt)) => {
+            if let Some(receipt) = &receipt {
+                let sent = sink
+                    .send(Message::Accepted {
+                        id: id.clone(),
+                        operation_id: receipt.operation.clone(),
+                        cursor: receipt.cursor.clone(),
+                    })
+                    .await;
+                if receipt.shutdown {
+                    service.stop.send_replace(true);
+                }
+                sent?;
+                if let Some(operation) = &receipt.delivery {
+                    let worker = service.clone();
+                    let operation = operation.clone();
+                    let (completed, outcome) = tokio::sync::oneshot::channel();
+                    {
+                        let mut jobs = service.jobs.lock().await;
+                        while jobs.try_join_next().is_some() {}
+                        jobs.spawn(async move {
+                            let _ = completed.send(delivery::run_job(&worker, &operation).await);
+                        });
+                    }
+                    match outcome.await.map_err(io::Error::other)? {
+                        Ok(result) => data = result,
+                        Err(mut failure) => {
+                            failure.details = json!({"operation_id":receipt.operation.as_str(),"inspect":format!("airship operation show {}",receipt.operation.as_str())});
+                            let envelope = Envelope::failure(command, &service.host, failure);
+                            return sink
+                                .send(Message::Reply {
+                                    id,
+                                    exit: envelope.exit_code(),
+                                    envelope,
+                                    operation_id: Some(receipt.operation.clone()),
+                                })
+                                .await;
+                        }
+                    }
+                }
+                if let Some((unit, key)) = &receipt.policy {
+                    airship_engine::observations::request(
+                        &service.writer,
+                        airship_engine::observations::Request::Policy(
+                            airship_engine::observations::policy::Request::Arm {
+                                unit: unit.clone(),
+                                key: key.clone(),
+                            },
+                        ),
+                    )
+                    .await
+                    .map_err(io::Error::other)?;
+                }
+                if let Some(operation) = &receipt.job {
+                    let current = units::snapshot(service)
+                        .await
+                        .map_err(|failure| io::Error::other(failure.message))?;
+                    if current
+                        .jobs
+                        .iter()
+                        .any(|job| job.operation == *operation && job.phase == "accepted")
+                    {
+                        let advanced = airship_engine::units::request(
+                            &service.writer,
+                            airship_engine::units::Request::JobPhase {
+                                operation: operation.clone(),
+                                from: "accepted".into(),
+                                phase: "ready".into(),
+                            },
+                        )
+                        .await;
+                        match advanced {
+                            Ok(_) | Err(storage::Error::RevisionChanged) => {}
+                            Err(failure) => return Err(io::Error::other(failure)),
+                        }
+                    }
+                    let worker = service.clone();
+                    let operation = operation.clone();
+                    let (completed, outcome) = tokio::sync::oneshot::channel();
+                    {
+                        let mut jobs = service.jobs.lock().await;
+                        while jobs.try_join_next().is_some() {}
+                        jobs.spawn(async move {
+                            let _ = completed.send(units::run_job(&worker, &operation).await);
+                        });
+                    }
+                    let outcome = outcome.await.map_err(io::Error::other)?;
+                    match outcome {
+                        Ok(result) => data = result,
+                        Err(failure) => {
+                            let envelope = Envelope::failure(command, &service.host, failure);
+                            return sink
+                                .send(Message::Reply {
+                                    id,
+                                    exit: envelope.exit_code(),
+                                    envelope,
+                                    operation_id: Some(receipt.operation.clone()),
+                                })
+                                .await;
+                        }
+                    }
+                }
+            }
+            (
+                Envelope::success(command, &service.host, data),
+                receipt.map(|receipt| receipt.operation),
+            )
+        }
+        Err(failure) => (Envelope::failure(command, &service.host, failure), None),
+    };
+    sink.send(Message::Reply {
+        id,
+        exit: envelope.exit_code(),
+        envelope,
+        operation_id,
+    })
+    .await?;
+    Ok(())
+}
+
 impl Service {
     async fn current_roots(&self) -> Result<Vec<ManagedRoot>, ErrorRecord> {
         if let Some(context) = &self.units {
@@ -806,14 +850,14 @@ struct Receipt {
 
 type DispatchResult = Result<(Value, Option<Receipt>), ErrorRecord>;
 
-#[cfg(test)]
 async fn dispatch(
     service: &Service,
     caller: &mut VerifiedCaller,
     invocation: &Invocation,
     key: Option<airship_protocol::ipc::RequestKey>,
+    input: Option<&str>,
 ) -> DispatchResult {
-    dispatch_secret(service, caller, invocation, key, None).await
+    dispatch_secret(service, caller, invocation, key, input, None).await
 }
 
 async fn dispatch_secret(
@@ -821,8 +865,15 @@ async fn dispatch_secret(
     caller: &mut VerifiedCaller,
     invocation: &Invocation,
     key: Option<airship_protocol::ipc::RequestKey>,
+    input: Option<&str>,
     secret_input: Option<airship_protocol::ipc::SecretInput>,
 ) -> DispatchResult {
+    if input.is_some() && invocation.command != CommandId::InternalHostApply {
+        return Err(error(
+            "delegation_invalid",
+            "command does not accept delegated input",
+        ));
+    }
     let invocation = &crate::cli::validate_invocation(invocation)?;
     if invocation
         .options
@@ -882,6 +933,10 @@ async fn dispatch_secret(
     } else {
         None
     };
+    let delegated = matches!(
+        caller.verification_evidence(),
+        identity::VerificationEvidence::Delegated(_)
+    );
     if caller.verified()
         || requires_operator
         || matches!(
@@ -889,13 +944,22 @@ async fn dispatch_secret(
             CommandId::OperationShow | CommandId::OperationLs
         )
     {
-        caller
-            .revalidate_with_helpers(
-                &NativeProcessInspector,
-                &scope(&service.host, service.uid, &service.current_roots().await?),
-                &framework::roots(service).await?,
-            )
-            .map_err(|e| error(e.code(), e.to_string()))?;
+        if delegated {
+            caller
+                .revalidate(
+                    &NativeProcessInspector,
+                    &scope(&service.host, service.uid, &[]),
+                )
+                .map_err(|e| error(e.code(), e.to_string()))?;
+        } else {
+            caller
+                .revalidate_with_helpers(
+                    &NativeProcessInspector,
+                    &scope(&service.host, service.uid, &service.current_roots().await?),
+                    &framework::roots(service).await?,
+                )
+                .map_err(|e| error(e.code(), e.to_string()))?;
+        }
     }
     if matches!(caller.principal(), Principal::Helper { .. }) {
         let target = if invocation.command == CommandId::Send {
@@ -971,13 +1035,22 @@ async fn dispatch_secret(
                 .get("choose")
                 .is_some_and(|value| !value.is_null()));
     if mutation {
-        caller
-            .admit_with_helpers(
-                &NativeProcessInspector,
-                &scope(&service.host, service.uid, &service.current_roots().await?),
-                &framework::roots(service).await?,
-            )
-            .map_err(|e| error(e.code(), e.to_string()))?;
+        if delegated {
+            caller
+                .admit_privileged_mutation(
+                    &NativeProcessInspector,
+                    &scope(&service.host, service.uid, &[]),
+                )
+                .map_err(|e| error(e.code(), e.to_string()))?;
+        } else {
+            caller
+                .admit_with_helpers(
+                    &NativeProcessInspector,
+                    &scope(&service.host, service.uid, &service.current_roots().await?),
+                    &framework::roots(service).await?,
+                )
+                .map_err(|e| error(e.code(), e.to_string()))?;
+        }
     }
     if invocation.command == CommandId::Init {
         return install::dispatch(service, caller, invocation).await;
@@ -1457,6 +1530,11 @@ fn public_whoami(caller: &VerifiedCaller, host: &str) -> Result<Value, ErrorReco
         Principal::Unit { unit_id, .. } => Some(unit_id.clone()),
         _ => None,
     };
+    let remote_helper = matches!(caller.principal(), Principal::Helper { .. })
+        && matches!(
+            caller.verification_evidence(),
+            identity::VerificationEvidence::Delegated(_)
+        );
     let may_ask = verified
         && !caller.restrictions().read_only
         && !caller.restrictions().oneshot
@@ -1475,11 +1553,12 @@ fn public_whoami(caller: &VerifiedCaller, host: &str) -> Result<Value, ErrorReco
             client: "cli".into(),
         },
         may: CallerMay {
-            ask: may_ask,
+            ask: may_ask && !remote_helper,
             ask_as: external,
             answer: external,
             start: external,
             send: verified
+                && !remote_helper
                 && !caller.restrictions().read_only
                 && caller
                     .callback_scope()
@@ -1719,7 +1798,7 @@ mod tests {
                 options: Default::default(),
             };
             let failure = runtime
-                .block_on(dispatch(&service, &mut caller, &invocation, None))
+                .block_on(dispatch(&service, &mut caller, &invocation, None, None))
                 .err()
                 .ok_or("read-only unit mutation admitted")?;
             assert_eq!(failure.code, "operator_only");
@@ -1752,7 +1831,7 @@ mod tests {
                 options: Default::default(),
             };
             let failure = runtime
-                .block_on(dispatch(&service, &mut caller, &invocation, None))
+                .block_on(dispatch(&service, &mut caller, &invocation, None, None))
                 .err()
                 .ok_or("stale launch admitted")?;
             assert_eq!(failure.code, "caller_unverified");

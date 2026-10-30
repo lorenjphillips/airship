@@ -77,11 +77,11 @@ Framework callbacks use the explicit authority table below. Runners remain unit 
 
 This table is an intentional compatibility change from treating cleared-environment callbacks
 as external operator callers. Identity is recorded before spawn and verified from the helper
-process root. Apply exactly the same scope through authenticated SSH delegation. Names, target
+process root. Authenticated SSH delegation uses the narrower read scope in §4. Names, target
 arguments and environment cannot broaden the recorded served unit or job. Helpers cannot grant
 caps to themselves; runtime hooks retain their separate launch/session admission contract.
 
-| Execution context | Verified principal | Allowed callback operations | Scope and denials |
+| Execution context | Verified principal | Allowed local callback operations | Scope and denials |
 |---|---|---|---|
 | Framework role resolver | Helper{job} | status, ls, show, whoami, guide, transcript, decisions ls/get; ask; send --queue | Reads keep ordinary visibility checks. Ask is attributed to the served unit, or framework label if unit-less. Queued send only to that served unit. |
 | Framework tick/status collector | Helper{job} | Same callback set | Same served-unit/framework-label attribution; no unit-less queued send. |
@@ -140,6 +140,32 @@ a move preserves the native step/session and rebinds authority to the destinatio
 Use existing SSH aliases/options/ControlMaster and binary path routing. SSH authenticates host/account transport; it does not authenticate that forwarded JSON originated at a service. Add an end-to-end mutually authenticated TLS 1.3 stream inside SSH stdio between origin and destination services. No TCP listener. Destination `_service-bridge` simply relays bounded opaque bytes to `run/bridge.sock`. That socket accepts TLS only and has no ordinary-command fallback. A raw bridge invocation has no service authority until mutual authentication succeeds. CLI never owns the service TLS key or signs caller statements.
 
 Each host/home gets an independently generated service identity certificate/key. During explicitly authorized init/deploy, pin that host's certificate trust anchor and expected host/home identity through the existing authenticated SSH deployment route; no trust-on-first-request. Use standard certificate validation against the exact per-host anchor, required peer SAN identity and client/server usages; no global CA giving one host authority to impersonate another. Store DER certificate/PKCS#8 key as private home files, never in editable runtime/framework files. Origin service opens TLS itself and checks the destination identity. The local relay holds no key. Rotation/revocation is explicit tracked deployment, closes old channels and invalidates pending delegation. Do not reuse the mobile bearer credential. Same-UID key extraction remains the section 3 limit, not a claim that a file is an operator discriminator.
+
+Peer trust is an append-only `peer_trust` inventory in SQLite: peer host/home, database generation,
+pinned DER certificate, active/rotated/revoked state and monotonic revision. The single writer
+exposes `transport::inventory::Request::{InitializeIdentity,Enroll,Rotate,Revoke}` to explicit
+init/deploy/host handlers. `Open` loads existing identity and latest enrolled peer revisions; it
+never generates a key. The writer shares one transport context, trust store and eight-channel
+pool with the service. Peer transitions hold the live trust write lock across the storage commit
+and in-memory update; an uncertain update invalidates channel authority. Revocation and rotation
+invalidate open channels before their next admission. Events retain only peer identity, revision
+and state, never keys or request bodies. Inventory materialization is bounded by the 1 MiB
+control payload budget; exceeding it returns store_busy rather than an incomplete trust view.
+Expired persisted pins cannot authenticate, while healthy independent peers remain usable.
+
+Delegated Helpers carry origin host, job ID, framework label, optional origin served-unit reference
+and the origin-computed allowed read set. The origin revalidates its local job and calls
+`authorize_callback` before forwarding. The destination checks the channel and intersects that
+set with status, ls, show, whoami, guide, transcript and decisions ls/get. It uses origin attribution
+without consulting its own framework jobs. Remote Helpers cannot ask, send, queue or mutate;
+origin served-unit authority cannot grant authority over a destination unit. Every Helper field
+and the allowed set participate in the canonical request hash.
+
+An optional UTF-8 delegated body is limited by the 1 MiB canonical payload and complete frame
+bounds, including encoding overhead. Presence and exact bytes participate in the versioned hash;
+empty and absent differ. Ordinary local request frames reject any body field. Service-side
+internal host-apply dispatch receives this authenticated input rather than opening CLI-owned
+transport or trusting a body supplied through local authority headers.
 
 After TLS handshake, negotiate protocol and fresh random `connection_id`; disable TLS 0-RTT. Each delegated request includes `origin_host`, `destination_host`, origin database generation, connection ID, strictly increasing channel sequence, command/payload, request key, remaining deadline, target scope and the origin-verified caller/launch/caps/policy revision. TLS authenticates the whole record; no hand-built signatures/MACs. Destination validates enrollment, exact binding, sequence, scope, supported versions and restrictions before constructing VerifiedCaller. Never accept `external` from a local relay process or `AIRSHIP_CALLER` environment. The stricter of origin/local recognized restrictions wins; destination policy still controls target permissions. Origin host may delegate only for its own callers/jobs; it cannot assert another origin host. Default forwarded hop count is one; the documented plain doctor peer probe is a separate read-only scoped request, and controller-routed move calls are separate controller service operations, not arbitrary forwarding.
 

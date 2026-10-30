@@ -19,10 +19,20 @@ mod service;
 #[cfg(target_os = "linux")]
 #[path = "scenarios/tmux.rs"]
 mod tmux;
+#[path = "scenarios/transport_service.rs"]
+mod transport_service;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let result = run(&args);
+    let result = if std::env::args().next().is_some_and(|path| {
+        std::path::Path::new(&path)
+            .file_name()
+            .is_some_and(|name| name == "ssh")
+    }) {
+        transport_service::ssh(&args)
+    } else {
+        run(&args)
+    };
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -59,6 +69,7 @@ fn run(args: &[String]) -> std::io::Result<()> {
         }
         Some("test-delivery-linux") if args.len() == 1 => xtask::scenarios::delivery::run_suite(),
         Some("delivery-scenario") => xtask::scenarios::delivery::scenario(&args[1..]),
+        Some("transport-helper") => transport_service::helper(&args[1..]),
         Some("test-config") if args.len() == 1 => config::run_suite(),
         Some("test-install") if args.len() == 1 => config::run_install_suite(),
         Some("test-config-mutations") if args.len() == 1 => config::run_mutations_suite(),

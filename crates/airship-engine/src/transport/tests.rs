@@ -883,3 +883,215 @@ fn idle_handshake_deadline_raw_json_and_eight_channel_bound() -> TestResult {
         Ok(())
     })
 }
+
+#[test]
+#[ignore = "requires contained cargo xtask test-transport"]
+fn persisted_inventory_and_origin_helper_scope() -> TestResult {
+    run(async {
+        let homes = Homes::new()?;
+        let root = identity::HelperRoot {
+            job_id: "helper-job".into(),
+            process: process(),
+            restrictions: Restrictions::default(),
+            scope: identity::CallbackScope {
+                framework_label: "framework:sample".into(),
+                served: Some(identity::ServedUnit {
+                    unit_id: "origin-unit".into(),
+                    launch_id: "origin-launch".into(),
+                    parent: Some("origin-parent".into()),
+                }),
+            },
+            active: true,
+        };
+        let local = identity::verify_local_with_helpers(
+            PeerCredentials {
+                uid: 501,
+                gid: 501,
+                pid: Some(20),
+            },
+            &Inspector,
+            &ManagedRoots {
+                origin_host: "box-a",
+                owner_uid: 501,
+                roots: &[],
+            },
+            std::slice::from_ref(&root),
+        )?;
+        let binding = local.delegation_binding("box-a", 0)?;
+        for command in &[
+            CommandId::Status,
+            CommandId::Ls,
+            CommandId::Show,
+            CommandId::Whoami,
+            CommandId::Guide,
+            CommandId::Transcript,
+            CommandId::DecisionsLs,
+            CommandId::DecisionsGet,
+        ] {
+            let (mut origin, mut destination) = homes.pair().await?;
+            let command = *command;
+            let expected = root.scope.clone();
+            let task = tokio::spawn(async move {
+                let request = destination.receive_request().await?;
+                let caller = identity::verify_delegate(&request, &Restrictions::default())?;
+                assert_eq!(caller.callback_scope(), Some(&expected));
+                assert!(
+                    crate::operations::authorize_callback(
+                        &caller,
+                        &request.request().invocation,
+                        None
+                    )
+                    .is_ok()
+                );
+                for command in [
+                    CommandId::Ask,
+                    CommandId::Send,
+                    CommandId::Start,
+                    CommandId::Stop,
+                    CommandId::ConfigSet,
+                    CommandId::Answer,
+                    CommandId::OperationShow,
+                ] {
+                    assert!(
+                        crate::operations::authorize_callback(
+                            &caller,
+                            &Invocation {
+                                command,
+                                arguments: Default::default(),
+                                options: Default::default()
+                            },
+                            Some("origin-unit")
+                        )
+                        .is_err()
+                    );
+                }
+                destination
+                    .respond(
+                        &request,
+                        Message::Reply {
+                            id: request.request().request_key.random.clone(),
+                            exit: 0,
+                            envelope: Envelope::success(
+                                command.wire(),
+                                "box-b",
+                                serde_json::json!({}),
+                            ),
+                            operation_id: None,
+                        },
+                    )
+                    .await?;
+                Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+            });
+            origin
+                .forward(
+                    ForwardRequest {
+                        invocation: Invocation {
+                            command,
+                            arguments: Default::default(),
+                            options: Default::default(),
+                        },
+                        body: None,
+                        request_key: RequestKey {
+                            random: "a".repeat(32),
+                            issued_at: 1,
+                        },
+                        scope: TargetScope {
+                            host: "box-b".into(),
+                            unit: None,
+                        },
+                        remaining: Duration::from_secs(5),
+                        policy_revision: 0,
+                    },
+                    &local,
+                )
+                .await?;
+            task.await??;
+        }
+        let (_origin, mut destination) = homes.pair().await?;
+        let mut request = record(&destination, 1)?;
+        request.caller = binding;
+        request.request_hash = request_hash(&request)?;
+        let original = request.request_hash.clone();
+        if let DelegatedPrincipal::Helper {
+            served_unit: Some(unit),
+            ..
+        } = &mut request.caller.principal
+        {
+            unit.unit_id = "changed".into();
+        }
+        assert_ne!(request_hash(&request)?, original);
+        assert!(destination.admit(request).is_err());
+        let uid = fs::metadata(&homes.root)?.uid();
+        let paths = Paths::resolve(&homes.root.join("persisted"), uid)?;
+        let writer = crate::storage::Writer::open(
+            paths.clone(),
+            "box-c".into(),
+            Arc::new(crate::storage::SystemClock),
+            crate::decisions::DecisionLimits::default(),
+        )?;
+        use inventory::{Reply, Request};
+        assert!(matches!(
+            inventory::request(&writer, Request::Open).await?,
+            Reply::Context(None)
+        ));
+        let Reply::Identity(document) =
+            inventory::request(&writer, Request::InitializeIdentity).await?
+        else {
+            return Err("identity reply".into());
+        };
+        inventory::request(
+            &writer,
+            Request::Enroll(Enrollment {
+                endpoint: homes.a.endpoint().clone(),
+                certificate: homes.a.certificate(),
+            }),
+        )
+        .await?;
+        drop(writer);
+        let writer = crate::storage::Writer::open(
+            paths,
+            "box-c".into(),
+            Arc::new(crate::storage::SystemClock),
+            crate::decisions::DecisionLimits::default(),
+        )?;
+        let Reply::Context(Some(context)) = inventory::request(&writer, Request::Open).await?
+        else {
+            return Err("persisted context".into());
+        };
+        assert_eq!(context.identity.certificate(), document.certificate);
+        assert_eq!(
+            context.trust.enrollment("box-a")?.certificate,
+            homes.a.certificate()
+        );
+        inventory::request(
+            &writer,
+            Request::Rotate(Enrollment {
+                endpoint: homes.a.endpoint().clone(),
+                certificate: homes.a.certificate(),
+            }),
+        )
+        .await?;
+        inventory::request(
+            &writer,
+            Request::Revoke(homes.a.endpoint().identity.clone()),
+        )
+        .await?;
+        assert!(context.trust.enrollment("box-a").is_err());
+        let Reply::Inventory(records) = inventory::request(&writer, Request::List).await? else {
+            return Err("inventory reply".into());
+        };
+        assert_eq!(
+            records
+                .iter()
+                .map(|record| record.state.as_str())
+                .collect::<Vec<_>>(),
+            vec!["active", "rotated", "revoked"]
+        );
+        assert!(
+            records
+                .windows(2)
+                .all(|rows| rows[0].revision < rows[1].revision)
+        );
+        Ok(())
+    })
+}

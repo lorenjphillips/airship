@@ -170,6 +170,12 @@ pub fn authorize_callback<'a>(
     use airship_protocol::CommandId;
     caller.require_verified().map_err(|_| Error::Refused)?;
     let scope = caller.callback_scope().ok_or(Error::Refused)?;
+    if let crate::identity::VerificationEvidence::Delegated(evidence) =
+        caller.verification_evidence()
+        && !evidence.allows_callback(invocation.command)
+    {
+        return Err(Error::Refused);
+    }
     let spec = airship_protocol::catalog::COMMANDS
         .iter()
         .find(|spec| spec.id == invocation.command)

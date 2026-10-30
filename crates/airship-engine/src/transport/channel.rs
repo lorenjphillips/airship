@@ -267,6 +267,20 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AuthenticatedChannel<S> {
         request: ForwardRequest,
         caller: &VerifiedCaller,
     ) -> Result<Message> {
+        self.forward_observed(request, caller, |_| async { Ok(()) })
+            .await
+    }
+
+    pub async fn forward_observed<F, Fut>(
+        &mut self,
+        request: ForwardRequest,
+        caller: &VerifiedCaller,
+        mut accepted: F,
+    ) -> Result<Message>
+    where
+        F: FnMut(Message) -> Fut,
+        Fut: std::future::Future<Output = Result<()>>,
+    {
         if !self.outbound {
             return Err(Error::Delegation);
         }
@@ -312,7 +326,14 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AuthenticatedChannel<S> {
                     },
                 )
                 .await?;
+                loop {
                 match receive(self.stream.as_mut().ok_or(Error::Revoked)?).await? {
+                    ChannelMessage::DelegatedReply { sequence: received, response }
+                        if received == sequence.to_string() && matches!(response.as_ref(), Message::Accepted { id, .. } if id == &expected_id) => {
+                            accepted(*response).await?;
+                            continue;
+                        }
+
                     ChannelMessage::DelegatedReply {
                         sequence: received,
                         response,
@@ -322,9 +343,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AuthenticatedChannel<S> {
                                 && *exit == envelope.exit_code() && envelope.schema == airship_protocol::SCHEMA
                                 && envelope.ok == envelope.error.is_none()) =>
                     {
-                        Ok(*response)
+                        return Ok(*response);
                     }
-                    _ => Err(Error::Delegation),
+                    _ => return Err(Error::Delegation),
+                }
                 }
             }),
         )
@@ -412,7 +434,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AuthenticatedChannel<S> {
         self.authority.revalidate()?;
         if admitted.request.binding != self.binding
             || admitted.expires <= Instant::now()
-            || !matches!(response, Message::Reply { .. })
+            || !matches!(response, Message::Reply { .. } | Message::Accepted { .. })
         {
             return Err(Error::Delegation);
         }

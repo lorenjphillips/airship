@@ -12,7 +12,8 @@ use std::{
     },
 };
 
-#[derive(Clone)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Enrollment {
     pub endpoint: Endpoint,
     pub certificate: Vec<u8>,
@@ -59,6 +60,95 @@ impl TrustStore {
             .insert(enrollment.endpoint.identity.clone(), enrollment);
         self.1.notify_waiters();
         Ok(())
+    }
+
+    pub(crate) fn restore(&self, enrollment: Enrollment) -> Result<()> {
+        if enrollment.certificate.is_empty()
+            || enrollment.certificate.len() > 65536
+            || enrollment.endpoint.generation.is_empty()
+        {
+            return Err(Error::Authentication);
+        }
+        super::server_name(&enrollment.endpoint.identity)?;
+        super::identity::roots(&CertificateDer::from(enrollment.certificate.clone()))?;
+        let mut state = self.0.write().map_err(|_| Error::Revoked)?;
+        state.revision = state.revision.checked_add(1).ok_or(Error::Revoked)?;
+        state
+            .peers
+            .insert(enrollment.endpoint.identity.clone(), enrollment);
+        self.1.notify_waiters();
+        Ok(())
+    }
+
+    pub(crate) fn transition<T>(
+        &self,
+        peer: &HostHome,
+        enrollment: Option<Enrollment>,
+        persist: impl FnOnce() -> crate::storage::Result<T>,
+    ) -> crate::storage::Result<T> {
+        if let Some(document) = &enrollment {
+            if &document.endpoint.identity != peer
+                || document.endpoint.generation.is_empty()
+                || document.certificate.len() > 65536
+            {
+                return Err(crate::storage::Error::InvalidRequest("peer enrollment"));
+            }
+            verify_certificate(&CertificateDer::from(document.certificate.clone()), peer)
+                .map_err(|_| crate::storage::Error::Refused)?;
+        }
+        let mut state = self.0.write().map_err(|_| crate::storage::Error::Closed)?;
+        let revision = state
+            .revision
+            .checked_add(1)
+            .ok_or(crate::storage::Error::Closed)?;
+        let result = match persist() {
+            Ok(result) => result,
+            Err(failure) => {
+                state.peers.remove(peer);
+                state.revision = revision;
+                self.1.notify_waiters();
+                return Err(failure);
+            }
+        };
+        if let Some(document) = enrollment {
+            state.peers.insert(peer.clone(), document);
+        } else {
+            state.peers.remove(peer);
+        }
+        state.revision = revision;
+        self.1.notify_waiters();
+        Ok(result)
+    }
+
+    pub(crate) fn transition_generation(
+        &self,
+        persist: impl FnOnce() -> crate::storage::Result<String>,
+    ) -> crate::storage::Result<String> {
+        let mut state = self.0.write().map_err(|_| crate::storage::Error::Closed)?;
+        let revision = state
+            .revision
+            .checked_add(1)
+            .ok_or(crate::storage::Error::Closed)?;
+        let result = persist();
+        if let Ok(generation) = &result {
+            state.local.generation = generation.clone();
+        }
+        state.revision = revision;
+        self.1.notify_waiters();
+        result
+    }
+
+    pub fn enrollment(&self, host: &str) -> Result<Enrollment> {
+        let state = self.0.read().map_err(|_| Error::Revoked)?;
+        let mut peers = state
+            .peers
+            .values()
+            .filter(|peer| peer.endpoint.identity.host == host);
+        let peer = peers.next().ok_or(Error::Authentication)?.clone();
+        if peers.next().is_some() {
+            return Err(Error::Authentication);
+        }
+        Ok(peer)
     }
 
     pub fn revoke(&self, peer: &HostHome) -> Result<()> {

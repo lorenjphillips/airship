@@ -79,6 +79,9 @@ pub fn verify_local_with_helpers(
 
 impl VerifiedCaller {
     pub fn callback_scope(&self) -> Option<&CallbackScope> {
+        if let VerificationEvidence::Delegated(evidence) = &self.evidence {
+            return evidence.callback_scope();
+        }
         match (&self.principal, &self.helper) {
             (Principal::Helper { job_id }, Some(root)) if root.active && &root.job_id == job_id => {
                 Some(&root.scope)

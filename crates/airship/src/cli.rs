@@ -309,6 +309,7 @@ fn execute_at(
     framework_override: Option<&str>,
 ) -> Envelope {
     let mut config = None;
+    let mut service_envelope = None;
     let mut framework = FrameworkChoices::default();
     let resolved = resolve(args);
     let command = resolved.as_ref().map(|(s, _)| s.id.wire()).unwrap_or("");
@@ -359,7 +360,9 @@ fn execute_at(
                     .map_or("local", |config| config.host.as_str())
             }) {
                 let loaded = Config::load(home)?;
-                return crate::client::run(home, &loaded, invocation(spec, &matches));
+                let envelope = crate::client::execute(home, &loaded, invocation(spec, &matches));
+                service_envelope = Some(envelope.clone());
+                return Ok(envelope.data);
             }
             return Ok(config::document::validation(home));
         }
@@ -406,11 +409,16 @@ fn execute_at(
             let loaded = config
                 .as_ref()
                 .ok_or_else(|| usage("internal", "config unavailable".into(), None))?;
-            return match spec.id {
-                CommandId::Attach => crate::attach::run(home, loaded, invocation(spec, &matches)),
-                CommandId::Wait => crate::attach::wait(home, invocation(spec, &matches)),
-                _ => crate::client::run(home, loaded, invocation(spec, &matches)),
-            };
+            match spec.id {
+                CommandId::Attach => {
+                    return crate::attach::run(home, loaded, invocation(spec, &matches));
+                }
+                CommandId::Wait => return crate::attach::wait(home, invocation(spec, &matches)),
+                _ => {}
+            }
+            let envelope = crate::client::execute(home, loaded, invocation(spec, &matches));
+            service_envelope = Some(envelope.clone());
+            return Ok(envelope.data);
         }
         dispatch(
             spec.id,
@@ -421,10 +429,11 @@ fn execute_at(
         )
     });
     let host = config.as_ref().map_or("local", |c| c.host.as_str());
-    let mut envelope = match result {
+    let envelope = match result {
         Ok(data) => Envelope::success(command, host, data),
         Err(error) => Envelope::failure(command, host, error),
     };
+    let mut envelope = service_envelope.unwrap_or(envelope);
     if command == "wait"
         && let Some(error) = &envelope.error
     {
@@ -432,7 +441,7 @@ fn execute_at(
             envelope.data = data.clone();
         }
     }
-    envelope.warnings = framework.warnings;
+    envelope.warnings.extend(framework.warnings);
     if let Some(config) = config {
         envelope.warnings.extend(config.warnings);
     }

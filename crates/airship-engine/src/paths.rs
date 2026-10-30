@@ -89,7 +89,7 @@ impl Paths {
         PathBuf::from(path)
     }
 
-    pub(crate) fn validate(&self) -> Result<()> {
+    pub fn validate(&self) -> Result<()> {
         for (path, expected) in [&self.home, &self.home.join("run"), &self.home.join("state")]
             .into_iter()
             .zip(self.directories)

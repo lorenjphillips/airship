@@ -10,6 +10,11 @@ fn main() -> std::process::ExitCode {
     if let Some(status) = airship::hooks::execute(&args) {
         return status;
     }
+    if args.first().is_some_and(|arg| arg == "_service-bridge") {
+        return std::process::ExitCode::from(u8::from(
+            args.len() != 1 || airship::bridge::relay(&airship_engine::config::home()).is_err(),
+        ));
+    }
     let json = std::env::var("AIRSHIP_JSON").is_ok_and(|v| v == "1")
         || args
             .iter()

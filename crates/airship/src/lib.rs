@@ -2,6 +2,7 @@ pub mod attach;
 pub mod cli;
 
 mod async_util;
+pub mod bridge;
 pub mod client;
 pub mod service;
 mod wire;

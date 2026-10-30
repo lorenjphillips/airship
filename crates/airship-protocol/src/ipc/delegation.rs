@@ -35,6 +35,13 @@ pub enum ProcessStart {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum DelegatedPrincipal {
+    Helper {
+        origin_host: String,
+        job_id: String,
+        framework_label: String,
+        served_unit: Option<DelegatedServedUnit>,
+        allowed: BTreeSet<String>,
+    },
     Unit {
         origin_host: String,
         unit_id: String,
@@ -47,6 +54,15 @@ pub enum DelegatedPrincipal {
         uid: u32,
         start: ProcessStart,
     },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DelegatedServedUnit {
+    pub origin_host: String,
+    pub unit_id: String,
+    pub launch_id: String,
+    pub parent: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

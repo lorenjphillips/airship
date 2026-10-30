@@ -8,7 +8,7 @@ use std::{
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
-    process::{Child, ChildStdin, ChildStdout, Command},
+    process::{Child, ChildStderr, ChildStdin, ChildStdout, Command},
 };
 
 pub struct SshRoute {
@@ -22,6 +22,7 @@ pub struct SshStream {
     child: Child,
     input: ChildStdin,
     output: ChildStdout,
+    errors: ChildStderr,
 }
 
 impl SshRoute {
@@ -61,20 +62,34 @@ impl SshRoute {
             ])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .kill_on_drop(true)
             .spawn()?;
         let input = child.stdin.take().ok_or(Error::Identity)?;
         let output = child.stdout.take().ok_or(Error::Identity)?;
+        let errors = child.stderr.take().ok_or(Error::Identity)?;
         Ok(SshStream {
             child,
             input,
             output,
+            errors,
         })
     }
 }
 
 impl SshStream {
+    fn drain_errors(&mut self, cx: &mut Context<'_>) {
+        let mut bytes = [0; 4096];
+        for _ in 0..16 {
+            let mut buffer = ReadBuf::new(&mut bytes);
+            match Pin::new(&mut self.errors).poll_read(cx, &mut buffer) {
+                Poll::Ready(Ok(())) if !buffer.filled().is_empty() => {}
+                _ => return,
+            }
+        }
+        cx.waker().wake_by_ref();
+    }
+
     pub fn process_id(&self) -> Option<u32> {
         self.child.id()
     }
@@ -85,6 +100,7 @@ impl AsyncRead for SshStream {
         cx: &mut Context<'_>,
         buffer: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
+        self.drain_errors(cx);
         Pin::new(&mut self.output).poll_read(cx, buffer)
     }
 }
@@ -94,6 +110,7 @@ impl AsyncWrite for SshStream {
         cx: &mut Context<'_>,
         buffer: &[u8],
     ) -> Poll<io::Result<usize>> {
+        self.drain_errors(cx);
         Pin::new(&mut self.input).poll_write(cx, buffer)
     }
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {

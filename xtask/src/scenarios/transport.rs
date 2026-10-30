@@ -24,7 +24,8 @@ pub fn run_suite() -> io::Result<()> {
     let (_, binary) = binaries.last().ok_or_else(|| io::Error::other("build engine library tests with cargo test --locked -p airship-engine --lib --no-run before test-transport"))?;
     #[cfg(target_os = "linux")]
     {
-        run_linux(binary)
+        run_linux(binary, "transport::tests::", 8, false)?;
+        service_suite()
     }
     #[cfg(target_os = "macos")]
     {
@@ -52,7 +53,7 @@ pub fn run_suite() -> io::Result<()> {
                 output.push_str(&fs::read_to_string(entry.path())?);
             }
         }
-        if !output.contains("test result: ok. 7 passed;") {
+        if !output.contains("test result: ok. 8 passed;") {
             return Err(io::Error::other(format!(
                 "transport test count is incomplete; evidence {}",
                 fixture.root().display()
@@ -63,12 +64,81 @@ pub fn run_suite() -> io::Result<()> {
             "transport core contained acceptance passed ({})",
             std::env::consts::OS
         );
+        service_suite()
+    }
+}
+
+fn service_suite() -> io::Result<()> {
+    let xtask = std::env::current_exe()?.canonicalize()?;
+    let debug = xtask
+        .parent()
+        .ok_or_else(|| io::Error::other("debug directory"))?;
+    let mut tests = Vec::new();
+    for entry in fs::read_dir(debug.join("deps"))? {
+        let entry = entry?;
+        let path = entry.path();
+        if path
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with("airship-"))
+            && path.extension().is_none()
+            && entry.metadata()?.permissions().mode() & 0o111 != 0
+            && fs::read_to_string(path.with_extension("d"))
+                .is_ok_and(|source| source.contains("crates/airship/src/lib.rs"))
+        {
+            tests.push((entry.metadata()?.modified()?, path.canonicalize()?));
+        }
+    }
+    tests.sort();
+    let binary = &tests
+        .last()
+        .ok_or_else(|| io::Error::other("build airship library tests before test-transport"))?
+        .1;
+    #[cfg(target_os = "linux")]
+    {
+        run_linux(binary, "service::bridge::tests::", 2, true)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut fixture = Fixture::new(&[binary.clone(), debug.join("airship"), xtask.clone()])?;
+        fs::copy(&xtask, fixture.root().join("bin/ssh"))?;
+        fixture.allow_fixture_executable(&fixture.root().join("bin/ssh"))?;
+        let measured = fixture.run_measured(
+            binary.as_os_str(),
+            &[
+                "service::bridge::tests::".into(),
+                "--ignored".into(),
+                "--test-threads=1".into(),
+                "--nocapture".into(),
+            ],
+            Duration::from_secs(90),
+        )?;
+        let status = measured.status;
+        let output = String::from_utf8_lossy(&measured.stdout);
+        if !status.success() {
+            eprint!("{}", String::from_utf8_lossy(&measured.stderr));
+        }
+        if !status.success() || !output.contains("test result: ok. 2 passed;") {
+            return Err(io::Error::other(format!(
+                "{output} service transport failed; evidence {}",
+                fixture.root().display()
+            )));
+        }
+        fixture.cleanup()?;
+        println!(
+            "contained CLI service transport passed ({})",
+            std::env::consts::OS
+        );
         Ok(())
     }
 }
 
 #[cfg(target_os = "linux")]
-fn run_linux(binary: &std::path::Path) -> io::Result<()> {
+fn run_linux(
+    binary: &std::path::Path,
+    filter: &str,
+    count: usize,
+    helpers: bool,
+) -> io::Result<()> {
     use crate::safety::{OwnedChild, container};
     use std::{
         io::Read,
@@ -83,9 +153,13 @@ fn run_linux(binary: &std::path::Path) -> io::Result<()> {
     fs::DirBuilder::new().mode(0o700).create(&root)?;
     let mut command = Command::new(std::env::current_exe()?.canonicalize()?);
     command.env_clear().arg("safety-launch").arg(binary).args([
-        "transport::tests::",
+        filter,
         "--ignored",
-        "--test-threads=2",
+        if helpers {
+            "--test-threads=1"
+        } else {
+            "--test-threads=2"
+        },
         "--nocapture",
     ]);
     for (key, name) in [
@@ -101,6 +175,13 @@ fn run_linux(binary: &std::path::Path) -> io::Result<()> {
         fs::create_dir_all(&path)?;
         command.env(key, path);
     }
+    fs::create_dir(root.join("bin"))?;
+    if helpers {
+        std::os::unix::fs::symlink(
+            std::env::current_exe()?.canonicalize()?,
+            root.join("bin/ssh"),
+        )?;
+    }
     command
         .env("AIRSHIP_TEST_NO_SERVICES", "1")
         .env("PATH", root.join("bin"))
@@ -112,7 +193,7 @@ fn run_linux(binary: &std::path::Path) -> io::Result<()> {
         .stderr(fs::File::create(root.join("stderr.log"))?);
     let status = OwnedChild::spawn(&mut command)?.wait(Duration::from_secs(90))?;
     let output = fs::read_to_string(root.join("stdout.log"))?;
-    if !status.success() || !output.contains("test result: ok. 7 passed;") {
+    if !status.success() || !output.contains(&format!("test result: ok. {count} passed;")) {
         return Err(io::Error::other(format!(
             "contained Linux transport failed; {}; {}; evidence {}",
             output,

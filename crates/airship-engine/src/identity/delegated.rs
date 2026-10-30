@@ -21,9 +21,18 @@ pub struct DelegatedEvidence {
     original_evidence_digest: String,
     scope: TargetScope,
     expires: Instant,
+    callback: Option<Box<super::CallbackScope>>,
+    allowed: std::collections::BTreeSet<String>,
 }
 
 impl DelegatedEvidence {
+    pub(super) fn callback_scope(&self) -> Option<&super::CallbackScope> {
+        self.callback.as_deref()
+    }
+    pub fn allows_callback(&self, command: airship_protocol::CommandId) -> bool {
+        self.allowed.contains(command.wire())
+    }
+
     pub fn binding(&self) -> &ChannelBinding {
         &self.binding
     }
@@ -64,7 +73,49 @@ pub fn verify_delegate(
         return Err(CallerUnverified);
     }
     let origin = &delegation.request.binding.origin.identity.host;
+    let mut callback = None;
+    let mut allowed_callbacks = std::collections::BTreeSet::new();
     let principal = match &binding.principal {
+        DelegatedPrincipal::Helper {
+            origin_host,
+            job_id,
+            framework_label,
+            served_unit,
+            allowed,
+        } if origin_host == origin
+            && !job_id.is_empty()
+            && job_id.len() <= 128
+            && !framework_label.is_empty()
+            && framework_label.len() <= 32
+            && allowed
+                .iter()
+                .all(|command| callback_reads().iter().any(|id| id.wire() == command)) =>
+        {
+            let served = match served_unit {
+                Some(unit)
+                    if &unit.origin_host == origin
+                        && !unit.unit_id.is_empty()
+                        && !unit.launch_id.is_empty() =>
+                {
+                    Some(super::ServedUnit {
+                        unit_id: unit.unit_id.clone(),
+                        launch_id: unit.launch_id.clone(),
+                        parent: unit.parent.clone(),
+                    })
+                }
+                None => None,
+                _ => return Err(CallerUnverified),
+            };
+            callback = Some(Box::new(super::CallbackScope {
+                framework_label: framework_label.clone(),
+                served,
+            }));
+            allowed_callbacks = allowed.clone();
+            Principal::Helper {
+                job_id: job_id.clone(),
+            }
+        }
+
         DelegatedPrincipal::Unit {
             origin_host,
             unit_id,
@@ -121,6 +172,8 @@ pub fn verify_delegate(
             original_evidence_digest: binding.evidence_digest.clone(),
             scope: delegation.request.scope.clone(),
             expires: delegation.expires,
+            callback,
+            allowed: allowed_callbacks,
         }),
         roots: Vec::new(),
         privileged_used: false,
@@ -143,6 +196,40 @@ impl VerifiedCaller {
             return Err(CallerUnverified);
         };
         let principal = match &self.principal {
+            Principal::Helper { job_id } => {
+                let scope = self.callback_scope().ok_or(CallerUnverified)?;
+                let allowed = callback_reads()
+                    .iter()
+                    .filter(|command| {
+                        crate::operations::authorize_callback(
+                            self,
+                            &airship_protocol::ipc::Invocation {
+                                command: **command,
+                                arguments: Default::default(),
+                                options: Default::default(),
+                            },
+                            None,
+                        )
+                        .is_ok()
+                    })
+                    .map(|command| command.wire().to_string())
+                    .collect();
+                DelegatedPrincipal::Helper {
+                    origin_host: origin.into(),
+                    job_id: job_id.clone(),
+                    framework_label: scope.framework_label.clone(),
+                    served_unit: scope.served.as_ref().map(|unit| {
+                        airship_protocol::ipc::DelegatedServedUnit {
+                            origin_host: origin.into(),
+                            unit_id: unit.unit_id.clone(),
+                            launch_id: unit.launch_id.clone(),
+                            parent: unit.parent.clone(),
+                        }
+                    }),
+                    allowed,
+                }
+            }
+
             Principal::Unit {
                 origin_host,
                 unit_id,
@@ -184,4 +271,18 @@ impl VerifiedCaller {
             policy_revision,
         })
     }
+}
+
+pub(crate) fn callback_reads() -> &'static [airship_protocol::CommandId] {
+    use airship_protocol::CommandId::*;
+    &[
+        Status,
+        Ls,
+        Show,
+        Whoami,
+        Guide,
+        Transcript,
+        DecisionsLs,
+        DecisionsGet,
+    ]
 }

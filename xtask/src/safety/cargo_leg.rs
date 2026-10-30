@@ -92,7 +92,7 @@ pub(crate) fn run(scenario: &str, evidence: &Path) -> io::Result<()> {
             "cargo build --offline --frozen -p xtask; exec /tmp/target/debug/xtask contract --check"
         }
         "transport" => {
-            "cargo build --offline --frozen -p xtask; cargo test --offline --frozen -p airship-engine --lib --no-run; exec /tmp/target/debug/xtask test-transport"
+            "export CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0; cargo build --offline --frozen -p xtask -p airship; cargo test --offline --frozen -p airship-engine -p airship --lib --no-run; exec /tmp/target/debug/xtask test-transport"
         }
         "service" => {
             "cargo build --offline --frozen -p xtask -p airship; cargo test --offline --frozen -p airship --lib --no-run; exec /tmp/target/debug/xtask test-service-linux"

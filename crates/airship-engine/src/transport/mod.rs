@@ -1,5 +1,6 @@
 mod channel;
 mod identity;
+pub mod inventory;
 pub mod ssh;
 mod trust;
 

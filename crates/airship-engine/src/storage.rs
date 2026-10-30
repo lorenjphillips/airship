@@ -399,6 +399,7 @@ pub enum DbRequest {
     ConfigWrite(crate::config::write::Request),
     Moves(crate::moves::Request),
     Delivery(crate::delivery::Request),
+    Transport(crate::transport::inventory::Request),
     Framework(crate::framework::jobs::Request),
     Observations(crate::observations::Request),
     Units(crate::units::Request),
@@ -437,6 +438,7 @@ pub enum DbReply {
     ConfigWritten(std::result::Result<serde_json::Value, airship_protocol::public::ErrorRecord>),
     Moves(crate::moves::Reply),
     Delivery(crate::delivery::Reply),
+    Transport(crate::transport::inventory::Reply),
     Framework(crate::framework::jobs::Reply),
     Observations(crate::observations::Reply),
     Units(crate::units::Reply),
@@ -537,6 +539,7 @@ impl RequestCharge {
                 DbRequest::Secrets(request) => crate::secrets::bytes(request)?,
                 DbRequest::Moves(request) => request.bytes()?,
                 DbRequest::Delivery(request) => request.bytes()?,
+                DbRequest::Transport(request) => request.bytes()?,
                 DbRequest::Framework(request) => request.bytes()?,
                 DbRequest::ConfigWrite(request) => crate::config::write::bytes(request)?,
                 DbRequest::Units(request) => request.bytes()?,
@@ -892,6 +895,7 @@ impl Drop for Reader {
 }
 
 struct Database {
+    transport: Option<crate::transport::inventory::Context>,
     connection: Connection,
     paths: Paths,
     clock: Arc<dyn Clock>,
@@ -972,6 +976,7 @@ impl Database {
         transaction.execute_batch(crate::framework::jobs::SCHEMA)?;
         transaction.execute_batch(crate::observations::store::SCHEMA)?;
         transaction.execute_batch(crate::delivery::store::SCHEMA)?;
+        transaction.execute_batch(crate::transport::inventory::SCHEMA)?;
         let existing: Option<(u64, String)> = transaction
             .query_row(
                 "SELECT schema_version,host_identity FROM meta WHERE singleton=1",
@@ -1043,6 +1048,7 @@ impl Database {
             checkpoint_count: 0,
             uncertain_commit: None,
             _owner: owner,
+            transport: None,
             #[cfg(test)]
             fault: Fault::None,
         })
@@ -1152,6 +1158,39 @@ impl Database {
                         .map(DbReply::Delivery)
                 })();
                 if changes_state && result.is_ok() {
+                    for subscriber in self.subscribers.iter().filter_map(Weak::upgrade) {
+                        subscriber.invalidate();
+                    }
+                }
+                reply.send(result);
+            }
+            DbRequest::Transport(request) => {
+                let changed = matches!(
+                    &request,
+                    crate::transport::inventory::Request::Enroll(_)
+                        | crate::transport::inventory::Request::Rotate(_)
+                        | crate::transport::inventory::Request::Revoke(_)
+                );
+                let result = (|| {
+                    self.reconcile_commit()?;
+                    self.checkpoint_if_due(4 * 1024 * 1024)?;
+                    if changed
+                        && self.outstanding_wal_bytes.saturating_add(4 * 1024 * 1024)
+                            > 64 * 1024 * 1024
+                    {
+                        return Err(Error::StoreBusy);
+                    }
+                    crate::transport::inventory::apply(
+                        &mut self.connection,
+                        &self.paths,
+                        &self._owner,
+                        &mut self.transport,
+                        request,
+                        self.clock.now(),
+                    )
+                    .map(DbReply::Transport)
+                })();
+                if changed {
                     for subscriber in self.subscribers.iter().filter_map(Weak::upgrade) {
                         subscriber.invalidate();
                     }
@@ -1731,16 +1770,26 @@ impl Database {
     fn rotate_generation(&mut self) -> Result<String> {
         self._owner.validate()?;
         self.reconcile_commit()?;
-        let transaction = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        update_floor(&transaction, self.clock.now())?;
-        let generation = random_hex(16)?;
-        transaction.execute("UPDATE meta SET generation=?1,migration_epoch=migration_epoch+1,oldest_retained_seq=0 WHERE singleton=1", [&generation])?;
-
-        transaction.execute("DELETE FROM events", [])?;
-        transaction.execute("DELETE FROM sqlite_sequence WHERE name='events'", [])?;
-        transaction.commit()?;
+        let trust = self.transport.as_ref().map(|context| context.trust.clone());
+        let mut persist = || {
+            let transaction = self
+                .connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            update_floor(&transaction, self.clock.now())?;
+            let generation = random_hex(16)?;
+            transaction.execute("UPDATE meta SET generation=?1,migration_epoch=migration_epoch+1,oldest_retained_seq=0 WHERE singleton=1",[&generation])?;
+            transaction.execute("DELETE FROM events", [])?;
+            transaction.execute("DELETE FROM sqlite_sequence WHERE name='events'", [])?;
+            transaction.commit()?;
+            Ok(generation)
+        };
+        let result = if let Some(trust) = trust {
+            trust.transition_generation(persist)
+        } else {
+            persist()
+        };
+        self.transport = None;
+        let generation = result?;
         let epoch: u64 = self.connection.query_row(
             "SELECT migration_epoch FROM meta WHERE singleton=1",
             [],

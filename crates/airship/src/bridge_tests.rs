@@ -1,0 +1,430 @@
+use super::*;
+use airship_engine::{
+    decisions::DecisionLimits,
+    framework::jobs,
+    identity::{CallbackScope, Restrictions},
+    storage::LaunchRoot,
+};
+use airship_protocol::ipc::RequestKey;
+use std::{
+    fs,
+    os::unix::fs::symlink,
+    process::{Child, Command, Output, Stdio},
+    time::Instant,
+};
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+struct Owned {
+    child: Child,
+    identity: identity::ProcessIdentity,
+}
+impl Owned {
+    fn spawn(command: &mut Command) -> TestResult<Self> {
+        let child = command
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let identity = NativeProcessInspector.inspect(child.id())?.identity;
+        Ok(Self { child, identity })
+    }
+    fn output(mut self) -> TestResult<Output> {
+        use std::io::Read;
+        let deadline = Instant::now() + Duration::from_secs(12);
+        let status = loop {
+            if let Some(status) = self.child.try_wait()? {
+                break status;
+            }
+            if Instant::now() >= deadline {
+                return Err("owned CLI timeout".into());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        if let Some(mut pipe) = self.child.stdout.take() {
+            pipe.read_to_end(&mut stdout)?;
+        }
+        if let Some(mut pipe) = self.child.stderr.take() {
+            pipe.read_to_end(&mut stderr)?;
+        }
+        Ok(Output {
+            status,
+            stdout,
+            stderr,
+        })
+    }
+}
+impl Drop for Owned {
+    fn drop(&mut self) {
+        if self.child.try_wait().ok().flatten().is_none()
+            && NativeProcessInspector
+                .inspect(self.identity.pid)
+                .is_ok_and(|current| current.identity == self.identity)
+            && self.child.kill().is_ok()
+        {
+            let _ = self.child.wait();
+        }
+    }
+}
+fn fixture() -> TestResult<(PathBuf, PathBuf, PathBuf)> {
+    let home = PathBuf::from(std::env::var_os("AIRSHIP_HOME").ok_or("fixture home missing")?);
+    if std::env::var("AIRSHIP_TEST_NO_SERVICES").as_deref() != Ok("1")
+        || !home.to_string_lossy().contains("/as-safe-")
+    {
+        return Err("containment required".into());
+    }
+    let root = home
+        .parent()
+        .and_then(Path::parent)
+        .ok_or("fixture root")?
+        .to_path_buf();
+    let debug = std::env::current_exe()?
+        .parent()
+        .and_then(Path::parent)
+        .ok_or("debug root")?
+        .to_path_buf();
+    Ok((root, debug.join("airship"), debug.join("xtask")))
+}
+fn cli(binary: &Path, home: &Path, args: &[&str]) -> TestResult<Envelope> {
+    let output = Owned::spawn(
+        Command::new(binary)
+            .env("AIRSHIP_HOME", home)
+            .args(args)
+            .arg("--json"),
+    )?
+    .output()?;
+    serde_json::from_slice(&output.stdout).map_err(|failure| {
+        format!(
+            "{failure}: stdout {} stderr {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        )
+        .into()
+    })
+}
+async fn make(home: &Path, host: &str) -> TestResult<Arc<Service>> {
+    let uid = NativeProcessInspector
+        .inspect(std::process::id())?
+        .identity
+        .uid;
+    let paths = Paths::resolve(home, uid)?;
+    let writer = Arc::new(Writer::open(
+        paths,
+        host.into(),
+        Arc::new(SystemClock),
+        DecisionLimits::default(),
+    )?);
+    inventory::request(&writer, Request::InitializeIdentity).await?;
+    let generation = match writer.submit(DbRequest::ReadStatus).await? {
+        DbReply::Status(status) => status.cursor.generation,
+        _ => return Err("status reply".into()),
+    };
+    let (stop, _) = watch::channel(false);
+    Ok(Arc::new(Service {
+        writer,
+        home: home.into(),
+        host: host.into(),
+        uid,
+        roots: Arc::new(std::sync::RwLock::new(Vec::new())),
+        units: None,
+        generation,
+        stop,
+        ingress: Arc::new(Semaphore::new(8 * 1024 * 1024)),
+        jobs: tokio::sync::Mutex::new(JoinSet::new()),
+    }))
+}
+fn serve(service: Arc<Service>, tasks: &mut JoinSet<()>) -> TestResult<Listener> {
+    let paths = Paths::resolve(&service.home, service.uid)?;
+    let bridge = Listener::bind(&paths).map_err(|e| e.message)?;
+    let local = UnixListener::bind(service.home.join("run/service.sock"))?;
+    tasks.spawn(async move {
+        let mut clients = JoinSet::new();
+        loop {
+            if let Ok((stream, _)) = local.accept().await {
+                while clients.try_join_next().is_some() {}
+                let service = service.clone();
+                clients.spawn(async move {
+                    let _ = connection(stream, service).await;
+                });
+            }
+        }
+    });
+    Ok(bridge)
+}
+
+async fn callback(
+    service: &Arc<Service>,
+    binary: &Path,
+    xtask: &Path,
+    root: &Path,
+    index: usize,
+    args: &[&str],
+) -> TestResult<Envelope> {
+    let gate = root.join(format!("helper-release-{index}"));
+    let mut command = Command::new(xtask);
+    command
+        .env("AIRSHIP_HOME", &service.home)
+        .arg("transport-helper")
+        .arg(&gate)
+        .arg(binary)
+        .args(args)
+        .arg("--json");
+    let helper = Owned::spawn(&mut command)?;
+    let process = NativeProcessInspector.inspect(helper.identity.pid)?;
+    let job = format!("job-remote-{index}");
+    jobs::request(
+        &service.writer,
+        jobs::Request::Begin(jobs::Intent {
+            id: job.clone(),
+            framework: "none".into(),
+            hook: "tick.check".into(),
+            hook_id: job.clone(),
+            scope: CallbackScope {
+                framework_label: "framework:sample".into(),
+                served: None,
+            },
+            policy_revision: 0,
+            deadline: now() + 30,
+        }),
+    )
+    .await?;
+    jobs::request(
+        &service.writer,
+        jobs::Request::Bind {
+            job: job.clone(),
+            root: LaunchRoot::from_managed(
+                &ManagedRoot {
+                    process: process.identity,
+                    unit_id: "helper-scope".into(),
+                    launch_id: job.clone(),
+                    restrictions: Restrictions::default(),
+                    known_descendants: Vec::new(),
+                },
+                process.gid,
+                now(),
+            ),
+        },
+    )
+    .await?;
+    fs::write(&gate, b"release")?;
+    let output = tokio::task::spawn_blocking(move || helper.output()).await??;
+    jobs::request(
+        &service.writer,
+        jobs::Request::Complete {
+            job,
+            response: None,
+            failure: Some("fixture complete".into()),
+            logs: Vec::new(),
+        },
+    )
+    .await?;
+    serde_json::from_slice(&output.stdout).map_err(|failure| {
+        format!(
+            "{failure}: {} {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        )
+        .into()
+    })
+}
+
+#[test]
+#[ignore = "requires contained cargo xtask test-transport"]
+fn cli_two_homes_and_live_trust() -> TestResult {
+    let (root, binary, xtask) = fixture()?;
+    let runtime = crate::client::runtime().map_err(|e| e.message)?;
+    runtime.block_on(async {
+        let a = make(&root.join("a"),"box-a").await?;
+        let b = make(&root.join("b"),"box-b").await?;
+        for home in [&a.home,&b.home] { fs::create_dir(home.join("bin"))?; symlink(&binary,home.join("bin/airship"))?; }
+        fs::write(root.join("cluster.json"),json!({"box-b":b.home}).to_string())?;
+        fs::write(a.home.join("config.json"),json!({"self":"box-a","framework":"none","hosts":{"box-a":{},"box-b":{"ssh":"box-b"},"box-c":{"ssh":"box-c"}}}).to_string())?;
+        fs::write(b.home.join("config.json"),json!({"self":"box-b","framework":"none","hosts":{"box-b":{}}}).to_string())?;
+        let ca = context(&a).await.map_err(|e|e.message)?; let cb = context(&b).await.map_err(|e|e.message)?;
+        let ea = transport::Enrollment { endpoint:ca.identity.endpoint().clone(),certificate:ca.identity.certificate() };
+        let eb = transport::Enrollment { endpoint:cb.identity.endpoint().clone(),certificate:cb.identity.certificate() };
+        inventory::request(&a.writer,Request::Enroll(eb.clone())).await?;
+        inventory::request(&b.writer,Request::Enroll(ea.clone())).await?;
+        let mut listeners = Vec::new(); let mut tasks = JoinSet::new();
+        for service in [&a,&b] {
+            let listener = serve(service.clone(),&mut tasks)?;
+            let listener = Arc::new(listener);
+            let accept = listener.clone(); let service = service.clone();
+            tasks.spawn(async move { let mut clients=JoinSet::new(); loop { if let Ok((stream,_)) = accept.listener.accept().await { while clients.try_join_next().is_some() {} let service = service.clone(); clients.spawn(async move { let _ = inbound(stream,service).await; }); } } });
+            listeners.push(listener);
+        }
+        let call = |args:Vec<&'static str>| { let binary=binary.clone(); let home=a.home.clone(); tokio::task::spawn_blocking(move ||cli(&binary,&home,&args)) };
+        let read=call(vec!["status","--brief","--host","box-b"]).await??;
+        assert!(read.ok,"{read:?}"); assert_eq!(read.host,"box-b"); assert_eq!(read.data["hosts"][0]["id"],"box-b");
+        let watch=call(vec!["status","--watch","--host","box-b"]).await??;
+        assert!(!watch.ok); assert_eq!(watch.error.ok_or("watch refusal")?.code,"invalid_value");
+        let ask=call(vec!["ask","--as","sample","--question","remote λ\nquestion","--rec","yes","--host","box-b"]).await??;
+        assert!(ask.ok,"{ask:?}"); assert_eq!(ask.host,"box-b");
+        assert_eq!(b.status().await.map_err(|e|e.message)?.decisions.len(),1);
+        assert_eq!(b.status().await.map_err(|e|e.message)?.decisions[0].input.question,"remote λ\nquestion");
+        assert!(a.status().await.map_err(|e|e.message)?.decisions.is_empty());
+        let partial=call(vec!["status","--brief","--host","all"]).await??;
+        assert!(!partial.ok); assert_eq!(partial.exit_code(),8); assert_eq!(partial.data["hosts"].as_array().ok_or("partial hosts")?.iter().filter(|host|host["reachable"]==true).count(),2); assert!(partial.error.ok_or("partial error")?.details["hosts"]["box-c"].is_object());
+        fs::write(root.join("down-box-b"),b"unavailable")?;
+        let unavailable=call(vec!["status","--brief","--host","all"]).await??;
+        assert_eq!(unavailable.exit_code(),8);
+        assert_eq!(unavailable.data["hosts"].as_array().ok_or("unavailable hosts")?.iter().filter(|host|host["reachable"]==true).count(),1);
+        assert!(unavailable.data["hosts"].as_array().ok_or("unavailable hosts")?.iter().any(|host|host["id"]=="box-b" && host["reachable"]==false && host["error"].is_object()));
+        fs::remove_file(root.join("down-box-b"))?;
+        assert!(root.join("ssh-used").is_file());
+        let helper=callback(&a,&binary,&xtask,&root,0,&["whoami","--host","box-b"]).await?;
+        assert!(helper.ok,"{helper:?}"); assert_eq!(helper.data["callback"]["scope"]["framework_label"],"framework:sample"); assert_eq!(helper.data["may"]["ask"],false); assert_eq!(helper.data["may"]["send"],false);
+        for (index,args) in [
+            vec!["status","--brief","--host","box-b"],
+            vec!["guide","--host","box-b"],
+            vec!["ask","--question","remote","--rec","yes","--host","box-b"],
+            vec!["send","box-b:other","--queue","--text","sample"],
+            vec!["start","sample","--host","box-b"],
+            vec!["stop","box-b:other"],
+            vec!["providers","key","sample","--remove","--host","box-b"],
+        ].iter().enumerate() {
+            let envelope=callback(&a,&binary,&xtask,&root,index+1,args).await?;
+            assert_eq!(envelope.ok,index<2,"{envelope:?}");
+            if index>=2 { assert_eq!(envelope.error.ok_or("helper refusal")?.code,"operator_only"); }
+        }
+        let stream=UnixStream::connect(b.home.join("run/bridge.sock")).await?;
+        let mut channel=AuthenticatedChannel::connect(stream,&ca.identity,&ca.trust,&cb.identity.endpoint().identity,&ca.pool).await?;
+        let peer=PeerCredentials {uid:a.uid,gid:NativeProcessInspector.inspect(std::process::id())?.gid,pid:Some(std::process::id())};
+        let caller=identity::verify_local(peer,&NativeProcessInspector,&scope("box-a",a.uid,&[]))?;
+        let request=||ForwardRequest {invocation:Invocation { command:CommandId::Status,arguments:Default::default(),options:Default::default() },body:None,request_key:RequestKey{random:"c".repeat(32),issued_at:now()},scope:TargetScope{host:"box-b".into(),unit:None},remaining:Duration::from_secs(5),policy_revision:0};
+        assert!(matches!(channel.forward(request(),&caller).await?,Message::Reply {exit:0,..}));
+        let mut scoped=request(); scoped.scope.unit=Some("restricted-unit".into());
+        assert!(matches!(channel.forward(scoped,&caller).await?,Message::Reply {exit:6,..}));
+        inventory::request(&b.writer,Request::Rotate(ea.clone())).await?;
+        assert!(channel.forward(request(),&caller).await.is_err());
+        let stream=UnixStream::connect(b.home.join("run/bridge.sock")).await?;
+        let mut channel=AuthenticatedChannel::connect(stream,&ca.identity,&ca.trust,&cb.identity.endpoint().identity,&ca.pool).await?;
+        inventory::request(&b.writer,Request::Revoke(ea.endpoint.identity.clone())).await?;
+        assert!(channel.forward(request(),&caller).await.is_err());
+        tasks.abort_all(); while tasks.join_next().await.is_some() {}
+        drop(listeners);
+        assert!(!a.home.join("run/bridge.sock").exists()); assert!(!b.home.join("run/bridge.sock").exists());
+        Ok::<_,Box<dyn std::error::Error+Send+Sync>>(())
+    })
+}
+
+#[test]
+#[ignore = "requires contained cargo xtask test-transport"]
+fn foreground_bridge_lifecycle_and_cli() -> TestResult {
+    let (root, binary, _) = fixture()?;
+    let runtime = crate::client::runtime().map_err(|e| e.message)?;
+    let (a, b) = runtime.block_on(async {
+        let a = make(&root.join("lifecycle-a"), "box-a").await?;
+        let b = make(&root.join("lifecycle-b"), "box-b").await?;
+        let ca = context(&a).await.map_err(|e| e.message)?;
+        let cb = context(&b).await.map_err(|e| e.message)?;
+        inventory::request(
+            &a.writer,
+            Request::Enroll(transport::Enrollment {
+                endpoint: cb.identity.endpoint().clone(),
+                certificate: cb.identity.certificate(),
+            }),
+        )
+        .await?;
+        inventory::request(
+            &b.writer,
+            Request::Enroll(transport::Enrollment {
+                endpoint: ca.identity.endpoint().clone(),
+                certificate: ca.identity.certificate(),
+            }),
+        )
+        .await?;
+        let homes = (a.home.clone(), b.home.clone());
+        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(homes)
+    })?;
+    fs::write(root.join("cluster.json"), json!({"box-b":b}).to_string())?;
+    for (home, host) in [(&a, "box-a"), (&b, "box-b")] {
+        fs::create_dir(home.join("bin"))?;
+        symlink(&binary, home.join("bin/airship"))?;
+        fs::write(home.join("config.json"),json!({"self":host,"framework":"none","hosts":{"box-a":{},"box-b":{"ssh":"box-b"},"box-c":{"ssh":"box-c"}}}).to_string())?;
+    }
+    let mut services = Vec::new();
+    for home in [&a, &b] {
+        let mut child = Owned::spawn(
+            Command::new(&binary)
+                .env("AIRSHIP_HOME", home)
+                .args(["service", "run", "--json"]),
+        )?;
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while !home.join("run/bridge.sock").exists() {
+            if child.child.try_wait()?.is_some() {
+                return Err(format!("service exited: {:?}", child.output()?).into());
+            }
+            if Instant::now() >= deadline {
+                return Err("bridge readiness timeout".into());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            fs::metadata(home.join("run/bridge.sock"))?.mode() & 0o777,
+            0o600
+        );
+        services.push(child);
+    }
+    let read = cli(&binary, &a, &["status", "--brief", "--host", "box-b"])?;
+    assert!(read.ok, "{read:?}");
+    assert_eq!(read.host, "box-b");
+    let mutation = cli(
+        &binary,
+        &a,
+        &[
+            "ask",
+            "--as",
+            "sample",
+            "--question",
+            "remote",
+            "--rec",
+            "yes",
+            "--host",
+            "box-b",
+        ],
+    )?;
+    assert!(mutation.ok, "{mutation:?}");
+    assert_eq!(mutation.host, "box-b");
+    let partial = cli(&binary, &a, &["status", "--brief", "--host", "all"])?;
+    assert_eq!(partial.exit_code(), 8);
+    assert_eq!(
+        partial.data["hosts"]
+            .as_array()
+            .ok_or("hosts")?
+            .iter()
+            .filter(|host| host["reachable"] == true)
+            .count(),
+        2
+    );
+    assert!(
+        partial.data["hosts"]
+            .as_array()
+            .ok_or("hosts")?
+            .iter()
+            .any(|host| host["id"] == "box-c"
+                && host["reachable"] == false
+                && host["error"].is_object())
+    );
+    let identity = fs::symlink_metadata(a.join("run/bridge.sock"))?;
+    let duplicate = cli(&binary, &a, &["service", "run"])?;
+    assert_eq!(duplicate.error.ok_or("owner error")?.code, "store_busy");
+    let current = fs::symlink_metadata(a.join("run/bridge.sock"))?;
+    assert_eq!(
+        (identity.dev(), identity.ino()),
+        (current.dev(), current.ino())
+    );
+    for home in [&a, &b] {
+        let result = cli(&binary, home, &["service", "stop", "--operator"])?;
+        assert!(result.ok, "{result:?}");
+    }
+    for child in services {
+        assert!(child.output()?.status.success());
+    }
+    for home in [&a, &b] {
+        assert!(!home.join("run/bridge.sock").exists());
+        assert!(!home.join("run/service.sock").exists());
+    }
+    Ok(())
+}
