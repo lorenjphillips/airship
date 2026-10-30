@@ -23,7 +23,7 @@ This guide maps each predecessor function, constant and app file to the airship 
   - **fw**: moves into the default framework (`airship/data/frameworks/default/`).
   - **cut**: dropped, for the reason given.
 - **Code rules.**
-  - Python 3.12+, stdlib only.
+  - Frozen legacy reference: Python 3.12+, stdlib only; removed in Wave 5. The native Rust/service target is owned by `00-architecture.md` and `service.md`.
   - Library modules never print and never call `sys.exit`. They return values or raise `errors.AirshipError`.
   - Only `cli/main.py` writes the envelope and the exit code.
   - Every state write goes through `store.update_json`, which takes an fcntl lock.
@@ -391,7 +391,7 @@ airship/
 | hook installer: hooks in the global `~/.claude/settings.json` | `runtimes/claude/session.settings_for` (per-session `--settings`) | never edits global settings |
 | hook installer: the bypass-dialog suppression key | per-session settings in `unattended` mode only | verify manually (`testing.md`) |
 | hook installer: crontab line | `host/scheduler` via `init` | two entries: `tick --fast` and `tick` |
-| deploy script | `install/hosts.deploy`, `install.sh`, `skill install` | G: hardcoded host pairs, rsync, the system Python path, per-host env copies → zipapp over ssh and a wrapper with an absolute Python 3.12+ |
+| deploy script | `install/hosts.deploy`, `install.sh`, `skill install` (frozen legacy reference) | Legacy zipapp/absolute-Python wrapper deployment is removed in Wave 5; native deployment uses checksummed platform artifacts and authenticated service routing per `00-architecture.md`. |
 | ten `bin/` wrappers | one `~/.airship/bin/airship` sh wrapper | see the table below |
 | per-host caps env files | `config.json` `hosts{}` plus `host.json` | |
 | orchestrator brief: mechanics (lanes, tiers, asking, context) | `data/mechanics.md.tmpl`, generated from inventory, roles and tiers | |

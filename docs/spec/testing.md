@@ -4,10 +4,13 @@ This doc covers how airship is tested: unit tests, the stub runtime, the multi-h
 
 These rules apply before the first native executable integration test lands:
 
-- Native harness runner enforces a spawn allowlist before execution. Check both absolute-path
-  executables and PATH resolution against canonical fixture roots. Reject symlink escapes and
-  out-of-root fixture writes, inherited real sockets and native runtime/manager access before effects.
-  Inject recorders for denial tests; never probe a real service target to prove a guard.
+- Before any test-service case merges, cargo xtask test-safety must exist and pass G0-SAFE-01/02/03.
+  Harness-owned Command construction resolves argv[0] absolutely and checks PATH and explicit paths
+  against its allowlist. env_clear then installs fixture HOME/AIRSHIP_HOME/XDG/TMUX_TMPDIR,
+  AIRSHIP_TEST_NO_SERVICES=1 and only allowlisted variables; reject inherited FDs except 0–2.
+  First-spawn allowlisting is defense in depth, not descendant/effect containment. Every executable
+  integration test and safety negative test runs under the inherited OS boundary below. Synthetic
+  protected targets/recorders demonstrate pre-effect denial, never real account targets.
 - Propagate AIRSHIP_TEST_NO_SERVICES=1 through every child, cleared environment and remote test
   route. Every native service-manager mutation checks it before writing definitions or making an
   API call. Service-manager operations use injected recorders. Temp HOME does not isolate launchd/systemd.
@@ -17,10 +20,16 @@ These rules apply before the first native executable integration test lands:
 - Teardown signals only recorded owned PIDs with verified native start identity and fixture ownership.
   No broad process/server cleanup or name-only kill. Fixture-root canonicalization covers directory
   handles and symlink replacement. Preserve logs/receipts on failure.
-- Linux containment uses disposable Docker containers on a provisioned Linux runner. macOS uses
-  the enforced allowlist runner with injected process/file/manager boundaries; this is not a sandbox
-  claim for arbitrary untrusted native programs. An unavailable platform guard is pending evidence,
-  never passed. No executable integration case runs before its required guard exists.
+- Linux uses disposable Docker containers with bounded CPU/memory, worktree mounted read-only
+  and one scratch volume; no host runtime homes, sockets, Docker socket or manager endpoints.
+  Network is none unless a scenario explicitly needs isolated loopback. Children remain contained.
+- macOS uses an xtask-generated sandbox-exec profile inherited by descendants. File writes only
+  under canonical fixture root/scratch tmp; exec only candidate, fixture runtimes, pinned tmux and
+  explicit /bin or /usr/bin allowlisted tools; Unix socket connects only under fixture root.
+  Deny launchctl and native registration paths including ~/Library/LaunchAgents. Test only synthetic
+  protected targets. If sandbox-exec is unavailable or a case cannot run under its profile, record
+  that case pending and do not execute it uncontained. An allowlist alone is not a sandbox claim.
+  Production NO_SERVICES refusal and runner checks remain defense in depth on both platforms.
 - Assert public JSON/exits, durable state and effect receipts. Keep all required legacy assertions;
   a compiling fixture or parser/schema check is not behavior coverage.
 
@@ -51,7 +60,7 @@ cargo xtask test-migration
 cargo xtask test-moves
 cargo xtask scrub
 cargo xtask dependencies --check
-cargo xtask bench-service
+cargo xtask bench --profile gate0 --case <offline|status-100|observation|remote|idle|slow-subscriber|soak>
 ```
 
 Reserve one build/test group at a time on a provisioned native build runner; use
@@ -610,7 +619,7 @@ in reference maps do not prescribe native modules. No baseline success replaces 
 
 | Scenario / owner / gate | Required assertions |
 |---|---|
-| caller-provenance / host-transport / first slice and host parity | Actual synthetic processes connect directly to private socket; clear identity env; forge caller/operator/PID/unit/caps/forwarded JSON; operator/config/provider/uninstall/mobile/protected helpers deny before effects. Managed/adopted descendant start records original parent. Valid verified external requests work. Revalidate each mutation: PID reuse, root disappearance, PPID change, inaccessible proc, absent peer PID and stale launch/connection fail closed. Privileged local connections are single-request; reuse, dead original peer or changed ancestry/launch refuse. Pre-request deliberate FD passing with a live connector is the explicit same-account limitation, not a test that claims sender detection unavailable from the kernel. Explicitly document same-account escape limits; do not claim complete historical lineage tracking or sandboxing. |
+| caller-provenance / host-transport / first slice and host parity | Actual synthetic processes connect directly to private socket; clear identity env; forge caller/operator/PID/unit/caps/forwarded JSON; operator/config/provider/uninstall/mobile/protected helpers deny before effects. Managed/adopted descendant start records original parent. Valid verified external requests work. Revalidate each mutation: PID reuse, root disappearance, PPID change, inaccessible proc, absent peer PID and stale launch/connection fail closed. Privileged local connections are single-request; reuse, dead original peer or changed ancestry/launch refuse. Pre-request deliberate FD passing with a live connector is the explicit application same-account limitation, not a test that claims sender detection unavailable from the kernel. Explicitly document same-account escape limits; do not claim complete historical lineage tracking or sandboxing. |
 | caller-platform / host-transport / authorization merge | Native macOS tests verify UID plus peer PID and libproc native start precision; UID-only getpeereid cannot authorize. Native Linux verifies SO_PEERCRED plus boot/start ticks. Service restart restores managed/adopted roots without promotion. Missing safe API is blocking evidence, not permission for first-party unsafe. |
 | delegated-identity / host-transport / host parity | Simultaneous callers multiplex only through verified origin service; exact caller/parent/restrictions preserved. Raw bridge invocation and raw SSH operator call denied; forged environment/JSON ignored. Wrong/unpinned/revoked certificate, SAN host/home, channel ID, generation, replay sequence and cross-origin claim rejected. Reconnect uses same request key for accepted work; dropped post-commit reply inspected without repeat effect. Saturated bulk stream cannot starve control. |
 | offline-cutover / service-storage and install / migration gate | Refuse live managed runtimes, legacy ticks/scheduler entries, helpers, active moves and unknown terminal/hook deliveries. Pause synthetic legacy writer between read/write: apply refuses until it cannot resume. Stop units without deleting; verify backup/import IDs, revisions, exact decision text/status, attachment refs, pending policy, install ownership, queue order and history. Crash before/after snapshot/import/validation/selection/enabling: exactly one generation writable, no partial DB selected. Late hooks inert with no replay. After enabling or saved Rust answer, old-backup downgrade refuses preserving DB/WAL. Restart units on same session IDs only. Live-preserving cutover is unsupported. |
@@ -619,18 +628,64 @@ in reference maps do not prescribe native modules. No baseline success replaces 
 | move-effects / moves-repositories / migration gate | Full existing thirteen-phase × fault/recovery table plus side-effect/transaction seams. Race source self-heal/fence, destination abort/start and stale driver epoch. Separate process-death/session-quiescence proofs, decision parking/restoration, exec hold and reservation TTL. Verified destination never aborts. Unknown go never retypes. Post-fence unknown yields frozen 11; committed cleanup pending yields 12. Release/abort after changed workspace keep/salvage files and unique-commit refs; process claim instrumentation at each transition catches brief live-copy overlap. Forced-dead exception retains operator proof and reconciliation. |
 | native-safety / contracts-harness / before executable tests | Inject malicious synthetic helper requesting absolute native executable, PATH escape, real socket, symlinked out-of-root write and service registration/removal. Deny before effect in CLI/service/helper/bridge/deploy and later supervisor routes, including cleared child env. Verify mandatory NO_SERVICES, fixture canonicalization, explicit sockets, deadlines/closed stdin and owned-start-identity teardown on abrupt failure. Use injected denial recorders; no real target as fixture. Unavailable containment stays pending. |
 | public-adapter / contracts-harness and clients / first slice and parity | Existing client fixtures decode all envelopes/events; status watch sends full host frames, ignores stdin EOF and honors refresh; transcript EOF/broken output exits cleanly. Internal generation/cursor never replaces public JSONL. Expired/future/other-generation cursor resyncs; commit/snapshot/replay/live/publication races lose no state. Slow client bounded without healthy-client delay. Dry-run writes no operation/event/upload/reservation. Two stale queue editors: one winner, loser queue_changed. Fan-out retains answered failure and success data. Unknown input never retried with fresh key; operation show principal scope enforced. |
-| external-hooks / frameworks-tools / framework parity | Executable hooks of any language run on Python-free host. Non-executable .py resolves python3 only from hook PATH; outside-PATH/missing interpreter returns hook_interpreter_missing with normal isolation/hint. User Python project detection stays supported. Built-in/quickfix tools require no Python. Synchronous ask/read callbacks complete with restricted helper identity and no DB transaction/unit claim held; no operator/unit impersonation. Hung hooks do not stall core delivery or cached status.collect. |
+| external-hooks / frameworks-tools / framework parity | Executable hooks of any language run on Python-free host. Non-executable .py resolves host frameworks.python first, else hook PATH python3; missing/invalid explicit interpreter records hook_interpreter_missing with caller-specific isolation/hint. User Python project detection stays supported. Built-in/quickfix tools require no Python. Synchronous ask/read callbacks complete with restricted helper identity and no DB transaction/unit claim held; no operator/unit impersonation. Hung hooks do not stall core delivery or cached status.collect. |
 | storage-atomicity / service-storage / first slice | Concurrent startup canonical-home race has one owner; loser cannot delete live socket. Real CLI→service→SQLite ask/status/watch. Crash before/after intent/commit/event publish/reply; same key returns one decision/event/result. Different principal/payload conflicts. Disk-full/lock contention/corrupt frames reject without fabricated success. Commit uncertainty is reconciled. Ownership required for offline repair. |
 
-Resource/retention limits are frozen in service.md §9. Benchmarks use
-`cargo xtask bench --profile gate0 --case offline --binary <release-airship> --samples 100 --warmup 10`
-and cases status-100, observation, remote, idle, slow-subscriber, soak (--seconds 28800 for soak).
-Offline profile uses no service, closed stdin and 2 s per command/300 s group deadlines; warm/cold
-cache observations are separate, with no global cache purge. Ten warmups and 100 samples report
-p50/p95/p99 wall/CPU/RSS/FD/process data. Service profile uses 100 fixed synthetic idle unit records,
-bounded metadata, synthetic rotation/reconnect/restart activity, one stalled subscriber and
-separate service/supervisor/client footprints. Ten-minute idle CPU and eight-hour soak are required.
-Freeze benchmark fixture content/digests in the coordinator ledger before comparisons. Bounds or
-budgets may change only by coordinator rationale/review; no faster-stale-data equivalence claims.
-Native four-platform execution, libc baseline, client SDK and release artifact/Python-free process
-traces are required release evidence; unavailable checks remain pending.
+### Gate 0 acceptance IDs and owners
+
+All rows below require future executable evidence. Native permission APIs, containment,
+service, migration and terminal behavior are pending until their assigned gate actually runs.
+The contracts-harness lane must establish inherited containment before service executable tests.
+
+| Acceptance ID | Owner lane / gate | Required evidence |
+|---|---|---|
+| G0-SAFE-01 | contracts-harness / before first executable service test | Allowed child attempts denied absolute-path grandchild, out-of-root write, symlink escape, non-fixture socket connect, inherited FD and direct manager API/definition write. Inherited OS boundary denies before effect against synthetic protected targets; no real targets mounted/used. |
+| G0-SAFE-02 | contracts-harness + host-transport / before first executable service test | Every manager registration/removal route refuses under NO_SERVICES before definition/API effect; repeat via cleared-env child. Runner owns env_clear/fixture paths, absolute/PATH resolution and FDs 0–2 only; children stay contained independently of env. |
+| G0-SAFE-03 | contracts-harness / before first executable service test | Abrupt parent/child failure cleanup touches only canonical fixture roots/disposable sockets and recorded PID/start identities; no broad cleanup or real endpoints. Unavailable containment is pending, never uncontained execution. |
+| G0-LAUNCH-01 | units-delivery + host-transport / unit parity | Crash before tmux client spawn, at pane creation with atomic AIRSHIP_LAUNCH birth stamp, before pane-option mirror, after launch proof and after DB receipt. Recover same launch/name/process/session or launch_unknown; missing stamp/timeout never implies safe new spawn. |
+| G0-LAUNCH-02 | host-transport / service parity | Inject launchd AbandonProcessGroup=true and systemd KillMode=process stop/restart/upgrade behavior with independent tmux/runner/unit lifetime. Preserve PID/start/session/bootstrap and queues; owned helpers drain. Native manager domain tests only on authorized disposable runners. |
+| G0-LAUNCH-03 | units-delivery + runtime-adapters / runtime parity | Retry pending idle policy apply with unreadable/unavailable transcript: old unit/session stays live with pending policy and no fresh-session fallback. |
+| G0-LAUNCH-04 | units-delivery + host-transport / unit parity | Hold synthetic tmux client before dispatch beyond 10 s deadline; restart/reconcile then release. Same launch/name uniqueness yields exactly one session, receipt or fence. New ID requires server absence, verified old client death and second absence pass; mismatched live launch never killed/adopted silently. |
+| G0-MIG-01 | service-storage + host-transport / migration gate | Delayed legacy CLI/tick/hook/clear/sign-in/adopt/move/app writers make apply refuse active unfenceable home. Disable/remove tracked scheduler entries and drain contexts before snapshot; preserve stopped units/session IDs. No shared-lock fiction or preparatory Python release. |
+| G0-MIG-02 | service-storage + moves-repositories / migration gate | Crash before/after verified backup/import/publish/selector/enabling plus late hook. Recover one selected generation, exact IDs/text/queue order/history/pending policy/install ownership/attachments, no partial DB or uncertain hook replay; restart same native sessions after acceptance. |
+| G0-MIG-03 | service-storage / migration gate | Before enabling, verified abort restores sealed state only. After enabling/new decision/queue mutation, backup abort refuses and preserves DB/WAL/files with forward-repair remedy. |
+| G0-OP-01 | service-storage + host-transport / first slice | First CLI receives Accepted before effect then loses response/exits; fresh PID/start identity inspects original outcome with show or discovers lost ID with ls. External operator flag sees host operations; unflagged external sees only external-origin; same unit ID across launches sees its operations. Other units/helpers cannot see protected result or gain mutation rights. Non-success envelope keeps ID/exact inspect command. |
+| G0-OP-02 | service-storage + host-transport / first slice | Same key/principal/payload returns original once; changed payload/principal conflicts. Logical retry uses fresh channel sequence, original request generation; stale generation refuses with idempotency_conflict reason generation before effects. |
+| G0-OP-03 | service-storage / storage gate | Compact results at 7 days/tombstones at 8; unknown/unresolved never prune. Reject new ordinary mutations at 180,000/200,000 rows with store_busy/remedy; reserve 10% recovery admission. Inspection/cancel/recovery remain usable without evidence eviction or repeated send/answer/go. |
+| G0-OP-04 | service-storage / storage gate | Complete mutation, advance injected service clock beyond 8 days, prune, restart, roll back clock and replay identical key/principal/payload: refuse or return original, never effect. Test 24 h expiry, >5 min future skew, generation conflict and doctor >5 min clock_floor lag; client time cannot advance floor. |
+| G0-EXT-01 | frameworks-tools / framework parity | Executable custom hooks and built-in/default/quickfix supported flows work with Python absent; first-party execution never discovers or requires Python. Preserve API cwd/stdin/output/state bounds. |
+| G0-EXT-02 | frameworks-tools / framework parity | Non-executable no-shebang .py uses absolute host frameworks.python outside PATH, otherwise PATH python3. Invalid explicit/missing interpreter records hook_interpreter_missing with hint; role/refresh/tick/status/move use §6.5 isolation rather than global exit 6. User Python projects remain supported. |
+| G0-CB-01 | frameworks-tools + host-transport / framework parity | Each resolver/tick/status/refresh/install/move callback uses Helper{job}; allowed reads/attributed ask/same-unit queued send succeed, operator/provider/config/internal/move/start/cross-unit stop refuse locally and through SSH. Cleared hints cannot broaden served-unit/framework-label scope. |
+| G0-CB-02 | frameworks-tools + service-storage / framework parity | Synchronous callback completes while original hook waits, with no held writer/DB/unit/input claim. Hung hook times out on bounded worker, without blocking delivery/unrelated mutation/cached status. |
+| G0-CB-03 | frameworks-tools + units-delivery + moves-repositories / runner and move parity | Custom/default runners stay Unit principals; exec --key resumes same step/session after service restart/move, finish/dependency/provider-step works for own current unfinished step. Cross-unit/stale-launch/completed-step paths refuse using existing codes. |
+| G0-BOUND-01 | contracts-harness + units-delivery / delivery parity | UTF-8 file/stdin text below/at/above 512 KiB and control-frame boundary, multibyte/newlines, at/above 16 MiB ceiling: exact supported bytes/hash, bounded bulk staging, one submit; content_too_large above ceiling. Preserve smaller ask limits. Dry-run leaves no content/operation/upload/reservation. |
+| G0-BOUND-02 | service-storage + contracts-harness / stream gate | Oversized control frame rejected before allocation; oversized snapshot yields one resync_required per attempt and after 3 consecutive oversize attempts CLI exits not_ready/store_busy with airship status --brief remedy. No partial usable frame/infinite loop; healthy clients unaffected. |
+| G0-LEDGER-01 | contracts-harness / first deliverable before broad implementation | Expand coordinator's 1,119-row Gate 0 ledger into per-row executable success/failure/effect scenarios with owner/status/commit/evidence. Cover baseline 137 commands, 373 argument rows, 120 errors, 16 warnings, 37 schemas, 17 framework bindings, client paths and non-backend edges, plus deliberate native additions. Internal helpers need positive scoped and negative forged/stale admission; successful payloads must validate, not merely missing-target errors. |
+| G0-LEDGER-02 | contracts-harness / benchmark profile freeze; measured gates later | Freeze fixture/digests/freshness and exact profile below, bounds/queue/frame/retention pressure and deadlines before comparisons. Warm/cold and all footprint components distinguished; no future-run result claimed now. |
+| G0-LEDGER-03 | frameworks-tools + clients-release + contracts-harness / final native gate | Trace all required first-party use/build/test/install/release/client processes with Python absent. User Python fixture/interpreter tests run separately. Native four-platform/SDK/libc/artifact checks and unavailable rows stay pending until run. |
+
+### Benchmark profile
+
+The single command spelling is:
+`cargo xtask bench --profile gate0 --case <offline|status-100|observation|remote|idle|slow-subscriber|soak>`.
+Offline may specify --binary <release-airship>; soak uses --seconds 28800. No alternate benchmark
+entrypoint. Profile is 100 fixed synthetic idle units with bounded native session/observation
+metadata, frozen fixture digests and freshness baseline. Use 3 untimed warm-cache preheat runs
+immediately before 10 warmups then 100 measured samples; report p50/p95/p99 wall, CPU, max RSS,
+FDs and child process counts, separate service/supervisor/CLI/client and combined owned footprint.
+Cold-cache procedure/evidence is pending; no global cache purge is allowed. Idle averages 10 min;
+soak is 8 h of bounded synthetic activity, rotation, reconnects and service restarts. One stalled
+subscriber exercises frozen retained-byte/count/lag limits while healthy delivery is measured.
+
+| Case | Fixture/time boundary | Per-case deadline |
+|---|---|---|
+| offline | No service, closed stdin, no upstream calls | 2 s per invocation; 300 s group |
+| status-100 | Startup-inclusive status/decode for same 100 idle records, no fresh upstream probes | 30 s per request; 600 s group |
+| observation | Native synthetic observation/transcript bytes to committed publication, no stale projection substitution | 600 s group |
+| remote | Established isolated authenticated bridge, report RTT separately from control overhead | 10 s connect; 30 s request; 600 s group |
+| idle | Service plus 100 synthetic supervisors where terminal gate exists; component wakeups/RSS/CPU | 600 s measured; 660 s group |
+| slow-subscriber | Frozen event/byte/queue bounds, overflow/resync, healthy-client latency | 90 s measured; 120 s group |
+| soak | Stabilized retention, bounded synthetic workload, restart/reconnect/rotation; no sustained growth | 28,800 s measured; 28,920 s group |
+
+Resource/retention bounds are service.md §9 and operation §7; plan budgets remain binding and
+only coordinator rationale/review can change them. These profiles are requirements, not results.

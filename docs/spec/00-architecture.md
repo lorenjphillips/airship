@@ -77,7 +77,9 @@ retain the same suppression rules. State changes are service transactions, never
 Long operations are durable service jobs. Persist intent and launch ID before external spawn;
 reconcile uncertain spawn by launch ID plus verified process identity, never blind respawn.
 Independent tmux owns units; they are never service children. Service-manager stop/restart/upgrade
-must preserve tmux, process/session IDs and queues. Native supervisors later have independent
+must preserve tmux, process/session IDs and queues (launchd AbandonProcessGroup=true, systemd
+KillMode=process). The atomic tmux birth stamp, deterministic name uniqueness and client-process
+death proof in service.md §5 govern launch recovery; timeout alone cannot authorize a fresh ID. Native supervisors later have independent
 lifetime too. Short helper deadlines and cancellation apply only to verified owned trees.
 
 ### 3.5 tmux server

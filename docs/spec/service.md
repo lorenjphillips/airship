@@ -31,7 +31,7 @@ VerifiedCaller { principal: Principal, restrictions: Restrictions, evidence: Ver
 Principal = Unit { origin_host, unit_id, launch_id } | External { origin_host, process } | Helper { job_id }
 VerificationEvidence = Local { peer, unit_root? } | Delegated { peer_host, connection_id, original_evidence_digest }
 AuthorizedCommand { invocation, caller, principal_key, policy_revision, scope }
-RequestKey(String)                         128 random bits, lowercase hex
+RequestKey { random: String, issued_at: u64 }  128 random bits as lowercase hex; Unix seconds
 Cursor { generation: String, seq: u64 }    both are host-local; seq encoded decimal string on wire
 OperationId(String)                        op- plus 128 random bits in lowercase hex
 OperationPhase = Accepted|Running|Waiting|Succeeded|Failed|Cancelled|DeliveryUnknown
@@ -71,7 +71,34 @@ Complete current ancestry ending at the ordinary login/session root and containi
 
 The application boundary covers direct socket connections, cleared/forged environment, forged JSON, stale identities and raw bridge invocation. It is not a security sandbox against arbitrary code under the same UID. Such code can read service keys/state, control the user's tmux server, pass authenticated descriptors, inject into same-user processes, invoke another login path or alter binaries. Peer credentials authenticate the account/process, not human intent. An absolute guarantee against that threat needs separate OS principals or enforced runtime sandbox policy with protected service keys and operator admission; it cannot be obtained with a token file, PID polling or TLS. This application-permission model is the supported boundary; stronger OS isolation is outside this migration.
 
-Framework resolver/tick/install helper callbacks must not become operator merely because service spawned them with identity environment cleared. Record helper process roots and grant only the callback's declared operation scope. Runtime hooks require a verified descendant of the recorded launch plus matching runtime, launch ID and expected session or an explicit starting/clearing session-binding transition. Stale hooks are inert, never writers for a replacement launch. Lifecycle hook wire output remains native and exit 0, including unavailable-service failure; no file-write fallback. StatusLine always chains the configured user command with byte-identical stdin and forwards stdout/stderr/exit status, even on malformed input or collector failure. Add no timeout to that user command. Collection uses the recorded launch identity for sanitized observations.
+Framework callbacks use the explicit authority table below. Runners remain unit principals and never gain helper or operator identity from cleared environment. Runtime hooks require a verified descendant of the recorded launch plus matching runtime, launch ID and expected session or an explicit starting/clearing session-binding transition. Stale hooks are inert, never writers for a replacement launch. Lifecycle hook wire output remains native and exit 0, including unavailable-service failure; no file-write fallback. StatusLine always chains the configured user command with byte-identical stdin and forwards stdout/stderr/exit status, even on malformed input or collector failure. Add no timeout to that user command. Collection uses the recorded launch identity for sanitized observations.
+
+### Callback and runner authority
+
+This table is an intentional compatibility change from treating cleared-environment callbacks
+as external operator callers. Identity is recorded before spawn and verified from the helper
+process root. Apply exactly the same scope through authenticated SSH delegation. Names, target
+arguments and environment cannot broaden the recorded served unit or job. Helpers cannot grant
+caps to themselves; runtime hooks retain their separate launch/session admission contract.
+
+| Execution context | Verified principal | Allowed callback operations | Scope and denials |
+|---|---|---|---|
+| Framework role resolver | Helper{job} | status, ls, show, whoami, guide, transcript, decisions ls/get; ask; send --queue | Reads keep ordinary visibility checks. Ask is attributed to the served unit, or framework label if unit-less. Queued send only to that served unit. |
+| Framework tick/status collector | Helper{job} | Same callback set | Same served-unit/framework-label attribution; no unit-less queued send. |
+| Refresh/install/move framework hook | Helper{job} | Same callback set | Same served-unit restrictions; hosting a move hook grants no move RPC authority. |
+| Framework runner (custom or built-in) | Unit{unit_id,launch_id} | Unit's ordinary caps plus own exec --key, _rehydrate, finish/dependency/provider-step paths | Runner-specific paths bind own unit, current launch and unfinished step. Existing refusal codes cover cross-unit, stale-launch or completed-step calls. A runner is not a Helper. |
+
+Helper callbacks never invoke operator-only commands, permission/provider/config writes, internal
+underscore helpers, moves, start, or stop of other units. Their allowed list is exhaustive; they
+cannot start/stop even their served unit through an omitted operation. A queued send cannot skip
+normal forgery/capability/attachment/queue checks. Ask attribution does not let a helper bypass
+its served unit's oneshot/inbox/ask-cap restrictions or change the immutable parent.
+
+Never await an external hook while holding the SQLite writer, a DB transaction, unit claim or
+input claim. Run hooks on bounded blocking contexts with their existing per-hook deadlines;
+synchronous callbacks remain reentrant and a hung hook cannot stall delivery or unrelated work.
+Runner exec/finish/provider-step authority survives only checked unit launch/step transitions;
+a move preserves the native step/session and rebinds authority to the destination launch.
 
 ## 4. SSH delegation and bridge admission
 
@@ -87,11 +114,11 @@ Bulk move/attachment streams and terminal sessions use separate SSH/TLS streams 
 
 ## 5. IPC and lifecycle
 
-Internal protocol `airship-service/1`, independently versioned from public `airship/v1`, framework/move APIs and future `airship-supervisor/1`. Four-byte unsigned big-endian payload length followed by UTF-8 JSON, maximum 1 MiB. Before allocation reject zero/oversized length, malformed UTF-8, excessive nesting (>64), duplicate object keys, unknown security-sensitive fields and unsupported kind/version. No shell command strings. Blob streams have separate bounded chunk frames and operation ownership; no base64 attachments in control JSON.
+Internal protocol `airship-service/1`, independently versioned from public `airship/v1`, framework/move APIs and future `airship-supervisor/1`. Four-byte unsigned big-endian payload length followed by UTF-8 JSON, maximum 1 MiB. Before allocation reject zero/oversized length, malformed UTF-8, excessive nesting (>64), duplicate object keys, unknown security-sensitive fields and unsupported kind/version. No shell command strings. Blob streams have separate bounded chunk frames and operation ownership; no base64 attachments in control JSON. Command text larger than 512 KiB uses the chunked text route below rather than exceeding a control frame.
 
 ```text
 Hello { protocol, supported_minor, host_id, generation, capabilities, limits }
-Request { kind:"request", id, request_key?, timeout_ms, invocation }
+Request { kind:"request", id, generation, request_key?, timeout_ms, invocation }
 Accepted { kind:"accepted", id, operation_id, cursor }
 Reply { kind:"reply", id, exit, envelope: PublicEnvelope, operation_id? }
 Subscribe { kind:"subscribe", id, view, cursor? }
@@ -112,7 +139,54 @@ One service per canonical home and owner UID. Resolve canonical home once, rejec
 
 Startup order: validate home/selector/schema → exclusive lock → SQLite recovery/identity load → restore operation fences and launch roots → bounded runtime reconciliation → bind socket → ready. Mutations requiring unreconciled units return not-ready; no opportunistic writes by CLI. `help`, `version`, discovery, schema and offline doctor work without service. Normal reads return `service_unavailable` when needed. Initialization installs/starts only through existing tracked platform lifecycle. Foreground mode installs nothing; `AIRSHIP_TEST_NO_SERVICES=1` refuses every native service-manager mutation even under temp HOME.
 
-Shutdown: stop admission; commit accepted intents; cancel only pre-effect cancellable work; stop observers; wait at most 10 s for tracked jobs to reach persisted safe boundaries; unresolved external effects become/recover as unknown, not failed. Flush DB/checkpoint opportunistically, close channels and release lock. Never kill tmux units for service shutdown/restart. Before spawn, persist an immutable launch ID intent and stamp it on the tmux pane. Reconciliation matches that ID and verified process start identity; an inconclusive spawn is unknown and must never trigger blind respawn. Units are never children of the host service: the independent tmux server owns them. Service-manager definitions must preserve tmux/units across stop, restart and upgrade, including group cleanup behavior; injected-manager tests verify this. Short-lived helper cancellation signals only verified owned process trees after their bounded deadline. An unreadable transcript during an idle policy apply leaves the process and pending change intact. A supervisor eventually has independent process lifetime; first vertical slice–3 uses existing tmux process owner. Bounded blocking pool handles filesystem/process/Git work; dedicated writer thread handles SQLite; no blocking subprocess/SQL on Tokio executor. No thread per client. Pending jobs survive restart by persisted phases; an in-memory task handle is not authoritative.
+Shutdown: stop admission; commit accepted intents; cancel only pre-effect cancellable work; stop observers; wait at most 10 s for tracked jobs to reach persisted safe boundaries; unresolved external effects become/recover as unknown, not failed. Flush DB/checkpoint opportunistically, close channels and release lock. Never kill tmux units for service shutdown/restart. Before spawn, persist immutable launch ID intent. The atomic tmux birth stamp and reconciliation procedure below own the spawn proof; an inconclusive spawn never triggers a fresh launch. Units are never children of the host service: the independent tmux server owns them. Service-manager definitions must preserve tmux/units across stop, restart and upgrade, including group cleanup behavior; injected-manager tests verify this. Short-lived helper cancellation signals only verified owned process trees after their bounded deadline. An unreadable transcript during an idle policy apply leaves the process and pending change intact. A supervisor eventually has independent process lifetime; the service/runtime parity slices use existing tmux process ownership. Bounded blocking pool handles filesystem/process/Git work; dedicated writer thread handles SQLite; no blocking subprocess/SQL on Tokio executor. No thread per client. Pending jobs survive restart by persisted phases; an in-memory task handle is not authoritative.
+
+### Large command text and oversized snapshots
+
+Each public text value, including send/file/stdin text, prompts, ask fields and move/restart notes,
+has an intentional new ceiling of 16 MiB UTF-8 bytes. Existing smaller semantic limits (such as
+ask's character limits) still apply. Above 16 MiB return refused content_too_large before operation
+acceptance or native input. Values larger than 512 KiB use a hashed chunked content blob on the
+bulk channel; chunks fit the 1 MiB frame limit. The canonical request contains typed blob reference,
+length and SHA-256, not a second copy of the body. Validate UTF-8 and byte count/hash over the
+retained bytes; bound staging to the public limit, verify on host before accepting referenced
+input, and submit once through the existing claim/ready/unknown-delivery contract. Never put text
+bodies in events or log/argv. Unreferenced staging is private and reclaimable. Dry-run streams
+validation/hash without persistent content, operation intent, uploads or native input.
+
+Snapshot materialization remains bounded at 16 MiB globally. An oversized attempt yields one
+resync_required without a partial usable host frame. After three consecutive oversized resyncs,
+the CLI ends with not_ready/store_busy and remedy `airship status --brief`; successful complete
+snapshot resets that count. Oversized control frame is rejected before allocation; a slow/oversize
+subscriber cannot delay healthy clients. No infinite snapshot retry loop.
+
+### tmux launch handshake and process-manager lifetime
+
+Persist launch_id in intent before starting the tmux client and then persist that client's PID
+plus native start identity. The unit session name remains the existing deterministic unit name.
+Creation is one invocation: `tmux new-session -d -s <name> -e AIRSHIP_LAUNCH=<launch_id> ...`
+with the explicit managed socket. AIRSHIP_LAUNCH exists from pane birth, avoiding any creation-to-
+stamp gap. Read `show-environment -t <name> AIRSHIP_LAUNCH` and verify pane_pid/start identity for
+the receipt; mirror verified launch ID to @airship_launch for the recoverable pane index.
+
+Recovery first searches by session name/launch ID. If found and process evidence matches,
+record receipt; mismatching launch ID fences visible launch_unknown for explicit restart/operator
+inspection, never silent adoption or termination. launch_unknown is a durable launch-phase value,
+projected as public unit activity unknown with a visible diagnostic and restart remedy, not an
+unregistered global error code. Spawn deadline is 10 s, not proof of nonexecution.
+Retry an unconfirmed spawn only with the same launch ID and deterministic session name: tmux's
+name uniqueness rejects a delayed duplicate. A new launch ID is allowed only when the server
+reports no session name and no pane carrying the ID, the recorded tmux client is verified dead
+(absent or different start identity), and a further reconcile pass still finds no session. Only
+that complete proof permits NotAttempted. A missing tmux-client identity receipt is not proof
+of client death and keeps a new launch ID fenced. Otherwise retain launch_unknown; never blind respawn.
+`airship restart <unit>` remains an authorized explicit recovery action, subject to these same
+process/session proofs; it cannot bypass ambiguity by replacing the native session.
+
+Host-service launchd definitions set AbandonProcessGroup=true; systemd definitions set
+KillMode=process. The tmux server is never a service child and remains independently hosted.
+Injected-manager stop/restart/upgrade tests must prove unit, runner, pane/process start identity,
+native session and authentication bootstrap survive while owned short-lived helpers drain.
 
 ## 6. SQLite authority, transactions and streams
 
@@ -120,7 +194,7 @@ Shutdown: stop admission; commit accepted intents; cancel only pre-effect cancel
 
 Initial schema:
 
-- `meta`: schema version, immutable host identity, random database generation, migration epoch, oldest retained sequence and Rust acceptance marker.
+- `meta`: schema version, immutable host identity, random database generation, migration epoch, clock_floor, oldest retained sequence and Rust acceptance marker.
 - `decisions`: existing decision identity/status/asker/question/recommendation/options/answer fields, revision and timestamps; unchanged verbatim text semantics.
 - `operations`: request key unique across host generation, principal key, normalized typed payload hash, canonical payload or private payload reference, kind, phase, outcome, revision, stored public result, timestamps, deadline and policy revision.
 - `events`: sequence `INTEGER PRIMARY KEY AUTOINCREMENT`, transaction ID, type, entity ID/revision, visibility class, bounded redacted payload and timestamp.
@@ -145,9 +219,44 @@ Events retain at most 100,000 rows, 64 MiB total serialized payload, or 7 days, 
 
 Canonical request hash is SHA-256 over versioned serialization of normalized typed command/options/target IDs/expected revisions/content digests; client display hints and transport request IDs are excluded, authorization-relevant data included. Serialize struct fields deterministically, sort map keys and preserve user text/argv bytes. Bound secret input uses a private in-memory input channel; do not persist credentials in canonical request. Credential changes require command-specific handling in their owning slice, never hash/log raw keys into public events.
 
-Within one database generation, a reused request key with different principal or payload is `idempotency_conflict`, not a new operation. Retries from the same managed unit/launch or verified external origin process can look up the existing operation. Another CLI process may inspect via an authorized operation lookup but cannot reuse that process's key as its own mutation. Lookup scope is explicit: a currently verified unit may inspect operations initiated by its immutable unit ID (including prior launches retained in this home); a verified external caller may inspect external-operator operations in the same owner UID/home and origin host; a helper may inspect only its own job. Managed/helpers never inherit external lookup scope. Destination validates the same origin principal scope on forwarded lookup. Operation IDs are references, not bearer authority. Across processes use operation show for inspection; a new process cannot transparently resume an unknown external input. Existing explicit recovery commands can advance their accepted operation only under the same normal authorization and effect-fence rules. No generic bearer resume capability is introduced. Service/SSH reconnects retain the same principal for the accepted request. Ordinary CLI invocations do not silently retry unknown writes with new keys.
+Request keys contain 128 random bits plus client issue time in Unix seconds. Every request
+also carries the database generation advertised by Hello. Generation mismatch refuses with
+idempotency_conflict, details.reason=generation, before effects. Within that generation, reuse
+with different principal/payload is idempotency_conflict; same identity/payload returns or follows
+the stored operation, never repeats an uncertain effect. A fresh channel sequence permits a
+logical retry under the same request identity; a new CLI invocation does not auto-retry unknown
+input with a fresh key.
 
-Persist full terminal results for 7 days; after that compact to key/principal/payload/outcome tombstones retained for the database generation so an old key cannot execute again. Purge result bodies only, never unresolved operations or uncertainty evidence. Tombstones count as durable audit metadata; storage growth is observable and capacity-limited, not silently forgotten idempotency. Generation replacement invalidates old keys explicitly and is not a retry path.
+Each write transaction maintains meta.clock_floor as the highest service wall-clock reading ever
+committed; never lower it or advance it from client times. Effective now is max(service wall
+clock, clock_floor). Reject keys older than 24 h or more than 5 min in the future relative to
+effective now using idempotency_conflict with details.reason=key_expired. All result compaction
+and tombstone pruning use effective now too, so clock rollback cannot revalidate a pruned key.
+More than 5 min wall-clock lag behind clock_floor is logged and surfaced by doctor. An expired
+key may return an already-stored outcome without effects, but a pruned/expired key never executes.
+
+Keep full terminal results 7 days, then compact to key/principal/payload/outcome tombstones until
+8 days; afterward prune only resolved terminal rows. Unknown/unresolved operations never prune.
+Hard cap is 200,000 operation rows per generation, with 10% recovery capacity reserved; new
+ordinary mutations stop at 180,000 rows with store_busy and an inspection/recovery remedy rather
+than evicting evidence. Lookup/cancel/recovery use reserved admission and remain available at
+capacity; new rows cannot exceed the hard cap. The separate 1,024 nonterminal admission limit
+still applies. Clock rollback/restart tests must cover expiry and tombstone pruning together.
+
+Before scheduling any external effect, emit Accepted{operation_id}. CLI reports the ID on stderr
+as text and includes details.operation_id and details.inspect=`airship operation show <id>` in
+every subsequent non-success envelope. This is inspection information, never authority. If the
+CLI disappears before saving it, operation ls discovers accepted work without reissuing input.
+
+Operation show/ls authorization: verified external with --operator may inspect any operation on
+that host; a verified managed unit may inspect its immutable unit ID across launches; verified
+external without --operator may inspect external-principal operations on that host, never unit
+results. Callback Helpers have only the read operations in §3's exhaustive table and cannot
+use operation inspection to expand scope. Destination enforces the same authenticated origin
+principal/flag rules. Operation ID/listing never grants mutation, resume, cancel or input rights.
+Operation ls filters by state unknown|running|all (default unknown); --unit NAME only narrows the
+authorized set and never grants access. Existing recovery commands require their normal authority
+and effect fences; there is no generic bearer resume capability.
 
 Dry-run validates policy, values, local attachment inputs and readiness without an operation row, event, upload, reservation or external effect. Queue edits use revision CAS; a stale editor returns existing `queue_changed`. Fan-out retains successful and answered-failure data with existing partial semantics.
 
@@ -155,7 +264,7 @@ Before external input: service obtains per-unit claim tied to unit revision, lau
 
 Receipt is exact native user event or supported adapter submit evidence bound to saved attempt, original launch/session, transcript file identity/offset and native timestamp rules. A substring, assistant message, newer launch, arbitrary prompt hook or identical older message is not confirmation. Preserve current ten-second answer observation grace and late reconciliation; no repeated keys/input to seek confirmation. Hook-returned answer context is also an external effect. Commit an attempt intent before native stdout. CLI death, partial write or disconnect after intent leaves DeliveryUnknown; it cannot be delivered again by a hook or terminal automatically. A completed stdout write alone is not proof of native receipt. This intentionally tightens the legacy at-most-once loss window. `decisions resolve --operator` closes uncertainty without sending and never claims delivery. Queue unknown rows stay fenced; answers have priority, then FIFO outbox; preserve current 20-row outbox and 200 attachment receipt bounds. Draft paste, dialog keys and interrupt get their own attempt proof; repeat RPC acceptance is not repeat terminal input.
 
-Acceptance means durable intent, not external completion. Accepted operation survives disconnect. `operation show <operation_id>` is a principal-scoped agent-safe read of the stored operation phase/outcome/result; it never resumes input. Its ID is the inspection reference in unknown-outcome details. Reply means stored public result; a final success follows existing command completion semantics. Read timeout is harmless. Mutation timeout/disconnect after acceptance gives operation_outcome_unknown plus lookup information. Cancel before effect is durable Cancelled; cancel during/after effect returns current phase/unknown and may request future cooperative stop, never rolls back reality. Authorization policy is rechecked immediately before a new privileged effect; revocation prevents not-yet-attempted effects but does not erase accepted outcomes.
+Acceptance means durable intent, not external completion. Accepted operation survives disconnect. `operation show <operation_id> [--operator]` and `operation ls [--state unknown|running|all] [--unit NAME] [--operator]` are principal-scoped agent-safe reads of the stored operation phase/outcome/result; they never resume input. The operation ID is the inspection reference in unknown-outcome details. Reply means stored public result; a final success follows existing command completion semantics. Read timeout is harmless. Mutation timeout/disconnect after acceptance gives operation_outcome_unknown plus operation_id and the exact inspection command; operation ls is the scoped discovery route if that ID was lost. Cancel before effect is durable Cancelled; cancel during/after effect returns current phase/unknown and may request future cooperative stop, never rolls back reality. Authorization policy is rechecked immediately before a new privileged effect; revocation prevents not-yet-attempted effects but does not erase accepted outcomes.
 
 Moves retain current source/destination state machines and exact thirteen phases. Driver is a durable service job; source/destination records authoritative, driver progress derived. Each host step uses `(move_id, role, phase, phase_epoch)` as idempotency key and CAS revision, checks active driver generation, target launch and placement reservation. All unit input/restart/refresh/stop/clear attempts share the durable unit move fence. Freeze requires verified process-tree death and runtime session quiescence as separate recorded facts; stale PID is never death/signaling authority. Destination may not start without authenticated source fence proof bound to move ID, source/destination generations and manifest digest. Source `snapshotted→committing` and pre-fence self-heal race through the same DB transaction/CAS. Abort/start race is destination CAS. Destination `verified` is irreversible commit point; `verified→aborted` is forbidden. Unknown go prompt stays fenced, never replayed.
 
@@ -166,6 +275,19 @@ Before fence, confirmed no-start authority permits rollback; after fence, source
 Live-preserving migration is unsupported. A new owner lock cannot fence already loaded legacy code: old CLI writers, runtime hooks, StatusLine collectors, ticks, clear/sign-in/adopt helpers, move jobs, app mutations and framework callbacks can write without observing it. No preparatory Python release or production fallback is part of this migration. Apply refuses while any legacy writer can run, including live managed runtime processes, scheduler/tick entries or helpers. Units must be stopped, never deleted, before apply. Active moves and uncertain terminal or hook deliveries block cutover until resolved. Executable selection alone is not a fence.
 
 `migrate check` is read-only and enumerates these blockers and all writer entrypoints. `migrate apply --operator` requires verified external authority and a verified offline maintenance state. Native scheduler changes require the separately authorized tracked install lifecycle; importer never silently disables real services. Offline verification must cover pinned hook executable paths, existing loaded processes and remote callers, not only the ordinary executable symlink. If writer absence cannot be established, return `migration_blocked` before snapshot. User code with arbitrary same-account access remains outside the application boundary in §3.
+
+The maintenance plan in migrate check enumerates owned scheduler definitions/labels from the
+install manifest, the exact native disable/remove actions for those unchanged owned entries,
+verified active helper/process identities and the required stop/quit actions. In an authorized
+maintenance window, stop managed units through normal stop (no deletion), quit the app/prevent
+new app CLI mutations, disable/remove the listed legacy scheduler entries through tracked
+installation maintenance, then drain CLI, hook, clear, sign-in, adopt and move helpers to verified
+termination. Preserve unrelated/edited definitions and refuse migration if they still admit a
+legacy writer. Run check again and apply only after all writer categories are absent; apply
+rechecks before snapshot and never disables services silently. A paused writer that could resume
+remains a blocker. Selector refusal prevents later app/candidate admission; it does not pretend
+to stop already loaded legacy code. Preserve the maintenance actions and verified absence proof
+in the migration journal so interrupted maintenance remains reviewable/recoverable.
 
 A stable `run/owner.lock` is held exclusively for import, repair and the service lifetime. `engine.json` records selector format, home identity, engine (`legacy|migrating|rust`), migration epoch and selected DB generation. File and directory fsync protect selector writes. A private migration journal records phase, checksums, manifest, created artifacts, rollback eligibility and verified writer quiescence. No directory timestamp infers success.
 
@@ -209,10 +331,11 @@ Frozen initial control bounds (only the coordinator may revise with recorded rat
 | Tokio worker threads / blocking work | 2 executor threads; at most 4 active blocking jobs, one writer thread plus two bounded reader contexts; admission semaphores before spawning work |
 | Local clients / bridge peers | 32 local connections; 8 host bridge channels; idle unauthorized handshake deadline 2 s |
 | In-flight requests | 8 per connection, 64 global; bounded admission queue 128 entries and 8 MiB; reject before acceptance when full |
-| Durable operation admission | 1,024 nonterminal operations per home; retries/lookups/cancel/recovery retain reserved capacity; existing unresolved operations are never dropped |
+| Durable operation admission | 1,024 nonterminal operations per home; 200,000 operation rows per generation, 10% reserved recovery capacity, ordinary admission stops at 180,000; full results 7 days/tombstones 8 days, unknown/unresolved never prune |
 | Per request | 1 MiB frame, depth 64; at most 1 MiB canonical non-secret payload; ordinary deadline 30 s, hook RPC 2 s, service shutdown 10 s; long operation acceptance does not imply a 30 s lifetime |
 | Subscriber | 256 queued events or 1 MiB retained bytes, 30 s maximum behind; 32 subscriptions; aggregate outbound retained bytes 8 MiB; no producer blocking |
-| Snapshot/replay | 256 KiB chunks, 16 MiB snapshot materialization global, one active materialization plus one waiting; SQLite snapshot transaction ≤5 s; snapshot stream ≤30 s then resync |
+| Snapshot/replay | 256 KiB chunks, 16 MiB snapshot materialization global, one active materialization plus one waiting; SQLite snapshot transaction ≤5 s; snapshot stream ≤30 s then resync; after 3 consecutive oversized resyncs CLI store_busy with status --brief remedy |
+| Public text | ≤16 MiB UTF-8 bytes per value, chunked hashed bulk route above 512 KiB; smaller semantic limits remain; overflow content_too_large |
 | Event | ≤16 KiB redacted payload; ≤100k/64 MiB/7 days journal; no large text/binary bodies |
 | SQLite | cache ≤8 MiB writer, ≤2 MiB per reader, mmap disabled initially; checkpoints every 30 s/4 MiB; read pressure at 32 MiB WAL, write backpressure at 64 MiB |
 | Remote control | 8 in-flight per host channel, 32 global; connect deadline 10 s; reconnect delay 1→30 s with jitter; control queue separate from two bulk transfers globally / one per destination |

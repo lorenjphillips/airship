@@ -395,18 +395,45 @@ Every resolved entry carries provenance (`"$from": "default@1.0.0"`), shown by
 
 ### 6.1 Invocation
 
-- Executable hooks of any language run as `[exe, hook]`. A non-executable `.py` hook runs as `[python3, exe, hook]`, resolving python3 from the hook environment PATH. Airship ships no interpreter. If absent, return registered refused `hook_interpreter_missing` with a hint to install Python on that PATH or make the hook an executable entrypoint; apply normal per-hook failure isolation (§6.5). This intentionally replaces the legacy embedded-interpreter guarantee. Other non-executable files are refused.
+- Executable hooks of any language run as `[exe, hook]`. A non-executable `.py` hook resolves optional host-scoped config `frameworks.python` (an absolute interpreter path), else python3 on the hook environment PATH. Airship bundles no interpreter. An invalid explicit path or absent PATH interpreter records hook_interpreter_missing with an actionable hint to configure the path/install python3 or use an executable entrypoint. It is a hook-failure classification in result/log; §6.5 determines the outer command behavior, not an unconditional outer exit 6. This intentionally replaces the legacy bundled-interpreter guarantee. Other non-executable files are refused.
 - cwd is the declaring framework's directory, except `move.rehydrate` (workspace root).
 - stdin: one JSON request, then EOF. No TTY. Started with `start_new_session=True`; on timeout core
   kills the process group.
 - Environment: `AIRSHIP_API=1`, `AIRSHIP_HOME`, `AIRSHIP_BIN`, `AIRSHIP_HOST`,
   `AIRSHIP_FRAMEWORK_DIR` (declaring dir), `AIRSHIP_FRAMEWORK` (identity), `AIRSHIP_HOOK`, plus
   core's PATH augmentation. `AIRSHIP_UNIT` and `TMUX`/`TMUX_PANE` are removed, so a hook calling
-  back into the CLI has restricted helper/job authority, cannot impersonate a unit and cannot gain operator authority. The service records helper process roots; cleared identity environment is not authority. No DB transaction or unit claim is held while awaiting hooks, so synchronous read/ask callbacks cannot deadlock the original request. Callback ask identity follows external-label rules within its declared helper scope.
+  back into the CLI has restricted helper/job authority, cannot impersonate a unit and cannot gain operator authority. The service records helper process roots; cleared identity environment is not authority. No DB transaction or unit claim is held while awaiting hooks, so synchronous read/ask callbacks cannot deadlock the original request. Ask is attributed to the served unit (preserving caps/ask restrictions), or to the framework label for a unit-less job; see the table below.
 - stdout: exactly one JSON object, ≤ 1 MB. stderr is appended to
   `$AIRSHIP_HOME/logs/framework.log`; its last 20 lines go into error details.
 - Success is exit 0 with `"ok": true`. Anything else is failure (§6.5).
 - `"dry_run": true` means no side effects; `validate --deep` relies on it.
+
+#### Callback and runner authority
+
+This table is an intentional compatibility change from treating cleared-environment callbacks
+as external operator callers. Identity is recorded before spawn and verified from the helper
+process root. Apply exactly the same scope through authenticated SSH delegation. Names, target
+arguments and environment cannot broaden the recorded served unit or job. Helpers cannot grant
+caps to themselves; runtime hooks retain their separate launch/session admission contract.
+
+| Execution context | Verified principal | Allowed callback operations | Scope and denials |
+|---|---|---|---|
+| Framework role resolver | Helper{job} | status, ls, show, whoami, guide, transcript, decisions ls/get; ask; send --queue | Reads keep ordinary visibility checks. Ask is attributed to the served unit, or framework label if unit-less. Queued send only to that served unit. |
+| Framework tick/status collector | Helper{job} | Same callback set | Same served-unit/framework-label attribution; no unit-less queued send. |
+| Refresh/install/move framework hook | Helper{job} | Same callback set | Same served-unit restrictions; hosting a move hook grants no move RPC authority. |
+| Framework runner (custom or built-in) | Unit{unit_id,launch_id} | Unit's ordinary caps plus own exec --key, _rehydrate, finish/dependency/provider-step paths | Runner-specific paths bind own unit, current launch and unfinished step. Existing refusal codes cover cross-unit, stale-launch or completed-step calls. A runner is not a Helper. |
+
+Helper callbacks never invoke operator-only commands, permission/provider/config writes, internal
+underscore helpers, moves, start, or stop of other units. Their allowed list is exhaustive; they
+cannot start/stop even their served unit through an omitted operation. A queued send cannot skip
+normal forgery/capability/attachment/queue checks. Ask attribution does not let a helper bypass
+its served unit's oneshot/inbox/ask-cap restrictions or change the immutable parent.
+
+Never await an external hook while holding the SQLite writer, a DB transaction, unit claim or
+input claim. Run hooks on bounded blocking contexts with their existing per-hook deadlines;
+synchronous callbacks remain reentrant and a hung hook cannot stall delivery or unrelated work.
+Runner exec/finish/provider-step authority survives only checked unit launch/step transitions;
+a move preserves the native step/session and rebinds authority to the destination launch.
 
 ### 6.2 Envelope
 
@@ -474,6 +501,14 @@ core if the hook did not.
 | `status.collect` | Last cache kept and marked `stale_s`. A status read never blocks on a framework. |
 | `move.preflight` | Becomes check `framework.preflight`, level `fail`, `leavable: true`, title "framework preflight crashed: <tail>". |
 | `move.rehydrate` | Becomes a `warn` plus a note in the resume prompt. Never fatal. |
+
+A missing interpreter is recorded as hook_interpreter_missing in hook error/result/log and maps
+through this same table: role.resolve is framework_hook_failed (exit 14); refresh.busy remains
+busy/gives up safely; tick.check skips/reports; status.collect retains stale cache; move.preflight
+is a leavable fail; move.rehydrate warns. Preserve the interpreter remedy through those paths.
+It is registered in the refused error class for direct hook failure representation, not a global
+exit-6 override of the outer command. Install hook callers preserve their existing per-hook
+isolation and refuse only when their contract makes that hook fatal.
 
 ---
 
@@ -1048,11 +1083,10 @@ Custom role records may set `provider` and `model` together. These become the Un
 
 ## Native callback and interpreter acceptance
 
-Executable hooks remain unchanged across languages. Non-executable .py uses python3 from the
-hook PATH; no PATH match returns hook_interpreter_missing with normal role/tick/status/move
-failure isolation. A Python interpreter outside that PATH is not discovered implicitly. Native
-shipped default/quickfix examples run on a Python-free host. User Python projects keep existing
-dependency detection. Synchronous callbacks use recorded restricted helper authority, never
-service/operator identity, and no caller waits on a hook with a unit claim or DB transaction.
-Hung hooks retain existing deadlines and cannot block status or core delivery; status.collect
-uses a nonblocking cache. Acceptance scenarios are testing.md §11, external-hooks row.
+Executable hooks remain unchanged across languages. Non-executable .py uses explicit host-scoped
+frameworks.python first, otherwise python3 from hook PATH; missing interpreter records
+hook_interpreter_missing with the §6.5 outer isolation policy. Built-in/quickfix flows are
+Python-free; user Python project detection remains supported. Callback and runner identity
+follow the table in §6.1 and service.md §3. Synchronous callbacks never wait on held writer,
+unit/input claims; hung hooks cannot stall core delivery or cached status.collect. G0-EXT-01/02
+and G0-CB-01/02/03 in testing.md cover the exact supported/denied paths.

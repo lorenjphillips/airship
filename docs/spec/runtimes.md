@@ -1067,7 +1067,11 @@ provider/sign-in state and receipts. Legacy mutable JSON paths and Python interf
 above are importer/fixture references, not native write locations. Unit launch artifacts,
 per-session settings and native transcripts remain files; service.md §6 owns file publication.
 
-Before any spawn persist immutable launch ID intent and stamp the managed pane. Reconciliation
+Before spawning the tmux client persist immutable launch ID intent; record the client PID/start
+identity as soon as it exists. Create the deterministic
+unit session with AIRSHIP_LAUNCH set in the same new-session invocation; mirror @airship_launch
+after verified receipt. Service.md §5 owns name uniqueness, delayed-client retry and no-session/
+client-death proof before a new launch ID. Reconciliation
 matches launch ID plus native process start identity and exact session ID; inconclusive spawn
 is unknown and must not blindly respawn. The independent tmux owner preserves units on host
 service stop/restart/upgrade. Reattach in the original authentication bootstrap context; managed

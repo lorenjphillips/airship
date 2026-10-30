@@ -29,7 +29,9 @@ No new target is passing evidence until it exists and executes. Integration test
 runner allowlist before any executable test lands: disposable canonical fixture homes/config,
 explicit sockets, synthetic processes and injected native managers. AIRSHIP_TEST_NO_SERVICES=1
 is propagated through all spawns, including cleared environments; native service mutation refuses
-before effects. Temp HOME alone never isolates a user service domain. Teardown uses only verified
+before effects. Temp HOME alone never isolates a user service domain. Inherited macOS sandbox-exec
+containment or disposable Linux container confinement is required for every executable integration
+case; unavailable guard means pending, never uncontained execution. Teardown uses only verified
 owned PIDs. Never start real agent sessions, use credentials or access existing sockets to test.
 
 For the app follow [app/AGENTS.md](app/AGENTS.md), synthetic previews, temporary AIRSHIP_APP_DEST

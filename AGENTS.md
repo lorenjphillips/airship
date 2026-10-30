@@ -46,7 +46,8 @@ fixture-root symlink boundaries and owned PID teardown. Propagate AIRSHIP_TEST_N
 through every child and refuse native service mutations before effects; inject manager operations.
 Temporary HOME is not isolation from launchd/systemd. Use init --no-scheduler and explicitly
 started foreground fixture services. Never touch real runtime homes, existing sockets, installed
-apps or live services. Native containment unavailable means pending evidence, never passed.
+apps or live services. Native containment (inherited macOS sandbox-exec profile or disposable
+Linux container) is mandatory before executable integration. Unavailable means pending; never run uncontained or mark passed.
 
 For the Mac app read `app/AGENTS.md` and `docs/design/system.md`; build with --no-open and temporary
 AIRSHIP_APP_DEST, use synthetic previews. Preserve Swift clients/native terminal. Keep docs/cli.md

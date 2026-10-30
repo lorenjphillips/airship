@@ -672,16 +672,19 @@ elsewhere in this document does not authorize automatic mobile write retries.
 Public envelopes/JSONL stay `airship/v1`, including full-host status frames, stdin refresh,
 status EOF ignored, transcript follow clean EOF/broken-output exit and fan-out partial data.
 Internal cursor/snapshot/request framing is never substituted for public event lines.
-Every new mutation invocation generates a new 128-bit request key; automatic recovery of an
-accepted operation retains its key and principal. Never automatically retry uncertain input.
-`operation show <operation_id>` is an agent-safe principal-scoped read of phase/outcome/stored
-result, not a resend. `operation_outcome_unknown` includes operation ID, request key and that
+Every new mutation invocation generates a request key with 128 random bits and Unix issue time;
+requests bind Hello generation, and accepted recovery retains its original identity/principal. Never automatically retry uncertain input.
+`operation show <operation_id> [--operator]` and
+`operation ls [--state unknown|running|all] [--unit NAME] [--operator]` are agent-safe scoped reads,
+not resend/resume/cancel authority. Verified external --operator may inspect any host operation;
+managed units only their same unit ID across launches; other verified external callers only
+external-principal host operations. Callback helpers do not gain operation inspection. `operation_outcome_unknown` includes operation ID, request key and that
 inspection hint. A broken channel can follow committed effects; exit 7 does not prove no change.
 
 Additive registry entries (exit meanings unchanged): not_found `operation_not_found`;
 unreachable `service_unavailable`, `operation_outcome_unknown`; refused `caller_unverified`,
 `delegation_invalid`, `idempotency_conflict`, `migration_required`, `migration_blocked`,
-`store_version`, `hook_interpreter_missing`; not_ready `service_stopping`, `queue_full`,
+`store_version`, `hook_interpreter_missing`, `content_too_large`; not_ready `service_stopping`, `queue_full`,
 `cursor_expired`, `resync_required`, `store_busy`. The complete registry remains cli.md §3.2.
 `service run|status|stop` and `migrate check|status|apply|abort` are catalogued in cli.md §5;
 ordinary reads never install/start a service. `init --no-scheduler` prevents native registration.
@@ -696,3 +699,20 @@ Migration is offline only: no live legacy runtime/writer, tick entry/helper, act
 uncertain delivery. Stop units without deleting them; restart after Rust acceptance on the same
 native session IDs. Backup restore is allowed only before the enabling transaction; afterward
 preserve the new DB/WAL and repair forward. No production legacy fallback or live-preserving cutover.
+
+Before external effects the service emits Accepted with operation ID; CLI preserves it in stderr
+text and subsequent non-success details.operation_id/details.inspect with exact command
+`airship operation show <id>`. operation ls provides discovery if the ID itself was lost.
+Keys expire after 24 h or when >5 min future-skewed: idempotency_conflict/key_expired; generation
+mismatch is idempotency_conflict/generation. Effective time uses committed service clock_floor,
+never client times; wall-clock rollback cannot revalidate a pruned key. Results retain 7 days,
+tombstones 8 days; unknown/unresolved never prune. New ordinary mutations stop at 180,000 of
+200,000 operation rows, reserving 10% for lookup/cancel/recovery, with store_busy remedy.
+
+An intentional public text ceiling is 16 MiB UTF-8 bytes per value; existing smaller field limits
+remain. Above 512 KiB use hashed chunked bulk content rather than oversized control frames;
+content_too_large refuses beyond the public ceiling before native input. Three consecutive
+oversized snapshot resyncs end with not_ready/store_busy, hint `airship status --brief`;
+no partial full-host frame or infinite retry. Hook interpreter failure is recorded as
+hook_interpreter_missing and follows each caller's framework isolation policy; it is not an
+unconditional exit-6 refusal of the outer command.

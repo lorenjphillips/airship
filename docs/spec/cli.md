@@ -159,7 +159,7 @@ Each code belongs to exactly one kind. Tests assert the mapping.
 | `usage` | `bad_args`, `confirmation_required`, `operator_flag_required`, `as_required`, `invalid_effort`, `invalid_ctx_limit`, `invalid_name`, `invalid_ref`, `reserved_name`, `field_too_long`, `no_tty`, `unknown_key`, `invalid_value`, `role_requires_reparent`, `stub_disabled`, `config_invalid`, `config_version`, `upload_source_missing`, `invalid_provider`, `attachment_source_missing`, `attachment_type_unsupported`, `attachment_range_invalid`, `attachment_changed` |
 | `not_found` | `operation_not_found`, `unit_not_found`, `host_not_found`, `pane_not_found`, `decision_not_found`, `move_not_found`, `history_not_found`, `role_not_found`, `tier_not_found`, `runtime_not_installed`, `provider_not_found`, `queue_message_not_found` |
 | `not_ready` | `busy`, `dialog_open`, `draft_in_input`, `not_running`, `not_submitted`, `starting`, `refreshing`, `unit_moving`, `decision_moving`, `idle_timeout`, `blocked_wait`, `move_cancelled`, `dialog_changed`, `dialog_closed`, `dialog_unconfirmed`, `dialog_unanswerable`, `timeout`, `not_answered`, `sign_in_changed`, `queue_changed`, `queue_delivering`, `interrupt_timeout`, `decision_delivery_unknown`, `decision_not_unknown`, `service_stopping`, `queue_full`, `cursor_expired`, `resync_required`, `store_busy` |
-| `refused` | `operator_only`, `lane_cannot_ask`, `ask_cap`, `ask_cap_host`, `answer_forgery`, `outbox_full`, `not_managed`, `not_adoptable`, `permissions_exceed_host`, `needs_unattended`, `requirement_missing`, `role_refused`, `role_not_accepted`, `preflight_failed`, `single_host`, `past_freeze`, `nested_attach`, `protected_key`, `not_controller`, `version_skew`, `runtime_logged_out`, `exec_outside_runner`, `already_exists`, `worktree_in_use`, `already_answered`, `no_refresh_cap`, `host_has_units`, `units_running`, `upload_too_large`, `sign_in_unsupported`, `provider_unsupported`, `provider_key_missing`, `provider_secret_unavailable`, `provider_in_use`, `provider_request_failed`, `provider_unavailable`, `interrupt_unsupported`, `attachment_too_large`, `attachment_upload_failed`, `attachments_unsupported`, `attachment_images_unsupported`, `mobile_unauthorized`, `mobile_request_refused`, `mobile_token_invalid`, `caller_unverified`, `delegation_invalid`, `idempotency_conflict`, `migration_required`, `migration_blocked`, `store_version`, `hook_interpreter_missing` |
+| `refused` | `operator_only`, `lane_cannot_ask`, `ask_cap`, `ask_cap_host`, `answer_forgery`, `outbox_full`, `not_managed`, `not_adoptable`, `permissions_exceed_host`, `needs_unattended`, `requirement_missing`, `role_refused`, `role_not_accepted`, `preflight_failed`, `single_host`, `past_freeze`, `nested_attach`, `protected_key`, `not_controller`, `version_skew`, `runtime_logged_out`, `exec_outside_runner`, `already_exists`, `worktree_in_use`, `already_answered`, `no_refresh_cap`, `host_has_units`, `units_running`, `upload_too_large`, `sign_in_unsupported`, `provider_unsupported`, `provider_key_missing`, `provider_secret_unavailable`, `provider_in_use`, `provider_request_failed`, `provider_unavailable`, `interrupt_unsupported`, `attachment_too_large`, `attachment_upload_failed`, `attachments_unsupported`, `attachment_images_unsupported`, `mobile_unauthorized`, `mobile_request_refused`, `mobile_token_invalid`, `caller_unverified`, `delegation_invalid`, `idempotency_conflict`, `migration_required`, `migration_blocked`, `store_version`, `hook_interpreter_missing`, `content_too_large` |
 | `no_capacity` | `no_capacity` |
 | `unreachable` | `unreachable`, `mobile_outcome_unknown`, `service_unavailable`, `operation_outcome_unknown` |
 | `partial` | `partial`, `stale_hosts` |
@@ -415,14 +415,15 @@ Internal (hidden from help; listed by `commands --all`)
 
 ### Service, operation and offline maintenance commands
 
-These additive catalog rows are native contracts; the frozen legacy reference need not implement them. All retain global JSON/quiet/verbose options; only writes accept dry-run. Service/maintenance are local-only, operation show routes to the selected host. `service run` is foreground and noninteractive; it never installs a manager.
+These additive catalog rows are native contracts; the frozen legacy reference need not implement them. All retain global JSON/quiet/verbose options; only writes accept dry-run. Service/maintenance are local-only; operation show/ls route to the selected host. `service run` is foreground and noninteractive; it never installs a manager.
 
 | Command | Effect / authority | Output / exits |
 |---|---|---|
 | `service run` | write; verified external operator context, agent_safe false | foreground service; final envelope on stop; 0,1,2,5,6 |
 | `service status` | agent_safe offline read | `{running,host,generation?,socket?,schema_version?}`; 0,1,2 |
 | `service stop --operator` | operator-only write | `{stopped:true,units_preserved:true}`; 0,1,2,5,6,7 |
-| `operation show <operation_id>` | principal-scoped agent_safe read | `{operation:{id,command,phase,outcome,result?,created_at,updated_at}}`; 0,1,2,4,6,7 |
+| `operation show <operation_id> [--operator]` | principal-scoped agent_safe read; operator flag broadens only verified external lookup | `{operation:{id,command,phase,outcome,result?,created_at,updated_at}}`; 0,1,2,4,6,7 |
+| `operation ls [--state unknown\|running\|all] [--unit NAME] [--operator]` | principal-scoped agent_safe read; default state unknown, unit filter only narrows | `{operations:[operation],state}`; 0,1,2,6,7 |
 | `migrate check` | agent_safe offline read | `{eligible,blockers:[],plan}`; 0,1,2,6 |
 | `migrate status` | agent_safe offline read | `{phase,engine,generation?,rollback_allowed}`; 0,1,2 |
 | `migrate apply --operator` | operator-only offline write | `{phase,generation,rollback_allowed:false}`; 0,1,2,5,6 |
@@ -430,9 +431,24 @@ These additive catalog rows are native contracts; the frozen legacy reference ne
 
 Internal `_service-bridge` is a scoped byte relay outside the envelope; it accepts no command/caller authority from JSON. Protected helper admission remains enforced even when invoked directly. Service run requires verified external authority; explicit operator flag is required only on rows that show it.
 
-Every ordinary mutation gets one CLI-generated 128-bit request key per invocation. A new deliberate invocation is distinct; unknown mutations never auto-retry with a fresh key. `operation_outcome_unknown` details identify operation ID/request key and `airship operation show <operation_id>`; inspection does not resend input. Key reuse with different principal/payload refuses. Dry-run creates no operation intent, event, upload or reservation. Internal cursor replay stays private; existing full-host JSONL and final envelope rules are unchanged. See service.md §§5–7.
+Every ordinary mutation gets one CLI-generated request key containing 128 random bits and Unix issue time, plus the Hello database generation. A new deliberate invocation is distinct; unknown mutations never auto-retry with a fresh key. The service emits Accepted{operation_id} before any external effect. CLI reports the ID on stderr text and every subsequent non-success envelope includes details.operation_id and details.inspect=`airship operation show <id>`. operation_outcome_unknown also retains request-key information. If the ID was lost, operation ls discovers the accepted work; neither inspection route resends input. Key reuse with different principal/payload refuses. Dry-run creates no operation intent, event, upload or reservation. Internal cursor replay stays private; existing full-host JSONL and final envelope rules are unchanged. See service.md §§5–7.
 
-Unavailable ordinary reads return exit 7 `service_unavailable`, hint `airship service run`, without implicit installation/start. Maintenance refusal `migration_blocked` includes offline writer/delivery blockers. Unknown operation IDs use `operation_not_found` (not_found); out-of-scope lookup refuses without exposing stored payload. Lookup scope is current verified unit ID, helper job, or verified external operator scope for the owner UID, home identity and origin host, as service.md §7 defines. No changed exit meanings.
+Unavailable ordinary reads return exit 7 `service_unavailable`, hint `airship service run`, without implicit installation/start. Maintenance refusal `migration_blocked` includes offline writer/delivery blockers. Unknown operation IDs use `operation_not_found` (not_found); out-of-scope lookup refuses without exposing stored payload. Lookup scope: same verified unit ID across launches; verified external with --operator sees any host operation; verified external without that flag sees external-principal operations on the host, never unit results. Callback helper scope does not include operation inspection. IDs/listings do not grant mutation/resume/cancel/input rights; see service.md §7. No changed exit meanings.
+
+Request-key admission rejects an issue time older than 24 h or more than 5 min in the future
+using idempotency_conflict/details.reason=key_expired. Generation mismatch uses the same code
+with reason=generation. Service committed clock_floor prevents rollback from revalidating pruned
+keys; doctor exposes wall-clock lag >5 min. Full terminal results live 7 days, tombstones 8 days;
+unknown/unresolved operations never prune. Hard operation-row cap is 200,000 per generation,
+10% reserved for lookup/cancel/recovery; new ordinary mutations return store_busy at 180,000.
+
+Command text values larger than 512 KiB use hashed chunked bulk content; each public value has
+an intentional 16 MiB UTF-8 byte ceiling. Refused content_too_large reports that ceiling before
+acceptance/input; smaller semantic limits such as ask character counts remain. Dry-run validates
+without persistent staging. Snapshot over 16 MiB emits one resync_required per attempt; after
+3 consecutive oversized attempts CLI ends with not_ready/store_busy and remedy
+`airship status --brief`, never a usable partial host frame or infinite retry. Service.md §§5–7
+owns content hashing, generation/clock admission, retention and backpressure.
 
 ## 6. Command reference
 
