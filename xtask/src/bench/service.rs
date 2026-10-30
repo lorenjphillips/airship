@@ -171,12 +171,21 @@ pub(super) fn run(options: &Options, binary: &Path, workspace: &Path) -> io::Res
         .stdin(Stdio::null())
         .stdout(fs::File::create(fixture.root().join("bench.stdout"))?)
         .stderr(fs::File::create(fixture.root().join("bench.stderr"))?);
+    eprintln!(
+        "bench {}: disposable evidence {}",
+        options.case,
+        fixture.root().display()
+    );
     let mut worker = OwnedChild::spawn(&mut command)?;
     let pid = worker.child.id();
     let mut processes = FixtureProcesses(Vec::new());
     fs::write(fixture.root().join("worker.pid"), pid.to_string())?;
-    let deadline =
-        Instant::now() + Duration::from_secs(if options.case == "idle" { 900 } else { 1200 });
+    let deadline = Instant::now()
+        + Duration::from_secs(match options.case.as_str() {
+            "idle" => 660,
+            "slow-subscriber" => 120,
+            _ => 600,
+        });
     loop {
         processes.record(fixture.root(), pid)?;
         if worker.child.try_wait()?.is_some() {
@@ -531,8 +540,12 @@ impl Bench {
             },
         )?;
         loop {
-            if matches!(receive(&mut stream)?, Message::CaughtUp { .. }) {
-                break;
+            match receive(&mut stream)? {
+                Message::CaughtUp { .. } | Message::SnapshotEnd { .. } => break,
+                Message::ResyncRequired { reason, .. } => {
+                    return Err(io::Error::other(format!("subscription resync: {reason}")));
+                }
+                _ => {}
             }
         }
         Ok(stream)
@@ -546,6 +559,17 @@ impl Drop for Bench {
             host.server.take();
         }
     }
+}
+
+fn keepalive(stream: &mut UnixStream) -> io::Result<()> {
+    send(
+        stream,
+        Message::Subscribe {
+            id: "bench".into(),
+            view: json!({"command":"status","refresh":true}),
+            cursor: None,
+        },
+    )
 }
 
 fn send(stream: &mut UnixStream, message: Message) -> io::Result<()> {
@@ -704,6 +728,9 @@ pub(super) fn worker(args: &[String]) -> io::Result<()> {
     })?;
     eprintln!("bench {case}: fixture ready");
     let mut report = json!({"profile":"gate0","case":case,"samples":samples,"warmup":warmup,"preheats":3,"empty_service":empty,"idle_service":resources(service_pid)?,"units":units.len()});
+    report["service_rss_budgets"] = json!({"empty_bytes":67108864,"idle_100_bytes":134217728,
+        "empty_within_budget":empty["rss_bytes"].as_u64().is_some_and(|rss|rss<=67108864),
+        "idle_within_budget":resources(service_pid)?["rss_bytes"].as_u64().is_some_and(|rss|rss<=134217728)});
     match case.as_str() {
         "status-100" => {
             let mut timings = Vec::new();
@@ -748,8 +775,10 @@ pub(super) fn worker(args: &[String]) -> io::Result<()> {
 fn observation(bench: &mut Bench, samples: usize, warmup: usize) -> io::Result<Value> {
     let mut stream = bench.subscribe(0)?;
     let shown = bench.cli(0, &["show", "bench-000"])?.0;
-    let cwd = shown["unit"]["cwd"]
+    let cwd = shown["unit"]["dir"]
         .as_str()
+        .or(shown["unit"]["cwd"].as_str())
+        .or(shown["spec"]["cwd"].as_str())
         .ok_or_else(|| io::Error::other("unit cwd"))?;
     let session = shown["unit"]["session_id"]
         .as_str()
@@ -763,7 +792,12 @@ fn observation(bench: &mut Bench, samples: usize, warmup: usize) -> io::Result<V
         .join(format!("{session}.jsonl"));
     let database = bench.database(0)?;
     let mut timings = Vec::new();
+    let mut heartbeat = Instant::now();
     for index in 0..(3 + warmup + samples) {
+        if heartbeat.elapsed() > Duration::from_secs(10) {
+            keepalive(&mut stream)?;
+            heartbeat = Instant::now();
+        }
         let text = format!("Synthetic observation {index}");
         let record = json!({"type":"assistant","uuid":format!("bench-{index}"),"sessionId":session,"message":{"role":"assistant","content":[{"type":"text","text":text}],"stop_reason":"end_turn"}});
         let bytes = format!("{record}\n");
@@ -771,9 +805,17 @@ fn observation(bench: &mut Bench, samples: usize, warmup: usize) -> io::Result<V
         let began = Instant::now();
         file.write_all(bytes.as_bytes())?;
         loop {
-            let _ = receive(&mut stream)?;
+            let published = match receive(&mut stream)? {
+                Message::Event { data, .. } => data["units"]
+                    .as_array()
+                    .is_some_and(|units| units.iter().any(|unit| unit["last_message"] == text)),
+                Message::ResyncRequired { reason, .. } => {
+                    return Err(io::Error::other(format!("observation resync: {reason}")));
+                }
+                _ => false,
+            };
             let found: bool = database.query_row("SELECT EXISTS(SELECT 1 FROM runtime_transcript_events WHERE json_extract(payload,'$.text')=?1)", [&text], |row| row.get(0)).map_err(io::Error::other)?;
-            if found {
+            if found && published {
                 break;
             }
             require(
@@ -824,45 +866,74 @@ fn idle(bench: &mut Bench, seconds: u64) -> io::Result<Value> {
 fn slow(bench: &mut Bench, seconds: u64) -> io::Result<Value> {
     let mut stalled = bench.subscribe(0)?;
     let mut healthy = bench.subscribe(0)?;
+    let before = bench.footprint()?;
     let began = Instant::now();
     let mut timings = Vec::new();
+    let mut publications = Vec::new();
     let mut events = 0;
+    let mut heartbeat = Instant::now();
     while began.elapsed() < Duration::from_secs(seconds) {
-        let (_, elapsed) = bench.cli(
-            0,
-            &[
-                "ask",
-                "--as",
-                "benchmark",
-                "--question",
-                &"synthetic bounded event ".repeat(100),
-                "--rec",
-                "continue",
-            ],
-        )?;
+        if heartbeat.elapsed() > Duration::from_secs(10) {
+            keepalive(&mut healthy)?;
+            keepalive(&mut stalled)?;
+            heartbeat = Instant::now();
+        }
+        let limit = (100000 + events % 1000).to_string();
+        let emitted = Instant::now();
+        let (_, elapsed) = bench.cli(0, &["set", "bench-000", "--ctx-limit", &limit])?;
         timings.push(elapsed);
         events += 1;
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {
-            if matches!(receive(&mut healthy)?, Message::Event { .. }) {
-                break;
+            match receive(&mut healthy)? {
+                Message::Event { data, .. }
+                    if data["units"].as_array().is_some_and(|units| {
+                        units
+                            .iter()
+                            .any(|unit| unit["ctx_limit"].as_u64() == limit.parse::<u64>().ok())
+                    }) =>
+                {
+                    break;
+                }
+                Message::ResyncRequired { reason, .. } => {
+                    return Err(io::Error::other(format!(
+                        "healthy subscriber resync: {reason}"
+                    )));
+                }
+                _ => {}
             }
             require(
                 Instant::now() < deadline,
                 "healthy subscriber event deadline",
             )?;
         }
+        publications.push(emitted.elapsed().as_secs_f64() * 1000.0);
     }
     stalled.set_read_timeout(Some(Duration::from_secs(3)))?;
     let mut resync = false;
-    while let Ok(message) = receive(&mut stalled) {
-        if matches!(message, Message::ResyncRequired { .. }) {
-            resync = true;
-            break;
+    let mut closed = false;
+    let mut drained = 0;
+    loop {
+        match receive(&mut stalled) {
+            Ok(Message::ResyncRequired { .. }) => {
+                resync = true;
+                break;
+            }
+            Ok(_) => {
+                drained += 1;
+            }
+            Err(error) => {
+                closed = error.kind() == io::ErrorKind::UnexpectedEof;
+                break;
+            }
         }
     }
     Ok(
-        json!({"seconds":began.elapsed().as_secs_f64(),"events":events,"healthy_control_ms":stats(&timings,Some(100.0)),"stalled_resync_received":resync,"retention_bounds":"production service subscription queue and write deadline"}),
+        json!({"seconds":began.elapsed().as_secs_f64(),"events":events,
+        "healthy_control_ms":stats(&timings,None),"healthy_publication_ms":stats(&publications,None),
+        "stalled_resync_received":resync,"stalled_disconnected":closed,"stalled_frames_drained":drained,
+        "production_bounds":{"queued_events":256,"retained_bytes":1048576,"max_lag_seconds":30,"aggregate_bytes":8388608},
+        "components_before":before,"components_after":bench.footprint()?}),
     )
 }
 
@@ -1058,8 +1129,10 @@ fn move_once(bench: &mut Bench) -> io::Result<Value> {
         "move changed native session",
     )?;
     let landing = Path::new(
-        shown["unit"]["cwd"]
+        shown["unit"]["dir"]
             .as_str()
+            .or(shown["unit"]["cwd"].as_str())
+            .or(shown["spec"]["cwd"].as_str())
             .ok_or_else(|| io::Error::other("landing workspace missing"))?,
     );
     require(
