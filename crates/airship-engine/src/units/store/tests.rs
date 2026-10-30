@@ -504,6 +504,7 @@ fn runner_steps_preserve_session_and_fence_launch_key_and_completion() -> Result
         inspect: InspectionScope::Unit(unit.id.clone()),
     };
     let intent = Step {
+        policy_revision: 0,
         execution: None,
         revision: 0,
         unit_id: unit.id.clone(),
@@ -519,7 +520,7 @@ fn runner_steps_preserve_session_and_fence_launch_key_and_completion() -> Result
         &mut connection,
         steps::Request::Begin {
             authorization: authorization.clone(),
-            step: intent.clone(),
+            step: Box::new(intent.clone()),
             again: false,
         },
         1001,
@@ -533,7 +534,7 @@ fn runner_steps_preserve_session_and_fence_launch_key_and_completion() -> Result
             &mut connection,
             steps::Request::Begin {
                 authorization: authorization.clone(),
-                step: substitute,
+                step: Box::new(substitute),
                 again: true
             },
             1002
@@ -549,7 +550,7 @@ fn runner_steps_preserve_session_and_fence_launch_key_and_completion() -> Result
             &mut connection,
             steps::Request::Begin {
                 authorization: stale,
-                step: intent.clone(),
+                step: Box::new(intent.clone()),
                 again: false
             },
             1002
@@ -592,7 +593,7 @@ fn runner_steps_preserve_session_and_fence_launch_key_and_completion() -> Result
             &mut connection,
             steps::Request::Begin {
                 authorization: authorization.clone(),
-                step: intent.clone(),
+                step: Box::new(intent.clone()),
                 again: false
             },
             1005
@@ -605,7 +606,7 @@ fn runner_steps_preserve_session_and_fence_launch_key_and_completion() -> Result
         &mut connection,
         steps::Request::Begin {
             authorization,
-            step: intent,
+            step: Box::new(intent),
             again: true,
         },
         1006,
@@ -969,6 +970,7 @@ fn pending_runner_session_binds_once_and_fences_spawn_claims() -> Result<()> {
         inspect: InspectionScope::Unit(unit.id.clone()),
     };
     let intent = Step {
+        policy_revision: 0,
         revision: 0,
         unit_id: unit.id.clone(),
         launch_id: unit.launch_id.clone(),
@@ -984,7 +986,7 @@ fn pending_runner_session_binds_once_and_fences_spawn_claims() -> Result<()> {
         &mut connection,
         steps::Request::Begin {
             authorization: authorization.clone(),
-            step: intent.clone(),
+            step: Box::new(intent.clone()),
             again: false,
         },
         1001,
@@ -995,7 +997,7 @@ fn pending_runner_session_binds_once_and_fences_spawn_claims() -> Result<()> {
         &mut connection,
         steps::Request::Begin {
             authorization: authorization.clone(),
-            step: intent,
+            step: Box::new(intent),
             again: true,
         },
         1002,
@@ -1051,7 +1053,7 @@ fn pending_runner_session_binds_once_and_fences_spawn_claims() -> Result<()> {
         launch: unit.launch_id.clone(),
         key: "agent".into(),
         revision,
-        execution: execution.clone(),
+        execution: Box::new(execution.clone()),
     };
     let claimed =
         steps::apply(&mut connection, claim(bound.revision), 1006)?.ok_or(Error::Closed)?;
@@ -1080,7 +1082,7 @@ fn pending_runner_session_binds_once_and_fences_spawn_claims() -> Result<()> {
                 launch: unit.launch_id.clone(),
                 key: "agent".into(),
                 revision: claimed.revision,
-                execution: dispatch
+                execution: Box::new(dispatch)
             },
             1008
         ),

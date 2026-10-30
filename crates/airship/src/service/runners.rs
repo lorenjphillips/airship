@@ -120,7 +120,8 @@ async fn begin(
         &service.writer,
         steps::Request::Begin {
             authorization: authorization(service, caller).await?,
-            step: Step {
+            step: Box::new(Step {
+                policy_revision: 0,
                 revision: 0,
                 unit_id: unit.id.clone(),
                 launch_id: unit.launch_id.clone(),
@@ -131,7 +132,7 @@ async fn begin(
                 phase: "intent".into(),
                 result: None,
                 execution: None,
-            },
+            }),
             again,
         },
     )
@@ -559,6 +560,16 @@ async fn exec(
     }
     let resumed = saved.as_ref().is_some_and(|step| step.phase != "finished");
     let mut input = launch_input(unit, &framework, invocation, resumed)?;
+    let raw = units::raw_config(&service.home)?;
+    let host_mode = raw["hosts"][&service.host]["permissions"]["mode"]
+        .as_str()
+        .unwrap_or("ask");
+    if !units::rank(&input.permission)
+        .zip(units::rank(host_mode))
+        .is_some_and(|(requested, host)| requested <= host)
+    {
+        input.permission = host_mode.into();
+    }
     let mut step = if let Some(saved) = saved.filter(|saved| saved.phase != "finished") {
         if saved.runtime != runtime_name || saved.provider != provider {
             return Err(error(

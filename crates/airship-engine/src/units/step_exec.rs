@@ -65,7 +65,7 @@ fn save(launcher: &Launcher, step: &Step, execution: Execution) -> storage::Resu
             launch: step.launch_id.clone(),
             key: step.key.clone(),
             revision: step.revision,
-            execution,
+            execution: Box::new(execution),
         },
     )?
     .ok_or(storage::Error::Closed)

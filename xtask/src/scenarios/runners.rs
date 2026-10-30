@@ -7,7 +7,24 @@ pub(super) fn prepare(root: &Path, home: &Path) -> io::Result<()> {
     document["roles"]["runner"] = json!({"kind":"lane","runtime":"none","run":"runner.sh"});
     document["roles"]["runnerpy"] = json!({"kind":"lane","runtime":"none","run":"runner.py"});
     document["roles"]["runnerexec"] = json!({"kind":"lane","runtime":"codex","run":"runner.sh","permissions":{"allow":{"access":"read","bash":[]}}});
+    document["roles"]["nativegate"] =
+        json!({"kind":"lane","runtime":"none","run":{"builtin":"default.gate"}});
+    document["settings"]["gate.command"] = json!({"type":"string","default":r#"printf '%s\n' run >> "$AIRSHIP_UNIT_DIR/gate-runs"; while [ ! -f "$AIRSHIP_UNIT_DIR/release-gate" ]; do /bin/sleep 0.02; done"#});
     fs::write(manifest, document.to_string())?;
+    fs::create_dir_all(root.join("bin"))?;
+    let git = root.join("bin/git");
+    fs::write(
+        &git,
+        r#"#!/bin/sh
+case "$*" in
+ *ls-files*) printf '%s\n' tracked >> "$AIRSHIP_HOME/units/$AIRSHIP_UNIT/dependency-discovery"; exit 0 ;;
+ *rev-parse*) printf '%s\n' 0123456789012345678901234567890123456789 ;;
+ *symbolic-ref*) printf '%s\n' refs/remotes/origin/main ;;
+ *) exit 125 ;;
+esac
+"#,
+    )?;
+    fs::set_permissions(git, fs::Permissions::from_mode(0o700))?;
     let script = r#"#!/bin/sh
 printf '%s\n' "$PWD" "$AIRSHIP_SPEC" "$AIRSHIP_UNIT" "$AIRSHIP_FRAMEWORK_DIR" "$AIRSHIP_MODE" "$AIRSHIP_RESUME" > "$AIRSHIP_UNIT_DIR/environment"
 "$AIRSHIP_BIN" whoami --json > "$AIRSHIP_UNIT_DIR/identity.tmp" || exit 125
@@ -194,6 +211,7 @@ pub(super) fn exercise(
     cli(airship, &["close", "missing-interpreter"])?;
     fs::write(config, original)?;
     execution(airship, root, daemon, server)?;
+    native_gate(airship, root, daemon, server)?;
     Ok(())
 }
 
@@ -232,6 +250,8 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"S
             "runnerexec",
             "--name",
             "step-fixture",
+            "--cwd",
+            &root.join("home").display().to_string(),
             "--host",
             "local",
         ],
@@ -325,5 +345,81 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"S
     )?;
     cli(airship, &["close", "step-fixture"])?;
     fs::write(shim, original)?;
+    Ok(())
+}
+
+fn native_gate(
+    airship: &Path,
+    root: &Path,
+    daemon: &mut OwnedChild,
+    server: &airship_engine::host::tmux::ManagedServer,
+) -> io::Result<()> {
+    let directory = root.join("home/.airship/units/native-fixture");
+    cli(
+        airship,
+        &[
+            "lane",
+            "nativegate",
+            "--name",
+            "native-fixture",
+            "--cwd",
+            &root.join("home").display().to_string(),
+            "--host",
+            "local",
+        ],
+    )?;
+    wait(|| {
+        let state: Value = fs::read(directory.join("runner.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or(Value::Null);
+        Ok(
+            (state["steps"].get("deps").is_some() && directory.join("gate-runs").exists())
+                .then_some(()),
+        )
+    })?;
+    let checkpoint = fs::read(directory.join("runner.json"))?;
+    let pane = server
+        .read()
+        .panes()
+        .map_err(error)?
+        .into_iter()
+        .find(|pane| pane.session == "native-fixture" && !pane.window.starts_with("step-"))
+        .ok_or_else(|| error("native runner pane missing"))?;
+    let process = NativeProcessInspector.inspect(pane.pid)?.identity;
+    cli(airship, &["service", "stop", "--operator"])?;
+    require(
+        daemon.wait(Duration::from_secs(10))?.success(),
+        "native runner service stop failed",
+    )?;
+    *daemon = service(airship, root)?;
+    require(
+        NativeProcessInspector.inspect(pane.pid)?.identity == process
+            && fs::read(directory.join("runner.json"))? == checkpoint,
+        "service restart changed native runner process or checkpoints",
+    )?;
+    fs::write(directory.join("release-gate"), "release")?;
+    wait(|| Ok(directory.join("result.json").exists().then_some(())))?;
+    let result: Value = serde_json::from_slice(&fs::read(directory.join("result.json"))?)?;
+    require(
+        result["status"] == "done",
+        "native gate failed after service restart",
+    )?;
+    cli(airship, &["stop", "native-fixture"])?;
+    fs::remove_file(directory.join("result.json"))?;
+    cli(airship, &["restart", "native-fixture"])?;
+    wait(|| Ok(directory.join("result.json").exists().then_some(())))?;
+    require(
+        fs::read_to_string(directory.join("gate-runs"))?
+            .lines()
+            .count()
+            == 1
+            && fs::read_to_string(directory.join("dependency-discovery"))?
+                .lines()
+                .count()
+                == 1,
+        "native runner replayed its completed command or dependency checkpoint",
+    )?;
+    cli(airship, &["close", "native-fixture"])?;
     Ok(())
 }

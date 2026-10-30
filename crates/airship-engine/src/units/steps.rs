@@ -6,6 +6,8 @@ use storage::{Error, Result, db, unsigned};
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Step {
     pub revision: u64,
+    #[serde(default)]
+    pub policy_revision: u64,
     pub unit_id: String,
     pub launch_id: String,
     pub key: String,
@@ -59,7 +61,7 @@ pub enum Request {
         launch: String,
         key: String,
         revision: u64,
-        execution: super::step_exec::Execution,
+        execution: Box<super::step_exec::Execution>,
     },
     Bind {
         authorization: Authorization,
@@ -71,7 +73,7 @@ pub enum Request {
     },
     Begin {
         authorization: Authorization,
-        step: Step,
+        step: Box<Step>,
         again: bool,
     },
     Transition {
@@ -240,7 +242,15 @@ fn move_request(connection: &mut Connection, request: Request, now: u64) -> Resu
             let (_, released, payload, receipt) = saved.ok_or(Error::NotFound)?;
             let held: Option<Step> = serde_json::from_str(&payload)?;
             if let Some(receipt) = receipt {
-                (serde_json::from_str::<Option<Step>>(&receipt)?, None)
+                let step = serde_json::from_str::<Option<Step>>(&receipt)?;
+                if step.as_ref().is_some_and(|step| step.launch_id != *launch) {
+                    return Err(Error::RevisionChanged);
+                }
+                let valid:bool=transaction.query_row("SELECT EXISTS(SELECT 1 FROM units WHERE id=?1 AND launch_id=?2 AND closed IS NULL)",params![unit,launch],|row|row.get(0))?;
+                if !valid {
+                    return Err(Error::RevisionChanged);
+                }
+                (step, None)
             } else {
                 if released {
                     return Err(Error::Refused);
@@ -391,9 +401,10 @@ pub(super) fn apply(
     let result = match request {
         Request::Begin {
             authorization,
-            mut step,
+            step,
             again,
         } => {
+            let mut step = *step;
             authorize(&transaction, &authorization, &step.unit_id, &step.launch_id)?;
             require_unheld(&transaction, &step.unit_id)?;
             if step.key.is_empty()
@@ -435,6 +446,7 @@ pub(super) fn apply(
             if pending != 0 {
                 return Err(Error::RevisionChanged);
             }
+            step.policy_revision = authorization.policy_revision();
             append(&transaction, &step, now)?;
             step
         }
@@ -470,6 +482,7 @@ pub(super) fn apply(
             if phase == "running" {
                 require_unheld(&transaction, &unit)?;
             }
+            saved.policy_revision = authorization.policy_revision();
             saved.phase = phase;
             saved.result = result;
             append(&transaction, &saved, now)?;
@@ -526,6 +539,14 @@ pub(super) fn apply(
             }) {
                 require_unheld(&transaction, &unit)?;
                 super::move_hooks::require_available(&transaction, &unit)?;
+                let policy: u64 = transaction.query_row(
+                    "SELECT policy_revision FROM meta WHERE singleton=1",
+                    [],
+                    |row| unsigned(row, 0),
+                )?;
+                if policy != saved.policy_revision {
+                    return Err(Error::Refused);
+                }
             }
             if let Some(prior) = &saved.execution {
                 if !prior.stopped
@@ -551,7 +572,7 @@ pub(super) fn apply(
             {
                 return Err(Error::InvalidRequest("step_execution"));
             }
-            saved.execution = Some(execution);
+            saved.execution = Some(*execution);
             saved.revision = saved.revision.checked_add(1).ok_or(Error::StoreBusy)?;
             append(&transaction, &saved, now)?;
             saved
