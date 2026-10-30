@@ -493,10 +493,7 @@ async fn canary_job(
 }
 
 fn canary_completion(operation: &Operation) -> Result<Option<Value>, ErrorRecord> {
-    if operation.outcome == "unknown"
-        || operation.phase == "failed"
-        || operation.phase == "cancelled"
-    {
+    if operation.phase == "failed" || operation.phase == "cancelled" {
         let mut failure = error(
             "operation_outcome_unknown",
             "canary operation requires inspection before continuing",
@@ -506,6 +503,14 @@ fn canary_completion(operation: &Operation) -> Result<Option<Value>, ErrorRecord
     }
     if operation.phase != "succeeded" {
         return Ok(None);
+    }
+    if operation.outcome != "confirmed" {
+        let mut failure = error(
+            "operation_outcome_unknown",
+            "canary operation requires inspection before continuing",
+        );
+        failure.details = json!({"operation_id":operation.id});
+        return Err(failure);
     }
     let result: Value = serde_json::from_str(
         operation
@@ -531,6 +536,9 @@ async fn canary_command(
 ) -> Result<Value, ErrorRecord> {
     super::host_cmds::revalidate_mutation(service, caller).await?;
     if let Some(operation) = &step.operation {
+        if invocation.command == CommandId::Send {
+            return canary_job(service, &operation.id, true).await;
+        }
         if let Some(data) = canary_completion(operation)? {
             return Ok(data);
         }
