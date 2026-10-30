@@ -74,15 +74,15 @@ fn minimal(spec: &CommandSpec, selected: Option<&ArgSpec>) -> Vec<String> {
 }
 #[test]
 fn catalog_and_all_arguments_parse() {
-    assert_eq!(catalog::COMMANDS.len(), 137);
-    assert_eq!(CommandId::ALL.len(), 137);
+    assert_eq!(catalog::COMMANDS.len(), 142);
+    assert_eq!(CommandId::ALL.len(), 142);
     assert_eq!(
         catalog::COMMANDS
             .iter()
             .map(|s| s.id.wire())
             .collect::<BTreeSet<_>>()
             .len(),
-        137
+        142
     );
     let mut tested = 0;
     for spec in catalog::COMMANDS {
@@ -129,7 +129,7 @@ fn catalog_and_all_arguments_parse() {
             );
         }
     }
-    assert_eq!(tested, 373);
+    assert_eq!(tested, 379);
 }
 #[test]
 fn registry_matches_owning_spec() {
@@ -213,11 +213,24 @@ fn envelope_shapes() -> Result<(), Box<dyn std::error::Error>> {
 }
 #[test]
 fn schema_bytes_match_reference() -> Result<(), Box<dyn std::error::Error>> {
-    assert_eq!(schema::SCHEMAS.len(), 37);
+    assert_eq!(schema::SCHEMAS.len(), 42);
+    let additions: Value = serde_json::from_str(include_str!("fixtures/native-additions.json"))?;
     for (name, source) in schema::SCHEMAS {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join(format!("../../airship/data/schemas/{name}.json"));
-        assert_eq!(source.as_bytes(), std::fs::read(path)?, "{name}");
+        if !additions["schemas"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|v| v == name)
+        {
+            assert_eq!(source.as_bytes(), std::fs::read(path)?, "{name}");
+        } else {
+            assert!(
+                !path.exists(),
+                "native schema already present in reference: {name}"
+            );
+        }
         let _: Value = serde_json::from_str(source)?;
     }
     Ok(())
@@ -357,6 +370,7 @@ fn isolated_python_reference_parity() -> Result<(), Box<dyn std::error::Error>> 
             assert_eq!(native["warnings"], reference["warnings"]);
             continue;
         }
+        remove_native_additions(&mut native, &reference)?;
         let differences = differences(&native, &reference, "");
         assert!(
             differences.is_empty(),
@@ -468,4 +482,103 @@ fn text_help_contains_catalog_content() {
             assert!(text.contains(arg.help), "{}", arg.name);
         }
     }
+}
+
+fn remove_native_additions(
+    native: &mut Value,
+    reference: &Value,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let additions: Value = serde_json::from_str(include_str!("fixtures/native-additions.json"))?;
+    for key in ["commands", "schemas"] {
+        let Some(values) = native
+            .get_mut("data")
+            .and_then(|data| data.get_mut(key))
+            .and_then(Value::as_array_mut)
+        else {
+            continue;
+        };
+        let expected: BTreeSet<String> = serde_json::from_value(additions[key].clone())?;
+        let identity = |value: &Value| -> String {
+            if key == "commands" {
+                value["path"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            } else {
+                value.as_str().unwrap_or("").into()
+            }
+        };
+        let found: BTreeSet<_> = values
+            .iter()
+            .map(&identity)
+            .filter(|v| expected.contains(v))
+            .collect();
+        assert_eq!(found, expected);
+        assert!(
+            !reference["data"][key]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|v| expected.contains(&identity(v)))
+        );
+        values.retain(|value| !expected.contains(&identity(value)));
+    }
+    Ok(())
+}
+
+#[test]
+fn native_service_operation_catalog() -> Result<(), Box<dyn std::error::Error>> {
+    let additions: Value = serde_json::from_str(include_str!("fixtures/native-additions.json"))?;
+    for path in additions["commands"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+    {
+        let spec = catalog::find(path).ok_or("missing native command")?;
+        let mut help = args(&["help"]);
+        help.extend(spec.path.iter().map(|v| (*v).into()));
+        let envelope = execute(&help, false);
+        assert!(envelope.ok);
+        assert_eq!(envelope.data["command"], spec.document());
+        assert!(airship::cli::render(&envelope, false, false).contains(path));
+        assert!(spec.envelope);
+        assert!(schema::find(spec.output_schema.ok_or("missing output schema")?).is_some());
+        assert!(
+            command_parser(spec)
+                .try_get_matches_from(["--undeclared"])
+                .is_err()
+        );
+        let mut invocation: Vec<String> = spec.path.iter().map(|v| (*v).into()).collect();
+        invocation.extend(minimal(spec, None));
+        invocation.extend(args(&["--host", "all"]));
+        assert_eq!(execute(&invocation, false).exit_code(), 2);
+    }
+    let list = catalog::find("operation ls").ok_or("missing list")?;
+    let parsed = command_parser(list).try_get_matches_from(Vec::<String>::new())?;
+    assert_eq!(
+        parsed.get_one::<String>("state").map(String::as_str),
+        Some("unknown")
+    );
+    assert!(
+        command_parser(list)
+            .try_get_matches_from(["--state", "failed"])
+            .is_err()
+    );
+    for path in ["service status", "operation show", "operation ls"] {
+        let spec = catalog::find(path).ok_or("missing read")?;
+        assert!(spec.agent_safe);
+        assert!(!spec.dry_run);
+        assert!(!spec.operator_only);
+    }
+    for path in ["service run", "service stop"] {
+        let spec = catalog::find(path).ok_or("missing write")?;
+        assert!(!spec.agent_safe);
+        assert!(spec.dry_run);
+        assert!(spec.operator_only);
+    }
+    Ok(())
 }

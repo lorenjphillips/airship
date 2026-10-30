@@ -1,0 +1,6 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "airship/v1/service-run",
+  "title": "service-run",
+  "type": "object"
+}

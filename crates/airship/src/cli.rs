@@ -485,7 +485,12 @@ fn dispatch(
                     serde_json::from_str(s).map_err(|e| usage("internal", e.to_string(), None))
                 }),
         },
-        CommandId::Guide
+        CommandId::ServiceRun
+        | CommandId::ServiceStatus
+        | CommandId::ServiceStop
+        | CommandId::OperationShow
+        | CommandId::OperationLs
+        | CommandId::Guide
         | CommandId::UnitCommands
         | CommandId::Whoami
         | CommandId::Doctor

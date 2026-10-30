@@ -1,4 +1,24 @@
 pub const SCHEMAS: &[(&str, &str)] = &[
+    (
+        "service-run",
+        include_str!("../data/schemas/service-run.json"),
+    ),
+    (
+        "service-status",
+        include_str!("../data/schemas/service-status.json"),
+    ),
+    (
+        "service-stop",
+        include_str!("../data/schemas/service-stop.json"),
+    ),
+    (
+        "operation-show",
+        include_str!("../data/schemas/operation-show.json"),
+    ),
+    (
+        "operation-ls",
+        include_str!("../data/schemas/operation-ls.json"),
+    ),
     ("envelope", include_str!("../data/schemas/envelope.json")),
     ("event", include_str!("../data/schemas/event.json")),
     (

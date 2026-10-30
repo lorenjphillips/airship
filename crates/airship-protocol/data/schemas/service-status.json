@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "airship/v1/service-status",
+  "title": "service-status",
+  "type": "object",
+  "required": [
+    "running",
+    "host"
+  ],
+  "properties": {
+    "running": {
+      "type": "boolean"
+    },
+    "host": {
+      "type": "string"
+    },
+    "generation": {
+      "type": "string"
+    },
+    "socket": {
+      "type": "string"
+    },
+    "schema_version": {
+      "type": "integer",
+      "minimum": 0
+    }
+  }
+}

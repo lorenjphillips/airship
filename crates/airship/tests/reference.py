@@ -25,6 +25,21 @@ for value in ["1e3", "-1", ""]:
     else:
         raise RuntimeError(("accepted invalid duration", value))
 
+additions = json.loads((Path(sys.argv[1]) / "crates/airship/tests/fixtures/native-additions.json").read_text())
+
+def remove_native_additions(native, reference):
+    for key in ["commands", "schemas"]:
+        if not isinstance(native.get("data"), dict) or key not in native["data"]:
+            continue
+        def identity(value):
+            return " ".join(value["path"]) if key == "commands" else value
+        values = native["data"][key]
+        expected = set(additions[key])
+        found = {identity(value) for value in values if identity(value) in expected}
+        if found != expected or any(identity(value) in expected for value in reference["data"][key]):
+            raise RuntimeError(("native additions differ", key, found))
+        native["data"][key] = [value for value in values if identity(value) not in expected]
+
 cases = [["commands", "--all", "--json"], ["commands", "--json"], ["schema", "--json"], ["help", "--json"], ["version", "--json"]]
 cases += [["schema", name, "--json"] for name in SCHEMA_NAMES]
 cases += [["help", *spec.path, "--json"] for spec in COMMANDS]
@@ -108,6 +123,7 @@ for args, config, extra_env in cases:
                 for doc in [native, reference]:
                     doc["error"]["message"] = "PARSER MESSAGE"
                     doc["error"]["hint"] = None
+            remove_native_additions(native, reference)
             if native != reference:
                 raise RuntimeError((args, "binary envelope differs", native, reference))
             results.append({"args": args, "config": config, "exit": result.returncode, "envelope": json.loads(result.stdout)})

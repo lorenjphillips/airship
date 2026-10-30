@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "airship/v1/service-stop",
+  "title": "service-stop",
+  "type": "object",
+  "required": [
+    "stopped",
+    "units_preserved"
+  ],
+  "properties": {
+    "stopped": {
+      "const": true
+    },
+    "units_preserved": {
+      "const": true
+    }
+  }
+}
