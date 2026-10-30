@@ -1124,3 +1124,20 @@ covers the body. These fields narrow a verified job; they do not establish calle
 identity. Cross-host mutation additionally requires durable controller job authority and
 peer receipts accepted under that authority. A local record lookup or caller-supplied JSON
 cannot substitute for those receipts.
+
+### 25.2 Durable controller authority
+
+An authenticated peer request may carry a move-job principal constructed only from the
+source service writer's persisted controller record. Its scope binds the move and unit,
+both hosts and database generations, destination role, driver epoch, controller revision
+as phase epoch, and manifest digest. Forwarding revalidates that scope against the durable
+record before and after connection. This authority permits only private move host operations.
+It carries no operator, unit, helper or general command authority and cannot forward onward.
+
+The destination accepts controller receipts only over the enrolled source service channel
+and records them separately from local role records. The source similarly records destination
+receipts returned on that channel. Receipts must match the immutable binding, driver and
+manifest, and their revisions cannot regress or change contents at an equal revision. Local
+fence, release and rollback transactions consult those receipts when the peer role is remote.
+Transfer chunks are bounded, digest checked, ordered and idempotent; a differing replay
+never overwrites an accepted prefix. Preparation verifies the complete bundle digest.

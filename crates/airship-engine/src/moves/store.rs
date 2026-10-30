@@ -307,8 +307,86 @@ pub(crate) fn active(connection: &Connection) -> Result<bool> {
     )?)
 }
 
-fn optional_record(connection: &Connection, id: &str, role: Role) -> Result<Option<Record>> {
+pub(crate) fn authoritative(connection: &Connection, id: &str, role: Role) -> Result<Record> {
     match read(connection, id, role) {
+        Ok(record) => Ok(record),
+        Err(Error::NotFound) => {
+            let payload: String = connection.query_row("SELECT payload FROM move_steps WHERE move_id=?1 AND role=?2 AND phase='peer' ORDER BY phase_epoch DESC LIMIT 1", params![id,role.key()], |row| row.get(0)).optional()?.ok_or(Error::NotFound)?;
+            Ok(serde_json::from_str(&payload)?)
+        }
+        Err(failure) => Err(failure),
+    }
+}
+
+fn peer(transaction: &Transaction<'_>, incoming: Record) -> Result<Record> {
+    let local_role = if incoming.role == Role::Source {
+        Role::Destination
+    } else {
+        Role::Source
+    };
+    let local = read(transaction, &incoming.binding.id, local_role)?;
+    if local.binding != incoming.binding
+        || !same_driver(&local.driver, &incoming.driver)
+        || incoming.state.role() != incoming.role
+        || incoming.revision == 0
+        || local.manifest_sha256.as_ref().is_some_and(|digest| {
+            incoming
+                .manifest_sha256
+                .as_ref()
+                .is_some_and(|peer| peer != digest)
+        })
+    {
+        return Err(Error::Refused);
+    }
+    let (generation, host): (String, String) = transaction.query_row(
+        "SELECT generation,host_identity FROM meta WHERE singleton=1",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let expected = match incoming.role {
+        Role::Source => (
+            &incoming.binding.destination_generation,
+            &incoming.binding.destination,
+        ),
+        Role::Destination => (
+            &incoming.binding.source_generation,
+            &incoming.binding.source,
+        ),
+    };
+    if (&generation, &host) != expected {
+        return Err(Error::Refused);
+    }
+    if let Ok(previous) = authoritative(transaction, &incoming.binding.id, incoming.role) {
+        if previous.revision > incoming.revision
+            || previous.revision == incoming.revision && previous != incoming
+        {
+            return Err(Error::RevisionChanged);
+        }
+    }
+    let payload = serde_json::to_string(&incoming)?;
+    transaction.execute(
+        "DELETE FROM move_steps WHERE move_id=?1 AND role=?2 AND phase='peer' AND phase_epoch<?3",
+        params![
+            incoming.binding.id,
+            incoming.role.key(),
+            db(incoming.revision)?
+        ],
+    )?;
+    transaction.execute(
+        "INSERT OR IGNORE INTO move_steps VALUES(?1,?2,'peer',?3,?4,?5)",
+        params![
+            incoming.binding.id,
+            incoming.role.key(),
+            db(incoming.revision)?,
+            hash(payload.as_bytes()),
+            payload
+        ],
+    )?;
+    Ok(incoming)
+}
+
+fn optional_record(connection: &Connection, id: &str, role: Role) -> Result<Option<Record>> {
+    match authoritative(connection, id, role) {
         Ok(record) => Ok(Some(record)),
         Err(Error::NotFound) => Ok(None),
         Err(failure) => Err(failure),
@@ -325,7 +403,7 @@ fn inspect(connection: &mut Connection, id: &str) -> Result<View> {
     let mut attempts = Vec::new();
     let mut bytes = 0;
     {
-        let mut statement = transaction.prepare("SELECT payload FROM move_steps WHERE move_id=?1 AND phase!='create' ORDER BY role,phase_epoch,phase LIMIT 1001")?;
+        let mut statement = transaction.prepare("SELECT payload FROM move_steps WHERE move_id=?1 AND phase NOT IN ('create','peer') ORDER BY role,phase_epoch,phase LIMIT 1001")?;
         for payload in statement.query_map([id], |row| row.get::<_, String>(0))? {
             let payload = payload?;
             bytes += payload.len();
@@ -389,7 +467,7 @@ fn destination_proof(
     {
         return Err(Error::Refused);
     }
-    let destination = read(transaction, &record.binding.id, Role::Destination)?;
+    let destination = authoritative(transaction, &record.binding.id, Role::Destination)?;
     if destination.binding != record.binding
         || destination.revision < proof.destination_revision
         || destination.manifest_sha256 != record.manifest_sha256
@@ -463,7 +541,7 @@ fn transition(transaction: &Transaction<'_>, record: &mut Record, step: &Step) -
             if !reserved {
                 return Err(Error::Refused);
             }
-            let source = read(transaction, &record.binding.id, Role::Source)?;
+            let source = authoritative(transaction, &record.binding.id, Role::Source)?;
             if source.state != State::Committing
                 || source.binding != record.binding
                 || source.fence.as_ref() != Some(proof)
@@ -542,7 +620,9 @@ pub(crate) fn apply(connection: &mut Connection, request: Request, wall: u64) ->
         Request::Active => return Ok(Reply::Active(active(connection)?)),
         Request::Inspect { id } => return Ok(Reply::View(Box::new(inspect(connection, &id)?))),
         Request::Read { id, role } => {
-            return Ok(Reply::Record(Box::new(read(connection, &id, role)?)));
+            return Ok(Reply::Record(Box::new(authoritative(
+                connection, &id, role,
+            )?)));
         }
         Request::List { active_only } => {
             let mut statement = connection.prepare("SELECT payload FROM move_records WHERE (?1=0 OR terminal=0) ORDER BY updated_at DESC,id,role LIMIT 1001")?;
@@ -563,6 +643,7 @@ pub(crate) fn apply(connection: &mut Connection, request: Request, wall: u64) ->
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let now = storage::update_floor(&transaction, wall)?;
     let reply = match request {
+        Request::Peer(record) => Reply::Record(Box::new(peer(&transaction, *record)?)),
         Request::Create(request) => Reply::Record(Box::new(create(&transaction, *request, now)?)),
         Request::UnitLaunch {
             id,

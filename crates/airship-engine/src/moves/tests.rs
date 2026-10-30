@@ -1207,3 +1207,39 @@ fn every_cutover_transition_retains_unknown_intent_across_database_reopen() -> T
     std::fs::remove_dir_all(root)?;
     Ok(())
 }
+
+#[test]
+fn authenticated_peer_receipts_are_separate_monotonic_and_binding_scoped() -> Result<()> {
+    let mut connection = database()?;
+    let mut request = create(Role::Source);
+    request.binding.destination = "host-peer".into();
+    request.binding.destination_generation = "generation-peer".into();
+    let Reply::Record(source) =
+        store::apply(&mut connection, Request::Create(Box::new(request)), 1000)?
+    else {
+        return Err(Error::Closed);
+    };
+    let mut peer = (*source).clone();
+    peer.role = Role::Destination;
+    peer.state = State::Reserved;
+    store::apply(&mut connection, Request::Peer(Box::new(peer.clone())), 1001)?;
+    assert!(matches!(
+        store::read(&connection, &peer.binding.id, Role::Destination),
+        Err(Error::NotFound)
+    ));
+    assert_eq!(
+        store::authoritative(&connection, &peer.binding.id, Role::Destination)?,
+        peer
+    );
+    let mut changed = peer.clone();
+    changed.error = Some("changed at the same revision".into());
+    assert!(store::apply(&mut connection, Request::Peer(Box::new(changed)), 1002).is_err());
+    peer.revision += 1;
+    store::apply(&mut connection, Request::Peer(Box::new(peer.clone())), 1003)?;
+    let mut stale = peer.clone();
+    stale.revision -= 1;
+    assert!(store::apply(&mut connection, Request::Peer(Box::new(stale)), 1004).is_err());
+    peer.binding.destination_generation = "restored-peer".into();
+    assert!(store::apply(&mut connection, Request::Peer(Box::new(peer)), 1005).is_err());
+    Ok(())
+}

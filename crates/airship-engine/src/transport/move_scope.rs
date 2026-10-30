@@ -3,20 +3,7 @@ use airship_protocol::{CommandId, ipc::DelegatedRequest};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct MoveScope {
-    pub move_id: String,
-    pub unit: String,
-    pub source: String,
-    pub destination: String,
-    pub source_generation: String,
-    pub destination_generation: String,
-    pub driver_epoch: u64,
-    pub phase_epoch: u64,
-    pub role: String,
-    pub manifest_sha256: Option<String>,
-}
+pub use airship_protocol::ipc::MoveJobScope as MoveScope;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -79,6 +66,19 @@ pub fn admit(request: &DelegatedRequest) -> Result<Body> {
     }
     let body: Body = serde_json::from_str(text).map_err(|_| Error::Codec)?;
     let scope = &body.scope;
+    if let airship_protocol::ipc::DelegatedPrincipal::MoveJob {
+        scope: job,
+        origin_host,
+    } = &request.caller.principal
+    {
+        if job != scope
+            || origin_host != &request.binding.origin.identity.host
+            || origin_host != &scope.source
+            || request.binding.origin.generation != scope.source_generation
+        {
+            return Err(Error::Delegation);
+        }
+    }
     if [
         &scope.move_id,
         &scope.unit,

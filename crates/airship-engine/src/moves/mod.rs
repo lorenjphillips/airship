@@ -2,6 +2,7 @@ pub(crate) mod command;
 pub mod recovery;
 pub mod session;
 pub(crate) mod store;
+pub mod transfer;
 pub mod workspace;
 
 use crate::storage::{self, Error, Result};
@@ -300,6 +301,7 @@ pub struct View {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Request {
     Active,
+    Peer(Box<Record>),
     UnitLaunch {
         id: String,
         driver: Driver,

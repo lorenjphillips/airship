@@ -1835,3 +1835,159 @@ pub(super) async fn decorate(
     }
     Ok(())
 }
+
+pub(super) async fn host_operation(
+    service: &Service,
+    caller: &VerifiedCaller,
+    invocation: &Invocation,
+    input: Option<&str>,
+) -> DispatchResult {
+    use airship_engine::{identity::VerificationEvidence, transport::move_scope};
+    let Principal::MoveJob { scope } = caller.principal() else {
+        return Err(error("delegation_invalid", "move job authority required"));
+    };
+    let VerificationEvidence::Delegated(evidence) = caller.verification_evidence() else {
+        return Err(error(
+            "delegation_invalid",
+            "move jobs require an authenticated peer channel",
+        ));
+    };
+    let body: move_scope::Body = serde_json::from_str(
+        input.ok_or_else(|| error("delegation_invalid", "move body missing"))?,
+    )
+    .map_err(|_| error("delegation_invalid", "invalid move body"))?;
+    if !move_scope::is_host_operation(invocation.command)
+        || &body.scope != scope
+        || scope.move_id != text(invocation, "id")
+        || scope.role != "destination"
+        || scope.destination != service.host
+        || scope.destination_generation != service.generation
+        || evidence.binding().origin.identity.host != scope.source
+        || evidence.binding().origin.generation != scope.source_generation
+    {
+        return Err(error("delegation_invalid", "move job scope mismatch"));
+    }
+    caller
+        .require_verified()
+        .map_err(|e| error(e.code(), e.to_string()))?;
+    let source: Record = serde_json::from_value(body.payload["controller"].clone())
+        .map_err(|_| error("delegation_invalid", "controller record missing"))?;
+    if source.role != Role::Source
+        || source.driver.host != scope.source
+        || source.driver.service_generation != scope.source_generation
+        || source.binding.id != scope.move_id
+        || source.binding.unit != scope.unit
+        || source.binding.source != scope.source
+        || source.binding.destination != scope.destination
+        || source.binding.source_generation != scope.source_generation
+        || source.binding.destination_generation != scope.destination_generation
+        || source.revision != scope.phase_epoch
+        || source.driver.epoch != scope.driver_epoch
+        || source.manifest_sha256 != scope.manifest_sha256
+    {
+        return Err(error(
+            "delegation_invalid",
+            "controller receipt differs from job authority",
+        ));
+    }
+    let context = service
+        .units
+        .as_ref()
+        .ok_or_else(|| error("internal", "unit context unavailable"))?;
+    let _guard = context.gate.lock().await;
+    if invocation.command == CommandId::InternalMoveReserve && !body.payload["create"].is_null() {
+        let mut create: moves::Create = serde_json::from_value(body.payload["create"].clone())
+            .map_err(|_| error("delegation_invalid", "reservation missing"))?;
+        if create.role != Role::Destination
+            || create.binding != source.binding
+            || create.driver != source.driver
+            || create.spec != source.spec
+        {
+            return Err(error(
+                "delegation_invalid",
+                "reservation differs from controller",
+            ));
+        }
+        let raw = airship_engine::config::document::Document::load(&service.home)?.resolved(
+            Some(&service.host),
+            &std::env::var("USER").unwrap_or_default(),
+            &service.home,
+        )?;
+        create.slots = raw["hosts"][&service.host]["slots"].as_u64().unwrap_or(2);
+        create.heavy_slots = raw["hosts"][&service.host]["heavy_slots"]
+            .as_u64()
+            .unwrap_or(1);
+        moves::request(&service.writer, Request::Create(Box::new(create)))
+            .await
+            .map_err(failure)?;
+    }
+    moves::request(&service.writer, Request::Peer(Box::new(source)))
+        .await
+        .map_err(failure)?;
+    if invocation.command == CommandId::InternalMoveRecv
+        && let Some(chunk) = &body.chunk
+    {
+        let destination = record(service, &scope.move_id, Role::Destination).await?;
+        if destination.state != State::Reserved {
+            return Err(error(
+                "delegation_invalid",
+                "transfer requires a reserved destination",
+            ));
+        }
+        let bundle = artifact(service, &scope.move_id, "bundle")?;
+        moves::session::directory(
+            &service.home,
+            bundle
+                .strip_prefix(&service.home)
+                .map_err(|_| error("internal", "bundle path mismatch"))?,
+        )
+        .map_err(adapter_error)?;
+        let path = body.payload["path"]
+            .as_str()
+            .ok_or_else(|| error("delegation_invalid", "chunk path missing"))?;
+        moves::transfer::receive(&bundle, Path::new(path), chunk).map_err(adapter_error)?;
+    } else if let Some(value) = body.payload.get("step") {
+        let step: moves::Step = serde_json::from_value(value.clone())
+            .map_err(|_| error("delegation_invalid", "invalid move step"))?;
+        let command = phase_command(step.key.phase, step.key.role);
+        if step.key.move_id != scope.move_id
+            || step.key.role != Role::Destination
+            || command != invocation.command
+            || step.driver.epoch != scope.driver_epoch
+            || step.driver.host != scope.source
+            || step.key.phase_epoch == 0
+        {
+            return Err(error("delegation_invalid", "step exceeds move authority"));
+        }
+        let Reply::Attempt { attempt, replay } =
+            moves::request(&service.writer, Request::Intent(Box::new(step)))
+                .await
+                .map_err(failure)?
+        else {
+            return Err(error("internal", "move intent missing"));
+        };
+        resolve_effect(service, *attempt, replay).await?;
+    } else if invocation.command != CommandId::InternalMoveReserve && body.chunk.is_none() {
+        return Err(error(
+            "delegation_invalid",
+            "unsupported move host operation",
+        ));
+    }
+    let destination = record(service, &scope.move_id, Role::Destination).await?;
+    Ok((json!({"record":destination}), None))
+}
+
+fn phase_command(phase: moves::Phase, role: Role) -> CommandId {
+    use moves::Phase;
+    match phase {
+        Phase::Preflight | Phase::Reserve => CommandId::InternalMoveReserve,
+        Phase::Quiesce | Phase::Freeze | Phase::Snapshot => CommandId::InternalMoveExport,
+        Phase::Transfer => CommandId::InternalMoveRecv,
+        Phase::Prepare => CommandId::InternalMovePrepare,
+        Phase::Fence => CommandId::InternalMoveFence,
+        Phase::Start | Phase::Verify | Phase::Go => CommandId::InternalMoveCommit,
+        Phase::Release => CommandId::InternalMoveRelease,
+        Phase::Finalize if role == Role::Source => CommandId::InternalMoveCancel,
+        Phase::Finalize => CommandId::InternalMoveFinalize,
+    }
+}

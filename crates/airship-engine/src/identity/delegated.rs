@@ -11,6 +11,7 @@ use std::time::Instant;
 #[derive(Debug)]
 pub enum VerificationEvidence {
     Local(super::PeerEvidence),
+    MoveJob(airship_protocol::ipc::MoveJobScope),
     Delegated(DelegatedEvidence),
 }
 
@@ -76,6 +77,16 @@ pub fn verify_delegate(
     let mut callback = None;
     let mut allowed_callbacks = std::collections::BTreeSet::new();
     let principal = match &binding.principal {
+        DelegatedPrincipal::MoveJob { origin_host, scope } if origin_host == origin => {
+            let body = crate::transport::move_scope::admit(&delegation.request)
+                .map_err(|_| CallerUnverified)?;
+            if &body.scope != scope {
+                return Err(CallerUnverified);
+            }
+            Principal::MoveJob {
+                scope: scope.clone(),
+            }
+        }
         DelegatedPrincipal::Helper {
             origin_host,
             job_id,
@@ -192,6 +203,22 @@ impl VerifiedCaller {
         policy_revision: u64,
     ) -> Result<CallerBinding, CallerUnverified> {
         self.require_verified()?;
+        if let VerificationEvidence::MoveJob(scope) = &self.evidence {
+            if origin != self.origin_host {
+                return Err(CallerUnverified);
+            }
+            return Ok(CallerBinding {
+                principal: DelegatedPrincipal::MoveJob {
+                    origin_host: origin.into(),
+                    scope: scope.clone(),
+                },
+                restrictions: DelegatedRestrictions::default(),
+                evidence_digest: crate::operations::hash(
+                    &serde_json::to_vec(scope).map_err(|_| CallerUnverified)?,
+                ),
+                policy_revision,
+            });
+        }
         let VerificationEvidence::Local(evidence) = &self.evidence else {
             return Err(CallerUnverified);
         };

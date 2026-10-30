@@ -1,3 +1,5 @@
+mod move_job;
+pub use move_job::{move_job, revalidate_move_job};
 mod helpers;
 pub use helpers::{CallbackScope, HelperRoot, ServedUnit, verify_local_with_helpers};
 mod delegated;
@@ -102,6 +104,9 @@ pub struct ManagedRoots<'a> {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Principal {
+    MoveJob {
+        scope: airship_protocol::ipc::MoveJobScope,
+    },
     Helper {
         job_id: String,
     },
@@ -443,7 +448,9 @@ impl VerifiedCaller {
     pub fn evidence(&self) -> Result<&PeerEvidence, CallerUnverified> {
         match &self.evidence {
             VerificationEvidence::Local(evidence) => Ok(evidence),
-            VerificationEvidence::Delegated(_) => Err(CallerUnverified),
+            VerificationEvidence::Delegated(_) | VerificationEvidence::MoveJob(_) => {
+                Err(CallerUnverified)
+            }
         }
     }
     pub fn verified(&self) -> bool {

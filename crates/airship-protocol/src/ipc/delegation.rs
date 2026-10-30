@@ -35,6 +35,10 @@ pub enum ProcessStart {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum DelegatedPrincipal {
+    MoveJob {
+        origin_host: String,
+        scope: MoveJobScope,
+    },
     Helper {
         origin_host: String,
         job_id: String,
@@ -54,6 +58,21 @@ pub enum DelegatedPrincipal {
         uid: u32,
         start: ProcessStart,
     },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MoveJobScope {
+    pub move_id: String,
+    pub unit: String,
+    pub source: String,
+    pub destination: String,
+    pub source_generation: String,
+    pub destination_generation: String,
+    pub driver_epoch: u64,
+    pub phase_epoch: u64,
+    pub role: String,
+    pub manifest_sha256: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

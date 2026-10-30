@@ -16,6 +16,6 @@ pub const MAX_JSON_DEPTH: usize = 64;
 pub use codec::{decode_authenticated_payload, encode_authenticated};
 pub use delegation::{
     CallerBinding, ChannelBinding, ChannelMessage, ChannelRecord, DelegatedPrincipal,
-    DelegatedRequest, DelegatedRestrictions, DelegatedServedUnit, Endpoint, HostHome, ProcessStart,
-    TargetScope,
+    DelegatedRequest, DelegatedRestrictions, DelegatedServedUnit, Endpoint, HostHome, MoveJobScope,
+    ProcessStart, TargetScope,
 };

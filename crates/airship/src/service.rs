@@ -1113,7 +1113,10 @@ async fn dispatch_inner(
     input: Option<&str>,
     secret_input: Option<airship_protocol::ipc::SecretInput>,
 ) -> DispatchResult {
-    if input.is_some() && invocation.command != CommandId::InternalHostApply {
+    if input.is_some()
+        && invocation.command != CommandId::InternalHostApply
+        && !airship_engine::transport::move_scope::is_host_operation(invocation.command)
+    {
         return Err(error(
             "delegation_invalid",
             "command does not accept delegated input",
@@ -1180,6 +1183,15 @@ async fn dispatch_inner(
     } else {
         None
     };
+    if matches!(caller.principal(), Principal::MoveJob { .. }) {
+        caller
+            .revalidate(
+                &NativeProcessInspector,
+                &scope(&service.host, service.uid, &[]),
+            )
+            .map_err(|e| error(e.code(), e.to_string()))?;
+        return moves::host_operation(service, caller, invocation, input).await;
+    }
     let delegated = matches!(
         caller.verification_evidence(),
         identity::VerificationEvidence::Delegated(_)

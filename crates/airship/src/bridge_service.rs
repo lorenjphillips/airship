@@ -148,6 +148,13 @@ async fn admit_target(
     request: &airship_protocol::ipc::DelegatedRequest,
 ) -> Result<Invocation, ErrorRecord> {
     let mut invocation = request.invocation.clone();
+    if matches!(
+        request.caller.principal,
+        airship_protocol::ipc::DelegatedPrincipal::MoveJob { .. }
+    ) {
+        transport::move_scope::admit(request).map_err(failure)?;
+        return Ok(invocation);
+    }
     if let Some(expected) = &request.scope.unit {
         let target = text(&invocation, "target");
         let name = match target.split_once(':') {
@@ -279,9 +286,21 @@ pub(super) async fn forward(
     body: Option<String>,
     accepted: tokio::sync::mpsc::Sender<(Message, tokio::sync::oneshot::Sender<()>)>,
 ) -> Result<Message, ErrorRecord> {
-    revalidate(service, caller, &invocation).await?;
+    if matches!(caller.principal(), Principal::MoveJob { .. }) {
+        identity::revalidate_move_job(&service.writer, caller, invocation.command, body.as_deref())
+            .await
+            .map_err(|e| error(e.code(), e.to_string()))?;
+    } else {
+        revalidate(service, caller, &invocation).await?;
+    }
     let mut channel = connect_remote(service, host).await?;
-    revalidate(service, caller, &invocation).await?;
+    if matches!(caller.principal(), Principal::MoveJob { .. }) {
+        identity::revalidate_move_job(&service.writer, caller, invocation.command, body.as_deref())
+            .await
+            .map_err(|e| error(e.code(), e.to_string()))?;
+    } else {
+        revalidate(service, caller, &invocation).await?;
+    }
     let policy_revision = framework::policy(service).await?;
     let operation = Arc::new(tokio::sync::Mutex::new(None));
     let observed = operation.clone();
