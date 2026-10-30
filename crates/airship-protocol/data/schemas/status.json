@@ -1,0 +1,1785 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "airship/v1/status",
+  "title": "`status` data (cli.md \u00a79.2)",
+  "type": "object",
+  "properties": {
+    "ts": {
+      "type": "integer"
+    },
+    "hosts": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/status_host"
+      }
+    }
+  },
+  "required": [
+    "hosts"
+  ],
+  "$defs": {
+    "blocked": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "enum": [
+            "permission",
+            "question",
+            "bypass_confirm",
+            "trust",
+            "login",
+            "picker"
+          ]
+        },
+        "text": {
+          "type": "string"
+        },
+        "options": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "fingerprint": {
+          "type": "string"
+        },
+        "since": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "source": {
+          "enum": [
+            "hook",
+            "session",
+            "screen"
+          ]
+        }
+      },
+      "required": [
+        "kind"
+      ]
+    },
+    "capacity": {
+      "type": "object",
+      "properties": {
+        "slots": {
+          "type": "integer"
+        },
+        "used": {
+          "type": "integer"
+        },
+        "heavy_slots": {
+          "type": "integer"
+        },
+        "heavy_used": {
+          "type": "integer"
+        },
+        "reserved": {
+          "type": "integer"
+        },
+        "accepts": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "orchestrator",
+              "lane",
+              "agent"
+            ]
+          }
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "min_free_pct": {
+          "type": "number"
+        },
+        "occupants": {
+          "type": "object",
+          "properties": {
+            "units_by_role": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "weight": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "in_place": {
+                      "type": "boolean"
+                    },
+                    "origin": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "weight",
+                    "in_place",
+                    "origin"
+                  ]
+                }
+              }
+            },
+            "reservations": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "caps": {
+      "type": "object",
+      "properties": {
+        "refresh": {
+          "type": "boolean"
+        },
+        "inbox": {
+          "type": "boolean"
+        },
+        "restart": {
+          "type": "boolean"
+        },
+        "oneshot": {
+          "type": "boolean"
+        }
+      }
+    },
+    "chip": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "tone": {
+          "enum": [
+            "ok",
+            "warn",
+            "bad",
+            "info",
+            "muted"
+          ]
+        },
+        "url": {
+          "type": "string"
+        },
+        "hint": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text"
+      ]
+    },
+    "decision": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^d-[0-9a-f]{12}$"
+        },
+        "host": {
+          "type": "string"
+        },
+        "asker": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "enum": [
+                "unit",
+                "external",
+                "core"
+              ]
+            },
+            "unit": {
+              "type": "string"
+            },
+            "label": {
+              "type": "string"
+            },
+            "caller_host": {
+              "type": "string"
+            },
+            "via_unit": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        "created": {
+          "type": "integer"
+        },
+        "status": {
+          "enum": [
+            "open",
+            "answered",
+            "moving"
+          ]
+        },
+        "moving_from_status": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "moving_to": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "question": {
+          "type": "string"
+        },
+        "recommendation": {
+          "type": "string"
+        },
+        "options": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "context": {
+          "type": "string"
+        },
+        "answer": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "answered": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "answered_by": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "operator"
+                  ]
+                },
+                "client": {
+                  "enum": [
+                    "app",
+                    "cli"
+                  ]
+                },
+                "host": {
+                  "type": "string"
+                },
+                "tty": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "ssh_client": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "delivery": {
+          "enum": [
+            "pane",
+            "poll"
+          ]
+        },
+        "delivered": {
+          "type": "boolean"
+        },
+        "delivered_at": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "delivered_via": {
+          "enum": [
+            "send",
+            "hook_stop",
+            "hook_session_start",
+            "tick",
+            "poll",
+            null
+          ]
+        },
+        "asker_live": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "age_s": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "status"
+      ]
+    },
+    "history": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^h-[0-9a-f]{12}$"
+        },
+        "host": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "role": {
+          "enum": [
+            "orchestrator",
+            "lane",
+            "agent"
+          ]
+        },
+        "runtime": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "started": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "closed": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "exit": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "last_line": {
+          "type": "string"
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tags": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "origin": {
+          "enum": [
+            "launched",
+            "adopted",
+            "moved"
+          ]
+        },
+        "moved_to": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "move_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "adopted_as": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "resumable": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ]
+    },
+    "host_permissions": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "enum": [
+            "ask",
+            "auto",
+            "unattended"
+          ],
+          "description": "Permission mode id: ask (Asks first), auto (Auto-review), unattended (Full Access)."
+        },
+        "label": {
+          "type": "string"
+        },
+        "changed_at": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "changed_by": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "previous": {
+          "enum": [
+            "ask",
+            "auto",
+            "unattended",
+            null
+          ]
+        },
+        "policy_stale": {
+          "type": "boolean"
+        },
+        "supported": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "enum": [
+                "ask",
+                "auto",
+                "unattended"
+              ],
+              "description": "Permission mode id: ask (Asks first), auto (Auto-review), unattended (Full Access)."
+            }
+          }
+        },
+        "degraded": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "flags": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "required": [
+        "mode"
+      ]
+    },
+    "metrics": {
+      "type": "object",
+      "properties": {
+        "cpus": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "load1": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "mem_gb": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "mem_free_pct": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "disk_free_gb": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "chip": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "move_row": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "unit": {
+          "type": "string"
+        },
+        "from": {
+          "type": "string"
+        },
+        "to": {
+          "type": "string"
+        },
+        "phase": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "enum": [
+            "active",
+            "rolled_back",
+            "frozen",
+            "release_pending",
+            "done"
+          ]
+        },
+        "outcome": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "started": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "updated": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "hint": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id"
+      ]
+    },
+    "move_state": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "role": {
+          "enum": [
+            "source",
+            "dest"
+          ]
+        },
+        "phase": {
+          "type": "string"
+        },
+        "peer": {
+          "type": "string"
+        },
+        "state": {
+          "enum": [
+            "active",
+            "rolled_back",
+            "frozen",
+            "release_pending",
+            "done"
+          ]
+        },
+        "outcome": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "failed_phase": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "hint": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "warnings": {
+          "type": "array",
+          "items": {}
+        },
+        "since": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      }
+    },
+    "notify_event": {
+      "type": "object",
+      "properties": {
+        "seq": {
+          "type": "integer"
+        },
+        "ts": {
+          "type": "integer"
+        },
+        "host": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string"
+        },
+        "level": {
+          "enum": [
+            "urgent",
+            "normal",
+            "quiet"
+          ]
+        },
+        "unit": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "type": "string"
+        },
+        "body": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string"
+        },
+        "data": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "seq",
+        "type"
+      ]
+    },
+    "other": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "server": {
+          "type": "string"
+        },
+        "socket": {
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        },
+        "session": {
+          "type": "string"
+        },
+        "window": {
+          "type": "integer"
+        },
+        "pane_id": {
+          "type": "string"
+        },
+        "pane_pid": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "command": {
+          "type": "string"
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "runtime": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "activity": {
+          "enum": [
+            "starting",
+            "working",
+            "needs_you",
+            "asked",
+            "idle",
+            "shell",
+            "running",
+            "refreshing",
+            "stopped",
+            "done",
+            "failed",
+            "moving",
+            "unknown"
+          ]
+        },
+        "activity_reason": {
+          "type": "string"
+        },
+        "activity_since": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "last_line": {
+          "type": "string"
+        },
+        "blocked": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/blocked"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "permissions": {},
+        "adoptable": {
+          "type": "object",
+          "properties": {
+            "in_place": {
+              "type": "boolean"
+            },
+            "reparent": {
+              "type": "boolean"
+            },
+            "reason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        }
+      },
+      "required": [
+        "id"
+      ]
+    },
+    "status_host": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "reachable": {
+          "description": "False only for transport failures. An answered collection failure is reachable with a non-null error; partial fields may be present.",
+          "type": "boolean"
+        },
+        "stale_s": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "ts": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "os": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "metrics": {
+          "$ref": "#/$defs/metrics"
+        },
+        "capacity": {
+          "$ref": "#/$defs/capacity"
+        },
+        "permissions": {
+          "$ref": "#/$defs/host_permissions"
+        },
+        "tmux": {
+          "$ref": "#/$defs/tmux"
+        },
+        "units": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/unit"
+          }
+        },
+        "other": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/other"
+          }
+        },
+        "decisions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/decision"
+          }
+        },
+        "history": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/history"
+          }
+        },
+        "moves": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/move_row"
+          }
+        },
+        "events": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/notify_event"
+          }
+        },
+        "framework": {
+          "type": "object",
+          "properties": {
+            "identity": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "chips": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/chip"
+              }
+            },
+            "data": {
+              "type": "object"
+            },
+            "errors": {
+              "type": "array",
+              "items": {}
+            },
+            "warnings": {
+              "type": "array",
+              "items": {}
+            },
+            "stale_s": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          }
+        },
+        "roster_at": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "config_stale": {
+          "type": "boolean"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "description": "Original error kind; unreachable denotes a transport failure."
+                },
+                "code": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                },
+                "hint": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "usage": {
+          "$ref": "#/$defs/usage_host"
+        }
+      },
+      "required": [
+        "id"
+      ]
+    },
+    "tmux": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "server": {
+          "type": "object",
+          "properties": {
+            "socket": {
+              "type": "string"
+            },
+            "running": {
+              "type": "boolean"
+            },
+            "pid": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "hosted_by": {
+              "enum": [
+                "app",
+                "launchd",
+                "systemd",
+                "cli",
+                null
+              ]
+            },
+            "service": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "rehost_pending": {
+              "type": "boolean"
+            },
+            "services_pending": {
+              "type": "boolean",
+              "description": "Legacy label migration or scheduler backend changes await a stopped managed server. Ordinary tick schedule changes apply while units run."
+            }
+          }
+        },
+        "watched": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "socket": {
+                "type": "string"
+              },
+              "running": {
+                "type": "boolean"
+              },
+              "panes": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            }
+          }
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      }
+    },
+    "unit": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "host": {
+          "type": "string"
+        },
+        "role": {
+          "enum": [
+            "orchestrator",
+            "lane",
+            "agent"
+          ]
+        },
+        "caps": {
+          "$ref": "#/$defs/caps"
+        },
+        "runtime": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "server": {
+          "type": "string"
+        },
+        "socket": {
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        },
+        "pane_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "origin": {
+          "enum": [
+            "launched",
+            "adopted",
+            "moved"
+          ]
+        },
+        "activity": {
+          "enum": [
+            "starting",
+            "working",
+            "needs_you",
+            "asked",
+            "idle",
+            "shell",
+            "running",
+            "refreshing",
+            "stopped",
+            "done",
+            "failed",
+            "moving",
+            "unknown"
+          ]
+        },
+        "reason": {
+          "type": "string"
+        },
+        "since": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "blocked": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/blocked"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "owns_worktree": {
+          "type": "boolean"
+        },
+        "last_message": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "model_source": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "model_warning": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "effort": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tier": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "weight": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ctx_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "ctx_window": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "ctx_limit": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "ctx_limit_source": {
+          "description": "Saved context policy: derived:<pct>% follows the current window; explicit, environment and config sources retain absolute operator inputs. Legacy missing provenance is ambiguous.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "permissions": {
+          "$ref": "#/$defs/unit_permissions"
+        },
+        "pending": {
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "auto": {
+          "type": "boolean"
+        },
+        "parent": {
+          "description": "Calling unit name at launch, or null for an external launch; preserved across host forwarding.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "dir": {
+          "type": "string"
+        },
+        "started": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "tags": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "framework": {
+          "type": "object",
+          "properties": {
+            "chips": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/chip"
+              }
+            },
+            "data": {
+              "type": "object"
+            }
+          }
+        },
+        "result": {
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "caps_reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "refresh": {
+          "type": "object",
+          "properties": {
+            "phase": {
+              "type": "string"
+            },
+            "cooldown_until": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          }
+        },
+        "move": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/move_state"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "moved_from": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "moved_at": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "move_notes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "window_source": {
+          "enum": [
+            "observed",
+            "roster",
+            "config",
+            "id",
+            "assumed",
+            "unknown",
+            null
+          ]
+        },
+        "queue": {
+          "type": "object",
+          "properties": {
+            "unit": {
+              "type": "string"
+            },
+            "revision": {
+              "type": "integer"
+            },
+            "messages": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "id",
+                  "text",
+                  "status"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "text": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "enum": [
+                      "pending",
+                      "delivering",
+                      "delivered",
+                      "delivery_unknown"
+                    ]
+                  },
+                  "created": {
+                    "type": "number"
+                  },
+                  "delivered_at": {
+                    "type": "number"
+                  },
+                  "session_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "attachments": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/attachment"
+                    }
+                  },
+                  "error": {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string"
+                      },
+                      "code": {
+                        "type": "string"
+                      },
+                      "message": {
+                        "type": "string"
+                      },
+                      "hint": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "details": {
+                        "type": "object"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "interrupt_supported": {
+          "type": "boolean"
+        },
+        "attachment_support": {
+          "type": "object",
+          "properties": {
+            "files": {
+              "type": "boolean"
+            },
+            "images": {
+              "type": "boolean"
+            },
+            "delivery": {
+              "enum": [
+                "host_reference"
+              ]
+            },
+            "max_file_bytes": {
+              "type": "integer"
+            },
+            "max_total_bytes": {
+              "type": "integer"
+            },
+            "max_count": {
+              "type": "integer"
+            }
+          }
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "host"
+      ]
+    },
+    "unit_permissions": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "enum": [
+            "ask",
+            "auto",
+            "unattended"
+          ],
+          "description": "Permission mode id: ask (Asks first), auto (Auto-review), unattended (Full Access)."
+        },
+        "source": {
+          "enum": [
+            "host",
+            "unit",
+            "observed"
+          ]
+        },
+        "matches_host": {
+          "type": "boolean"
+        },
+        "exceeds_host": {
+          "type": "boolean"
+        },
+        "pending": {},
+        "degraded": {},
+        "label": {
+          "type": "string"
+        },
+        "explanation": {
+          "type": "string"
+        },
+        "undo": {
+          "type": "string"
+        }
+      }
+    },
+    "data_status": {
+      "type": "object",
+      "properties": {
+        "ts": {
+          "type": "integer"
+        },
+        "hosts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/status_host"
+          }
+        }
+      },
+      "required": [
+        "hosts"
+      ]
+    },
+    "usage_window": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "used_percent": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 100
+        },
+        "reported_used_percent": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 100
+        },
+        "window_minutes": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "resets_at": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "observed_at": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "freshness": {
+          "enum": [
+            "fresh",
+            "stale",
+            "unknown"
+          ]
+        },
+        "state": {
+          "enum": [
+            "fresh",
+            "stale",
+            "unknown",
+            "reset_passed"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "used_percent",
+        "resets_at",
+        "observed_at",
+        "freshness",
+        "state"
+      ]
+    },
+    "usage_account": {
+      "type": "object",
+      "properties": {
+        "runtime": {
+          "type": "string"
+        },
+        "account": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "plan": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "observed_at": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "source": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "windows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/usage_window"
+          }
+        }
+      },
+      "required": [
+        "runtime",
+        "account",
+        "plan",
+        "windows"
+      ]
+    },
+    "usage_unit": {
+      "type": "object",
+      "properties": {
+        "unit": {
+          "type": "string"
+        },
+        "runtime": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "observed_at": {
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "unit",
+        "runtime",
+        "tokens"
+      ]
+    },
+    "usage_host": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "accounts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/usage_account"
+          }
+        },
+        "units": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/usage_unit"
+          }
+        },
+        "tokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "tokens_complete": {
+          "type": "boolean"
+        },
+        "scope": {
+          "const": "retained_sessions"
+        },
+        "observed_at": {
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "accounts",
+        "units",
+        "tokens",
+        "tokens_complete",
+        "scope"
+      ]
+    },
+    "attachment": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "host_path": {
+          "type": "string"
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "kind": {
+          "enum": [
+            "file",
+            "image"
+          ]
+        },
+        "host": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "delivery": {
+          "enum": [
+            "host_reference"
+          ]
+        },
+        "sha256": {
+          "type": "string"
+        },
+        "line_start": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "line_end": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "name",
+        "host_path",
+        "size",
+        "kind"
+      ]
+    }
+  }
+}

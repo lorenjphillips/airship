@@ -1,0 +1,322 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "airship/v1/config",
+  "title": "config.json (config.md \u00a73), and config read outputs",
+  "type": "object",
+  "properties": {
+    "version": {
+      "type": "integer"
+    },
+    "self": {
+      "type": "string",
+      "description": "Saved controller host id. Initialization persists a machine-derived name; local is the unconfigured placeholder."
+    },
+    "operator": {
+      "type": "string",
+      "maxLength": 40
+    },
+    "framework": {
+      "type": "string"
+    },
+    "framework_settings": {
+      "type": "object"
+    },
+    "framework_overrides": {
+      "type": "object"
+    },
+    "defaults": {
+      "type": "object",
+      "properties": {
+        "orchestrator_runtime": {
+          "type": "string"
+        },
+        "lane_runtime": {
+          "type": "string"
+        },
+        "agent_runtime": {
+          "type": "string"
+        }
+      }
+    },
+    "models": {
+      "type": "object"
+    },
+    "context": {
+      "type": "object"
+    },
+    "tiers": {
+      "type": "object"
+    },
+    "decisions": {
+      "type": "object",
+      "properties": {
+        "max_open": {
+          "type": "integer"
+        },
+        "max_open_external": {
+          "type": "integer"
+        },
+        "keep_days": {
+          "type": "integer"
+        }
+      }
+    },
+    "notify": {
+      "type": "object",
+      "properties": {
+        "desktop": {
+          "enum": [
+            "auto",
+            true,
+            false
+          ]
+        },
+        "command": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "command_level": {
+          "type": "string"
+        }
+      }
+    },
+    "tick": {
+      "type": "object",
+      "properties": {
+        "every_minutes": {
+          "type": "integer"
+        },
+        "fast_seconds": {
+          "type": "integer"
+        },
+        "restart_after_minutes": {
+          "type": "integer"
+        },
+        "max_restarts": {
+          "type": "integer"
+        }
+      }
+    },
+    "history": {
+      "type": "object",
+      "properties": {
+        "keep": {
+          "type": "integer"
+        }
+      }
+    },
+    "tmux": {
+      "type": "object",
+      "properties": {
+        "socket": {
+          "type": "string"
+        },
+        "watch": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "history_limit": {
+          "type": "integer"
+        },
+        "capture_budget": {
+          "type": "integer"
+        }
+      }
+    },
+    "moves": {
+      "type": "object"
+    },
+    "hosts": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object"
+      }
+    },
+    "providers": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/provider"
+      }
+    }
+  },
+  "$defs": {
+    "data_config_get": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "key": {
+              "type": "string"
+            },
+            "value": {},
+            "source": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "key"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "config": {
+              "type": "object"
+            }
+          },
+          "required": [
+            "config"
+          ]
+        }
+      ]
+    },
+    "data_config_validate": {
+      "type": "object",
+      "properties": {
+        "valid": {
+          "type": "boolean"
+        },
+        "errors": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "line": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "key": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "message": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "required": [
+        "valid",
+        "errors"
+      ]
+    },
+    "data_repo_ls": {
+      "type": "object",
+      "properties": {
+        "repos": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "identity": {},
+              "trusted": {
+                "type": "boolean"
+              },
+              "trusted_at": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "path"
+            ]
+          }
+        }
+      },
+      "required": [
+        "repos"
+      ]
+    },
+    "data_framework_settings": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "key": {
+              "type": "string"
+            },
+            "value": {},
+            "source": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "key"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "settings": {
+              "type": "object"
+            }
+          }
+        }
+      ]
+    },
+    "provider": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "base_url": {
+          "type": "string"
+        },
+        "wire_api": {
+          "enum": [
+            "chat",
+            "responses"
+          ]
+        },
+        "models": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "headers": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "name",
+        "base_url"
+      ]
+    }
+  }
+}

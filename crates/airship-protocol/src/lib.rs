@@ -1,0 +1,10 @@
+pub mod catalog;
+mod command_id;
+pub mod errors;
+pub mod public;
+pub mod schema;
+pub use command_id::CommandId;
+pub const SCHEMA: &str = "airship/v1";
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const FRAMEWORK_API: u8 = 1;
+pub const MOVE_API: u8 = 1;

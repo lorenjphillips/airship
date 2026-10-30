@@ -1,0 +1,370 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "airship/v1/commands",
+  "title": "`commands --json` (cli.md §7.2) and other discovery outputs",
+  "type": "object",
+  "properties": {
+    "version": {
+      "type": "string"
+    },
+    "schema": {
+      "type": "string"
+    },
+    "framework_api": {
+      "type": "integer"
+    },
+    "move_api": {
+      "type": "integer"
+    },
+    "global_flags": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/arg"
+      }
+    },
+    "groups": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "commands": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/command"
+      }
+    }
+  },
+  "required": [
+    "version",
+    "schema",
+    "commands"
+  ],
+  "$defs": {
+    "arg": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "flags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "type": {
+          "enum": [
+            "string",
+            "int",
+            "bool",
+            "target",
+            "host",
+            "duration",
+            "tokens",
+            "enum",
+            "json",
+            "path",
+            "argv"
+          ]
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "repeatable": {
+          "type": "boolean"
+        },
+        "choices": {
+          "type": "array",
+          "items": {}
+        },
+        "dynamic_choices": {
+          "type": "string"
+        },
+        "help": {
+          "type": "string"
+        },
+        "default": {},
+        "group": {
+          "type": "string"
+        },
+        "operator_only": {
+          "type": "boolean"
+        },
+        "operator_only_values": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "agent_safe": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "flags",
+        "type"
+      ]
+    },
+    "command": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "usage": {
+          "type": "string"
+        },
+        "summary": {
+          "type": "string"
+        },
+        "group": {
+          "type": "string"
+        },
+        "args": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/arg"
+          }
+        },
+        "effects": {
+          "enum": [
+            "read",
+            "write",
+            "interactive"
+          ]
+        },
+        "agent_safe": {
+          "type": "boolean"
+        },
+        "operator_only": {
+          "type": "boolean"
+        },
+        "operator_only_when": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "operator_flag": {
+          "type": "boolean"
+        },
+        "scope": {
+          "enum": [
+            "local",
+            "remote",
+            "fanout",
+            "controller",
+            "auto"
+          ]
+        },
+        "streaming": {
+          "type": [
+            "boolean",
+            "string"
+          ]
+        },
+        "envelope": {
+          "type": "boolean"
+        },
+        "output_schema": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "exits": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          }
+        },
+        "internal": {
+          "type": "boolean"
+        },
+        "dry_run": {
+          "type": "boolean"
+        },
+        "alias_of": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "required_groups": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "path",
+        "usage",
+        "summary",
+        "args",
+        "effects",
+        "agent_safe",
+        "scope",
+        "exits"
+      ]
+    },
+    "data_commands": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "string"
+        },
+        "schema": {
+          "type": "string"
+        },
+        "framework_api": {
+          "type": "integer"
+        },
+        "move_api": {
+          "type": "integer"
+        },
+        "global_flags": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/arg"
+          }
+        },
+        "groups": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "commands": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/command"
+          }
+        }
+      },
+      "required": [
+        "version",
+        "schema",
+        "commands"
+      ]
+    },
+    "data_help": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "command": {
+              "$ref": "#/$defs/command"
+            }
+          },
+          "required": [
+            "command"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "commands": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "summary": {
+                    "type": "string"
+                  },
+                  "group": {
+                    "type": "string"
+                  },
+                  "usage": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          "required": [
+            "commands"
+          ]
+        }
+      ]
+    },
+    "data_guide": {
+      "type": "object",
+      "properties": {
+        "for": {
+          "enum": [
+            "external",
+            "orchestrator",
+            "lane"
+          ]
+        },
+        "format": {
+          "enum": [
+            "md",
+            "skill",
+            "agents-md"
+          ]
+        },
+        "text": {
+          "type": "string"
+        },
+        "generated_from": {
+          "type": "object",
+          "properties": {
+            "version": {
+              "type": "string"
+            },
+            "framework": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        }
+      },
+      "required": [
+        "for",
+        "format",
+        "text"
+      ]
+    },
+    "data_schema": {
+      "type": "object"
+    }
+  }
+}

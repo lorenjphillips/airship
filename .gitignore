@@ -19,3 +19,5 @@ tests/e2e/out/
 
 # Synthetic UI renders and local verification logs.
 /.renders/
+
+/target

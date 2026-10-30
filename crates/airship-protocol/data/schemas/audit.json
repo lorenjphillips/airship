@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "airship/v1/audit",
+  "title": "one audit.jsonl record (cli.md §4.2)",
+  "type": "object",
+  "properties": {
+    "ts": {
+      "type": "integer"
+    },
+    "command": {
+      "type": "string"
+    },
+    "args": {
+      "type": "object"
+    },
+    "caller": {
+      "type": "object"
+    },
+    "host": {
+      "type": "string"
+    },
+    "result": {
+      "type": "string"
+    },
+    "from": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "to": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "ts",
+    "command",
+    "caller",
+    "host",
+    "result"
+  ]
+}
