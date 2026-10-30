@@ -4,6 +4,7 @@ mod delivery;
 mod moves;
 pub mod providers;
 pub mod roster;
+pub mod sessions;
 pub mod signin;
 
 use std::collections::BTreeMap;

@@ -16,6 +16,7 @@ pub mod repos;
 pub mod runtimes;
 pub mod secrets;
 pub mod server;
+pub mod sessions;
 pub mod storage;
 pub mod tick;
 pub mod transport;

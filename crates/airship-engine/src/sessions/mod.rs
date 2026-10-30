@@ -1,0 +1,104 @@
+mod fold;
+mod index;
+mod search;
+mod usage;
+
+use crate::{paths::Paths, storage};
+use rusqlite::{Connection, params};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+pub const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS retained_sessions(unit TEXT NOT NULL,launch TEXT NOT NULL,runtime TEXT NOT NULL,session TEXT NOT NULL,name TEXT NOT NULL,host TEXT NOT NULL,cwd TEXT NOT NULL,env TEXT NOT NULL,path TEXT,offset INTEGER NOT NULL DEFAULT 0,started INTEGER NOT NULL,observed INTEGER NOT NULL,ended INTEGER,PRIMARY KEY(unit,launch,runtime,session));
+CREATE INDEX IF NOT EXISTS retained_session_lookup ON retained_sessions(name,runtime,session);
+CREATE TRIGGER IF NOT EXISTS retain_session_insert AFTER INSERT ON units WHEN NEW.session_id IS NOT NULL BEGIN
+ INSERT OR IGNORE INTO retained_sessions(unit,launch,runtime,session,name,host,cwd,env,started,observed,ended) VALUES(NEW.id,NEW.launch_id,json_extract(NEW.spec,'$.runtime'),NEW.session_id,NEW.name,NEW.host,json_extract(NEW.spec,'$.cwd'),coalesce(json_extract(NEW.spec,'$.launch.env'),'{}'),NEW.started,NEW.started,NEW.closed);
+END;
+CREATE TRIGGER IF NOT EXISTS retain_session_update BEFORE UPDATE ON units BEGIN
+ INSERT OR IGNORE INTO retained_sessions(unit,launch,runtime,session,name,host,cwd,env,started,observed,ended) SELECT OLD.id,OLD.launch_id,json_extract(OLD.spec,'$.runtime'),OLD.session_id,OLD.name,OLD.host,json_extract(OLD.spec,'$.cwd'),coalesce(json_extract(OLD.spec,'$.launch.env'),'{}'),OLD.started,OLD.started,OLD.closed WHERE OLD.session_id IS NOT NULL;
+ INSERT OR IGNORE INTO retained_sessions(unit,launch,runtime,session,name,host,cwd,env,started,observed,ended) SELECT NEW.id,NEW.launch_id,json_extract(NEW.spec,'$.runtime'),NEW.session_id,NEW.name,NEW.host,json_extract(NEW.spec,'$.cwd'),coalesce(json_extract(NEW.spec,'$.launch.env'),'{}'),NEW.started,NEW.started,NEW.closed WHERE NEW.session_id IS NOT NULL;
+ UPDATE retained_sessions SET name=NEW.name,ended=coalesce(NEW.closed,ended) WHERE unit=NEW.id;
+END;
+";
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Search {
+    pub host: String,
+    pub query: String,
+    pub unit: String,
+    pub limit: usize,
+    pub before: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Transcript {
+    pub host: String,
+    pub unit: String,
+    pub session: String,
+    pub tail: usize,
+    pub before: String,
+    pub full: String,
+    pub around: String,
+}
+
+#[derive(Serialize)]
+pub enum Request {
+    Search(Search),
+    Transcript(Transcript),
+    Usage { host: String },
+}
+
+impl Request {
+    pub(crate) fn bytes(&self) -> storage::Result<usize> {
+        let bytes = serde_json::to_vec(self)?.len();
+        if bytes > 16 * 1024 {
+            return Err(storage::Error::StoreBusy);
+        }
+        Ok(bytes)
+    }
+}
+
+pub async fn request(writer: &storage::Writer, request: Request) -> storage::Result<Value> {
+    match writer.submit(storage::DbRequest::Sessions(request)).await? {
+        storage::DbReply::Sessions(value) => Ok(value),
+        _ => Err(storage::Error::Closed),
+    }
+}
+
+pub(crate) fn observe(
+    connection: &Connection,
+    projection: &crate::observations::Projection,
+    now: u64,
+) -> storage::Result<()> {
+    let Some(session) = projection.fence.session.as_deref() else {
+        return Ok(());
+    };
+    connection.execute_batch(SCHEMA)?;
+    seed(connection)?;
+    let path = projection.data["observation"]["transcript"]
+        .as_str()
+        .or_else(|| projection.data["transcript"].as_str());
+    connection.execute("UPDATE retained_sessions SET path=coalesce(?1,path),offset=?2,observed=?3 WHERE unit=?4 AND launch=?5 AND runtime=?6 AND session=?7", params![path,storage::db(projection.data["offset"].as_u64().unwrap_or(0))?,storage::db(now)?,projection.fence.unit,projection.fence.launch,projection.runtime,session])?;
+    Ok(())
+}
+
+fn seed(connection: &Connection) -> storage::Result<()> {
+    connection.execute("INSERT OR IGNORE INTO retained_sessions(unit,launch,runtime,session,name,host,cwd,env,started,observed,ended) SELECT id,launch_id,json_extract(spec,'$.runtime'),session_id,name,host,json_extract(spec,'$.cwd'),coalesce(json_extract(spec,'$.launch.env'),'{}'),started,started,closed FROM units WHERE session_id IS NOT NULL", [])?;
+    connection.execute("INSERT OR IGNORE INTO retained_sessions(unit,launch,runtime,session,name,host,cwd,env,started,observed,ended) SELECT h.unit_id,h.launch_id,h.runtime,h.session_id,h.name,h.host,h.cwd,coalesce(json_extract(s.spec,'$.launch.env'),'{}'),h.started,h.closed,h.closed FROM unit_history h LEFT JOIN unit_launch_specs s ON s.launch=h.launch_id WHERE h.session_id IS NOT NULL", [])?;
+    Ok(())
+}
+
+pub(crate) fn apply(
+    connection: &mut Connection,
+    paths: &Paths,
+    request: Request,
+    now: u64,
+) -> storage::Result<Value> {
+    connection.execute_batch(SCHEMA)?;
+    seed(connection)?;
+    match request {
+        Request::Search(request) => search::run(connection, paths, request, now),
+        Request::Transcript(request) => search::transcript(connection, paths, request, now),
+        Request::Usage { host } => usage::run(connection, paths, &host, now),
+    }
+}

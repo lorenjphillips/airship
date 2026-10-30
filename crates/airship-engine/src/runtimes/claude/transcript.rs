@@ -41,6 +41,54 @@ impl Parser {
             ..Self::new(session_id)
         }
     }
+    pub(crate) fn for_index(session: &str, pending: Vec<TranscriptEvent>) -> Self {
+        let mut parser = Self::for_transcript(session);
+        for event in pending {
+            if let Some(id) = event
+                .tool
+                .as_ref()
+                .and_then(|tool| tool["call_id"].as_str())
+            {
+                parser.calls.insert(id.into(), event.id.clone());
+                parser.store(&event);
+            }
+        }
+        parser
+    }
+    pub(crate) fn index_checkpoint(&mut self) -> bool {
+        self.events.retain(|event| {
+            event
+                .tool
+                .as_ref()
+                .is_some_and(|tool| tool["status"] == "running")
+        });
+        let bounded = self.events.len() > 128
+            || self
+                .events
+                .iter()
+                .map(|event| {
+                    event.text.len() + event.tool.as_ref().map_or(0, |tool| tool.to_string().len())
+                })
+                .sum::<usize>()
+                > 4 * 1024 * 1024;
+        if bounded {
+            self.events.clear();
+        }
+        self.index.clear();
+        self.calls.clear();
+        for (index, event) in self.events.iter().enumerate() {
+            self.index.insert(event.id.clone(), index);
+            if let Some(id) = event
+                .tool
+                .as_ref()
+                .and_then(|tool| tool["call_id"].as_str())
+            {
+                self.calls.insert(id.into(), event.id.clone());
+            }
+        }
+        self.retained_bytes = 0;
+        bounded
+    }
     fn event(&self, record: &Value, key: &str, kind: &str, text: String) -> TranscriptEvent {
         let id: String = Sha256::digest(format!("{}\0{key}", self.session_id).as_bytes())
             .iter()

@@ -56,6 +56,27 @@ impl Parser {
             ..Self::new(sid)
         }
     }
+    pub(crate) fn for_index(session: &str, pending: Vec<TranscriptEvent>) -> Self {
+        let mut parser = Self::for_transcript(session);
+        parser.state.session_id = Some(session.into());
+        for event in pending {
+            if let Some(id) = event
+                .tool
+                .as_ref()
+                .and_then(|tool| tool["call_id"].as_str())
+            {
+                parser.calls.insert(id.into(), event);
+            }
+        }
+        parser
+    }
+    pub(crate) fn index_checkpoint(&mut self) -> bool {
+        self.events.clear();
+        self.retained_bytes = 0;
+        let bounded = self.reconcile;
+        self.reconcile = false;
+        bounded
+    }
     pub fn snapshot(&self) -> Vec<TranscriptEvent> {
         self.events.iter().cloned().collect()
     }
@@ -250,7 +271,9 @@ impl Parser {
                     event.tool = Some(
                         json!({"call_id":id,"name":name,"category":category,"title":title,"input":args,"status":"running","result":{"text":null,"diff":diff,"exit":null}}),
                     );
-                    bound_event(&mut event);
+                    if !self.full {
+                        bound_event(&mut event);
+                    }
                     if self.calls.len() >= CALL_LIMIT && !self.calls.contains_key(id) {
                         self.calls.clear();
                         self.reconcile = true;

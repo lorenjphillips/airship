@@ -86,6 +86,7 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
             if !valid {
                 return Err(Error::RevisionChanged);
             }
+            crate::sessions::observe(&transaction, &projection, now)?;
             let saved = read(&transaction, &fence.unit)?;
             let current = saved.as_ref().filter(|saved| {
                 saved.fence.launch == fence.launch && saved.fence.session == fence.session

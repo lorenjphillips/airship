@@ -411,6 +411,7 @@ pub enum DbRequest {
     Framework(crate::framework::jobs::Request),
     Observations(crate::observations::Request),
     Units(crate::units::Request),
+    Sessions(crate::sessions::Request),
     ReadStatus,
     ListOperations {
         authorization: Authorization,
@@ -464,6 +465,7 @@ pub enum DbReply {
     Framework(crate::framework::jobs::Reply),
     Observations(crate::observations::Reply),
     Units(crate::units::Reply),
+    Sessions(serde_json::Value),
     Status(Status),
     Operations(Vec<Operation>),
     LaunchRoots(Vec<LaunchRoot>),
@@ -574,6 +576,7 @@ impl RequestCharge {
                 DbRequest::HostApply(request) => request.bytes()?,
                 DbRequest::Units(request) => request.bytes()?,
                 DbRequest::Observations(request) => request.bytes()?,
+                DbRequest::Sessions(request) => request.bytes()?,
                 DbRequest::CreateDecision(request) | DbRequest::ValidateDecision(request) => {
                     let payload = serde_json::to_vec(&request.input)?;
                     if payload.len() > 1024 * 1024 {
@@ -1013,6 +1016,7 @@ impl Database {
         transaction.execute_batch(crate::moves::store::SCHEMA)?;
         transaction.execute_batch(crate::framework::jobs::SCHEMA)?;
         transaction.execute_batch(crate::observations::store::SCHEMA)?;
+        transaction.execute_batch(crate::sessions::SCHEMA)?;
         transaction.execute_batch(crate::delivery::store::SCHEMA)?;
         transaction.execute_batch(crate::transport::inventory::SCHEMA)?;
         let existing: Option<(u64, String)> = transaction
@@ -1280,6 +1284,20 @@ impl Database {
                         subscriber.invalidate();
                     }
                 }
+                reply.send(result);
+            }
+            DbRequest::Sessions(request) => {
+                let result = (|| {
+                    self._owner.validate()?;
+                    self.reconcile_commit()?;
+                    crate::sessions::apply(
+                        &mut self.connection,
+                        &self.paths,
+                        request,
+                        self.clock.now(),
+                    )
+                    .map(DbReply::Sessions)
+                })();
                 reply.send(result);
             }
             DbRequest::Observations(request) => {

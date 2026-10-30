@@ -14,6 +14,7 @@ mod runners;
 mod runtime_cmds;
 mod server_cmds;
 mod session_cmds;
+mod sessions;
 mod terminal;
 mod units;
 use crate::async_util::{
@@ -1343,6 +1344,12 @@ async fn dispatch_secret(
     }
     if invocation.command == CommandId::ModelsDefaults {
         return runtime_cmds::dispatch(service).await;
+    }
+    if matches!(invocation.command, CommandId::Search | CommandId::Usage)
+        || invocation.command == CommandId::Transcript
+            && (!text(invocation, "session").is_empty() || !text(invocation, "around").is_empty())
+    {
+        return sessions::dispatch(service, invocation).await;
     }
     if matches!(
         invocation.command,

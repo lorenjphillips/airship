@@ -1,0 +1,354 @@
+use super::{Search, Transcript, index};
+use crate::{
+    operations::{hash, random_hex},
+    paths::Paths,
+    storage::{Error, Result, db, unsigned},
+};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde_json::{Value, json};
+use std::{
+    sync::mpsc,
+    time::{Duration, Instant},
+};
+
+fn invalid() -> Error {
+    Error::DeliveryCode("invalid_value")
+}
+
+struct Deadline {
+    stop: Option<mpsc::Sender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+impl Deadline {
+    fn start(connection: &Connection) -> Result<Self> {
+        let handle = connection.get_interrupt_handle();
+        let (stop, receiver) = mpsc::channel();
+        let thread = std::thread::Builder::new()
+            .name("session-query-deadline".into())
+            .spawn(move || {
+                if matches!(
+                    receiver.recv_timeout(Duration::from_secs(2)),
+                    Err(mpsc::RecvTimeoutError::Timeout)
+                ) {
+                    handle.interrupt();
+                }
+            })?;
+        Ok(Self {
+            stop: Some(stop),
+            thread: Some(thread),
+        })
+    }
+}
+impl Drop for Deadline {
+    fn drop(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+fn timed<T>(connection: &Connection, action: impl FnOnce() -> Result<T>) -> Result<T> {
+    let deadline = Deadline::start(connection)?;
+    let started = Instant::now();
+    let result = action();
+    drop(deadline);
+    if started.elapsed() >= Duration::from_secs(2) {
+        Err(Error::DeliveryCode("timeout"))
+    } else {
+        result
+    }
+}
+
+fn cursor(index: &Connection, root: &str, boundary: Option<&Value>, now: u64) -> Result<String> {
+    let token = random_hex(24)?;
+    index.execute(
+        "INSERT INTO cursors VALUES(?1,?2,?3,?4)",
+        params![
+            token,
+            root,
+            boundary.map(serde_json::to_string).transpose()?,
+            db(now)?
+        ],
+    )?;
+    Ok(token)
+}
+
+type Saved = (String, Option<u64>, String, String, usize, Option<String>);
+fn saved(index: &Connection, token: &str, scope: &str) -> Result<Saved> {
+    index.query_row("SELECT s.id,s.version,s.refs,s.warnings,s.prepared,c.boundary FROM cursors c JOIN snapshots s ON s.id=c.root WHERE c.id=?1 AND s.scope=?2", params![token,scope], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?,row.get(5)?))).optional()?.ok_or_else(invalid)
+}
+
+pub(super) fn run(
+    connection: &Connection,
+    paths: &Paths,
+    request: Search,
+    now: u64,
+) -> Result<Value> {
+    if request.query.trim().is_empty()
+        || request.query.chars().count() > 256
+        || !(1..=100).contains(&request.limit)
+    {
+        return Err(invalid());
+    }
+    let scope =
+        hash(serde_json::to_vec(&json!([request.host, request.unit, request.query]))?.as_slice());
+    let mut index = index::open(paths, now)?;
+    let token = if request.before.is_empty() {
+        let references = index::references(connection, &request.unit)?;
+        let root = random_hex(24)?;
+        index.execute(
+            "INSERT INTO snapshots VALUES(?1,?2,NULL,?3,'[]',0,?4)",
+            params![root, scope, serde_json::to_string(&references)?, db(now)?],
+        )?;
+        cursor(&index, &root, None, now)?
+    } else {
+        request.before.clone()
+    };
+    let (root, mut snapshot, references, warnings, prepared, boundary) =
+        saved(&index, &token, &scope)?;
+    let references: Vec<index::Reference> = serde_json::from_str(&references)?;
+    let mut warnings: Vec<Value> = serde_json::from_str(&warnings)?;
+    index::owners(&index, &references)?;
+    if snapshot.is_none() {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let prepared = index::prepare(&mut index, &references, &mut warnings, deadline, prepared)?;
+        let complete = prepared == references.len()
+            && index::ingest(&mut index, &references, &mut warnings, deadline)?;
+        if complete {
+            snapshot = Some(
+                index.query_row("SELECT version FROM index_meta", [], |row| unsigned(row, 0))?,
+            );
+        }
+        index.execute(
+            "UPDATE snapshots SET version=?1,warnings=?2,prepared=?3 WHERE id=?4",
+            params![
+                snapshot.map(db).transpose()?,
+                serde_json::to_string(&warnings)?,
+                prepared,
+                root
+            ],
+        )?;
+        if !complete {
+            return Ok(
+                json!({"results":[],"complete":false,"before":token,"cursor":token,"warnings":warnings}),
+            );
+        }
+    }
+    let snapshot = snapshot.ok_or_else(invalid)?;
+    let boundary: Option<Value> = boundary
+        .map(|value| serde_json::from_str(&value))
+        .transpose()?;
+    let folded = super::fold::fold(&request.query);
+    let (results, next) = timed(&index, || {
+        let mut statement = index.prepare("SELECT v.ts,o.name,o.runtime,o.session,v.id,v.text FROM versions v JOIN owners o ON o.source=v.source WHERE v.born<=?1 AND (v.dead IS NULL OR v.dead>?1) AND instr(v.folded,?2)>0 AND (?3 IS NULL OR (v.ts,o.name,o.session,v.id)<(?3,?4,?5,?6)) ORDER BY v.ts DESC,o.name DESC,o.session DESC,v.id DESC LIMIT ?7")?;
+        let mut rows = statement.query(params![
+            db(snapshot)?,
+            folded,
+            boundary.as_ref().and_then(|b| b[0].as_f64()),
+            boundary.as_ref().and_then(|b| b[1].as_str()),
+            boundary.as_ref().and_then(|b| b[2].as_str()),
+            boundary.as_ref().and_then(|b| b[3].as_str()),
+            request.limit + 1
+        ])?;
+        let mut results = Vec::new();
+        let mut last = None;
+        let mut more = false;
+        while let Some(row) = rows.next()? {
+            if results.len() == request.limit {
+                more = true;
+                break;
+            }
+            let text: String = row.get(5)?;
+            let (snippet, ranges) = snippet(&text, &folded);
+            let ts: f64 = row.get(0)?;
+            let name: String = row.get(1)?;
+            let session: String = row.get(3)?;
+            let event: String = row.get(4)?;
+            last = Some(json!([ts, name, session, event]));
+            results.push(json!({"host":request.host,"unit":name,"runtime":row.get::<_,String>(2)?,"session_id":session,"event_id":event,"ts":ts,"snippet":snippet,"ranges":ranges}));
+        }
+        Ok((results, more.then_some(last).flatten()))
+    })?;
+    let before = next
+        .as_ref()
+        .map(|boundary| cursor(&index, &root, Some(boundary), now))
+        .transpose()?;
+    Ok(
+        json!({"results":results,"complete":true,"before":before,"cursor":token,"warnings":warnings}),
+    )
+}
+
+fn mapped(chars: &[char]) -> (String, Vec<usize>) {
+    let mut folded = String::new();
+    let mut map = Vec::new();
+    for (index, ch) in chars.iter().enumerate() {
+        let value = super::fold::scalar(*ch);
+        map.extend(std::iter::repeat_n(index, value.len()));
+        folded.push_str(&value);
+    }
+    (folded, map)
+}
+fn snippet(text: &str, query: &str) -> (String, Vec<[usize; 2]>) {
+    let mut input = text.chars();
+    let mut chunk: Vec<char> = Vec::new();
+    loop {
+        chunk.extend(input.by_ref().take(2048));
+        let (folded, map) = mapped(&chunk);
+        if let Some(hit) = folded.find(query) {
+            let start = map[hit].saturating_sub(80);
+            let end = (start + 336).min(chunk.len());
+            let chars = &chunk[start..end];
+            let (folded, map) = mapped(chars);
+            let mut ranges = Vec::new();
+            let mut offset = 0;
+            while ranges.len() < 32 {
+                let Some(hit) = folded[offset..].find(query).map(|hit| hit + offset) else {
+                    break;
+                };
+                let range = [map[hit], map[hit + query.len() - 1] + 1];
+                if ranges.last() != Some(&range) {
+                    ranges.push(range);
+                }
+                offset = hit + query.len();
+            }
+            return (chars.iter().collect(), ranges);
+        }
+        if chunk.len() < 2048 {
+            break;
+        }
+        let keep = chunk.len().saturating_sub(336);
+        chunk.drain(..keep);
+        let next = input.next();
+        if let Some(next) = next {
+            chunk.push(next);
+        } else {
+            break;
+        }
+    }
+    (text.chars().take(336).collect(), Vec::new())
+}
+
+pub(super) fn transcript(
+    connection: &Connection,
+    paths: &Paths,
+    request: Transcript,
+    now: u64,
+) -> Result<Value> {
+    if request.session.is_empty() || request.tail == 0 {
+        return Err(invalid());
+    }
+    if !request.around.is_empty() && (!request.full.is_empty() || !request.before.is_empty())
+        || !request.full.is_empty() && !request.before.is_empty()
+    {
+        return Err(Error::DeliveryCode("bad_args"));
+    }
+    let references: Vec<_> = index::references(connection, &request.unit)?
+        .into_iter()
+        .filter(|reference| reference.session == request.session)
+        .collect();
+    if references.is_empty() {
+        return Err(invalid());
+    }
+    let reference = &references[0];
+    let key = reference.key();
+    let mut index = index::open(paths, now)?;
+    let mut warnings = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    if index::prepare(&mut index, &references, &mut warnings, deadline, 0)? != references.len()
+        || !index::ingest(&mut index, &references, &mut warnings, deadline)?
+    {
+        return Err(Error::DeliveryCode("timeout"));
+    }
+    let generation: String =
+        index.query_row("SELECT generation FROM index_meta", [], |row| row.get(0))?;
+    let scope = hash(format!("{generation}\0{key}").as_bytes());
+    let page = timed(&index, || {
+        let before = if request.before.is_empty() {
+            None
+        } else {
+            Some(
+                request
+                    .before
+                    .strip_prefix(&format!("{scope}:"))
+                    .ok_or_else(invalid)?
+                    .parse::<u64>()
+                    .map_err(|_| invalid())?,
+            )
+        };
+        let selected = if request.full.is_empty() {
+            &request.around
+        } else {
+            &request.full
+        };
+        let selected: Option<u64> = if selected.is_empty() {
+            None
+        } else {
+            Some(
+                index
+                    .query_row(
+                        "SELECT position FROM versions WHERE source=?1 AND id=?2 AND dead IS NULL",
+                        params![key, selected],
+                        |row| unsigned(row, 0),
+                    )
+                    .optional()?
+                    .ok_or_else(invalid)?,
+            )
+        };
+        let count = if !request.full.is_empty() {
+            1
+        } else if !request.around.is_empty() {
+            request.tail.min(100) + 1
+        } else {
+            request.tail.min(1000)
+        };
+        let mut events = Vec::new();
+        let mut bytes = 0;
+        let mut statement = index.prepare("SELECT position,payload FROM versions WHERE source=?1 AND dead IS NULL AND (?2 IS NULL OR position<?2) AND (?3 IS NULL OR position<=?3) ORDER BY position DESC,id DESC LIMIT ?4")?;
+        let end = if request.around.is_empty() {
+            selected
+        } else {
+            let mut context = index.prepare("SELECT position FROM versions WHERE source=?1 AND dead IS NULL AND position>=?2 ORDER BY position LIMIT ?3")?;
+            context
+                .query_map(
+                    params![key, selected.map(db).transpose()?, count / 2 + 1],
+                    |row| unsigned(row, 0),
+                )?
+                .collect::<std::result::Result<Vec<_>, _>>()?
+                .last()
+                .copied()
+        };
+        let mut rows = statement.query(params![
+            key,
+            before.map(db).transpose()?,
+            end.map(db).transpose()?,
+            count
+        ])?;
+        let mut oldest = None;
+        while let Some(row) = rows.next()? {
+            let position = unsigned(row, 0)?;
+            let payload: String = row.get(1)?;
+            let mut event: Value = serde_json::from_str(&payload)?;
+            crate::delivery::transcript::bound(&mut event, !request.full.is_empty());
+            bytes += serde_json::to_vec(&event)?.len();
+            if bytes > 850 * 1024 {
+                return Err(Error::DeliveryCode("content_too_large"));
+            }
+            oldest = Some(position);
+            events.push(event);
+        }
+        events.reverse();
+        let more = oldest.map(|position|index.query_row("SELECT EXISTS(SELECT 1 FROM versions WHERE source=?1 AND dead IS NULL AND position<?2)",params![key,db(position)?],|row|row.get::<_,bool>(0))).transpose()?.unwrap_or(false);
+        Ok(
+            json!({"events":events,"before":if more {oldest.map(|position|format!("{scope}:{position}"))} else {None},"cursor":oldest.map(|position|format!("{scope}:{position}"))}),
+        )
+    })?;
+    let mut value = json!({"unit":reference.name,"host":request.host,"runtime":reference.runtime,"session_id":request.session,"warnings":warnings});
+    if let Some(fields) = page.as_object() {
+        for (key, field) in fields {
+            value[key] = field.clone();
+        }
+    }
+    Ok(value)
+}

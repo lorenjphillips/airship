@@ -81,6 +81,10 @@ impl Paths {
         self.home.join("secrets")
     }
 
+    pub fn session_index(&self) -> PathBuf {
+        self.home.join("state/transcripts.sqlite3")
+    }
+
     pub fn database(&self) -> PathBuf {
         self.home.join("state/control.sqlite3")
     }

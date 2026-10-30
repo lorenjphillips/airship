@@ -1,0 +1,217 @@
+use super::{ReadAdapter, TranscriptEvent, claude, codex};
+use crate::operations::hash;
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+pub enum Parser {
+    Claude(claude::transcript::Parser),
+    Codex(codex::transcript::Parser),
+}
+
+impl Parser {
+    pub fn feed(&mut self, record: &Value, offset: u64) -> (Vec<TranscriptEvent>, bool) {
+        match self {
+            Self::Claude(parser) => {
+                let events = parser.feed(record, offset);
+                (events, parser.index_checkpoint())
+            }
+            Self::Codex(parser) => {
+                let events = parser.feed(record, offset);
+                (events, parser.index_checkpoint())
+            }
+        }
+    }
+}
+
+pub struct Tokens {
+    pub key: String,
+    pub total: u64,
+    pub observed: Option<f64>,
+}
+
+impl ReadAdapter {
+    pub fn retained(runtime: &str) -> Option<Self> {
+        match runtime {
+            "claude" => Some(Self::Claude),
+            "codex" => Some(Self::Codex),
+            _ => None,
+        }
+    }
+    pub fn index_parser(self, session: &str, pending: Vec<TranscriptEvent>) -> Parser {
+        match self {
+            Self::Claude => Parser::Claude(claude::transcript::Parser::for_index(session, pending)),
+            Self::Codex => Parser::Codex(codex::transcript::Parser::for_index(session, pending)),
+        }
+    }
+    pub fn retained_tokens(self, record: &Value, session: &str) -> Option<Tokens> {
+        match self {
+            Self::Claude => {
+                if record["type"] != "assistant" || record["isSidechain"] == true {
+                    return None;
+                }
+                let message = &record["message"];
+                let id = message["id"].as_str().or_else(|| record["uuid"].as_str())?;
+                let total = claude::session::usage_tokens(&message["usage"], true)?;
+                Some(Tokens {
+                    key: hash(
+                        format!("{}\0{id}", record["requestId"].as_str().unwrap_or_default())
+                            .as_bytes(),
+                    ),
+                    total,
+                    observed: claude::usage::epoch(&record["timestamp"]),
+                })
+            }
+            Self::Codex => {
+                let mut usage = codex::usage::Snapshot::default();
+                usage.observe(
+                    &json!({"type":"session_meta","payload":{"id":session}}),
+                    session,
+                );
+                usage.observe(record, session);
+                Some(Tokens {
+                    key: "total".into(),
+                    total: usage.tokens?,
+                    observed: usage.observed_at,
+                })
+            }
+        }
+    }
+    pub fn retained_account(self, path: Option<&Path>, session: &str, statusline: &Value) -> Value {
+        match self {
+            Self::Claude => {
+                json!({"account":null,"plan":statusline["plan"],"observed_at":statusline["observed_at"],"source":"local_statusline","windows":statusline["windows"].as_array().cloned().unwrap_or_default()})
+            }
+            Self::Codex => {
+                let snapshot = path
+                    .map(|path| codex::usage::read_tail(path, session))
+                    .unwrap_or_default();
+                json!({"account":snapshot.account,"plan":snapshot.plan,"observed_at":snapshot.observed_at,"source":"local_rollout","windows":snapshot.windows})
+            }
+        }
+    }
+    pub fn retained_path(
+        self,
+        env: &BTreeMap<String, String>,
+        cwd: &Path,
+        session: &str,
+        observed: Option<&Path>,
+    ) -> Option<PathBuf> {
+        if !claude::session::valid_id(session) {
+            return None;
+        }
+        if let Some(path) = observed.filter(|path| path.is_file()) {
+            return Some(path.to_owned());
+        }
+        let config = self.config_home(env);
+        let deadline = Instant::now() + Duration::from_millis(250);
+        let mut remaining = 50_000usize;
+        match self {
+            Self::Claude => {
+                let filename = format!("{session}.jsonl");
+                let projects = config.join("projects");
+                if let Some(key) = claude::session::project_key(cwd) {
+                    let path = projects.join(key).join(&filename);
+                    if path.is_file() {
+                        return Some(path);
+                    }
+                }
+                let mut found = None;
+                for entry in std::fs::read_dir(projects).ok()? {
+                    if remaining == 0 || Instant::now() >= deadline {
+                        return None;
+                    }
+                    remaining -= 1;
+                    let entry = entry.ok()?;
+                    if !entry.file_type().ok()?.is_dir() {
+                        continue;
+                    }
+                    let path = entry.path().join(&filename);
+                    if path.is_file() {
+                        if found.is_some() {
+                            return None;
+                        }
+                        found = Some(path);
+                    }
+                }
+                found
+            }
+            Self::Codex => {
+                let mut directories =
+                    vec![config.join("sessions"), config.join("archived_sessions")];
+                let mut found = None;
+                while let Some(directory) = directories.pop() {
+                    let Ok(entries) = std::fs::read_dir(directory) else {
+                        continue;
+                    };
+                    for entry in entries {
+                        if remaining == 0 || Instant::now() >= deadline {
+                            return None;
+                        }
+                        remaining -= 1;
+                        let Ok(entry) = entry else {
+                            continue;
+                        };
+                        let Ok(kind) = entry.file_type() else {
+                            continue;
+                        };
+                        if kind.is_dir() {
+                            directories.push(entry.path());
+                            continue;
+                        }
+                        if !kind.is_file() {
+                            continue;
+                        }
+                        let path = entry.path();
+                        let name = entry.file_name();
+                        let name = name.to_string_lossy();
+                        if !(name.ends_with(&format!("-{session}.jsonl"))
+                            || name.ends_with(&format!("-{session}.jsonl.zst")))
+                        {
+                            continue;
+                        }
+                        if path.extension().is_some_and(|ext| ext == "zst") {
+                            if found.is_none() {
+                                found = Some(path);
+                            }
+                            continue;
+                        }
+                        let Some(meta) = codex::session::metadata(&path) else {
+                            continue;
+                        };
+                        let source = meta
+                            .get("thread_source")
+                            .or_else(|| meta.get("source"))
+                            .unwrap_or(&Value::Null);
+                        if meta["id"] != session
+                            || source == "subagent"
+                            || source.get("subagent").is_some()
+                            || source.get("sub_agent").is_some()
+                        {
+                            continue;
+                        }
+                        if found.as_ref().is_some_and(|old: &PathBuf| {
+                            old.extension().is_none_or(|ext| ext != "zst")
+                        }) {
+                            return None;
+                        }
+                        found = Some(path);
+                    }
+                }
+                found
+            }
+        }
+    }
+    pub fn retained_record(self, record: &Value, session: &str) -> bool {
+        match self {
+            Self::Claude => {
+                record["isSidechain"] != true
+                    && record.get("sessionId").is_none_or(|value| value == session)
+            }
+            Self::Codex => record["type"] != "session_meta" || record["payload"]["id"] == session,
+        }
+    }
+}
