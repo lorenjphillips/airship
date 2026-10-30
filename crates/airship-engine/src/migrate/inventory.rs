@@ -37,6 +37,11 @@ pub(super) fn inspect(home: &Path, uid: u32, report: &mut Check) {
         uid,
         entries: 0,
         bytes: 0,
+        native_generation: super::selector::load(home, uid)
+            .ok()
+            .flatten()
+            .filter(|selected| selected.engine != "legacy")
+            .map(|selected| selected.generation),
         report,
     };
     for file in ["config.json", "host.json", "install.json", "repos.json"] {
@@ -65,6 +70,7 @@ struct Inventory<'a> {
     entries: usize,
     bytes: u64,
     report: &'a mut Check,
+    native_generation: Option<String>,
 }
 
 impl Inventory<'_> {
@@ -114,6 +120,15 @@ impl Inventory<'_> {
         }
         children.sort();
         for child in children {
+            if let Some(generation) = &self.native_generation {
+                let name = display(&child);
+                if ["", "-wal", "-shm"].iter().any(|suffix| {
+                    name == format!("state/control.sqlite3{suffix}")
+                        || name == format!("state/migration-{generation}.sqlite3{suffix}")
+                }) {
+                    continue;
+                }
+            }
             match fs::symlink_metadata(self.home.join(&child)) {
                 Ok(metadata) if metadata.file_type().is_symlink() => {
                     self.report.block("legacy_symlink", display(&child));
@@ -204,16 +219,6 @@ impl Inventory<'_> {
             sha256: crate::operations::hash(&bytes),
         });
         self.record(relative, &value);
-        if relative != Path::new("config.json")
-            && relative != Path::new("host.json")
-            && !(relative == Path::new("install.json")
-                && value == serde_json::json!({"scheduler":false,"outside":[]}))
-        {
-            self.report.block(
-                "legacy_record_not_losslessly_representable",
-                display(relative),
-            );
-        }
     }
 
     fn record(&mut self, path: &Path, value: &Value) {
@@ -305,9 +310,6 @@ impl Inventory<'_> {
                 self.report.block("invalid_queue", source);
                 continue;
             };
-            if !queue.is_empty() {
-                self.report.block("legacy_queue_import_unavailable", source);
-            }
             if key == "outbox" && queue.len() > 20 {
                 self.report.block("invalid_queue", source);
             }

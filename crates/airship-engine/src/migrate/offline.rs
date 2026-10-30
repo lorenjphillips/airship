@@ -138,6 +138,9 @@ fn apply_with(home: &Path, uid: u32, host: &str, inspect: &impl Fn() -> Check) -
         save(home, &saved)?;
         saved
     };
+    if saved.manifest != verified.plan.authoritative_json {
+        return Err(Error::MigrationRequired);
+    }
     let selected = selector::Selector {
         format: 1,
         home_identity: saved.home_identity.clone(),
@@ -158,13 +161,21 @@ fn apply_with(home: &Path, uid: u32, host: &str, inspect: &impl Fn() -> Check) -
                     Err(error)
                 }
             })?;
+        let backup_root = home.join("migration/backup");
+        let metadata = fs::symlink_metadata(&backup_root)?;
+        if !metadata.is_dir()
+            || metadata.file_type().is_symlink()
+            || metadata.uid() != uid
+            || metadata.mode() & 0o077 != 0
+        {
+            return Err(Error::MigrationRequired);
+        }
         for record in &saved.manifest {
             validate_record(record)?;
             let bytes = verified_record(home, record, uid)?;
             let backup = home.join("migration/backup").join(&record.path);
             let parent = backup.parent().ok_or(Error::MigrationRequired)?;
-            fs::create_dir_all(parent)?;
-            fs::set_permissions(parent, fs::Permissions::from_mode(0o700))?;
+            private_directories(&backup_root, parent, uid)?;
             selector::publish(&home.join("migration/backup"), &record.path, &bytes)?;
             fs::set_permissions(&backup, fs::Permissions::from_mode(record.mode))?;
             File::open(&backup)?.sync_all()?;
@@ -178,7 +189,17 @@ fn apply_with(home: &Path, uid: u32, host: &str, inspect: &impl Fn() -> Check) -
             verify_backup(home, record, uid)?;
             verified_record(home, record, uid)?;
         }
+        let imported =
+            super::records::prepare(&home.join("migration/backup"), home, uid, &saved.manifest)
+                .map_err(|_| Error::MigrationRequired)?;
         storage::migration_create(&paths, &owner, host, &saved.generation, saved.epoch)?;
+        storage::migration_import(
+            &paths,
+            &owner,
+            &saved.generation,
+            &crate::operations::hash(&serde_json::to_vec(&saved.manifest)?),
+            &imported,
+        )?;
         saved.phase = "imported".into();
         save(home, &saved)?;
     }
@@ -190,6 +211,13 @@ fn apply_with(home: &Path, uid: u32, host: &str, inspect: &impl Fn() -> Check) -
     if saved.phase != "selected" {
         return Err(Error::MigrationRequired);
     }
+    if !inspect().eligible {
+        return Err(Error::MigrationRequired);
+    }
+    for record in &saved.manifest {
+        verified_record(home, record, uid)?;
+        verify_backup(home, record, uid)?;
+    }
     let mut selected = selected;
     selected.engine = "rust".into();
     selector::save(home, &selected)?;
@@ -197,6 +225,35 @@ fn apply_with(home: &Path, uid: u32, host: &str, inspect: &impl Fn() -> Check) -
     saved.phase = "accepted".into();
     save(home, &saved)?;
     Ok(json!({"phase":"accepted","generation":saved.generation,"rollback_allowed":false}))
+}
+
+fn private_directories(root: &Path, target: &Path, uid: u32) -> Result<()> {
+    let mut current = root.to_owned();
+    for component in target
+        .strip_prefix(root)
+        .map_err(|_| Error::MigrationRequired)?
+        .components()
+    {
+        if !matches!(component, std::path::Component::Normal(_)) {
+            return Err(Error::MigrationRequired);
+        }
+        let parent = current.clone();
+        current.push(component);
+        match fs::symlink_metadata(&current) {
+            Ok(metadata)
+                if metadata.is_dir()
+                    && !metadata.file_type().is_symlink()
+                    && metadata.uid() == uid
+                    && metadata.mode() & 0o077 == 0 => {}
+            Ok(_) => return Err(Error::MigrationRequired),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                fs::DirBuilder::new().mode(0o700).create(&current)?;
+                File::open(parent)?.sync_all()?;
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(())
 }
 
 fn validate_record(record: &Record) -> Result<()> {
@@ -226,8 +283,12 @@ fn validate_record(record: &Record) -> Result<()> {
     Ok(())
 }
 
-fn verified_record(home: &Path, record: &Record, uid: u32) -> Result<Vec<u8>> {
+pub(super) fn verified_record(home: &Path, record: &Record, uid: u32) -> Result<Vec<u8>> {
     validate_record(record)?;
+    let root = fs::symlink_metadata(home)?;
+    if !root.is_dir() || root.file_type().is_symlink() || root.uid() != uid {
+        return Err(Error::MigrationRequired);
+    }
     let path = home.join(&record.path);
     let mut parent = path.parent();
     while let Some(path) = parent.filter(|path| *path != home) {
@@ -499,6 +560,75 @@ mod tests {
         fs::rename(home.0.join("engine.json"), home.0.join("other.json"))?;
         std::os::unix::fs::symlink("other.json", home.0.join("engine.json"))?;
         assert!(status(&home.0, home.uid()?).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn stopped_legacy_import_uses_native_consumers_without_launching() -> TestResult {
+        let home = Home::new()?;
+        fs::create_dir_all(home.0.join("units/sample"))?;
+        fs::create_dir(home.0.join("state"))?;
+        fs::create_dir(home.0.join("decisions"))?;
+        fs::write(
+            home.0.join("units/sample/spec.json"),
+            serde_json::to_vec(
+                &json!({"name":"sample","runtime":"fixture","role":"agent","cwd":"/fixture/project","permission":"ask","framework":"none","caps":{"inbox":true,"restart":true}}),
+            )?,
+        )?;
+        fs::write(
+            home.0.join("state/sample.json"),
+            serde_json::to_vec(
+                &json!({"name":"sample","host":"box-a","runtime":"fixture","role":"agent","dir":"/fixture/project","session_id":"kept-session","started":1,"outbox":[{"id":"first","text":"first body"},{"id":"second","text":"second body"}],"queue_revision":4}),
+            )?,
+        )?;
+        fs::write(
+            home.0.join("decisions/d-fixture.json"),
+            serde_json::to_vec(
+                &json!({"id":"d-fixture","host":"box-a","asker":{"kind":"unit","unit":"sample"},"question":"Keep?","recommendation":"Yes","context":"context","status":"answered","created":1,"answered":2,"answer":"Yes\nverbatim","delivery":"pane","delivered":false}),
+            )?,
+        )?;
+        let report = check(&home.0, home.uid()?);
+        assert!(
+            !report
+                .blockers
+                .iter()
+                .any(|blocker| blocker.reason == "legacy_record_not_losslessly_representable")
+        );
+        let applied = apply_with(&home.0, home.uid()?, "box-a", &|| home.inspect())?;
+        assert_eq!(applied["phase"], "accepted");
+        let db = rusqlite::Connection::open_with_flags(
+            home.0.join("state/control.sqlite3"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
+        let snapshot = crate::units::store::snapshot(&db)?;
+        assert_eq!(snapshot.units.len(), 1);
+        assert_eq!(snapshot.units[0].phase, "stopped");
+        assert_eq!(
+            snapshot.units[0].spec.launch.resume_id.as_deref(),
+            Some("kept-session")
+        );
+        assert!(snapshot.jobs.is_empty());
+        let payload: String =
+            db.query_row("SELECT payload FROM delivery_queues", [], |row| row.get(0))?;
+        let queue: crate::delivery::Queue = serde_json::from_str(&payload)?;
+        assert_eq!(queue.revision, 4);
+        assert_eq!(
+            queue
+                .messages
+                .iter()
+                .map(|message| message.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["first", "second"]
+        );
+        assert_eq!(
+            db.query_row(
+                "SELECT answer FROM decisions WHERE id='d-fixture'",
+                [],
+                |row| row.get::<_, String>(0)
+            )?,
+            "Yes\nverbatim"
+        );
+        assert!(abort(&home.0, home.uid()?).is_err());
         Ok(())
     }
 }

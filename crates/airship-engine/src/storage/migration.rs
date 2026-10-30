@@ -134,6 +134,11 @@ pub(crate) fn migration_create(
     transaction.execute_batch(crate::moves::store::SCHEMA)?;
     transaction.execute_batch(crate::framework::jobs::SCHEMA)?;
     transaction.execute_batch(crate::observations::store::SCHEMA)?;
+    transaction.execute_batch(crate::units::move_hooks::SCHEMA)?;
+    transaction.execute_batch(crate::runtimes::providers::SCHEMA)?;
+    transaction.execute_batch(crate::install::SCHEMA)?;
+    transaction.execute_batch(crate::delivery::store::SCHEMA)?;
+    transaction.execute_batch(crate::transport::inventory::SCHEMA)?;
     transaction.execute(
         "INSERT INTO meta VALUES(1,2,?1,?2,?3,0,0,0,0)",
         params![host, generation, db(epoch)?],
@@ -148,12 +153,69 @@ pub(crate) fn migration_create(
     Ok(())
 }
 
+pub(crate) fn migration_import(
+    paths: &Paths,
+    owner: &OwnerLock,
+    generation: &str,
+    digest: &str,
+    imported: &crate::migrate::records::Import,
+) -> Result<()> {
+    owner.validate()?;
+    let uid = fs::metadata(paths.home())?.uid();
+    let mut connection =
+        connection(&staging(paths, generation)?, uid, true)?.ok_or(Error::MigrationRequired)?;
+    let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let (saved, host, accepted): (String, String, bool) = tx.query_row(
+        "SELECT generation,host_identity,rust_accepted FROM meta WHERE singleton=1",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?;
+    if saved != generation
+        || accepted
+        || imported.units.iter().any(|record| record.unit.host != host)
+        || imported
+            .decisions
+            .iter()
+            .any(|decision| decision.host != host)
+    {
+        return Err(Error::MigrationRequired);
+    }
+    tx.execute_batch("CREATE TABLE IF NOT EXISTS migration_imports(generation TEXT PRIMARY KEY,digest TEXT NOT NULL);")?;
+    let previous: Option<String> = tx
+        .query_row(
+            "SELECT digest FROM migration_imports WHERE generation=?1",
+            [generation],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(previous) = previous {
+        if previous != digest {
+            return Err(Error::MigrationRequired);
+        }
+    } else {
+        crate::units::store::import_stopped(&tx, &imported.units)?;
+        crate::delivery::store::import(&tx, &imported.queues, &imported.decisions)?;
+        tx.execute(
+            "INSERT INTO migration_imports VALUES(?1,?2)",
+            params![generation, digest],
+        )?;
+    }
+    tx.commit()?;
+    validate(&connection)?;
+    connection.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode=DELETE;")?;
+    drop(connection);
+    File::open(staging(paths, generation)?)?.sync_all()?;
+    Ok(())
+}
+
 fn validate(connection: &Connection) -> Result<()> {
     let integrity: String = connection.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
     let mut foreign = connection.prepare("PRAGMA foreign_key_check")?;
     if integrity != "ok" || foreign.query([])?.next()?.is_some() {
         return Err(Error::MigrationRequired);
     }
+    crate::units::store::snapshot(connection)?;
+    read_decisions(connection, Instant::now(), 8 * 1024 * 1024)?;
     let jobs: u64 =
         connection.query_row("SELECT count(*) FROM unit_jobs", [], |row| unsigned(row, 0))?;
     if jobs != 0 {

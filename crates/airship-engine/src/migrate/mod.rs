@@ -1,6 +1,7 @@
 mod inventory;
 mod maintenance;
 mod offline;
+pub(crate) mod records;
 pub use offline::{abort, apply, status};
 pub mod selector;
 
@@ -157,6 +158,9 @@ fn inventory_check(home: &Path, owner_uid: u32) -> Check {
         report.block("writer_absence_unverified", category);
     }
     inventory::inspect(home, owner_uid, &mut report);
+    if let Err(issue) = records::prepare(home, home, owner_uid, &report.plan.authoritative_json) {
+        report.block(issue.reason, issue.source);
+    }
     report
         .blockers
         .sort_by(|left, right| (&left.source, left.reason).cmp(&(&right.source, right.reason)));
