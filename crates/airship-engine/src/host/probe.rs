@@ -31,6 +31,8 @@ pub struct Spec {
     pub terminal: bool,
     #[serde(default)]
     pub read_environment: Vec<String>,
+    #[serde(default)]
+    pub input: Option<String>,
 }
 impl Spec {
     pub fn validate(&self) -> io::Result<()> {
@@ -46,6 +48,10 @@ impl Spec {
                 ]
                 .contains(&key.as_str())
             })
+            || self
+                .input
+                .as_ref()
+                .is_some_and(|input| input.len() > 65536 || input.contains('\0'))
             || self.argv.len() > 64
             || self
                 .argv
@@ -393,7 +399,7 @@ pub async fn helper(socket: &Path, nonce: &str) -> io::Result<()> {
     command
         .current_dir(&spec.cwd)
         .envs(&spec.environment)
-        .stdin(if spec.terminal {
+        .stdin(if spec.terminal || spec.input.is_some() {
             Stdio::piped()
         } else {
             Stdio::null()
@@ -461,6 +467,16 @@ pub async fn helper(socket: &Path, nonce: &str) -> io::Result<()> {
         });
     }
     drop(tx);
+    if let Some(input) = spec.input.as_ref() {
+        if spec.terminal {
+            return Err(invalid());
+        }
+        if let Some(mut pipe) = stdin.take() {
+            tokio::time::timeout(Duration::from_secs(2), pipe.write_all(input.as_bytes()))
+                .await
+                .map_err(|_| invalid())??;
+        }
+    }
     let (mut reader, mut writer) = stream.into_split();
     let (input_tx, mut input_rx) = mpsc::channel(2);
     tokio::spawn(async move {
@@ -580,6 +596,7 @@ mod tests {
             byte_limit: 65536,
             terminal: false,
             read_environment: Vec::new(),
+            input: None,
         };
         assert!(spec.validate().is_ok());
         spec.timeout_ms = 600001;

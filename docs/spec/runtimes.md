@@ -1020,7 +1020,7 @@ optional `discovery` for the host's working directory. Rows follow the `unit-com
 invocations; core only resolves the unit. The stub returns an empty list. Metadata discovery sends
 no user prompt, performs no inference and never resumes the unit. Control processes have a 12-second
 deadline, bounded output, closed pipes and process-group cleanup. Successful results have a 30-second
-cache under `paths.command_cache`, with explicit refresh and separate keys per runtime and cwd.
+cache in the service SQLite runtime-command cache, with explicit refresh and separate keys per runtime and cwd.
 
 `send --draft` keeps the claim and ready gate, then types a bracketed paste with `enter=False`.
 It never calls runtime submission confirmation or retries Return. This is the client route for local

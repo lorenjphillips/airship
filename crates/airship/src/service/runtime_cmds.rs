@@ -42,7 +42,7 @@ pub async fn dispatch(service: &Service) -> DispatchResult {
         .units
         .as_ref()
         .ok_or_else(|| error("internal", "runtime context is unavailable"))?;
-    let adapters = context
+    let adapters: BTreeMap<_, _> = context
         .read_adapters
         .iter()
         .filter(|(name, _)| {
@@ -50,14 +50,17 @@ pub async fn dispatch(service: &Service) -> DispatchResult {
         })
         .map(|(name, adapter)| (name.clone(), *adapter))
         .collect();
-    let result = tokio::task::spawn_blocking(move || {
-        let document = document::Document::load(&home)?;
-        let mut config = document::defaults("")?;
-        document::merge(&mut config, &document.raw);
-        defaults(&config, &host, &adapters)
-    })
-    .await
-    .map_err(|failure| error("internal", failure.to_string()))??;
+    let document = document::Document::load(&home)?;
+    let mut config = document::defaults("")?;
+    document::merge(&mut config, &document.raw);
+    let mut result = defaults(&config, &host, &adapters)?;
+    for (runtime, adapter) in &adapters {
+        let cached = cached_roster(service, runtime).await?;
+        for role in ["default", "orchestrator", "lane", "agent"] {
+            result["runtimes"][runtime][role] =
+                roster::defaults_row(&config, &host, runtime, role, *adapter, &cached)?;
+        }
+    }
     Ok((result, None))
 }
 
@@ -595,6 +598,7 @@ pub async fn model_write(
             ));
         }
     }
+    let cached = cached_roster(service, runtime).await?;
     let mut proposed = document;
     for edit in &edits {
         proposed.raw = proposed.changed(&edit.key, edit.value.clone(), edit.host.as_deref())?;
@@ -617,8 +621,29 @@ pub async fn model_write(
         runtime,
         selected_role,
         adapter,
-        &Roster::default(),
+        &cached,
     )?;
+    if invocation
+        .arguments
+        .get("provider")
+        .and_then(Value::as_str)
+        .filter(|provider| !provider.is_empty())
+        .is_none()
+        && let Some(effort) = invocation.arguments.get("effort").and_then(Value::as_str)
+        && let Some(model) = cached
+            .models
+            .iter()
+            .find(|model| model.id == text(invocation, "model"))
+        && !model.efforts.is_empty()
+        && !model.efforts.iter().any(|valid| valid == effort)
+    {
+        let mut failure = error(
+            "invalid_effort",
+            "effort is not supported by the selected model",
+        );
+        failure.details = json!({"valid":model.efforts});
+        return Err(failure);
+    }
     let key = key.ok_or_else(|| error("bad_args", "model settings require a request key"))?;
     let authorization = Authorization::for_caller(caller, false, None)
         .map_err(storage_error)?
@@ -650,14 +675,8 @@ pub async fn model_write(
             .get("host")
             .and_then(Value::as_str)
             .unwrap_or(&service.host);
-        data["effective"] = roster::defaults_row(
-            &config,
-            host,
-            runtime,
-            selected_role,
-            adapter,
-            &Roster::default(),
-        )?;
+        data["effective"] =
+            roster::defaults_row(&config, host, runtime, selected_role, adapter, &cached)?;
     }
     Ok((data, None))
 }
@@ -757,6 +776,7 @@ pub(super) async fn native_probe(
         },
         terminal: false,
         read_environment: Vec::new(),
+        input: None,
     };
     airship_engine::host::probe::run(launcher.server.clone(), &launcher.paths, &executable, spec)
         .await
@@ -780,6 +800,7 @@ async fn native_environment(service: &Service) -> Result<BTreeMap<String, String
             .into_iter()
             .map(String::from)
             .collect(),
+        input: None,
     };
     let output = airship_engine::host::probe::run(
         launcher.server.clone(),
@@ -1072,6 +1093,7 @@ impl SignInJob {
             byte_limit: 65536,
             terminal: true,
             read_environment: Vec::new(),
+            input: None,
         };
         let outcome = async {
             helper
@@ -1144,6 +1166,7 @@ impl SignInJob {
                 byte_limit: 65536,
                 terminal: false,
                 read_environment: Vec::new(),
+                input: None,
             };
             let signed_in = airship_engine::host::probe::run(
                 self.server.clone(),
@@ -1400,4 +1423,129 @@ pub async fn sign_in(
         launch_sign_in(service, adapter, attempt.clone(), argv).await?;
     }
     Ok((attempt.public(true, None), None))
+}
+
+pub async fn unit_commands(service: &Service, invocation: &Invocation) -> DispatchResult {
+    let name = text(invocation, "target");
+    let name = name
+        .strip_prefix(&format!("{}:", service.host))
+        .unwrap_or(name);
+    let unit = units::snapshot(service)
+        .await?
+        .units
+        .into_iter()
+        .find(|unit| unit.closed.is_none() && (unit.name == name || unit.id == name))
+        .ok_or_else(|| error("unit_not_found", "unit was not found"))?;
+    let context = service
+        .units
+        .as_ref()
+        .ok_or_else(|| error("internal", "runtime context is unavailable"))?;
+    let Some(adapter) = context.read_adapters.get(&unit.spec.runtime).copied() else {
+        if unit.spec.runtime.is_empty() {
+            return Ok((
+                json!({"unit":unit.name,"host":service.host,"runtime":null,"cwd":unit.spec.cwd,"commands":[],"mid_message":false}),
+                None,
+            ));
+        }
+        return Err(error(
+            "runtime_not_installed",
+            "unit runtime adapter is unavailable",
+        ));
+    };
+    let tools = runtime_tools(service, &unit.spec.runtime, adapter, false).await?;
+    if tools["installed"] != true {
+        return Err(error(
+            "runtime_not_installed",
+            "unit runtime is not installed",
+        ));
+    }
+    let version = tools["version"].as_str().unwrap_or_default().to_owned();
+    let digest = document::digest(&json!({"runtime":unit.spec.runtime,"cwd":unit.spec.cwd}))?;
+    let key = format!("commands:{digest}");
+    let mut data = if !flag(invocation, "refresh") {
+        runtime_cache(
+            service,
+            roster::CacheRequest::Get {
+                key: key.clone(),
+                version: Some(version.clone()),
+                max_age: 30,
+            },
+        )
+        .await?
+    } else {
+        None
+    };
+    if data.is_none() {
+        let environment = native_environment(service).await?;
+        let cwd = PathBuf::from(&unit.spec.cwd);
+        let (argv, input) = roster::discovery_request(adapter, &cwd);
+        let (launcher, executable) = probe_context(service)?;
+        let spec = airship_engine::host::probe::Spec {
+            argv,
+            cwd: cwd.clone(),
+            environment: BTreeMap::new(),
+            timeout_ms: 12000,
+            byte_limit: 2 * 1024 * 1024,
+            terminal: false,
+            read_environment: Vec::new(),
+            input: Some(input),
+        };
+        let output = airship_engine::host::probe::run(
+            launcher.server.clone(),
+            &launcher.paths,
+            &executable,
+            spec,
+        )
+        .await
+        .map_err(|_| error("timeout", "native command metadata probe failed"))?;
+        let discovered = tokio::task::spawn_blocking(move || {
+            roster::discovery(adapter, &cwd, &environment, &output.stdout)
+        })
+        .await
+        .map_err(|_| error("timeout", "native command metadata worker failed"))??;
+        runtime_cache(
+            service,
+            roster::CacheRequest::Put {
+                key,
+                version,
+                data: discovered.clone(),
+            },
+        )
+        .await?;
+        data = Some(discovered);
+    }
+    let mut data = data.ok_or_else(|| error("internal", "command metadata is unavailable"))?;
+    data["unit"] = json!(unit.name);
+    data["host"] = json!(service.host);
+    data["runtime"] = json!(unit.spec.runtime);
+    data["cwd"] = json!(unit.spec.cwd);
+    Ok((data, None))
+}
+
+async fn cached_roster(service: &Service, runtime: &str) -> Result<Roster, ErrorRecord> {
+    let tools = runtime_cache(
+        service,
+        roster::CacheRequest::Get {
+            key: format!("tools:{runtime}"),
+            version: None,
+            max_age: 600,
+        },
+    )
+    .await?;
+    let version = tools
+        .as_ref()
+        .and_then(|tools| tools["version"].as_str())
+        .map(String::from);
+    let value = runtime_cache(
+        service,
+        roster::CacheRequest::Get {
+            key: format!("models:{runtime}"),
+            version,
+            max_age: 600,
+        },
+    )
+    .await?;
+    Ok(value
+        .and_then(|value| serde_json::from_value(value).ok())
+        .unwrap_or_default())
 }
