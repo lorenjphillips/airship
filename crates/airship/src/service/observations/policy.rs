@@ -63,44 +63,6 @@ pub async fn queue(
         spec.launch.effort = Some(effort.into());
     }
     let projection = projection(service, unit).await?;
-    let mut limits = serde_json::to_value(&spec.inputs)
-        .map_err(|_| error("internal", "launch inputs serialization failed"))?;
-    if let Some(window) = projection.data["ctx_window"].as_u64() {
-        limits["ctx_window"] = json!(window);
-    }
-    if let Some(limit) = invocation
-        .arguments
-        .get("ctx_limit")
-        .and_then(Value::as_str)
-    {
-        let parsed = airship_engine::config::models::Limit::parse(limit)?;
-        let tokens = match parsed {
-            airship_engine::config::models::Limit::Tokens(tokens) => tokens,
-            airship_engine::config::models::Limit::Percent(percent) => {
-                projection.data["ctx_window"]
-                    .as_u64()
-                    .map(|window| (window as f64 * percent / 100.0) as u64)
-                    .ok_or_else(|| {
-                        error(
-                            "invalid_ctx_limit",
-                            "a percentage requires a known context window",
-                        )
-                    })?
-            }
-        };
-        if tokens < 50000
-            || projection.data["ctx_window"]
-                .as_u64()
-                .is_some_and(|window| tokens > window)
-        {
-            return Err(error(
-                "invalid_ctx_limit",
-                "context limit is outside the known window",
-            ));
-        }
-        limits["ctx_limit"] = json!(tokens);
-        limits["ctx_limit_source"] = json!("unit");
-    }
     if !["model", "effort", "ctx_limit"]
         .iter()
         .any(|field| invocation.arguments.contains_key(*field))
@@ -110,14 +72,93 @@ pub async fn queue(
             "a model, effort or context limit is required",
         ));
     }
-    spec.inputs = serde_json::from_value(limits.clone())
-        .map_err(|_| error("internal", "launch inputs deserialization failed"))?;
-    if invocation.arguments.contains_key("model") {
-        spec.inputs.model_source = Some("explicit".into());
+    use airship_engine::config::models::{self, Limit};
+    let context = if let Some(percent) = spec
+        .inputs
+        .ctx_limit_source
+        .as_deref()
+        .and_then(|source| source.strip_prefix("derived:"))
+    {
+        Some(Limit::parse(percent)?)
+    } else {
+        spec.inputs.ctx_limit.map(Limit::Tokens)
+    };
+    let saved = models::Saved {
+        model: spec.model.clone(),
+        effort: spec.effort.clone(),
+        model_source: spec
+            .inputs
+            .model_source
+            .clone()
+            .unwrap_or_else(|| "default".into()),
+        effort_source: spec
+            .inputs
+            .effort_source
+            .clone()
+            .unwrap_or_else(|| "default".into()),
+        context,
+        context_source: spec.inputs.ctx_limit_source.clone(),
+    };
+    let overrides = models::Overrides {
+        model: invocation
+            .arguments
+            .get("model")
+            .and_then(Value::as_str)
+            .map(String::from),
+        effort: invocation
+            .arguments
+            .get("effort")
+            .and_then(Value::as_str)
+            .map(String::from),
+        context: invocation
+            .arguments
+            .get("ctx_limit")
+            .and_then(Value::as_str)
+            .map(Limit::parse)
+            .transpose()?,
+        environment_context: None,
+    };
+    let raw = super::super::units::raw_config(&service.home)?;
+    let same_model = spec.model == unit.spec.model;
+    let efforts = spec.effort.clone().into_iter().collect::<Vec<_>>();
+    let resolved = models::Request {
+        config: &raw,
+        host: &service.host,
+        runtime: &spec.runtime,
+        role: &spec.role,
+        tier: spec.tier.as_deref(),
+        framework_tier: None,
+        overrides: &overrides,
+        saved: Some(&saved),
+        moving: false,
+        policy: models::RuntimePolicy {
+            efforts: &efforts,
+            default_percent: None,
+            window: if same_model {
+                projection.data["ctx_window"].as_u64()
+            } else {
+                None
+            },
+            window_source: if same_model {
+                projection.data["window_source"]
+                    .as_str()
+                    .unwrap_or("unknown")
+            } else {
+                "unknown"
+            },
+            ceiling: None,
+            roster: &[],
+        },
     }
-    if invocation.arguments.contains_key("effort") {
-        spec.inputs.effort_source = Some("explicit".into());
-    }
+    .resolve()?;
+    spec.inputs.ctx_limit = resolved.context_limit;
+    spec.inputs.ctx_window = resolved.window;
+    spec.inputs.ctx_limit_source = resolved.saved.context_source;
+    spec.inputs.window_source = Some(resolved.window_source);
+    spec.inputs.model_source = Some(resolved.saved.model_source);
+    spec.inputs.effort_source = Some(resolved.saved.effort_source);
+    let limits = serde_json::to_value(&spec.inputs)
+        .map_err(|_| error("internal", "launch inputs serialization failed"))?;
     super::super::units::validate_policy(service, unit, &spec, &limits).await?;
     let key = key.ok_or_else(|| error("bad_args", "policy change requires a request key"))?;
     let key = RequestKey {

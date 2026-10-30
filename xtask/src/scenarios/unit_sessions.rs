@@ -66,7 +66,7 @@ pub(super) fn runtime(root: &Path, airship: Option<&Path>) -> io::Result<()> {
 pub(super) fn run(root: &Path, airship: &Path) -> io::Result<()> {
     let home =
         PathBuf::from(std::env::var_os("AIRSHIP_HOME").ok_or_else(|| error("missing home"))?);
-    fs::write(home.join("config.json"),json!({"self":"local","framework":"none","hosts":{"local":{"slots":4,"heavy_slots":2}},"models":{"codex":{"windows":{"fixture-model":200000}}}}).to_string())?;
+    fs::write(home.join("config.json"),json!({"self":"local","framework":"none","hosts":{"local":{"slots":4,"heavy_slots":2}},"models":{"codex":{"windows":{"fixture-model":200000,"fixture-next":300000}}}}).to_string())?;
     fs::write(root.join("binding-runtime"), "binding")?;
     cli(
         airship,
@@ -142,12 +142,38 @@ pub(super) fn run(root: &Path, airship: &Path) -> io::Result<()> {
         }),
         "list disagrees with applied spec",
     )?;
+    cli(
+        airship,
+        &[
+            "set",
+            "fresh-session",
+            "--model",
+            "fixture-next",
+            "--apply",
+            "next-restart",
+        ],
+    )?;
+    cli(airship, &["restart", "fresh-session"])?;
+    let applied = cli(airship, &["show", "fresh-session"])?;
+    require(
+        applied["spec"]["model"] == "fixture-next"
+            && applied["unit"]["model"] == "fixture-next"
+            && applied["unit"]["ctx_limit"] == 150000
+            && applied["spec"]["ctx_window"] == 300000,
+        "policy replacement retained prior model window or spec",
+    )?;
     cli(airship, &["close", "fresh-session"])?;
     let history = cli(airship, &["history", "ls", "--name", "fresh-session"])?;
     require(
         history["records"][0]["session_id"] == CLEARED
             && history["records"][0]["effort"] == "high"
-            && history["records"][0]["ctx_limit"] == 100000,
+            && history["records"].as_array().is_some_and(|records| {
+                records.iter().any(|record| {
+                    record["model"] == "fixture-model" && record["ctx_limit"] == 100000
+                }) && records.iter().any(|record| {
+                    record["model"] == "fixture-next" && record["ctx_limit"] == 150000
+                })
+            }),
         "history lost bound session or applied inputs",
     )?;
     Ok(())
