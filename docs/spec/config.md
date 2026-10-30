@@ -106,7 +106,9 @@ The writer atomically updates host fields, scoped decision identities, saved lau
 and pending policy fences after publishing the renamed configuration. Pane host tags have
 individual durable intents and are reconciled only against matching unit and launch receipts.
 A foreground service reload is required after renaming; its managed units continue running.
-Interrupted configuration publication admits only its recorded old/new identity pair during
+An existing enrolled native transport identity requires its authenticated rename and trust
+rotation workflow before controller renaming; until that workflow is supplied, renaming
+refuses before publishing files. Interrupted configuration publication admits only its recorded old/new identity pair during
 writer recovery. Existing event text and decision prose are never rewritten.
 In-flight moves must finish before controller renaming (exit 13 `move_in_progress`);
 the migration leaves their records intact.
@@ -568,7 +570,10 @@ Edited owned definitions block replacement with a remedy; unrelated services rem
 `init --no-scheduler` suppresses native registration/start/removal and is preserved by bare init
 or deploy until explicit --scheduler. Fresh native initialization acquires the same owner lock and writer as the foreground service,
 publishes bundled framework files and configuration through recoverable installation intents,
-and closes that writer before requesting service startup. Repeated initialization retains the
+and closes that writer before requesting service startup through an injected manager. Native
+manager implementations refuse test mutations before publication. Independent tmux definitions
+use the same explicit socket selected for that home; registration is deferred while an existing
+server is running. Repeated initialization retains the
 persisted scheduler choice and preserves edited framework and service files.
 Foreground service run installs nothing. Test mode refuses
 all native manager mutation before effects, even with temporary HOME; managers are injected.

@@ -81,6 +81,8 @@ fn request(
         user_home: user_home()?,
         executable: std::env::current_exe().map_err(|e| error("internal", e.to_string()))?,
         dry_run: invocation.options.get("dry_run") == Some(&json!(true)),
+        manager: Arc::new(install::manager::NativeServiceManager),
+        tmux_executable: None,
     })
 }
 
@@ -170,7 +172,7 @@ pub fn bootstrap(home: &Path, invocation: &Invocation) -> Result<Value, ErrorRec
             paths.home(),
         )?))
         .map_err(storage_error)?;
-    let data = match reply {
+    let mut data = match reply {
         DbReply::Installed(result) => result?,
         _ => return Err(error("internal", "unexpected installation reply")),
     };
@@ -179,23 +181,36 @@ pub fn bootstrap(home: &Path, invocation: &Invocation) -> Result<Value, ErrorRec
         let state = install::state(paths.home())
             .map_err(storage_error)?
             .ok_or_else(|| error("internal", "installation receipt is missing"))?;
-        for registration in state.outside.iter().filter(|r| r.label.contains("service")) {
-            let backend = if cfg!(target_os = "macos") {
-                install::manager::Backend::Launchd
-            } else {
-                install::manager::Backend::Systemd
-            };
-            let manager = install::manager::NativeManager::new(install::manager::OwnedDefinition {
-                path: registration.path.clone(),
-                digest: registration.digest.clone(),
-                label: registration.label.clone(),
-                uid: own.identity.uid,
-                backend,
-            });
-            manager
-                .apply(install::manager::Action::Register)
-                .and_then(|()| manager.apply(install::manager::Action::Start))
-                .map_err(|e| error("internal", e.to_string()))?;
+        let tmux = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+            .filter(|p| p.is_absolute())
+            .map(|p| p.join("tmux"))
+            .find(|p| p.is_file())
+            .ok_or_else(|| error("runtime_not_installed", "tmux is unavailable"))?;
+        let environment = [
+            ("HOME".into(), user_home()?.into_os_string()),
+            (
+                "AIRSHIP_TEST_NO_SERVICES".into(),
+                std::env::var_os("AIRSHIP_TEST_NO_SERVICES").unwrap_or_default(),
+            ),
+        ]
+        .into_iter()
+        .collect();
+        let socket = install::socket(&paths, &user_home()?)?;
+        let client = airship_engine::host::tmux::Client::new(tmux, socket, environment)
+            .map_err(|e| error("internal", e.to_string()))?;
+        let running = client
+            .foreign()
+            .running()
+            .map_err(|e| error("internal", e.to_string()))?;
+        let deferred = install::manager::activate(
+            &state,
+            own.identity.uid,
+            &install::manager::NativeServiceManager,
+            running,
+        )
+        .map_err(|e| error("internal", e.to_string()))?;
+        if deferred {
+            data["rehost_pending"] = json!(true);
         }
     }
     Ok(data)

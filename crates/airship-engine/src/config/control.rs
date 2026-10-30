@@ -61,10 +61,20 @@ pub(crate) fn apply(
             Ok(json!(rows))
         }
         Request::TagApplied { unit, launch } => {
-            connection.execute(
+            let transaction =
+                connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            transaction.execute(
                 "UPDATE controller_tag_intents SET phase='applied' WHERE unit=?1 AND launch=?2",
                 params![unit, launch],
             )?;
+            event(
+                &transaction,
+                "config.controller_tag_applied",
+                &unit,
+                json!({"launch":launch}),
+                now,
+            )?;
+            transaction.commit()?;
             Ok(Value::Null)
         }
         Request::Show(id) => {
@@ -86,7 +96,7 @@ pub(crate) fn apply(
                     |r| Ok((r.get(0)?, crate::storage::unsigned(r, 1)?)),
                 )
                 .optional()?;
-            let pending = connection.prepare("SELECT unit,payload FROM runtime_pending_policy WHERE json_extract(payload,'$.applied')=0")?.query_map([], |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            let pending = connection.prepare("SELECT p.unit,p.payload FROM runtime_pending_policy p JOIN units u ON u.id=p.unit WHERE u.host=?1 AND json_extract(p.payload,'$.applied')=0")?.query_map([&id], |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
             let stale: bool = connection.query_row(
                 "SELECT COALESCE((SELECT stale FROM config_host_push WHERE host=?1),0)",
                 [&id],
@@ -98,7 +108,7 @@ pub(crate) fn apply(
                 .map(|u| u.id)
                 .collect::<Vec<_>>();
             Ok(
-                json!({"host":host,"permissions":{"mode":mode,"label":mode.label(),"source":"host","changed_by":changed.as_ref().map(|x| &x.0),"changed_at":changed.map(|x| x.1),"policy_stale":stale,"pending_apply":pending.into_iter().map(|(unit,_)| unit).collect::<Vec<_>>()},"affected_units":units,"audit_tail":audit,"version":if resolved["self"]==id {json!(airship_protocol::VERSION)}else{Value::Null},"reachable":if resolved["self"]==id {json!(true)}else{Value::Null}}),
+                json!({"host":host,"permissions":{"mode":mode,"label":mode.label(),"source":"host","changed_by":changed.as_ref().map(|x| &x.0),"changed_at":changed.map(|x| x.1),"policy_stale":stale || !pending.is_empty(),"pending_apply":pending.into_iter().map(|(unit,_)| unit).collect::<Vec<_>>()},"affected_units":units,"audit_tail":audit,"version":if resolved["self"]==id {json!(airship_protocol::VERSION)}else{Value::Null},"reachable":if resolved["self"]==id {json!(true)}else{Value::Null}}),
             )
         }
         Request::Notification => {
@@ -118,11 +128,31 @@ pub(crate) fn apply(
             host,
             delivered,
         } => {
-            connection.execute("UPDATE permission_notifications SET phase=?3 WHERE operation=?1 AND host=?2 AND phase='unknown'", params![operation,host,if delivered {"delivered"} else {"unknown"}])?;
+            let transaction =
+                connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            transaction.execute("UPDATE permission_notifications SET phase=?3 WHERE operation=?1 AND host=?2 AND phase='unknown'", params![operation,host,if delivered {"delivered"} else {"unknown"}])?;
+            event(
+                &transaction,
+                "permissions.notification_result",
+                &host,
+                json!({"operation":operation,"delivered":delivered}),
+                now,
+            )?;
+            transaction.commit()?;
             Ok(Value::Null)
         }
         Request::PushAttempt { host, digest } => {
-            connection.execute("INSERT INTO config_push_retry VALUES(?1,?2,?3+30,1) ON CONFLICT(host) DO UPDATE SET digest=excluded.digest,next_attempt=?3+min(300,30*(attempts+1)),attempts=min(10,attempts+1)",params![host,digest,db(now)?])?;
+            let transaction =
+                connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            transaction.execute("INSERT INTO config_push_retry VALUES(?1,?2,?3+30,1) ON CONFLICT(host) DO UPDATE SET digest=excluded.digest,next_attempt=?3+min(300,30*(attempts+1)),attempts=min(10,attempts+1)",params![host,digest,db(now)?])?;
+            event(
+                &transaction,
+                "config.push_attempt",
+                &host,
+                json!({"digest":digest}),
+                now,
+            )?;
+            transaction.commit()?;
             Ok(Value::Null)
         }
         request @ (Request::PendingPush | Request::RetryPush) => {
@@ -151,4 +181,15 @@ pub(crate) fn apply(
             Ok(Value::Null)
         }
     }
+}
+
+fn event(
+    transaction: &rusqlite::Transaction<'_>,
+    kind: &str,
+    entity: &str,
+    payload: Value,
+    now: u64,
+) -> storage::Result<()> {
+    transaction.execute("INSERT INTO events(transaction_id,kind,entity_id,revision,visibility,payload,created_at) VALUES(?1,?2,?3,1,'public',?4,?5)",params![random_hex(16)?,kind,entity,payload.to_string(),db(now)?])?;
+    Ok(())
 }

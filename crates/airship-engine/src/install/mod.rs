@@ -49,6 +49,8 @@ pub struct Request {
     pub user_home: PathBuf,
     pub executable: PathBuf,
     pub dry_run: bool,
+    pub manager: std::sync::Arc<dyn manager::ServiceManager>,
+    pub tmux_executable: Option<PathBuf>,
 }
 
 impl Request {
@@ -347,4 +349,19 @@ pub fn external_source(path: &Path, uid: u32) -> storage::Result<Option<Vec<u8>>
 
 pub fn external_parents(path: &Path, create: bool) -> storage::Result<()> {
     publish::parents(path, create)
+}
+
+pub fn socket(paths: &Paths, user_home: &Path) -> Result<crate::host::tmux::Socket, ErrorRecord> {
+    let document = Document::load(paths.home())?;
+    let selected = std::env::var("AIRSHIP_TMUX_SOCKET")
+        .ok()
+        .or_else(|| document.raw["tmux"]["socket"].as_str().map(String::from));
+    Ok(match selected {
+        Some(value) if value.starts_with('/') => crate::host::tmux::Socket::Path(value.into()),
+        Some(value) => crate::host::tmux::Socket::Name(value),
+        None if user_home.join(".airship").canonicalize().ok().as_deref() == Some(paths.home()) => {
+            crate::host::tmux::Socket::Name("airship".into())
+        }
+        None => crate::host::tmux::Socket::Name(crate::units::socket_name(paths)),
+    })
 }

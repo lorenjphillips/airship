@@ -211,7 +211,18 @@ pub async fn apply(service: &Service, unit: &Unit) -> Result<(), ErrorRecord> {
     else {
         return Ok(());
     };
-    if unit.launch_id == pending.replacement_launch && unit.phase == "live" {
+    let explicit_restart_applied = unit.launch_id != pending.fence.launch
+        && unit.session_id == pending.fence.session
+        && unit.spec.model == pending.spec.model
+        && unit.spec.effort == pending.spec.effort
+        && unit.spec.permissions == pending.spec.permissions
+        && unit.spec.launch.permission == pending.spec.launch.permission
+        && serde_json::to_value(&unit.spec.inputs).map_err(|e| error("internal", e.to_string()))?
+            == serde_json::to_value(&pending.spec.inputs)
+                .map_err(|e| error("internal", e.to_string()))?;
+    if (unit.launch_id == pending.replacement_launch || explicit_restart_applied)
+        && unit.phase == "live"
+    {
         observations::request(
             &service.writer,
             Request::Policy(policy::Request::Applied {

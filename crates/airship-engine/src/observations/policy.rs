@@ -301,7 +301,7 @@ pub(crate) fn queue_host_permissions(
         let previous = read(transaction, &unit)?;
         if previous
             .as_ref()
-            .is_some_and(|p| !p.applied && p.operation.is_some())
+            .is_some_and(|p| !p.applied && (p.operation.is_some() || p.apply != apply))
         {
             return Err(Error::StoreBusy);
         }
@@ -353,4 +353,73 @@ pub(crate) fn queue_host_permissions(
         transaction.execute("INSERT INTO events(transaction_id,kind,entity_id,revision,visibility,payload,created_at) VALUES(?1,'runtime.policy_pending',?2,?3,'public',?4,?5)", params![operation,unit,db(revision)?,json!({"apply":apply,"permissions":effective}).to_string(),db(now)?])?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod host_permission_tests {
+    use super::*;
+    #[test]
+    fn host_policy_retains_stricter_overrides_and_exact_session_restart() -> Result<()> {
+        let mut connection = Connection::open_in_memory()?;
+        for schema in [
+            crate::storage::SCHEMA,
+            crate::units::store::SCHEMA,
+            crate::units::move_hooks::SCHEMA,
+            crate::observations::store::SCHEMA,
+        ] {
+            connection.execute_batch(schema)?;
+        }
+        connection.execute(
+            "INSERT INTO meta VALUES(1,2,'box-a','generation',0,0,1,1000,0)",
+            [],
+        )?;
+        let spec: Spec = serde_json::from_value(
+            json!({"role":"fixture","runtime":"fixture","cwd":"/fixture","tier":null,"weight":null,"model":null,"effort":null,"permissions":"unattended","framework":"none","parent":null,"tags":{},"capabilities":[],"oneshot":false,"launch":{"unit":"fixture","cwd":"/fixture","unit_dir":"/fixture/unit","mode":"tui","model":null,"effort":null,"permission":"unattended","allow":[],"brief":null,"prompt":null,"session_id":"session-fixture","resume_id":null,"skills_dir":null,"extra_dirs":[],"env":{}}}),
+        )?;
+        connection.execute("INSERT INTO operations(generation,id,request_key,issued_at,principal_key,payload_hash,kind,phase,outcome,revision,created_at,updated_at,policy_revision) VALUES('generation','operation','request',1000,'external:fixture','hash','start','succeeded','confirmed',1,1000,1000,0)",[])?;
+        connection.execute("INSERT INTO units VALUES('unit','fixture','box-a',?1,'launch','session-fixture','%1','live',NULL,2,1000,NULL,'operation')",[serde_json::to_string(&spec)?])?;
+        let mut strict = spec.clone();
+        strict.permissions = "ask".into();
+        strict.permission_override = Some("ask".into());
+        strict.launch.permission = "ask".into();
+        strict.launch.unit = "strict".into();
+        connection.execute("INSERT INTO units VALUES('strict','strict','box-a',?1,'strict-launch','strict-session','%2','live',NULL,2,1000,NULL,'operation')",[serde_json::to_string(&strict)?])?;
+        let authorization = Authorization {
+            principal_key: "external:fixture".into(),
+            asker_key: "fixture".into(),
+            policy_revision: 0,
+            inspect: InspectionScope::External,
+        };
+        let transaction = connection.transaction()?;
+        queue_host_permissions(
+            &transaction,
+            &authorization,
+            "generation",
+            "host-operation",
+            crate::config::permissions::Mode::Auto,
+            "idle",
+            1001,
+        )?;
+        transaction.commit()?;
+        let pending = read(&connection, "unit")?.ok_or(Error::NotFound)?;
+        assert!(pending.armed);
+        assert_eq!(pending.spec.permissions, "auto");
+        assert_eq!(pending.spec.launch.permission, "auto");
+        assert_eq!(pending.fence.session.as_deref(), Some("session-fixture"));
+        assert!(read(&connection, "strict")?.is_none());
+        let transaction = connection.transaction()?;
+        assert!(matches!(
+            queue_host_permissions(
+                &transaction,
+                &authorization,
+                "generation",
+                "other",
+                crate::config::permissions::Mode::Ask,
+                "next-restart",
+                1002
+            ),
+            Err(Error::StoreBusy)
+        ));
+        Ok(())
+    }
 }

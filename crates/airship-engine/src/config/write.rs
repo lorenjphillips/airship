@@ -212,7 +212,25 @@ fn prepare(
         }
     ) && document.raw["self"].as_str().unwrap_or("local") == "local"
     {
-        let next = crate::install::initial_host(paths.home())?;
+        if paths.home().join("identity").exists() {
+            return Err(ErrorRecord::not_implemented(
+                "controller identity migration with enrolled transport identity",
+            ));
+        }
+        let mut next = crate::install::initial_host(paths.home())?;
+        if let Action::Host { id, .. } = action {
+            let base = next.clone();
+            let mut suffix = 2;
+            while &next == id || document.raw["hosts"].get(&next).is_some() {
+                let ending = format!("-{suffix}");
+                next = format!(
+                    "{}{}",
+                    base.chars().take(32 - ending.len()).collect::<String>(),
+                    ending
+                );
+                suffix += 1;
+            }
+        }
         super::identity::rename_document(&mut document.raw, &next)?;
         migration = Some(("local".into(), next));
     }
@@ -645,7 +663,7 @@ pub(crate) fn apply(
         }
         for change in &prepared.transitions {
             let _ = super::permissions::units(&transaction, &change.host)?;
-            let pending: bool = transaction.query_row("SELECT EXISTS(SELECT 1 FROM runtime_pending_policy WHERE json_extract(payload,'$.applied')=0 AND json_extract(payload,'$.operation') IS NOT NULL)", [], |r| r.get(0))?;
+            let pending: bool = transaction.query_row("SELECT EXISTS(SELECT 1 FROM runtime_pending_policy WHERE json_extract(payload,'$.applied')=0 AND (json_extract(payload,'$.operation') IS NOT NULL OR json_extract(payload,'$.apply')<>?1))", [&change.apply], |r| r.get(0))?;
             if pending {
                 return Err(storage::Error::StoreBusy);
             }

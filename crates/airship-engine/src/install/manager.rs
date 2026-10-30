@@ -393,3 +393,69 @@ mod tests {
         assert_eq!(runner.0.load(Ordering::SeqCst), 0);
     }
 }
+
+pub trait ServiceManager: Send + Sync {
+    fn preflight(&self) -> io::Result<()>;
+    fn request(&self, definition: OwnedDefinition, action: Action) -> io::Result<()>;
+}
+pub struct NativeServiceManager;
+impl ServiceManager for NativeServiceManager {
+    fn preflight(&self) -> io::Result<()> {
+        refuse_test_services()
+    }
+    fn request(&self, definition: OwnedDefinition, action: Action) -> io::Result<()> {
+        NativeManager::new(definition).apply(action)
+    }
+}
+
+pub fn activate(
+    state: &super::State,
+    uid: u32,
+    manager: &dyn ServiceManager,
+    tmux_running: bool,
+) -> io::Result<bool> {
+    if !state.scheduler {
+        return Ok(false);
+    }
+    manager.preflight()?;
+    let mut deferred = false;
+    let mut registrations = state
+        .outside
+        .iter()
+        .filter(|r| {
+            [
+                "party.airship.tmux",
+                "party.airship.app.tmux",
+                "party.airship.service",
+                "airship-tmux.service",
+                "airship.service",
+            ]
+            .contains(&r.label.as_str())
+        })
+        .collect::<Vec<_>>();
+    registrations.sort_by_key(|r| !r.label.contains("tmux"));
+    for registration in registrations {
+        if registration.label.contains("tmux") && tmux_running {
+            deferred = true;
+            continue;
+        }
+        let definition = OwnedDefinition {
+            path: registration.path.clone(),
+            digest: registration.digest.clone(),
+            label: registration.label.clone(),
+            uid,
+            backend: if cfg!(target_os = "macos") {
+                Backend::Launchd
+            } else {
+                Backend::Systemd
+            },
+        };
+        definition.validate()?;
+        manager.request(definition.clone(), Action::Register)?;
+        if registration.label == "party.airship.service" || registration.label == "airship.service"
+        {
+            manager.request(definition, Action::Start)?;
+        }
+    }
+    Ok(deferred)
+}

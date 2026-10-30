@@ -15,6 +15,7 @@ impl Fixture {
     fn new() -> Result<Self, Box<dyn std::error::Error>> {
         let root = std::env::temp_dir().join(format!("airship-install-{}", random_hex(16)?));
         fs::create_dir(&root)?;
+        let root = root.canonicalize()?;
         let paths = Paths::resolve(&root.join("airship"), fs::metadata(&root)?.uid())?;
         Ok(Self { root, paths })
     }
@@ -47,6 +48,8 @@ impl Fixture {
             user_home: self.root.clone(),
             executable: "/fixture/bin/airship".into(),
             dry_run: false,
+            manager: Arc::new(manager::NativeServiceManager),
+            tmux_executable: None,
         }
     }
 }
@@ -318,5 +321,81 @@ fn init_migrates_placeholder_without_changing_named_identity() -> TestResult {
         return Err("status reply".into());
     };
     assert_eq!(status.host_identity, "box-a");
+    Ok(())
+}
+
+#[test]
+fn injected_manager_registers_tracked_definitions_after_bootstrap_releases_ownership() -> TestResult
+{
+    struct Manager {
+        paths: Paths,
+        calls: std::sync::Mutex<Vec<manager::Action>>,
+    }
+    impl manager::ServiceManager for Manager {
+        fn preflight(&self) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn request(
+            &self,
+            _: manager::OwnedDefinition,
+            action: manager::Action,
+        ) -> std::io::Result<()> {
+            let _owner = self.paths.acquire_owner().map_err(std::io::Error::other)?;
+            self.calls
+                .lock()
+                .map_err(|_| std::io::Error::other("calls"))?
+                .push(action);
+            Ok(())
+        }
+    }
+    let fixture = Fixture::new()?;
+    let manager = Arc::new(Manager {
+        paths: fixture.paths.clone(),
+        calls: std::sync::Mutex::new(Vec::new()),
+    });
+    let writer = fixture.writer()?;
+    let mut request = fixture.request();
+    request.options.scheduler = Some(true);
+    request.manager = manager.clone();
+    request.tmux_executable = Some(fixture.root.join("bin/tmux"));
+    apply(&writer, request)?;
+    drop(writer);
+    let state = state(fixture.paths.home())?.ok_or("state missing")?;
+    assert!(state.scheduler);
+    assert!(!manager::activate(
+        &state,
+        fs::metadata(fixture.paths.home())?.uid(),
+        manager.as_ref(),
+        false
+    )?);
+    assert_eq!(
+        manager
+            .calls
+            .lock()
+            .map_err(|_| "calls")?
+            .iter()
+            .filter(|a| **a == manager::Action::Register)
+            .count(),
+        2
+    );
+    assert_eq!(
+        manager
+            .calls
+            .lock()
+            .map_err(|_| "calls")?
+            .iter()
+            .filter(|a| **a == manager::Action::Start)
+            .count(),
+        1
+    );
+    let contents = fs::read_to_string(
+        &state
+            .outside
+            .iter()
+            .find(|r| r.label.contains("tmux"))
+            .ok_or("tmux definition")?
+            .path,
+    )?;
+    assert!(contents.contains(&crate::units::socket_name(&fixture.paths)));
     Ok(())
 }

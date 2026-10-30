@@ -214,6 +214,12 @@ pub(crate) fn apply(
                 "resolve active moves before permission application",
             )));
         }
+        if let Some(change) = &permission {
+            let busy: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM runtime_pending_policy WHERE json_extract(payload,'$.applied')=0 AND (json_extract(payload,'$.operation') IS NOT NULL OR json_extract(payload,'$.apply')<>?1))", [&change.apply], |r| r.get(0))?;
+            if busy {
+                return Err(storage::Error::StoreBusy);
+            }
+        }
         if request.dry_run {
             return Ok(Ok(
                 json!({"dry_run":true,"host":host,"digest":raw["digest"]}),

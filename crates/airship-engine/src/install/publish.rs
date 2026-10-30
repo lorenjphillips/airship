@@ -115,6 +115,11 @@ pub(crate) fn apply(
         previous_host.clone()
     };
     let migration = (host != previous_host).then(|| (previous_host.clone(), host.clone()));
+    if migration.is_some() && paths.home().join("identity").exists() {
+        return Ok(Err(ErrorRecord::not_implemented(
+            "controller identity migration with enrolled transport identity",
+        )));
+    }
     if migration.is_some()
         && matches!(
             crate::moves::store::apply(connection, crate::moves::Request::Active, now)?,
@@ -156,7 +161,7 @@ pub(crate) fn apply(
         return Ok(Ok(result));
     }
     if scheduler {
-        manager::refuse_test_services()?;
+        request.manager.preflight()?;
     }
     let pending: bool = connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM install_batches WHERE phase='intent')",
@@ -170,7 +175,13 @@ pub(crate) fn apply(
     if document.controller {
         files.push(File {
             path: paths.home().join("config.json"),
-            bytes: serde_json::to_vec_pretty(&document.raw)?,
+            bytes: match source(
+                &paths.home().join("config.json"),
+                fs::metadata(paths.home())?.uid(),
+            )? {
+                Some(bytes) if serde_json::from_slice::<Value>(&bytes)? == document.raw => bytes,
+                _ => serde_json::to_vec_pretty(&document.raw)?,
+            },
             mode: 0o600,
             kind: "config",
         });
@@ -288,17 +299,23 @@ pub(crate) fn apply(
         };
         for (path, label) in definitions(&request.user_home) {
             let argv = if label.contains("tmux") {
-                let tmux = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-                    .filter(|p| p.is_absolute())
-                    .map(|p| p.join("tmux"))
-                    .find(|p| p.is_file())
+                let tmux = request
+                    .tmux_executable
+                    .clone()
+                    .or_else(|| {
+                        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+                            .filter(|p| p.is_absolute())
+                            .map(|p| p.join("tmux"))
+                            .find(|p| p.is_file())
+                    })
                     .ok_or(storage::Error::InvalidRequest("tmux_missing"))?;
-                vec![
-                    tmux.display().to_string(),
-                    "-L".into(),
-                    "airship".into(),
-                    "-D".into(),
-                ]
+                let socket = socket(paths, &request.user_home)
+                    .map_err(|_| storage::Error::InvalidRequest("tmux_socket"))?;
+                let (flag, value) = match socket {
+                    crate::host::tmux::Socket::Name(name) => ("-L", name),
+                    crate::host::tmux::Socket::Path(path) => ("-S", path.display().to_string()),
+                };
+                vec![tmux.display().to_string(), flag.into(), value, "-D".into()]
             } else {
                 vec![
                     request.executable.display().to_string(),
@@ -319,6 +336,14 @@ pub(crate) fn apply(
                 mode: 0o600,
                 kind: "service",
             });
+        }
+    }
+    if let Some(mutation) = &state.mutation {
+        for change in &mutation.transitions {
+            let busy: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM runtime_pending_policy WHERE json_extract(payload,'$.applied')=0 AND (json_extract(payload,'$.operation') IS NOT NULL OR json_extract(payload,'$.apply')<>?1))", [&change.apply], |r| r.get(0))?;
+            if busy {
+                return Err(storage::Error::StoreBusy);
+            }
         }
     }
     let mut prepared = Vec::new();
