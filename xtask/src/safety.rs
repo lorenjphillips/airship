@@ -10,6 +10,7 @@ use std::io::{self, Read};
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
+#[cfg(target_os = "macos")]
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -18,6 +19,7 @@ use std::time::{Duration, Instant};
 
 type Result<T> = io::Result<T>;
 
+#[cfg(target_os = "macos")]
 #[derive(Debug)]
 pub struct Measured {
     pub status: ExitStatus,
@@ -268,6 +270,7 @@ impl Fixture {
         child.wait(timeout)
     }
 
+    #[cfg(target_os = "macos")]
     pub fn run_measured(
         &self,
         program: &OsStr,
@@ -566,6 +569,7 @@ pub fn launch(args: &[String]) -> Result<()> {
     Err(Command::new(executable).args(&args[1..]).exec())
 }
 
+#[cfg(target_os = "macos")]
 pub fn measure(args: &[String]) -> Result<()> {
     use nix::sys::resource::{UsageWho, getrusage};
     use nix::sys::time::TimeValLike;
@@ -580,8 +584,6 @@ pub fn measure(args: &[String]) -> Result<()> {
             && File::open("/dev/tty").is_err(),
         "measurement requires the contained fixture launcher",
     )?;
-    #[cfg(target_os = "linux")]
-    container::verify_boundary()?;
     let receipt = Path::new(&args[0]);
     require(
         receipt.parent() == Some(root.as_path()) && !receipt.exists(),
@@ -627,10 +629,6 @@ pub fn measure(args: &[String]) -> Result<()> {
     let wall = start.elapsed();
     let usage = getrusage(UsageWho::RUSAGE_CHILDREN).map_err(io::Error::other)?;
     let rss = u64::try_from(usage.max_rss()).map_err(io::Error::other)?;
-    #[cfg(target_os = "linux")]
-    let rss = rss
-        .checked_mul(1024)
-        .ok_or_else(|| io::Error::other("RSS overflow"))?;
     let data = format!(
         "{} {} {} {} {}",
         status.into_raw(),
@@ -677,6 +675,7 @@ pub fn helper(args: &[String]) -> Result<()> {
             .ok_or_else(|| io::Error::other("missing helper path"))
     };
     match mode.as_str() {
+        #[cfg(target_os = "macos")]
         "measure-output" => {
             std::io::Write::write_all(&mut io::stdout(), b"stdout\n")?;
             std::io::Write::write_all(&mut io::stderr(), b"stderr\n")?;
@@ -900,53 +899,78 @@ pub fn run_suite() -> Result<()> {
         "service manager effect observed",
     )?;
     println!("G0-SAFE-02 passed (synthetic manager routes)");
-    let measured = fixture.run_measured(
-        executable.as_os_str(),
-        &["safety-helper".into(), "measure-output".into()],
-        Duration::from_secs(2),
-    )?;
-    require(
-        measured.status.code() == Some(1)
-            && measured.stdout == b"stdout\n"
-            && measured.stderr == b"stderr\nmeasured failure\n"
-            && measured.wall > Duration::ZERO
-            && measured.wall < Duration::from_secs(2)
-            && measured.max_rss_bytes > 0
-            && measured.user_cpu + measured.system_cpu > Duration::ZERO
-            && measured.direct_children == 1
-            && measured.descendant_count.is_none()
-            && measured.fds_at_exit.is_none(),
-        "measurement receipt or resource boundary failed",
-    )?;
-    require(
-        fixture
-            .run_measured(denied.as_os_str(), &[], Duration::from_secs(2))
-            .is_err(),
-        "measurement bypassed executable allowlist",
-    )?;
-    let measured_receipt = fixture.root.join("measured-healthy");
-    let measured = fixture.run_measured(
-        OsStr::new("allowed"),
-        &[
-            "safety-helper".into(),
-            "healthy".into(),
-            measured_receipt.as_os_str().to_owned(),
-        ],
-        Duration::from_secs(2),
-    )?;
-    require(
-        measured.status.success() && fs::read_to_string(measured_receipt)? == "healthy",
-        "measurement fixture environment or stdin guard failed",
-    )?;
-    let timeout = fixture.run_measured(
-        executable.as_os_str(),
-        &["safety-helper".into(), "timeout".into()],
-        Duration::from_millis(50),
-    );
-    require(
-        timeout.is_err_and(|error| error.kind() == io::ErrorKind::TimedOut),
-        "measurement deadline failed",
-    )?;
+    #[cfg(target_os = "linux")]
+    {
+        let status = fixture.run(
+            executable.as_os_str(),
+            &[
+                "bench".into(),
+                "--profile".into(),
+                "gate0".into(),
+                "--case".into(),
+                "offline".into(),
+            ],
+            Duration::from_secs(2),
+        )?;
+        let log = fixture.last_error.borrow();
+        let log = log
+            .as_ref()
+            .ok_or_else(|| io::Error::other("missing benchmark refusal log"))?;
+        require(
+            !status.success() && fs::read_to_string(log)?.contains("macOS-only for now"),
+            "Linux benchmark must refuse explicitly",
+        )?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let measured = fixture.run_measured(
+            executable.as_os_str(),
+            &["safety-helper".into(), "measure-output".into()],
+            Duration::from_secs(2),
+        )?;
+        require(
+            measured.status.code() == Some(1)
+                && measured.stdout == b"stdout\n"
+                && measured.stderr == b"stderr\nmeasured failure\n"
+                && measured.wall > Duration::ZERO
+                && measured.wall < Duration::from_secs(2)
+                && measured.max_rss_bytes > 0
+                && measured.user_cpu + measured.system_cpu > Duration::ZERO
+                && measured.direct_children == 1
+                && measured.descendant_count.is_none()
+                && measured.fds_at_exit.is_none(),
+            "measurement receipt or resource boundary failed",
+        )?;
+        require(
+            fixture
+                .run_measured(denied.as_os_str(), &[], Duration::from_secs(2))
+                .is_err(),
+            "measurement bypassed executable allowlist",
+        )?;
+        let measured_receipt = fixture.root.join("measured-healthy");
+        let measured = fixture.run_measured(
+            OsStr::new("allowed"),
+            &[
+                "safety-helper".into(),
+                "healthy".into(),
+                measured_receipt.as_os_str().to_owned(),
+            ],
+            Duration::from_secs(2),
+        )?;
+        require(
+            measured.status.success() && fs::read_to_string(measured_receipt)? == "healthy",
+            "measurement fixture environment or stdin guard failed",
+        )?;
+        let timeout = fixture.run_measured(
+            executable.as_os_str(),
+            &["safety-helper".into(), "timeout".into()],
+            Duration::from_millis(50),
+        );
+        require(
+            timeout.is_err_and(|error| error.kind() == io::ErrorKind::TimedOut),
+            "measurement deadline failed",
+        )?;
+    }
     let status = fixture.run(
         executable.as_os_str(),
         &["safety-helper".into(), "crash".into()],
