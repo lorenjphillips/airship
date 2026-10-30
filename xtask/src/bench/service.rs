@@ -247,13 +247,17 @@ pub(super) fn run(options: &Options, binary: &Path, workspace: &Path) -> io::Res
     report["platform"] = json!(std::env::consts::OS);
     report["arch"] = json!(std::env::consts::ARCH);
     report["method"] = json!({"containment":"inherited macOS sandbox; disposable HOME and explicit sockets; service-manager guard enabled", "terminal":"private foreground tmux server; synthetic native stub runtimes", "clock":"monotonic Instant", "percentiles":"linear interpolation at (n-1)*q", "cli":"spawn through reap and JSON decoding; 50 us polling; fresh process per request", "resources":"Darwin per-process rusage; CPU and wakeup deltas; live RSS and descriptor count", "cache":"warm filesystem; no cache purge", "supervisors":"tmux terminal path; native supervisor not enabled", "remote":"two disposable same-host services; contained SSH stdio fixture; production mutually authenticated bridge; no physical LAN claim"});
+    let retain = report["remote"]["moves"]["complete"] == false;
+    if retain {
+        report["fixture_evidence"] = json!(fixture.root());
+    }
     let text = format!("{}\n", serde_json::to_string_pretty(&report)?);
     if let Some(path) = &options.json {
         fs::write(path, text)?;
     } else {
         print!("{text}");
     }
-    fixture.cleanup()
+    if retain { Ok(()) } else { fixture.cleanup() }
 }
 
 struct Host {
@@ -300,6 +304,13 @@ impl Bench {
             .args(args)
             .arg("--json")
             .env("AIRSHIP_HOME", &self.hosts[host].home)
+            .env(
+                "HOME",
+                self.hosts[host]
+                    .home
+                    .parent()
+                    .ok_or_else(|| io::Error::other("fixture HOME missing"))?,
+            )
             .env(
                 "AIRSHIP_SERVICE_SOCKET",
                 self.hosts[host].home.join("run/service.sock"),
@@ -387,6 +398,11 @@ impl Bench {
         service
             .args(["service", "run", "--json"])
             .env("AIRSHIP_HOME", &home)
+            .env(
+                "HOME",
+                home.parent()
+                    .ok_or_else(|| io::Error::other("fixture HOME missing"))?,
+            )
             .env("AIRSHIP_SERVICE_SOCKET", home.join("run/service.sock"))
             .env("AIRSHIP_TMUX_SOCKET", &self.hosts[host].socket)
             .stdin(Stdio::null())
@@ -698,9 +714,10 @@ pub(super) fn worker(args: &[String]) -> io::Result<()> {
             home.join("config.json"),
             json!({"self":host,"framework":"none","hosts":hosts,"tmux":{"watch":[]}}).to_string(),
         )?;
+        let socket = home.join("run/tmux.sock");
         bench.hosts.push(Host {
             home,
-            socket: root.join(format!("run/tmux-{index}.sock")),
+            socket,
             service: None,
             server: None,
         });
@@ -733,11 +750,7 @@ pub(super) fn worker(args: &[String]) -> io::Result<()> {
         .child
         .id();
     let empty = resources(service_pid)?;
-    let units = bench.units(if matches!(case.as_str(), "status-100" | "idle") {
-        100
-    } else {
-        1
-    })?;
+    let units = bench.units(100)?;
     eprintln!("bench {case}: fixture ready");
     let mut report = json!({"profile":"gate0","case":case,"samples":samples,"warmup":warmup,"preheats":3,"empty_service":empty,"idle_service":resources(service_pid)?,"units":units.len()});
     report["service_rss_budgets"] = json!({"empty_bytes":67108864,"idle_100_bytes":134217728,
@@ -1004,7 +1017,8 @@ fn move_timings(bench: &mut Bench, samples: usize, warmup: usize) -> io::Result<
     for index in 0..(3 + warmup + samples) {
         if index > 0 {
             let workspace = bench.root.join("workspace");
-            let session = format!("87654321-4321-4321-8321-{index:012}");
+            let session_index = 100 + index;
+            let session = format!("87654321-4321-4321-8321-{session_index:012}");
             bench.cli(
                 0,
                 &[
@@ -1032,6 +1046,12 @@ fn move_timings(bench: &mut Bench, samples: usize, warmup: usize) -> io::Result<
             "move source idle",
         )?;
         let measurement = move_once(bench)?;
+        if measurement["complete"] == false {
+            return Ok(
+                json!({"complete":false,"completed_samples":raw.len(),"partial_attempt":measurement,
+                "error":"destination did not become verified and live; inspect partial attempt and retained fixture"}),
+            );
+        }
         eprintln!("bench remote move {index}: {measurement}");
         if index >= 3 + warmup {
             let number = |key: &str| {
@@ -1147,11 +1167,27 @@ fn move_once(bench: &mut Bench) -> io::Result<Value> {
         if terminal {
             break;
         }
-        if Instant::now() >= deadline {
-            return Err(io::Error::other(format!(
-                "two-service move deadline: {}",
-                bench.cli(0, &["move", "show", id])?.0
-            )));
+        let aborted: bool = destination.query_row("SELECT EXISTS(SELECT 1 FROM move_records WHERE id=?1 AND role='destination' AND terminal=1)",[id],|row|row.get(0)).map_err(io::Error::other)?;
+        if aborted || Instant::now() >= deadline {
+            let diagnostics = |database: &rusqlite::Connection| -> io::Result<Vec<Value>> {
+                let mut query=database.prepare("SELECT payload FROM move_steps WHERE move_id=?1 AND json_extract(payload,'$.outcome') IN ('failed','unknown')").map_err(io::Error::other)?;
+                query
+                    .query_map([id], |row| row.get::<_, String>(0))
+                    .map_err(io::Error::other)?
+                    .map(|row| {
+                        serde_json::from_str(&row.map_err(io::Error::other)?)
+                            .map_err(io::Error::other)
+                    })
+                    .collect()
+            };
+            return Ok(
+                json!({"complete":false,"move_id":id,"preflight_ms":preflight,
+                "provisional_destination_ms":precopy_ms,
+                "recorded_turn_end_to_freeze_upper_ms":freeze.map(|freeze|freeze.duration_since(last_working).as_secs_f64()*1000.0),
+                "freeze_to_verified_live_upper_ms":null,"elapsed_ms":began.elapsed().as_secs_f64()*1000.0,
+                "source_attempts":diagnostics(&source)?,"destination_attempts":diagnostics(&destination)?,
+                "inspection":bench.cli(0,&["move","show",id])?.0}),
+            );
         }
         thread::sleep(Duration::from_millis(2));
     }
@@ -1174,7 +1210,7 @@ fn move_once(bench: &mut Bench) -> io::Result<Value> {
         "final delta or pre-copied payload differs",
     )?;
     Ok(
-        json!({"preflight_ms":preflight,"provisional_destination_ms":precopy_ms,
+        json!({"complete":true,"preflight_ms":preflight,"provisional_destination_ms":precopy_ms,
         "recorded_turn_end_to_freeze_upper_ms":freeze.duration_since(last_working).as_secs_f64()*1000.0,
         "freeze_to_verified_live_upper_ms":last_unfrozen.elapsed().as_secs_f64()*1000.0,
         "total_ms":began.elapsed().as_secs_f64()*1000.0}),
