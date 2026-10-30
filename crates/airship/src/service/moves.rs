@@ -146,7 +146,7 @@ pub(super) async fn dispatch(
     key: Option<airship_protocol::ipc::RequestKey>,
 ) -> DispatchResult {
     if invocation.command == CommandId::Evacuate {
-        return evacuate(service, caller, invocation).await;
+        return evacuate(service, caller, invocation, key).await;
     }
     if invocation.command == CommandId::Move && text(invocation, "to") == "auto" {
         let (destination, considered) =
@@ -568,6 +568,19 @@ async fn effect(
         }
         Phase::Quiesce => {
             let saved = unit(service, &source.binding.unit).await?;
+            let cache = artifact(service, id, "precopy")?;
+            moves::session::directory(
+                &service.home,
+                cache
+                    .strip_prefix(&service.home)
+                    .map_err(|e| error("internal", e.to_string()))?,
+            )
+            .map_err(adapter_error)?;
+            let cwd = PathBuf::from(&saved.spec.cwd);
+            tokio::task::spawn_blocking(move || moves::workspace::precopy(&cwd, &cache))
+                .await
+                .map_err(|e| error("internal", e.to_string()))?
+                .map_err(adapter_error)?;
             if saved.spec.runner.is_some() {
                 airship_engine::units::steps::hold(
                     &service.writer,
@@ -2330,6 +2343,7 @@ async fn evacuate(
     service: &Service,
     caller: &mut VerifiedCaller,
     invocation: &Invocation,
+    key: Option<airship_protocol::ipc::RequestKey>,
 ) -> DispatchResult {
     caller
         .require_verified()
@@ -2344,11 +2358,105 @@ async fn evacuate(
     if invocation.options.get("dry_run") == Some(&Value::Bool(true)) || plan.is_empty() {
         return Ok((json!({"plan":plan,"units":[]}), None));
     }
+    let key = key.ok_or_else(|| error("bad_args", "evacuation requires a request key"))?;
+    let parallel = invocation
+        .arguments
+        .get("parallel")
+        .and_then(|value| {
+            value
+                .as_u64()
+                .or_else(|| value.as_str().and_then(|value| value.parse().ok()))
+        })
+        .unwrap_or(2)
+        .clamp(1, 16) as usize;
+    let mut results = Vec::new();
+    let mut active: Vec<(String, String, String, tokio::time::Instant)> = Vec::new();
+    for assignment in &plan {
+        let name = assignment["unit"].as_str().unwrap_or_default();
+        let Some(destination) = assignment["to"].as_str() else {
+            results.push(json!({"unit":name,"exit":8,"error":assignment["reason"]}));
+            continue;
+        };
+        while active
+            .iter()
+            .filter(|(_, host, _, _)| host == destination)
+            .count()
+            >= parallel
+        {
+            collect_evacuation(service, &mut active, &mut results, true).await?;
+        }
+        let mut arguments = invocation.arguments.clone();
+        for key in ["source", "only", "parallel", "include_orchestrators"] {
+            arguments.remove(key);
+        }
+        arguments.insert("target".into(), json!(name));
+        arguments.insert("to".into(), json!(destination));
+        arguments.insert("detach".into(), json!(true));
+        arguments.entry("when".into()).or_insert(json!("idle"));
+        let move_invocation = Invocation {
+            command: CommandId::Move,
+            arguments,
+            options: Default::default(),
+        };
+        let random = airship_engine::operations::hash(
+            format!("{}:{name}:{destination}", key.random).as_bytes(),
+        )[..32]
+            .to_owned();
+        match mutate(
+            service,
+            caller,
+            &move_invocation,
+            Some(airship_protocol::ipc::RequestKey {
+                random,
+                issued_at: key.issued_at,
+            }),
+        )
+        .await
+        {
+            Ok((data, _)) => {
+                let id = data["move_id"]
+                    .as_str()
+                    .ok_or_else(|| error("internal", "evacuation move receipt missing"))?;
+                active.push((
+                    name.into(),
+                    destination.into(),
+                    id.into(),
+                    tokio::time::Instant::now() + Duration::from_secs(120),
+                ));
+            }
+            Err(failure) => {
+                results.push(json!({"unit":name,"to":destination,"exit":8,"error":failure}))
+            }
+        }
+        collect_evacuation(service, &mut active, &mut results, false).await?;
+    }
+    while !active.is_empty() {
+        collect_evacuation(service, &mut active, &mut results, true).await?;
+    }
+    let exit = if results.iter().any(|result| result["exit"] == 11) {
+        11
+    } else if results.iter().any(|result| result["exit"] == 12) {
+        12
+    } else if results.iter().any(|result| result["exit"] != 0) {
+        8
+    } else {
+        0
+    };
+    let data = json!({"plan":plan,"units":results,"exit":exit});
+    if exit == 0 {
+        return Ok((data, None));
+    }
     let mut failure = error(
-        "not_implemented",
-        "evacuation requires cross-host bulk move transport; all source units are untouched",
+        if exit == 11 {
+            "move_frozen"
+        } else if exit == 12 {
+            "move_release_pending"
+        } else {
+            "partial"
+        },
+        "evacuation completed with units requiring attention",
     );
-    failure.details = json!({"plan":plan});
+    failure.details = data;
     Err(failure)
 }
 
@@ -3157,4 +3265,40 @@ async fn transcript_evidence(
         },
         text,
     })
+}
+
+async fn collect_evacuation(
+    service: &Service,
+    active: &mut Vec<(String, String, String, tokio::time::Instant)>,
+    results: &mut Vec<Value>,
+    wait: bool,
+) -> Result<(), ErrorRecord> {
+    let before = active.len();
+    loop {
+        let mut index = 0;
+        while index < active.len() {
+            let (name, to, id, deadline) = &active[index];
+            let view = view(service, id).await?;
+            let data = outcome(&view, false)?;
+            let state = view.source.as_ref().map(attention);
+            let exit = match data["outcome"].as_str() {
+                Some("moved" | "finished") => Some(0),
+                Some("rolled_back" | "cancelled") => Some(8),
+                _ if state == Some("frozen") => Some(11),
+                _ if state == Some("release_pending") => Some(12),
+                _ if tokio::time::Instant::now() >= *deadline => Some(8),
+                _ => None,
+            };
+            if let Some(exit) = exit {
+                results.push(json!({"unit":name,"to":to,"move_id":id,"exit":exit,"result":data}));
+                active.remove(index);
+            } else {
+                index += 1;
+            }
+        }
+        if !wait || active.len() < before {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
 }

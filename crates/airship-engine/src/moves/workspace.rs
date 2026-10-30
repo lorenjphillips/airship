@@ -148,7 +148,31 @@ fn walk(
         if *bytes > 500 * 1024 * 1024 {
             return Err(error("workspace exceeds transfer bound"));
         }
-        session::put(bundle, &Path::new("files").join(path), &data)?;
+        let digest = crate::operations::hash(&data);
+        let cache = bundle
+            .parent()
+            .map(|parent| parent.join("precopy").join(&digest));
+        let target = Path::new("files").join(path);
+        let cached = cache
+            .as_ref()
+            .filter(|cached| cached.exists())
+            .filter(|cached| {
+                session::read(cached.parent().unwrap_or(bundle), Path::new(&digest))
+                    .is_ok_and(|bytes| bytes == data)
+            });
+        if let Some(cached) = cached {
+            if let Some(parent) = target.parent() {
+                session::directory(bundle, parent)?;
+            }
+            match fs::hard_link(cached, bundle.join(&target)) {
+                Ok(()) => {}
+                Err(_) => {
+                    session::put(bundle, &target, &data)?;
+                }
+            }
+        } else {
+            session::put(bundle, &target, &data)?;
+        }
         entries.push(Entry {
             path: path.into(),
             sha256: Some(crate::operations::hash(&data)),
@@ -567,4 +591,53 @@ pub fn bundle_digest(bundle: &Path) -> Result<String> {
     Ok(crate::operations::hash(
         &serde_json::to_vec(&(manifest, blob, files)).map_err(error)?,
     ))
+}
+
+pub fn precopy(source: &Path, cache: &Path) -> Result<u64> {
+    let until = std::time::Instant::now() + Duration::from_secs(3);
+    fn copy(
+        root: &Path,
+        path: &Path,
+        cache: &Path,
+        until: std::time::Instant,
+        bytes: &mut u64,
+        count: &mut usize,
+    ) -> Result<()> {
+        if *bytes >= 32 * 1024 * 1024 || *count >= 2000 || std::time::Instant::now() >= until {
+            return Ok(());
+        }
+        for entry in fs::read_dir(root.join(path)).map_err(error)? {
+            let entry = entry.map_err(error)?;
+            *count += 1;
+            if *count > 2000 || std::time::Instant::now() >= until {
+                break;
+            }
+            let relative = path.join(entry.file_name());
+            let metadata = fs::symlink_metadata(entry.path()).map_err(error)?;
+            if metadata.file_type().is_symlink() {
+                continue;
+            }
+            if metadata.is_dir() {
+                if !matches!(
+                    entry.file_name().to_str(),
+                    Some(".git" | "node_modules" | ".venv" | "target" | "vendor" | "deps")
+                ) {
+                    copy(root, &relative, cache, until, bytes, count)?;
+                }
+            } else if metadata.is_file()
+                && metadata.len() <= 10 * 1024 * 1024
+                && bytes.saturating_add(metadata.len()) <= 32 * 1024 * 1024
+            {
+                if let Ok(data) = session::read(root, &relative) {
+                    let digest = crate::operations::hash(&data);
+                    session::put(cache, Path::new(&digest), &data)?;
+                    *bytes += data.len() as u64;
+                }
+            }
+        }
+        Ok(())
+    }
+    let mut bytes = 0;
+    copy(source, Path::new(""), cache, until, &mut bytes, &mut 0)?;
+    Ok(bytes)
 }

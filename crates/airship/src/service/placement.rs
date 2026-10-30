@@ -402,11 +402,11 @@ pub(super) async fn move_check(
         let why = placement::assess(candidate, &request);
         let capacity_passes = why.is_empty();
         let headline = if capacity_passes {
-            "Cross-host bulk move transport is unavailable".into()
+            "Destination has capacity and an enrolled move channel".into()
         } else {
             why.join("; ")
         };
-        hosts.insert(candidate.host.clone(), json!({"verdict":"fail","headline":headline,"lands_at":null,"checks":[{"id":"dest.capacity","level":if capacity_passes{"pass"}else{"fail"},"title":if capacity_passes{"Destination has capacity".into()}else{why.join("; ")}}, {"id":"dest.transport","level":"fail","title":"Cross-host bulk move transport is unavailable","code":"not_implemented"}]}));
+        hosts.insert(candidate.host.clone(), json!({"verdict":if capacity_passes{"ok"}else{"fail"},"headline":headline,"lands_at":null,"checks":[{"id":"dest.capacity","level":if capacity_passes{"pass"}else{"fail"},"title":if capacity_passes{"Destination has capacity".into()}else{why.join("; ")}}, {"id":"dest.transport","level":"pass","title":"Move host operations use the enrolled service channel"}]}));
     }
     if text(invocation, "to") == "all" {
         return Ok(
@@ -414,7 +414,7 @@ pub(super) async fn move_check(
         );
     }
     let mut report = source;
-    report["verdict"] = json!("fail");
+    report["verdict"] = source_verdict(&report);
     if let Some(checks) = report["checks"].as_array_mut() {
         checks.retain(|check| check["id"] != "dest.same_host");
     }
@@ -433,6 +433,7 @@ pub(super) async fn move_check(
             }
         }
         Err(failure) => {
+            report["verdict"] = json!("fail");
             report["to"] = Value::Null;
             report["headline"] = json!(failure.message);
             if let Some(checks) = report["checks"].as_array_mut() {
@@ -442,6 +443,13 @@ pub(super) async fn move_check(
     }
     report["considered"] = json!(candidates.iter().map(|candidate|json!({"host":candidate.host,"verdict":hosts[&candidate.host]["verdict"],"headline":hosts[&candidate.host]["headline"]})).collect::<Vec<_>>());
     Ok(report)
+}
+
+fn source_verdict(report: &Value) -> Value {
+    report
+        .get("verdict")
+        .cloned()
+        .unwrap_or_else(|| json!("fail"))
 }
 
 fn assign(candidates: &mut [Candidate], request: &Requirements) -> Result<String, ErrorRecord> {
@@ -469,7 +477,7 @@ fn plan_units(
         let request = moving_requirements(home, unit)?;
         match assign(candidates, &request) {
             Ok(host) => {
-                plan.push(json!({"unit":unit.name,"to":host,"reason":null,"runnable":false,"blocker":"Cross-host bulk move transport is unavailable"}));
+                plan.push(json!({"unit":unit.name,"to":host,"reason":null,"runnable":true,"blocker":null}));
             }
             Err(failure) => plan.push(json!({"unit":unit.name,"to":null,"reason":failure.message,"details":failure.details})),
         }
