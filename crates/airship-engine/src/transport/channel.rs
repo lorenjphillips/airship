@@ -161,11 +161,17 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AuthenticatedChannel<S> {
         pool: &ChannelPool,
     ) -> Result<Self> {
         let permit = pool.reserve()?;
-        let authorities = peers
-            .iter()
-            .map(|peer| trust.lease(identity, peer))
-            .collect::<Result<Vec<_>>>()?;
-        let guard_authority = authorities.first().ok_or(Error::Authentication)?.clone();
+        let mut authorities = Vec::new();
+        for peer in &peers {
+            match trust.lease(identity, peer) {
+                Ok(authority) => authorities.push(authority),
+                Err(Error::Authentication | Error::Revoked) => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        if authorities.is_empty() {
+            return Err(Error::Authentication);
+        }
         let mut roots = rustls::RootCertStore::empty();
         for authority in &authorities {
             roots
@@ -201,46 +207,46 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AuthenticatedChannel<S> {
                 })
                 .ok_or(Error::Authentication)?
                 .clone();
-            authority.revalidate()?;
-            let mut stream = TlsStream::Server(tls);
-            let binding = ChannelBinding {
-                origin: authority.peer().clone(),
-                destination: authority.local().clone(),
-                connection_id: crate::operations::random_hex(16).map_err(|_| Error::Identity)?,
-                minor: 0,
-            };
-            send(
-                &mut stream,
-                ChannelMessage::ChannelHello {
-                    binding: binding.clone(),
-                },
-            )
-            .await?;
-            let ChannelMessage::ChannelHello { binding: received } = receive(&mut stream).await?
-            else {
-                return Err(Error::Delegation);
-            };
-            if received != binding {
-                return Err(Error::Delegation);
-            }
-            authority.check_binding(&binding, false)?;
-            Ok(Self {
-                stream: Some(stream),
-                authority: authority.clone(),
-                binding,
-                outbound: false,
-                sequence: 0,
-                _permit: Some(permit),
+            guard(&authority, async {
+                let mut stream = TlsStream::Server(tls);
+                let binding = ChannelBinding {
+                    origin: authority.peer().clone(),
+                    destination: authority.local().clone(),
+                    connection_id: crate::operations::random_hex(16)
+                        .map_err(|_| Error::Identity)?,
+                    minor: 0,
+                };
+                send(
+                    &mut stream,
+                    ChannelMessage::ChannelHello {
+                        binding: binding.clone(),
+                    },
+                )
+                .await?;
+                let ChannelMessage::ChannelHello { binding: received } =
+                    receive(&mut stream).await?
+                else {
+                    return Err(Error::Delegation);
+                };
+                if received != binding {
+                    return Err(Error::Delegation);
+                }
+                authority.check_binding(&binding, false)?;
+                Ok(Self {
+                    stream: Some(stream),
+                    authority: authority.clone(),
+                    binding,
+                    outbound: false,
+                    sequence: 0,
+                    _permit: Some(permit),
+                })
             })
+            .await
         };
-        let result = tokio::time::timeout(Duration::from_secs(2), guard(&guard_authority, attempt))
+        tokio::time::timeout(Duration::from_secs(2), attempt)
             .await
             .map_err(|_| Error::Deadline)
-            .and_then(|value| value);
-        if result.is_err() {
-            guard_authority.close();
-        }
-        result
+            .and_then(|value| value)
     }
 
     pub fn binding(&self) -> &ChannelBinding {

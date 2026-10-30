@@ -9,7 +9,7 @@ use rustls::{
 };
 use sha2::{Digest, Sha256};
 use std::{
-    fs::{self, OpenOptions},
+    fs::{self, File, OpenOptions},
     io::{Read, Write},
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     sync::Arc,
@@ -75,6 +75,15 @@ pub(crate) fn roots(certificate: &CertificateDer<'static>) -> Result<RootCertSto
 
 impl ServiceIdentity {
     pub fn generate(paths: &Paths, host: &str, generation: &str) -> Result<Self> {
+        Self::generate_with_sync(paths, host, generation, &mut |_, file| file.sync_all())
+    }
+
+    pub(super) fn generate_with_sync(
+        paths: &Paths,
+        host: &str,
+        generation: &str,
+        sync: &mut impl FnMut(&std::path::Path, &File) -> std::io::Result<()>,
+    ) -> Result<Self> {
         paths.validate().map_err(|_| Error::Identity)?;
         let _owner = paths.acquire_owner().map_err(|_| Error::Identity)?;
         let endpoint = Endpoint {
@@ -107,8 +116,18 @@ impl ServiceIdentity {
                 .mode(0o600)
                 .open(dir.join(name))?;
             file.write_all(&bytes)?;
-            file.sync_all()?;
+            sync(&dir.join(name), &file)?;
         }
+        let directory = OpenOptions::new()
+            .read(true)
+            .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_DIRECTORY)
+            .open(&dir)?;
+        sync(&dir, &directory)?;
+        let parent = OpenOptions::new()
+            .read(true)
+            .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_DIRECTORY)
+            .open(paths.home())?;
+        sync(paths.home(), &parent)?;
         Self::load(paths, endpoint)
     }
 
@@ -141,7 +160,9 @@ impl ServiceIdentity {
             let descriptor = nix::fcntl::openat(
                 &directory,
                 name,
-                nix::fcntl::OFlag::O_RDONLY | nix::fcntl::OFlag::O_NOFOLLOW,
+                nix::fcntl::OFlag::O_RDONLY
+                    | nix::fcntl::OFlag::O_NOFOLLOW
+                    | nix::fcntl::OFlag::O_NONBLOCK,
                 nix::sys::stat::Mode::empty(),
             )
             .map_err(|_| Error::Identity)?;

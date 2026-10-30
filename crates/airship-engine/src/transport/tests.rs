@@ -241,6 +241,35 @@ fn mutual_auth_forward_preserves_local_principal_and_restrictions() -> TestResul
             endpoint: other.endpoint().clone(),
             certificate: other.certificate(),
         })?;
+        {
+            let (_origin, _destination) = homes.pair().await?;
+        }
+        let name = match server_name(&other.endpoint().identity)? {
+            rustls::pki_types::ServerName::DnsName(name) => name.as_ref().to_owned(),
+            _ => return Err("DNS expected".into()),
+        };
+        let mut params = rcgen::CertificateParams::new(vec![name])?;
+        params.not_before = rcgen::date_time_ymd(2000, 1, 1);
+        params.not_after = (std::time::SystemTime::now() + Duration::from_secs(2)).into();
+        params.extended_key_usages = vec![
+            rcgen::ExtendedKeyUsagePurpose::ServerAuth,
+            rcgen::ExtendedKeyUsagePurpose::ClientAuth,
+        ];
+        let cert = params.self_signed(&rcgen::KeyPair::generate()?)?;
+        homes.tb.enroll(Enrollment {
+            endpoint: other.endpoint().clone(),
+            certificate: cert.der().to_vec(),
+        })?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while super::identity::verify_certificate(cert.der(), &other.endpoint().identity).is_ok() {
+            if Instant::now() >= deadline {
+                return Err("short-lived enrollment did not expire".into());
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let (_origin, _destination) = homes.pair().await?;
+        homes.tb.revoke(&other.endpoint().identity)?;
+        let (_origin, _destination) = homes.pair().await?;
         for unit in [false, true] {
             let (mut origin, mut destination) = homes.pair().await?;
             let local = caller(unit)?;
@@ -599,6 +628,61 @@ fn unknown_wrong_cert_home_and_expired_anchor_refused() -> TestResult {
             )
             .is_err()
         );
+        for name in ["service.der", "service.pk8"] {
+            let path = homes.root.join("a/identity").join(name);
+            let saved = fs::read(&path)?;
+            fs::remove_file(&path)?;
+            nix::unistd::mkfifo(
+                &path,
+                nix::sys::stat::Mode::S_IRUSR | nix::sys::stat::Mode::S_IWUSR,
+            )?;
+            let paths = Paths::resolve(&homes.root.join("a"), fs::metadata(&homes.root)?.uid())?;
+            let start = Instant::now();
+            assert!(matches!(
+                ServiceIdentity::load(&paths, homes.a.endpoint().clone()),
+                Err(Error::Identity)
+            ));
+            assert!(start.elapsed() < Duration::from_secs(1));
+            fs::remove_file(&path)?;
+            fs::write(&path, saved)?;
+            fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
+        }
+        for failure in 0..=4 {
+            let paths = Paths::resolve(
+                &homes.root.join(format!("sync-{failure}")),
+                fs::metadata(&homes.root)?.uid(),
+            )?;
+            let mut synced = Vec::new();
+            let identity = ServiceIdentity::generate_with_sync(
+                &paths,
+                "box-sync",
+                "generation-sync",
+                &mut |path, file| {
+                    if synced.len() == failure {
+                        return Err(io::Error::other("injected sync failure"));
+                    }
+                    file.sync_all()?;
+                    synced.push(path.to_owned());
+                    Ok(())
+                },
+            );
+            let expected = [
+                paths.home().join("identity/service.der"),
+                paths.home().join("identity/service.pk8"),
+                paths.home().join("identity"),
+                paths.home().to_owned(),
+            ];
+            assert_eq!(synced, expected[..failure]);
+            if failure < 4 {
+                assert!(matches!(identity, Err(Error::Io(_))));
+            } else {
+                let identity = identity?;
+                assert_eq!(
+                    ServiceIdentity::load(&paths, identity.endpoint().clone())?.certificate(),
+                    identity.certificate()
+                );
+            }
+        }
         assert_ne!(homes.a.certificate(), homes.b.certificate());
         Ok(())
     })
