@@ -806,9 +806,9 @@ pub async fn dispatch(
                 let name = target(service, text(invocation, "target"))?;
                 let unit = active
                     .into_iter()
-                    .find(|unit| unit.name == name)
+                    .find(|unit| unit.name == name || unit.id == name)
                     .ok_or_else(|| error("unit_not_found", "unit was not found"))?;
-                let dir = context.launcher.paths.home().join("units").join(name);
+                let dir = context.launcher.paths.home().join("units").join(&unit.name);
                 let mut spec = serde_json::to_value(&unit.spec.launch)
                     .map_err(|failure| error("internal", failure.to_string()))?;
                 spec["role"] = json!(unit.spec.role);
@@ -987,7 +987,14 @@ pub async fn dispatch(
                 )
             })
     } else {
-        target(service, text(invocation, "target"))?.into()
+        let requested = target(service, text(invocation, "target"))?;
+        snapshot(service)
+            .await?
+            .units
+            .into_iter()
+            .find(|unit| unit.closed.is_none() && (unit.id == requested || unit.name == requested))
+            .map(|unit| unit.name)
+            .ok_or_else(|| error("unit_not_found", "unit was not found"))?
     };
     if !units::valid_name(&name) {
         return Err(error("invalid_value", "invalid unit name"));

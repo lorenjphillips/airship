@@ -368,6 +368,18 @@ fn begin(connection: &mut Connection, request: Begin, now: u64) -> Result<Reply>
             .drain(..)
             .find(|unit| unit.name == request.name && unit.closed.is_none())
             .ok_or(Error::NotFound)?;
+        if let Some(target) = request
+            .payload
+            .pointer("/arguments/target")
+            .and_then(Value::as_str)
+        {
+            let target = target
+                .strip_prefix(&format!("{}:", unit.host))
+                .unwrap_or(target);
+            if target != unit.id && target != unit.name {
+                return Err(Error::RevisionChanged);
+            }
+        }
         if !matches!(unit.phase.as_str(), "live" | "stopped") {
             return Err(Error::RevisionChanged);
         }

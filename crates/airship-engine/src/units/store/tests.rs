@@ -896,3 +896,27 @@ fn stopped_import_preserves_history_session_and_has_no_jobs() -> Result<()> {
     assert!(saved.launches[0].client.is_none());
     Ok(())
 }
+
+#[test]
+fn immutable_target_is_checked_inside_acceptance() -> Result<()> {
+    let mut connection = database()?;
+    let unit = live(&mut connection, "targeted")?;
+    let mut request = begin_request("targeted")?;
+    request.command = "stop".into();
+    request.payload = serde_json::json!({"arguments":{"target":"u-obsolete"}});
+    assert!(matches!(
+        apply(
+            &mut connection,
+            Request::Begin(Box::new(request.clone())),
+            1002
+        ),
+        Err(Error::RevisionChanged)
+    ));
+    assert_eq!(snapshot(&connection)?.units[0].phase, "live");
+    request.payload = serde_json::json!({"arguments":{"target":unit.id}});
+    assert!(matches!(
+        apply(&mut connection, Request::Begin(Box::new(request)), 1002),
+        Ok(Reply::Accepted { .. })
+    ));
+    Ok(())
+}
