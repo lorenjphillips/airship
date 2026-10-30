@@ -1101,7 +1101,6 @@ impl Database {
                 },
             )?;
         }
-        paths.prepare_database()?;
         let uninstall_pending = crate::install::uninstall::pending(paths.home())?;
         if !uninstall_pending {
             crate::config::write::recover(&mut connection, &paths, &owner, clock.now())?;

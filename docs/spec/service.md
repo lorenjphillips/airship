@@ -432,6 +432,9 @@ sessions and delivery consumers. Metadata has exactly one row keyed by `singleto
 Read-only admission and dry runs preserve database and WAL bytes, tracked files and permissions.
 SQLite may refresh the existing `-shm` WAL-index cache while opening a read-only connection;
 that coordination cache is not authoritative state.
+Prepare database and sidecar permissions before opening SQLite. Never reopen and close a raw
+descriptor for these files while SQLite connections are live, because closing it can release
+the process's SQLite record locks. New WAL and shared-memory files inherit the private database mode.
 
 Framework jobs persist intent, native root, scope, policy revision, deadline and terminal phase.
 Before writer startup, identity reads hold a shared home-directory lock when no writer owns

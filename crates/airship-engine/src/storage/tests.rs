@@ -259,6 +259,8 @@ fn sqlite_identity_pragmas_and_private_modes() -> TestResult {
     }
     for path in [
         fixture.paths.database(),
+        fixture.paths.wal(),
+        fixture.paths.home().join("state/control.sqlite3-shm"),
         fixture.paths.home().join("run/owner.lock"),
     ] {
         assert_eq!(std::fs::metadata(path)?.permissions().mode() & 0o777, 0o600);
