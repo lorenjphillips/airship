@@ -199,6 +199,14 @@ class TestFreeze(WorkspaceFixture):
         self.assertEqual(classified["hard_wait"], ["git push origin main"])
         self.assertEqual([p["pid"] for p in classified["irreversible"]], [810006])
 
+    def test_transcript_readers_are_not_holders(self):
+        from airship.runtimes import base
+        self.fake.add(810007, 1, "airship transcript worker --follow", uid=os.getuid(), reads=["/w/session.jsonl"])
+        self.fake.add(810008, 1, "other-writer", uid=os.getuid(), files=["/w/session.jsonl"])
+        with self.fake.installed():
+            self.assertEqual(base._holders(["/w/session.jsonl"]), [810008])
+            self.assertEqual(sorted(base._holders(["/w/session.jsonl"], writable=False)), [810007, 810008])
+
     def test_declared_pid_regex_command_and_untrusted_skip(self):
         pidfile = self.write("lock.pid", "810002")
         decls = [{"label": "lock", "pidfile": str(pidfile), "status": "wait"},

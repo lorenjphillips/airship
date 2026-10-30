@@ -142,6 +142,19 @@ class TestDecisionsAndHooks(InboxCase):
             self.assertIsNone(hooks.handle("fake", "SessionEnd", {"session_id": "sid"}))
         self.assertEqual(state.get(self.u.name), before)
 
+    def test_turn_state_stays_current_under_a_source_lease(self):
+        state.update(self.u.name, state="idle")
+        state.lease(self.u.name, "mv-hooks", "source", "quiesce")
+        with mock.patch.dict(os.environ, {"AIRSHIP_UNIT": self.u.name}):
+            self.assertIsNone(hooks.handle("fake", "UserPromptSubmit", {"session_id": "sid", "prompt": "go"}))
+            self.assertEqual(state.get(self.u.name)["state"], "working")
+            self.assertIsNone(hooks.handle("fake", "Stop", {"session_id": "sid"}))
+            self.assertEqual(state.get(self.u.name)["state"], "idle")
+            self.assertIsNotNone(state.get(self.u.name)["idle_since"])
+            hooks.handle("fake", "SessionEnd", {"session_id": "sid"})
+            hooks.handle("fake", "Stop", {"session_id": "sid"})
+        self.assertEqual(state.get(self.u.name)["state"], "frozen")
+
     def test_wrong_session_end_cannot_replace_starting_identity(self):
         state.update(self.u.name, state="starting")
         with mock.patch.dict(os.environ, {"AIRSHIP_UNIT": self.u.name}):

@@ -608,6 +608,7 @@ Failures before the stop keep the original source process and state. Failures af
 | Tick restart, nudges, framework tick checks | Skipped ("moving (mv-…)"). After a reboot, a leased orchestrator is not restarted. |
 | Clear watcher | Re-checks under the lock right before `/clear`. If leased, it clears `phase` and exits. |
 | Stop hook (context-limit block) | Does not block for a handoff. |
+| UserPromptSubmit / Stop | Recorded as `state=working` / `state=idle` on either side, so `--when idle` sees the turn end. Nothing else is triggered. |
 | SessionEnd / Stop fired by the freeze kill | Recorded as `state=frozen`. Nothing is triggered. |
 | D before `committed` | The tick doesn't restart or nudge it. SessionStart injects no handoff, because the prompt arrives in `go`. |
 

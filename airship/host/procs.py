@@ -154,16 +154,20 @@ def _pid_list(pids: list[int]) -> list[int]:
     return sorted({int(p) for p in pids if int(p) > 0})
 
 
-def _lsof(args: list[str], pids: list[int]) -> dict[int, list[str]]:
-    """`lsof -F pn` output grouped by pid (n lines only)."""
-    p = util.run(["lsof", "-w", "-nP", *args, "-a", "-p", ",".join(map(str, pids)), "-Fpn"], timeout=30)
+def _lsof(args: list[str], pids: list[int], writable: bool = False) -> dict[int, list[str]]:
+    """`lsof -F pn` output grouped by pid (n lines only); `writable` keeps files open for writing."""
+    p = util.run(["lsof", "-w", "-nP", *args, "-a", "-p", ",".join(map(str, pids)), "-Fpan" if writable else "-Fpn"], timeout=30)
     res: dict[int, list[str]] = {}
-    pid = None
+    pid, mode = None, ""
     for line in p.out.splitlines():
         if line.startswith("p") and line[1:].isdigit():
-            pid = int(line[1:])
+            pid, mode = int(line[1:]), ""
+        elif line.startswith("a"):
+            mode = line[1:].strip()
         elif line.startswith("n") and pid is not None:
-            res.setdefault(pid, []).append(line[1:])
+            if not writable or mode in ("w", "u"):
+                res.setdefault(pid, []).append(line[1:])
+            mode = ""
     return res
 
 
@@ -183,7 +187,7 @@ def proc_cwds(pids: list[int]) -> dict[int, str]:
     return {pid: names[0] for pid, names in _lsof(["-d", "cwd"], pids).items() if names}
 
 
-def _fd_links(pid: int) -> list[str]:
+def _fd_links(pid: int, writable: bool = False) -> list[str]:
     d = os.path.join(PROC, str(pid), "fd")
     try:
         fds = os.listdir(d)
@@ -192,21 +196,29 @@ def _fd_links(pid: int) -> list[str]:
     out = []
     for fd in fds:
         try:
+            if writable and not _fd_writable(pid, fd):
+                continue
             out.append(os.readlink(os.path.join(d, fd)))
         except OSError:
             pass
     return out
 
 
-def open_files(pids: list[int], match: str | None = None) -> dict[int, list[str]]:
-    """Open file paths per pid, optionally filtered by substring."""
+def _fd_writable(pid: int, fd: str) -> bool:
+    with open(os.path.join(PROC, str(pid), "fdinfo", fd)) as fh:
+        flags = next((line.split()[1] for line in fh if line.startswith("flags:")), "0")
+    return bool(int(flags, 8) & os.O_ACCMODE)
+
+
+def open_files(pids: list[int], match: str | None = None, writable: bool = False) -> dict[int, list[str]]:
+    """Open file paths per pid, optionally filtered by substring or to files open for writing."""
     pids = _pid_list(pids)
     if not pids:
         return {}
     if _linux():
-        raw = {pid: _fd_links(pid) for pid in pids}
+        raw = {pid: _fd_links(pid, writable) for pid in pids}
     else:
-        raw = _lsof(["-d", "^cwd,^txt,^rtd"], pids)
+        raw = _lsof(["-d", "^cwd,^txt,^rtd"], pids, writable)
     out = {}
     for pid, names in raw.items():
         files = sorted({n.removesuffix(" (deleted)") for n in names if n.startswith("/")

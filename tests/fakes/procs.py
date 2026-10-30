@@ -13,11 +13,12 @@ class FakeProcs:
         self.cwds: dict[int, str] = {}
         self.files: dict[int, list[str]] = {}
         self.ports: dict[int, list[int]] = {}
+        self.reads: dict[int, list[str]] = {}
         self.killed: list[int] = []
         self.unkillable: set[int] = set()
 
     def add(self, pid: int, ppid: int, args: list[str] | str, *, cwd: str | None = None,
-            files: list[str] = (), ports: list[int] = (), uid: int = 501) -> dict:
+            files: list[str] = (), reads: list[str] = (), ports: list[int] = (), uid: int = 501) -> dict:
         argv = args.split() if isinstance(args, str) else list(args)
         row = {"pid": pid, "ppid": ppid, "pgid": pid, "uid": uid, "args": " ".join(argv),
                "argv": argv, "comm": argv[0].rsplit("/", 1)[-1] if argv else "", "start": 0}
@@ -26,6 +27,8 @@ class FakeProcs:
             self.cwds[pid] = cwd
         if files:
             self.files[pid] = list(files)
+        if reads:
+            self.reads[pid] = list(reads)
         if ports:
             self.ports[pid] = list(ports)
         return row
@@ -62,10 +65,10 @@ class FakeProcs:
     def proc_cwds(self, pids: list[int]) -> dict[int, str]:
         return {p: self.cwds[p] for p in pids if p in self.cwds}
 
-    def open_files(self, pids: list[int], match: str | None = None) -> dict[int, list[str]]:
+    def open_files(self, pids: list[int], match: str | None = None, writable: bool = False) -> dict[int, list[str]]:
         out = {}
         for p in pids:
-            fs = [f for f in self.files.get(p, []) if match is None or match in f]
+            fs = [f for f in self.files.get(p, []) + ([] if writable else self.reads.get(p, [])) if match is None or match in f]
             if fs:
                 out[p] = fs
         return out

@@ -412,12 +412,13 @@ def _interrupt(rt, server, pane):
         raise errors.not_ready("runtime is still busy after interrupt", "busy")
 
 
-def _holders(files):
+def _holders(files, writable=True):
+    # A reader (a transcript follower, an editor, tail -f) never drives a session; only writers count.
     if not files:
         return []
     pids = [p["pid"] for p in procs.proc_table()]
     wanted = {os.path.realpath(f) for f in files}
-    return [pid for pid, names in procs.open_files(pids).items()
+    return [pid for pid, names in procs.open_files(pids, writable=writable).items()
             if any(os.path.realpath(n) in wanted for n in names)]
 
 
