@@ -619,8 +619,11 @@ dependencies = [
 name = "xtask"
 version = "1.0.0"
 dependencies = [
+ "airship-protocol",
  "libproc",
  "nix",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
