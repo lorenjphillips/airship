@@ -82,7 +82,7 @@ pub(crate) fn apply(
             content,
             dry_run,
         } => {
-            if !["claude", "codex"].contains(&target.as_str())
+            if !crate::config::valid_id(&target)
                 || !root.is_absolute()
                 || content.len() > 1024 * 1024
             {
@@ -99,8 +99,8 @@ pub(crate) fn apply(
                 &authorization.principal_key,
                 now,
                 dry_run,
-            )?;
-            Ok(json!({"target":target,"files":[path],"dry_run":dry_run}))
+            )
+            .map(|()| json!({"target":target,"files":[path],"dry_run":dry_run}))
         }
     };
     match result {

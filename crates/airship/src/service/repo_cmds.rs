@@ -30,12 +30,7 @@ pub(super) async fn dispatch(
         } else {
             match repos::inspect(&units::executable("git"), &directory).await {
                 Ok((root, _)) => (root, None),
-                Err(_) => (
-                    directory
-                        .canonicalize()
-                        .map_err(|failure| error("invalid_value", failure.to_string()))?,
-                    None,
-                ),
+                Err(_) => (revoke_path(&directory)?, None),
             }
         };
         Request::Change {
@@ -59,5 +54,60 @@ pub(super) async fn dispatch(
     {
         DbReply::Repos(data) => Ok((data, None)),
         _ => Err(error("internal", "unexpected repository reply")),
+    }
+}
+
+fn revoke_path(directory: &Path) -> Result<PathBuf, ErrorRecord> {
+    let mut normalized = PathBuf::new();
+    for component in directory.components() {
+        match component {
+            std::path::Component::ParentDir => {
+                normalized.pop();
+            }
+            std::path::Component::CurDir => {}
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    let mut ancestor = normalized.as_path();
+    let mut missing = Vec::new();
+    loop {
+        match ancestor.canonicalize() {
+            Ok(mut root) => {
+                for name in missing.into_iter().rev() {
+                    root.push(name);
+                }
+                return Ok(root);
+            }
+            Err(failure) if failure.kind() == io::ErrorKind::NotFound => {
+                missing.push(
+                    ancestor
+                        .file_name()
+                        .ok_or_else(|| error("invalid_value", "invalid repository directory"))?
+                        .to_owned(),
+                );
+                ancestor = ancestor
+                    .parent()
+                    .ok_or_else(|| error("invalid_value", "invalid repository directory"))?;
+            }
+            Err(failure) => return Err(error("invalid_value", failure.to_string())),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn revoke_accepts_a_deleted_checkout_under_an_existing_parent()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let parent = std::env::temp_dir().canonicalize()?;
+        let missing = parent
+            .join(format!("airship-missing-checkout-{}", std::process::id()))
+            .join("repo");
+        assert_eq!(
+            revoke_path(&missing).map_err(|failure| failure.message)?,
+            missing
+        );
+        Ok(())
     }
 }
