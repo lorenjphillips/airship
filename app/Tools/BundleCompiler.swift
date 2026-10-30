@@ -22,7 +22,7 @@ struct BundleCompiler {
     static func inputs(_ arguments: [String], visited: Set<String> = []) throws -> [URL] {
         var sources: [URL] = []
         for argument in arguments {
-            if argument.hasPrefix("@") {
+            if argument.hasPrefix("@"), FileManager.default.fileExists(atPath: String(argument.dropFirst())) {
                 let response = URL(fileURLWithPath: String(argument.dropFirst())).standardizedFileURL
                 guard !visited.contains(response.path) else { throw CocoaError(.fileReadCorruptFile) }
                 let contents = try String(contentsOf: response, encoding: .utf8)
