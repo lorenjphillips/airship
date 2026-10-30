@@ -8,9 +8,11 @@ if [ -f {mode_file} ]; then
  birth=0
  mirror=0
  name=''
+ socket=''
  prior=''
  for argument do
   [ "$prior" = '-s' ] && name=$argument
+  [ "$prior" = '-S' ] && socket=$argument
   [ "$argument" = new-session ] && birth=1
   [ "$argument" = '@airship_launch' ] && mirror=1
   prior=$argument
@@ -29,7 +31,7 @@ if [ -f {mode_file} ]; then
  fi
  if [ "$birth" = 1 ] && {{ [ "$mode" = birth ] || [ "$mode" = missing-stamp ]; }}; then
   {tmux} -N "$@" || exit $?
-  if [ "$mode" = missing-stamp ]; then {tmux} -N -S "$AIRSHIP_TMUX_SOCKET" set-environment -u -t "=$name" AIRSHIP_LAUNCH || exit $?; fi
+  if [ "$mode" = missing-stamp ]; then {tmux} -N -S "$socket" set-environment -u -t "=$name" AIRSHIP_LAUNCH || exit $?; fi
   pause
   exit 0
  fi

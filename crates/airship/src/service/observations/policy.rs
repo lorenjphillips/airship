@@ -33,6 +33,7 @@ pub async fn queue(
         .as_ref()
         .ok_or_else(|| error("internal", "unit context unavailable"))?;
     let _guard = context.gate.lock().await;
+    let policy_revision = super::super::framework::policy(service).await?;
     let name = text(invocation, "target")
         .strip_prefix(&format!("{}:", service.host))
         .unwrap_or(text(invocation, "target"));
@@ -131,7 +132,9 @@ pub async fn queue(
         .map_err(|failure| error(failure.code(), failure.to_string()))?;
     let change = policy::Change {
         fence: projection.fence.clone(),
-        authorization: Authorization::for_caller(caller, false, None).map_err(storage_error)?,
+        authorization: Authorization::for_caller(caller, false, None)
+            .map_err(storage_error)?
+            .at_policy(policy_revision),
         generation: service.generation.clone(),
         key: key.clone(),
         spec,

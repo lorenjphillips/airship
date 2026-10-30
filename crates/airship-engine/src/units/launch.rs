@@ -698,7 +698,21 @@ impl Launcher {
         }
         let dead = match NativeProcessInspector.inspect(identity.pid) {
             Ok(current) => current.identity != identity,
-            Err(error) => error.kind() == io::ErrorKind::NotFound,
+            Err(error) => {
+                if error.kind() == io::ErrorKind::NotFound {
+                    true
+                } else {
+                    #[cfg(target_os = "macos")]
+                    {
+                        !libproc::processes::pids_by_type(libproc::processes::ProcFilter::All)?
+                            .contains(&identity.pid)
+                    }
+                    #[cfg(not(target_os = "macos"))]
+                    {
+                        false
+                    }
+                }
+            }
         };
         if !dead || !absent()? {
             return Ok(false);
