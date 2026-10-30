@@ -7,8 +7,8 @@ pub(super) fn prepare(root: &Path, home: &Path) -> io::Result<()> {
     document["roles"]["runner"] = json!({"kind":"lane","runtime":"none","run":"runner.sh"});
     document["roles"]["runnerpy"] = json!({"kind":"lane","runtime":"none","run":"runner.py"});
     document["roles"]["runnerexec"] = json!({"kind":"lane","runtime":"codex","run":"runner.sh","permissions":{"allow":{"access":"read","bash":[]}}});
-    document["roles"]["nativegate"] =
-        json!({"kind":"lane","runtime":"none","run":"native-gate.sh"});
+    document["roles"]["gate"] =
+        json!({"$merge":true,"resolve":null,"cwd":null,"weight":null,"permissions":{},"flags":[]});
     document["settings"]["gate.command"] = json!({"type":"string","default":r#"printf '%s\n' run >> "$AIRSHIP_UNIT_DIR/gate-runs"; while [ ! -f "$AIRSHIP_UNIT_DIR/release-gate" ]; do /bin/sleep 0.02; done"#});
     fs::write(manifest, document.to_string())?;
     fs::create_dir_all(root.join("bin"))?;
@@ -47,10 +47,6 @@ while [ "$n" -lt 3000 ]; do n=$((n+1)); /bin/sleep 0.02; done
 "#;
     fs::write(directory.join("runner.sh"), script)?;
     fs::write(
-        directory.join("native-gate.sh"),
-        "#!/bin/sh\nexec \"${AIRSHIP_BIN:?}\" --framework-builtin default.gate \"$@\"\n",
-    )?;
-    fs::write(
         directory.join("runner.py"),
         script.trim_start_matches("#!/bin/sh\n"),
     )?;
@@ -65,7 +61,7 @@ while [ "$n" -lt 3000 ]; do n=$((n+1)); /bin/sleep 0.02; done
             quote(&root.join("interpreter-route"))
         ),
     )?;
-    for name in ["runner.sh", "native-gate.sh", "interpreter"] {
+    for name in ["runner.sh", "interpreter"] {
         fs::set_permissions(directory.join(name), fs::Permissions::from_mode(0o700))?;
     }
     Ok(())
@@ -396,7 +392,7 @@ fn native_gate(
         airship,
         &[
             "lane",
-            "nativegate",
+            "gate",
             "--name",
             "native-fixture",
             "--cwd",

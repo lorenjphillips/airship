@@ -238,7 +238,6 @@ pub fn run_suite() -> io::Result<()> {
     runners::prepare(fixture.root(), &fixture.root().join("home/.airship"))?;
     for name in [
         "runner.sh",
-        "native-gate.sh",
         "interpreter",
         "probe.sh",
         "crash.sh",
@@ -470,7 +469,20 @@ pub(super) fn service(executable: &Path, root: &Path) -> io::Result<OwnedChild> 
             fs::read_to_string(root.join("service.stderr")).unwrap_or_default()
         ))
     })?;
-    wait(|| Ok(cli(executable, &["ls"]).ok().map(|_| ())))?;
+    let envelope = wait(|| {
+        Ok(cli_envelope(executable, &["ls"])
+            .ok()
+            .filter(|envelope| envelope["ok"] == true))
+    })?;
+    require(
+        envelope["warnings"].as_array().is_some_and(Vec::is_empty),
+        &format!("clean service startup emitted warnings: {envelope}"),
+    )?;
+    let log = fs::read_to_string(root.join("service.stderr"))?;
+    require(
+        !log.contains("framework_invalid") && !log.contains("invalid synchronized framework index"),
+        &format!("clean service startup rejected its framework: {log}"),
+    )?;
     Ok(child)
 }
 pub fn scenario(args: &[String]) -> io::Result<()> {
@@ -679,13 +691,16 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
         }
         Ok(None)
     })?;
-    wait(|| Ok(root.join("hook-responses.jsonl").exists().then_some(())))?;
-    let hook: Value = serde_json::from_str(
-        fs::read_to_string(root.join("hook-responses.jsonl"))?
-            .lines()
-            .next()
-            .ok_or_else(|| error("missing identity hook receipt"))?,
-    )?;
+    let hook: Value = wait(|| {
+        let text = match fs::read_to_string(root.join("hook-responses.jsonl")) {
+            Ok(text) => text,
+            Err(failure) if failure.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(failure) => return Err(failure),
+        };
+        text.split_once('\n')
+            .map(|(line, _)| serde_json::from_str(line).map_err(error))
+            .transpose()
+    })?;
     require(
         hook["response"]["data"]["caller"]["kind"] == "unit"
             && hook["response"]["data"]["caller"]["verified"] == true,

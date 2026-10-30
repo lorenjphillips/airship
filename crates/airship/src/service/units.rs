@@ -1484,7 +1484,8 @@ pub(super) async fn execute_job(service: &Service, operation: &str) -> Result<Va
                     &saved.launch,
                     &saved.spec,
                     &runtime,
-                    saved.spec.launch.resume_id.is_some(),
+                    (saved.command == "restart" && saved.spec.runner.is_some())
+                        || saved.spec.launch.resume_id.is_some(),
                 )
             })
             .await
