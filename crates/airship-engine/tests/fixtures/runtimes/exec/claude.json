@@ -1,0 +1,77 @@
+[
+  {
+    "id": "claude/exec/0",
+    "line": "{\"type\": \"system\", \"subtype\": \"init\", \"session_id\": \"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\"}",
+    "expected": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "kind": "session",
+      "text": "",
+      "tokens": null
+    }
+  },
+  {
+    "id": "claude/exec/1",
+    "line": "{\"type\": \"assistant\", \"session_id\": \"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\", \"message\": {\"content\": [{\"type\": \"text\", \"text\": \"Hello λ\"}]}}",
+    "expected": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "kind": "message",
+      "text": "Hello λ",
+      "tokens": null
+    }
+  },
+  {
+    "id": "claude/exec/2",
+    "line": "{\"type\": \"assistant\", \"message\": {\"content\": [{\"type\": \"tool_use\", \"name\": \"Read\"}]}}",
+    "expected": {
+      "session_id": null,
+      "kind": "tool",
+      "text": "",
+      "tokens": null
+    }
+  },
+  {
+    "id": "claude/exec/3",
+    "line": "{\"type\": \"result\", \"session_id\": \"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\", \"result\": \"Done\", \"is_error\": false}",
+    "expected": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "kind": "done",
+      "text": "Done",
+      "tokens": null
+    }
+  },
+  {
+    "id": "claude/exec/4",
+    "line": "{\"type\": \"result\", \"is_error\": true, \"result\": \"Synthetic failure\"}",
+    "expected": {
+      "session_id": null,
+      "kind": "error",
+      "text": "Synthetic failure",
+      "tokens": null
+    }
+  },
+  {
+    "id": "claude/exec/5",
+    "line": "{\"type\": \"unknown\"}",
+    "expected": null
+  },
+  {
+    "id": "claude/exec/invalid-0",
+    "line": "not-json",
+    "expected": null
+  },
+  {
+    "id": "claude/exec/invalid-1",
+    "line": "[]",
+    "expected": null
+  },
+  {
+    "id": "claude/exec/invalid-2",
+    "line": "{}",
+    "expected": null
+  },
+  {
+    "id": "claude/exec/invalid-3",
+    "line": "{\"type\":",
+    "expected": null
+  }
+]

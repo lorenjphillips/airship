@@ -1,0 +1,18 @@
+{"timestamp": "2000-01-01T00:00:00Z", "type": "session_meta", "payload": {"id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", "cwd": "/fixture/workspace", "source": "cli"}}
+{"timestamp": "2000-01-01T00:00:00Z", "type": "turn_context", "payload": {"model": "fixture-model"}}
+{"timestamp": "2000-01-01T00:00:00Z", "type": "event_msg", "payload": {"type": "task_started"}}
+{"timestamp": "2000-01-01T00:00:00Z", "type": "event_msg", "payload": {"type": "agent_message", "message": "Mirror ignored"}}
+{"timestamp": "2000-01-01T00:00:00Z", "type": "response_item", "payload": {"type": "message", "id": "user", "role": "user", "content": [{"type": "input_text", "text": "Read example λ 🛠"}]}}
+{"timestamp": "2000-01-01T00:00:00Z", "type": "response_item", "payload": {"type": "reasoning", "id": "thinking", "summary": [{"text": "Check the example."}]}}
+{"timestamp": "2000-01-01T00:00:00Z", "type": "response_item", "payload": {"type": "function_call", "call_id": "call-shell", "name": "exec_command", "arguments": "{\"cmd\":\"printf café\"}"}}
+{"timestamp": "2000-01-01T00:00:00Z", "type": "response_item", "payload": {"type": "function_call_output", "call_id": "call-shell", "output": "{\"output\":\"café λ\",\"exit_code\":0}"}}
+{"timestamp": "2000-01-01T00:00:00Z", "type": "response_item", "payload": {"type": "custom_tool_call", "call_id": "call-edit", "name": "apply_patch", "input": "*** Begin Patch\n*** Update File: example.txt\n@@\n-hello\n+hello λ\n*** End Patch"}}
+{"timestamp": "2000-01-01T00:00:00Z", "type": "response_item", "payload": {"type": "custom_tool_call_output", "call_id": "call-edit", "output": "Error: synthetic failure", "status": "failed"}}
+{"timestamp": "2000-01-01T00:00:00Z", "type": "event_msg", "payload": {"type": "token_count", "info": {"last_token_usage": {"input_tokens": 21}}}}
+{"timestamp": "2000-01-01T00:00:00Z", "type": "response_item", "payload": {"type": "message", "id": "answer", "role": "assistant", "content": [{"type": "output_text", "text": "Finished λ. Continue?"}]}}
+{"timestamp": "2000-01-01T00:00:00Z", "type": "event_msg", "payload": {"type": "task_complete", "last_agent_message": "Finished λ. Continue?"}}
+{"timestamp": "2000-01-01T00:00:00Z", "type": "event_msg", "payload": {"type": "turn_aborted"}}
+{"timestamp": "2000-01-01T00:00:00Z", "type": "compacted", "payload": {"message": "Synthetic summary"}}
+{"timestamp": "2000-01-01T00:00:00Z", "type": "future_record", "payload": {"type": "future_item"}}
+not-json
+[]

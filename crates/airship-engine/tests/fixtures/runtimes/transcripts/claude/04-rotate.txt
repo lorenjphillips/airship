@@ -1,0 +1,12 @@
+{"timestamp": "2000-01-01T00:00:00Z", "type": "system", "uuid": "start", "subtype": "session_start"}
+{"timestamp": "2000-01-01T00:00:00Z", "type": "user", "uuid": "user", "message": {"content": "Read example λ 🛠"}}
+{"timestamp": "2000-01-01T00:00:00Z", "type": "assistant", "uuid": "answer", "message": {"model": "fixture-model", "usage": {"input_tokens": 11, "cache_read_input_tokens": 7, "cache_creation_input_tokens": 3}, "content": [{"type": "thinking", "thinking": "Check the example."}, {"type": "redacted_thinking"}, {"type": "text", "text": "Inspecting café."}, {"type": "tool_use", "id": "call-read", "name": "Read", "input": {"file_path": "example.txt"}}]}}
+{"timestamp": "2000-01-01T00:00:00Z", "type": "user", "uuid": "result", "message": {"content": [{"type": "tool_result", "tool_use_id": "call-read", "content": "hello λ"}]}}
+{"timestamp": "2000-01-01T00:00:00Z", "type": "assistant", "uuid": "edit", "message": {"content": [{"type": "tool_use", "id": "call-edit", "name": "Edit", "input": {"file_path": "example.txt", "old_string": "hello", "new_string": "hello λ"}}]}}
+{"timestamp": "2000-01-01T00:00:00Z", "type": "user", "uuid": "edit-result", "toolUseResult": {"exitCode": 2}, "message": {"content": [{"type": "tool_result", "tool_use_id": "call-edit", "content": "Synthetic failure", "is_error": true}]}}
+{"timestamp": "2000-01-01T00:00:00Z", "type": "assistant", "uuid": "sidechain", "isSidechain": true, "message": {"content": "Ignored child response"}}
+{"timestamp": "2000-01-01T00:00:00Z", "type": "system", "uuid": "compact", "subtype": "compact_boundary"}
+{"timestamp": "2000-01-01T00:00:00Z", "type": "future", "message": {}}
+{"timestamp": "2000-01-01T00:00:00Z", "type": "assistant", "uuid": "finish", "message": {"model": "fixture-model", "content": "Finished λ. Continue?"}}
+not-json
+[]

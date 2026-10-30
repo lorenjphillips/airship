@@ -1,0 +1,360 @@
+[
+  {
+    "id": "claude/statusline/matching",
+    "stdin_json": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "model": {
+        "id": "fixture-model"
+      },
+      "context_window": {
+        "context_window_size": 200000
+      },
+      "subscription_type": "fixture-plan",
+      "rate_limits": {
+        "five_hour": {
+          "used_percentage": 25,
+          "resets_at": "2000-01-02T00:00:00Z"
+        },
+        "seven_day": {
+          "used_percentage": 40,
+          "resets_at": "2000-01-08T00:00:00Z"
+        }
+      }
+    },
+    "state": {
+      "runtime": "claude",
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "launch_id": "launch-fixture"
+    },
+    "launch_id": "launch-fixture",
+    "command": null,
+    "injected_command_response": {
+      "code": 0,
+      "out": "fixture status λ",
+      "err": ""
+    },
+    "expected": {
+      "state": {
+        "runtime": "claude",
+        "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+        "launch_id": "launch-fixture",
+        "usage_snapshot": {
+          "plan": "fixture-plan",
+          "observed_at": 1792000000,
+          "windows": [
+            {
+              "id": "five_hour",
+              "used_percent": 25,
+              "window_minutes": 300,
+              "resets_at": 946771200.0,
+              "observed_at": 1792000000
+            },
+            {
+              "id": "seven_day",
+              "used_percent": 40,
+              "window_minutes": 10080,
+              "resets_at": 947289600.0,
+              "observed_at": 1792000000
+            }
+          ]
+        },
+        "context_snapshot": {
+          "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "window": 200000,
+          "model": "fixture-model",
+          "observed_at": 1792000000
+        }
+      },
+      "response": {
+        "code": 0,
+        "out": "",
+        "err": ""
+      },
+      "command_calls": []
+    }
+  },
+  {
+    "id": "claude/statusline/chained",
+    "stdin_json": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "model": {
+        "id": "fixture-model"
+      },
+      "context_window": {
+        "context_window_size": 200000
+      },
+      "subscription_type": "fixture-plan",
+      "rate_limits": {
+        "five_hour": {
+          "used_percentage": 25,
+          "resets_at": "2000-01-02T00:00:00Z"
+        },
+        "seven_day": {
+          "used_percentage": 40,
+          "resets_at": "2000-01-08T00:00:00Z"
+        }
+      }
+    },
+    "state": {
+      "runtime": "claude",
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "launch_id": "launch-fixture"
+    },
+    "launch_id": "launch-fixture",
+    "command": "fixture-statusline --plain",
+    "injected_command_response": {
+      "code": 0,
+      "out": "fixture status λ",
+      "err": ""
+    },
+    "expected": {
+      "state": {
+        "runtime": "claude",
+        "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+        "launch_id": "launch-fixture",
+        "usage_snapshot": {
+          "plan": "fixture-plan",
+          "observed_at": 1792000000,
+          "windows": [
+            {
+              "id": "five_hour",
+              "used_percent": 25,
+              "window_minutes": 300,
+              "resets_at": 946771200.0,
+              "observed_at": 1792000000
+            },
+            {
+              "id": "seven_day",
+              "used_percent": 40,
+              "window_minutes": 10080,
+              "resets_at": 947289600.0,
+              "observed_at": 1792000000
+            }
+          ]
+        },
+        "context_snapshot": {
+          "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "window": 200000,
+          "model": "fixture-model",
+          "observed_at": 1792000000
+        }
+      },
+      "response": {
+        "code": 0,
+        "out": "fixture status λ",
+        "err": ""
+      },
+      "command_calls": [
+        {
+          "argv": [
+            "/bin/sh",
+            "-c",
+            "fixture-statusline --plain"
+          ],
+          "input_utf8": "{\"session_id\": \"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\", \"model\": {\"id\": \"fixture-model\"}, \"context_window\": {\"context_window_size\": 200000}, \"subscription_type\": \"fixture-plan\", \"rate_limits\": {\"five_hour\": {\"used_percentage\": 25, \"resets_at\": \"2000-01-02T00:00:00Z\"}, \"seven_day\": {\"used_percentage\": 40, \"resets_at\": \"2000-01-08T00:00:00Z\"}}}",
+          "timeout": null
+        }
+      ]
+    }
+  },
+  {
+    "id": "claude/statusline/wrong-session",
+    "stdin_json": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "model": {
+        "id": "fixture-model"
+      },
+      "context_window": {
+        "context_window_size": 200000
+      },
+      "subscription_type": "fixture-plan",
+      "rate_limits": {
+        "five_hour": {
+          "used_percentage": 25,
+          "resets_at": "2000-01-02T00:00:00Z"
+        },
+        "seven_day": {
+          "used_percentage": 40,
+          "resets_at": "2000-01-08T00:00:00Z"
+        }
+      }
+    },
+    "state": {
+      "runtime": "claude",
+      "session_id": "other-session",
+      "launch_id": "launch-fixture"
+    },
+    "launch_id": "launch-fixture",
+    "command": null,
+    "injected_command_response": {
+      "code": 0,
+      "out": "fixture status λ",
+      "err": ""
+    },
+    "expected": {
+      "state": {
+        "runtime": "claude",
+        "session_id": "other-session",
+        "launch_id": "launch-fixture"
+      },
+      "response": {
+        "code": 0,
+        "out": "",
+        "err": ""
+      },
+      "command_calls": []
+    }
+  },
+  {
+    "id": "claude/statusline/wrong-launch",
+    "stdin_json": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "model": {
+        "id": "fixture-model"
+      },
+      "context_window": {
+        "context_window_size": 200000
+      },
+      "subscription_type": "fixture-plan",
+      "rate_limits": {
+        "five_hour": {
+          "used_percentage": 25,
+          "resets_at": "2000-01-02T00:00:00Z"
+        },
+        "seven_day": {
+          "used_percentage": 40,
+          "resets_at": "2000-01-08T00:00:00Z"
+        }
+      }
+    },
+    "state": {
+      "runtime": "claude",
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "launch_id": "launch-fixture"
+    },
+    "launch_id": "other-launch",
+    "command": null,
+    "injected_command_response": {
+      "code": 0,
+      "out": "fixture status λ",
+      "err": ""
+    },
+    "expected": {
+      "state": {
+        "runtime": "claude",
+        "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+        "launch_id": "launch-fixture"
+      },
+      "response": {
+        "code": 0,
+        "out": "",
+        "err": ""
+      },
+      "command_calls": []
+    }
+  },
+  {
+    "id": "claude/statusline/moving",
+    "stdin_json": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "model": {
+        "id": "fixture-model"
+      },
+      "context_window": {
+        "context_window_size": 200000
+      },
+      "subscription_type": "fixture-plan",
+      "rate_limits": {
+        "five_hour": {
+          "used_percentage": 25,
+          "resets_at": "2000-01-02T00:00:00Z"
+        },
+        "seven_day": {
+          "used_percentage": 40,
+          "resets_at": "2000-01-08T00:00:00Z"
+        }
+      }
+    },
+    "state": {
+      "runtime": "claude",
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "launch_id": "launch-fixture",
+      "move": {
+        "phase": "prepare"
+      }
+    },
+    "launch_id": "launch-fixture",
+    "command": null,
+    "injected_command_response": {
+      "code": 0,
+      "out": "fixture status λ",
+      "err": ""
+    },
+    "expected": {
+      "state": {
+        "runtime": "claude",
+        "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+        "launch_id": "launch-fixture",
+        "move": {
+          "phase": "prepare"
+        }
+      },
+      "response": {
+        "code": 0,
+        "out": "",
+        "err": ""
+      },
+      "command_calls": []
+    }
+  },
+  {
+    "id": "claude/statusline/in-place",
+    "stdin_json": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "model": {
+        "id": "fixture-model"
+      },
+      "context_window": {
+        "context_window_size": 200000
+      },
+      "subscription_type": "fixture-plan",
+      "rate_limits": {
+        "five_hour": {
+          "used_percentage": 25,
+          "resets_at": "2000-01-02T00:00:00Z"
+        },
+        "seven_day": {
+          "used_percentage": 40,
+          "resets_at": "2000-01-08T00:00:00Z"
+        }
+      }
+    },
+    "state": {
+      "runtime": "claude",
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "launch_id": "launch-fixture",
+      "in_place": true
+    },
+    "launch_id": "launch-fixture",
+    "command": null,
+    "injected_command_response": {
+      "code": 0,
+      "out": "fixture status λ",
+      "err": ""
+    },
+    "expected": {
+      "state": {
+        "runtime": "claude",
+        "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+        "launch_id": "launch-fixture",
+        "in_place": true
+      },
+      "response": {
+        "code": 0,
+        "out": "",
+        "err": ""
+      },
+      "command_calls": []
+    }
+  }
+]

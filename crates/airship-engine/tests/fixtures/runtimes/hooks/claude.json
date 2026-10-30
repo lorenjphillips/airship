@@ -1,0 +1,1430 @@
+[
+  {
+    "id": "claude/hook/SessionStart/empty",
+    "native_event": "SessionStart",
+    "stdin_json": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "transcript_path": "/fixture/missing.jsonl"
+    },
+    "result": null,
+    "expected": {
+      "normalized": [
+        "session_start",
+        {
+          "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "transcript_path": "/fixture/missing.jsonl",
+          "transcript": "/fixture/missing.jsonl",
+          "last_message": "",
+          "notify_type": "",
+          "last_error": ""
+        }
+      ],
+      "response": null
+    }
+  },
+  {
+    "id": "claude/hook/SessionStart/context",
+    "native_event": "SessionStart",
+    "stdin_json": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "transcript_path": "/fixture/missing.jsonl",
+      "last_assistant_message": "Finished λ",
+      "notification_type": "permission_prompt",
+      "error": "synthetic failure"
+    },
+    "result": {
+      "additionalContext": "Synthetic context λ"
+    },
+    "expected": {
+      "normalized": [
+        "session_start",
+        {
+          "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "transcript_path": "/fixture/missing.jsonl",
+          "last_assistant_message": "Finished λ",
+          "notification_type": "permission_prompt",
+          "error": "synthetic failure",
+          "transcript": "/fixture/missing.jsonl",
+          "last_message": "Finished λ",
+          "notify_type": "permission_prompt",
+          "last_error": "synthetic failure"
+        }
+      ],
+      "response": {
+        "hookSpecificOutput": {
+          "hookEventName": "SessionStart",
+          "additionalContext": "Synthetic context λ"
+        }
+      }
+    }
+  },
+  {
+    "id": "claude/hook/SessionStart/block",
+    "native_event": "SessionStart",
+    "stdin_json": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "transcript_path": "/fixture/missing.jsonl",
+      "message": "synthetic message",
+      "notification_type": "idle_prompt"
+    },
+    "result": {
+      "decision": "block",
+      "reason": "Synthetic continuation required."
+    },
+    "expected": {
+      "normalized": [
+        "session_start",
+        {
+          "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "transcript_path": "/fixture/missing.jsonl",
+          "message": "synthetic message",
+          "notification_type": "idle_prompt",
+          "transcript": "/fixture/missing.jsonl",
+          "last_message": "",
+          "notify_type": "idle_prompt",
+          "last_error": "synthetic message"
+        }
+      ],
+      "response": null
+    }
+  },
+  {
+    "id": "claude/hook/SessionStart/legacy",
+    "native_event": "SessionStart",
+    "stdin_json": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "transcript_path": "/fixture/missing.jsonl",
+      "last_assistant_message": "",
+      "notification_type": "auth_success"
+    },
+    "result": {
+      "context": "Legacy context",
+      "block": true,
+      "reason": "Continue."
+    },
+    "expected": {
+      "normalized": [
+        "session_start",
+        {
+          "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "transcript_path": "/fixture/missing.jsonl",
+          "last_assistant_message": "",
+          "notification_type": "auth_success",
+          "transcript": "/fixture/missing.jsonl",
+          "last_message": "",
+          "notify_type": "auth_success",
+          "last_error": ""
+        }
+      ],
+      "response": {
+        "hookSpecificOutput": {
+          "hookEventName": "SessionStart",
+          "additionalContext": "Legacy context"
+        }
+      }
+    }
+  },
+  {
+    "id": "claude/hook/UserPromptSubmit/empty",
+    "native_event": "UserPromptSubmit",
+    "stdin_json": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "transcript_path": "/fixture/missing.jsonl"
+    },
+    "result": null,
+    "expected": {
+      "normalized": [
+        "prompt_submit",
+        {
+          "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "transcript_path": "/fixture/missing.jsonl",
+          "transcript": "/fixture/missing.jsonl",
+          "last_message": "",
+          "notify_type": "",
+          "last_error": ""
+        }
+      ],
+      "response": null
+    }
+  },
+  {
+    "id": "claude/hook/UserPromptSubmit/context",
+    "native_event": "UserPromptSubmit",
+    "stdin_json": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "transcript_path": "/fixture/missing.jsonl",
+      "last_assistant_message": "Finished λ",
+      "notification_type": "permission_prompt",
+      "error": "synthetic failure"
+    },
+    "result": {
+      "additionalContext": "Synthetic context λ"
+    },
+    "expected": {
+      "normalized": [
+        "prompt_submit",
+        {
+          "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "transcript_path": "/fixture/missing.jsonl",
+          "last_assistant_message": "Finished λ",
+          "notification_type": "permission_prompt",
+          "error": "synthetic failure",
+          "transcript": "/fixture/missing.jsonl",
+          "last_message": "Finished λ",
+          "notify_type": "permission_prompt",
+          "last_error": "synthetic failure"
+        }
+      ],
+      "response": null
+    }
+  },
+  {
+    "id": "claude/hook/UserPromptSubmit/block",
+    "native_event": "UserPromptSubmit",
+    "stdin_json": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "transcript_path": "/fixture/missing.jsonl",
+      "message": "synthetic message",
+      "notification_type": "idle_prompt"
+    },
+    "result": {
+      "decision": "block",
+      "reason": "Synthetic continuation required."
+    },
+    "expected": {
+      "normalized": [
+        "prompt_submit",
+        {
+          "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "transcript_path": "/fixture/missing.jsonl",
+          "message": "synthetic message",
+          "notification_type": "idle_prompt",
+          "transcript": "/fixture/missing.jsonl",
+          "last_message": "",
+          "notify_type": "idle_prompt",
+          "last_error": "synthetic message"
+        }
+      ],
+      "response": null
+    }
+  },
+  {
+    "id": "claude/hook/UserPromptSubmit/legacy",
+    "native_event": "UserPromptSubmit",
+    "stdin_json": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "transcript_path": "/fixture/missing.jsonl",
+      "last_assistant_message": "",
+      "notification_type": "auth_success"
+    },
+    "result": {
+      "context": "Legacy context",
+      "block": true,
+      "reason": "Continue."
+    },
+    "expected": {
+      "normalized": [
+        "prompt_submit",
+        {
+          "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "transcript_path": "/fixture/missing.jsonl",
+          "last_assistant_message": "",
+          "notification_type": "auth_success",
+          "transcript": "/fixture/missing.jsonl",
+          "last_message": "",
+          "notify_type": "auth_success",
+          "last_error": ""
+        }
+      ],
+      "response": null
+    }
+  },
+  {
+    "id": "claude/hook/Stop/empty",
+    "native_event": "Stop",
+    "stdin_json": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "transcript_path": "/fixture/missing.jsonl"
+    },
+    "result": null,
+    "expected": {
+      "normalized": [
+        "stop",
+        {
+          "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "transcript_path": "/fixture/missing.jsonl",
+          "transcript": "/fixture/missing.jsonl",
+          "last_message": "",
+          "notify_type": "",
+          "last_error": ""
+        }
+      ],
+      "response": null
+    }
+  },
+  {
+    "id": "claude/hook/Stop/context",
+    "native_event": "Stop",
+    "stdin_json": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "transcript_path": "/fixture/missing.jsonl",
+      "last_assistant_message": "Finished λ",
+      "notification_type": "permission_prompt",
+      "error": "synthetic failure"
+    },
+    "result": {
+      "additionalContext": "Synthetic context λ"
+    },
+    "expected": {
+      "normalized": [
+        "stop",
+        {
+          "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "transcript_path": "/fixture/missing.jsonl",
+          "last_assistant_message": "Finished λ",
+          "notification_type": "permission_prompt",
+          "error": "synthetic failure",
+          "transcript": "/fixture/missing.jsonl",
+          "last_message": "Finished λ",
+          "notify_type": "permission_prompt",
+          "last_error": "synthetic failure"
+        }
+      ],
+      "response": null
+    }
+  },
+  {
+    "id": "claude/hook/Stop/block",
+    "native_event": "Stop",
+    "stdin_json": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "transcript_path": "/fixture/missing.jsonl",
+      "message": "synthetic message",
+      "notification_type": "idle_prompt"
+    },
+    "result": {
+      "decision": "block",
+      "reason": "Synthetic continuation required."
+    },
+    "expected": {
+      "normalized": [
+        "stop",
+        {
+          "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "transcript_path": "/fixture/missing.jsonl",
+          "message": "synthetic message",
+          "notification_type": "idle_prompt",
+          "transcript": "/fixture/missing.jsonl",
+          "last_message": "",
+          "notify_type": "idle_prompt",
+          "last_error": "synthetic message"
+        }
+      ],
+      "response": {
+        "decision": "block",
+        "reason": "Synthetic continuation required."
+      }
+    }
+  },
+  {
+    "id": "claude/hook/Stop/legacy",
+    "native_event": "Stop",
+    "stdin_json": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "transcript_path": "/fixture/missing.jsonl",
+      "last_assistant_message": "",
+      "notification_type": "auth_success"
+    },
+    "result": {
+      "context": "Legacy context",
+      "block": true,
+      "reason": "Continue."
+    },
+    "expected": {
+      "normalized": [
+        "stop",
+        {
+          "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "transcript_path": "/fixture/missing.jsonl",
+          "last_assistant_message": "",
+          "notification_type": "auth_success",
+          "transcript": "/fixture/missing.jsonl",
+          "last_message": "",
+          "notify_type": "auth_success",
+          "last_error": ""
+        }
+      ],
+      "response": {
+        "decision": "block",
+        "reason": "Continue."
+      }
+    }
+  },
+  {
+    "id": "claude/hook/StopFailure/empty",
+    "native_event": "StopFailure",
+    "stdin_json": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "transcript_path": "/fixture/missing.jsonl"
+    },
+    "result": null,
+    "expected": {
+      "normalized": [
+        "stop_failure",
+        {
+          "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "transcript_path": "/fixture/missing.jsonl",
+          "transcript": "/fixture/missing.jsonl",
+          "last_message": "",
+          "notify_type": "",
+          "last_error": ""
+        }
+      ],
+      "response": null
+    }
+  },
+  {
+    "id": "claude/hook/StopFailure/context",
+    "native_event": "StopFailure",
+    "stdin_json": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "transcript_path": "/fixture/missing.jsonl",
+      "last_assistant_message": "Finished λ",
+      "notification_type": "permission_prompt",
+      "error": "synthetic failure"
+    },
+    "result": {
+      "additionalContext": "Synthetic context λ"
+    },
+    "expected": {
+      "normalized": [
+        "stop_failure",
+        {
+          "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "transcript_path": "/fixture/missing.jsonl",
+          "last_assistant_message": "Finished λ",
+          "notification_type": "permission_prompt",
+          "error": "synthetic failure",
+          "transcript": "/fixture/missing.jsonl",
+          "last_message": "Finished λ",
+          "notify_type": "permission_prompt",
+          "last_error": "synthetic failure"
+        }
+      ],
+      "response": null
+    }
+  },
+  {
+    "id": "claude/hook/StopFailure/block",
+    "native_event": "StopFailure",
+    "stdin_json": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "transcript_path": "/fixture/missing.jsonl",
+      "message": "synthetic message",
+      "notification_type": "idle_prompt"
+    },
+    "result": {
+      "decision": "block",
+      "reason": "Synthetic continuation required."
+    },
+    "expected": {
+      "normalized": [
+        "stop_failure",
+        {
+          "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "transcript_path": "/fixture/missing.jsonl",
+          "message": "synthetic message",
+          "notification_type": "idle_prompt",
+          "transcript": "/fixture/missing.jsonl",
+          "last_message": "",
+          "notify_type": "idle_prompt",
+          "last_error": "synthetic message"
+        }
+      ],
+      "response": null
+    }
+  },
+  {
+    "id": "claude/hook/StopFailure/legacy",
+    "native_event": "StopFailure",
+    "stdin_json": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "transcript_path": "/fixture/missing.jsonl",
+      "last_assistant_message": "",
+      "notification_type": "auth_success"
+    },
+    "result": {
+      "context": "Legacy context",
+      "block": true,
+      "reason": "Continue."
+    },
+    "expected": {
+      "normalized": [
+        "stop_failure",
+        {
+          "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "transcript_path": "/fixture/missing.jsonl",
+          "last_assistant_message": "",
+          "notification_type": "auth_success",
+          "transcript": "/fixture/missing.jsonl",
+          "last_message": "",
+          "notify_type": "auth_success",
+          "last_error": ""
+        }
+      ],
+      "response": null
+    }
+  },
+  {
+    "id": "claude/hook/Notification/empty",
+    "native_event": "Notification",
+    "stdin_json": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "transcript_path": "/fixture/missing.jsonl"
+    },
+    "result": null,
+    "expected": {
+      "normalized": [
+        "notification",
+        {
+          "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "transcript_path": "/fixture/missing.jsonl",
+          "transcript": "/fixture/missing.jsonl",
+          "last_message": "",
+          "notify_type": "",
+          "last_error": ""
+        }
+      ],
+      "response": null
+    }
+  },
+  {
+    "id": "claude/hook/Notification/context",
+    "native_event": "Notification",
+    "stdin_json": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "transcript_path": "/fixture/missing.jsonl",
+      "last_assistant_message": "Finished λ",
+      "notification_type": "permission_prompt",
+      "error": "synthetic failure"
+    },
+    "result": {
+      "additionalContext": "Synthetic context λ"
+    },
+    "expected": {
+      "normalized": [
+        "notification",
+        {
+          "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "transcript_path": "/fixture/missing.jsonl",
+          "last_assistant_message": "Finished λ",
+          "notification_type": "permission_prompt",
+          "error": "synthetic failure",
+          "transcript": "/fixture/missing.jsonl",
+          "last_message": "Finished λ",
+          "notify_type": "permission_prompt",
+          "last_error": "synthetic failure"
+        }
+      ],
+      "response": null
+    }
+  },
+  {
+    "id": "claude/hook/Notification/block",
+    "native_event": "Notification",
+    "stdin_json": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "transcript_path": "/fixture/missing.jsonl",
+      "message": "synthetic message",
+      "notification_type": "idle_prompt"
+    },
+    "result": {
+      "decision": "block",
+      "reason": "Synthetic continuation required."
+    },
+    "expected": {
+      "normalized": [
+        "notification",
+        {
+          "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "transcript_path": "/fixture/missing.jsonl",
+          "message": "synthetic message",
+          "notification_type": "idle_prompt",
+          "transcript": "/fixture/missing.jsonl",
+          "last_message": "",
+          "notify_type": "idle_prompt",
+          "last_error": "synthetic message"
+        }
+      ],
+      "response": null
+    }
+  },
+  {
+    "id": "claude/hook/Notification/legacy",
+    "native_event": "Notification",
+    "stdin_json": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "transcript_path": "/fixture/missing.jsonl",
+      "last_assistant_message": "",
+      "notification_type": "auth_success"
+    },
+    "result": {
+      "context": "Legacy context",
+      "block": true,
+      "reason": "Continue."
+    },
+    "expected": {
+      "normalized": [
+        "notification",
+        {
+          "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "transcript_path": "/fixture/missing.jsonl",
+          "last_assistant_message": "",
+          "notification_type": "auth_success",
+          "transcript": "/fixture/missing.jsonl",
+          "last_message": "",
+          "notify_type": "auth_success",
+          "last_error": ""
+        }
+      ],
+      "response": null
+    }
+  },
+  {
+    "id": "claude/hook/PreCompact/empty",
+    "native_event": "PreCompact",
+    "stdin_json": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "transcript_path": "/fixture/missing.jsonl"
+    },
+    "result": null,
+    "expected": {
+      "normalized": [
+        "pre_compact",
+        {
+          "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "transcript_path": "/fixture/missing.jsonl",
+          "transcript": "/fixture/missing.jsonl",
+          "last_message": "",
+          "notify_type": "",
+          "last_error": ""
+        }
+      ],
+      "response": null
+    }
+  },
+  {
+    "id": "claude/hook/PreCompact/context",
+    "native_event": "PreCompact",
+    "stdin_json": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "transcript_path": "/fixture/missing.jsonl",
+      "last_assistant_message": "Finished λ",
+      "notification_type": "permission_prompt",
+      "error": "synthetic failure"
+    },
+    "result": {
+      "additionalContext": "Synthetic context λ"
+    },
+    "expected": {
+      "normalized": [
+        "pre_compact",
+        {
+          "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "transcript_path": "/fixture/missing.jsonl",
+          "last_assistant_message": "Finished λ",
+          "notification_type": "permission_prompt",
+          "error": "synthetic failure",
+          "transcript": "/fixture/missing.jsonl",
+          "last_message": "Finished λ",
+          "notify_type": "permission_prompt",
+          "last_error": "synthetic failure"
+        }
+      ],
+      "response": null
+    }
+  },
+  {
+    "id": "claude/hook/PreCompact/block",
+    "native_event": "PreCompact",
+    "stdin_json": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "transcript_path": "/fixture/missing.jsonl",
+      "message": "synthetic message",
+      "notification_type": "idle_prompt"
+    },
+    "result": {
+      "decision": "block",
+      "reason": "Synthetic continuation required."
+    },
+    "expected": {
+      "normalized": [
+        "pre_compact",
+        {
+          "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "transcript_path": "/fixture/missing.jsonl",
+          "message": "synthetic message",
+          "notification_type": "idle_prompt",
+          "transcript": "/fixture/missing.jsonl",
+          "last_message": "",
+          "notify_type": "idle_prompt",
+          "last_error": "synthetic message"
+        }
+      ],
+      "response": null
+    }
+  },
+  {
+    "id": "claude/hook/PreCompact/legacy",
+    "native_event": "PreCompact",
+    "stdin_json": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "transcript_path": "/fixture/missing.jsonl",
+      "last_assistant_message": "",
+      "notification_type": "auth_success"
+    },
+    "result": {
+      "context": "Legacy context",
+      "block": true,
+      "reason": "Continue."
+    },
+    "expected": {
+      "normalized": [
+        "pre_compact",
+        {
+          "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "transcript_path": "/fixture/missing.jsonl",
+          "last_assistant_message": "",
+          "notification_type": "auth_success",
+          "transcript": "/fixture/missing.jsonl",
+          "last_message": "",
+          "notify_type": "auth_success",
+          "last_error": ""
+        }
+      ],
+      "response": null
+    }
+  },
+  {
+    "id": "claude/hook/SessionEnd/empty",
+    "native_event": "SessionEnd",
+    "stdin_json": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "transcript_path": "/fixture/missing.jsonl"
+    },
+    "result": null,
+    "expected": {
+      "normalized": [
+        "session_end",
+        {
+          "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "transcript_path": "/fixture/missing.jsonl",
+          "transcript": "/fixture/missing.jsonl",
+          "last_message": "",
+          "notify_type": "",
+          "last_error": ""
+        }
+      ],
+      "response": null
+    }
+  },
+  {
+    "id": "claude/hook/SessionEnd/context",
+    "native_event": "SessionEnd",
+    "stdin_json": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "transcript_path": "/fixture/missing.jsonl",
+      "last_assistant_message": "Finished λ",
+      "notification_type": "permission_prompt",
+      "error": "synthetic failure"
+    },
+    "result": {
+      "additionalContext": "Synthetic context λ"
+    },
+    "expected": {
+      "normalized": [
+        "session_end",
+        {
+          "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "transcript_path": "/fixture/missing.jsonl",
+          "last_assistant_message": "Finished λ",
+          "notification_type": "permission_prompt",
+          "error": "synthetic failure",
+          "transcript": "/fixture/missing.jsonl",
+          "last_message": "Finished λ",
+          "notify_type": "permission_prompt",
+          "last_error": "synthetic failure"
+        }
+      ],
+      "response": null
+    }
+  },
+  {
+    "id": "claude/hook/SessionEnd/block",
+    "native_event": "SessionEnd",
+    "stdin_json": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "transcript_path": "/fixture/missing.jsonl",
+      "message": "synthetic message",
+      "notification_type": "idle_prompt"
+    },
+    "result": {
+      "decision": "block",
+      "reason": "Synthetic continuation required."
+    },
+    "expected": {
+      "normalized": [
+        "session_end",
+        {
+          "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "transcript_path": "/fixture/missing.jsonl",
+          "message": "synthetic message",
+          "notification_type": "idle_prompt",
+          "transcript": "/fixture/missing.jsonl",
+          "last_message": "",
+          "notify_type": "idle_prompt",
+          "last_error": "synthetic message"
+        }
+      ],
+      "response": null
+    }
+  },
+  {
+    "id": "claude/hook/SessionEnd/legacy",
+    "native_event": "SessionEnd",
+    "stdin_json": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "transcript_path": "/fixture/missing.jsonl",
+      "last_assistant_message": "",
+      "notification_type": "auth_success"
+    },
+    "result": {
+      "context": "Legacy context",
+      "block": true,
+      "reason": "Continue."
+    },
+    "expected": {
+      "normalized": [
+        "session_end",
+        {
+          "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "transcript_path": "/fixture/missing.jsonl",
+          "last_assistant_message": "",
+          "notification_type": "auth_success",
+          "transcript": "/fixture/missing.jsonl",
+          "last_message": "",
+          "notify_type": "auth_success",
+          "last_error": ""
+        }
+      ],
+      "response": null
+    }
+  },
+  {
+    "id": "claude/hook/UnknownEvent/empty",
+    "native_event": "UnknownEvent",
+    "stdin_json": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "transcript_path": "/fixture/missing.jsonl"
+    },
+    "result": null,
+    "expected": {
+      "normalized": [
+        "UnknownEvent",
+        {
+          "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "transcript_path": "/fixture/missing.jsonl",
+          "transcript": "/fixture/missing.jsonl",
+          "last_message": "",
+          "notify_type": "",
+          "last_error": ""
+        }
+      ],
+      "response": null
+    }
+  },
+  {
+    "id": "claude/hook/UnknownEvent/context",
+    "native_event": "UnknownEvent",
+    "stdin_json": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "transcript_path": "/fixture/missing.jsonl",
+      "last_assistant_message": "Finished λ",
+      "notification_type": "permission_prompt",
+      "error": "synthetic failure"
+    },
+    "result": {
+      "additionalContext": "Synthetic context λ"
+    },
+    "expected": {
+      "normalized": [
+        "UnknownEvent",
+        {
+          "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "transcript_path": "/fixture/missing.jsonl",
+          "last_assistant_message": "Finished λ",
+          "notification_type": "permission_prompt",
+          "error": "synthetic failure",
+          "transcript": "/fixture/missing.jsonl",
+          "last_message": "Finished λ",
+          "notify_type": "permission_prompt",
+          "last_error": "synthetic failure"
+        }
+      ],
+      "response": null
+    }
+  },
+  {
+    "id": "claude/hook/UnknownEvent/block",
+    "native_event": "UnknownEvent",
+    "stdin_json": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "transcript_path": "/fixture/missing.jsonl",
+      "message": "synthetic message",
+      "notification_type": "idle_prompt"
+    },
+    "result": {
+      "decision": "block",
+      "reason": "Synthetic continuation required."
+    },
+    "expected": {
+      "normalized": [
+        "UnknownEvent",
+        {
+          "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "transcript_path": "/fixture/missing.jsonl",
+          "message": "synthetic message",
+          "notification_type": "idle_prompt",
+          "transcript": "/fixture/missing.jsonl",
+          "last_message": "",
+          "notify_type": "idle_prompt",
+          "last_error": "synthetic message"
+        }
+      ],
+      "response": null
+    }
+  },
+  {
+    "id": "claude/hook/UnknownEvent/legacy",
+    "native_event": "UnknownEvent",
+    "stdin_json": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "transcript_path": "/fixture/missing.jsonl",
+      "last_assistant_message": "",
+      "notification_type": "auth_success"
+    },
+    "result": {
+      "context": "Legacy context",
+      "block": true,
+      "reason": "Continue."
+    },
+    "expected": {
+      "normalized": [
+        "UnknownEvent",
+        {
+          "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "transcript_path": "/fixture/missing.jsonl",
+          "last_assistant_message": "",
+          "notification_type": "auth_success",
+          "transcript": "/fixture/missing.jsonl",
+          "last_message": "",
+          "notify_type": "auth_success",
+          "last_error": ""
+        }
+      ],
+      "response": null
+    }
+  },
+  {
+    "id": "claude/hook/transcript-fallback",
+    "stdin_json": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "transcript_path": "/fixture/claude-history.jsonl"
+    },
+    "native_event": "Stop",
+    "transcript_input": "transcripts/claude/04-rotate.txt",
+    "expected": [
+      "stop",
+      {
+        "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+        "transcript_path": "/fixture/claude-history.jsonl",
+        "transcript": "/fixture/claude-history.jsonl",
+        "last_message": "Finished λ. Continue?",
+        "notify_type": "",
+        "last_error": ""
+      }
+    ]
+  },
+  {
+    "id": "claude/settings/ask/empty",
+    "input": {
+      "unit": "sample",
+      "role": "agent",
+      "cwd": "/fixture/workspace",
+      "unit_dir": "/fixture/control/units/sample",
+      "mode": "tui",
+      "model": null,
+      "provider": null,
+      "effort": null,
+      "ctx_limit": null,
+      "permission": "ask",
+      "allow": [],
+      "brief": null,
+      "prompt": null,
+      "session_id": null,
+      "resume_id": null,
+      "hooks": false,
+      "skills_dir": null,
+      "extra_dirs": [],
+      "env": {}
+    },
+    "hook_command": [
+      "/fixture/space path/airship",
+      "hook",
+      "claude"
+    ],
+    "injected_statusline_settings": {},
+    "expected": {
+      "hooks": {
+        "SessionStart": [
+          {
+            "hooks": [
+              {
+                "type": "command",
+                "command": "'/fixture/space path/airship' hook claude SessionStart",
+                "timeout": 60
+              }
+            ]
+          }
+        ],
+        "UserPromptSubmit": [
+          {
+            "hooks": [
+              {
+                "type": "command",
+                "command": "'/fixture/space path/airship' hook claude UserPromptSubmit",
+                "timeout": 10
+              }
+            ]
+          }
+        ],
+        "Stop": [
+          {
+            "hooks": [
+              {
+                "type": "command",
+                "command": "'/fixture/space path/airship' hook claude Stop",
+                "timeout": 30
+              }
+            ]
+          }
+        ],
+        "StopFailure": [
+          {
+            "hooks": [
+              {
+                "type": "command",
+                "command": "'/fixture/space path/airship' hook claude StopFailure",
+                "timeout": 10
+              }
+            ]
+          }
+        ],
+        "Notification": [
+          {
+            "hooks": [
+              {
+                "type": "command",
+                "command": "'/fixture/space path/airship' hook claude Notification",
+                "timeout": 10
+              }
+            ]
+          }
+        ],
+        "PreCompact": [
+          {
+            "hooks": [
+              {
+                "type": "command",
+                "command": "'/fixture/space path/airship' hook claude PreCompact",
+                "timeout": 10
+              }
+            ]
+          }
+        ],
+        "SessionEnd": [
+          {
+            "hooks": [
+              {
+                "type": "command",
+                "command": "'/fixture/space path/airship' hook claude SessionEnd",
+                "timeout": 10
+              }
+            ]
+          }
+        ]
+      },
+      "statusLine": {
+        "type": "command",
+        "command": "'/fixture/space path/airship' hook claude StatusLine"
+      }
+    }
+  },
+  {
+    "id": "claude/settings/ask/chained",
+    "input": {
+      "unit": "sample",
+      "role": "agent",
+      "cwd": "/fixture/workspace",
+      "unit_dir": "/fixture/control/units/sample",
+      "mode": "tui",
+      "model": null,
+      "provider": null,
+      "effort": null,
+      "ctx_limit": null,
+      "permission": "ask",
+      "allow": [],
+      "brief": null,
+      "prompt": null,
+      "session_id": null,
+      "resume_id": null,
+      "hooks": false,
+      "skills_dir": null,
+      "extra_dirs": [],
+      "env": {}
+    },
+    "hook_command": [
+      "/fixture/space path/airship",
+      "hook",
+      "claude"
+    ],
+    "injected_statusline_settings": {
+      "type": "command",
+      "command": "fixture-statusline --plain",
+      "padding": 2
+    },
+    "expected": {
+      "hooks": {
+        "SessionStart": [
+          {
+            "hooks": [
+              {
+                "type": "command",
+                "command": "'/fixture/space path/airship' hook claude SessionStart",
+                "timeout": 60
+              }
+            ]
+          }
+        ],
+        "UserPromptSubmit": [
+          {
+            "hooks": [
+              {
+                "type": "command",
+                "command": "'/fixture/space path/airship' hook claude UserPromptSubmit",
+                "timeout": 10
+              }
+            ]
+          }
+        ],
+        "Stop": [
+          {
+            "hooks": [
+              {
+                "type": "command",
+                "command": "'/fixture/space path/airship' hook claude Stop",
+                "timeout": 30
+              }
+            ]
+          }
+        ],
+        "StopFailure": [
+          {
+            "hooks": [
+              {
+                "type": "command",
+                "command": "'/fixture/space path/airship' hook claude StopFailure",
+                "timeout": 10
+              }
+            ]
+          }
+        ],
+        "Notification": [
+          {
+            "hooks": [
+              {
+                "type": "command",
+                "command": "'/fixture/space path/airship' hook claude Notification",
+                "timeout": 10
+              }
+            ]
+          }
+        ],
+        "PreCompact": [
+          {
+            "hooks": [
+              {
+                "type": "command",
+                "command": "'/fixture/space path/airship' hook claude PreCompact",
+                "timeout": 10
+              }
+            ]
+          }
+        ],
+        "SessionEnd": [
+          {
+            "hooks": [
+              {
+                "type": "command",
+                "command": "'/fixture/space path/airship' hook claude SessionEnd",
+                "timeout": 10
+              }
+            ]
+          }
+        ]
+      },
+      "statusLine": {
+        "type": "command",
+        "command": "'/fixture/space path/airship' hook claude StatusLine '--statusline-command=fixture-statusline --plain'",
+        "padding": 2
+      }
+    }
+  },
+  {
+    "id": "claude/settings/unattended/empty",
+    "input": {
+      "unit": "sample",
+      "role": "agent",
+      "cwd": "/fixture/workspace",
+      "unit_dir": "/fixture/control/units/sample",
+      "mode": "tui",
+      "model": null,
+      "provider": null,
+      "effort": null,
+      "ctx_limit": null,
+      "permission": "unattended",
+      "allow": [],
+      "brief": null,
+      "prompt": null,
+      "session_id": null,
+      "resume_id": null,
+      "hooks": false,
+      "skills_dir": null,
+      "extra_dirs": [],
+      "env": {}
+    },
+    "hook_command": [
+      "/fixture/space path/airship",
+      "hook",
+      "claude"
+    ],
+    "injected_statusline_settings": {},
+    "expected": {
+      "hooks": {
+        "SessionStart": [
+          {
+            "hooks": [
+              {
+                "type": "command",
+                "command": "'/fixture/space path/airship' hook claude SessionStart",
+                "timeout": 60
+              }
+            ]
+          }
+        ],
+        "UserPromptSubmit": [
+          {
+            "hooks": [
+              {
+                "type": "command",
+                "command": "'/fixture/space path/airship' hook claude UserPromptSubmit",
+                "timeout": 10
+              }
+            ]
+          }
+        ],
+        "Stop": [
+          {
+            "hooks": [
+              {
+                "type": "command",
+                "command": "'/fixture/space path/airship' hook claude Stop",
+                "timeout": 30
+              }
+            ]
+          }
+        ],
+        "StopFailure": [
+          {
+            "hooks": [
+              {
+                "type": "command",
+                "command": "'/fixture/space path/airship' hook claude StopFailure",
+                "timeout": 10
+              }
+            ]
+          }
+        ],
+        "Notification": [
+          {
+            "hooks": [
+              {
+                "type": "command",
+                "command": "'/fixture/space path/airship' hook claude Notification",
+                "timeout": 10
+              }
+            ]
+          }
+        ],
+        "PreCompact": [
+          {
+            "hooks": [
+              {
+                "type": "command",
+                "command": "'/fixture/space path/airship' hook claude PreCompact",
+                "timeout": 10
+              }
+            ]
+          }
+        ],
+        "SessionEnd": [
+          {
+            "hooks": [
+              {
+                "type": "command",
+                "command": "'/fixture/space path/airship' hook claude SessionEnd",
+                "timeout": 10
+              }
+            ]
+          }
+        ]
+      },
+      "statusLine": {
+        "type": "command",
+        "command": "'/fixture/space path/airship' hook claude StatusLine"
+      },
+      "skipDangerousModePermissionPrompt": true
+    }
+  },
+  {
+    "id": "claude/settings/unattended/chained",
+    "input": {
+      "unit": "sample",
+      "role": "agent",
+      "cwd": "/fixture/workspace",
+      "unit_dir": "/fixture/control/units/sample",
+      "mode": "tui",
+      "model": null,
+      "provider": null,
+      "effort": null,
+      "ctx_limit": null,
+      "permission": "unattended",
+      "allow": [],
+      "brief": null,
+      "prompt": null,
+      "session_id": null,
+      "resume_id": null,
+      "hooks": false,
+      "skills_dir": null,
+      "extra_dirs": [],
+      "env": {}
+    },
+    "hook_command": [
+      "/fixture/space path/airship",
+      "hook",
+      "claude"
+    ],
+    "injected_statusline_settings": {
+      "type": "command",
+      "command": "fixture-statusline --plain",
+      "padding": 2
+    },
+    "expected": {
+      "hooks": {
+        "SessionStart": [
+          {
+            "hooks": [
+              {
+                "type": "command",
+                "command": "'/fixture/space path/airship' hook claude SessionStart",
+                "timeout": 60
+              }
+            ]
+          }
+        ],
+        "UserPromptSubmit": [
+          {
+            "hooks": [
+              {
+                "type": "command",
+                "command": "'/fixture/space path/airship' hook claude UserPromptSubmit",
+                "timeout": 10
+              }
+            ]
+          }
+        ],
+        "Stop": [
+          {
+            "hooks": [
+              {
+                "type": "command",
+                "command": "'/fixture/space path/airship' hook claude Stop",
+                "timeout": 30
+              }
+            ]
+          }
+        ],
+        "StopFailure": [
+          {
+            "hooks": [
+              {
+                "type": "command",
+                "command": "'/fixture/space path/airship' hook claude StopFailure",
+                "timeout": 10
+              }
+            ]
+          }
+        ],
+        "Notification": [
+          {
+            "hooks": [
+              {
+                "type": "command",
+                "command": "'/fixture/space path/airship' hook claude Notification",
+                "timeout": 10
+              }
+            ]
+          }
+        ],
+        "PreCompact": [
+          {
+            "hooks": [
+              {
+                "type": "command",
+                "command": "'/fixture/space path/airship' hook claude PreCompact",
+                "timeout": 10
+              }
+            ]
+          }
+        ],
+        "SessionEnd": [
+          {
+            "hooks": [
+              {
+                "type": "command",
+                "command": "'/fixture/space path/airship' hook claude SessionEnd",
+                "timeout": 10
+              }
+            ]
+          }
+        ]
+      },
+      "statusLine": {
+        "type": "command",
+        "command": "'/fixture/space path/airship' hook claude StatusLine '--statusline-command=fixture-statusline --plain'",
+        "padding": 2
+      },
+      "skipDangerousModePermissionPrompt": true
+    }
+  }
+]

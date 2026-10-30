@@ -1,0 +1,810 @@
+[
+  {
+    "id": "codex/hook/SessionStart/empty",
+    "native_event": "SessionStart",
+    "stdin_json": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "transcript_path": "/fixture/missing.jsonl"
+    },
+    "result": null,
+    "expected": {
+      "normalized": [
+        "SessionStart",
+        {
+          "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "transcript_path": "/fixture/missing.jsonl"
+        }
+      ],
+      "response": null
+    }
+  },
+  {
+    "id": "codex/hook/SessionStart/context",
+    "native_event": "SessionStart",
+    "stdin_json": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "transcript_path": "/fixture/missing.jsonl",
+      "last_assistant_message": "Finished λ",
+      "notification_type": "permission_prompt",
+      "error": "synthetic failure"
+    },
+    "result": {
+      "additionalContext": "Synthetic context λ"
+    },
+    "expected": {
+      "normalized": [
+        "SessionStart",
+        {
+          "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "transcript_path": "/fixture/missing.jsonl",
+          "last_assistant_message": "Finished λ",
+          "notification_type": "permission_prompt",
+          "error": "synthetic failure"
+        }
+      ],
+      "response": null
+    }
+  },
+  {
+    "id": "codex/hook/SessionStart/block",
+    "native_event": "SessionStart",
+    "stdin_json": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "transcript_path": "/fixture/missing.jsonl",
+      "message": "synthetic message",
+      "notification_type": "idle_prompt"
+    },
+    "result": {
+      "decision": "block",
+      "reason": "Synthetic continuation required."
+    },
+    "expected": {
+      "normalized": [
+        "SessionStart",
+        {
+          "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "transcript_path": "/fixture/missing.jsonl",
+          "message": "synthetic message",
+          "notification_type": "idle_prompt"
+        }
+      ],
+      "response": null
+    }
+  },
+  {
+    "id": "codex/hook/SessionStart/legacy",
+    "native_event": "SessionStart",
+    "stdin_json": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "transcript_path": "/fixture/missing.jsonl",
+      "last_assistant_message": "",
+      "notification_type": "auth_success"
+    },
+    "result": {
+      "context": "Legacy context",
+      "block": true,
+      "reason": "Continue."
+    },
+    "expected": {
+      "normalized": [
+        "SessionStart",
+        {
+          "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "transcript_path": "/fixture/missing.jsonl",
+          "last_assistant_message": "",
+          "notification_type": "auth_success"
+        }
+      ],
+      "response": null
+    }
+  },
+  {
+    "id": "codex/hook/UserPromptSubmit/empty",
+    "native_event": "UserPromptSubmit",
+    "stdin_json": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "transcript_path": "/fixture/missing.jsonl"
+    },
+    "result": null,
+    "expected": {
+      "normalized": [
+        "UserPromptSubmit",
+        {
+          "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "transcript_path": "/fixture/missing.jsonl"
+        }
+      ],
+      "response": null
+    }
+  },
+  {
+    "id": "codex/hook/UserPromptSubmit/context",
+    "native_event": "UserPromptSubmit",
+    "stdin_json": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "transcript_path": "/fixture/missing.jsonl",
+      "last_assistant_message": "Finished λ",
+      "notification_type": "permission_prompt",
+      "error": "synthetic failure"
+    },
+    "result": {
+      "additionalContext": "Synthetic context λ"
+    },
+    "expected": {
+      "normalized": [
+        "UserPromptSubmit",
+        {
+          "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "transcript_path": "/fixture/missing.jsonl",
+          "last_assistant_message": "Finished λ",
+          "notification_type": "permission_prompt",
+          "error": "synthetic failure"
+        }
+      ],
+      "response": null
+    }
+  },
+  {
+    "id": "codex/hook/UserPromptSubmit/block",
+    "native_event": "UserPromptSubmit",
+    "stdin_json": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "transcript_path": "/fixture/missing.jsonl",
+      "message": "synthetic message",
+      "notification_type": "idle_prompt"
+    },
+    "result": {
+      "decision": "block",
+      "reason": "Synthetic continuation required."
+    },
+    "expected": {
+      "normalized": [
+        "UserPromptSubmit",
+        {
+          "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "transcript_path": "/fixture/missing.jsonl",
+          "message": "synthetic message",
+          "notification_type": "idle_prompt"
+        }
+      ],
+      "response": null
+    }
+  },
+  {
+    "id": "codex/hook/UserPromptSubmit/legacy",
+    "native_event": "UserPromptSubmit",
+    "stdin_json": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "transcript_path": "/fixture/missing.jsonl",
+      "last_assistant_message": "",
+      "notification_type": "auth_success"
+    },
+    "result": {
+      "context": "Legacy context",
+      "block": true,
+      "reason": "Continue."
+    },
+    "expected": {
+      "normalized": [
+        "UserPromptSubmit",
+        {
+          "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "transcript_path": "/fixture/missing.jsonl",
+          "last_assistant_message": "",
+          "notification_type": "auth_success"
+        }
+      ],
+      "response": null
+    }
+  },
+  {
+    "id": "codex/hook/Stop/empty",
+    "native_event": "Stop",
+    "stdin_json": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "transcript_path": "/fixture/missing.jsonl"
+    },
+    "result": null,
+    "expected": {
+      "normalized": [
+        "Stop",
+        {
+          "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "transcript_path": "/fixture/missing.jsonl"
+        }
+      ],
+      "response": null
+    }
+  },
+  {
+    "id": "codex/hook/Stop/context",
+    "native_event": "Stop",
+    "stdin_json": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "transcript_path": "/fixture/missing.jsonl",
+      "last_assistant_message": "Finished λ",
+      "notification_type": "permission_prompt",
+      "error": "synthetic failure"
+    },
+    "result": {
+      "additionalContext": "Synthetic context λ"
+    },
+    "expected": {
+      "normalized": [
+        "Stop",
+        {
+          "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "transcript_path": "/fixture/missing.jsonl",
+          "last_assistant_message": "Finished λ",
+          "notification_type": "permission_prompt",
+          "error": "synthetic failure"
+        }
+      ],
+      "response": null
+    }
+  },
+  {
+    "id": "codex/hook/Stop/block",
+    "native_event": "Stop",
+    "stdin_json": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "transcript_path": "/fixture/missing.jsonl",
+      "message": "synthetic message",
+      "notification_type": "idle_prompt"
+    },
+    "result": {
+      "decision": "block",
+      "reason": "Synthetic continuation required."
+    },
+    "expected": {
+      "normalized": [
+        "Stop",
+        {
+          "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "transcript_path": "/fixture/missing.jsonl",
+          "message": "synthetic message",
+          "notification_type": "idle_prompt"
+        }
+      ],
+      "response": null
+    }
+  },
+  {
+    "id": "codex/hook/Stop/legacy",
+    "native_event": "Stop",
+    "stdin_json": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "transcript_path": "/fixture/missing.jsonl",
+      "last_assistant_message": "",
+      "notification_type": "auth_success"
+    },
+    "result": {
+      "context": "Legacy context",
+      "block": true,
+      "reason": "Continue."
+    },
+    "expected": {
+      "normalized": [
+        "Stop",
+        {
+          "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "transcript_path": "/fixture/missing.jsonl",
+          "last_assistant_message": "",
+          "notification_type": "auth_success"
+        }
+      ],
+      "response": null
+    }
+  },
+  {
+    "id": "codex/hook/StopFailure/empty",
+    "native_event": "StopFailure",
+    "stdin_json": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "transcript_path": "/fixture/missing.jsonl"
+    },
+    "result": null,
+    "expected": {
+      "normalized": [
+        "StopFailure",
+        {
+          "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "transcript_path": "/fixture/missing.jsonl"
+        }
+      ],
+      "response": null
+    }
+  },
+  {
+    "id": "codex/hook/StopFailure/context",
+    "native_event": "StopFailure",
+    "stdin_json": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "transcript_path": "/fixture/missing.jsonl",
+      "last_assistant_message": "Finished λ",
+      "notification_type": "permission_prompt",
+      "error": "synthetic failure"
+    },
+    "result": {
+      "additionalContext": "Synthetic context λ"
+    },
+    "expected": {
+      "normalized": [
+        "StopFailure",
+        {
+          "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "transcript_path": "/fixture/missing.jsonl",
+          "last_assistant_message": "Finished λ",
+          "notification_type": "permission_prompt",
+          "error": "synthetic failure"
+        }
+      ],
+      "response": null
+    }
+  },
+  {
+    "id": "codex/hook/StopFailure/block",
+    "native_event": "StopFailure",
+    "stdin_json": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "transcript_path": "/fixture/missing.jsonl",
+      "message": "synthetic message",
+      "notification_type": "idle_prompt"
+    },
+    "result": {
+      "decision": "block",
+      "reason": "Synthetic continuation required."
+    },
+    "expected": {
+      "normalized": [
+        "StopFailure",
+        {
+          "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "transcript_path": "/fixture/missing.jsonl",
+          "message": "synthetic message",
+          "notification_type": "idle_prompt"
+        }
+      ],
+      "response": null
+    }
+  },
+  {
+    "id": "codex/hook/StopFailure/legacy",
+    "native_event": "StopFailure",
+    "stdin_json": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "transcript_path": "/fixture/missing.jsonl",
+      "last_assistant_message": "",
+      "notification_type": "auth_success"
+    },
+    "result": {
+      "context": "Legacy context",
+      "block": true,
+      "reason": "Continue."
+    },
+    "expected": {
+      "normalized": [
+        "StopFailure",
+        {
+          "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "transcript_path": "/fixture/missing.jsonl",
+          "last_assistant_message": "",
+          "notification_type": "auth_success"
+        }
+      ],
+      "response": null
+    }
+  },
+  {
+    "id": "codex/hook/Notification/empty",
+    "native_event": "Notification",
+    "stdin_json": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "transcript_path": "/fixture/missing.jsonl"
+    },
+    "result": null,
+    "expected": {
+      "normalized": [
+        "Notification",
+        {
+          "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "transcript_path": "/fixture/missing.jsonl"
+        }
+      ],
+      "response": null
+    }
+  },
+  {
+    "id": "codex/hook/Notification/context",
+    "native_event": "Notification",
+    "stdin_json": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "transcript_path": "/fixture/missing.jsonl",
+      "last_assistant_message": "Finished λ",
+      "notification_type": "permission_prompt",
+      "error": "synthetic failure"
+    },
+    "result": {
+      "additionalContext": "Synthetic context λ"
+    },
+    "expected": {
+      "normalized": [
+        "Notification",
+        {
+          "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "transcript_path": "/fixture/missing.jsonl",
+          "last_assistant_message": "Finished λ",
+          "notification_type": "permission_prompt",
+          "error": "synthetic failure"
+        }
+      ],
+      "response": null
+    }
+  },
+  {
+    "id": "codex/hook/Notification/block",
+    "native_event": "Notification",
+    "stdin_json": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "transcript_path": "/fixture/missing.jsonl",
+      "message": "synthetic message",
+      "notification_type": "idle_prompt"
+    },
+    "result": {
+      "decision": "block",
+      "reason": "Synthetic continuation required."
+    },
+    "expected": {
+      "normalized": [
+        "Notification",
+        {
+          "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "transcript_path": "/fixture/missing.jsonl",
+          "message": "synthetic message",
+          "notification_type": "idle_prompt"
+        }
+      ],
+      "response": null
+    }
+  },
+  {
+    "id": "codex/hook/Notification/legacy",
+    "native_event": "Notification",
+    "stdin_json": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "transcript_path": "/fixture/missing.jsonl",
+      "last_assistant_message": "",
+      "notification_type": "auth_success"
+    },
+    "result": {
+      "context": "Legacy context",
+      "block": true,
+      "reason": "Continue."
+    },
+    "expected": {
+      "normalized": [
+        "Notification",
+        {
+          "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "transcript_path": "/fixture/missing.jsonl",
+          "last_assistant_message": "",
+          "notification_type": "auth_success"
+        }
+      ],
+      "response": null
+    }
+  },
+  {
+    "id": "codex/hook/PreCompact/empty",
+    "native_event": "PreCompact",
+    "stdin_json": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "transcript_path": "/fixture/missing.jsonl"
+    },
+    "result": null,
+    "expected": {
+      "normalized": [
+        "PreCompact",
+        {
+          "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "transcript_path": "/fixture/missing.jsonl"
+        }
+      ],
+      "response": null
+    }
+  },
+  {
+    "id": "codex/hook/PreCompact/context",
+    "native_event": "PreCompact",
+    "stdin_json": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "transcript_path": "/fixture/missing.jsonl",
+      "last_assistant_message": "Finished λ",
+      "notification_type": "permission_prompt",
+      "error": "synthetic failure"
+    },
+    "result": {
+      "additionalContext": "Synthetic context λ"
+    },
+    "expected": {
+      "normalized": [
+        "PreCompact",
+        {
+          "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "transcript_path": "/fixture/missing.jsonl",
+          "last_assistant_message": "Finished λ",
+          "notification_type": "permission_prompt",
+          "error": "synthetic failure"
+        }
+      ],
+      "response": null
+    }
+  },
+  {
+    "id": "codex/hook/PreCompact/block",
+    "native_event": "PreCompact",
+    "stdin_json": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "transcript_path": "/fixture/missing.jsonl",
+      "message": "synthetic message",
+      "notification_type": "idle_prompt"
+    },
+    "result": {
+      "decision": "block",
+      "reason": "Synthetic continuation required."
+    },
+    "expected": {
+      "normalized": [
+        "PreCompact",
+        {
+          "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "transcript_path": "/fixture/missing.jsonl",
+          "message": "synthetic message",
+          "notification_type": "idle_prompt"
+        }
+      ],
+      "response": null
+    }
+  },
+  {
+    "id": "codex/hook/PreCompact/legacy",
+    "native_event": "PreCompact",
+    "stdin_json": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "transcript_path": "/fixture/missing.jsonl",
+      "last_assistant_message": "",
+      "notification_type": "auth_success"
+    },
+    "result": {
+      "context": "Legacy context",
+      "block": true,
+      "reason": "Continue."
+    },
+    "expected": {
+      "normalized": [
+        "PreCompact",
+        {
+          "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "transcript_path": "/fixture/missing.jsonl",
+          "last_assistant_message": "",
+          "notification_type": "auth_success"
+        }
+      ],
+      "response": null
+    }
+  },
+  {
+    "id": "codex/hook/SessionEnd/empty",
+    "native_event": "SessionEnd",
+    "stdin_json": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "transcript_path": "/fixture/missing.jsonl"
+    },
+    "result": null,
+    "expected": {
+      "normalized": [
+        "SessionEnd",
+        {
+          "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "transcript_path": "/fixture/missing.jsonl"
+        }
+      ],
+      "response": null
+    }
+  },
+  {
+    "id": "codex/hook/SessionEnd/context",
+    "native_event": "SessionEnd",
+    "stdin_json": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "transcript_path": "/fixture/missing.jsonl",
+      "last_assistant_message": "Finished λ",
+      "notification_type": "permission_prompt",
+      "error": "synthetic failure"
+    },
+    "result": {
+      "additionalContext": "Synthetic context λ"
+    },
+    "expected": {
+      "normalized": [
+        "SessionEnd",
+        {
+          "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "transcript_path": "/fixture/missing.jsonl",
+          "last_assistant_message": "Finished λ",
+          "notification_type": "permission_prompt",
+          "error": "synthetic failure"
+        }
+      ],
+      "response": null
+    }
+  },
+  {
+    "id": "codex/hook/SessionEnd/block",
+    "native_event": "SessionEnd",
+    "stdin_json": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "transcript_path": "/fixture/missing.jsonl",
+      "message": "synthetic message",
+      "notification_type": "idle_prompt"
+    },
+    "result": {
+      "decision": "block",
+      "reason": "Synthetic continuation required."
+    },
+    "expected": {
+      "normalized": [
+        "SessionEnd",
+        {
+          "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "transcript_path": "/fixture/missing.jsonl",
+          "message": "synthetic message",
+          "notification_type": "idle_prompt"
+        }
+      ],
+      "response": null
+    }
+  },
+  {
+    "id": "codex/hook/SessionEnd/legacy",
+    "native_event": "SessionEnd",
+    "stdin_json": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "transcript_path": "/fixture/missing.jsonl",
+      "last_assistant_message": "",
+      "notification_type": "auth_success"
+    },
+    "result": {
+      "context": "Legacy context",
+      "block": true,
+      "reason": "Continue."
+    },
+    "expected": {
+      "normalized": [
+        "SessionEnd",
+        {
+          "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "transcript_path": "/fixture/missing.jsonl",
+          "last_assistant_message": "",
+          "notification_type": "auth_success"
+        }
+      ],
+      "response": null
+    }
+  },
+  {
+    "id": "codex/hook/UnknownEvent/empty",
+    "native_event": "UnknownEvent",
+    "stdin_json": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "transcript_path": "/fixture/missing.jsonl"
+    },
+    "result": null,
+    "expected": {
+      "normalized": [
+        "UnknownEvent",
+        {
+          "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "transcript_path": "/fixture/missing.jsonl"
+        }
+      ],
+      "response": null
+    }
+  },
+  {
+    "id": "codex/hook/UnknownEvent/context",
+    "native_event": "UnknownEvent",
+    "stdin_json": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "transcript_path": "/fixture/missing.jsonl",
+      "last_assistant_message": "Finished λ",
+      "notification_type": "permission_prompt",
+      "error": "synthetic failure"
+    },
+    "result": {
+      "additionalContext": "Synthetic context λ"
+    },
+    "expected": {
+      "normalized": [
+        "UnknownEvent",
+        {
+          "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "transcript_path": "/fixture/missing.jsonl",
+          "last_assistant_message": "Finished λ",
+          "notification_type": "permission_prompt",
+          "error": "synthetic failure"
+        }
+      ],
+      "response": null
+    }
+  },
+  {
+    "id": "codex/hook/UnknownEvent/block",
+    "native_event": "UnknownEvent",
+    "stdin_json": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "transcript_path": "/fixture/missing.jsonl",
+      "message": "synthetic message",
+      "notification_type": "idle_prompt"
+    },
+    "result": {
+      "decision": "block",
+      "reason": "Synthetic continuation required."
+    },
+    "expected": {
+      "normalized": [
+        "UnknownEvent",
+        {
+          "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "transcript_path": "/fixture/missing.jsonl",
+          "message": "synthetic message",
+          "notification_type": "idle_prompt"
+        }
+      ],
+      "response": null
+    }
+  },
+  {
+    "id": "codex/hook/UnknownEvent/legacy",
+    "native_event": "UnknownEvent",
+    "stdin_json": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "transcript_path": "/fixture/missing.jsonl",
+      "last_assistant_message": "",
+      "notification_type": "auth_success"
+    },
+    "result": {
+      "context": "Legacy context",
+      "block": true,
+      "reason": "Continue."
+    },
+    "expected": {
+      "normalized": [
+        "UnknownEvent",
+        {
+          "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "transcript_path": "/fixture/missing.jsonl",
+          "last_assistant_message": "",
+          "notification_type": "auth_success"
+        }
+      ],
+      "response": null
+    }
+  },
+  {
+    "id": "codex/hook/transcript-fallback",
+    "stdin_json": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "transcript_path": "/fixture/codex-history.jsonl"
+    },
+    "native_event": "Stop",
+    "transcript_input": "transcripts/codex/04-rotate.txt",
+    "expected": [
+      "Stop",
+      {
+        "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+        "transcript_path": "/fixture/codex-history.jsonl"
+      }
+    ]
+  }
+]

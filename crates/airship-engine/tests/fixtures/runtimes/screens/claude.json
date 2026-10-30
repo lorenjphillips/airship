@@ -1,0 +1,883 @@
+[
+  {
+    "id": "claude/screen/busy",
+    "screen_file": "screens/claude/busy.json",
+    "reference_input": "tests/fixtures/screens/claude/synthetic-v1/busy.txt",
+    "state": {},
+    "pane": {
+      "server": "airship",
+      "socket": "/tmp/fake-socket",
+      "session": "sample",
+      "window": 0,
+      "pane_id": "%1",
+      "window_name": "",
+      "pane_pid": 900001,
+      "pane_dead": false,
+      "dead_status": null,
+      "command": "",
+      "start_command": "",
+      "cwd": "/fixture",
+      "title": "",
+      "active": true,
+      "width": null,
+      "height": null,
+      "tags": {}
+    },
+    "processes": [
+      {
+        "pid": 900001,
+        "ppid": 1,
+        "pgid": 900001,
+        "uid": 501,
+        "args": "claude",
+        "argv": [
+          "claude"
+        ],
+        "comm": "claude",
+        "start": 0
+      }
+    ],
+    "expected": {
+      "observation": {
+        "activity": "working",
+        "reason": "",
+        "since": null,
+        "blocked": null,
+        "draft": "",
+        "turn_active": true,
+        "session_id": null,
+        "transcript": null,
+        "ctx_tokens": null,
+        "last_message": "Working · esc to interrupt",
+        "model_seen": null
+      },
+      "ready_reason": "busy",
+      "idle_reason": "busy",
+      "dialog_keys": [
+        null,
+        null,
+        null,
+        null
+      ]
+    }
+  },
+  {
+    "id": "claude/screen/bypass_confirm",
+    "screen_file": "screens/claude/bypass_confirm.json",
+    "reference_input": "tests/fixtures/screens/claude/synthetic-v1/bypass_confirm.txt",
+    "state": {},
+    "pane": {
+      "server": "airship",
+      "socket": "/tmp/fake-socket",
+      "session": "sample",
+      "window": 0,
+      "pane_id": "%1",
+      "window_name": "",
+      "pane_pid": 900001,
+      "pane_dead": false,
+      "dead_status": null,
+      "command": "",
+      "start_command": "",
+      "cwd": "/fixture",
+      "title": "",
+      "active": true,
+      "width": null,
+      "height": null,
+      "tags": {}
+    },
+    "processes": [
+      {
+        "pid": 900001,
+        "ppid": 1,
+        "pgid": 900001,
+        "uid": 501,
+        "args": "claude",
+        "argv": [
+          "claude"
+        ],
+        "comm": "claude",
+        "start": 0
+      }
+    ],
+    "expected": {
+      "observation": {
+        "activity": "needs_you",
+        "reason": "Enable bypass permissions?",
+        "since": null,
+        "blocked": {
+          "kind": "bypass_confirm",
+          "text": "Enable bypass permissions?",
+          "options": [
+            "Yes",
+            "No"
+          ],
+          "fingerprint": "a2022d05d6b7ad1435b4bbf7a8714e24a2e0bb8f",
+          "since": 1792000000,
+          "source": "screen"
+        },
+        "draft": "",
+        "turn_active": false,
+        "session_id": null,
+        "transcript": null,
+        "ctx_tokens": null,
+        "last_message": "Esc to cancel",
+        "model_seen": null
+      },
+      "ready_reason": "dialog open",
+      "idle_reason": "dialog open",
+      "dialog_keys": [
+        "Enter",
+        "Down",
+        "Up",
+        "Down"
+      ]
+    }
+  },
+  {
+    "id": "claude/screen/draft",
+    "screen_file": "screens/claude/draft.json",
+    "reference_input": "tests/fixtures/screens/claude/synthetic-v1/draft.txt",
+    "state": {},
+    "pane": {
+      "server": "airship",
+      "socket": "/tmp/fake-socket",
+      "session": "sample",
+      "window": 0,
+      "pane_id": "%1",
+      "window_name": "",
+      "pane_pid": 900001,
+      "pane_dead": false,
+      "dead_status": null,
+      "command": "",
+      "start_command": "",
+      "cwd": "/fixture",
+      "title": "",
+      "active": true,
+      "width": null,
+      "height": null,
+      "tags": {}
+    },
+    "processes": [
+      {
+        "pid": 900001,
+        "ppid": 1,
+        "pgid": 900001,
+        "uid": 501,
+        "args": "claude",
+        "argv": [
+          "claude"
+        ],
+        "comm": "claude",
+        "start": 0
+      }
+    ],
+    "expected": {
+      "observation": {
+        "activity": "idle",
+        "reason": "",
+        "since": null,
+        "blocked": null,
+        "draft": "unfinished thought",
+        "turn_active": false,
+        "session_id": null,
+        "transcript": null,
+        "ctx_tokens": null,
+        "last_message": "❯ unfinished thought",
+        "model_seen": null
+      },
+      "ready_reason": "draft in input",
+      "idle_reason": "",
+      "dialog_keys": [
+        null,
+        null,
+        null,
+        null
+      ]
+    }
+  },
+  {
+    "id": "claude/screen/idle--auth-output",
+    "screen_file": "screens/claude/idle--auth-output.json",
+    "reference_input": "tests/fixtures/screens/claude/synthetic-v1/idle--auth-output.txt",
+    "state": {},
+    "pane": {
+      "server": "airship",
+      "socket": "/tmp/fake-socket",
+      "session": "sample",
+      "window": 0,
+      "pane_id": "%1",
+      "window_name": "",
+      "pane_pid": 900001,
+      "pane_dead": false,
+      "dead_status": null,
+      "command": "",
+      "start_command": "",
+      "cwd": "/fixture",
+      "title": "",
+      "active": true,
+      "width": null,
+      "height": null,
+      "tags": {}
+    },
+    "processes": [
+      {
+        "pid": 900001,
+        "ppid": 1,
+        "pgid": 900001,
+        "uid": 501,
+        "args": "claude",
+        "argv": [
+          "claude"
+        ],
+        "comm": "claude",
+        "start": 0
+      }
+    ],
+    "expected": {
+      "observation": {
+        "activity": "idle",
+        "reason": "",
+        "since": null,
+        "blocked": null,
+        "draft": "",
+        "turn_active": false,
+        "session_id": null,
+        "transcript": null,
+        "ctx_tokens": null,
+        "last_message": "OAuth token unavailable is a fixture label in the regression test.",
+        "model_seen": null
+      },
+      "ready_reason": "",
+      "idle_reason": "",
+      "dialog_keys": [
+        null,
+        null,
+        null,
+        null
+      ]
+    }
+  },
+  {
+    "id": "claude/screen/idle",
+    "screen_file": "screens/claude/idle.json",
+    "reference_input": "tests/fixtures/screens/claude/synthetic-v1/idle.txt",
+    "state": {},
+    "pane": {
+      "server": "airship",
+      "socket": "/tmp/fake-socket",
+      "session": "sample",
+      "window": 0,
+      "pane_id": "%1",
+      "window_name": "",
+      "pane_pid": 900001,
+      "pane_dead": false,
+      "dead_status": null,
+      "command": "",
+      "start_command": "",
+      "cwd": "/fixture",
+      "title": "",
+      "active": true,
+      "width": null,
+      "height": null,
+      "tags": {}
+    },
+    "processes": [
+      {
+        "pid": 900001,
+        "ppid": 1,
+        "pgid": 900001,
+        "uid": 501,
+        "args": "claude",
+        "argv": [
+          "claude"
+        ],
+        "comm": "claude",
+        "start": 0
+      }
+    ],
+    "expected": {
+      "observation": {
+        "activity": "idle",
+        "reason": "",
+        "since": null,
+        "blocked": null,
+        "draft": "",
+        "turn_active": false,
+        "session_id": null,
+        "transcript": null,
+        "ctx_tokens": null,
+        "last_message": "❯ Type a message",
+        "model_seen": null
+      },
+      "ready_reason": "",
+      "idle_reason": "",
+      "dialog_keys": [
+        null,
+        null,
+        null,
+        null
+      ]
+    }
+  },
+  {
+    "id": "claude/screen/login--expired",
+    "screen_file": "screens/claude/login--expired.json",
+    "reference_input": "tests/fixtures/screens/claude/synthetic-v1/login--expired.txt",
+    "state": {},
+    "pane": {
+      "server": "airship",
+      "socket": "/tmp/fake-socket",
+      "session": "sample",
+      "window": 0,
+      "pane_id": "%1",
+      "window_name": "",
+      "pane_pid": 900001,
+      "pane_dead": false,
+      "dead_status": null,
+      "command": "",
+      "start_command": "",
+      "cwd": "/fixture",
+      "title": "",
+      "active": true,
+      "width": null,
+      "height": null,
+      "tags": {}
+    },
+    "processes": [
+      {
+        "pid": 900001,
+        "ppid": 1,
+        "pgid": 900001,
+        "uid": 501,
+        "args": "claude",
+        "argv": [
+          "claude"
+        ],
+        "comm": "claude",
+        "start": 0
+      }
+    ],
+    "expected": {
+      "observation": {
+        "activity": "needs_you",
+        "reason": "Login expired · Please run /login",
+        "since": null,
+        "blocked": {
+          "kind": "login",
+          "text": "Login expired · Please run /login",
+          "options": [],
+          "fingerprint": "f525cf8ed6d2344337cdf91a7f47eb05146d0fa8",
+          "since": 1792000000,
+          "source": "screen"
+        },
+        "draft": "",
+        "turn_active": false,
+        "session_id": null,
+        "transcript": null,
+        "ctx_tokens": null,
+        "last_message": "Login expired · Please run /login",
+        "model_seen": null
+      },
+      "ready_reason": "dialog open",
+      "idle_reason": "dialog open",
+      "dialog_keys": [
+        null,
+        null,
+        null,
+        null
+      ]
+    }
+  },
+  {
+    "id": "claude/screen/login--oauth-expired",
+    "screen_file": "screens/claude/login--oauth-expired.json",
+    "reference_input": "tests/fixtures/screens/claude/synthetic-v1/login--oauth-expired.txt",
+    "state": {},
+    "pane": {
+      "server": "airship",
+      "socket": "/tmp/fake-socket",
+      "session": "sample",
+      "window": 0,
+      "pane_id": "%1",
+      "window_name": "",
+      "pane_pid": 900001,
+      "pane_dead": false,
+      "dead_status": null,
+      "command": "",
+      "start_command": "",
+      "cwd": "/fixture",
+      "title": "",
+      "active": true,
+      "width": null,
+      "height": null,
+      "tags": {}
+    },
+    "processes": [
+      {
+        "pid": 900001,
+        "ppid": 1,
+        "pgid": 900001,
+        "uid": 501,
+        "args": "claude",
+        "argv": [
+          "claude"
+        ],
+        "comm": "claude",
+        "start": 0
+      }
+    ],
+    "expected": {
+      "observation": {
+        "activity": "needs_you",
+        "reason": "⎿ API Error: 401 OAuth token has expired. Please obtain a new token or login again.",
+        "since": null,
+        "blocked": {
+          "kind": "login",
+          "text": "⎿ API Error: 401 OAuth token has expired. Please obtain a new token or login again.",
+          "options": [],
+          "fingerprint": "8c3587e2d4b9cba840d6b78e925c570784d1b937",
+          "since": 1792000000,
+          "source": "screen"
+        },
+        "draft": "",
+        "turn_active": false,
+        "session_id": null,
+        "transcript": null,
+        "ctx_tokens": null,
+        "last_message": "⎿ API Error: 401 OAuth token has expired. Please obtain a new token or login again.",
+        "model_seen": null
+      },
+      "ready_reason": "dialog open",
+      "idle_reason": "dialog open",
+      "dialog_keys": [
+        null,
+        null,
+        null,
+        null
+      ]
+    }
+  },
+  {
+    "id": "claude/screen/login--oauth-unavailable",
+    "screen_file": "screens/claude/login--oauth-unavailable.json",
+    "reference_input": "tests/fixtures/screens/claude/synthetic-v1/login--oauth-unavailable.txt",
+    "state": {},
+    "pane": {
+      "server": "airship",
+      "socket": "/tmp/fake-socket",
+      "session": "sample",
+      "window": 0,
+      "pane_id": "%1",
+      "window_name": "",
+      "pane_pid": 900001,
+      "pane_dead": false,
+      "dead_status": null,
+      "command": "",
+      "start_command": "",
+      "cwd": "/fixture",
+      "title": "",
+      "active": true,
+      "width": null,
+      "height": null,
+      "tags": {}
+    },
+    "processes": [
+      {
+        "pid": 900001,
+        "ppid": 1,
+        "pgid": 900001,
+        "uid": 501,
+        "args": "claude",
+        "argv": [
+          "claude"
+        ],
+        "comm": "claude",
+        "start": 0
+      }
+    ],
+    "expected": {
+      "observation": {
+        "activity": "needs_you",
+        "reason": "OAuth token unavailable",
+        "since": null,
+        "blocked": {
+          "kind": "login",
+          "text": "OAuth token unavailable",
+          "options": [],
+          "fingerprint": "f4837887de28d6157dd75aa78bd3ff4d017b9f68",
+          "since": 1792000000,
+          "source": "screen"
+        },
+        "draft": "",
+        "turn_active": false,
+        "session_id": null,
+        "transcript": null,
+        "ctx_tokens": null,
+        "last_message": "❯ Try a task",
+        "model_seen": null
+      },
+      "ready_reason": "dialog open",
+      "idle_reason": "dialog open",
+      "dialog_keys": [
+        null,
+        null,
+        null,
+        null
+      ]
+    }
+  },
+  {
+    "id": "claude/screen/login",
+    "screen_file": "screens/claude/login.json",
+    "reference_input": "tests/fixtures/screens/claude/synthetic-v1/login.txt",
+    "state": {},
+    "pane": {
+      "server": "airship",
+      "socket": "/tmp/fake-socket",
+      "session": "sample",
+      "window": 0,
+      "pane_id": "%1",
+      "window_name": "",
+      "pane_pid": 900001,
+      "pane_dead": false,
+      "dead_status": null,
+      "command": "",
+      "start_command": "",
+      "cwd": "/fixture",
+      "title": "",
+      "active": true,
+      "width": null,
+      "height": null,
+      "tags": {}
+    },
+    "processes": [
+      {
+        "pid": 900001,
+        "ppid": 1,
+        "pgid": 900001,
+        "uid": 501,
+        "args": "claude",
+        "argv": [
+          "claude"
+        ],
+        "comm": "claude",
+        "start": 0
+      }
+    ],
+    "expected": {
+      "observation": {
+        "activity": "needs_you",
+        "reason": "Not logged in · /login",
+        "since": null,
+        "blocked": {
+          "kind": "login",
+          "text": "Not logged in · /login",
+          "options": [],
+          "fingerprint": "632c7d2c6fe57dd626891ce9b90a4dfee5293a64",
+          "since": 1792000000,
+          "source": "screen"
+        },
+        "draft": "",
+        "turn_active": false,
+        "session_id": null,
+        "transcript": null,
+        "ctx_tokens": null,
+        "last_message": "Not logged in · /login",
+        "model_seen": null
+      },
+      "ready_reason": "dialog open",
+      "idle_reason": "dialog open",
+      "dialog_keys": [
+        null,
+        null,
+        null,
+        null
+      ]
+    }
+  },
+  {
+    "id": "claude/screen/permission",
+    "screen_file": "screens/claude/permission.json",
+    "reference_input": "tests/fixtures/screens/claude/synthetic-v1/permission.txt",
+    "state": {},
+    "pane": {
+      "server": "airship",
+      "socket": "/tmp/fake-socket",
+      "session": "sample",
+      "window": 0,
+      "pane_id": "%1",
+      "window_name": "",
+      "pane_pid": 900001,
+      "pane_dead": false,
+      "dead_status": null,
+      "command": "",
+      "start_command": "",
+      "cwd": "/fixture",
+      "title": "",
+      "active": true,
+      "width": null,
+      "height": null,
+      "tags": {}
+    },
+    "processes": [
+      {
+        "pid": 900001,
+        "ppid": 1,
+        "pgid": 900001,
+        "uid": 501,
+        "args": "claude",
+        "argv": [
+          "claude"
+        ],
+        "comm": "claude",
+        "start": 0
+      }
+    ],
+    "expected": {
+      "observation": {
+        "activity": "needs_you",
+        "reason": "Run a command — Allow this command?",
+        "since": null,
+        "blocked": {
+          "kind": "permission",
+          "text": "Run a command — Allow this command?",
+          "options": [
+            "Yes, proceed",
+            "No, cancel"
+          ],
+          "fingerprint": "c4da993da1ddba3a8f69f5866a505f812eb78885",
+          "since": 1792000000,
+          "source": "screen"
+        },
+        "draft": "",
+        "turn_active": false,
+        "session_id": null,
+        "transcript": null,
+        "ctx_tokens": null,
+        "last_message": "Esc to cancel",
+        "model_seen": null
+      },
+      "ready_reason": "dialog open",
+      "idle_reason": "dialog open",
+      "dialog_keys": [
+        "Enter",
+        "Down",
+        "Up",
+        "Down"
+      ]
+    }
+  },
+  {
+    "id": "claude/screen/picker",
+    "screen_file": "screens/claude/picker.json",
+    "reference_input": "tests/fixtures/screens/claude/synthetic-v1/picker.txt",
+    "state": {},
+    "pane": {
+      "server": "airship",
+      "socket": "/tmp/fake-socket",
+      "session": "sample",
+      "window": 0,
+      "pane_id": "%1",
+      "window_name": "",
+      "pane_pid": 900001,
+      "pane_dead": false,
+      "dead_status": null,
+      "command": "",
+      "start_command": "",
+      "cwd": "/fixture",
+      "title": "",
+      "active": true,
+      "width": null,
+      "height": null,
+      "tags": {}
+    },
+    "processes": [
+      {
+        "pid": 900001,
+        "ppid": 1,
+        "pgid": 900001,
+        "uid": 501,
+        "args": "claude",
+        "argv": [
+          "claude"
+        ],
+        "comm": "claude",
+        "start": 0
+      }
+    ],
+    "expected": {
+      "observation": {
+        "activity": "needs_you",
+        "reason": "Select a conversation\nResume Session",
+        "since": null,
+        "blocked": {
+          "kind": "picker",
+          "text": "Select a conversation\nResume Session",
+          "options": [],
+          "fingerprint": "4c092ee502072f70f59cbfc98af847b0f96479ac",
+          "since": 1792000000,
+          "source": "screen"
+        },
+        "draft": "",
+        "turn_active": false,
+        "session_id": null,
+        "transcript": null,
+        "ctx_tokens": null,
+        "last_message": "Resume Session",
+        "model_seen": null
+      },
+      "ready_reason": "dialog open",
+      "idle_reason": "dialog open",
+      "dialog_keys": [
+        null,
+        null,
+        null,
+        null
+      ]
+    }
+  },
+  {
+    "id": "claude/screen/question",
+    "screen_file": "screens/claude/question.json",
+    "reference_input": "tests/fixtures/screens/claude/synthetic-v1/question.txt",
+    "state": {},
+    "pane": {
+      "server": "airship",
+      "socket": "/tmp/fake-socket",
+      "session": "sample",
+      "window": 0,
+      "pane_id": "%1",
+      "window_name": "",
+      "pane_pid": 900001,
+      "pane_dead": false,
+      "dead_status": null,
+      "command": "",
+      "start_command": "",
+      "cwd": "/fixture",
+      "title": "",
+      "active": true,
+      "width": null,
+      "height": null,
+      "tags": {}
+    },
+    "processes": [
+      {
+        "pid": 900001,
+        "ppid": 1,
+        "pgid": 900001,
+        "uid": 501,
+        "args": "claude",
+        "argv": [
+          "claude"
+        ],
+        "comm": "claude",
+        "start": 0
+      }
+    ],
+    "expected": {
+      "observation": {
+        "activity": "needs_you",
+        "reason": "Choose a path — Which option should I use?",
+        "since": null,
+        "blocked": {
+          "kind": "question",
+          "text": "Choose a path — Which option should I use?",
+          "options": [
+            "First",
+            "Second"
+          ],
+          "fingerprint": "861a8dda76a24c924112bf8ce5e335019bb282c3",
+          "since": 1792000000,
+          "source": "screen"
+        },
+        "draft": "",
+        "turn_active": false,
+        "session_id": null,
+        "transcript": null,
+        "ctx_tokens": null,
+        "last_message": "↑/↓ to navigate questions · Type your answer",
+        "model_seen": null
+      },
+      "ready_reason": "dialog open",
+      "idle_reason": "dialog open",
+      "dialog_keys": [
+        "Enter",
+        "Down",
+        "Up",
+        "Down"
+      ]
+    }
+  },
+  {
+    "id": "claude/screen/trust",
+    "screen_file": "screens/claude/trust.json",
+    "reference_input": "tests/fixtures/screens/claude/synthetic-v1/trust.txt",
+    "state": {},
+    "pane": {
+      "server": "airship",
+      "socket": "/tmp/fake-socket",
+      "session": "sample",
+      "window": 0,
+      "pane_id": "%1",
+      "window_name": "",
+      "pane_pid": 900001,
+      "pane_dead": false,
+      "dead_status": null,
+      "command": "",
+      "start_command": "",
+      "cwd": "/fixture",
+      "title": "",
+      "active": true,
+      "width": null,
+      "height": null,
+      "tags": {}
+    },
+    "processes": [
+      {
+        "pid": 900001,
+        "ppid": 1,
+        "pgid": 900001,
+        "uid": 501,
+        "args": "claude",
+        "argv": [
+          "claude"
+        ],
+        "comm": "claude",
+        "start": 0
+      }
+    ],
+    "expected": {
+      "observation": {
+        "activity": "needs_you",
+        "reason": "Trust this folder?",
+        "since": null,
+        "blocked": {
+          "kind": "trust",
+          "text": "Trust this folder?",
+          "options": [
+            "Yes, proceed",
+            "No, cancel"
+          ],
+          "fingerprint": "63255111f5fc0f13a339b29ee5760df1b276c114",
+          "since": 1792000000,
+          "source": "screen"
+        },
+        "draft": "",
+        "turn_active": false,
+        "session_id": null,
+        "transcript": null,
+        "ctx_tokens": null,
+        "last_message": "Esc to cancel",
+        "model_seen": null
+      },
+      "ready_reason": "dialog open",
+      "idle_reason": "dialog open",
+      "dialog_keys": [
+        "Enter",
+        "Down",
+        "Up",
+        "Down"
+      ]
+    }
+  }
+]

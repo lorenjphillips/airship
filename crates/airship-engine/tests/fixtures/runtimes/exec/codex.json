@@ -1,0 +1,87 @@
+[
+  {
+    "id": "codex/exec/0",
+    "line": "{\"type\": \"thread.started\", \"thread_id\": \"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\"}",
+    "expected": {
+      "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "kind": "session",
+      "text": "",
+      "tokens": null
+    }
+  },
+  {
+    "id": "codex/exec/1",
+    "line": "{\"type\": \"item.completed\", \"item\": {\"type\": \"agent_message\", \"text\": \"Hello λ\"}}",
+    "expected": {
+      "session_id": null,
+      "kind": "message",
+      "text": "Hello λ",
+      "tokens": null
+    }
+  },
+  {
+    "id": "codex/exec/2",
+    "line": "{\"type\": \"item.completed\", \"item\": {\"type\": \"command_execution\", \"text\": \"sandbox denied command\"}}",
+    "expected": {
+      "session_id": null,
+      "kind": "denied",
+      "text": "sandbox denied command",
+      "tokens": null
+    }
+  },
+  {
+    "id": "codex/exec/3",
+    "line": "{\"type\": \"event_msg\", \"payload\": {\"type\": \"token_count\", \"info\": {\"last_token_usage\": {\"input_tokens\": 21}}}}",
+    "expected": {
+      "session_id": null,
+      "kind": "tokens",
+      "text": "",
+      "tokens": 21
+    }
+  },
+  {
+    "id": "codex/exec/4",
+    "line": "{\"type\": \"turn.completed\", \"usage\": {\"input_tokens\": 21}}",
+    "expected": {
+      "session_id": null,
+      "kind": "done",
+      "text": "",
+      "tokens": 21
+    }
+  },
+  {
+    "id": "codex/exec/5",
+    "line": "{\"type\": \"turn.failed\", \"error\": {\"message\": \"Synthetic failure\"}}",
+    "expected": {
+      "session_id": null,
+      "kind": "error",
+      "text": "{'message': 'Synthetic failure'}",
+      "tokens": null
+    }
+  },
+  {
+    "id": "codex/exec/6",
+    "line": "{\"type\": \"unknown\"}",
+    "expected": null
+  },
+  {
+    "id": "codex/exec/invalid-0",
+    "line": "not-json",
+    "expected": null
+  },
+  {
+    "id": "codex/exec/invalid-1",
+    "line": "[]",
+    "expected": null
+  },
+  {
+    "id": "codex/exec/invalid-2",
+    "line": "{}",
+    "expected": null
+  },
+  {
+    "id": "codex/exec/invalid-3",
+    "line": "{\"type\":",
+    "expected": null
+  }
+]

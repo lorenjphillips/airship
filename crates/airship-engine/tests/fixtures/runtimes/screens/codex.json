@@ -1,0 +1,1277 @@
+[
+  {
+    "id": "codex/screen/busy--working-tip",
+    "screen_file": "screens/codex/busy--working-tip.json",
+    "reference_input": "tests/fixtures/screens/codex/synthetic-v1/busy--working-tip.txt",
+    "state": {},
+    "pane": {
+      "server": "airship",
+      "socket": "/tmp/fake-socket",
+      "session": "sample",
+      "window": 0,
+      "pane_id": "%1",
+      "window_name": "",
+      "pane_pid": 900001,
+      "pane_dead": false,
+      "dead_status": null,
+      "command": "",
+      "start_command": "",
+      "cwd": "/fixture",
+      "title": "",
+      "active": true,
+      "width": null,
+      "height": null,
+      "tags": {}
+    },
+    "processes": [
+      {
+        "pid": 900001,
+        "ppid": 1,
+        "pgid": 900001,
+        "uid": 501,
+        "args": "codex",
+        "argv": [
+          "codex"
+        ],
+        "comm": "codex",
+        "start": 0
+      }
+    ],
+    "expected": {
+      "observation": {
+        "activity": "working",
+        "reason": "",
+        "since": null,
+        "blocked": null,
+        "draft": "",
+        "turn_active": null,
+        "session_id": null,
+        "transcript": null,
+        "ctx_tokens": null,
+        "last_message": "",
+        "model_seen": null
+      },
+      "ready_reason": "busy",
+      "idle_reason": "busy",
+      "dialog_keys": [
+        null,
+        null,
+        null,
+        null
+      ]
+    }
+  },
+  {
+    "id": "codex/screen/busy--working",
+    "screen_file": "screens/codex/busy--working.json",
+    "reference_input": "tests/fixtures/screens/codex/synthetic-v1/busy--working.txt",
+    "state": {},
+    "pane": {
+      "server": "airship",
+      "socket": "/tmp/fake-socket",
+      "session": "sample",
+      "window": 0,
+      "pane_id": "%1",
+      "window_name": "",
+      "pane_pid": 900001,
+      "pane_dead": false,
+      "dead_status": null,
+      "command": "",
+      "start_command": "",
+      "cwd": "/fixture",
+      "title": "",
+      "active": true,
+      "width": null,
+      "height": null,
+      "tags": {}
+    },
+    "processes": [
+      {
+        "pid": 900001,
+        "ppid": 1,
+        "pgid": 900001,
+        "uid": 501,
+        "args": "codex",
+        "argv": [
+          "codex"
+        ],
+        "comm": "codex",
+        "start": 0
+      }
+    ],
+    "expected": {
+      "observation": {
+        "activity": "working",
+        "reason": "",
+        "since": null,
+        "blocked": null,
+        "draft": "",
+        "turn_active": null,
+        "session_id": null,
+        "transcript": null,
+        "ctx_tokens": null,
+        "last_message": "",
+        "model_seen": null
+      },
+      "ready_reason": "busy",
+      "idle_reason": "busy",
+      "dialog_keys": [
+        null,
+        null,
+        null,
+        null
+      ]
+    }
+  },
+  {
+    "id": "codex/screen/busy",
+    "screen_file": "screens/codex/busy.json",
+    "reference_input": "tests/fixtures/screens/codex/synthetic-v1/busy.txt",
+    "state": {},
+    "pane": {
+      "server": "airship",
+      "socket": "/tmp/fake-socket",
+      "session": "sample",
+      "window": 0,
+      "pane_id": "%1",
+      "window_name": "",
+      "pane_pid": 900001,
+      "pane_dead": false,
+      "dead_status": null,
+      "command": "",
+      "start_command": "",
+      "cwd": "/fixture",
+      "title": "",
+      "active": true,
+      "width": null,
+      "height": null,
+      "tags": {}
+    },
+    "processes": [
+      {
+        "pid": 900001,
+        "ppid": 1,
+        "pgid": 900001,
+        "uid": 501,
+        "args": "codex",
+        "argv": [
+          "codex"
+        ],
+        "comm": "codex",
+        "start": 0
+      }
+    ],
+    "expected": {
+      "observation": {
+        "activity": "working",
+        "reason": "",
+        "since": null,
+        "blocked": null,
+        "draft": "",
+        "turn_active": null,
+        "session_id": null,
+        "transcript": null,
+        "ctx_tokens": null,
+        "last_message": "",
+        "model_seen": null
+      },
+      "ready_reason": "busy",
+      "idle_reason": "busy",
+      "dialog_keys": [
+        null,
+        null,
+        null,
+        null
+      ]
+    }
+  },
+  {
+    "id": "codex/screen/draft",
+    "screen_file": "screens/codex/draft.json",
+    "reference_input": "tests/fixtures/screens/codex/synthetic-v1/draft.txt",
+    "state": {},
+    "pane": {
+      "server": "airship",
+      "socket": "/tmp/fake-socket",
+      "session": "sample",
+      "window": 0,
+      "pane_id": "%1",
+      "window_name": "",
+      "pane_pid": 900001,
+      "pane_dead": false,
+      "dead_status": null,
+      "command": "",
+      "start_command": "",
+      "cwd": "/fixture",
+      "title": "",
+      "active": true,
+      "width": null,
+      "height": null,
+      "tags": {}
+    },
+    "processes": [
+      {
+        "pid": 900001,
+        "ppid": 1,
+        "pgid": 900001,
+        "uid": 501,
+        "args": "codex",
+        "argv": [
+          "codex"
+        ],
+        "comm": "codex",
+        "start": 0
+      }
+    ],
+    "expected": {
+      "observation": {
+        "activity": "idle",
+        "reason": "Ready for first message",
+        "since": null,
+        "blocked": null,
+        "draft": "unfinished thought",
+        "turn_active": null,
+        "session_id": null,
+        "transcript": null,
+        "ctx_tokens": null,
+        "last_message": "",
+        "model_seen": null
+      },
+      "ready_reason": "draft in input",
+      "idle_reason": "",
+      "dialog_keys": [
+        null,
+        null,
+        null,
+        null
+      ]
+    }
+  },
+  {
+    "id": "codex/screen/idle--auth-output",
+    "screen_file": "screens/codex/idle--auth-output.json",
+    "reference_input": "tests/fixtures/screens/codex/synthetic-v1/idle--auth-output.txt",
+    "state": {},
+    "pane": {
+      "server": "airship",
+      "socket": "/tmp/fake-socket",
+      "session": "sample",
+      "window": 0,
+      "pane_id": "%1",
+      "window_name": "",
+      "pane_pid": 900001,
+      "pane_dead": false,
+      "dead_status": null,
+      "command": "",
+      "start_command": "",
+      "cwd": "/fixture",
+      "title": "",
+      "active": true,
+      "width": null,
+      "height": null,
+      "tags": {}
+    },
+    "processes": [
+      {
+        "pid": 900001,
+        "ppid": 1,
+        "pgid": 900001,
+        "uid": 501,
+        "args": "codex",
+        "argv": [
+          "codex"
+        ],
+        "comm": "codex",
+        "start": 0
+      }
+    ],
+    "expected": {
+      "observation": {
+        "activity": "idle",
+        "reason": "",
+        "since": null,
+        "blocked": null,
+        "draft": "",
+        "turn_active": null,
+        "session_id": null,
+        "transcript": null,
+        "ctx_tokens": null,
+        "last_message": "Run codex login to authenticate the test account.",
+        "model_seen": null
+      },
+      "ready_reason": "",
+      "idle_reason": "",
+      "dialog_keys": [
+        null,
+        null,
+        null,
+        null
+      ]
+    }
+  },
+  {
+    "id": "codex/screen/idle--working-completed",
+    "screen_file": "screens/codex/idle--working-completed.json",
+    "reference_input": "tests/fixtures/screens/codex/synthetic-v1/idle--working-completed.txt",
+    "state": {},
+    "pane": {
+      "server": "airship",
+      "socket": "/tmp/fake-socket",
+      "session": "sample",
+      "window": 0,
+      "pane_id": "%1",
+      "window_name": "",
+      "pane_pid": 900001,
+      "pane_dead": false,
+      "dead_status": null,
+      "command": "",
+      "start_command": "",
+      "cwd": "/fixture",
+      "title": "",
+      "active": true,
+      "width": null,
+      "height": null,
+      "tags": {}
+    },
+    "processes": [
+      {
+        "pid": 900001,
+        "ppid": 1,
+        "pgid": 900001,
+        "uid": 501,
+        "args": "codex",
+        "argv": [
+          "codex"
+        ],
+        "comm": "codex",
+        "start": 0
+      }
+    ],
+    "expected": {
+      "observation": {
+        "activity": "idle",
+        "reason": "",
+        "since": null,
+        "blocked": null,
+        "draft": "",
+        "turn_active": null,
+        "session_id": null,
+        "transcript": null,
+        "ctx_tokens": null,
+        "last_message": "The checks passed.",
+        "model_seen": null
+      },
+      "ready_reason": "",
+      "idle_reason": "",
+      "dialog_keys": [
+        null,
+        null,
+        null,
+        null
+      ]
+    }
+  },
+  {
+    "id": "codex/screen/idle",
+    "screen_file": "screens/codex/idle.json",
+    "reference_input": "tests/fixtures/screens/codex/synthetic-v1/idle.txt",
+    "state": {},
+    "pane": {
+      "server": "airship",
+      "socket": "/tmp/fake-socket",
+      "session": "sample",
+      "window": 0,
+      "pane_id": "%1",
+      "window_name": "",
+      "pane_pid": 900001,
+      "pane_dead": false,
+      "dead_status": null,
+      "command": "",
+      "start_command": "",
+      "cwd": "/fixture",
+      "title": "",
+      "active": true,
+      "width": null,
+      "height": null,
+      "tags": {}
+    },
+    "processes": [
+      {
+        "pid": 900001,
+        "ppid": 1,
+        "pgid": 900001,
+        "uid": 501,
+        "args": "codex",
+        "argv": [
+          "codex"
+        ],
+        "comm": "codex",
+        "start": 0
+      }
+    ],
+    "expected": {
+      "observation": {
+        "activity": "idle",
+        "reason": "Ready for first message",
+        "since": null,
+        "blocked": null,
+        "draft": "",
+        "turn_active": null,
+        "session_id": null,
+        "transcript": null,
+        "ctx_tokens": null,
+        "last_message": "",
+        "model_seen": null
+      },
+      "ready_reason": "",
+      "idle_reason": "",
+      "dialog_keys": [
+        null,
+        null,
+        null,
+        null
+      ]
+    }
+  },
+  {
+    "id": "codex/screen/login--account-changed",
+    "screen_file": "screens/codex/login--account-changed.json",
+    "reference_input": "tests/fixtures/screens/codex/synthetic-v1/login--account-changed.txt",
+    "state": {},
+    "pane": {
+      "server": "airship",
+      "socket": "/tmp/fake-socket",
+      "session": "sample",
+      "window": 0,
+      "pane_id": "%1",
+      "window_name": "",
+      "pane_pid": 900001,
+      "pane_dead": false,
+      "dead_status": null,
+      "command": "",
+      "start_command": "",
+      "cwd": "/fixture",
+      "title": "",
+      "active": true,
+      "width": null,
+      "height": null,
+      "tags": {}
+    },
+    "processes": [
+      {
+        "pid": 900001,
+        "ppid": 1,
+        "pgid": 900001,
+        "uid": 501,
+        "args": "codex",
+        "argv": [
+          "codex"
+        ],
+        "comm": "codex",
+        "start": 0
+      }
+    ],
+    "expected": {
+      "observation": {
+        "activity": "needs_you",
+        "reason": "■ Your access token could not be refreshed because you have since logged out or signed in to another account. Please sign in again.",
+        "since": null,
+        "blocked": {
+          "kind": "login",
+          "text": "■ Your access token could not be refreshed because you have since logged out or signed in to another account. Please sign in again.",
+          "options": [],
+          "fingerprint": "1ad7c09a907ef745c3780fbde5dea03e57f72d89",
+          "since": 1792000000,
+          "source": "screen"
+        },
+        "draft": "",
+        "turn_active": null,
+        "session_id": null,
+        "transcript": null,
+        "ctx_tokens": null,
+        "last_message": "",
+        "model_seen": null
+      },
+      "ready_reason": "dialog open",
+      "idle_reason": "dialog open",
+      "dialog_keys": [
+        null,
+        null,
+        null,
+        null
+      ]
+    }
+  },
+  {
+    "id": "codex/screen/login--device-code",
+    "screen_file": "screens/codex/login--device-code.json",
+    "reference_input": "tests/fixtures/screens/codex/synthetic-v1/login--device-code.txt",
+    "state": {},
+    "pane": {
+      "server": "airship",
+      "socket": "/tmp/fake-socket",
+      "session": "sample",
+      "window": 0,
+      "pane_id": "%1",
+      "window_name": "",
+      "pane_pid": 900001,
+      "pane_dead": false,
+      "dead_status": null,
+      "command": "",
+      "start_command": "",
+      "cwd": "/fixture",
+      "title": "",
+      "active": true,
+      "width": null,
+      "height": null,
+      "tags": {}
+    },
+    "processes": [
+      {
+        "pid": 900001,
+        "ppid": 1,
+        "pgid": 900001,
+        "uid": 501,
+        "args": "codex",
+        "argv": [
+          "codex"
+        ],
+        "comm": "codex",
+        "start": 0
+      }
+    ],
+    "expected": {
+      "observation": {
+        "activity": "needs_you",
+        "reason": "Sign in with Device Code",
+        "since": null,
+        "blocked": {
+          "kind": "login",
+          "text": "Sign in with Device Code",
+          "options": [],
+          "fingerprint": "f36407e1ebf1a5e027f642b73c29f095e608d302",
+          "since": 1792000000,
+          "source": "screen"
+        },
+        "draft": "",
+        "turn_active": null,
+        "session_id": null,
+        "transcript": null,
+        "ctx_tokens": null,
+        "last_message": "",
+        "model_seen": null
+      },
+      "ready_reason": "dialog open",
+      "idle_reason": "dialog open",
+      "dialog_keys": [
+        null,
+        null,
+        null,
+        null
+      ]
+    }
+  },
+  {
+    "id": "codex/screen/login--onboarding",
+    "screen_file": "screens/codex/login--onboarding.json",
+    "reference_input": "tests/fixtures/screens/codex/synthetic-v1/login--onboarding.txt",
+    "state": {},
+    "pane": {
+      "server": "airship",
+      "socket": "/tmp/fake-socket",
+      "session": "sample",
+      "window": 0,
+      "pane_id": "%1",
+      "window_name": "",
+      "pane_pid": 900001,
+      "pane_dead": false,
+      "dead_status": null,
+      "command": "",
+      "start_command": "",
+      "cwd": "/fixture",
+      "title": "",
+      "active": true,
+      "width": null,
+      "height": null,
+      "tags": {}
+    },
+    "processes": [
+      {
+        "pid": 900001,
+        "ppid": 1,
+        "pgid": 900001,
+        "uid": 501,
+        "args": "codex",
+        "argv": [
+          "codex"
+        ],
+        "comm": "codex",
+        "start": 0
+      }
+    ],
+    "expected": {
+      "observation": {
+        "activity": "needs_you",
+        "reason": "❯ 1. Sign in with ChatGPT\n2. Sign in with Device Code",
+        "since": null,
+        "blocked": {
+          "kind": "login",
+          "text": "❯ 1. Sign in with ChatGPT\n2. Sign in with Device Code",
+          "options": [
+            "Sign in with ChatGPT Use your ChatGPT account",
+            "Sign in with Device Code Sign in from another device with a one-time code",
+            "Provide your own API key"
+          ],
+          "fingerprint": "4ad9915265052bddf8a0f792ff4e3664dd2ef7c9",
+          "since": 1792000000,
+          "source": "screen"
+        },
+        "draft": "",
+        "turn_active": null,
+        "session_id": null,
+        "transcript": null,
+        "ctx_tokens": null,
+        "last_message": "",
+        "model_seen": null
+      },
+      "ready_reason": "dialog open",
+      "idle_reason": "dialog open",
+      "dialog_keys": [
+        "Enter",
+        "Down",
+        "Up",
+        "Down"
+      ]
+    }
+  },
+  {
+    "id": "codex/screen/login--refresh-expired",
+    "screen_file": "screens/codex/login--refresh-expired.json",
+    "reference_input": "tests/fixtures/screens/codex/synthetic-v1/login--refresh-expired.txt",
+    "state": {},
+    "pane": {
+      "server": "airship",
+      "socket": "/tmp/fake-socket",
+      "session": "sample",
+      "window": 0,
+      "pane_id": "%1",
+      "window_name": "",
+      "pane_pid": 900001,
+      "pane_dead": false,
+      "dead_status": null,
+      "command": "",
+      "start_command": "",
+      "cwd": "/fixture",
+      "title": "",
+      "active": true,
+      "width": null,
+      "height": null,
+      "tags": {}
+    },
+    "processes": [
+      {
+        "pid": 900001,
+        "ppid": 1,
+        "pgid": 900001,
+        "uid": 501,
+        "args": "codex",
+        "argv": [
+          "codex"
+        ],
+        "comm": "codex",
+        "start": 0
+      }
+    ],
+    "expected": {
+      "observation": {
+        "activity": "needs_you",
+        "reason": "■ Your access token could not be refreshed because your refresh token has expired. Please log out and sign in again.",
+        "since": null,
+        "blocked": {
+          "kind": "login",
+          "text": "■ Your access token could not be refreshed because your refresh token has expired. Please log out and sign in again.",
+          "options": [],
+          "fingerprint": "3c74bb07a25cbcb4d35a617ba3f296428c306975",
+          "since": 1792000000,
+          "source": "screen"
+        },
+        "draft": "",
+        "turn_active": null,
+        "session_id": null,
+        "transcript": null,
+        "ctx_tokens": null,
+        "last_message": "",
+        "model_seen": null
+      },
+      "ready_reason": "dialog open",
+      "idle_reason": "dialog open",
+      "dialog_keys": [
+        null,
+        null,
+        null,
+        null
+      ]
+    }
+  },
+  {
+    "id": "codex/screen/login--refresh-failed",
+    "screen_file": "screens/codex/login--refresh-failed.json",
+    "reference_input": "tests/fixtures/screens/codex/synthetic-v1/login--refresh-failed.txt",
+    "state": {},
+    "pane": {
+      "server": "airship",
+      "socket": "/tmp/fake-socket",
+      "session": "sample",
+      "window": 0,
+      "pane_id": "%1",
+      "window_name": "",
+      "pane_pid": 900001,
+      "pane_dead": false,
+      "dead_status": null,
+      "command": "",
+      "start_command": "",
+      "cwd": "/fixture",
+      "title": "",
+      "active": true,
+      "width": null,
+      "height": null,
+      "tags": {}
+    },
+    "processes": [
+      {
+        "pid": 900001,
+        "ppid": 1,
+        "pgid": 900001,
+        "uid": 501,
+        "args": "codex",
+        "argv": [
+          "codex"
+        ],
+        "comm": "codex",
+        "start": 0
+      }
+    ],
+    "expected": {
+      "observation": {
+        "activity": "needs_you",
+        "reason": "Your access token could not be refreshed. Please log out and sign in again.",
+        "since": null,
+        "blocked": {
+          "kind": "login",
+          "text": "Your access token could not be refreshed. Please log out and sign in again.",
+          "options": [],
+          "fingerprint": "f3ac6b038635b45a702c1ec72948c195d0c45a7b",
+          "since": 1792000000,
+          "source": "screen"
+        },
+        "draft": "",
+        "turn_active": null,
+        "session_id": null,
+        "transcript": null,
+        "ctx_tokens": null,
+        "last_message": "",
+        "model_seen": null
+      },
+      "ready_reason": "dialog open",
+      "idle_reason": "dialog open",
+      "dialog_keys": [
+        null,
+        null,
+        null,
+        null
+      ]
+    }
+  },
+  {
+    "id": "codex/screen/login--refresh-reused",
+    "screen_file": "screens/codex/login--refresh-reused.json",
+    "reference_input": "tests/fixtures/screens/codex/synthetic-v1/login--refresh-reused.txt",
+    "state": {},
+    "pane": {
+      "server": "airship",
+      "socket": "/tmp/fake-socket",
+      "session": "sample",
+      "window": 0,
+      "pane_id": "%1",
+      "window_name": "",
+      "pane_pid": 900001,
+      "pane_dead": false,
+      "dead_status": null,
+      "command": "",
+      "start_command": "",
+      "cwd": "/fixture",
+      "title": "",
+      "active": true,
+      "width": null,
+      "height": null,
+      "tags": {}
+    },
+    "processes": [
+      {
+        "pid": 900001,
+        "ppid": 1,
+        "pgid": 900001,
+        "uid": 501,
+        "args": "codex",
+        "argv": [
+          "codex"
+        ],
+        "comm": "codex",
+        "start": 0
+      }
+    ],
+    "expected": {
+      "observation": {
+        "activity": "needs_you",
+        "reason": "■ Your access token could not be refreshed because your refresh token was already used.",
+        "since": null,
+        "blocked": {
+          "kind": "login",
+          "text": "■ Your access token could not be refreshed because your refresh token was already used.",
+          "options": [],
+          "fingerprint": "82d7fb7d48be95829a3a0fc4e46d5117ddacf63a",
+          "since": 1792000000,
+          "source": "screen"
+        },
+        "draft": "",
+        "turn_active": null,
+        "session_id": null,
+        "transcript": null,
+        "ctx_tokens": null,
+        "last_message": "",
+        "model_seen": null
+      },
+      "ready_reason": "dialog open",
+      "idle_reason": "dialog open",
+      "dialog_keys": [
+        null,
+        null,
+        null,
+        null
+      ]
+    }
+  },
+  {
+    "id": "codex/screen/login--refresh-revoked",
+    "screen_file": "screens/codex/login--refresh-revoked.json",
+    "reference_input": "tests/fixtures/screens/codex/synthetic-v1/login--refresh-revoked.txt",
+    "state": {},
+    "pane": {
+      "server": "airship",
+      "socket": "/tmp/fake-socket",
+      "session": "sample",
+      "window": 0,
+      "pane_id": "%1",
+      "window_name": "",
+      "pane_pid": 900001,
+      "pane_dead": false,
+      "dead_status": null,
+      "command": "",
+      "start_command": "",
+      "cwd": "/fixture",
+      "title": "",
+      "active": true,
+      "width": null,
+      "height": null,
+      "tags": {}
+    },
+    "processes": [
+      {
+        "pid": 900001,
+        "ppid": 1,
+        "pgid": 900001,
+        "uid": 501,
+        "args": "codex",
+        "argv": [
+          "codex"
+        ],
+        "comm": "codex",
+        "start": 0
+      }
+    ],
+    "expected": {
+      "observation": {
+        "activity": "needs_you",
+        "reason": "■ Your access token could not be refreshed because your refresh token was revoked. Please log out and sign in again.",
+        "since": null,
+        "blocked": {
+          "kind": "login",
+          "text": "■ Your access token could not be refreshed because your refresh token was revoked. Please log out and sign in again.",
+          "options": [],
+          "fingerprint": "b3d647bde141ffccc4910a1b3aecf65f003f62d8",
+          "since": 1792000000,
+          "source": "screen"
+        },
+        "draft": "",
+        "turn_active": null,
+        "session_id": null,
+        "transcript": null,
+        "ctx_tokens": null,
+        "last_message": "",
+        "model_seen": null
+      },
+      "ready_reason": "dialog open",
+      "idle_reason": "dialog open",
+      "dialog_keys": [
+        null,
+        null,
+        null,
+        null
+      ]
+    }
+  },
+  {
+    "id": "codex/screen/login",
+    "screen_file": "screens/codex/login.json",
+    "reference_input": "tests/fixtures/screens/codex/synthetic-v1/login.txt",
+    "state": {},
+    "pane": {
+      "server": "airship",
+      "socket": "/tmp/fake-socket",
+      "session": "sample",
+      "window": 0,
+      "pane_id": "%1",
+      "window_name": "",
+      "pane_pid": 900001,
+      "pane_dead": false,
+      "dead_status": null,
+      "command": "",
+      "start_command": "",
+      "cwd": "/fixture",
+      "title": "",
+      "active": true,
+      "width": null,
+      "height": null,
+      "tags": {}
+    },
+    "processes": [
+      {
+        "pid": 900001,
+        "ppid": 1,
+        "pgid": 900001,
+        "uid": 501,
+        "args": "codex",
+        "argv": [
+          "codex"
+        ],
+        "comm": "codex",
+        "start": 0
+      }
+    ],
+    "expected": {
+      "observation": {
+        "activity": "needs_you",
+        "reason": "Sign in with ChatGPT",
+        "since": null,
+        "blocked": {
+          "kind": "login",
+          "text": "Sign in with ChatGPT",
+          "options": [],
+          "fingerprint": "4005aebaefcefdbf369178c4899be05da8e6337b",
+          "since": 1792000000,
+          "source": "screen"
+        },
+        "draft": "",
+        "turn_active": null,
+        "session_id": null,
+        "transcript": null,
+        "ctx_tokens": null,
+        "last_message": "",
+        "model_seen": null
+      },
+      "ready_reason": "dialog open",
+      "idle_reason": "dialog open",
+      "dialog_keys": [
+        null,
+        null,
+        null,
+        null
+      ]
+    }
+  },
+  {
+    "id": "codex/screen/permission",
+    "screen_file": "screens/codex/permission.json",
+    "reference_input": "tests/fixtures/screens/codex/synthetic-v1/permission.txt",
+    "state": {},
+    "pane": {
+      "server": "airship",
+      "socket": "/tmp/fake-socket",
+      "session": "sample",
+      "window": 0,
+      "pane_id": "%1",
+      "window_name": "",
+      "pane_pid": 900001,
+      "pane_dead": false,
+      "dead_status": null,
+      "command": "",
+      "start_command": "",
+      "cwd": "/fixture",
+      "title": "",
+      "active": true,
+      "width": null,
+      "height": null,
+      "tags": {}
+    },
+    "processes": [
+      {
+        "pid": 900001,
+        "ppid": 1,
+        "pgid": 900001,
+        "uid": 501,
+        "args": "codex",
+        "argv": [
+          "codex"
+        ],
+        "comm": "codex",
+        "start": 0
+      }
+    ],
+    "expected": {
+      "observation": {
+        "activity": "needs_you",
+        "reason": "Allow this command?",
+        "since": null,
+        "blocked": {
+          "kind": "permission",
+          "text": "Allow this command?",
+          "options": [
+            "Yes, proceed",
+            "No, cancel"
+          ],
+          "fingerprint": "c6ac60d1d616f859f42f381d19f27915fbfaae62",
+          "since": 1792000000,
+          "source": "screen"
+        },
+        "draft": "",
+        "turn_active": null,
+        "session_id": null,
+        "transcript": null,
+        "ctx_tokens": null,
+        "last_message": "",
+        "model_seen": null
+      },
+      "ready_reason": "dialog open",
+      "idle_reason": "dialog open",
+      "dialog_keys": [
+        "Enter",
+        "Down",
+        "Up",
+        "Down"
+      ]
+    }
+  },
+  {
+    "id": "codex/screen/picker",
+    "screen_file": "screens/codex/picker.json",
+    "reference_input": "tests/fixtures/screens/codex/synthetic-v1/picker.txt",
+    "state": {},
+    "pane": {
+      "server": "airship",
+      "socket": "/tmp/fake-socket",
+      "session": "sample",
+      "window": 0,
+      "pane_id": "%1",
+      "window_name": "",
+      "pane_pid": 900001,
+      "pane_dead": false,
+      "dead_status": null,
+      "command": "",
+      "start_command": "",
+      "cwd": "/fixture",
+      "title": "",
+      "active": true,
+      "width": null,
+      "height": null,
+      "tags": {}
+    },
+    "processes": [
+      {
+        "pid": 900001,
+        "ppid": 1,
+        "pgid": 900001,
+        "uid": 501,
+        "args": "codex",
+        "argv": [
+          "codex"
+        ],
+        "comm": "codex",
+        "start": 0
+      }
+    ],
+    "expected": {
+      "observation": {
+        "activity": "needs_you",
+        "reason": "Working directory · resume",
+        "since": null,
+        "blocked": {
+          "kind": "picker",
+          "text": "Working directory · resume",
+          "options": [],
+          "fingerprint": "46ce2b1e6ab1b91068bdc997564be7ce01b85bfa",
+          "since": 1792000000,
+          "source": "screen"
+        },
+        "draft": "",
+        "turn_active": null,
+        "session_id": null,
+        "transcript": null,
+        "ctx_tokens": null,
+        "last_message": "",
+        "model_seen": null
+      },
+      "ready_reason": "dialog open",
+      "idle_reason": "dialog open",
+      "dialog_keys": [
+        null,
+        null,
+        null,
+        null
+      ]
+    }
+  },
+  {
+    "id": "codex/screen/question",
+    "screen_file": "screens/codex/question.json",
+    "reference_input": "tests/fixtures/screens/codex/synthetic-v1/question.txt",
+    "state": {},
+    "pane": {
+      "server": "airship",
+      "socket": "/tmp/fake-socket",
+      "session": "sample",
+      "window": 0,
+      "pane_id": "%1",
+      "window_name": "",
+      "pane_pid": 900001,
+      "pane_dead": false,
+      "dead_status": null,
+      "command": "",
+      "start_command": "",
+      "cwd": "/fixture",
+      "title": "",
+      "active": true,
+      "width": null,
+      "height": null,
+      "tags": {}
+    },
+    "processes": [
+      {
+        "pid": 900001,
+        "ppid": 1,
+        "pgid": 900001,
+        "uid": 501,
+        "args": "codex",
+        "argv": [
+          "codex"
+        ],
+        "comm": "codex",
+        "start": 0
+      }
+    ],
+    "expected": {
+      "observation": {
+        "activity": "needs_you",
+        "reason": "Which option should I use?",
+        "since": null,
+        "blocked": {
+          "kind": "question",
+          "text": "Which option should I use?",
+          "options": [
+            "First",
+            "Second"
+          ],
+          "fingerprint": "599426dde83410268c0e7d1a8da71db39128e821",
+          "since": 1792000000,
+          "source": "screen"
+        },
+        "draft": "",
+        "turn_active": null,
+        "session_id": null,
+        "transcript": null,
+        "ctx_tokens": null,
+        "last_message": "",
+        "model_seen": null
+      },
+      "ready_reason": "dialog open",
+      "idle_reason": "dialog open",
+      "dialog_keys": [
+        "Enter",
+        "Down",
+        "Up",
+        "Down"
+      ]
+    }
+  },
+  {
+    "id": "codex/screen/trust",
+    "screen_file": "screens/codex/trust.json",
+    "reference_input": "tests/fixtures/screens/codex/synthetic-v1/trust.txt",
+    "state": {},
+    "pane": {
+      "server": "airship",
+      "socket": "/tmp/fake-socket",
+      "session": "sample",
+      "window": 0,
+      "pane_id": "%1",
+      "window_name": "",
+      "pane_pid": 900001,
+      "pane_dead": false,
+      "dead_status": null,
+      "command": "",
+      "start_command": "",
+      "cwd": "/fixture",
+      "title": "",
+      "active": true,
+      "width": null,
+      "height": null,
+      "tags": {}
+    },
+    "processes": [
+      {
+        "pid": 900001,
+        "ppid": 1,
+        "pgid": 900001,
+        "uid": 501,
+        "args": "codex",
+        "argv": [
+          "codex"
+        ],
+        "comm": "codex",
+        "start": 0
+      }
+    ],
+    "expected": {
+      "observation": {
+        "activity": "needs_you",
+        "reason": "Trust this folder?",
+        "since": null,
+        "blocked": {
+          "kind": "trust",
+          "text": "Trust this folder?",
+          "options": [
+            "Yes, proceed",
+            "No, cancel"
+          ],
+          "fingerprint": "63255111f5fc0f13a339b29ee5760df1b276c114",
+          "since": 1792000000,
+          "source": "screen"
+        },
+        "draft": "",
+        "turn_active": null,
+        "session_id": null,
+        "transcript": null,
+        "ctx_tokens": null,
+        "last_message": "",
+        "model_seen": null
+      },
+      "ready_reason": "dialog open",
+      "idle_reason": "dialog open",
+      "dialog_keys": [
+        "Enter",
+        "Down",
+        "Up",
+        "Down"
+      ]
+    }
+  }
+]

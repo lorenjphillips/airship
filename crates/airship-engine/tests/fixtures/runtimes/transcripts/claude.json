@@ -1,0 +1,1039 @@
+[
+  {
+    "id": "claude/transcript/write",
+    "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+    "sequence": "claude-incremental",
+    "step": 0,
+    "operation": "write",
+    "bytes_file": "transcripts/claude/00-write.txt",
+    "expected": {
+      "reset": false,
+      "events": [
+        {
+          "id": "2c9ebed74cbd6a8031a3364241021f8c",
+          "ts": 946684800.0,
+          "kind": "notice",
+          "text": "Session started.",
+          "truncated": false
+        },
+        {
+          "id": "51c34582f2855dad66b126acab878091",
+          "ts": 946684800.0,
+          "kind": "user",
+          "text": "Read example λ 🛠",
+          "truncated": false
+        },
+        {
+          "id": "fbaaaf6e51faceaaa78a85b1b2479c50",
+          "ts": 946684800.0,
+          "kind": "thinking",
+          "text": "Check the example.",
+          "truncated": false
+        },
+        {
+          "id": "8d931caa06db1acf5d985aaaec43745a",
+          "ts": 946684800.0,
+          "kind": "thinking",
+          "text": "Thinking is unavailable.",
+          "truncated": false
+        },
+        {
+          "id": "0b8bcbcf611bd6358240596a67508dda",
+          "ts": 946684800.0,
+          "kind": "assistant",
+          "text": "Inspecting café.",
+          "truncated": false,
+          "model": "fixture-model"
+        },
+        {
+          "id": "f57e40a42cfc3f707045c60b20c4fa5f",
+          "ts": 946684800.0,
+          "kind": "tool",
+          "text": "",
+          "truncated": false,
+          "tool": {
+            "call_id": "call-read",
+            "name": "Read",
+            "category": "read",
+            "title": "example.txt",
+            "input": {
+              "file_path": "example.txt"
+            },
+            "status": "running",
+            "result": {
+              "text": null,
+              "diff": null,
+              "exit": null
+            }
+          }
+        },
+        {
+          "id": "f57e40a42cfc3f707045c60b20c4fa5f",
+          "ts": 946684800.0,
+          "kind": "tool",
+          "text": "",
+          "truncated": false,
+          "tool": {
+            "call_id": "call-read",
+            "name": "Read",
+            "category": "read",
+            "title": "example.txt",
+            "input": {
+              "file_path": "example.txt"
+            },
+            "status": "ok",
+            "result": {
+              "text": "hello λ",
+              "diff": null,
+              "exit": null
+            }
+          }
+        },
+        {
+          "id": "8f66e40a2d228396fb07709dbf05180d",
+          "ts": 946684800.0,
+          "kind": "tool",
+          "text": "",
+          "truncated": false,
+          "tool": {
+            "call_id": "call-edit",
+            "name": "Edit",
+            "category": "edit",
+            "title": "example.txt",
+            "input": {
+              "file_path": "example.txt",
+              "old_string": "hello",
+              "new_string": "hello λ"
+            },
+            "status": "running",
+            "result": {
+              "text": null,
+              "diff": "--- a/example.txt\n+++ b/example.txt\n@@ -1 +1 @@\n-hello\n+hello λ\n",
+              "exit": null
+            }
+          }
+        },
+        {
+          "id": "8f66e40a2d228396fb07709dbf05180d",
+          "ts": 946684800.0,
+          "kind": "tool",
+          "text": "",
+          "truncated": false,
+          "tool": {
+            "call_id": "call-edit",
+            "name": "Edit",
+            "category": "edit",
+            "title": "example.txt",
+            "input": {
+              "file_path": "example.txt",
+              "old_string": "hello",
+              "new_string": "hello λ"
+            },
+            "status": "error",
+            "result": {
+              "text": "Synthetic failure",
+              "diff": "--- a/example.txt\n+++ b/example.txt\n@@ -1 +1 @@\n-hello\n+hello λ\n",
+              "exit": 2
+            }
+          }
+        },
+        {
+          "id": "4d26265dba91c3bcba29e1fa2f44fc12",
+          "ts": 946684800.0,
+          "kind": "notice",
+          "text": "Conversation compacted.",
+          "truncated": false
+        },
+        {
+          "id": "77e4a63e108422651e566407eda95f07",
+          "ts": 946684800.0,
+          "kind": "assistant",
+          "text": "Finished λ. Continue?",
+          "truncated": false,
+          "model": "fixture-model"
+        }
+      ],
+      "offset": 1826,
+      "snapshot": [
+        {
+          "id": "2c9ebed74cbd6a8031a3364241021f8c",
+          "ts": 946684800.0,
+          "kind": "notice",
+          "text": "Session started.",
+          "truncated": false
+        },
+        {
+          "id": "51c34582f2855dad66b126acab878091",
+          "ts": 946684800.0,
+          "kind": "user",
+          "text": "Read example λ 🛠",
+          "truncated": false
+        },
+        {
+          "id": "fbaaaf6e51faceaaa78a85b1b2479c50",
+          "ts": 946684800.0,
+          "kind": "thinking",
+          "text": "Check the example.",
+          "truncated": false
+        },
+        {
+          "id": "8d931caa06db1acf5d985aaaec43745a",
+          "ts": 946684800.0,
+          "kind": "thinking",
+          "text": "Thinking is unavailable.",
+          "truncated": false
+        },
+        {
+          "id": "0b8bcbcf611bd6358240596a67508dda",
+          "ts": 946684800.0,
+          "kind": "assistant",
+          "text": "Inspecting café.",
+          "truncated": false,
+          "model": "fixture-model"
+        },
+        {
+          "id": "f57e40a42cfc3f707045c60b20c4fa5f",
+          "ts": 946684800.0,
+          "kind": "tool",
+          "text": "",
+          "truncated": false,
+          "tool": {
+            "call_id": "call-read",
+            "name": "Read",
+            "category": "read",
+            "title": "example.txt",
+            "input": {
+              "file_path": "example.txt"
+            },
+            "status": "ok",
+            "result": {
+              "text": "hello λ",
+              "diff": null,
+              "exit": null
+            }
+          }
+        },
+        {
+          "id": "8f66e40a2d228396fb07709dbf05180d",
+          "ts": 946684800.0,
+          "kind": "tool",
+          "text": "",
+          "truncated": false,
+          "tool": {
+            "call_id": "call-edit",
+            "name": "Edit",
+            "category": "edit",
+            "title": "example.txt",
+            "input": {
+              "file_path": "example.txt",
+              "old_string": "hello",
+              "new_string": "hello λ"
+            },
+            "status": "error",
+            "result": {
+              "text": "Synthetic failure",
+              "diff": "--- a/example.txt\n+++ b/example.txt\n@@ -1 +1 @@\n-hello\n+hello λ\n",
+              "exit": 2
+            }
+          }
+        },
+        {
+          "id": "4d26265dba91c3bcba29e1fa2f44fc12",
+          "ts": 946684800.0,
+          "kind": "notice",
+          "text": "Conversation compacted.",
+          "truncated": false
+        },
+        {
+          "id": "77e4a63e108422651e566407eda95f07",
+          "ts": 946684800.0,
+          "kind": "assistant",
+          "text": "Finished λ. Continue?",
+          "truncated": false,
+          "model": "fixture-model"
+        }
+      ]
+    }
+  },
+  {
+    "id": "claude/transcript/unchanged",
+    "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+    "sequence": "claude-incremental",
+    "step": 1,
+    "operation": "unchanged",
+    "bytes_file": "transcripts/claude/01-unchanged.txt",
+    "expected": {
+      "reset": false,
+      "events": [],
+      "offset": 1826,
+      "snapshot": [
+        {
+          "id": "2c9ebed74cbd6a8031a3364241021f8c",
+          "ts": 946684800.0,
+          "kind": "notice",
+          "text": "Session started.",
+          "truncated": false
+        },
+        {
+          "id": "51c34582f2855dad66b126acab878091",
+          "ts": 946684800.0,
+          "kind": "user",
+          "text": "Read example λ 🛠",
+          "truncated": false
+        },
+        {
+          "id": "fbaaaf6e51faceaaa78a85b1b2479c50",
+          "ts": 946684800.0,
+          "kind": "thinking",
+          "text": "Check the example.",
+          "truncated": false
+        },
+        {
+          "id": "8d931caa06db1acf5d985aaaec43745a",
+          "ts": 946684800.0,
+          "kind": "thinking",
+          "text": "Thinking is unavailable.",
+          "truncated": false
+        },
+        {
+          "id": "0b8bcbcf611bd6358240596a67508dda",
+          "ts": 946684800.0,
+          "kind": "assistant",
+          "text": "Inspecting café.",
+          "truncated": false,
+          "model": "fixture-model"
+        },
+        {
+          "id": "f57e40a42cfc3f707045c60b20c4fa5f",
+          "ts": 946684800.0,
+          "kind": "tool",
+          "text": "",
+          "truncated": false,
+          "tool": {
+            "call_id": "call-read",
+            "name": "Read",
+            "category": "read",
+            "title": "example.txt",
+            "input": {
+              "file_path": "example.txt"
+            },
+            "status": "ok",
+            "result": {
+              "text": "hello λ",
+              "diff": null,
+              "exit": null
+            }
+          }
+        },
+        {
+          "id": "8f66e40a2d228396fb07709dbf05180d",
+          "ts": 946684800.0,
+          "kind": "tool",
+          "text": "",
+          "truncated": false,
+          "tool": {
+            "call_id": "call-edit",
+            "name": "Edit",
+            "category": "edit",
+            "title": "example.txt",
+            "input": {
+              "file_path": "example.txt",
+              "old_string": "hello",
+              "new_string": "hello λ"
+            },
+            "status": "error",
+            "result": {
+              "text": "Synthetic failure",
+              "diff": "--- a/example.txt\n+++ b/example.txt\n@@ -1 +1 @@\n-hello\n+hello λ\n",
+              "exit": 2
+            }
+          }
+        },
+        {
+          "id": "4d26265dba91c3bcba29e1fa2f44fc12",
+          "ts": 946684800.0,
+          "kind": "notice",
+          "text": "Conversation compacted.",
+          "truncated": false
+        },
+        {
+          "id": "77e4a63e108422651e566407eda95f07",
+          "ts": 946684800.0,
+          "kind": "assistant",
+          "text": "Finished λ. Continue?",
+          "truncated": false,
+          "model": "fixture-model"
+        }
+      ]
+    }
+  },
+  {
+    "id": "claude/transcript/append",
+    "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+    "sequence": "claude-incremental",
+    "step": 2,
+    "operation": "append",
+    "bytes_file": "transcripts/claude/02-append.txt",
+    "expected": {
+      "reset": false,
+      "events": [
+        {
+          "id": "7199daee3240140e91502fb217ba2740",
+          "ts": 946684800.0,
+          "kind": "assistant",
+          "text": "Partial final record completed 🛠",
+          "truncated": false
+        }
+      ],
+      "offset": 1967,
+      "snapshot": [
+        {
+          "id": "2c9ebed74cbd6a8031a3364241021f8c",
+          "ts": 946684800.0,
+          "kind": "notice",
+          "text": "Session started.",
+          "truncated": false
+        },
+        {
+          "id": "51c34582f2855dad66b126acab878091",
+          "ts": 946684800.0,
+          "kind": "user",
+          "text": "Read example λ 🛠",
+          "truncated": false
+        },
+        {
+          "id": "fbaaaf6e51faceaaa78a85b1b2479c50",
+          "ts": 946684800.0,
+          "kind": "thinking",
+          "text": "Check the example.",
+          "truncated": false
+        },
+        {
+          "id": "8d931caa06db1acf5d985aaaec43745a",
+          "ts": 946684800.0,
+          "kind": "thinking",
+          "text": "Thinking is unavailable.",
+          "truncated": false
+        },
+        {
+          "id": "0b8bcbcf611bd6358240596a67508dda",
+          "ts": 946684800.0,
+          "kind": "assistant",
+          "text": "Inspecting café.",
+          "truncated": false,
+          "model": "fixture-model"
+        },
+        {
+          "id": "f57e40a42cfc3f707045c60b20c4fa5f",
+          "ts": 946684800.0,
+          "kind": "tool",
+          "text": "",
+          "truncated": false,
+          "tool": {
+            "call_id": "call-read",
+            "name": "Read",
+            "category": "read",
+            "title": "example.txt",
+            "input": {
+              "file_path": "example.txt"
+            },
+            "status": "ok",
+            "result": {
+              "text": "hello λ",
+              "diff": null,
+              "exit": null
+            }
+          }
+        },
+        {
+          "id": "8f66e40a2d228396fb07709dbf05180d",
+          "ts": 946684800.0,
+          "kind": "tool",
+          "text": "",
+          "truncated": false,
+          "tool": {
+            "call_id": "call-edit",
+            "name": "Edit",
+            "category": "edit",
+            "title": "example.txt",
+            "input": {
+              "file_path": "example.txt",
+              "old_string": "hello",
+              "new_string": "hello λ"
+            },
+            "status": "error",
+            "result": {
+              "text": "Synthetic failure",
+              "diff": "--- a/example.txt\n+++ b/example.txt\n@@ -1 +1 @@\n-hello\n+hello λ\n",
+              "exit": 2
+            }
+          }
+        },
+        {
+          "id": "4d26265dba91c3bcba29e1fa2f44fc12",
+          "ts": 946684800.0,
+          "kind": "notice",
+          "text": "Conversation compacted.",
+          "truncated": false
+        },
+        {
+          "id": "77e4a63e108422651e566407eda95f07",
+          "ts": 946684800.0,
+          "kind": "assistant",
+          "text": "Finished λ. Continue?",
+          "truncated": false,
+          "model": "fixture-model"
+        },
+        {
+          "id": "7199daee3240140e91502fb217ba2740",
+          "ts": 946684800.0,
+          "kind": "assistant",
+          "text": "Partial final record completed 🛠",
+          "truncated": false
+        }
+      ]
+    }
+  },
+  {
+    "id": "claude/transcript/truncate",
+    "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+    "sequence": "claude-incremental",
+    "step": 3,
+    "operation": "truncate",
+    "bytes_file": "transcripts/claude/03-truncate.txt",
+    "expected": {
+      "reset": true,
+      "events": [
+        {
+          "id": "2c9ebed74cbd6a8031a3364241021f8c",
+          "ts": 946684800.0,
+          "kind": "notice",
+          "text": "Session started.",
+          "truncated": false
+        }
+      ],
+      "offset": 101,
+      "snapshot": [
+        {
+          "id": "2c9ebed74cbd6a8031a3364241021f8c",
+          "ts": 946684800.0,
+          "kind": "notice",
+          "text": "Session started.",
+          "truncated": false
+        }
+      ]
+    }
+  },
+  {
+    "id": "claude/transcript/rotate",
+    "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+    "sequence": "claude-incremental",
+    "step": 4,
+    "operation": "rotate",
+    "bytes_file": "transcripts/claude/04-rotate.txt",
+    "expected": {
+      "reset": true,
+      "events": [
+        {
+          "id": "2c9ebed74cbd6a8031a3364241021f8c",
+          "ts": 946684800.0,
+          "kind": "notice",
+          "text": "Session started.",
+          "truncated": false
+        },
+        {
+          "id": "51c34582f2855dad66b126acab878091",
+          "ts": 946684800.0,
+          "kind": "user",
+          "text": "Read example λ 🛠",
+          "truncated": false
+        },
+        {
+          "id": "fbaaaf6e51faceaaa78a85b1b2479c50",
+          "ts": 946684800.0,
+          "kind": "thinking",
+          "text": "Check the example.",
+          "truncated": false
+        },
+        {
+          "id": "8d931caa06db1acf5d985aaaec43745a",
+          "ts": 946684800.0,
+          "kind": "thinking",
+          "text": "Thinking is unavailable.",
+          "truncated": false
+        },
+        {
+          "id": "0b8bcbcf611bd6358240596a67508dda",
+          "ts": 946684800.0,
+          "kind": "assistant",
+          "text": "Inspecting café.",
+          "truncated": false,
+          "model": "fixture-model"
+        },
+        {
+          "id": "f57e40a42cfc3f707045c60b20c4fa5f",
+          "ts": 946684800.0,
+          "kind": "tool",
+          "text": "",
+          "truncated": false,
+          "tool": {
+            "call_id": "call-read",
+            "name": "Read",
+            "category": "read",
+            "title": "example.txt",
+            "input": {
+              "file_path": "example.txt"
+            },
+            "status": "running",
+            "result": {
+              "text": null,
+              "diff": null,
+              "exit": null
+            }
+          }
+        },
+        {
+          "id": "f57e40a42cfc3f707045c60b20c4fa5f",
+          "ts": 946684800.0,
+          "kind": "tool",
+          "text": "",
+          "truncated": false,
+          "tool": {
+            "call_id": "call-read",
+            "name": "Read",
+            "category": "read",
+            "title": "example.txt",
+            "input": {
+              "file_path": "example.txt"
+            },
+            "status": "ok",
+            "result": {
+              "text": "hello λ",
+              "diff": null,
+              "exit": null
+            }
+          }
+        },
+        {
+          "id": "8f66e40a2d228396fb07709dbf05180d",
+          "ts": 946684800.0,
+          "kind": "tool",
+          "text": "",
+          "truncated": false,
+          "tool": {
+            "call_id": "call-edit",
+            "name": "Edit",
+            "category": "edit",
+            "title": "example.txt",
+            "input": {
+              "file_path": "example.txt",
+              "old_string": "hello",
+              "new_string": "hello λ"
+            },
+            "status": "running",
+            "result": {
+              "text": null,
+              "diff": "--- a/example.txt\n+++ b/example.txt\n@@ -1 +1 @@\n-hello\n+hello λ\n",
+              "exit": null
+            }
+          }
+        },
+        {
+          "id": "8f66e40a2d228396fb07709dbf05180d",
+          "ts": 946684800.0,
+          "kind": "tool",
+          "text": "",
+          "truncated": false,
+          "tool": {
+            "call_id": "call-edit",
+            "name": "Edit",
+            "category": "edit",
+            "title": "example.txt",
+            "input": {
+              "file_path": "example.txt",
+              "old_string": "hello",
+              "new_string": "hello λ"
+            },
+            "status": "error",
+            "result": {
+              "text": "Synthetic failure",
+              "diff": "--- a/example.txt\n+++ b/example.txt\n@@ -1 +1 @@\n-hello\n+hello λ\n",
+              "exit": 2
+            }
+          }
+        },
+        {
+          "id": "4d26265dba91c3bcba29e1fa2f44fc12",
+          "ts": 946684800.0,
+          "kind": "notice",
+          "text": "Conversation compacted.",
+          "truncated": false
+        },
+        {
+          "id": "77e4a63e108422651e566407eda95f07",
+          "ts": 946684800.0,
+          "kind": "assistant",
+          "text": "Finished λ. Continue?",
+          "truncated": false,
+          "model": "fixture-model"
+        }
+      ],
+      "offset": 1826,
+      "snapshot": [
+        {
+          "id": "2c9ebed74cbd6a8031a3364241021f8c",
+          "ts": 946684800.0,
+          "kind": "notice",
+          "text": "Session started.",
+          "truncated": false
+        },
+        {
+          "id": "51c34582f2855dad66b126acab878091",
+          "ts": 946684800.0,
+          "kind": "user",
+          "text": "Read example λ 🛠",
+          "truncated": false
+        },
+        {
+          "id": "fbaaaf6e51faceaaa78a85b1b2479c50",
+          "ts": 946684800.0,
+          "kind": "thinking",
+          "text": "Check the example.",
+          "truncated": false
+        },
+        {
+          "id": "8d931caa06db1acf5d985aaaec43745a",
+          "ts": 946684800.0,
+          "kind": "thinking",
+          "text": "Thinking is unavailable.",
+          "truncated": false
+        },
+        {
+          "id": "0b8bcbcf611bd6358240596a67508dda",
+          "ts": 946684800.0,
+          "kind": "assistant",
+          "text": "Inspecting café.",
+          "truncated": false,
+          "model": "fixture-model"
+        },
+        {
+          "id": "f57e40a42cfc3f707045c60b20c4fa5f",
+          "ts": 946684800.0,
+          "kind": "tool",
+          "text": "",
+          "truncated": false,
+          "tool": {
+            "call_id": "call-read",
+            "name": "Read",
+            "category": "read",
+            "title": "example.txt",
+            "input": {
+              "file_path": "example.txt"
+            },
+            "status": "ok",
+            "result": {
+              "text": "hello λ",
+              "diff": null,
+              "exit": null
+            }
+          }
+        },
+        {
+          "id": "8f66e40a2d228396fb07709dbf05180d",
+          "ts": 946684800.0,
+          "kind": "tool",
+          "text": "",
+          "truncated": false,
+          "tool": {
+            "call_id": "call-edit",
+            "name": "Edit",
+            "category": "edit",
+            "title": "example.txt",
+            "input": {
+              "file_path": "example.txt",
+              "old_string": "hello",
+              "new_string": "hello λ"
+            },
+            "status": "error",
+            "result": {
+              "text": "Synthetic failure",
+              "diff": "--- a/example.txt\n+++ b/example.txt\n@@ -1 +1 @@\n-hello\n+hello λ\n",
+              "exit": 2
+            }
+          }
+        },
+        {
+          "id": "4d26265dba91c3bcba29e1fa2f44fc12",
+          "ts": 946684800.0,
+          "kind": "notice",
+          "text": "Conversation compacted.",
+          "truncated": false
+        },
+        {
+          "id": "77e4a63e108422651e566407eda95f07",
+          "ts": 946684800.0,
+          "kind": "assistant",
+          "text": "Finished λ. Continue?",
+          "truncated": false,
+          "model": "fixture-model"
+        }
+      ]
+    }
+  },
+  {
+    "id": "claude/transcript/rewrite",
+    "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+    "sequence": "claude-incremental",
+    "step": 5,
+    "operation": "rewrite",
+    "bytes_file": "transcripts/claude/05-rewrite.txt",
+    "expected": {
+      "reset": true,
+      "events": [
+        {
+          "id": "2c9ebed74cbd6a8031a3364241021f8c",
+          "ts": 946684800.0,
+          "kind": "notice",
+          "text": "Session started.",
+          "truncated": false
+        },
+        {
+          "id": "51c34582f2855dad66b126acab878091",
+          "ts": 946684800.0,
+          "kind": "user",
+          "text": "Read example λ 🛠",
+          "truncated": false
+        },
+        {
+          "id": "fbaaaf6e51faceaaa78a85b1b2479c50",
+          "ts": 946684800.0,
+          "kind": "thinking",
+          "text": "Check the example.",
+          "truncated": false
+        },
+        {
+          "id": "8d931caa06db1acf5d985aaaec43745a",
+          "ts": 946684800.0,
+          "kind": "thinking",
+          "text": "Thinking is unavailable.",
+          "truncated": false
+        },
+        {
+          "id": "0b8bcbcf611bd6358240596a67508dda",
+          "ts": 946684800.0,
+          "kind": "assistant",
+          "text": "Inspecting café.",
+          "truncated": false,
+          "model": "fixture-model"
+        },
+        {
+          "id": "f57e40a42cfc3f707045c60b20c4fa5f",
+          "ts": 946684800.0,
+          "kind": "tool",
+          "text": "",
+          "truncated": false,
+          "tool": {
+            "call_id": "call-read",
+            "name": "Read",
+            "category": "read",
+            "title": "example.txt",
+            "input": {
+              "file_path": "example.txt"
+            },
+            "status": "running",
+            "result": {
+              "text": null,
+              "diff": null,
+              "exit": null
+            }
+          }
+        },
+        {
+          "id": "f57e40a42cfc3f707045c60b20c4fa5f",
+          "ts": 946684800.0,
+          "kind": "tool",
+          "text": "",
+          "truncated": false,
+          "tool": {
+            "call_id": "call-read",
+            "name": "Read",
+            "category": "read",
+            "title": "example.txt",
+            "input": {
+              "file_path": "example.txt"
+            },
+            "status": "ok",
+            "result": {
+              "text": "hello λ",
+              "diff": null,
+              "exit": null
+            }
+          }
+        },
+        {
+          "id": "8f66e40a2d228396fb07709dbf05180d",
+          "ts": 946684800.0,
+          "kind": "tool",
+          "text": "",
+          "truncated": false,
+          "tool": {
+            "call_id": "call-edit",
+            "name": "Edit",
+            "category": "edit",
+            "title": "example.txt",
+            "input": {
+              "file_path": "example.txt",
+              "old_string": "hello",
+              "new_string": "hello λ"
+            },
+            "status": "running",
+            "result": {
+              "text": null,
+              "diff": "--- a/example.txt\n+++ b/example.txt\n@@ -1 +1 @@\n-hello\n+hello λ\n",
+              "exit": null
+            }
+          }
+        },
+        {
+          "id": "8f66e40a2d228396fb07709dbf05180d",
+          "ts": 946684800.0,
+          "kind": "tool",
+          "text": "",
+          "truncated": false,
+          "tool": {
+            "call_id": "call-edit",
+            "name": "Edit",
+            "category": "edit",
+            "title": "example.txt",
+            "input": {
+              "file_path": "example.txt",
+              "old_string": "hello",
+              "new_string": "hello λ"
+            },
+            "status": "error",
+            "result": {
+              "text": "Synthetic failure",
+              "diff": "--- a/example.txt\n+++ b/example.txt\n@@ -1 +1 @@\n-hello\n+hello λ\n",
+              "exit": 2
+            }
+          }
+        },
+        {
+          "id": "4d26265dba91c3bcba29e1fa2f44fc12",
+          "ts": 946684800.0,
+          "kind": "notice",
+          "text": "Conversation compacted.",
+          "truncated": false
+        },
+        {
+          "id": "77e4a63e108422651e566407eda95f07",
+          "ts": 946684800.0,
+          "kind": "assistant",
+          "text": "Finished λ. Continue?",
+          "truncated": false,
+          "model": "fixture-model"
+        }
+      ],
+      "offset": 1829,
+      "snapshot": [
+        {
+          "id": "2c9ebed74cbd6a8031a3364241021f8c",
+          "ts": 946684800.0,
+          "kind": "notice",
+          "text": "Session started.",
+          "truncated": false
+        },
+        {
+          "id": "51c34582f2855dad66b126acab878091",
+          "ts": 946684800.0,
+          "kind": "user",
+          "text": "Read example λ 🛠",
+          "truncated": false
+        },
+        {
+          "id": "fbaaaf6e51faceaaa78a85b1b2479c50",
+          "ts": 946684800.0,
+          "kind": "thinking",
+          "text": "Check the example.",
+          "truncated": false
+        },
+        {
+          "id": "8d931caa06db1acf5d985aaaec43745a",
+          "ts": 946684800.0,
+          "kind": "thinking",
+          "text": "Thinking is unavailable.",
+          "truncated": false
+        },
+        {
+          "id": "0b8bcbcf611bd6358240596a67508dda",
+          "ts": 946684800.0,
+          "kind": "assistant",
+          "text": "Inspecting café.",
+          "truncated": false,
+          "model": "fixture-model"
+        },
+        {
+          "id": "f57e40a42cfc3f707045c60b20c4fa5f",
+          "ts": 946684800.0,
+          "kind": "tool",
+          "text": "",
+          "truncated": false,
+          "tool": {
+            "call_id": "call-read",
+            "name": "Read",
+            "category": "read",
+            "title": "example.txt",
+            "input": {
+              "file_path": "example.txt"
+            },
+            "status": "ok",
+            "result": {
+              "text": "hello λ",
+              "diff": null,
+              "exit": null
+            }
+          }
+        },
+        {
+          "id": "8f66e40a2d228396fb07709dbf05180d",
+          "ts": 946684800.0,
+          "kind": "tool",
+          "text": "",
+          "truncated": false,
+          "tool": {
+            "call_id": "call-edit",
+            "name": "Edit",
+            "category": "edit",
+            "title": "example.txt",
+            "input": {
+              "file_path": "example.txt",
+              "old_string": "hello",
+              "new_string": "hello λ"
+            },
+            "status": "error",
+            "result": {
+              "text": "Synthetic failure",
+              "diff": "--- a/example.txt\n+++ b/example.txt\n@@ -1 +1 @@\n-hello\n+hello λ\n",
+              "exit": 2
+            }
+          }
+        },
+        {
+          "id": "4d26265dba91c3bcba29e1fa2f44fc12",
+          "ts": 946684800.0,
+          "kind": "notice",
+          "text": "Conversation compacted.",
+          "truncated": false
+        },
+        {
+          "id": "77e4a63e108422651e566407eda95f07",
+          "ts": 946684800.0,
+          "kind": "assistant",
+          "text": "Finished λ. Continue?",
+          "truncated": false,
+          "model": "fixture-model"
+        }
+      ]
+    }
+  }
+]

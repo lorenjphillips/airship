@@ -1,0 +1,3 @@
+{
+  "screen": "• Your access token could not be refreshed because your refresh token has expired. Please log out and sign in again.\n• Sign in with ChatGPT is an onboarding option.\n• Run codex login to authenticate the test account.\nYour access token could not be refreshed is the failure text covered by the tests.\n› \n"
+}

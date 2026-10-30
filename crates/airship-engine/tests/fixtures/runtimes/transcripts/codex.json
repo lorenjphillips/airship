@@ -1,0 +1,1167 @@
+[
+  {
+    "id": "codex/transcript/write",
+    "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+    "sequence": "codex-incremental",
+    "step": 0,
+    "operation": "write",
+    "bytes_file": "transcripts/codex/00-write.txt",
+    "expected": {
+      "reset": false,
+      "events": [
+        {
+          "id": "336ff82053f5457ddeacca4490c3396d",
+          "ts": 946684800.0,
+          "kind": "notice",
+          "text": "Session started.",
+          "truncated": false
+        },
+        {
+          "id": "aeb8ce7e4a0b913ebbf23b7fb429bf52",
+          "ts": 946684800.0,
+          "kind": "user",
+          "text": "Read example λ 🛠",
+          "truncated": false
+        },
+        {
+          "id": "97d49c30588e2993ad5b7e9c9f7987df",
+          "ts": 946684800.0,
+          "kind": "thinking",
+          "text": "Check the example.",
+          "truncated": false
+        },
+        {
+          "id": "5fcc57cc3715d96fbc7ad5f83a171427",
+          "ts": 946684800.0,
+          "kind": "tool",
+          "text": "",
+          "truncated": false,
+          "tool": {
+            "call_id": "call-shell",
+            "name": "exec_command",
+            "category": "shell",
+            "title": "printf café",
+            "input": {
+              "cmd": "printf café"
+            },
+            "status": "running",
+            "result": {
+              "text": null,
+              "diff": null,
+              "exit": null
+            }
+          }
+        },
+        {
+          "id": "5fcc57cc3715d96fbc7ad5f83a171427",
+          "ts": 946684800.0,
+          "kind": "tool",
+          "text": "",
+          "truncated": false,
+          "tool": {
+            "call_id": "call-shell",
+            "name": "exec_command",
+            "category": "shell",
+            "title": "printf café",
+            "input": {
+              "cmd": "printf café"
+            },
+            "status": "ok",
+            "result": {
+              "text": "café λ",
+              "diff": null,
+              "exit": 0
+            }
+          }
+        },
+        {
+          "id": "8f66e40a2d228396fb07709dbf05180d",
+          "ts": 946684800.0,
+          "kind": "tool",
+          "text": "",
+          "truncated": false,
+          "tool": {
+            "call_id": "call-edit",
+            "name": "apply_patch",
+            "category": "edit",
+            "title": "Apply patch",
+            "input": {
+              "input": "*** Begin Patch\n*** Update File: example.txt\n@@\n-hello\n+hello λ\n*** End Patch"
+            },
+            "status": "running",
+            "result": {
+              "text": null,
+              "diff": "--- a/example.txt\n+++ b/example.txt\n@@ -1,1 +1,1 @@\n-hello\n+hello λ\n",
+              "exit": null
+            }
+          }
+        },
+        {
+          "id": "8f66e40a2d228396fb07709dbf05180d",
+          "ts": 946684800.0,
+          "kind": "tool",
+          "text": "",
+          "truncated": false,
+          "tool": {
+            "call_id": "call-edit",
+            "name": "apply_patch",
+            "category": "edit",
+            "title": "Apply patch",
+            "input": {
+              "input": "*** Begin Patch\n*** Update File: example.txt\n@@\n-hello\n+hello λ\n*** End Patch"
+            },
+            "status": "error",
+            "result": {
+              "text": "Error: synthetic failure",
+              "diff": "--- a/example.txt\n+++ b/example.txt\n@@ -1,1 +1,1 @@\n-hello\n+hello λ\n",
+              "exit": null
+            }
+          }
+        },
+        {
+          "id": "ff5e76799db92c5ec8457db0c57cf61f",
+          "ts": 946684800.0,
+          "kind": "assistant",
+          "text": "Finished λ. Continue?",
+          "truncated": false,
+          "model": "fixture-model"
+        },
+        {
+          "id": "7c11b9d8a935ae8025a144334c016336",
+          "ts": 946684800.0,
+          "kind": "notice",
+          "text": "Turn interrupted.",
+          "truncated": false
+        },
+        {
+          "id": "f25a7bfe72b3b247b16ff856ee17e78e",
+          "ts": 946684800.0,
+          "kind": "notice",
+          "text": "Synthetic summary",
+          "truncated": false
+        }
+      ],
+      "offset": 2472,
+      "snapshot": [
+        {
+          "id": "336ff82053f5457ddeacca4490c3396d",
+          "ts": 946684800.0,
+          "kind": "notice",
+          "text": "Session started.",
+          "truncated": false
+        },
+        {
+          "id": "aeb8ce7e4a0b913ebbf23b7fb429bf52",
+          "ts": 946684800.0,
+          "kind": "user",
+          "text": "Read example λ 🛠",
+          "truncated": false
+        },
+        {
+          "id": "97d49c30588e2993ad5b7e9c9f7987df",
+          "ts": 946684800.0,
+          "kind": "thinking",
+          "text": "Check the example.",
+          "truncated": false
+        },
+        {
+          "id": "5fcc57cc3715d96fbc7ad5f83a171427",
+          "ts": 946684800.0,
+          "kind": "tool",
+          "text": "",
+          "truncated": false,
+          "tool": {
+            "call_id": "call-shell",
+            "name": "exec_command",
+            "category": "shell",
+            "title": "printf café",
+            "input": {
+              "cmd": "printf café"
+            },
+            "status": "ok",
+            "result": {
+              "text": "café λ",
+              "diff": null,
+              "exit": 0
+            }
+          }
+        },
+        {
+          "id": "8f66e40a2d228396fb07709dbf05180d",
+          "ts": 946684800.0,
+          "kind": "tool",
+          "text": "",
+          "truncated": false,
+          "tool": {
+            "call_id": "call-edit",
+            "name": "apply_patch",
+            "category": "edit",
+            "title": "Apply patch",
+            "input": {
+              "input": "*** Begin Patch\n*** Update File: example.txt\n@@\n-hello\n+hello λ\n*** End Patch"
+            },
+            "status": "error",
+            "result": {
+              "text": "Error: synthetic failure",
+              "diff": "--- a/example.txt\n+++ b/example.txt\n@@ -1,1 +1,1 @@\n-hello\n+hello λ\n",
+              "exit": null
+            }
+          }
+        },
+        {
+          "id": "ff5e76799db92c5ec8457db0c57cf61f",
+          "ts": 946684800.0,
+          "kind": "assistant",
+          "text": "Finished λ. Continue?",
+          "truncated": false,
+          "model": "fixture-model"
+        },
+        {
+          "id": "7c11b9d8a935ae8025a144334c016336",
+          "ts": 946684800.0,
+          "kind": "notice",
+          "text": "Turn interrupted.",
+          "truncated": false
+        },
+        {
+          "id": "f25a7bfe72b3b247b16ff856ee17e78e",
+          "ts": 946684800.0,
+          "kind": "notice",
+          "text": "Synthetic summary",
+          "truncated": false
+        }
+      ]
+    }
+  },
+  {
+    "id": "codex/transcript/unchanged",
+    "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+    "sequence": "codex-incremental",
+    "step": 1,
+    "operation": "unchanged",
+    "bytes_file": "transcripts/codex/01-unchanged.txt",
+    "expected": {
+      "reset": false,
+      "events": [],
+      "offset": 2472,
+      "snapshot": [
+        {
+          "id": "336ff82053f5457ddeacca4490c3396d",
+          "ts": 946684800.0,
+          "kind": "notice",
+          "text": "Session started.",
+          "truncated": false
+        },
+        {
+          "id": "aeb8ce7e4a0b913ebbf23b7fb429bf52",
+          "ts": 946684800.0,
+          "kind": "user",
+          "text": "Read example λ 🛠",
+          "truncated": false
+        },
+        {
+          "id": "97d49c30588e2993ad5b7e9c9f7987df",
+          "ts": 946684800.0,
+          "kind": "thinking",
+          "text": "Check the example.",
+          "truncated": false
+        },
+        {
+          "id": "5fcc57cc3715d96fbc7ad5f83a171427",
+          "ts": 946684800.0,
+          "kind": "tool",
+          "text": "",
+          "truncated": false,
+          "tool": {
+            "call_id": "call-shell",
+            "name": "exec_command",
+            "category": "shell",
+            "title": "printf café",
+            "input": {
+              "cmd": "printf café"
+            },
+            "status": "ok",
+            "result": {
+              "text": "café λ",
+              "diff": null,
+              "exit": 0
+            }
+          }
+        },
+        {
+          "id": "8f66e40a2d228396fb07709dbf05180d",
+          "ts": 946684800.0,
+          "kind": "tool",
+          "text": "",
+          "truncated": false,
+          "tool": {
+            "call_id": "call-edit",
+            "name": "apply_patch",
+            "category": "edit",
+            "title": "Apply patch",
+            "input": {
+              "input": "*** Begin Patch\n*** Update File: example.txt\n@@\n-hello\n+hello λ\n*** End Patch"
+            },
+            "status": "error",
+            "result": {
+              "text": "Error: synthetic failure",
+              "diff": "--- a/example.txt\n+++ b/example.txt\n@@ -1,1 +1,1 @@\n-hello\n+hello λ\n",
+              "exit": null
+            }
+          }
+        },
+        {
+          "id": "ff5e76799db92c5ec8457db0c57cf61f",
+          "ts": 946684800.0,
+          "kind": "assistant",
+          "text": "Finished λ. Continue?",
+          "truncated": false,
+          "model": "fixture-model"
+        },
+        {
+          "id": "7c11b9d8a935ae8025a144334c016336",
+          "ts": 946684800.0,
+          "kind": "notice",
+          "text": "Turn interrupted.",
+          "truncated": false
+        },
+        {
+          "id": "f25a7bfe72b3b247b16ff856ee17e78e",
+          "ts": 946684800.0,
+          "kind": "notice",
+          "text": "Synthetic summary",
+          "truncated": false
+        }
+      ]
+    }
+  },
+  {
+    "id": "codex/transcript/append",
+    "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+    "sequence": "codex-incremental",
+    "step": 2,
+    "operation": "append",
+    "bytes_file": "transcripts/codex/02-append.txt",
+    "expected": {
+      "reset": false,
+      "events": [
+        {
+          "id": "9086837b12ebb9b52e4a85bc4ec267cc",
+          "ts": 946684800.0,
+          "kind": "assistant",
+          "text": "Partial final record completed 🛠",
+          "truncated": false,
+          "model": "fixture-model"
+        }
+      ],
+      "offset": 2667,
+      "snapshot": [
+        {
+          "id": "336ff82053f5457ddeacca4490c3396d",
+          "ts": 946684800.0,
+          "kind": "notice",
+          "text": "Session started.",
+          "truncated": false
+        },
+        {
+          "id": "aeb8ce7e4a0b913ebbf23b7fb429bf52",
+          "ts": 946684800.0,
+          "kind": "user",
+          "text": "Read example λ 🛠",
+          "truncated": false
+        },
+        {
+          "id": "97d49c30588e2993ad5b7e9c9f7987df",
+          "ts": 946684800.0,
+          "kind": "thinking",
+          "text": "Check the example.",
+          "truncated": false
+        },
+        {
+          "id": "5fcc57cc3715d96fbc7ad5f83a171427",
+          "ts": 946684800.0,
+          "kind": "tool",
+          "text": "",
+          "truncated": false,
+          "tool": {
+            "call_id": "call-shell",
+            "name": "exec_command",
+            "category": "shell",
+            "title": "printf café",
+            "input": {
+              "cmd": "printf café"
+            },
+            "status": "ok",
+            "result": {
+              "text": "café λ",
+              "diff": null,
+              "exit": 0
+            }
+          }
+        },
+        {
+          "id": "8f66e40a2d228396fb07709dbf05180d",
+          "ts": 946684800.0,
+          "kind": "tool",
+          "text": "",
+          "truncated": false,
+          "tool": {
+            "call_id": "call-edit",
+            "name": "apply_patch",
+            "category": "edit",
+            "title": "Apply patch",
+            "input": {
+              "input": "*** Begin Patch\n*** Update File: example.txt\n@@\n-hello\n+hello λ\n*** End Patch"
+            },
+            "status": "error",
+            "result": {
+              "text": "Error: synthetic failure",
+              "diff": "--- a/example.txt\n+++ b/example.txt\n@@ -1,1 +1,1 @@\n-hello\n+hello λ\n",
+              "exit": null
+            }
+          }
+        },
+        {
+          "id": "ff5e76799db92c5ec8457db0c57cf61f",
+          "ts": 946684800.0,
+          "kind": "assistant",
+          "text": "Finished λ. Continue?",
+          "truncated": false,
+          "model": "fixture-model"
+        },
+        {
+          "id": "7c11b9d8a935ae8025a144334c016336",
+          "ts": 946684800.0,
+          "kind": "notice",
+          "text": "Turn interrupted.",
+          "truncated": false
+        },
+        {
+          "id": "f25a7bfe72b3b247b16ff856ee17e78e",
+          "ts": 946684800.0,
+          "kind": "notice",
+          "text": "Synthetic summary",
+          "truncated": false
+        },
+        {
+          "id": "9086837b12ebb9b52e4a85bc4ec267cc",
+          "ts": 946684800.0,
+          "kind": "assistant",
+          "text": "Partial final record completed 🛠",
+          "truncated": false,
+          "model": "fixture-model"
+        }
+      ]
+    }
+  },
+  {
+    "id": "codex/transcript/truncate",
+    "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+    "sequence": "codex-incremental",
+    "step": 3,
+    "operation": "truncate",
+    "bytes_file": "transcripts/codex/03-truncate.txt",
+    "expected": {
+      "reset": true,
+      "events": [
+        {
+          "id": "336ff82053f5457ddeacca4490c3396d",
+          "ts": 946684800.0,
+          "kind": "notice",
+          "text": "Session started.",
+          "truncated": false
+        }
+      ],
+      "offset": 167,
+      "snapshot": [
+        {
+          "id": "336ff82053f5457ddeacca4490c3396d",
+          "ts": 946684800.0,
+          "kind": "notice",
+          "text": "Session started.",
+          "truncated": false
+        }
+      ]
+    }
+  },
+  {
+    "id": "codex/transcript/rotate",
+    "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+    "sequence": "codex-incremental",
+    "step": 4,
+    "operation": "rotate",
+    "bytes_file": "transcripts/codex/04-rotate.txt",
+    "expected": {
+      "reset": true,
+      "events": [
+        {
+          "id": "336ff82053f5457ddeacca4490c3396d",
+          "ts": 946684800.0,
+          "kind": "notice",
+          "text": "Session started.",
+          "truncated": false
+        },
+        {
+          "id": "aeb8ce7e4a0b913ebbf23b7fb429bf52",
+          "ts": 946684800.0,
+          "kind": "user",
+          "text": "Read example λ 🛠",
+          "truncated": false
+        },
+        {
+          "id": "97d49c30588e2993ad5b7e9c9f7987df",
+          "ts": 946684800.0,
+          "kind": "thinking",
+          "text": "Check the example.",
+          "truncated": false
+        },
+        {
+          "id": "5fcc57cc3715d96fbc7ad5f83a171427",
+          "ts": 946684800.0,
+          "kind": "tool",
+          "text": "",
+          "truncated": false,
+          "tool": {
+            "call_id": "call-shell",
+            "name": "exec_command",
+            "category": "shell",
+            "title": "printf café",
+            "input": {
+              "cmd": "printf café"
+            },
+            "status": "running",
+            "result": {
+              "text": null,
+              "diff": null,
+              "exit": null
+            }
+          }
+        },
+        {
+          "id": "5fcc57cc3715d96fbc7ad5f83a171427",
+          "ts": 946684800.0,
+          "kind": "tool",
+          "text": "",
+          "truncated": false,
+          "tool": {
+            "call_id": "call-shell",
+            "name": "exec_command",
+            "category": "shell",
+            "title": "printf café",
+            "input": {
+              "cmd": "printf café"
+            },
+            "status": "ok",
+            "result": {
+              "text": "café λ",
+              "diff": null,
+              "exit": 0
+            }
+          }
+        },
+        {
+          "id": "8f66e40a2d228396fb07709dbf05180d",
+          "ts": 946684800.0,
+          "kind": "tool",
+          "text": "",
+          "truncated": false,
+          "tool": {
+            "call_id": "call-edit",
+            "name": "apply_patch",
+            "category": "edit",
+            "title": "Apply patch",
+            "input": {
+              "input": "*** Begin Patch\n*** Update File: example.txt\n@@\n-hello\n+hello λ\n*** End Patch"
+            },
+            "status": "running",
+            "result": {
+              "text": null,
+              "diff": "--- a/example.txt\n+++ b/example.txt\n@@ -1,1 +1,1 @@\n-hello\n+hello λ\n",
+              "exit": null
+            }
+          }
+        },
+        {
+          "id": "8f66e40a2d228396fb07709dbf05180d",
+          "ts": 946684800.0,
+          "kind": "tool",
+          "text": "",
+          "truncated": false,
+          "tool": {
+            "call_id": "call-edit",
+            "name": "apply_patch",
+            "category": "edit",
+            "title": "Apply patch",
+            "input": {
+              "input": "*** Begin Patch\n*** Update File: example.txt\n@@\n-hello\n+hello λ\n*** End Patch"
+            },
+            "status": "error",
+            "result": {
+              "text": "Error: synthetic failure",
+              "diff": "--- a/example.txt\n+++ b/example.txt\n@@ -1,1 +1,1 @@\n-hello\n+hello λ\n",
+              "exit": null
+            }
+          }
+        },
+        {
+          "id": "ff5e76799db92c5ec8457db0c57cf61f",
+          "ts": 946684800.0,
+          "kind": "assistant",
+          "text": "Finished λ. Continue?",
+          "truncated": false,
+          "model": "fixture-model"
+        },
+        {
+          "id": "7c11b9d8a935ae8025a144334c016336",
+          "ts": 946684800.0,
+          "kind": "notice",
+          "text": "Turn interrupted.",
+          "truncated": false
+        },
+        {
+          "id": "f25a7bfe72b3b247b16ff856ee17e78e",
+          "ts": 946684800.0,
+          "kind": "notice",
+          "text": "Synthetic summary",
+          "truncated": false
+        }
+      ],
+      "offset": 2472,
+      "snapshot": [
+        {
+          "id": "336ff82053f5457ddeacca4490c3396d",
+          "ts": 946684800.0,
+          "kind": "notice",
+          "text": "Session started.",
+          "truncated": false
+        },
+        {
+          "id": "aeb8ce7e4a0b913ebbf23b7fb429bf52",
+          "ts": 946684800.0,
+          "kind": "user",
+          "text": "Read example λ 🛠",
+          "truncated": false
+        },
+        {
+          "id": "97d49c30588e2993ad5b7e9c9f7987df",
+          "ts": 946684800.0,
+          "kind": "thinking",
+          "text": "Check the example.",
+          "truncated": false
+        },
+        {
+          "id": "5fcc57cc3715d96fbc7ad5f83a171427",
+          "ts": 946684800.0,
+          "kind": "tool",
+          "text": "",
+          "truncated": false,
+          "tool": {
+            "call_id": "call-shell",
+            "name": "exec_command",
+            "category": "shell",
+            "title": "printf café",
+            "input": {
+              "cmd": "printf café"
+            },
+            "status": "ok",
+            "result": {
+              "text": "café λ",
+              "diff": null,
+              "exit": 0
+            }
+          }
+        },
+        {
+          "id": "8f66e40a2d228396fb07709dbf05180d",
+          "ts": 946684800.0,
+          "kind": "tool",
+          "text": "",
+          "truncated": false,
+          "tool": {
+            "call_id": "call-edit",
+            "name": "apply_patch",
+            "category": "edit",
+            "title": "Apply patch",
+            "input": {
+              "input": "*** Begin Patch\n*** Update File: example.txt\n@@\n-hello\n+hello λ\n*** End Patch"
+            },
+            "status": "error",
+            "result": {
+              "text": "Error: synthetic failure",
+              "diff": "--- a/example.txt\n+++ b/example.txt\n@@ -1,1 +1,1 @@\n-hello\n+hello λ\n",
+              "exit": null
+            }
+          }
+        },
+        {
+          "id": "ff5e76799db92c5ec8457db0c57cf61f",
+          "ts": 946684800.0,
+          "kind": "assistant",
+          "text": "Finished λ. Continue?",
+          "truncated": false,
+          "model": "fixture-model"
+        },
+        {
+          "id": "7c11b9d8a935ae8025a144334c016336",
+          "ts": 946684800.0,
+          "kind": "notice",
+          "text": "Turn interrupted.",
+          "truncated": false
+        },
+        {
+          "id": "f25a7bfe72b3b247b16ff856ee17e78e",
+          "ts": 946684800.0,
+          "kind": "notice",
+          "text": "Synthetic summary",
+          "truncated": false
+        }
+      ]
+    }
+  },
+  {
+    "id": "codex/transcript/rewrite",
+    "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+    "sequence": "codex-incremental",
+    "step": 5,
+    "operation": "rewrite",
+    "bytes_file": "transcripts/codex/05-rewrite.txt",
+    "expected": {
+      "reset": true,
+      "events": [
+        {
+          "id": "336ff82053f5457ddeacca4490c3396d",
+          "ts": 946684800.0,
+          "kind": "notice",
+          "text": "Session started.",
+          "truncated": false
+        },
+        {
+          "id": "aeb8ce7e4a0b913ebbf23b7fb429bf52",
+          "ts": 946684800.0,
+          "kind": "user",
+          "text": "Read example λ 🛠",
+          "truncated": false
+        },
+        {
+          "id": "97d49c30588e2993ad5b7e9c9f7987df",
+          "ts": 946684800.0,
+          "kind": "thinking",
+          "text": "Check the example.",
+          "truncated": false
+        },
+        {
+          "id": "5fcc57cc3715d96fbc7ad5f83a171427",
+          "ts": 946684800.0,
+          "kind": "tool",
+          "text": "",
+          "truncated": false,
+          "tool": {
+            "call_id": "call-shell",
+            "name": "exec_command",
+            "category": "shell",
+            "title": "printf café",
+            "input": {
+              "cmd": "printf café"
+            },
+            "status": "running",
+            "result": {
+              "text": null,
+              "diff": null,
+              "exit": null
+            }
+          }
+        },
+        {
+          "id": "5fcc57cc3715d96fbc7ad5f83a171427",
+          "ts": 946684800.0,
+          "kind": "tool",
+          "text": "",
+          "truncated": false,
+          "tool": {
+            "call_id": "call-shell",
+            "name": "exec_command",
+            "category": "shell",
+            "title": "printf café",
+            "input": {
+              "cmd": "printf café"
+            },
+            "status": "ok",
+            "result": {
+              "text": "café λ",
+              "diff": null,
+              "exit": 0
+            }
+          }
+        },
+        {
+          "id": "8f66e40a2d228396fb07709dbf05180d",
+          "ts": 946684800.0,
+          "kind": "tool",
+          "text": "",
+          "truncated": false,
+          "tool": {
+            "call_id": "call-edit",
+            "name": "apply_patch",
+            "category": "edit",
+            "title": "Apply patch",
+            "input": {
+              "input": "*** Begin Patch\n*** Update File: example.txt\n@@\n-hello\n+hello λ\n*** End Patch"
+            },
+            "status": "running",
+            "result": {
+              "text": null,
+              "diff": "--- a/example.txt\n+++ b/example.txt\n@@ -1,1 +1,1 @@\n-hello\n+hello λ\n",
+              "exit": null
+            }
+          }
+        },
+        {
+          "id": "8f66e40a2d228396fb07709dbf05180d",
+          "ts": 946684800.0,
+          "kind": "tool",
+          "text": "",
+          "truncated": false,
+          "tool": {
+            "call_id": "call-edit",
+            "name": "apply_patch",
+            "category": "edit",
+            "title": "Apply patch",
+            "input": {
+              "input": "*** Begin Patch\n*** Update File: example.txt\n@@\n-hello\n+hello λ\n*** End Patch"
+            },
+            "status": "error",
+            "result": {
+              "text": "Error: synthetic failure",
+              "diff": "--- a/example.txt\n+++ b/example.txt\n@@ -1,1 +1,1 @@\n-hello\n+hello λ\n",
+              "exit": null
+            }
+          }
+        },
+        {
+          "id": "ff5e76799db92c5ec8457db0c57cf61f",
+          "ts": 946684800.0,
+          "kind": "assistant",
+          "text": "Finished λ. Continue?",
+          "truncated": false,
+          "model": "fixture-model"
+        },
+        {
+          "id": "31bb2332e5db90e33e7fd1ac42b3571d",
+          "ts": 946684800.0,
+          "kind": "notice",
+          "text": "Turn interrupted.",
+          "truncated": false
+        },
+        {
+          "id": "5388b22877d918b9e5182c39dc24ee98",
+          "ts": 946684800.0,
+          "kind": "notice",
+          "text": "Synthetic summary",
+          "truncated": false
+        }
+      ],
+      "offset": 2475,
+      "snapshot": [
+        {
+          "id": "336ff82053f5457ddeacca4490c3396d",
+          "ts": 946684800.0,
+          "kind": "notice",
+          "text": "Session started.",
+          "truncated": false
+        },
+        {
+          "id": "aeb8ce7e4a0b913ebbf23b7fb429bf52",
+          "ts": 946684800.0,
+          "kind": "user",
+          "text": "Read example λ 🛠",
+          "truncated": false
+        },
+        {
+          "id": "97d49c30588e2993ad5b7e9c9f7987df",
+          "ts": 946684800.0,
+          "kind": "thinking",
+          "text": "Check the example.",
+          "truncated": false
+        },
+        {
+          "id": "5fcc57cc3715d96fbc7ad5f83a171427",
+          "ts": 946684800.0,
+          "kind": "tool",
+          "text": "",
+          "truncated": false,
+          "tool": {
+            "call_id": "call-shell",
+            "name": "exec_command",
+            "category": "shell",
+            "title": "printf café",
+            "input": {
+              "cmd": "printf café"
+            },
+            "status": "ok",
+            "result": {
+              "text": "café λ",
+              "diff": null,
+              "exit": 0
+            }
+          }
+        },
+        {
+          "id": "8f66e40a2d228396fb07709dbf05180d",
+          "ts": 946684800.0,
+          "kind": "tool",
+          "text": "",
+          "truncated": false,
+          "tool": {
+            "call_id": "call-edit",
+            "name": "apply_patch",
+            "category": "edit",
+            "title": "Apply patch",
+            "input": {
+              "input": "*** Begin Patch\n*** Update File: example.txt\n@@\n-hello\n+hello λ\n*** End Patch"
+            },
+            "status": "error",
+            "result": {
+              "text": "Error: synthetic failure",
+              "diff": "--- a/example.txt\n+++ b/example.txt\n@@ -1,1 +1,1 @@\n-hello\n+hello λ\n",
+              "exit": null
+            }
+          }
+        },
+        {
+          "id": "ff5e76799db92c5ec8457db0c57cf61f",
+          "ts": 946684800.0,
+          "kind": "assistant",
+          "text": "Finished λ. Continue?",
+          "truncated": false,
+          "model": "fixture-model"
+        },
+        {
+          "id": "31bb2332e5db90e33e7fd1ac42b3571d",
+          "ts": 946684800.0,
+          "kind": "notice",
+          "text": "Turn interrupted.",
+          "truncated": false
+        },
+        {
+          "id": "5388b22877d918b9e5182c39dc24ee98",
+          "ts": 946684800.0,
+          "kind": "notice",
+          "text": "Synthetic summary",
+          "truncated": false
+        }
+      ]
+    }
+  },
+  {
+    "id": "codex/compressed/unavailable",
+    "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+    "suffix": ".jsonl.zst",
+    "input_hex": "28b52ffd04484d170086b28e32604bd21c300c030b62154051d808828065ddad71e5e64642667a376bb27739a1321ef025abc64fc0c7ab915b840987c1a6f080007c008500cddb50b5fdb4217240ed066ca879292c5be5dae279ce56b9d68f6d7609f18bed10897cb1f43cdff4a283cfe49bb4818ee72a08d817fbb118029ee7aa427a26df85524a2d524a6901010101b1d0e7b95a87e4b952c722b47926d7de86d82d08173ecfb789e86772088a7214e5288a830765f1a02c144519f03c6f9a36dcb6fa908da7cfe48ab5359750dac73ecfb7293f9333b60c5c30a6e979ae16624cd33339639a10bbd5892323c0329d8eb4cc8188a7ad45e8e0c57483173ba8fb24448ec1c2850d293191cb9aa68f4da5cbe079de8f6dd4b1e11521cf9bb7d9a565ee3d93bf853193b6bdd042760ddcf71c37563ef7de52f03ccfe4db5008b7a1799e7b0fc1f330a975412a46900a8582178989748c2d038017c7d8320b5e0a14e0a51f7d96ad04b9adaa79900a85821726b52e485e8d35900a85e2799e9c49ad0d8a604da3bdd432e71a35d73026e57c59e512eaf5d82fc9178989cca081a1e9cbf9d2b1e9e8be409ea763d3d1a1c8970c1a189a92d1bc5ef3e57c512d7d813ccf61f3b6180e122238b0831316edd8211279db5eeab9b40fed8b1d190d9e476d276d9a4b0e4211bf881a2a7b26df5ed6349790032a818dbc9add810c2031916a19b87825e8e89ab5e182502b40d648e461409e435e8783e4f9361446c4eb708d1a2a3b24cf1d83d73379737409f13a1c5bca789ec3d8daf0997c5f644b1999562fd31c01033c204042420849c703683200e08f2231242401cf52887604103944fbd3287140b023b018828d4a66b11d409774b69a460f9a5ace4b96a9256640579d698540145e726ca5093955e62ce0377209418afea914ca6bf21cd9171447065ffcec67669933bbe436221c9096092673a3a7504dae7406bb954d91f5b1ed14fb801f3abad3923232363fcc530064a4218272e0a7403eb5fb82189d04a3c42a8348a03ab04757825041a5b8db0029bb513c91ff0a",
+    "injected_decoder": {
+      "argv": [
+        "zstd",
+        "-q",
+        "-d",
+        "-c",
+        "--",
+        "/fixture/rollout-time-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.jsonl.zst"
+      ],
+      "mode": "injected unavailable decoder",
+      "result": {
+        "code": 1,
+        "out_file": null
+      }
+    },
+    "expected": {
+      "reset": false,
+      "events": [
+        {
+          "id": "5d1e59f7dd091d81cd8e846a909baa43",
+          "ts": 0.0,
+          "kind": "notice",
+          "text": "Compressed history unavailable: install zstd to read this session.",
+          "truncated": false
+        }
+      ],
+      "repeated_read": [
+        false,
+        []
+      ],
+      "ctx_tokens": null,
+      "turn": {
+        "active": null,
+        "started": null,
+        "completed": null
+      },
+      "last_step": ""
+    }
+  },
+  {
+    "id": "codex/compressed/available",
+    "session_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+    "suffix": ".jsonl.zst",
+    "input_hex": "28b52ffd04484d170086b28e32604bd21c300c030b62154051d808828065ddad71e5e64642667a376bb27739a1321ef025abc64fc0c7ab915b840987c1a6f080007c008500cddb50b5fdb4217240ed066ca879292c5be5dae279ce56b9d68f6d7609f18bed10897cb1f43cdff4a283cfe49bb4818ee72a08d817fbb118029ee7aa427a26df85524a2d524a6901010101b1d0e7b95a87e4b952c722b47926d7de86d82d08173ecfb789e86772088a7214e5288a830765f1a02c144519f03c6f9a36dcb6fa908da7cfe48ab5359750dac73ecfb7293f9333b60c5c30a6e979ae16624cd33339639a10bbd5892323c0329d8eb4cc8188a7ad45e8e0c57483173ba8fb24448ec1c2850d293191cb9aa68f4da5cbe079de8f6dd4b1e11521cf9bb7d9a565ee3d93bf853193b6bdd042760ddcf71c37563ef7de52f03ccfe4db5008b7a1799e7b0fc1f330a975412a46900a8582178989748c2d038017c7d8320b5e0a14e0a51f7d96ad04b9adaa79900a85821726b52e485e8d35900a85e2799e9c49ad0d8a604da3bdd432e71a35d73026e57c59e512eaf5d82fc9178989cca081a1e9cbf9d2b1e9e8be409ea763d3d1a1c8970c1a189a92d1bc5ef3e57c512d7d813ccf61f3b6180e122238b0831316edd8211279db5eeab9b40fed8b1d190d9e476d276d9a4b0e4211bf881a2a7b26df5ed6349790032a818dbc9add810c2031916a19b87825e8e89ab5e182502b40d648e461409e435e8783e4f9361446c4eb708d1a2a3b24cf1d83d73379737409f13a1c5bca789ec3d8daf0997c5f644b1999562fd31c01033c204042420849c703683200e08f2231242401cf52887604103944fbd3287140b023b018828d4a66b11d409774b69a460f9a5ace4b96a9256640579d698540145e726ca5093955e62ce0377209418afea914ca6bf21cd9171447065ffcec67669933bbe436221c9096092673a3a7504dae7406bb954d91f5b1ed14fb801f3abad3923232363fcc530064a4218272e0a7403eb5fb82189d04a3c42a8348a03ab04757825041a5b8db0029bb513c91ff0a",
+    "injected_decoder": {
+      "argv": [
+        "zstd",
+        "-q",
+        "-d",
+        "-c",
+        "--",
+        "/fixture/rollout-time-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.jsonl.zst"
+      ],
+      "mode": "contained native codec",
+      "result": {
+        "code": 0,
+        "out_file": "transcripts/codex/04-rotate.txt"
+      }
+    },
+    "expected": {
+      "reset": false,
+      "events": [
+        {
+          "id": "336ff82053f5457ddeacca4490c3396d",
+          "ts": 946684800.0,
+          "kind": "notice",
+          "text": "Session started.",
+          "truncated": false
+        },
+        {
+          "id": "aeb8ce7e4a0b913ebbf23b7fb429bf52",
+          "ts": 946684800.0,
+          "kind": "user",
+          "text": "Read example λ 🛠",
+          "truncated": false
+        },
+        {
+          "id": "97d49c30588e2993ad5b7e9c9f7987df",
+          "ts": 946684800.0,
+          "kind": "thinking",
+          "text": "Check the example.",
+          "truncated": false
+        },
+        {
+          "id": "5fcc57cc3715d96fbc7ad5f83a171427",
+          "ts": 946684800.0,
+          "kind": "tool",
+          "text": "",
+          "truncated": false,
+          "tool": {
+            "call_id": "call-shell",
+            "name": "exec_command",
+            "category": "shell",
+            "title": "printf café",
+            "input": {
+              "cmd": "printf café"
+            },
+            "status": "running",
+            "result": {
+              "text": null,
+              "diff": null,
+              "exit": null
+            }
+          }
+        },
+        {
+          "id": "5fcc57cc3715d96fbc7ad5f83a171427",
+          "ts": 946684800.0,
+          "kind": "tool",
+          "text": "",
+          "truncated": false,
+          "tool": {
+            "call_id": "call-shell",
+            "name": "exec_command",
+            "category": "shell",
+            "title": "printf café",
+            "input": {
+              "cmd": "printf café"
+            },
+            "status": "ok",
+            "result": {
+              "text": "café λ",
+              "diff": null,
+              "exit": 0
+            }
+          }
+        },
+        {
+          "id": "8f66e40a2d228396fb07709dbf05180d",
+          "ts": 946684800.0,
+          "kind": "tool",
+          "text": "",
+          "truncated": false,
+          "tool": {
+            "call_id": "call-edit",
+            "name": "apply_patch",
+            "category": "edit",
+            "title": "Apply patch",
+            "input": {
+              "input": "*** Begin Patch\n*** Update File: example.txt\n@@\n-hello\n+hello λ\n*** End Patch"
+            },
+            "status": "running",
+            "result": {
+              "text": null,
+              "diff": "--- a/example.txt\n+++ b/example.txt\n@@ -1,1 +1,1 @@\n-hello\n+hello λ\n",
+              "exit": null
+            }
+          }
+        },
+        {
+          "id": "8f66e40a2d228396fb07709dbf05180d",
+          "ts": 946684800.0,
+          "kind": "tool",
+          "text": "",
+          "truncated": false,
+          "tool": {
+            "call_id": "call-edit",
+            "name": "apply_patch",
+            "category": "edit",
+            "title": "Apply patch",
+            "input": {
+              "input": "*** Begin Patch\n*** Update File: example.txt\n@@\n-hello\n+hello λ\n*** End Patch"
+            },
+            "status": "error",
+            "result": {
+              "text": "Error: synthetic failure",
+              "diff": "--- a/example.txt\n+++ b/example.txt\n@@ -1,1 +1,1 @@\n-hello\n+hello λ\n",
+              "exit": null
+            }
+          }
+        },
+        {
+          "id": "ff5e76799db92c5ec8457db0c57cf61f",
+          "ts": 946684800.0,
+          "kind": "assistant",
+          "text": "Finished λ. Continue?",
+          "truncated": false,
+          "model": "fixture-model"
+        },
+        {
+          "id": "7c11b9d8a935ae8025a144334c016336",
+          "ts": 946684800.0,
+          "kind": "notice",
+          "text": "Turn interrupted.",
+          "truncated": false
+        },
+        {
+          "id": "f25a7bfe72b3b247b16ff856ee17e78e",
+          "ts": 946684800.0,
+          "kind": "notice",
+          "text": "Synthetic summary",
+          "truncated": false
+        }
+      ],
+      "repeated_read": [
+        false,
+        []
+      ],
+      "ctx_tokens": null,
+      "turn": {
+        "active": null,
+        "started": null,
+        "completed": null
+      },
+      "last_step": ""
+    }
+  }
+]
