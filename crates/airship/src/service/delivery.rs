@@ -250,7 +250,7 @@ pub async fn dispatch(
                 let by = match &decision.input.asker {
                     Asker::Unit { unit } => unit.as_str(),
                     Asker::External { label, .. } => label.as_str(),
-                    Asker::Core => "core",
+                    Asker::Core { .. } => "core",
                 };
                 let public = public_decision(service, &decision).await?;
                 if matches && (asker.is_empty() || asker == by || public["asker"]["unit"] == asker)

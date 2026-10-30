@@ -28,7 +28,10 @@ pub enum Asker {
         caller_host: String,
         via_unit: Option<String>,
     },
-    Core,
+    Core {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,7 +65,7 @@ impl DecisionInput {
         if self.options.len() > 6 || self.options.iter().any(|value| value.chars().count() > 200) {
             return Err(Error::FieldTooLong("options"));
         }
-        if let Asker::External { label, .. } = &self.asker
+        if let Asker::External { label, .. } | Asker::Core { label: Some(label) } = &self.asker
             && (label.is_empty()
                 || label.len() > 32
                 || !label.as_bytes()[0].is_ascii_lowercase()

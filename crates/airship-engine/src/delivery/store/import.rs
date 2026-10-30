@@ -53,7 +53,12 @@ pub(crate) fn import(tx: &Transaction<'_>, queues: &[Queue], decisions: &[Decisi
             crate::decisions::Asker::External { label, .. } => {
                 ("external", format!("label:{label}"))
             }
-            crate::decisions::Asker::Core => ("core", "core".into()),
+            crate::decisions::Asker::Core { label } => (
+                "core",
+                label
+                    .as_ref()
+                    .map_or_else(|| "core".into(), |label| format!("core:{label}")),
+            ),
         };
         tx.execute("INSERT INTO decisions VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22)",params![decision.id,decision.host,key,kind,serde_json::to_string(&decision.input.asker)?,decision.input.question,decision.input.recommendation,serde_json::to_string(&decision.input.options)?,decision.input.context,decision.status,integer(decision.revision)?,integer(decision.created_at)?,integer(decision.updated_at)?,decision.answer,decision.answered_at.map(integer).transpose()?,decision.answered_by,decision.delivery,decision.delivered,decision.delivered_at.map(integer).transpose()?,decision.delivered_via,decision.moving_from_status,decision.moving_to])?;
         if let Some(action) = &decision.input.action {

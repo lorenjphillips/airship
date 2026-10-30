@@ -1990,6 +1990,11 @@ fn live_destination_reconciliation_preserves_both_copies_until_salvaged_choice()
             serde_json::from_str::<Value>(&asker)?,
             json!({"kind":"core","label":"moves"})
         );
+        let decisions = storage::read_decisions(&source, std::time::Instant::now(), 1024 * 1024)?;
+        assert_eq!(
+            serde_json::to_value(&decisions[0].input.asker)?,
+            json!({"kind":"core","label":"moves"})
+        );
         source.execute(
             "UPDATE decisions SET status='answered',answer=?2,answered_at=1004 WHERE id=?1",
             params![decision, format!("Keep {winner}")],

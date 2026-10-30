@@ -1911,7 +1911,9 @@ impl Database {
         let asker_key = match &request.input.asker {
             Asker::Unit { unit } => format!("unit:{unit}"),
             Asker::External { label, .. } => format!("label:{label}"),
-            Asker::Core => "core".into(),
+            Asker::Core { label } => label
+                .as_ref()
+                .map_or_else(|| "core".into(), |label| format!("core:{label}")),
         };
         let open: u64 = transaction.query_row(
             "SELECT count(*) FROM decisions WHERE asker_key=?1 AND status IN ('open','moving','delivery_unknown')",
@@ -1963,7 +1965,7 @@ impl Database {
         let asker_kind = match decision.input.asker {
             Asker::Unit { .. } => "unit",
             Asker::External { .. } => "external",
-            Asker::Core => "core",
+            Asker::Core { .. } => "core",
         };
         transaction.execute("INSERT INTO decisions(id,host,asker_key,asker_kind,asker,question,recommendation,options,context,status,revision,created_at,updated_at,delivery) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,'open',1,?10,?10,?11)", params![id,decision.host,asker_key,asker_kind,serde_json::to_string(&decision.input.asker)?,decision.input.question,decision.input.recommendation,serde_json::to_string(&decision.input.options)?,decision.input.context,db(now)?,delivery])?;
         if let Some(action) = &decision.input.action {

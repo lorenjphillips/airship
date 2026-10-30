@@ -385,7 +385,7 @@ fn mutation(db: &mut Connection, mutation: Mutation, now: u64) -> Result<Reply> 
                 let key = match &saved.input.asker {
                     crate::decisions::Asker::Unit { unit } => unit.as_str(),
                     crate::decisions::Asker::External { label, .. } => label.as_str(),
-                    crate::decisions::Asker::Core => "core",
+                    crate::decisions::Asker::Core { .. } => "core",
                 };
                 if (!ids.is_empty() && !ids.contains(&saved.id))
                     || asker.as_ref().is_some_and(|asker| asker != key)
