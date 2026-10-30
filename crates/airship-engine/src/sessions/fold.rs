@@ -301,5 +301,13 @@ pub(super) fn scalar(value: char) -> String {
     }
 }
 pub(super) fn fold(value: &str) -> String {
-    value.chars().map(scalar).collect()
+    let mut folded = String::with_capacity(value.len());
+    for ch in value.chars() {
+        if ch.is_ascii() {
+            folded.push(ch.to_ascii_lowercase());
+        } else {
+            folded.push_str(&scalar(ch));
+        }
+    }
+    folded
 }

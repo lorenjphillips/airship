@@ -343,7 +343,12 @@ pub(crate) fn authoritative(connection: &Connection, id: &str, role: Role) -> Re
     match read(connection, id, role) {
         Ok(record) => Ok(record),
         Err(Error::NotFound) => {
-            let payload: String = connection.query_row("SELECT payload FROM move_steps WHERE move_id=?1 AND role=?2 AND phase='peer' ORDER BY phase_epoch DESC LIMIT 1", params![id,role.key()], |row| row.get(0)).optional()?.ok_or(Error::NotFound)?;
+            let local_role = if role == Role::Source {
+                Role::Destination
+            } else {
+                Role::Source
+            };
+            let payload: String = connection.query_row("SELECT payload FROM move_steps WHERE move_id=?1 AND role=?2 AND phase='peer' ORDER BY phase_epoch DESC LIMIT 1", params![id,local_role.key()], |row| row.get(0)).optional()?.ok_or(Error::NotFound)?;
             Ok(serde_json::from_str(&payload)?)
         }
         Err(failure) => Err(failure),
@@ -400,7 +405,7 @@ fn peer(transaction: &Transaction<'_>, incoming: Record) -> Result<Record> {
         "DELETE FROM move_steps WHERE move_id=?1 AND role=?2 AND phase='peer' AND phase_epoch<?3",
         params![
             incoming.binding.id,
-            incoming.role.key(),
+            local_role.key(),
             db(incoming.revision)?
         ],
     )?;
@@ -408,7 +413,7 @@ fn peer(transaction: &Transaction<'_>, incoming: Record) -> Result<Record> {
         "INSERT OR IGNORE INTO move_steps VALUES(?1,?2,'peer',?3,?4,?5)",
         params![
             incoming.binding.id,
-            incoming.role.key(),
+            local_role.key(),
             db(incoming.revision)?,
             hash(payload.as_bytes()),
             payload
@@ -1061,9 +1066,14 @@ pub(crate) fn apply(connection: &mut Connection, request: Request, wall: u64) ->
                     if let Some(report) = record.report.as_object_mut() {
                         let _ = report.remove("transport");
                     }
-                    record.failed_phase = None;
-                    record.error = None;
-                    record.hint = None;
+                    if !matches!(
+                        record.state,
+                        State::Cancelled | State::RollingBack | State::RolledBack
+                    ) {
+                        record.failed_phase = None;
+                        record.error = None;
+                        record.hint = None;
+                    }
                 } else if outcome == Outcome::Failed || outcome == Outcome::Unknown {
                     record.failed_phase = Some(key.phase);
                     record.error = failure.clone();

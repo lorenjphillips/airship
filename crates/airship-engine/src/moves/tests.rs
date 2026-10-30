@@ -816,6 +816,8 @@ fn failed_pre_freeze_step_is_terminal_and_inspection_preserves_its_cause() -> Te
         Evidence::None,
     )?;
     assert_eq!(cancelled.error, source.error);
+    assert_eq!(cancelled.failed_phase, source.failed_phase);
+    assert_eq!(cancelled.hint, source.hint);
     assert!(matches!(
         store::apply(&mut connection, Request::Active, 1003)?,
         Reply::Active(true)
@@ -1237,6 +1239,12 @@ fn authenticated_peer_receipts_are_separate_monotonic_and_binding_scoped() -> Re
     assert!(store::apply(&mut connection, Request::Peer(Box::new(changed)), 1002).is_err());
     peer.revision += 1;
     store::apply(&mut connection, Request::Peer(Box::new(peer.clone())), 1003)?;
+    let receipts: u64 = connection.query_row(
+        "SELECT count(*) FROM move_steps WHERE move_id=?1 AND role='source' AND phase='peer' AND phase_epoch=?2 AND json_extract(payload,'$.role')='destination'",
+        params![peer.binding.id, storage::db(peer.revision)?],
+        |row| storage::unsigned(row, 0),
+    )?;
+    assert_eq!(receipts, 1);
     let mut stale = peer.clone();
     stale.revision -= 1;
     assert!(store::apply(&mut connection, Request::Peer(Box::new(stale)), 1004).is_err());

@@ -202,6 +202,20 @@ fn mapped(chars: &[char]) -> (String, Vec<usize>) {
     (folded, map)
 }
 fn snippet(text: &str, query: &str) -> (String, Vec<[usize; 2]>) {
+    if text.is_ascii() {
+        let folded = text.to_ascii_lowercase();
+        if let Some(hit) = folded.find(query) {
+            let start = hit.saturating_sub(80);
+            let end = (start + 336).min(text.len());
+            let ranges = folded[start..end]
+                .match_indices(query)
+                .take(32)
+                .map(|(offset, value)| [offset, offset + value.len()])
+                .collect();
+            return (text[start..end].to_owned(), ranges);
+        }
+        return (text.chars().take(336).collect(), Vec::new());
+    }
     let mut input = text.chars();
     let mut chunk: Vec<char> = Vec::new();
     loop {

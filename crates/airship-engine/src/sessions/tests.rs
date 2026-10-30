@@ -387,6 +387,11 @@ fn large_index_passes_resume_after_reopening_the_derived_store() -> Result<()> {
     assert!(
         complete["results"]
             .as_array()
+            .is_some_and(|rows| rows.iter().all(|row| row["ranges"] == json!([[80, 86]])))
+    );
+    assert!(
+        complete["results"]
+            .as_array()
             .is_some_and(|rows| rows.iter().all(|row| row["snippet"]
                 .as_str()
                 .is_some_and(|snippet| snippet.chars().count() <= 336)))
@@ -421,12 +426,13 @@ fn tool_results_update_one_logical_event_and_search_the_full_output() -> Result<
 #[test]
 fn archived_exact_sessions_supply_usage_snapshots_without_quota_summing() -> Result<()> {
     let fixture = Fixture::new()?;
-    fixture.unit_runtime("unit", "archived", "codex")?;
+    let session = "11111111-2222-4333-8444-555555555555";
+    fixture.unit_runtime("unit", session, "codex")?;
     let directory = fixture.root.join(".codex/archived_sessions");
     fs::create_dir_all(&directory)?;
-    let path = directory.join("rollout-fixture-archived.jsonl");
+    let path = directory.join(format!("rollout-fixture-{session}.jsonl"));
     let records = [
-        json!({"type":"session_meta","timestamp":1000,"payload":{"id":"archived","cwd":fixture.root,"creator_account_id":"fixture-account"}}),
+        json!({"type":"session_meta","timestamp":1000,"payload":{"id":session,"cwd":fixture.root,"creator_account_id":"fixture-account"}}),
         json!({"type":"event_msg","timestamp":1000,"payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100,"output_tokens":5}},"rate_limits":{"limit_id":"fixture-bucket","plan_type":"fixture-plan","primary":{"used_percent":70,"window_minutes":300,"resets_at":1100}}}}),
         json!({"type":"response_item","timestamp":1000,"payload":{"type":"message","id":"message","role":"assistant","content":[{"type":"output_text","text":"archived needle"}]}}),
     ];
