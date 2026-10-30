@@ -315,8 +315,9 @@ pub fn run_suite() -> io::Result<()> {
     }
     println!("{}", fs::read_to_string(receipt)?);
     fixture.cleanup()?;
+    println!("macOS service scenarios passed");
     println!(
-        "PENDING: Linux service acceptance requires the Wave 2 offline Cargo container leg; macOS service scenarios passed"
+        "PENDING: Linux service scenarios must run inside the offline Cargo leg (cargo xtask test-service-linux); the scenario module is not yet portable to the container"
     );
     Ok(())
 }

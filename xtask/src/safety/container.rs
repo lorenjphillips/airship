@@ -1,3 +1,7 @@
+#[cfg(target_os = "macos")]
+#[path = "cargo_leg.rs"]
+mod cargo_leg;
+
 #[cfg(target_os = "linux")]
 pub(crate) fn verify_boundary() -> std::io::Result<()> {
     let mounts = std::fs::read_to_string("/proc/self/mountinfo")?;
@@ -50,7 +54,12 @@ pub(crate) fn verify_boundary() -> std::io::Result<()> {
             .nth(4)
             .ok_or_else(|| std::io::Error::other("invalid mount record"))?;
         super::require(
-            allowed_mounts.contains(&point),
+            allowed_mounts.contains(&point)
+                || (point == "/vendor"
+                    && line
+                        .split_whitespace()
+                        .nth(5)
+                        .is_some_and(|flags| flags.split(',').any(|flag| flag == "ro"))),
             "PENDING: unexpected container mount",
         )?;
     }
@@ -105,7 +114,10 @@ pub(super) fn run() -> std::io::Result<()> {
 
 #[cfg(target_os = "macos")]
 pub(crate) fn run_identity() -> std::io::Result<()> {
-    run_case("test-identity")
+    run_case("test-identity")?;
+    let evidence = super::Fixture::new(&[])?;
+    cargo_leg::run("identity", evidence.root())?;
+    evidence.cleanup()
 }
 
 #[cfg(target_os = "macos")]
@@ -161,10 +173,36 @@ fn run_case(scenario: &str) -> std::io::Result<()> {
         .stderr(std::fs::File::create(&stderr_log)?);
     command.arg("run").arg("--cidfile").arg(&cidfile);
     let bootstrap = format!(
-        "rustc --version; mkdir /tmp/build; rustc --edition=2024 --crate-name xtask --crate-type lib xtask/src/lib.rs -o /tmp/build/libxtask.rlib; rustc --edition=2024 xtask/src/main.rs --extern xtask=/tmp/build/libxtask.rlib -o /tmp/build/xtask; exec /tmp/build/xtask {scenario}"
+        r#"rustc --version
+mkdir /tmp/build
+rustc --edition=2024 --crate-name xtask --crate-type lib xtask/src/lib.rs -o /tmp/build/libxtask.rlib
+cat > /tmp/build/main.rs <<'RUST'
+#![forbid(unsafe_code)]
+fn main() -> std::process::ExitCode {{
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let result = match args.first().map(String::as_str) {{
+        Some("test-safety") => xtask::safety::run_suite(),
+        Some("test-identity") => xtask::identity::run_suite(),
+        Some("identity-parent") if args.len() == 2 => xtask::identity::parent(&args[1]),
+        Some("identity-probe") => xtask::identity::probe(&args[1..]),
+        Some("safety-launch") => xtask::safety::launch(&args[1..]),
+        Some("safety-helper") => xtask::safety::helper(&args[1..]),
+        Some("bench") => Err(std::io::Error::other("bench is macOS-only for now")),
+        _ => Err(std::io::Error::other("unknown safety bootstrap command")),
+    }};
+    match result {{
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(error) => {{ eprintln!("{{error}}"); std::process::ExitCode::FAILURE }}
+    }}
+}}
+RUST
+rustc --edition=2024 /tmp/build/main.rs --extern xtask=/tmp/build/libxtask.rlib -o /tmp/build/xtask
+exec /tmp/build/xtask {scenario}"#
     );
     command.args([
         "--rm",
+        "--pull",
+        "never",
         "--name",
         &name,
         "--network",

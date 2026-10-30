@@ -8,10 +8,12 @@ publish = false
 [lints]
 workspace = true
 
-[target.'cfg(target_os = "macos")'.dependencies]
-libproc = "=0.14.11"
-nix = { version = "=0.31.3", default-features = false, features = ["resource"] }
+[dependencies]
 airship-protocol = { path = "../crates/airship-protocol" }
 serde.workspace = true
 serde_json.workspace = true
 airship-engine = { path = "../crates/airship-engine" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libproc = "=0.14.11"
+nix = { version = "=0.31.3", default-features = false, features = ["resource"] }

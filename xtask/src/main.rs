@@ -6,7 +6,8 @@ use std::process::{Command, ExitCode, Stdio};
 
 #[cfg(target_os = "macos")]
 mod bench;
-#[cfg(target_os = "macos")]
+#[path = "safety/cargo_leg.rs"]
+mod cargo_leg;
 mod contract;
 
 fn main() -> ExitCode {
@@ -36,17 +37,21 @@ fn run(args: &[String]) -> std::io::Result<()> {
         )));
     }
     match args.first().map(String::as_str) {
-        #[cfg(target_os = "macos")]
-        Some("contract") => contract::run(&args[1..]),
-        #[cfg(not(target_os = "macos"))]
-        Some("contract") => Err(std::io::Error::other(
-            "contract is macOS-only for now; Linux contract checks are pending",
-        )),
+        Some("contract") => {
+            contract::run(&args[1..])?;
+            #[cfg(target_os = "macos")]
+            if args.get(1).map(String::as_str) == Some("--check") {
+                let evidence = xtask::safety::Fixture::new(&[])?;
+                cargo_leg::run("contract", evidence.root())?;
+                evidence.cleanup()?;
+            }
+            Ok(())
+        }
         #[cfg(target_os = "macos")]
         Some("test-service") if args.len() == 1 => xtask::scenarios::service::run_suite(),
         #[cfg(not(target_os = "macos"))]
         Some("test-service") => Err(std::io::Error::other(
-            "PENDING: Linux service scenarios require coordinator-owned target dependencies and a full Cargo container build",
+            "test-service runs from the macOS host; its Linux cases run in the offline Cargo container leg",
         )),
         #[cfg(target_os = "macos")]
         Some("service-scenario") => xtask::scenarios::service::scenario(&args[1..]),
@@ -54,6 +59,14 @@ fn run(args: &[String]) -> std::io::Result<()> {
         Some("service-lost") => xtask::scenarios::service::lost(&args[1..]),
         #[cfg(target_os = "macos")]
         Some("service-managed") => xtask::scenarios::service::managed(&args[1..]),
+        #[cfg(target_os = "macos")]
+        Some("test-service-linux") if args.len() == 1 => {
+            let evidence = xtask::safety::Fixture::new(&[])?;
+            cargo_leg::run("service", evidence.root())?;
+            evidence.cleanup()
+        }
+        #[cfg(target_os = "linux")]
+        Some("test-identity") if args.len() == 1 => cargo_leg::socket_admission(),
         Some("test-safety") if args.len() == 1 => xtask::safety::run_suite(),
         Some("test-identity") if args.len() == 1 => xtask::identity::run_suite(),
         Some("identity-parent") if args.len() == 2 => xtask::identity::parent(&args[1]),
