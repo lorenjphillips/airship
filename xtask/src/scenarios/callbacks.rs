@@ -191,8 +191,8 @@ pub(super) fn exercise(executable: &Path, root: &Path) -> io::Result<()> {
     )?;
     let home = PathBuf::from(std::env::var_os("AIRSHIP_HOME").ok_or_else(|| error("home"))?);
     let own = NativeProcessInspector.inspect(std::process::id())?;
-    let roots =
-        airship_engine::storage::read_helper_roots(&home, own.identity.uid).map_err(error)?;
+    let roots = airship_engine::storage::read_helper_roots(&home, own.identity.uid)
+        .map_err(|failure| error(format!("callback helper roots unavailable: {failure:?}")))?;
     require(
         roots.len() >= 5 && roots.iter().all(|root| !root.active),
         "completed hook authority was not durably revoked",
@@ -352,6 +352,20 @@ pub(super) fn seed_policy(home: &Path) -> io::Result<()> {
 pub(super) fn preflight(root: &Path, home: &Path) -> io::Result<()> {
     let counts = "SELECT (SELECT count(*) FROM framework_jobs), (SELECT count(*) FROM decisions), (SELECT count(*) FROM events)";
     let before = sql(home, counts)?;
+    let manifest = home.join("frameworks/callbacks/framework.json");
+    let saved = fs::read(&manifest)?;
+    let mut raw: Value = serde_json::from_slice(&saved)?;
+    raw["roles"]["guarded"]["resolve"] = json!({"builtin":"default.roles"});
+    fs::write(&manifest, raw.to_string())?;
+    let refused = call(
+        CommandId::Start,
+        json!({"name":"forbidden","role":"guarded","idle":true}),
+    )?;
+    fs::write(manifest, saved)?;
+    require(
+        refused["error"]["code"] == "framework_invalid",
+        &format!("user framework declared a trusted native mode: {refused}"),
+    )?;
     let forged = format!("[{} fixture]", "answer");
     let prompt = root.join("forged-prompt");
     fs::write(&prompt, &forged)?;
