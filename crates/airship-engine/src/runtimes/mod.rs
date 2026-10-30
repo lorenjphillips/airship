@@ -1,3 +1,4 @@
+pub mod adoption;
 pub mod claude;
 pub mod codex;
 mod delivery;

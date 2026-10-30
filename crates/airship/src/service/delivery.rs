@@ -174,7 +174,7 @@ pub(super) async fn gate(
         .and_then(|launch| launch.root)
         .ok_or_else(|| error("not_running", "launch root unavailable"))?;
     let process = root.managed().map_err(storage_error)?.process;
-    let server = context.launcher.server.clone();
+    let server = super::session_cmds::server(service, unit).await?;
     let saved = unit.clone();
     let adapter = adapter(service, unit)?;
     let (running, frame) = tokio::task::spawn_blocking(move || -> Result<_, ErrorRecord> {
@@ -189,11 +189,7 @@ pub(super) async fn gate(
                     && pane.unit == saved.name
             })
             .ok_or_else(|| error("not_running", "pane unavailable"))?;
-        let running = !pane.dead
-            && pane.pid == process.pid
-            && NativeProcessInspector
-                .inspect(pane.pid)
-                .is_ok_and(|current| current.identity == process);
+        let running = !pane.dead && server.process_matches(&pane, &process);
         let frame = server
             .read()
             .capture(&pane.id, 120, false)
@@ -1279,7 +1275,7 @@ async fn flush_channel(service: &Service, unit: &Unit, channel: &str) -> Result<
         };
         attempt
     };
-    let server = context.launcher.server.clone();
+    let server = super::session_cmds::server(service, &unit).await?;
     let saved = unit.clone();
     let proof = attempt.clone();
     let adapter = adapter(service, &unit)?;
@@ -1361,13 +1357,7 @@ async fn control_frame(
         .and_then(|launch| launch.root)
         .ok_or_else(|| error("not_running", "launch root unavailable"))?;
     let process = root.managed().map_err(storage_error)?.process;
-    let server = service
-        .units
-        .as_ref()
-        .ok_or_else(|| error("not_running", "unit context unavailable"))?
-        .launcher
-        .server
-        .clone();
+    let server = super::session_cmds::server(service, unit).await?;
     let saved = unit.clone();
     let frame = tokio::task::spawn_blocking(move || -> Result<String, ErrorRecord> {
         let pane = server
@@ -1382,11 +1372,7 @@ async fn control_frame(
                     && !pane.dead
             })
             .ok_or_else(|| error("not_running", "pane unavailable"))?;
-        if pane.pid != process.pid
-            || !NativeProcessInspector
-                .inspect(pane.pid)
-                .is_ok_and(|current| current.identity == process)
-        {
+        if !server.process_matches(&pane, &process) {
             return Err(error("not_running", "runtime identity changed"));
         }
         server
@@ -1595,7 +1581,7 @@ async fn run_control(
         };
         let step: controls::Step =
             serde_json::from_value(saved).map_err(|_| error("internal", "invalid key intent"))?;
-        let server = context.launcher.server.clone();
+        let server = super::session_cmds::server(service, &unit).await?;
         let saved = step.clone();
         let name = unit.name.clone();
         let expected = fingerprint.to_owned();

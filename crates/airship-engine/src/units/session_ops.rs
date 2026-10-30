@@ -27,6 +27,8 @@ pub struct Cycle {
 pub struct State {
     #[serde(default)]
     pub aliases: Vec<String>,
+    #[serde(default)]
+    pub adoption: Option<crate::host::tmux::Adoption>,
     pub disabled: bool,
     pub in_place: bool,
     pub origin: Option<String>,
@@ -66,6 +68,16 @@ pub struct Mutation {
 
 #[derive(Clone, Debug)]
 pub enum Request {
+    AdoptionComplete {
+        operation: String,
+        replacement: String,
+        result: Value,
+    },
+    Adopted {
+        unit: String,
+        launch: String,
+        adoption: crate::host::tmux::Adoption,
+    },
     Read(String),
     Claim(String),
     WorkResult {
@@ -106,7 +118,9 @@ impl Request {
         match self {
             Self::Read(_) => false,
             Self::Mutate(mutation) => !mutation.dry_run,
-            Self::Claim(_)
+            Self::AdoptionComplete { .. }
+            | Self::Adopted { .. }
+            | Self::Claim(_)
             | Self::WorkResult { .. }
             | Self::Refresh { .. }
             | Self::Health { .. }
@@ -115,6 +129,8 @@ impl Request {
     }
     pub(super) fn bytes(&self) -> Result<usize> {
         Ok(match self {
+            Self::AdoptionComplete { result, .. } => serde_json::to_vec(result)?.len() + 4096,
+            Self::Adopted { adoption, .. } => serde_json::to_vec(adoption)?.len() + 4096,
             Self::Read(unit) | Self::Claim(unit) => unit.len(),
             Self::WorkResult { operation, result } => {
                 operation.len() + serde_json::to_vec(result)?.len()
@@ -214,6 +230,13 @@ fn apply_action(
                     )?;
                 }
                 Action::Release => {
+                    let mut saved = state(transaction, unit)?;
+                    saved.adoption = None;
+                    saved.in_place = false;
+                    transaction.execute(
+                        "UPDATE unit_session_state SET payload=?1 WHERE unit=?2",
+                        params![serde_json::to_string(&saved)?, unit],
+                    )?;
                     transaction.execute(
                         "UPDATE units SET phase='closed',closed=?1 WHERE id=?2",
                         params![db(now)?, unit],
@@ -237,6 +260,37 @@ pub(super) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
     }
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let reply = match request {
+        Request::AdoptionComplete {
+            operation,
+            replacement,
+            result,
+        } => {
+            let valid:bool = transaction.query_row("SELECT EXISTS(SELECT 1 FROM unit_jobs a JOIN unit_jobs r ON r.unit=a.unit JOIN operations o ON o.id=r.operation WHERE a.operation=?1 AND a.command='adopt' AND a.phase='adoption_intent' AND r.operation=?2 AND r.phase='finished' AND o.phase='succeeded')",params![operation,replacement],|row|row.get(0))?;
+            if !valid {
+                return Err(Error::RevisionChanged);
+            }
+            transaction.execute(
+                "UPDATE unit_jobs SET phase='finished' WHERE operation=?1",
+                [&operation],
+            )?;
+            transaction.execute("UPDATE operations SET phase='succeeded',outcome='confirmed',result=?1,revision=revision+1,updated_at=?2 WHERE id=?3",params![serde_json::json!({"command":"adopt","result":result}).to_string(),db(now)?,operation])?;
+            Reply::Complete { operation, result }
+        }
+
+        Request::Adopted {
+            unit,
+            launch,
+            adoption,
+        } => {
+            if transaction.execute("UPDATE unit_jobs SET phase='adoption_intent' WHERE unit=?1 AND launch=?2 AND command='adopt' AND phase='accepted'",params![unit,launch])? != 1 { return Err(Error::RevisionChanged); }
+            let mut saved = state(&transaction, &unit)?;
+            saved.adoption = Some(adoption);
+            saved.in_place = true;
+            saved.origin = Some("adopted".into());
+            transaction.execute("INSERT INTO unit_session_state VALUES(?1,?2) ON CONFLICT(unit) DO UPDATE SET payload=excluded.payload",params![unit,serde_json::to_string(&saved)?])?;
+            Reply::State(saved)
+        }
+
         Request::Claim(operation) => {
             if transaction.execute("UPDATE unit_session_work SET phase='intended' WHERE operation=?1 AND phase='accepted'",[&operation])?!=1 {return Err(Error::InvalidRequest("session_outcome_unknown"));}
             let payload: String = transaction.query_row(

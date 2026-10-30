@@ -55,3 +55,52 @@ fn async_entry_uses_blocking_worker() -> Result<()> {
     assert_ne!(caller, worker);
     Ok(())
 }
+
+#[test]
+fn adopted_runtime_is_fenced_by_both_pane_and_runtime_identity() -> Result<()> {
+    let root = ProcessIdentity {
+        boot_id: "fixture-boot".into(),
+        pid: 20,
+        start: super::super::process::NativeStartIdentity::LinuxTicks(1),
+        uid: 1000,
+    };
+    let runtime = ProcessIdentity {
+        pid: 21,
+        ..root.clone()
+    };
+    let adoption = Adoption {
+        socket: Socket::Name("fixture".into()),
+        pane: "%1".into(),
+        pane_root: root.clone(),
+        runtime: runtime.clone(),
+    };
+    let pane = Pane {
+        id: "%1".into(),
+        pid: 20,
+        command: "fixture".into(),
+        dead: false,
+        exit_status: None,
+        session: "foreign".into(),
+        window: "fixture".into(),
+        unit: "fixture-unit".into(),
+        launch: "fixture-launch".into(),
+        activity_at: None,
+    };
+    adoption.verify_tree(&pane, &[root.clone(), runtime.clone()])?;
+    assert!(adoption.verify_tree(&pane, &[root.clone()]).is_err());
+    let reused = ProcessIdentity {
+        start: super::super::process::NativeStartIdentity::LinuxTicks(2),
+        ..runtime
+    };
+    assert!(
+        adoption
+            .verify_tree(&pane, &[root.clone(), reused])
+            .is_err()
+    );
+    assert!(
+        adoption
+            .verify_tree(&Pane { pid: 22, ..pane }, &[root])
+            .is_err()
+    );
+    Ok(())
+}

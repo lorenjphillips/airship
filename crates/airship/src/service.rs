@@ -1488,7 +1488,8 @@ async fn dispatch_inner(
     }
     if matches!(
         invocation.command,
-        CommandId::Rename
+        CommandId::Adopt
+            | CommandId::Rename
             | CommandId::Auto
             | CommandId::Release
             | CommandId::HistoryForget

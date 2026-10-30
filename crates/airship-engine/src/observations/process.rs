@@ -299,3 +299,50 @@ fn native_open_files(
 ) -> io::Result<Vec<(PathBuf, u64, u64)>> {
     Err(io::Error::other("open file inspection unavailable"))
 }
+
+pub fn launch_details(identity: &ProcessIdentity) -> io::Result<(Vec<String>, PathBuf)> {
+    let inspector = NativeProcessInspector;
+    if inspector.inspect(identity.pid)?.identity != *identity {
+        return Err(io::Error::other("runtime identity changed"));
+    }
+    let details = native_launch_details(identity.pid)?;
+    if inspector.inspect(identity.pid)?.identity != *identity {
+        return Err(io::Error::other("runtime identity changed"));
+    }
+    Ok(details)
+}
+
+#[cfg(target_os = "macos")]
+fn native_launch_details(pid: u32) -> io::Result<(Vec<String>, PathBuf)> {
+    let process = psutil::process::Process::new(pid).map_err(io::Error::other)?;
+    Ok((
+        process
+            .cmdline_vec()
+            .map_err(io::Error::other)?
+            .ok_or_else(|| io::Error::other("runtime arguments unavailable"))?,
+        process.cwd().map_err(io::Error::other)?,
+    ))
+}
+
+#[cfg(target_os = "linux")]
+fn native_launch_details(pid: u32) -> io::Result<(Vec<String>, PathBuf)> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    std::fs::File::open(format!("/proc/{pid}/cmdline"))?
+        .take(65537)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > 65536 {
+        return Err(io::Error::other("runtime arguments exceed bound"));
+    }
+    let argv = bytes
+        .split(|byte| *byte == 0)
+        .filter(|arg| !arg.is_empty())
+        .map(|arg| String::from_utf8(arg.to_vec()).map_err(io::Error::other))
+        .collect::<io::Result<Vec<_>>>()?;
+    Ok((argv, std::fs::read_link(format!("/proc/{pid}/cwd"))?))
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn native_launch_details(_pid: u32) -> io::Result<(Vec<String>, PathBuf)> {
+    Err(io::Error::other("runtime launch inspection unavailable"))
+}

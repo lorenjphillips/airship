@@ -858,6 +858,56 @@ fn resolve(
         role: requested.to_owned(),
     })
 }
+pub(super) async fn adoption_spec(
+    service: &Service,
+    caller: &VerifiedCaller,
+    invocation: &Invocation,
+) -> Result<Spec, ErrorRecord> {
+    let context = service
+        .units
+        .as_ref()
+        .ok_or_else(|| error("internal", "unit context unavailable"))?;
+    let home = service.home.clone();
+    let host = service.host.clone();
+    let framework = context.framework.clone();
+    let runtimes = context.runtimes.clone();
+    let invocation = invocation.clone();
+    let authority = ResolverAuthority {
+        writer: service.writer.clone(),
+        scope: identity::CallbackScope {
+            framework_label: "framework".into(),
+            served: None,
+        },
+        restrictions: caller.restrictions().clone(),
+        job_id: format!("helper-{}", units::new_launch_id().map_err(storage_error)?),
+        cancelled: service.stop.subscribe(),
+    };
+    tokio::task::spawn_blocking(move || {
+        let resolved = resolve(
+            &home,
+            &framework,
+            &runtimes,
+            &host,
+            None,
+            &invocation,
+            authority,
+        )?;
+        let mut spec = resolved.spec;
+        spec.launch.brief = Some(
+            units::brief::compose(
+                &resolved.framework,
+                &resolved.role,
+                &spec.role,
+                &resolved.brief_context,
+            )
+            .map_err(|failure| error(&failure.code, failure.message))?,
+        );
+        Ok(spec)
+    })
+    .await
+    .map_err(|_| error("internal", "adoption resolution failed"))?
+}
+
 fn launch_id() -> Result<String, ErrorRecord> {
     units::new_launch_id().map_err(unit_error)
 }
@@ -1368,6 +1418,15 @@ pub(super) async fn execute_job(service: &Service, operation: &str) -> Result<Va
             .await
             .map_err(|failure| error("internal", failure.to_string()))?
             .map_err(unit_error)?;
+        }
+        if job.command == "restart"
+            && super::session_cmds::state(service, &unit.id)
+                .await?
+                .adoption
+                .is_some()
+            && job.spec.tags.get("adoption_force").map(String::as_str) != Some("true")
+        {
+            super::session_cmds::reparent_ready(service, &unit).await?;
         }
         phase(service, operation, "ready", "prepared").await?;
         job.phase = "prepared".into();

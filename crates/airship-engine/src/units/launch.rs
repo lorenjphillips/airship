@@ -396,6 +396,14 @@ impl Launcher {
         *roots = current;
         Ok(roots.clone())
     }
+    fn adoption(&self, unit: &Unit) -> storage::Result<Option<tmux::Adoption>> {
+        match self.request(Request::Session(Box::new(
+            super::session_ops::Request::Read(unit.id.clone()),
+        )))? {
+            Reply::Session(super::session_ops::Reply::State(state)) => Ok(state.adoption),
+            _ => Err(storage::Error::Closed),
+        }
+    }
     fn release(&self, unit: &Unit) -> storage::Result<()> {
         self.paths.validate()?;
         let gate = self
@@ -677,6 +685,25 @@ impl Launcher {
                 .any(|launch| launch.id == unit.launch_id && launch.phase == "not_attempted"))
     }
     pub fn stop(&self, unit: &Unit) -> storage::Result<()> {
+        if let Some(adoption) = self.adoption(unit)? {
+            let server = self
+                .server
+                .for_adoption(adoption.clone())
+                .map_err(failure)?;
+            let owned = server
+                .own(
+                    &adoption.pane,
+                    &unit.name,
+                    &unit.launch_id,
+                    adoption.runtime,
+                )
+                .map_err(failure)?;
+            let known = self.stop_evidence(unit)?;
+            server
+                .stop_recorded(&owned, &known, |members| self.record_stop(unit, members))
+                .map_err(failure)?;
+            return self.mark(unit, "stopped", None);
+        }
         super::step_exec::stop(self, unit)?;
         if self.unattempted(unit)? {
             return self.mark(unit, "stopped", None);
@@ -746,6 +773,17 @@ impl Launcher {
         outcome
     }
     pub fn close(&self, unit: &Unit) -> storage::Result<()> {
+        if let Some(adoption) = self.adoption(unit)? {
+            if unit.phase != "stopped" {
+                self.stop(unit)?;
+            }
+            self.server
+                .for_adoption(adoption)
+                .map_err(failure)?
+                .release_adoption(&unit.name, &unit.launch_id)
+                .map_err(failure)?;
+            return self.mark(unit, "closed", None);
+        }
         super::step_exec::stop(self, unit)?;
         if self.unattempted(unit)? {
             return self.mark(unit, "closed", None);
@@ -882,6 +920,22 @@ impl Launcher {
                 job.operation == unit.operation_id
                     && !["dispatching", "unknown", "finished"].contains(&job.phase.as_str())
             }) {
+                continue;
+            }
+            if let Some(adoption) = self.adoption(unit)? {
+                let server = self
+                    .server
+                    .for_adoption(adoption.clone())
+                    .map_err(failure)?;
+                if server.read().panes().map_err(failure)?.iter().any(|pane| {
+                    pane.id == adoption.pane
+                        && pane.unit == unit.name
+                        && pane.launch == unit.launch_id
+                        && server.process_matches(pane, &adoption.runtime)
+                }) {
+                    continue;
+                }
+                self.mark(unit, "closed", Some("adopted pane is gone".into()))?;
                 continue;
             }
             if self.prove_not_attempted(unit, launch).unwrap_or(false) {

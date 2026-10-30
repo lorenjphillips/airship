@@ -378,7 +378,8 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
         .iter()
         .find(|launch| launch.id == unit.launch_id)
         .and_then(|launch| launch.root.clone());
-    let server = context.launcher.server.read();
+    let managed_server = super::session_cmds::server(service, &unit).await?;
+    let server = managed_server.read();
     let saved = unit.clone();
     let discovery = context.observers.discovery.clone();
     let mut previous = projection.data.clone();
@@ -412,12 +413,9 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
             })
             .ok_or_else(|| error("not_running", "runtime pane unavailable"))?;
         let running = !pane.dead
-            && root.as_ref().is_some_and(|root| {
-                root.process.pid == pane.pid
-                    && NativeProcessInspector
-                        .inspect(pane.pid)
-                        .is_ok_and(|current| current.identity == root.process)
-            });
+            && root
+                .as_ref()
+                .is_some_and(|root| managed_server.process_matches(pane, &root.process));
         let frame = server
             .capture(&pane.id, 120, false)
             .map_err(|_| error("not_running", "runtime screen unavailable"))?;

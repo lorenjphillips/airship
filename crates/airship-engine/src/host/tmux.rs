@@ -49,7 +49,7 @@ impl From<io::Error> for Error {
 }
 pub type Result<T> = std::result::Result<T, Error>;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Socket {
     Name(String),
     Path(PathBuf),
@@ -152,7 +152,7 @@ impl Client {
         hosting: Hosting,
         manager: Arc<dyn HostingManager>,
     ) -> ManagedServer {
-        ManagedServer(self, hosting, manager, Arc::new(Mutex::new(None)))
+        ManagedServer(self, hosting, manager, Arc::new(Mutex::new(None)), None)
     }
 }
 
@@ -369,7 +369,35 @@ pub struct ManagedServer(
     Hosting,
     Arc<dyn HostingManager>,
     Arc<Mutex<Option<HostedBy>>>,
+    Option<Adoption>,
 );
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct Adoption {
+    pub socket: Socket,
+    pub pane: String,
+    pub pane_root: ProcessIdentity,
+    pub runtime: ProcessIdentity,
+}
+impl Adoption {
+    fn verify_tree(&self, pane: &Pane, tree: &[ProcessIdentity]) -> Result<()> {
+        if pane.id != self.pane
+            || pane.pid != self.pane_root.pid
+            || pane.dead
+            || tree.first() != Some(&self.pane_root)
+            || !tree.contains(&self.runtime)
+        {
+            return Err(Error::IdentityChanged);
+        }
+        Ok(())
+    }
+    pub fn verify(&self, pane: &Pane) -> Result<()> {
+        self.verify_tree(
+            pane,
+            &crate::observations::process::descendants(&self.pane_root)?,
+        )
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RegisteredOwner {
@@ -431,6 +459,98 @@ impl ManagedServer {
         .map_err(|_| Error::Invalid("tmux worker failed"))?
     }
 
+    pub fn for_adoption(&self, adoption: Adoption) -> Result<Self> {
+        adoption.socket.args()?;
+        pane_id(&adoption.pane)?;
+        let mut server = self.clone();
+        server.0.socket = adoption.socket.clone();
+        server.4 = Some(adoption);
+        Ok(server)
+    }
+    pub fn adopt(&self, unit: &str, launch: &str, host: &str) -> Result<()> {
+        token(unit)?;
+        token(launch)?;
+        let adoption = self.4.as_ref().ok_or(Error::IdentityChanged)?;
+        let row = self
+            .read()
+            .panes()?
+            .into_iter()
+            .find(|row| row.id == adoption.pane)
+            .ok_or(Error::IdentityChanged)?;
+        adoption.verify(&row)?;
+        if !row.unit.is_empty() || !row.launch.is_empty() {
+            return Err(Error::IdentityChanged);
+        }
+        for (key, value) in [
+            ("@airship_unit", unit),
+            ("@airship_launch", launch),
+            ("@airship_host", host),
+            ("@airship_origin", "adopted"),
+        ] {
+            adoption.verify(
+                &self
+                    .read()
+                    .panes()?
+                    .into_iter()
+                    .find(|row| row.id == adoption.pane)
+                    .ok_or(Error::IdentityChanged)?,
+            )?;
+            self.0.invoke(vec![
+                "set-option".into(),
+                "-p".into(),
+                "-t".into(),
+                adoption.pane.clone(),
+                key.into(),
+                value.into(),
+            ])?;
+        }
+        Ok(())
+    }
+    pub fn release_adoption(&self, unit: &str, launch: &str) -> Result<()> {
+        let adoption = self.4.as_ref().ok_or(Error::IdentityChanged)?;
+        let row = self
+            .read()
+            .panes()?
+            .into_iter()
+            .find(|row| row.id == adoption.pane);
+        let Some(row) = row else {
+            return Ok(());
+        };
+        if row.pid != adoption.pane_root.pid
+            || NativeProcessInspector.inspect(row.pid)?.identity != adoption.pane_root
+            || row.unit != unit
+            || row.launch != launch
+        {
+            return Err(Error::IdentityChanged);
+        }
+        for key in [
+            "@airship_unit",
+            "@airship_launch",
+            "@airship_host",
+            "@airship_origin",
+        ] {
+            self.0.invoke(vec![
+                "set-option".into(),
+                "-p".into(),
+                "-u".into(),
+                "-t".into(),
+                adoption.pane.clone(),
+                key.into(),
+            ])?;
+        }
+        Ok(())
+    }
+    pub fn process_matches(&self, pane: &Pane, identity: &ProcessIdentity) -> bool {
+        match &self.4 {
+            Some(adoption) => adoption.runtime == *identity && adoption.verify(pane).is_ok(),
+            None => {
+                pane.pid == identity.pid
+                    && NativeProcessInspector
+                        .inspect(identity.pid)
+                        .is_ok_and(|current| current.identity == *identity)
+            }
+        }
+    }
     pub fn with_hosting(&self, hosting: Hosting, manager: Arc<dyn HostingManager>) -> Self {
         self.0.clone().managed_with_hosting(hosting, manager)
     }
@@ -751,6 +871,18 @@ impl ManagedServer {
             .into_iter()
             .find(|row| row.id == pane)
             .ok_or(Error::IdentityChanged)?;
+        if self.4.is_some() {
+            if row.unit != unit || row.launch != launch || !self.process_matches(&row, &identity) {
+                return Err(Error::IdentityChanged);
+            }
+            return Ok(OwnedPane {
+                pane: pane.into(),
+                unit: unit.into(),
+                launch: launch.into(),
+                identity,
+                socket: self.0.socket.clone(),
+            });
+        }
         if row.pid != identity.pid
             || row.session != unit
             || self.launch_receipt(unit)? != launch
@@ -786,6 +918,15 @@ impl ManagedServer {
             .into_iter()
             .find(|row| row.id == owned.pane)
             .ok_or(Error::IdentityChanged)?;
+        if self.4.is_some() {
+            if row.unit == owned.unit
+                && row.launch == owned.launch
+                && self.process_matches(&row, &owned.identity)
+            {
+                return Ok(());
+            }
+            return Err(Error::IdentityChanged);
+        }
         if row.pid != owned.identity.pid
             || row.unit != owned.unit
             || row.launch != owned.launch
@@ -885,6 +1026,9 @@ impl ManagedServer {
         record: impl FnMut(&[StopMember]) -> io::Result<()>,
     ) -> Result<()> {
         self.verify(owned)?;
+        if self.4.is_some() {
+            return self.confirm_stopped_tree_recorded(&owned.identity, known, record);
+        }
         self.0.invoke(vec![
             "set-option".into(),
             "-w".into(),
@@ -1002,12 +1146,18 @@ impl ManagedServer {
     }
 
     pub fn kill(&self, owned: &OwnedPane) -> Result<()> {
+        if self.4.is_some() {
+            return Err(Error::Invalid("adopted pane cannot be killed"));
+        }
         self.verify(owned)?;
         self.0
             .invoke(vec!["kill-pane".into(), "-t".into(), owned.pane.clone()])
             .map(|_| ())
     }
     pub fn respawn(&self, owned: &OwnedPane, argv: &[String]) -> Result<()> {
+        if self.4.is_some() {
+            return Err(Error::Invalid("adopted pane cannot be respawned"));
+        }
         if argv.is_empty() {
             return Err(Error::Invalid("empty respawn argv"));
         }

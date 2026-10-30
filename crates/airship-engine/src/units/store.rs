@@ -340,7 +340,7 @@ fn begin(connection: &mut Connection, request: Begin, now: u64) -> Result<Reply>
     }
     let launches: u32 =
         transaction.query_row("SELECT count(*) FROM unit_launches", [], |row| row.get(0))?;
-    if launches >= 10000 && matches!(request.command.as_str(), "start" | "restart") {
+    if launches >= 10000 && matches!(request.command.as_str(), "start" | "adopt" | "restart") {
         return Err(Error::StoreBusy);
     }
     let count: u64 = transaction.query_row("SELECT count(*) FROM operations", [], |row| {
@@ -356,7 +356,7 @@ fn begin(connection: &mut Connection, request: Begin, now: u64) -> Result<Reply>
         .find(|unit| unit.name == request.name && unit.closed.is_none())
         .map(|unit| (unit.phase.clone(), unit.operation_id.clone()));
     let operation_id = format!("op-{}", random_hex(16)?);
-    let unit = if request.command == "start" {
+    let unit = if matches!(request.command.as_str(), "start" | "adopt") {
         if rows
             .iter()
             .any(|unit| unit.name == request.name && unit.closed.is_none())
@@ -465,7 +465,7 @@ fn begin(connection: &mut Connection, request: Begin, now: u64) -> Result<Reply>
             params![operation_id, phase, prior_operation],
         )?;
     }
-    if request.command == "start" {
+    if matches!(request.command.as_str(), "start" | "adopt") {
         transaction.execute(
             "INSERT INTO units VALUES(?1,?2,?3,?4,?5,?6,NULL,?7,NULL,1,?8,NULL,?9)",
             params![
@@ -500,7 +500,7 @@ fn begin(connection: &mut Connection, request: Begin, now: u64) -> Result<Reply>
             params![unit.phase, db(unit.revision)?, operation_id, unit.id],
         )?;
     }
-    if request.command == "start" {
+    if matches!(request.command.as_str(), "start" | "adopt") {
         transaction.execute(
             "INSERT INTO unit_launch_specs VALUES(?1,?2)",
             params![unit.launch_id, serde_json::to_string(&unit.spec)?],
@@ -718,7 +718,16 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
                         && row.closed.is_none()
                 })
                 .ok_or(Error::RevisionChanged)?;
-            transaction.execute("INSERT INTO unit_launches(id,unit_id,previous,phase,created_at,operation_id) VALUES(?1,?2,?3,'intent',?4,?5)",params![launch,unit,if saved.pane.is_none(){None}else{Some(&saved.launch_id)},db(now)?,operation])?;
+            let adoption: Option<String> = transaction.query_row("SELECT payload FROM unit_session_state WHERE unit=?1",[&unit],|row|row.get(0)).optional()?;
+            let mut adoption = adoption.map(|payload|serde_json::from_str::<super::session_ops::State>(&payload)).transpose()?;
+            let was_adopted = adoption.as_ref().is_some_and(|state|state.adoption.is_some());
+            if let Some(state) = adoption.as_mut().filter(|state|state.adoption.is_some()) {
+                state.adoption = None;
+                state.in_place = false;
+                transaction.execute("UPDATE unit_session_state SET payload=?1 WHERE unit=?2",params![serde_json::to_string(state)?,unit])?;
+                transaction.execute("UPDATE units SET pane=NULL WHERE id=?1",[&unit])?;
+            }
+            transaction.execute("INSERT INTO unit_launches(id,unit_id,previous,phase,created_at,operation_id) VALUES(?1,?2,?3,'intent',?4,?5)",params![launch,unit,if was_adopted || saved.pane.is_none(){None}else{Some(&saved.launch_id)},db(now)?,operation])?;
             transaction.execute(
                 "INSERT OR IGNORE INTO unit_reservations VALUES(?1,?2,?3)",
                 params![unit, saved.spec.weight, db(now)?],

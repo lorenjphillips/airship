@@ -88,10 +88,11 @@ pub(crate) fn emit(transaction: &Transaction<'_>, event: &Event, now: u64) -> Re
         [],
         |row| unsigned(row, 0),
     )?;
-    let host: String =
-        transaction.query_row("SELECT host FROM meta WHERE singleton=1", [], |row| {
-            row.get(0)
-        })?;
+    let host: String = transaction.query_row(
+        "SELECT host_identity FROM meta WHERE singleton=1",
+        [],
+        |row| row.get(0),
+    )?;
     let mut value = serde_json::to_value(event)?;
     value["seq"] = json!(seq);
     value["ts"] = json!(now);
@@ -174,8 +175,8 @@ pub(crate) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
         Request::Maintain { decision_days } => {
             prune(&transaction, now)?;
             let cutoff = db(now.saturating_sub(decision_days.saturating_mul(86400)))?;
-            transaction.execute("DELETE FROM delivery_links WHERE decision IN (SELECT id FROM decisions WHERE status IN ('resolved','delivered') AND updated_at<?1) AND attempt IN (SELECT id FROM delivery_attempts WHERE confirmed=1)", [cutoff])?;
-            transaction.execute("DELETE FROM decisions WHERE status IN ('resolved','delivered') AND updated_at<?1 AND NOT EXISTS(SELECT 1 FROM delivery_links WHERE decision=decisions.id)", [cutoff])?;
+            transaction.execute("DELETE FROM delivery_links WHERE decision IN (SELECT id FROM decisions WHERE (status='resolved' OR delivered=1) AND updated_at<?1) AND attempt IN (SELECT id FROM delivery_attempts WHERE confirmed=1)", [cutoff])?;
+            transaction.execute("DELETE FROM decisions WHERE (status='resolved' OR delivered=1) AND updated_at<?1 AND NOT EXISTS(SELECT 1 FROM delivery_links WHERE decision=decisions.id)", [cutoff])?;
         }
         Request::Read { .. } => return Err(Error::InvalidRequest("notification read")),
     }
@@ -189,7 +190,7 @@ mod tests {
     #[test]
     fn blocked_dedupe_clears_and_sequence_survives_retention() -> Result<()> {
         let mut connection = Connection::open_in_memory()?;
-        connection.execute_batch("CREATE TABLE meta(host TEXT);INSERT INTO meta VALUES('fixture');CREATE TABLE events(transaction_id TEXT,kind TEXT,entity_id TEXT,revision INTEGER,visibility TEXT,payload TEXT,created_at INTEGER);")?;
+        connection.execute_batch("CREATE TABLE meta(host_identity TEXT);INSERT INTO meta VALUES('fixture');CREATE TABLE events(transaction_id TEXT,kind TEXT,entity_id TEXT,revision INTEGER,visibility TEXT,payload TEXT,created_at INTEGER);")?;
         connection.execute_batch(SCHEMA)?;
         let transaction = connection.transaction()?;
         let dialog = json!({"fingerprint":"fixture-menu","text":"Continue?","kind":"permission","options":["Yes","No"]});
