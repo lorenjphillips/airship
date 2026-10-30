@@ -278,7 +278,9 @@ pub async fn hook(
         if let Some(pane) = unit.pane.clone()
             && let Ok(frame) = server
                 .read()
-                .on_blocking_pool(move |server| server.capture_with_escapes(&pane, 120, false, true))
+                .on_blocking_pool(move |server| {
+                    server.capture_with_escapes(&pane, 120, false, true)
+                })
                 .await
         {
             if let Ok(mut observed) = serde_json::from_value::<airship_engine::runtimes::Observation>(
