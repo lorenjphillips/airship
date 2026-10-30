@@ -1,0 +1,733 @@
+use serde_json::{Value, json};
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{self, IsTerminal, Read, Write},
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::mpsc::{self, Receiver},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Emulation {
+    Stub,
+    Claude,
+    Codex,
+}
+
+pub struct Tui {
+    directory: PathBuf,
+    transcript: PathBuf,
+    session: String,
+    cwd: PathBuf,
+    emulation: Emulation,
+    settings: Value,
+    state: Value,
+    dialog: Option<String>,
+    selected: usize,
+    nosubmit: bool,
+    exit: Option<u8>,
+    held: Vec<File>,
+    children: Vec<Child>,
+    initial: Option<String>,
+    headless: bool,
+    record: Option<PathBuf>,
+    resume: bool,
+    last_output: Option<PathBuf>,
+}
+
+fn append(path: &Path, value: &Value) -> io::Result<()> {
+    let mut file = OpenOptions::new().create(true).append(true).open(path)?;
+    serde_json::to_writer(&mut file, value)?;
+    file.write_all(b"\n")
+}
+
+fn timestamp() -> String {
+    let seconds = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let days = seconds / 86400 + 719468;
+    let era = days / 146097;
+    let day = days % 146097;
+    let year = (day - day / 1460 + day / 36524 - day / 146096) / 365;
+    let ordinal = day - (365 * year + year / 4 - year / 100);
+    let month = (5 * ordinal + 2) / 153;
+    let date = ordinal - (153 * month + 2) / 5 + 1;
+    let month = if month < 10 { month + 3 } else { month - 9 };
+    let year = year + era * 400 + u64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{date:02}T{:02}:{:02}:{:02}.000Z",
+        seconds / 3600 % 24,
+        seconds / 60 % 60,
+        seconds % 60
+    )
+}
+
+fn words(text: &str) -> io::Result<Vec<String>> {
+    let mut result = Vec::new();
+    let mut current = String::new();
+    let mut quote = None;
+    let mut escaped = false;
+    let mut present = false;
+    for c in text.chars() {
+        if escaped {
+            current.push(c);
+            escaped = false;
+        } else if c == '\\' && quote != Some('\'') {
+            escaped = true;
+            present = true;
+        } else if quote == Some(c) {
+            quote = None;
+        } else if quote.is_none() && matches!(c, '\'' | '"') {
+            quote = Some(c);
+            present = true;
+        } else if quote.is_none() && c.is_whitespace() {
+            if present {
+                result.push(std::mem::take(&mut current));
+                present = false;
+            }
+        } else {
+            current.push(c);
+            present = true;
+        }
+    }
+    if quote.is_some() || escaped {
+        return Err(io::Error::other("unterminated directive argument"));
+    }
+    if present {
+        result.push(current);
+    }
+    Ok(result)
+}
+
+impl Tui {
+    pub fn prepare(args: &[String], directory: PathBuf) -> io::Result<Self> {
+        let mut emulation = Emulation::Stub;
+        let mut session = None;
+        let mut settings = Value::Null;
+        let mut cwd = std::env::current_dir()?.canonicalize()?;
+        let mut initial = None;
+        let mut headless = false;
+        let mut last_output = None;
+        let mut resume = false;
+        let mut args_iter = args.iter();
+        while let Some(arg) = args_iter.next() {
+            let mut value = || {
+                args_iter
+                    .next()
+                    .ok_or_else(|| io::Error::other("missing TUI flag value"))
+            };
+            match arg.as_str() {
+                "--emulate" => {
+                    emulation = match value()?.as_str() {
+                        "claude" => Emulation::Claude,
+                        "codex" => Emulation::Codex,
+                        _ => return Err(io::Error::other("invalid emulation")),
+                    }
+                }
+                "--session-id" => session = Some(value()?.clone()),
+                "--resume" | "resume" => {
+                    session = Some(value()?.clone());
+                    resume = true;
+                }
+                "--settings" => settings = serde_json::from_slice(&fs::read(value()?)?)?,
+                "-C" | "--cd" => cwd = value()?.into(),
+                "-o" | "--output-last-message" => last_output = Some(value()?.into()),
+                "-p" | "exec" => headless = true,
+                "--model"
+                | "-m"
+                | "--effort"
+                | "--permission-mode"
+                | "--permission-prompts"
+                | "--append-system-prompt-file"
+                | "--add-dir"
+                | "--plugin-dir"
+                | "-n"
+                | "-c"
+                | "--config"
+                | "-s"
+                | "--sandbox"
+                | "-a"
+                | "--ask-for-approval"
+                | "--output-format" => {
+                    value()?;
+                }
+                "--allowedTools" | "--disallowedTools" => {
+                    value()?;
+                }
+                "--" => {
+                    initial = args_iter.last().cloned();
+                    break;
+                }
+                value if !value.starts_with('-') => initial = Some(value.into()),
+                _ => {}
+            }
+        }
+        let session = session.unwrap_or_else(|| {
+            let number = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+                ^ (u128::from(std::process::id()) << 64);
+            let hex = format!("{number:032x}");
+            format!(
+                "{}-{}-4{}-8{}-{}",
+                &hex[..8],
+                &hex[8..12],
+                &hex[13..16],
+                &hex[17..20],
+                &hex[20..]
+            )
+        });
+        if session.is_empty()
+            || matches!(session.as_str(), "." | "..")
+            || session.contains(['/', '\\', '\0'])
+        {
+            return Err(io::Error::other("invalid TUI session id"));
+        }
+        fs::create_dir_all(&directory)?;
+        let home = PathBuf::from(
+            std::env::var_os("HOME").ok_or_else(|| io::Error::other("HOME is required"))?,
+        );
+        let mut record = None;
+        let transcript = match emulation {
+            Emulation::Stub => directory.join(format!("stub-session-{session}.jsonl")),
+            Emulation::Claude => {
+                let root = std::env::var_os("CLAUDE_CONFIG_DIR")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| home.join(".claude"));
+                let sessions = root.join("sessions");
+                fs::create_dir_all(&sessions)?;
+                record = Some(sessions.join(format!("{}.json", std::process::id())));
+                let key: String = cwd
+                    .to_string_lossy()
+                    .chars()
+                    .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+                    .collect();
+                root.join("projects")
+                    .join(key)
+                    .join(format!("{session}.jsonl"))
+            }
+            Emulation::Codex => {
+                let root = std::env::var_os("CODEX_HOME")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| home.join(".codex"));
+                root.join("sessions")
+                    .join(format!("rollout-{session}.jsonl"))
+            }
+        };
+        if let Some(parent) = transcript.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(directory.join("stub-argv.json"), serde_json::to_vec(args)?)?;
+        if emulation != Emulation::Stub {
+            let receipts = home.join(".stub-cli");
+            fs::create_dir_all(&receipts)?;
+            append(
+                &receipts.join("argv.jsonl"),
+                &json!({"argv":args,"cwd":cwd,"pid":std::process::id(),"env_subset":std::env::vars().filter(|(key,_)|key.starts_with("AIRSHIP_")||key=="HOME"||key=="CODEX_HOME"||key=="CLAUDE_CONFIG_DIR").collect::<std::collections::BTreeMap<_,_>>() }),
+            )?;
+        }
+        let state = if resume {
+            fs::read(directory.join("stub-state.json")).ok().and_then(|bytes|serde_json::from_slice::<Value>(&bytes).ok()).filter(|state|state["session_id"]==session)
+        } else { None }.unwrap_or_else(|| json!({"status":"idle","received":0,"session_id":session,"tokens":0,"last_message":"","draft":""}));
+        let mut tui = Self {
+            directory,
+            transcript,
+            session,
+            cwd,
+            emulation,
+            settings,
+            state,
+            dialog: None,
+            selected: 1,
+            nosubmit: false,
+            exit: None,
+            held: Vec::new(),
+            children: Vec::new(),
+            initial,
+            headless,
+            last_output,
+            record,
+            resume,
+        };
+        if emulation == Emulation::Codex && (!resume || !tui.transcript.exists()) {
+            tui.event(
+                "session_meta",
+                json!({"id":tui.session,"cwd":tui.cwd,"timestamp":timestamp()}),
+            )?;
+        }
+        tui.save()?;
+        Ok(tui)
+    }
+
+    fn save(&self) -> io::Result<()> {
+        let temporary = self.directory.join("stub-state.json.tmp");
+        fs::write(&temporary, serde_json::to_vec(&self.state)?)?;
+        fs::rename(temporary, self.directory.join("stub-state.json"))?;
+        if let Some(path) = &self.record {
+            let mut record = json!({"pid":std::process::id(),"sessionId":self.session,"cwd":self.cwd,"status":self.state["status"],"statusUpdatedAt":SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64});
+            if let Ok(pane) = std::env::var("TMUX_PANE") {
+                record["tmux"] = json!({"pane":pane});
+            }
+            if let Some(dialog) = &self.dialog {
+                record["waitingFor"] = json!(dialog);
+            }
+            fs::write(path, serde_json::to_vec(&record)?)?;
+        }
+        Ok(())
+    }
+
+    fn event(&mut self, kind: &str, payload: Value) -> io::Result<()> {
+        append(
+            &self.transcript,
+            &json!({"type":kind,"timestamp":timestamp(),"payload":payload}),
+        )
+    }
+
+    fn message(&mut self, role: &str, text: &str) -> io::Result<()> {
+        if self.emulation == Emulation::Codex {
+            self.event("response_item", json!({"type":"message","role":role,"content":[{"type":if role=="user" {"input_text"}else{"output_text"},"text":text}]}))
+        } else {
+            append(
+                &self.transcript,
+                &json!({"type":role,"sessionId":self.session,"timestamp":timestamp(),"uuid":format!("{}-{}-{role}",self.session,self.state["received"]),"message":{"role":role,"content":[{"type":"text","text":text}],"usage":{"input_tokens":self.state["tokens"]}}}),
+            )
+        }
+    }
+
+    fn hook(&mut self, event: &str, extra: Value) -> io::Result<Option<Value>> {
+        let mut payload = json!({"session_id":self.session,"cwd":self.cwd,"transcript_path":self.transcript,"hook_event_name":event});
+        if let Some(extra) = extra.as_object() {
+            for (key, value) in extra {
+                payload[key] = value.clone();
+            }
+        }
+        let mut response = None;
+        for command in self.settings["hooks"][event]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|group| group["hooks"].as_array().into_iter().flatten())
+            .filter_map(|hook| hook["command"].as_str())
+        {
+            let mut child = Command::new("/bin/sh")
+                .args(["-c", command])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()?;
+            if let Some(mut input) = child.stdin.take() {
+                serde_json::to_writer(&mut input, &payload)?;
+            }
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while child.try_wait()?.is_none() {
+                if Instant::now() >= deadline {
+                    child.kill()?;
+                    child.wait()?;
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let output = child.wait_with_output()?;
+            if output.status.success() {
+                response = serde_json::from_slice(&output.stdout).ok();
+            }
+        }
+        Ok(response)
+    }
+
+    fn draw(&self, output: &mut impl Write) -> io::Result<()> {
+        if self.headless {
+            return Ok(());
+        }
+        write!(output, "\x1b[?2004h\x1b[2J\x1b[H")?;
+        if let Some(kind) = &self.dialog {
+            let title = match kind.as_str() {
+                "permission" => "Do you want to proceed?",
+                "question" => "Question",
+                "trust" => "Trust this folder?",
+                "login" => "Sign in to continue",
+                "bypass_confirm" => "Bypass Permissions mode",
+                _ => kind,
+            };
+            writeln!(output, "{title}\r")?;
+            for (index, label) in ["Yes", "No"].iter().enumerate() {
+                writeln!(
+                    output,
+                    "{} {}. {label}\r",
+                    if self.selected == index + 1 {
+                        "❯"
+                    } else {
+                        " "
+                    },
+                    index + 1
+                )?;
+            }
+        } else if self.state["status"] == "working" {
+            writeln!(output, "• Working (esc to interrupt)\r")?;
+        } else {
+            if let Some(last) = self.state["last_message"]
+                .as_str()
+                .filter(|text| !text.is_empty())
+            {
+                writeln!(
+                    output,
+                    "{} {last}\r",
+                    if self.emulation == Emulation::Codex {
+                        "•"
+                    } else {
+                        "●"
+                    }
+                )?;
+            }
+            let draft = self.state["draft"].as_str().unwrap_or("");
+            if draft.is_empty() {
+                write!(output, "❯ \x1b[2mTry a synthetic prompt\x1b[0m\r\n")?;
+            } else {
+                write!(output, "❯ {draft}\r\n")?;
+            }
+        }
+        output.flush()
+    }
+
+    fn turn(
+        &mut self,
+        prompt: &str,
+        input: &Receiver<u8>,
+        output: &mut impl Write,
+    ) -> io::Result<()> {
+        self.state["received"] = json!(self.state["received"].as_u64().unwrap_or(0) + 1);
+        self.state["status"] = json!("working");
+        self.state["draft"] = json!("");
+        append(
+            &self.directory.join("stub-received.jsonl"),
+            &json!({"text":prompt}),
+        )?;
+        self.message("user", prompt)?;
+        self.save()?;
+        self.hook("UserPromptSubmit", json!({"prompt":prompt}))?;
+        if self.emulation == Emulation::Codex {
+            self.event("event_msg", json!({"type":"task_started"}))?;
+        }
+        self.draw(output)?;
+        if prompt == "/clear" {
+            self.hook("SessionEnd", json!({"reason":"clear"}))?;
+            self.state["tokens"] = json!(0);
+            self.hook("SessionStart", json!({"source":"clear"}))?;
+        } else if prompt == "/compact" {
+            self.hook("PreCompact", json!({"trigger":"manual"}))?;
+            self.state["tokens"] = json!(0);
+        }
+        for line in prompt.lines() {
+            let (directive, arg) = line.split_once(' ').unwrap_or((line, ""));
+            match directive {
+                "@busy" => {
+                    let duration = arg
+                        .parse::<f64>()
+                        .ok()
+                        .and_then(|number| Duration::try_from_secs_f64(number).ok())
+                        .ok_or_else(|| io::Error::other("invalid busy duration"))?;
+                    let began = Instant::now();
+                    while began.elapsed() < duration {
+                        match input.recv_timeout(
+                            Duration::from_millis(50).min(duration.saturating_sub(began.elapsed())),
+                        ) {
+                            Ok(27 | 3) => break,
+                            Ok(_) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                        }
+                    }
+                }
+                "@reply" => self.state["last_message"] = json!(arg),
+                "@tokens" => {
+                    self.state["tokens"] = json!(arg.parse::<u64>().map_err(io::Error::other)?)
+                }
+                "@handoff" => fs::write(
+                    self.directory.join("handoff.md"),
+                    self.state["last_message"]
+                        .as_str()
+                        .filter(|text| !text.is_empty())
+                        .unwrap_or("Continue the current task."),
+                )?,
+                "@draft" => self.state["draft"] = json!(arg),
+                "@nosubmit" => self.nosubmit = true,
+                "@dialog" => {
+                    if !["permission", "question", "trust", "login", "bypass_confirm"]
+                        .contains(&arg)
+                    {
+                        return Err(io::Error::other("invalid dialog kind"));
+                    }
+                    self.dialog = Some(arg.into());
+                    self.selected = 1;
+                    self.state["status"] = json!("waiting");
+                    self.hook("Notification",json!({"notification_type":if arg=="permission" {"permission_prompt"} else {arg},"message":format!("Waiting for {arg}")}))?;
+                }
+                "@hold" => self.held.push(
+                    OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(&self.transcript)?,
+                ),
+                "@spawn" => {
+                    let argv = words(arg)?;
+                    if let Some(first) = argv.first() {
+                        self.children.push(
+                            Command::new(first)
+                                .args(&argv[1..])
+                                .stdin(Stdio::null())
+                                .stdout(Stdio::null())
+                                .stderr(Stdio::null())
+                                .spawn()?,
+                        );
+                    }
+                }
+                "@ask" | "@lane" => {
+                    let binary = std::env::var_os("AIRSHIP_BIN")
+                        .map(PathBuf::from)
+                        .unwrap_or(std::env::current_exe()?);
+                    let argv = if directive == "@ask" {
+                        let (question, rec) = arg.split_once('|').unwrap_or((arg, ""));
+                        vec![
+                            "ask".into(),
+                            "--question".into(),
+                            question.trim().into(),
+                            "--rec".into(),
+                            rec.trim().into(),
+                        ]
+                    } else {
+                        let mut argv = vec!["lane".into()];
+                        argv.extend(words(arg)?);
+                        argv
+                    };
+                    let mut child = Command::new(binary)
+                        .args(argv)
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .spawn()?;
+                    let began = Instant::now();
+                    while child.try_wait()?.is_none() {
+                        if began.elapsed() >= Duration::from_secs(15) {
+                            child.kill()?;
+                            child.wait()?;
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                }
+                "@exit" => self.exit = Some(arg.parse::<u8>().map_err(io::Error::other)?),
+                _ => {}
+            }
+        }
+        let last = self.state["last_message"].as_str().unwrap_or("").to_owned();
+        self.message("assistant", &last)?;
+        if self.emulation == Emulation::Codex {
+            self.event("event_msg",json!({"type":"token_count","info":{"last_token_usage":{"input_tokens":self.state["tokens"]},"total_token_usage":{"input_tokens":self.state["tokens"]}}}))?;
+            self.event(
+                "event_msg",
+                json!({"type":"task_complete","last_agent_message":last}),
+            )?;
+        }
+        if self.dialog.is_none() {
+            self.state["status"] = json!("idle");
+        }
+        self.save()?;
+        if self.headless {
+            let events = if self.emulation == Emulation::Codex {
+                vec![
+                    json!({"type":"item.completed","item":{"type":"agent_message","text":last}}),
+                    json!({"type":"turn.completed","usage":{"input_tokens":self.state["tokens"]}}),
+                ]
+            } else {
+                vec![
+                    json!({"type":"assistant","session_id":self.session,"message":{"content":[{"type":"text","text":last}],"usage":{"input_tokens":self.state["tokens"]}}}),
+                    json!({"type":"result","session_id":self.session,"result":last,"usage":{"input_tokens":self.state["tokens"]}}),
+                ]
+            };
+            for event in events {
+                serde_json::to_writer(&mut *output, &event)?;
+                output.write_all(b"\n")?;
+            }
+        }
+        self.hook("Stop", json!({"last_assistant_message":last}))?;
+        self.draw(output)
+    }
+
+    pub fn run(&mut self, input: &Receiver<u8>, output: &mut impl Write) -> io::Result<u8> {
+        let start = self.hook(
+            "SessionStart",
+            json!({"source":if self.resume {"resume"}else{"startup"}}),
+        )?;
+        if let Some(context) = start
+            .as_ref()
+            .and_then(|value| value["hookSpecificOutput"]["additionalContext"].as_str())
+        {
+            append(
+                &self.directory.join("stub-received.jsonl"),
+                &json!({"text":context,"via":"hook_session_start"}),
+            )?;
+        }
+        if self.headless {
+            let start = if self.emulation == Emulation::Codex {
+                json!({"type":"thread.started","thread_id":self.session})
+            } else {
+                json!({"type":"system","subtype":"init","session_id":self.session})
+            };
+            serde_json::to_writer(&mut *output, &start)?;
+            output.write_all(b"\n")?;
+            if self.initial.is_none() {
+                let bytes: Vec<_> = input.iter().take(16 * 1024 * 1024 + 1).collect();
+                if bytes.len() > 16 * 1024 * 1024 {
+                    return Err(io::Error::other("TUI input exceeds bound"));
+                }
+                self.initial = Some(String::from_utf8(bytes).map_err(io::Error::other)?);
+            }
+        }
+        if let Some(prompt) = self.initial.take() {
+            self.turn(&prompt, input, output)?;
+        }
+        if self.headless {
+            if let Some(path) = &self.last_output {
+                fs::write(path, self.state["last_message"].as_str().unwrap_or(""))?;
+            }
+            self.hook("SessionEnd", json!({"reason":"exit"}))?;
+            return Ok(self.exit.unwrap_or(0));
+        }
+        self.draw(output)?;
+        let mut pending = Vec::new();
+        let mut escape = Vec::new();
+        let mut pasted = false;
+        while self.exit.is_none() {
+            let byte = match input.recv() {
+                Ok(byte) => byte,
+                Err(_) => break,
+            };
+            if byte == 27 || !escape.is_empty() {
+                escape.push(byte);
+                match escape.as_slice() {
+                    b"\x1b[200~" => {
+                        pasted = true;
+                        escape.clear();
+                    }
+                    b"\x1b[201~" => {
+                        pasted = false;
+                        escape.clear();
+                    }
+                    b"\x1b[A" | b"\x1b[B" => {
+                        self.selected = if byte == b'A' { 1 } else { 2 };
+                        escape.clear();
+                        self.draw(output)?;
+                    }
+                    _ if ![b"\x1b[200~".as_slice(), b"\x1b[201~", b"\x1b[A", b"\x1b[B"]
+                        .iter()
+                        .any(|sequence| sequence.starts_with(&escape)) =>
+                    {
+                        escape.clear();
+                    }
+                    _ => {}
+                }
+                continue;
+            }
+            if self.dialog.is_some()
+                && (matches!(byte, b'\n' | b'\r')
+                    || self.emulation != Emulation::Codex && matches!(byte, b'1' | b'2'))
+            {
+                if matches!(byte, b'1' | b'2') {
+                    self.selected = usize::from(byte - b'0');
+                }
+                let mut choices = self.state["choices"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default();
+                choices.push(json!({"kind":self.dialog.take(),"choice":self.selected}));
+                self.state["choices"] = json!(choices);
+                self.state["status"] = json!("idle");
+                self.save()?;
+                self.hook("Stop", json!({}))?;
+                self.draw(output)?;
+            } else if !pasted && matches!(byte, b'\r' | b'\n') {
+                if self.nosubmit {
+                    self.nosubmit = false;
+                    self.save()?;
+                    self.draw(output)?;
+                    continue;
+                }
+                let prompt =
+                    String::from_utf8(std::mem::take(&mut pending)).map_err(io::Error::other)?;
+                self.turn(&prompt, input, output)?;
+                pending = self.state["draft"]
+                    .as_str()
+                    .unwrap_or("")
+                    .as_bytes()
+                    .to_vec();
+            } else if !pasted && byte == 3 {
+                break;
+            } else if !pasted && matches!(byte, 8 | 127) {
+                pending.pop();
+            } else {
+                if pending.len() >= 16 * 1024 * 1024 {
+                    return Err(io::Error::other("TUI input exceeds bound"));
+                }
+                pending.push(byte);
+            }
+            self.state["draft"] = json!(String::from_utf8_lossy(&pending));
+            self.save()?;
+        }
+        self.hook("SessionEnd", json!({"reason":"exit"}))?;
+        write!(output, "\x1b[?2004l")?;
+        output.flush()?;
+        Ok(self.exit.unwrap_or(0))
+    }
+}
+
+impl Drop for Tui {
+    fn drop(&mut self) {
+        if let Some(record) = &self.record {
+            let _ = fs::remove_file(record);
+        }
+        for child in &mut self.children {
+            if child.try_wait().ok().flatten().is_none() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+    }
+}
+
+pub fn input() -> Receiver<u8> {
+    let (sender, receiver) = mpsc::sync_channel(16384);
+    std::thread::spawn(move || {
+        for byte in io::stdin().lock().bytes() {
+            match byte {
+                Ok(byte) if sender.send(byte).is_ok() => {}
+                _ => break,
+            }
+        }
+    });
+    receiver
+}
+
+pub fn execute(args: &[String], directory: PathBuf) -> io::Result<u8> {
+    use nix::sys::termios::{self, SetArg, Termios};
+    struct TerminalMode(Option<Termios>);
+    impl Drop for TerminalMode {
+        fn drop(&mut self) {
+            if let Some(mode) = &self.0 {
+                let _ = termios::tcsetattr(io::stdin(), SetArg::TCSADRAIN, mode);
+            }
+        }
+    }
+    let original = if io::stdin().is_terminal() {
+        Some(termios::tcgetattr(io::stdin()).map_err(io::Error::other)?)
+    } else {
+        None
+    };
+    let _restore = TerminalMode(original.clone());
+    if let Some(mut mode) = original {
+        termios::cfmakeraw(&mut mode);
+        termios::tcsetattr(io::stdin(), SetArg::TCSADRAIN, &mode).map_err(io::Error::other)?;
+    }
+    Tui::prepare(args, directory)?.run(&input(), &mut io::stdout().lock())
+}

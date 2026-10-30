@@ -12,6 +12,7 @@ workspace = true
 serde.workspace = true
 serde_json.workspace = true
 signal-hook = "=0.3.18"
+nix = { version = "=0.31.3", default-features = false, features = ["term"] }
 
 [dev-dependencies]
 xtask = { path = "../../xtask" }

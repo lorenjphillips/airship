@@ -439,6 +439,111 @@ fn receipt_and_refusals() -> Result<()> {
     protected.cleanup()
 }
 
+#[cfg(target_os = "macos")]
+fn scripted_tui() -> Result<()> {
+    for emulation in ["", "claude", "codex"] {
+        let fixture = new_fixture()?;
+        let directory = fixture.root().join("home/stub-unit");
+        let emulate = if emulation.is_empty() {
+            String::new()
+        } else {
+            format!(" --emulate {emulation}")
+        };
+        let prompt = "@reply synthetic reply\n@tokens 12345\n@draft unsent text";
+        let script = format!(
+            "export AIRSHIP_STUB_UNIT_DIR={}\nprintf '\\033[200~@reply synthetic reply\\n@tokens 12345\\n@draft unsent text\\033[201~\\r\\003' | {} _stub-tui{emulate} --session-id 00000000-0000-4000-8000-000000000001",
+            quote(&directory),
+            quote(Path::new(env!("CARGO_BIN_EXE_airship-fake-runtime")))
+        );
+        let measured = fixture.run_measured(
+            Path::new("/bin/sh").as_os_str(),
+            &["-c".into(), script.into()],
+            Duration::from_secs(5),
+        )?;
+        require(measured.status.success(), "scripted TUI failed")?;
+        require(
+            measured.stdout.starts_with(b"\x1b[?2004h"),
+            "TUI output used an envelope",
+        )?;
+        let state: Value = serde_json::from_slice(&fs::read(directory.join("stub-state.json"))?)?;
+        require(
+            state["received"] == 1 && state["tokens"] == 12345 && state["draft"] == "unsent text",
+            "scripted TUI state mismatch",
+        )?;
+        let received: Value = serde_json::from_str(
+            fs::read_to_string(directory.join("stub-received.jsonl"))?.trim(),
+        )?;
+        require(
+            received["text"] == prompt,
+            "bracketed paste changed received bytes",
+        )?;
+        fixture.cleanup()?;
+    }
+    for (prompt, expected, draft) in [
+        ("@dialog permission\\r2\\003", 1, ""),
+        ("@nosubmit\\rdraft text\\r\\003", 1, "draft text"),
+    ] {
+        let fixture = new_fixture()?;
+        let directory = fixture.root().join("home/stub-unit");
+        let script = format!(
+            "export AIRSHIP_STUB_UNIT_DIR={}\nprintf '{prompt}' | {} _stub-tui --session-id fixture-session",
+            quote(&directory),
+            quote(Path::new(env!("CARGO_BIN_EXE_airship-fake-runtime")))
+        );
+        require(
+            fixture
+                .run_measured(
+                    Path::new("/bin/sh").as_os_str(),
+                    &["-c".into(), script.into()],
+                    Duration::from_secs(5),
+                )?
+                .status
+                .success(),
+            "scripted dialog/draft failed",
+        )?;
+        let state: Value = serde_json::from_slice(&fs::read(directory.join("stub-state.json"))?)?;
+        require(
+            state["received"] == expected && state["draft"] == draft,
+            "dialog/draft receipt mismatch",
+        )?;
+        if prompt.starts_with("@dialog") {
+            require(
+                state["choices"][0]["choice"] == 2,
+                "dialog choice was not retained",
+            )?;
+        }
+        fixture.cleanup()?;
+    }
+    let fixture = new_fixture()?;
+    let directory = fixture.root().join("home/stub-unit");
+    let script = format!(
+        "export AIRSHIP_STUB_UNIT_DIR={}\nexec {} _stub-tui --emulate codex exec --session-id 00000000-0000-4000-8000-000000000002 '@exit 17'",
+        quote(&directory),
+        quote(Path::new(env!("CARGO_BIN_EXE_airship-fake-runtime")))
+    );
+    let measured = fixture.run_measured(
+        Path::new("/bin/sh").as_os_str(),
+        &["-c".into(), script.into()],
+        Duration::from_secs(5),
+    )?;
+    require(
+        measured.status.code() == Some(17),
+        "TUI exit code was not native",
+    )?;
+    let first: Value = serde_json::from_slice(
+        measured
+            .stdout
+            .split(|byte| *byte == b'\n')
+            .next()
+            .unwrap_or_default(),
+    )?;
+    require(
+        first["type"] == "thread.started" && first.get("schema").is_none(),
+        "headless emulation used an envelope",
+    )?;
+    fixture.cleanup()
+}
+
 fn suite() -> Result<()> {
     faults()?;
     native_records_and_hooks()?;
@@ -447,6 +552,7 @@ fn suite() -> Result<()> {
     {
         signals()?;
         tmux()?;
+        scripted_tui()?;
     }
     #[cfg(not(target_os = "macos"))]
     return Err(io::Error::other(
@@ -467,6 +573,8 @@ fn main() -> ExitCode {
         Some("signals") => signals(),
         #[cfg(target_os = "macos")]
         Some("tmux") => tmux(),
+        #[cfg(target_os = "macos")]
+        Some("scripted-tui") => scripted_tui(),
         #[cfg(target_os = "macos")]
         Some("safety-measure") => xtask::safety::measure(&args[1..]),
         _ => suite(),

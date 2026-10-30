@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+airship-fake-runtime = { path = "../airship-fake-runtime" }
 airship-framework-default = { path = "../airship-framework-default" }
 airship-engine = { path = "../airship-engine" }
 airship-protocol = { path = "../airship-protocol" }

@@ -7,6 +7,7 @@ name = "airship"
 version = "1.0.0"
 dependencies = [
  "airship-engine",
+ "airship-fake-runtime",
  "airship-framework-default",
  "airship-protocol",
  "clap",
@@ -40,6 +41,7 @@ dependencies = [
 name = "airship-fake-runtime"
 version = "1.0.0"
 dependencies = [
+ "nix 0.31.3",
  "serde",
  "serde_json",
  "signal-hook",

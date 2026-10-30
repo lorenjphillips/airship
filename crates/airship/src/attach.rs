@@ -9,6 +9,36 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub fn stub(args: &[String]) -> Option<std::process::ExitCode> {
+    if args.first().map(String::as_str) != Some("_stub-tui") {
+        return None;
+    }
+    let result = (|| {
+        let name = std::env::var("AIRSHIP_UNIT").unwrap_or_else(|_| "stub".into());
+        if name.is_empty()
+            || name.len() > 40
+            || !name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+        {
+            return Err(io::Error::other("invalid stub unit name"));
+        }
+        let paths = airship_engine::paths::Paths::resolve(
+            &airship_engine::config::home(),
+            nix::unistd::geteuid().as_raw(),
+        )
+        .map_err(io::Error::other)?;
+        airship_fake_runtime::tui::execute(&args[1..], paths.home().join("units").join(name))
+    })();
+    Some(match result {
+        Ok(code) => std::process::ExitCode::from(code),
+        Err(failure) => {
+            let _ = writeln!(io::stderr().lock(), "_stub-tui: {failure}");
+            std::process::ExitCode::from(2)
+        }
+    })
+}
+
 pub fn run(
     home: &Path,
     config: &airship_engine::config::Config,
