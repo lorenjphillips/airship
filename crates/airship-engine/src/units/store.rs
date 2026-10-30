@@ -306,6 +306,7 @@ fn begin(connection: &mut Connection, request: Begin, now: u64) -> Result<Reply>
         reply => return Ok(reply),
     }
     request.key.validate(now)?;
+    super::move_hooks::admit(&transaction, &request.name, now)?;
     if request.authorization.policy_revision != policy {
         return Err(Error::RevisionChanged);
     }
@@ -335,11 +336,7 @@ fn begin(connection: &mut Connection, request: Begin, now: u64) -> Result<Reply>
             return Err(Error::InvalidRequest("unit_exists"));
         }
         let spec = *request.spec.clone().ok_or(Error::InvalidRequest("spec"))?;
-        let (used, heavy): (u64, u64) = transaction.query_row(
-            "SELECT count(*),coalesce(sum(weight='heavy'),0) FROM unit_reservations",
-            [],
-            |row| Ok((unsigned(row, 0)?, unsigned(row, 1)?)),
-        )?;
+        let (used, heavy) = super::move_hooks::capacity(&transaction, now)?;
         if used >= request.slots
             || (spec.weight.as_deref() == Some("heavy") && heavy >= request.heavy_slots)
         {
@@ -369,11 +366,7 @@ fn begin(connection: &mut Connection, request: Begin, now: u64) -> Result<Reply>
             return Err(Error::RevisionChanged);
         }
         if request.command == "restart" && unit.phase == "stopped" {
-            let (used, heavy): (u64, u64) = transaction.query_row(
-                "SELECT count(*),coalesce(sum(weight='heavy'),0) FROM unit_reservations",
-                [],
-                |row| Ok((unsigned(row, 0)?, unsigned(row, 1)?)),
-            )?;
+            let (used, heavy) = super::move_hooks::capacity(&transaction, now)?;
             if used >= request.slots
                 || (unit.spec.weight.as_deref() == Some("heavy") && heavy >= request.heavy_slots)
             {

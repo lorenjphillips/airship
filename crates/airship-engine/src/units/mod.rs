@@ -1,4 +1,5 @@
 mod launch;
+pub mod move_hooks;
 pub mod steps;
 pub(crate) mod store;
 

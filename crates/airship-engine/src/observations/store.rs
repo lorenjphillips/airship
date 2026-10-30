@@ -150,6 +150,7 @@ mod tests {
         let db = Connection::open_in_memory()?;
         db.execute_batch(storage::SCHEMA)?;
         db.execute_batch(crate::units::store::SCHEMA)?;
+        db.execute_batch(crate::units::move_hooks::SCHEMA)?;
         db.execute_batch(SCHEMA)?;
         db.execute(
             "INSERT INTO meta VALUES(1,2,'local','generation',0,0,0,1000,0)",

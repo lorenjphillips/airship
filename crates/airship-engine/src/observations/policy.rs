@@ -230,6 +230,7 @@ fn queue(connection: &mut Connection, change: Change, now: u64) -> Result<Reply>
         });
     }
     change.key.validate(now)?;
+    crate::units::move_hooks::require_available(&transaction, &change.fence.unit)?;
     let valid:bool=transaction.query_row("SELECT EXISTS(SELECT 1 FROM units WHERE id=?1 AND launch_id=?2 AND session_id IS ?3 AND revision=?4 AND phase='live' AND closed IS NULL)",params![change.fence.unit,change.fence.launch,change.fence.session,db(change.fence.unit_revision)?],|row|row.get(0))?;
     if !valid {
         return Err(Error::RevisionChanged);
