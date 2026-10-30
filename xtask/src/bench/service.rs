@@ -624,6 +624,40 @@ fn stats(values: &[f64], budget: Option<f64>) -> Value {
     json!({"samples":values,"p50":percentile(&mut sorted,0.5),"p95":p95,"p99":percentile(&mut sorted,0.99),"budget":budget,"within_budget":budget.map(|limit| p95 <= limit)})
 }
 
+fn cpu_counter_ns(ticks: u64, frequency: u64) -> io::Result<u64> {
+    require(frequency > 0, "invalid CPU counter frequency")?;
+    u64::try_from(u128::from(ticks) * 1000000000 / u128::from(frequency)).map_err(io::Error::other)
+}
+
+fn cpu_frequency() -> io::Result<u64> {
+    static FREQUENCY: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    if let Some(frequency) = FREQUENCY.get() {
+        return Ok(*frequency);
+    }
+    let mut command = Command::new("/usr/sbin/sysctl");
+    command
+        .args(["-n", "hw.tbfrequency"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut child = OwnedChild::spawn(&mut command)?;
+    require(
+        child.wait(Duration::from_secs(2))?.success(),
+        "CPU counter frequency unavailable",
+    )?;
+    let mut output = String::new();
+    child
+        .child
+        .stdout
+        .take()
+        .ok_or_else(|| io::Error::other("frequency stdout missing"))?
+        .read_to_string(&mut output)?;
+    let frequency = output.trim().parse::<u64>().map_err(io::Error::other)?;
+    require(frequency > 0, "invalid CPU counter frequency")?;
+    let _ = FREQUENCY.set(frequency);
+    Ok(frequency)
+}
+
 fn resources(pid: u32) -> io::Result<Value> {
     use libproc::{
         file_info::ListFDs,
@@ -632,11 +666,12 @@ fn resources(pid: u32) -> io::Result<Value> {
     };
     let pid = i32::try_from(pid).map_err(io::Error::other)?;
     let usage = pidrusage::<RUsageInfoV2>(pid).map_err(io::Error::other)?;
+    let frequency = cpu_frequency()?;
     let fds = listpidinfo::<ListFDs>(pid, 4096)
         .map_err(io::Error::other)?
         .len();
     Ok(
-        json!({"pid":pid,"user_cpu_ns":usage.ri_user_time,"system_cpu_ns":usage.ri_system_time,"child_cpu_ns":usage.ri_child_user_time+usage.ri_child_system_time,"rss_bytes":usage.ri_resident_size,"idle_wakeups":usage.ri_pkg_idle_wkups,"interrupt_wakeups":usage.ri_interrupt_wkups,"fds":fds}),
+        json!({"pid":pid,"cpu_timebase_hz":frequency,"user_cpu_ticks":usage.ri_user_time,"system_cpu_ticks":usage.ri_system_time,"child_cpu_ticks":usage.ri_child_user_time+usage.ri_child_system_time,"user_cpu_ns":cpu_counter_ns(usage.ri_user_time,frequency)?,"system_cpu_ns":cpu_counter_ns(usage.ri_system_time,frequency)?,"child_cpu_ns":cpu_counter_ns(usage.ri_child_user_time+usage.ri_child_system_time,frequency)?,"rss_bytes":usage.ri_resident_size,"idle_wakeups":usage.ri_pkg_idle_wkups,"interrupt_wakeups":usage.ri_interrupt_wkups,"fds":fds}),
     )
 }
 
@@ -901,6 +936,34 @@ fn idle(bench: &mut Bench, seconds: u64) -> io::Result<Value> {
 }
 
 fn slow(bench: &mut Bench, seconds: u64) -> io::Result<Value> {
+    bench.cli(
+        0,
+        &[
+            "send",
+            "bench-000",
+            "--text",
+            "@busy 120\n@reply Synthetic queue producer",
+        ],
+    )?;
+    let queued = bench
+        .cli(
+            0,
+            &[
+                "send",
+                "bench-000",
+                "--queue",
+                "--text",
+                "Synthetic pending message",
+            ],
+        )?
+        .0;
+    let message = queued["message_id"]
+        .as_str()
+        .ok_or_else(|| io::Error::other(format!("message was not queued: {queued}")))?
+        .to_owned();
+    let mut revision = queued["revision"]
+        .as_u64()
+        .ok_or_else(|| io::Error::other("queued revision missing"))?;
     let mut stalled = bench.subscribe(0)?;
     let mut healthy = bench.subscribe(0)?;
     let before = bench.footprint()?;
@@ -916,32 +979,57 @@ fn slow(bench: &mut Bench, seconds: u64) -> io::Result<Value> {
             let _ = keepalive(&mut stalled);
             heartbeat = Instant::now();
         }
-        let limit = (100000 + events % 1000).to_string();
+        let text = format!(
+            "Synthetic queue update {events}: {}",
+            "bounded payload ".repeat(500)
+        );
         let emitted = Instant::now();
-        let (_, elapsed) = bench.cli(0, &["set", "bench-000", "--ctx-limit", &limit])?;
+        let (queue, elapsed) = bench.cli(
+            0,
+            &[
+                "queue",
+                "edit",
+                "bench-000",
+                &message,
+                "--revision",
+                &revision.to_string(),
+                "--text",
+                &text,
+            ],
+        )?;
+        revision = queue["revision"]
+            .as_u64()
+            .ok_or_else(|| io::Error::other("edited revision missing"))?;
+        require(
+            queue["messages"]
+                .as_array()
+                .is_some_and(|messages| messages.len() == 1),
+            "slow workload exceeded one retained queue item",
+        )?;
         timings.push(elapsed);
         events += 1;
+        let published = |data: &Value| {
+            data["units"].as_array().is_some_and(|units| {
+                units.iter().any(|unit| {
+                    unit["queue"]["messages"]
+                        .as_array()
+                        .is_some_and(|messages| {
+                            messages
+                                .iter()
+                                .any(|row| row["id"] == message && row["text"] == text)
+                        })
+                })
+            })
+        };
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {
             match receive(&mut healthy)? {
-                Message::Event { data, .. }
-                    if data["units"].as_array().is_some_and(|units| {
-                        units
-                            .iter()
-                            .any(|unit| unit["ctx_limit"].as_u64() == limit.parse::<u64>().ok())
-                    }) =>
-                {
-                    break;
-                }
+                Message::Event { data, .. } if published(&data) => break,
                 Message::ResyncRequired { .. } => {
                     let (replacement, data) = bench.subscribe_snapshot(0)?;
                     healthy = replacement;
                     reconnects += 1;
-                    if data["units"].as_array().is_some_and(|units| {
-                        units
-                            .iter()
-                            .any(|unit| unit["ctx_limit"].as_u64() == limit.parse::<u64>().ok())
-                    }) {
+                    if published(&data) {
                         break;
                     }
                 }
@@ -977,7 +1065,7 @@ fn slow(bench: &mut Bench, seconds: u64) -> io::Result<Value> {
         json!({"seconds":began.elapsed().as_secs_f64(),"events":events,
         "healthy_control_ms":stats(&timings,None),"healthy_publication_ms":stats(&publications,None),
         "healthy_resync_reconnects":reconnects,"stalled_resync_received":resync,"stalled_disconnected":closed,"stalled_frames_drained":drained,
-        "limitation":"policy updates can force resync before retention overflow; reports that outcome explicitly",
+        "limitation":"service invalidations can force resync before retention overflow; reports that outcome explicitly",
         "production_bounds":{"queued_events":256,"retained_bytes":1048576,"max_lag_seconds":30,"aggregate_bytes":8388608},
         "components_before":before,"components_after":bench.footprint()?}),
     )
@@ -1220,6 +1308,13 @@ fn move_once(bench: &mut Bench) -> io::Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn mach_cpu_counters_use_reported_frequency() -> io::Result<()> {
+        assert_eq!(cpu_counter_ns(24000000, 24000000)?, 1000000000);
+        assert_eq!(cpu_counter_ns(1000000000, 1000000000)?, 1000000000);
+        assert!(cpu_counter_ns(1, 0).is_err());
+        Ok(())
+    }
     #[test]
     fn budget_comparison_preserves_slow_samples() {
         let result = stats(&[10.0, 30.0, 100.0], Some(25.0));
