@@ -327,11 +327,13 @@ mod tests {
     fn invocation() -> Invocation {
         Invocation {
             command: CommandId::Search,
-            arguments: BTreeMap::from([
+            arguments: [
                 ("query".into(), json!("needle")),
                 ("limit".into(), json!(2)),
-            ]),
-            options: BTreeMap::new(),
+            ]
+            .into_iter()
+            .collect(),
+            options: Default::default(),
         }
     }
     fn page(host: &str, times: &[u64]) -> Result<Envelope, ErrorRecord> {
