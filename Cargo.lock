@@ -1217,6 +1217,7 @@ dependencies = [
  "airship-protocol",
  "libproc",
  "nix 0.31.3",
+ "rusqlite",
  "serde",
  "serde_json",
 ]

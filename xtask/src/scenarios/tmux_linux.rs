@@ -137,7 +137,13 @@ impl Fixture {
             .env("XDG_CACHE_HOME", self.root.join("cache"))
             .env("XDG_DATA_HOME", self.root.join("data"))
             .env("XDG_STATE_HOME", self.root.join("state"))
-            .env("PATH", "/opt/offline/usr/bin:/usr/bin:/bin")
+            .env(
+                "PATH",
+                format!(
+                    "{}:/opt/offline/usr/bin:/usr/bin:/bin",
+                    self.root.join("bin").display()
+                ),
+            )
             .env("LD_LIBRARY_PATH", "/opt/offline/usr/lib/aarch64-linux-gnu")
             .env("SHELL", "/bin/sh")
             .env("USER", "fixture")

@@ -6,7 +6,11 @@ mod recovery;
 mod runners;
 #[path = "unit_sessions.rs"]
 mod sessions;
+#[cfg(target_os = "macos")]
 use crate::safety::{Fixture, OwnedChild};
+#[cfg(target_os = "linux")]
+#[path = "tmux_linux.rs"]
+mod linux_fixture;
 use airship_engine::host::{
     process::{NativeProcessInspector, ProcessInspector},
     tmux::{Client, Hosting, Socket},
@@ -15,6 +19,8 @@ use airship_protocol::{
     CommandId,
     ipc::{self, Invocation, Message, Record},
 };
+#[cfg(target_os = "linux")]
+use linux_fixture::{Fixture, OwnedChild};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -194,12 +200,15 @@ pub fn run_suite() -> io::Result<()> {
         .ok_or_else(|| error("missing executable parent"))?;
     let airship = bin.join("airship");
     let fake = bin.join("airship-fake-runtime");
+    #[cfg(target_os = "macos")]
     let tmux = PathBuf::from("/opt/homebrew/bin/tmux");
+    #[cfg(target_os = "linux")]
+    let tmux = PathBuf::from("/opt/offline/usr/bin/tmux");
     require(
         airship.is_file() && fake.is_file() && tmux.is_file(),
         "build airship and fake runtime before test-units; tmux is required",
     )?;
-    let mut fixture = Fixture::new(&[
+    let executables = vec![
         airship.clone(),
         fake.clone(),
         tmux.clone(),
@@ -210,9 +219,13 @@ pub fn run_suite() -> io::Result<()> {
         "/bin/cat".into(),
         "/bin/mv".into(),
         "/usr/bin/false".into(),
-        "/usr/bin/sqlite3".into(),
-        "/usr/sbin/lsof".into(),
-    ])?;
+    ];
+    #[cfg(target_os = "macos")]
+    let executables = executables
+        .into_iter()
+        .chain([PathBuf::from("/usr/sbin/lsof")])
+        .collect::<Vec<_>>();
+    let mut fixture = Fixture::new(&executables)?;
     callbacks::prepare(fixture.root(), &fixture.root().join("home/.airship"), &exe)?;
     runners::prepare(fixture.root(), &fixture.root().join("home/.airship"))?;
     for name in [
@@ -267,11 +280,17 @@ pub fn run_suite() -> io::Result<()> {
     )?;
     fs::set_permissions(&shim, fs::Permissions::from_mode(0o700))?;
     fixture.allow_fixture_executable(&shim)?;
+    #[cfg(target_os = "macos")]
+    let tool_environment = "";
+    #[cfg(target_os = "linux")]
+    let tool_environment =
+        "export LD_LIBRARY_PATH=/opt/offline/usr/lib/aarch64-linux-gnu\nexport SHELL=/bin/sh\n";
     let wrapper = fixture.root().join("bin/tmux");
     fs::write(
         &wrapper,
         format!(
             r#"#!/bin/sh
+{tool_environment}
 {cutpoints}
 for argument do
  if [ "$argument" = set-option ] && [ -f {} ]; then
@@ -305,52 +324,66 @@ exec {} -N "$@"
     )?;
     fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700))?;
     fixture.allow_fixture_executable(&wrapper)?;
-    let probe = fixture.run_measured(
-        exe.as_os_str(),
-        &["tmux-scenario".into(), "--profile-probe".into()],
-        Duration::from_secs(10),
-    )?;
-    require(probe.status.success(), "unit environment probe failed")?;
-    let environment: BTreeMap<String, String> = serde_json::from_slice(&probe.stdout)?;
-    let profiles = fs::read_dir(fixture.root())?
-        .map(|entry| entry.map(|entry| entry.path()))
-        .collect::<io::Result<Vec<_>>>()?;
-    let profiles: Vec<_> = profiles
-        .into_iter()
-        .filter(|path| path.extension().is_some_and(|extension| extension == "sb"))
-        .collect();
-    require(profiles.len() == 1, "ambiguous unit containment profile")?;
-    let mut profile = fs::read_to_string(&profiles[0])?;
-    profile.push_str(
-        "(allow file-write* (literal \"/dev/null\"))\n(allow signal (target same-sandbox))\n",
-    );
-    let profile_path = fixture.root().join("units.sb");
-    fs::write(&profile_path, profile)?;
-    let stdout = fixture.root().join("units.stdout");
-    let stderr = fixture.root().join("units.stderr");
-    let mut command = Command::new("/usr/bin/sandbox-exec");
-    command
-        .args(["-f"])
-        .arg(profile_path)
-        .arg(exe)
-        .arg("units-scenario")
-        .arg(airship)
-        .arg(tmux)
-        .env_clear()
-        .envs(environment)
-        .current_dir(fixture.root())
-        .stdin(Stdio::null())
-        .stdout(fs::File::create(&stdout)?)
-        .stderr(fs::File::create(&stderr)?);
-    let status = OwnedChild::spawn(&mut command)?.wait(Duration::from_secs(300))?;
-    require(
-        status.success(),
-        &format!(
-            "unit scenario failed: {}; {}; evidence {}",
-            fs::read_to_string(stdout)?,
-            fs::read_to_string(stderr)?,
-            fixture.root().display()
-        ),
+    #[cfg(target_os = "macos")]
+    {
+        let probe = fixture.run_measured(
+            exe.as_os_str(),
+            &["tmux-scenario".into(), "--profile-probe".into()],
+            Duration::from_secs(10),
+        )?;
+        require(probe.status.success(), "unit environment probe failed")?;
+        let environment: BTreeMap<String, String> = serde_json::from_slice(&probe.stdout)?;
+        let profiles = fs::read_dir(fixture.root())?
+            .map(|entry| entry.map(|entry| entry.path()))
+            .collect::<io::Result<Vec<_>>>()?;
+        let profiles: Vec<_> = profiles
+            .into_iter()
+            .filter(|path| path.extension().is_some_and(|extension| extension == "sb"))
+            .collect();
+        require(profiles.len() == 1, "ambiguous unit containment profile")?;
+        let mut profile = fs::read_to_string(&profiles[0])?;
+        profile.push_str(
+            "(allow file-write* (literal \"/dev/null\"))\n(allow signal (target same-sandbox))\n",
+        );
+        let profile_path = fixture.root().join("units.sb");
+        fs::write(&profile_path, profile)?;
+        let stdout = fixture.root().join("units.stdout");
+        let stderr = fixture.root().join("units.stderr");
+        let mut command = Command::new("/usr/bin/sandbox-exec");
+        command
+            .args(["-f"])
+            .arg(profile_path)
+            .arg(exe)
+            .arg("units-scenario")
+            .arg(airship)
+            .arg(tmux)
+            .env_clear()
+            .envs(environment)
+            .current_dir(fixture.root())
+            .stdin(Stdio::null())
+            .stdout(fs::File::create(&stdout)?)
+            .stderr(fs::File::create(&stderr)?);
+        let status = OwnedChild::spawn(&mut command)?.wait(Duration::from_secs(300))?;
+        require(
+            status.success(),
+            &format!(
+                "unit scenario failed: {}; {}; evidence {}",
+                fs::read_to_string(stdout)?,
+                fs::read_to_string(stderr)?,
+                fixture.root().display()
+            ),
+        )?;
+    }
+    #[cfg(target_os = "linux")]
+    fixture.run(
+        &exe,
+        &[
+            "units-scenario".into(),
+            airship.into_os_string(),
+            tmux.into_os_string(),
+        ],
+        Duration::from_secs(300),
+        "units-passed",
     )?;
     fixture.cleanup()?;
     println!(
@@ -535,6 +568,7 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
         "TMUX_TMPDIR",
         "AIRSHIP_HOME",
         "AIRSHIP_TEST_NO_SERVICES",
+        "LD_LIBRARY_PATH",
     ]
     .iter()
     .filter_map(|key| std::env::var_os(key).map(|value| ((*key).into(), value)))
@@ -1184,6 +1218,7 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
         daemon.wait(Duration::from_secs(10))?.success(),
         "final service stop failed",
     )?;
+    fs::write(root.join("units-passed"), "passed")?;
     Ok(())
 }
 

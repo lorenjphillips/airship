@@ -151,9 +151,17 @@ fn run(args: &[String]) -> std::io::Result<()> {
         }
         #[cfg(target_os = "linux")]
         Some("test-hooks-linux") if args.len() == 1 => hooks::run_suite(),
-        #[cfg(target_os = "macos")]
-        Some("test-units") if args.len() == 1 => xtask::scenarios::units::run_suite(),
-        #[cfg(target_os = "macos")]
+        Some("test-units") if args.len() == 1 => {
+            xtask::scenarios::units::run_suite()?;
+            #[cfg(target_os = "macos")]
+            {
+                let evidence = xtask::safety::Fixture::new(&[])?;
+                cargo_leg::run("units", evidence.root())?;
+                evidence.cleanup()?;
+            }
+            Ok(())
+        }
+        Some("test-units-linux") if args.len() == 1 => xtask::scenarios::units::run_suite(),
         Some("units-scenario") => xtask::scenarios::units::scenario(&args[1..]),
         #[cfg(target_os = "macos")]
         Some("test-observations") if args.len() == 1 => xtask::scenarios::observations::run_suite(),

@@ -285,17 +285,62 @@ pub(super) fn deadline(executable: &Path, root: &Path) -> io::Result<()> {
 }
 
 fn sql(home: &Path, statement: &str) -> io::Result<String> {
-    let mut command = Command::new("/usr/bin/sqlite3");
-    let output = home.join("fixture-sql.stdout");
-    command
-        .arg(home.join("state/control.sqlite3"))
-        .arg(statement)
-        .stdin(Stdio::null())
-        .stdout(fs::File::create(&output)?)
-        .stderr(Stdio::null());
-    let status = OwnedChild::spawn(&mut command)?.wait(Duration::from_secs(5))?;
-    require(status.success(), "fixture database query failed")?;
-    fs::read_to_string(output)
+    require(
+        std::env::var("AIRSHIP_TEST_NO_SERVICES").as_deref() == Ok("1"),
+        "fixture SQL requires service guard",
+    )?;
+    let configured = PathBuf::from(
+        std::env::var_os("AIRSHIP_HOME").ok_or_else(|| error("fixture SQL home missing"))?,
+    )
+    .canonicalize()?;
+    let home = home.canonicalize()?;
+    require(
+        home == configured
+            && home
+                .parent()
+                .and_then(Path::parent)
+                .and_then(Path::file_name)
+                .is_some_and(|name| name.to_string_lossy().starts_with("as-safe-")),
+        "fixture SQL outside disposable home",
+    )?;
+    let connection = rusqlite::Connection::open_with_flags(
+        home.join("state/control.sqlite3"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+    )
+    .map_err(error)?;
+    connection
+        .busy_timeout(Duration::from_secs(5))
+        .map_err(error)?;
+    let mut query = connection.prepare(statement).map_err(error)?;
+    let columns = query.column_count();
+    if columns == 0 {
+        drop(query);
+        connection.execute_batch(statement).map_err(error)?;
+        return Ok(String::new());
+    }
+    let mut rows = query.query([]).map_err(error)?;
+    let mut result = String::new();
+    while let Some(row) = rows.next().map_err(error)? {
+        let mut values = Vec::new();
+        for index in 0..columns {
+            let value = match row.get_ref(index).map_err(error)? {
+                rusqlite::types::ValueRef::Null => String::new(),
+                rusqlite::types::ValueRef::Integer(value) => value.to_string(),
+                rusqlite::types::ValueRef::Real(value) => value.to_string(),
+                rusqlite::types::ValueRef::Text(value) => {
+                    std::str::from_utf8(value).map_err(error)?.to_owned()
+                }
+                rusqlite::types::ValueRef::Blob(_) => {
+                    return Err(error("fixture SQL blob unavailable"));
+                }
+            };
+            values.push(value);
+        }
+        result.push_str(&values.join("|"));
+        result.push('\n');
+        require(result.len() <= 1024 * 1024, "fixture SQL result bound")?;
+    }
+    Ok(result)
 }
 pub(super) fn seed_policy(home: &Path) -> io::Result<()> {
     let own = NativeProcessInspector.inspect(std::process::id())?;
