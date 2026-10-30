@@ -1113,8 +1113,9 @@ closed without a shell-context fallback. Classified tool, roster and command
 results are cached in SQLite with the runtime version and at most ten minutes of
 freshness. Native file reads use runtime homes obtained from that managed context.
 The native model setting reader accepts top-level basic or literal TOML strings;
-unsupported syntax leaves the native default unknown and does not substitute a
-configured model. Terminal helpers use the platform PTY utility with echo disabled
+unsupported syntax falls back to the visible native roster priority and does not
+substitute an Airship configured model. Local metadata scans have a shared entry
+cap and a half-second processing budget. Terminal helpers use the platform PTY utility with echo disabled
 and `/dev/null` as its recording destination.
 
 The service retains the latest sanitized statusline usage projection per unit/runtime across

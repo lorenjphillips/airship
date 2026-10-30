@@ -1535,7 +1535,7 @@ pub async fn unit_commands(service: &Service, invocation: &Invocation) -> Dispat
         .as_ref()
         .ok_or_else(|| error("internal", "runtime context is unavailable"))?;
     let Some(adapter) = context.read_adapters.get(&unit.spec.runtime).copied() else {
-        if unit.spec.runtime.is_empty() {
+        if roster::no_runtime(&unit.spec.runtime) {
             return Ok((
                 json!({"unit":unit.name,"host":service.host,"runtime":null,"cwd":unit.spec.cwd,"commands":[],"mid_message":false}),
                 None,

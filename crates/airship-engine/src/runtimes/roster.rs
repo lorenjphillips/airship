@@ -585,6 +585,7 @@ pub fn load_native(
     help: &Value,
     native: Option<&Value>,
 ) -> Result<Roster, ErrorRecord> {
+    let started = std::time::Instant::now();
     let files = native_files(adapter, environment);
     let read = |name: &str| {
         files
@@ -670,8 +671,12 @@ pub fn load_native(
             }
             if let Some((root, _)) = &files {
                 let mut transcripts = Vec::new();
+                let mut scanned = 0;
                 if let Ok(projects) = std::fs::read_dir(root.join("projects")) {
-                    for project in projects.take(4096).flatten() {
+                    'projects: for project in projects.take(4096).flatten() {
+                        if started.elapsed().as_millis() >= 500 {
+                            break;
+                        }
                         if !project
                             .file_type()
                             .is_ok_and(|kind| kind.is_dir() && !kind.is_symlink())
@@ -680,6 +685,10 @@ pub fn load_native(
                         }
                         if let Ok(entries) = std::fs::read_dir(project.path()) {
                             for entry in entries.take(4096).flatten() {
+                                scanned += 1;
+                                if scanned > 8192 || started.elapsed().as_millis() >= 500 {
+                                    break 'projects;
+                                }
                                 if entry
                                     .path()
                                     .extension()
@@ -699,6 +708,9 @@ pub fn load_native(
                 }
                 transcripts.sort_by(|left, right| right.0.cmp(&left.0));
                 for (_, path) in transcripts.into_iter().take(20) {
+                    if started.elapsed().as_millis() >= 500 {
+                        break;
+                    }
                     if let Ok(bytes) = read_native_tail(&path) {
                         for line in bytes.split(|byte| *byte == b'\n') {
                             if let Ok(value) = serde_json::from_slice::<Value>(line)
@@ -945,6 +957,8 @@ fn local_commands(
     if !matches!(adapter, super::ReadAdapter::Claude) {
         return result;
     }
+    let started = std::time::Instant::now();
+    let mut scanned = 0;
     let mut roots = Vec::new();
     if let Some((root, _)) = native_files(adapter, environment) {
         roots.push((root, "user"));
@@ -962,6 +976,10 @@ fn local_commands(
     for (root, source) in roots {
         if let Ok(skills) = std::fs::read_dir(root.join("skills")) {
             for skill in skills.take(512).flatten() {
+                scanned += 1;
+                if scanned > 8192 || started.elapsed().as_millis() >= 500 {
+                    return result;
+                }
                 if !skill.file_type().is_ok_and(|kind| kind.is_dir()) {
                     continue;
                 }
@@ -987,6 +1005,10 @@ fn local_commands(
                 continue;
             };
             for entry in entries.take(512).flatten() {
+                scanned += 1;
+                if scanned > 8192 || started.elapsed().as_millis() >= 500 {
+                    return result;
+                }
                 count += 1;
                 if count > 512 {
                     break;
@@ -1263,9 +1285,10 @@ pub fn discovery(
                 .find(|message| message["id"] == 1)
                 .and_then(|message| message["result"]["userAgent"].as_str())
                 .and_then(|agent| agent.split('/').nth(1))
-                .and_then(|version| version.split('.').nth(1))
+                .and_then(|version| version.strip_prefix("0."))
+                .and_then(|version| version.split_once('.').map(|(minor, _)| minor))
                 .and_then(|minor| minor.parse::<u64>().ok())
-                .is_some_and(|minor| minor <= 120);
+                .is_some_and(|minor| minor < 160);
             if legacy
                 && let Some((root, _)) = native_files(adapter, environment)
                 && let Ok(entries) = std::fs::read_dir(root.join("prompts"))
@@ -1324,6 +1347,13 @@ pub fn discovery(
 mod command_metadata_tests {
     use super::*;
     #[test]
+    fn plain_units_have_no_runtime() {
+        assert!(no_runtime("none"));
+        assert!(no_runtime(""));
+        assert!(!no_runtime("synthetic"));
+    }
+
+    #[test]
     fn discovery_never_starts_a_thread_and_keeps_native_visibility() -> Result<(), ErrorRecord> {
         let cwd = std::path::Path::new("/synthetic/project");
         let (_, requests) = discovery_request(super::super::ReadAdapter::Codex, cwd);
@@ -1362,6 +1392,10 @@ mod command_metadata_tests {
         );
         Ok(())
     }
+}
+
+pub fn no_runtime(name: &str) -> bool {
+    name.is_empty() || name == "none"
 }
 
 pub fn adapter(name: &str) -> Option<super::ReadAdapter> {

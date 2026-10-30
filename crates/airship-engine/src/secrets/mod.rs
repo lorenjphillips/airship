@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Write},
-    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
 };
 
 pub struct Mutation {
@@ -161,6 +161,7 @@ fn write(
             )
             .map_err(|_| storage::Error::InvalidRequest("provider_secret_file"))?;
             let mut file = File::from(fd);
+            file.set_permissions(fs::Permissions::from_mode(0o600))?;
             file.write_all(value.expose().as_bytes())?;
             file.sync_all()?;
             owner.validate()?;
