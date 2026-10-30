@@ -130,7 +130,7 @@ pub(crate) fn read(root: &Path, path: &Path) -> Result<Vec<u8>> {
         return Err(error("session file changed identity"));
     }
     let mut bytes = Vec::new();
-    file.by_ref()
+    Read::by_ref(&mut file)
         .take(before.bytes + 1)
         .read_to_end(&mut bytes)
         .map_err(error)?;
