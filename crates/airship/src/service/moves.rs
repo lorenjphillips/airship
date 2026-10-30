@@ -3917,6 +3917,15 @@ pub(super) async fn decorate(
     else {
         return Err(error("internal", "move unit view unavailable"));
     };
+    decorate_records(unit, value, &records);
+    Ok(())
+}
+
+pub(super) fn decorate_records(
+    unit: &airship_engine::units::Unit,
+    value: &mut Value,
+    records: &[Record],
+) {
     let source = records
         .iter()
         .filter(|record| record.role == Role::Source && record.binding.unit == unit.id)
@@ -3942,7 +3951,6 @@ pub(super) async fn decorate(
             value["move_notes"] = json!(["Source workspace retained"]);
         }
     }
-    Ok(())
 }
 
 pub(super) async fn host_operation(

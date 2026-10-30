@@ -46,7 +46,7 @@ fn decision(db: &Connection, id: &str) -> Result<Decision> {
         .find(|decision| decision.id == id)
         .ok_or_else(|| code("decision_not_found"))
 }
-fn queue(db: &Connection, unit: &str) -> Result<Queue> {
+pub(crate) fn queue(db: &Connection, unit: &str) -> Result<Queue> {
     let payload: Option<String> = db
         .query_row(
             "SELECT payload FROM delivery_queues WHERE unit=?1",

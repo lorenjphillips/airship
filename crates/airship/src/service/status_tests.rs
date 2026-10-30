@@ -1,0 +1,155 @@
+use super::*;
+use airship_engine::host::process::{
+    BoundaryProcess, NativeStartIdentity, ProcessIdentity, ProcessSnapshot,
+};
+use airship_engine::units::{self as engine_units, Begin, Reply, Request, Spec};
+
+struct Inspector(u32);
+
+impl ProcessInspector for Inspector {
+    fn inspect(&self, pid: u32) -> io::Result<ProcessSnapshot> {
+        Ok(ProcessSnapshot {
+            identity: ProcessIdentity {
+                boot_id: "fixture-boot".into(),
+                pid,
+                start: NativeStartIdentity::LinuxTicks(1),
+                uid: self.0,
+            },
+            parent_pid: 1,
+            gid: self.0,
+            executable: "/fixture/client".into(),
+        })
+    }
+    fn inspect_boundary(&self, pid: u32) -> io::Result<BoundaryProcess> {
+        Ok(BoundaryProcess {
+            identity: (&self.inspect(pid)?.identity).into(),
+            parent_pid: 1,
+            command: "fixture".into(),
+            executable: Some("/fixture/client".into()),
+        })
+    }
+}
+
+#[test]
+fn status_and_watch_snapshot_keep_all_units_and_publish_changes()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = std::env::temp_dir().join(engine_units::new_launch_id()?);
+    std::fs::create_dir(&root)?;
+    let outcome = status_fixture(&root);
+    std::fs::remove_dir_all(root)?;
+    outcome
+}
+
+fn status_fixture(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let uid = std::fs::metadata(root)?.uid();
+    let paths = Paths::resolve(&root.join("home"), uid)?;
+    let writer = Arc::new(Writer::open(
+        paths,
+        "fixture-host".into(),
+        Arc::new(SystemClock),
+        DecisionLimits::default(),
+    )?);
+    let runtime = crate::client::runtime().map_err(|e| io::Error::other(e.message))?;
+    runtime.block_on(async {
+        tokio::time::timeout(Duration::from_secs(30), async {
+            let (stop, _) = watch::channel(false);
+            let service = Service {
+                writer, home: root.join("home"), host: "fixture-host".into(), uid,
+                roots: Default::default(), units: None, generation: String::new(), stop,
+                ingress: Arc::new(Semaphore::new(1024)), jobs: Default::default(), tick_gate: Default::default(),
+                maintenance: false.into(), maintenance_owner: false, identity_maintenance: false.into(),
+                upgrade_maintenance: false.into(), config_retry: false.into(), uninstall: Default::default(),
+            };
+            let generation = service.status().await.map_err(|e| io::Error::other(e.message))?.cursor.generation;
+            let caller = identity::verify_local(PeerCredentials {uid, gid: uid, pid: Some(42)}, &Inspector(uid), &scope("fixture-host", uid, &[]))?;
+            let authorization = Authorization::for_caller(&caller, false, Some("fixture"))?;
+            let mut first = None;
+            for index in 0..100 {
+                let name = format!("fixture-{index:03}");
+                let spec: Spec = serde_json::from_value(json!({
+                    "role":"agent","runtime":"stub","cwd":root,"tier":null,"weight":null,
+                    "model":null,"effort":null,"permissions":"ask","framework":"none",
+                    "parent":null,"tags":{},"capabilities":[],"oneshot":false,
+                    "launch":{"unit":name,"cwd":root,"unit_dir":root,"mode":"tui","model":null,"effort":null,
+                        "permission":"ask","allow":[],"brief":null,"prompt":null,"session_id":null,
+                        "resume_id":null,"skills_dir":null,"extra_dirs":[],"env":{}}
+                }))?;
+                let reply = engine_units::request(&service.writer, Request::Begin(Box::new(Begin {
+                    authorization: authorization.clone(), generation: generation.clone(),
+                    key: RequestKey::generate(now())?, command: "start".into(), payload: json!({"name":name}),
+                    name, spec: Some(Box::new(spec)), launch_id: engine_units::new_launch_id()?,
+                    slots: 200, heavy_slots: 200, dry_run: false,
+                }))).await?;
+                let Reply::Accepted { unit, .. } = reply else { return Err("unit was not accepted".into()); };
+                if first.is_none() { first = Some(*unit); }
+            }
+            let view = units::view(&service).await.map_err(|e| io::Error::other(e.message))?;
+            assert_eq!(view.units.len(), 100);
+            let (listed, history) = units::public_view(&service, view).await.map_err(|e| io::Error::other(e.message))?;
+            assert!(history.len() <= 20);
+            let first = first.ok_or("missing first unit")?;
+            let shared = observations::public_unit(&service, &first).await.map_err(|e| io::Error::other(e.message))?;
+            assert_eq!(listed[0], shared);
+            let DbReply::Subscription(mut subscription) = service.writer.submit(DbRequest::SnapshotAndSubscribe {
+                authorization, cursor: None,
+            }).await? else { return Err("missing subscription".into()); };
+            let mut snapshot = engine_units::view::Snapshot::default();
+            loop {
+                match subscription.next().await.ok_or("snapshot ended")? {
+                    Frame::SnapshotUnits(units) => snapshot = units,
+                    Frame::SnapshotEnd(_) => break,
+                    Frame::SnapshotBegin(_) | Frame::SnapshotChunk(_) => {},
+                    _ => return Err("unexpected snapshot frame".into()),
+                }
+            }
+            let (watched, _) = units::public_view(&service, snapshot).await.map_err(|e| io::Error::other(e.message))?;
+            assert_eq!(watched, listed);
+            let mut host = empty_host("fixture-host", vec![], false);
+            host["units"] = json!(watched);
+            let frame = crate::client::complete_status_snapshot("fixture-host", &mut host).map_err(|e| io::Error::other(e.message))?;
+            assert_eq!(frame["units"].as_array().map(Vec::len), Some(100));
+            bound_status(&frame).map_err(|e| io::Error::other(e.message))?;
+            engine_units::request(&service.writer, Request::Transition {
+                unit: first.id.clone(), operation: first.operation_id.clone(), phase: "stopped".into(), diagnostic: None,
+            }).await?;
+            assert!(matches!(subscription.next().await, Some(Frame::Event(_))));
+            let stopped = units::view(&service).await.map_err(|e| io::Error::other(e.message))?;
+            let stopped = &stopped.units[0].unit;
+            airship_engine::observations::request(&service.writer, airship_engine::observations::Request::Commit {
+                projection: Box::new(airship_engine::observations::Projection {
+                    fence: airship_engine::observations::Fence {unit:first.id.clone(),launch:first.launch_id.clone(),session:first.session_id.clone(),unit_revision:stopped.revision,revision:0},
+                    runtime: "stub".into(), data: json!({"complete":true,"observation":{"activity":"idle","last_message":"synthetic observation"}}),
+                }), events: vec![], retain: None, reset: false,
+            }).await?;
+            let Frame::Event(event) = subscription.next().await.ok_or("observation update missing")? else { return Err("observation update forced resync".into()); };
+            assert_eq!(event.kind, "runtime.observed");
+            let observed = units::view(&service).await.map_err(|e| io::Error::other(e.message))?;
+            assert_eq!(observed.units[0].value["last_message"], "synthetic observation");
+            engine_units::request(&service.writer, Request::Transition {
+                unit: first.id.clone(), operation: first.operation_id, phase: "launch_unknown".into(), diagnostic: Some("synthetic update".into()),
+            }).await?;
+            let Frame::Event(event) = subscription.next().await.ok_or("unit update missing")? else { return Err("unit update forced resync".into()); };
+            assert_eq!(event.kind, "unit.changed");
+            assert_eq!(event.entity_id, first.id);
+            let updated = units::view(&service).await.map_err(|e| io::Error::other(e.message))?;
+            assert_eq!(updated.units[0].value["reason"], "synthetic update");
+            for row in updated.units.into_iter().take(25) {
+                engine_units::request(&service.writer, Request::Transition {
+                    unit: row.unit.id, operation: row.unit.operation_id, phase: "closed".into(), diagnostic: None,
+                }).await?;
+            }
+            let retained = units::view(&service).await.map_err(|e| io::Error::other(e.message))?;
+            assert_eq!(retained.units.len(), 75);
+            assert_eq!(retained.history.len(), 20);
+            Ok::<_, Box<dyn std::error::Error>>(())
+        }).await?
+    })
+}
+
+#[test]
+fn oversized_status_is_an_explicit_failure() {
+    let mut host = empty_host("fixture-host", vec![], false);
+    host["units"] = json!([{"last_message":"x".repeat(256 * 1024)}]);
+    assert!(bound_status(&host).is_err_and(|failure| failure.code == "store_busy"));
+    assert!(crate::client::complete_status_snapshot("fixture-host", &mut Value::Null).is_err());
+}

@@ -24,7 +24,7 @@ CREATE TABLE IF NOT EXISTS unit_history(id TEXT PRIMARY KEY,unit_id TEXT NOT NUL
 CREATE TABLE IF NOT EXISTS unit_reservations(unit_id TEXT PRIMARY KEY REFERENCES units(id),weight TEXT,created_at INTEGER NOT NULL);
 ";
 
-fn units(connection: &Connection) -> Result<Vec<Unit>> {
+pub(super) fn units(connection: &Connection) -> Result<Vec<Unit>> {
     let mut statement = connection.prepare("SELECT id,name,host,spec,launch_id,session_id,pane,phase,diagnostic,revision,started,closed,operation_id FROM units ORDER BY name,id LIMIT 10001")?;
     let rows = statement.query_map([], |row| {
         Ok((
@@ -145,26 +145,7 @@ pub fn snapshot(connection: &Connection) -> Result<Snapshot> {
         }
         launches.push(launch);
     }
-    let mut statement = connection.prepare("SELECT id,host,name,role,runtime,cwd,session_id,started,closed,model,tags,unit_id,launch_id FROM unit_history ORDER BY closed DESC,id DESC LIMIT 1000")?;
-    let mut history = Vec::new();
-    let mut history_bytes = 0;
-    for row in statement.query_map([], |row| Ok(History {unit_id:row.get(11)?,launch_id:row.get(12)?,record:serde_json::json!({"id":row.get::<_,String>(0)?,"host":row.get::<_,String>(1)?,"name":row.get::<_,String>(2)?,"role":row.get::<_,String>(3)?,"runtime":row.get::<_,String>(4)?,"cwd":row.get::<_,String>(5)?,"session_id":row.get::<_,Option<String>>(6)?,"started":unsigned(row,7)?,"closed":unsigned(row,8)?,"model":row.get::<_,Option<String>>(9)?,"tags":serde_json::from_str::<Value>(&row.get::<_,String>(10)?).map_err(|error| rusqlite::Error::FromSqlConversionFailure(10,rusqlite::types::Type::Text,Box::new(error)))?,"exit":null,"last_line":"","origin":"launched","moved_to":null,"move_id":null,"adopted_as":null,"resumable":true})}))? { let mut row=row?;
-        let spec: Option<String> = connection.query_row("SELECT spec FROM unit_launch_specs WHERE launch=?1",[&row.launch_id],|saved|saved.get(0)).optional()?;
-        if let Some(spec) = spec {
-            let spec: Spec = serde_json::from_str(&spec)?;
-            row.record["model"] = serde_json::json!(spec.model);
-            row.record["effort"] = serde_json::json!(spec.effort);
-            row.record["permissions"] = serde_json::json!({"mode":spec.permissions});
-            if let Value::Object(inputs) = serde_json::to_value(&spec.inputs)? {
-                for (key,value) in inputs { row.record[key] = value; }
-            }
-        }
-        let imported: Option<String> = connection.query_row("SELECT payload FROM unit_history_details WHERE launch=?1",[&row.launch_id],|saved|saved.get(0)).optional()?;
-        if let Some(imported) = imported { row.record = serde_json::from_str(&imported)?; }
-        history_bytes+=serde_json::to_vec(&row)?.len();if history_bytes>8*1024*1024 {return Err(Error::StoreBusy);} history.push(row); }
-    if serde_json::to_vec(&history)?.len() > 8 * 1024 * 1024 {
-        return Err(Error::StoreBusy);
-    }
+    let history = history(connection, 1000)?;
     let mut statement = connection.prepare("SELECT operation,unit,command,launch,spec,phase FROM unit_jobs ORDER BY operation LIMIT 10001")?;
     let mut jobs = Vec::new();
     let mut job_bytes = 0;
@@ -198,6 +179,30 @@ pub fn snapshot(connection: &Connection) -> Result<Snapshot> {
         launches,
         history,
     })
+}
+
+pub(super) fn history(connection: &Connection, limit: u32) -> Result<Vec<History>> {
+    let mut statement = connection.prepare("SELECT id,host,name,role,runtime,cwd,session_id,started,closed,model,tags,unit_id,launch_id FROM unit_history ORDER BY closed DESC,id DESC LIMIT ?1")?;
+    let mut history = Vec::new();
+    let mut history_bytes = 0;
+    for row in statement.query_map([limit], |row| Ok(History {unit_id:row.get(11)?,launch_id:row.get(12)?,record:serde_json::json!({"id":row.get::<_,String>(0)?,"host":row.get::<_,String>(1)?,"name":row.get::<_,String>(2)?,"role":row.get::<_,String>(3)?,"runtime":row.get::<_,String>(4)?,"cwd":row.get::<_,String>(5)?,"session_id":row.get::<_,Option<String>>(6)?,"started":unsigned(row,7)?,"closed":unsigned(row,8)?,"model":row.get::<_,Option<String>>(9)?,"tags":serde_json::from_str::<Value>(&row.get::<_,String>(10)?).map_err(|error| rusqlite::Error::FromSqlConversionFailure(10,rusqlite::types::Type::Text,Box::new(error)))?,"exit":null,"last_line":"","origin":"launched","moved_to":null,"move_id":null,"adopted_as":null,"resumable":true})}))? { let mut row=row?;
+        let spec: Option<String> = connection.query_row("SELECT spec FROM unit_launch_specs WHERE launch=?1",[&row.launch_id],|saved|saved.get(0)).optional()?;
+        if let Some(spec) = spec {
+            let spec: Spec = serde_json::from_str(&spec)?;
+            row.record["model"] = serde_json::json!(spec.model);
+            row.record["effort"] = serde_json::json!(spec.effort);
+            row.record["permissions"] = serde_json::json!({"mode":spec.permissions});
+            if let Value::Object(inputs) = serde_json::to_value(&spec.inputs)? {
+                for (key,value) in inputs { row.record[key] = value; }
+            }
+        }
+        let imported: Option<String> = connection.query_row("SELECT payload FROM unit_history_details WHERE launch=?1",[&row.launch_id],|saved|saved.get(0)).optional()?;
+        if let Some(imported) = imported { row.record = serde_json::from_str(&imported)?; }
+        history_bytes+=serde_json::to_vec(&row)?.len();if history_bytes>8*1024*1024 {return Err(Error::StoreBusy);} history.push(row); }
+    if serde_json::to_vec(&history)?.len() > 8 * 1024 * 1024 {
+        return Err(Error::StoreBusy);
+    }
+    Ok(history)
 }
 
 fn verification_roots(connection: &Connection) -> Result<Vec<crate::identity::ManagedRoot>> {
@@ -610,6 +615,12 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
             heavy_used,
         });
     }
+    if matches!(request, Request::View) {
+        let transaction = connection.transaction()?;
+        let view = super::view::read(&transaction)?;
+        transaction.commit()?;
+        return Ok(Reply::View(view));
+    }
     if matches!(request, Request::Read) {
         return Ok(Reply::Snapshot(snapshot(connection)?));
     }
@@ -865,7 +876,7 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
             transaction.execute("UPDATE unit_jobs SET phase='finished' WHERE operation=?1",[&operation])?;
             event(&transaction, &unit, &saved.phase, now)?;
         }
-        Request::Capacity | Request::Session(_) | Request::Runner(_) | Request::Begin(_) | Request::VerificationRoots | Request::ReadStopEvidence {..} | Request::Replay { .. } | Request::JobResult { .. } | Request::Read => return Err(Error::InvalidRequest("request")),
+        Request::Capacity | Request::Session(_) | Request::Runner(_) | Request::Begin(_) | Request::VerificationRoots | Request::ReadStopEvidence {..} | Request::Replay { .. } | Request::JobResult { .. } | Request::Read | Request::View => return Err(Error::InvalidRequest("request")),
     }
     transaction.commit()?;
     Ok(Reply::Updated)

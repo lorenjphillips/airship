@@ -33,6 +33,7 @@ pub struct Event {
 pub enum Frame {
     SnapshotBegin(Cursor),
     SnapshotChunk(Vec<Decision>),
+    SnapshotUnits(crate::units::view::Snapshot),
     SnapshotEnd(Cursor),
     Event(Arc<Event>),
     Checkpoint(Cursor),
@@ -109,6 +110,7 @@ impl Subscription {
     pub(crate) fn push_initial(&mut self, frame: Frame) -> crate::storage::Result<bool> {
         let bytes = match &frame {
             Frame::SnapshotChunk(decisions) => serde_json::to_vec(decisions)?.len(),
+            Frame::SnapshotUnits(units) => serde_json::to_vec(units)?.len(),
             Frame::Event(event) => serde_json::to_vec(event.as_ref())?.len(),
             _ => 256,
         };

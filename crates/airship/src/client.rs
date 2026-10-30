@@ -448,6 +448,20 @@ pub async fn watch(
     }
 }
 
+pub(crate) fn complete_status_snapshot(
+    host: &str,
+    snapshot: &mut Value,
+) -> Result<Value, ErrorRecord> {
+    if snapshot["id"] != host || !snapshot["units"].is_array() {
+        return Err(error(
+            "internal",
+            "status snapshot host or units are missing",
+        ));
+    }
+    service::bound_status(snapshot)?;
+    Ok(std::mem::take(snapshot))
+}
+
 async fn watch_once(
     home: &Path,
     invocation: &Invocation,
@@ -491,7 +505,7 @@ async fn watch_once(
     });
     let mut heartbeat = tokio::time::interval(interval.max(Duration::from_secs(2)));
     heartbeat.tick().await;
-    let mut decisions = Vec::new();
+    let mut snapshot = Value::Null;
     let mut last = Value::Null;
     loop {
         let refreshed = async {
@@ -521,19 +535,17 @@ async fn watch_once(
                         continue;
                     }
                     Message::SnapshotBegin { .. } => {
-                        decisions.clear();
+                        snapshot = Value::Null;
                         continue;
                     }
-                    Message::SnapshotChunk {
-                        data: Value::Array(chunk),
-                        ..
-                    } => {
-                        decisions.extend(chunk);
+                    Message::SnapshotChunk { data, .. } => {
+                        service::bound_status(&data)?;
+                        snapshot = data;
                         continue;
                     }
                     Message::SnapshotEnd { .. } => {
                         budget.completed();
-                        service::empty_host(&host, std::mem::take(&mut decisions), false)
+                        complete_status_snapshot(&host, &mut snapshot)?
                     }
                     Message::Event {
                         data, event_type, ..

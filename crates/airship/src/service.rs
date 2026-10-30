@@ -17,6 +17,8 @@ mod runtime_cmds;
 pub(crate) mod server_cmds;
 pub(crate) mod session_cmds;
 mod sessions;
+#[cfg(test)]
+mod status_tests;
 mod terminal;
 mod units;
 use crate::async_util::{
@@ -764,7 +766,8 @@ async fn connection(mut stream: UnixStream, service: Arc<Service>) -> io::Result
                     }
                 }
             });
-            let mut index = 0;
+            let mut snapshot_decisions = Vec::new();
+            let mut snapshot_units = airship_engine::units::view::Snapshot::default();
             loop {
                 let frame = match race(
                     shutdown.changed(),
@@ -817,26 +820,57 @@ async fn connection(mut stream: UnixStream, service: Arc<Service>) -> io::Result
                         watermark: cursor(watermark),
                     },
                     Frame::SnapshotChunk(decisions) => {
-                        let mut values = Vec::new();
-                        for decision in decisions {
-                            values.push(
-                                delivery::public_decision(&service, &decision)
-                                    .await
-                                    .map_err(|failure| io::Error::other(failure.message))?,
-                            );
-                        }
-                        let message = Message::SnapshotChunk {
-                            id: id.clone(),
-                            chunk_index: index,
-                            data: json!(values),
-                        };
-                        index += 1;
-                        message
+                        snapshot_decisions.extend(decisions);
+                        continue;
                     }
-                    Frame::SnapshotEnd(watermark) => Message::SnapshotEnd {
-                        id: id.clone(),
-                        watermark: cursor(watermark),
-                    },
+                    Frame::SnapshotUnits(units) => {
+                        snapshot_units = units;
+                        continue;
+                    }
+                    Frame::SnapshotEnd(watermark) => {
+                        let status = Status {
+                            host_identity: service.host.clone(),
+                            cursor: watermark.clone(),
+                            clock_floor: 0,
+                            clock_lag: false,
+                            decisions: std::mem::take(&mut snapshot_decisions),
+                        };
+                        let data = match delivery::host_status_with_view(
+                            &service,
+                            &status,
+                            false,
+                            Some(std::mem::take(&mut snapshot_units)),
+                        )
+                        .await
+                        {
+                            Ok(data) => data,
+                            Err(failure) => {
+                                wire::send(
+                                    &mut stream,
+                                    Message::ResyncRequired {
+                                        id: id.clone(),
+                                        reason: failure.message,
+                                        earliest_cursor: cursor(watermark),
+                                    },
+                                )
+                                .await?;
+                                return Ok(());
+                            }
+                        };
+                        wire::send(
+                            &mut stream,
+                            Message::SnapshotChunk {
+                                id: id.clone(),
+                                chunk_index: 0,
+                                data,
+                            },
+                        )
+                        .await?;
+                        Message::SnapshotEnd {
+                            id: id.clone(),
+                            watermark: cursor(watermark),
+                        }
+                    }
                     Frame::CaughtUp(c) | Frame::Checkpoint(c) => Message::CaughtUp {
                         id: id.clone(),
                         cursor: cursor(c),
@@ -852,7 +886,7 @@ async fn connection(mut stream: UnixStream, service: Arc<Service>) -> io::Result
                             entity_kind: if event.kind == "service.stop_requested" {
                                 "service"
                             } else {
-                                "decision"
+                                "host"
                             }
                             .into(),
                             entity_id: event.entity_id.clone(),
@@ -2100,6 +2134,19 @@ pub fn empty_host(host: &str, decisions: Vec<Value>, brief: bool) -> Value {
         data["decisions"] = json!(decisions);
     }
     data
+}
+
+pub(crate) fn bound_status(data: &Value) -> Result<(), ErrorRecord> {
+    if serde_json::to_vec(data)
+        .map_err(|failure| error("internal", failure.to_string()))?
+        .len()
+        > 256 * 1024
+    {
+        let mut failure = error("store_busy", "status host frame exceeds 256 KiB");
+        failure.hint = Some("airship status --brief".into());
+        return Err(failure);
+    }
+    Ok(())
 }
 
 fn host_status(status: &Status, brief: bool) -> Value {

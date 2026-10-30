@@ -13,7 +13,7 @@ CREATE TABLE IF NOT EXISTS runtime_transcript_events(unit TEXT NOT NULL REFERENC
 CREATE INDEX IF NOT EXISTS runtime_transcript_order ON runtime_transcript_events(unit,launch,position,id);
 ";
 
-fn read(connection: &Connection, unit: &str) -> Result<Option<Projection>> {
+pub(crate) fn read(connection: &Connection, unit: &str) -> Result<Option<Projection>> {
     let row = connection.query_row("SELECT launch,session,runtime,unit_revision,revision,data FROM runtime_observations WHERE unit=?1", [unit], |row| {
         Ok((row.get::<_,String>(0)?,row.get::<_,Option<String>>(1)?,row.get::<_,String>(2)?,unsigned(row,3)?,unsigned(row,4)?,row.get::<_,String>(5)?))
     }).optional()?;

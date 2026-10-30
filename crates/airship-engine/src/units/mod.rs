@@ -6,6 +6,7 @@ pub mod session_ops;
 pub mod step_exec;
 pub mod steps;
 pub(crate) mod store;
+pub mod view;
 
 use crate::{
     operations::{Authorization, RequestKey},
@@ -187,6 +188,7 @@ pub enum Request {
     VerificationRoots,
     Begin(Box<Begin>),
     Read,
+    View,
     Released {
         launch: String,
     },
@@ -247,6 +249,7 @@ pub enum Reply {
     StopEvidence(Value),
     VerificationRoots(Vec<crate::identity::ManagedRoot>),
     Snapshot(Snapshot),
+    View(view::Snapshot),
     Accepted {
         unit: Box<Unit>,
         launch: Box<Launch>,
@@ -316,6 +319,7 @@ impl Request {
             Self::Runner(request) => request.changes_state(),
             Self::Capacity
             | Self::Read
+            | Self::View
             | Self::ReadStopEvidence { .. }
             | Self::VerificationRoots
             | Self::Replay { .. }
@@ -333,7 +337,11 @@ impl Request {
                     + serde_json::to_vec(&request.spec)?.len()
                     + 4096
             }
-            Self::Capacity | Self::Read | Self::VerificationRoots | Self::ExpireAccepted => 0,
+            Self::Capacity
+            | Self::Read
+            | Self::View
+            | Self::VerificationRoots
+            | Self::ExpireAccepted => 0,
             Self::ReadStopEvidence { launch } => launch.len(),
             Self::StopEvidence { launch, evidence } => {
                 launch.len() + serde_json::to_vec(evidence)?.len()

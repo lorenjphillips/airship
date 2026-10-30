@@ -1189,7 +1189,9 @@ impl Database {
                     | DbRequest::Maintain
                     | DbRequest::Install(_)
                     | DbRequest::Units(
-                        crate::units::Request::Read | crate::units::Request::VerificationRoots
+                        crate::units::Request::Read
+                            | crate::units::Request::View
+                            | crate::units::Request::VerificationRoots
                     )
                     | DbRequest::Framework(
                         crate::framework::jobs::Request::Policy
@@ -1228,7 +1230,9 @@ impl Database {
                     | DbRequest::Install(_)
                     | DbRequest::UninstallHandoff
                     | DbRequest::Units(
-                        crate::units::Request::Read | crate::units::Request::VerificationRoots
+                        crate::units::Request::Read
+                            | crate::units::Request::View
+                            | crate::units::Request::VerificationRoots
                     )
                     | DbRequest::Framework(
                         crate::framework::jobs::Request::Policy
@@ -1444,6 +1448,7 @@ impl Database {
                 reply.send(result);
             }
             DbRequest::Observations(request) => {
+                let before = cursor(&self.connection).map(|value| value.0.seq);
                 let result = (|| {
                     self.reconcile_commit()?;
                     self.checkpoint_if_due(4 * 1024 * 1024)?;
@@ -1473,9 +1478,7 @@ impl Database {
                             )
                     ))
                 ) {
-                    for subscriber in self.subscribers.iter().filter_map(Weak::upgrade) {
-                        subscriber.invalidate();
-                    }
+                    self.publish_since(before);
                 }
                 reply.send(result);
             }
@@ -1597,7 +1600,7 @@ impl Database {
             }
             DbRequest::Units(request) => {
                 let mut changed = request.changes_state();
-                let expiration = matches!(&request, crate::units::Request::ExpireAccepted);
+                let before = cursor(&self.connection).map(|value| value.0.seq);
                 let result = (|| {
                     self.reconcile_commit()?;
                     self.checkpoint_if_due(4 * 1024 * 1024)?;
@@ -1611,21 +1614,15 @@ impl Database {
                         |row| unsigned(row, 0),
                     )?;
                     let now = self.clock.now().max(floor);
-                    let before = if expiration {
-                        Some(cursor(&self.connection)?.0)
-                    } else {
-                        None
-                    };
+
                     let reply = crate::units::store::apply(&mut self.connection, request, now)?;
-                    if let Some(before) = before {
-                        changed = cursor(&self.connection)?.0 != before;
-                    }
+                    changed = before.as_ref().is_ok_and(|before| {
+                        cursor(&self.connection).is_ok_and(|value| value.0.seq > *before)
+                    });
                     Ok(DbReply::Units(reply))
                 })();
                 if changed {
-                    for subscriber in self.subscribers.iter().filter_map(Weak::upgrade) {
-                        subscriber.invalidate();
-                    }
+                    self.publish_since(before);
                 }
                 reply.send(result);
             }
@@ -2124,6 +2121,55 @@ impl Database {
         Ok((Some(receipt), true))
     }
 
+    fn publish_since(&mut self, before: Result<u64>) {
+        let events = (|| -> Result<Vec<Arc<Event>>> {
+            let before = before?;
+            let generation = cursor(&self.connection)?.0.generation;
+            let mut statement = self.connection.prepare("SELECT seq,transaction_id,kind,entity_id,revision,visibility,payload,created_at FROM events WHERE seq>?1 ORDER BY seq LIMIT 257")?;
+            let events = statement
+                .query_map([db(before)?], |row| {
+                    Ok(Arc::new(Event {
+                        cursor: Cursor {
+                            generation: generation.clone(),
+                            seq: unsigned(row, 0)?,
+                        },
+                        transaction_id: row.get(1)?,
+                        kind: row.get(2)?,
+                        entity_id: row.get(3)?,
+                        revision: unsigned(row, 4)?,
+                        visibility: row.get(5)?,
+                        payload: row.get(6)?,
+                        created_at: unsigned(row, 7)?,
+                    }))
+                })?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            if events.is_empty() || events.len() > 256 {
+                return Err(Error::StoreBusy);
+            }
+            Ok(events)
+        })();
+        match events {
+            Ok(events) => {
+                for event in events {
+                    let Ok(bytes) = serde_json::to_vec(event.as_ref()) else {
+                        for subscriber in self.subscribers.iter().filter_map(Weak::upgrade) {
+                            subscriber.invalidate();
+                        }
+                        return;
+                    };
+                    for subscriber in self.subscribers.iter().filter_map(Weak::upgrade) {
+                        subscriber.publish(event.clone(), bytes.len());
+                    }
+                }
+            }
+            Err(_) => {
+                for subscriber in self.subscribers.iter().filter_map(Weak::upgrade) {
+                    subscriber.invalidate();
+                }
+            }
+        }
+    }
+
     fn reconcile_commit(&mut self) -> Result<()> {
         if let Some((generation, key)) = &self.uncertain_commit {
             if !self.connection.is_autocommit() {
@@ -2463,6 +2509,24 @@ fn subscribe(
                 }
                 if !chunk.is_empty() && !subscription.push_initial(Frame::SnapshotChunk(chunk))? {
                     return Ok(subscription);
+                }
+                match crate::units::view::read(&transaction) {
+                    Ok(units) => {
+                        if start.elapsed() > Duration::from_secs(5) {
+                            subscription.resync();
+                            return Ok(subscription);
+                        }
+                        if (!units.units.is_empty() || !units.history.is_empty())
+                            && !subscription.push_initial(Frame::SnapshotUnits(units))?
+                        {
+                            return Ok(subscription);
+                        }
+                    }
+                    Err(Error::StoreBusy) => {
+                        subscription.resync();
+                        return Ok(subscription);
+                    }
+                    Err(error) => return Err(error),
                 }
                 subscription.push_initial(Frame::SnapshotEnd(head))?;
             }

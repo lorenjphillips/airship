@@ -127,7 +127,7 @@ impl Request {
         })
     }
 }
-fn read(connection: &Connection, unit: &str) -> Result<Option<Pending>> {
+pub(crate) fn read(connection: &Connection, unit: &str) -> Result<Option<Pending>> {
     connection
         .query_row(
             "SELECT payload FROM runtime_pending_policy WHERE unit=?1",

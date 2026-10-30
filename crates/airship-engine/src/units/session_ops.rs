@@ -192,7 +192,7 @@ pub async fn request(writer: &storage::Writer, request: Request) -> Result<Reply
     }
 }
 
-fn state(connection: &Connection, unit: &str) -> Result<State> {
+pub(crate) fn state(connection: &Connection, unit: &str) -> Result<State> {
     connection
         .query_row(
             "SELECT payload FROM unit_session_state WHERE unit=?1",

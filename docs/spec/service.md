@@ -467,6 +467,13 @@ Files referenced by committed state are written temp → file fsync → rename �
 
 Cursor is `(generation, sequence)` scoped to host and authorized view. Sequence never resets within a generation. Restore/reimport/rebuild rotates generation. No comparison across hosts. Snapshot watermark W and all snapshot rows come from one SQLite read transaction.
 
+Status snapshots include active unit rows and their launch/session-fenced cached observations,
+queues, session controls and pending settings in the pinned read transaction. The service uses the
+same public unit projection and decorations as ls, includes at most twenty history records, and
+sends a complete host object before SnapshotEnd. The watch client publishes that object unchanged.
+Committed unit and observation events wake existing subscribers without replacing their snapshot.
+Host objects exceeding 256 KiB fail explicitly with store_busy and the status --brief remedy.
+
 Race-free snapshot algorithm: writer processes `SnapshotAndSubscribe` between commits; dedicated reader establishes its read snapshot and reads W while writer briefly waits; writer registers subscriber for all committed events `seq>W` before allowing the next commit. Reader materializes bounded snapshot from that pinned transaction, releases it within 5 s, streams SnapshotBegin/chunks/End, then drains queued events greater than W in order. Commits and subscriber registration share the writer's ordering; commit-before-registration/publication races cannot skip an event. On snapshot timeout/queue overflow emit resync or close; never pretend the snapshot is usable.
 
 Replay algorithm: in the same barrier register live delivery for `seq>H`, read high watermark H and retained lower bound, pin read transaction, and replay `(cursor,H]`; live queue contains only `>H`. Stream replay, CaughtUp(H), then queued live records. Both paths deduplicate cursors; filtered hidden events advance a checkpoint cursor without leaking payload, so a visibility gap is not interpreted as data loss. Authorization view change forces fresh snapshot. Cursor from another generation, ahead of current head or below retention bound yields resync. Limit one replay/snapshot per connection at once; expire stalled read snapshots after 5 s.

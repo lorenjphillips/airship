@@ -225,6 +225,58 @@ pub(super) async fn snapshot(service: &Service) -> Result<Snapshot, ErrorRecord>
         _ => Err(error("internal", "unexpected unit snapshot")),
     }
 }
+pub(super) async fn view(service: &Service) -> Result<units::view::Snapshot, ErrorRecord> {
+    match units::request(&service.writer, Request::View)
+        .await
+        .map_err(unit_error)?
+    {
+        Reply::View(view) => Ok(view),
+        _ => Err(error("internal", "unexpected unit view")),
+    }
+}
+
+pub(super) async fn public_view(
+    service: &Service,
+    view: units::view::Snapshot,
+) -> Result<(Vec<Value>, Vec<Value>), ErrorRecord> {
+    let records = match airship_engine::moves::request(
+        &service.writer,
+        airship_engine::moves::Request::List { active_only: false },
+    )
+    .await
+    .map_err(storage_error)?
+    {
+        airship_engine::moves::Reply::Records(records) => records,
+        _ => return Err(error("internal", "unexpected move view")),
+    };
+    let mut frameworks = BTreeMap::new();
+    let mut values = Vec::new();
+    for row in view.units {
+        let unit = row.unit;
+        let mut value = row.value;
+        super::lane_run::decorate(service, &unit, &mut value)?;
+        super::moves::decorate_records(&unit, &mut value, &records);
+        if !frameworks.contains_key(&unit.spec.framework) {
+            frameworks.insert(
+                unit.spec.framework.clone(),
+                super::session_cmds::framework_status(service, &unit).await?,
+            );
+        }
+        if let Some(extras) = frameworks.get(&unit.spec.framework) {
+            value["framework"] = extras["units"][&unit.name].clone();
+        }
+        if let Some(adapter) = service
+            .units
+            .as_ref()
+            .and_then(|context| context.read_adapters.get(&unit.spec.runtime))
+        {
+            value["attachment_support"] = adapter.attachment_support();
+        }
+        values.push(value);
+    }
+    Ok((values, view.history))
+}
+
 fn target<'a>(service: &Service, target: &'a str) -> Result<&'a str, ErrorRecord> {
     if let Some((host, name)) = target.split_once(':') {
         if host != service.host {
