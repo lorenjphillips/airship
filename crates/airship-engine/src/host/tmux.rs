@@ -782,8 +782,22 @@ impl ManagedServer {
             .into_iter()
             .find(|row| row.id == owned.pane)
             .ok_or(Error::IdentityChanged)?;
-        if !row.dead {
-            self.stop(owned)?;
+        if !row.dead
+            && let Err(error) = self.stop(owned)
+        {
+            // The helper exits by itself once its stream closes, which can beat stop.
+            let until = Instant::now() + Duration::from_secs(2);
+            while !self
+                .read()
+                .panes()?
+                .iter()
+                .any(|row| row.id == owned.pane && row.dead)
+            {
+                if Instant::now() >= until {
+                    return Err(error);
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
         }
         self.close_stopped(&owned.pane, &owned.unit, &owned.launch)
     }
