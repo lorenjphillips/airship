@@ -320,7 +320,14 @@ pub(crate) fn apply(
                     crate::host::tmux::Socket::Name(name) => ("-L", name),
                     crate::host::tmux::Socket::Path(path) => ("-S", path.display().to_string()),
                 };
-                vec![tmux.display().to_string(), flag.into(), value, "-D".into()]
+                vec![
+                    tmux.display().to_string(),
+                    flag.into(),
+                    value,
+                    "-f".into(),
+                    "/dev/null".into(),
+                    "-D".into(),
+                ]
             } else {
                 vec![
                     request.executable.display().to_string(),

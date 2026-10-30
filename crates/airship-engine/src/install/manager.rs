@@ -396,8 +396,9 @@ pub fn definition(
                 .map(|value| format!("<string>{}</string>", xml(value)))
                 .collect();
             Ok(format!(
-                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>Label</key><string>{label}</string><key>ProgramArguments</key><array>{arguments}</array><key>EnvironmentVariables</key><dict><key>AIRSHIP_HOME</key><string>{}</string></dict><key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>AbandonProcessGroup</key><true/></dict></plist>\n",
-                xml(&home.to_string_lossy())
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>Label</key><string>{label}</string><key>ProgramArguments</key><array>{arguments}</array><key>EnvironmentVariables</key><dict><key>AIRSHIP_HOME</key><string>{}</string><key>PATH</key><string>{}</string></dict><key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>AbandonProcessGroup</key><true/></dict></plist>\n",
+                xml(&home.to_string_lossy()),
+                xml(&service_path())
             ))
         }
         Backend::Systemd => {
@@ -413,11 +414,34 @@ pub fn definition(
                 .collect::<Vec<_>>()
                 .join(" ");
             Ok(format!(
-                "[Unit]\nDescription=Airship service\n\n[Service]\nType=simple\nExecStart={arguments}\nEnvironment={}\nKillMode=process\nRestart=on-failure\n\n[Install]\nWantedBy=default.target\n",
-                systemd_environment(&format!("AIRSHIP_HOME={}", home.display()))
+                "[Unit]\nDescription=Airship service\n\n[Service]\nType=simple\nExecStart={arguments}\nEnvironment={}\nEnvironment={}\nKillMode=process\nRestart=on-failure\n\n[Install]\nWantedBy=default.target\n",
+                systemd_environment(&format!("AIRSHIP_HOME={}", home.display())),
+                systemd_environment(&format!("PATH={}", service_path()))
             ))
         }
     }
+}
+
+/// Service managers start jobs with a bare PATH, which would hide tmux and the runtimes.
+/// Fixed for a given user so that a definition's digest stays reproducible.
+fn service_path() -> String {
+    let mut entries = Vec::new();
+    if let Some(home) = std::env::var_os("HOME") {
+        entries.push(Path::new(&home).join(".local/bin").display().to_string());
+    }
+    entries.extend(
+        [
+            "/opt/homebrew/bin",
+            "/opt/homebrew/sbin",
+            "/usr/local/bin",
+            "/usr/bin",
+            "/bin",
+            "/usr/sbin",
+            "/sbin",
+        ]
+        .map(String::from),
+    );
+    entries.join(":")
 }
 
 fn xml(value: &str) -> String {
@@ -477,7 +501,9 @@ mod tests {
             &argv,
             Path::new("/fixture/state"),
         )?;
+        assert!(launchd.contains("<key>PATH</key>") && launchd.contains("/opt/homebrew/bin"));
         assert!(systemd.contains("KillMode=process"));
+        assert!(systemd.contains("Environment=\"PATH="));
         assert!(systemd.contains("%%x $$value"));
         assert!(!systemd.contains("ExecStop="));
         Ok(())
