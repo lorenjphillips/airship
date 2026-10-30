@@ -192,6 +192,11 @@ pub fn inspect_ancestry(peer: PeerCredentials, inspector: &impl ProcessInspector
         if metadata.identity.pid != pid
             || metadata.identity.boot_id.is_empty()
             || metadata.command.is_empty()
+            || (cfg!(target_os = "macos")
+                && !metadata
+                    .executable
+                    .as_ref()
+                    .is_some_and(|path| path.is_absolute()))
         {
             break;
         }
@@ -324,15 +329,38 @@ pub fn verify_local(
     {
         return Ok(caller);
     }
+    for boundary in caller
+        .evidence
+        .other_accounts
+        .iter()
+        .chain(caller.evidence.boundary.iter())
+    {
+        if managed.roots.iter().any(|root| {
+            root.process.pid == boundary.identity.pid
+                || root
+                    .known_descendants
+                    .iter()
+                    .any(|known| known.pid == boundary.identity.pid)
+        }) {
+            return Ok(caller);
+        }
+    }
     let mut restrictions = Restrictions::default();
     for snapshot in &caller.evidence.ancestry {
         let mut at_depth = Vec::new();
         for root in managed.roots {
             let direct = root.process.pid == snapshot.identity.pid;
-            let detached = root
+            let tracked = root
                 .known_descendants
                 .iter()
-                .any(|known| known == &snapshot.identity);
+                .filter(|known| known.pid == snapshot.identity.pid);
+            let mut detached = false;
+            for known in tracked {
+                if known != &snapshot.identity {
+                    return Ok(caller);
+                }
+                detached = true;
+            }
             if !direct && !detached {
                 continue;
             }

@@ -106,40 +106,109 @@ fn native_boot_id() -> io::Result<String> {
 
 #[cfg(target_os = "macos")]
 fn inspect_boundary_native(pid: u32) -> io::Result<BoundaryProcess> {
-    use psutil::process::os::macos::kinfo_process;
-    let info = kinfo_process(pid)
-        .map_err(|error| io::Error::other(format!("read boundary kinfo_proc: {error}")))?;
-    if info.kp_proc.p_pid != pid as i32 || !matches!(info.kp_proc.p_stat, 2..=4) {
+    use libproc::{bsd_info::BSDInfo, proc_pid::pidinfo};
+    let readable = pidinfo::<BSDInfo>(pid as i32, 0).ok();
+    let (uid, parent_pid, command) = if let Some(info) = &readable {
+        validate_macos_start(info.pbi_start_tvsec, info.pbi_start_tvusec)?;
+        let command: Vec<u8> = info.pbi_comm.iter().map(|byte| *byte as u8).collect();
+        validate_macos_record(
+            pid,
+            info.pbi_pid,
+            info.pbi_ppid,
+            info.pbi_uid,
+            info.pbi_status,
+            &command,
+        )?
+    } else {
+        macos_public_record(pid)?
+    };
+    if let Ok(current) = pidinfo::<BSDInfo>(pid as i32, 0) {
+        validate_macos_start(current.pbi_start_tvsec, current.pbi_start_tvusec)?;
+        if current.pbi_pid != pid || current.pbi_ppid != parent_pid || current.pbi_uid != uid {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "process record changed",
+            ));
+        }
+    }
+    let executable =
+        PathBuf::from(libproc::proc_pid::pidpath(pid as i32).map_err(io::Error::other)?);
+    if !executable.is_absolute() {
         return Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            "process is not live",
+            io::ErrorKind::InvalidData,
+            "invalid process executable path",
         ));
     }
-    let bytes: Vec<u8> = info.kp_proc.p_comm.iter().map(|byte| *byte as u8).collect();
-    let end = bytes
-        .iter()
-        .position(|byte| *byte == 0)
-        .filter(|end| *end > 0)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid boundary command"))?;
-    let command =
-        std::str::from_utf8(bytes.get(..end).ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidData, "truncated boundary command")
-        })?)
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?
-        .to_owned();
     Ok(BoundaryProcess {
         identity: PublicProcessIdentity {
             boot_id: native_boot_id()?,
             pid,
-            uid: info.kp_eproc.e_ucred.cr_uid,
+            uid,
         },
-        parent_pid: u32::try_from(info.kp_eproc.e_ppid)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?,
+        parent_pid,
         command,
-        executable: libproc::proc_pid::pidpath(pid as i32)
-            .ok()
-            .map(PathBuf::from),
+        executable: Some(executable),
     })
+}
+
+#[cfg(target_os = "macos")]
+fn macos_public_record(pid: u32) -> io::Result<(u32, u32, String)> {
+    if !cfg!(any(target_arch = "aarch64", target_arch = "x86_64")) {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "unsupported process ABI",
+        ));
+    }
+    let info = psutil::process::os::macos::kinfo_process(pid).map_err(io::Error::other)?;
+    let command: Vec<u8> = info.kp_proc.p_comm.iter().map(|byte| *byte as u8).collect();
+    validate_macos_record(
+        pid,
+        u32::try_from(info.kp_proc.p_pid).map_err(io::Error::other)?,
+        u32::try_from(info.kp_eproc.e_ppid).map_err(io::Error::other)?,
+        info.kp_eproc.e_ucred.cr_uid,
+        u32::try_from(info.kp_proc.p_stat).map_err(io::Error::other)?,
+        &command,
+    )
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn validate_macos_record(
+    pid: u32,
+    actual_pid: u32,
+    parent_pid: u32,
+    uid: u32,
+    status: u32,
+    command: &[u8],
+) -> io::Result<(u32, u32, String)> {
+    let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid process record");
+    if actual_pid != pid || !matches!(status, 2..=4) || parent_pid > i32::MAX as u32 {
+        return Err(invalid());
+    }
+    let end = command
+        .iter()
+        .position(|byte| *byte == 0)
+        .filter(|end| *end > 0)
+        .ok_or_else(invalid)?;
+    let command = std::str::from_utf8(command.get(..end).ok_or_else(invalid)?)
+        .map_err(|_| invalid())?
+        .to_owned();
+    Ok((uid, parent_pid, command))
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn validate_macos_start(seconds: u64, microseconds: u64) -> io::Result<()> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(io::Error::other)?;
+    if microseconds >= 1_000_000
+        || (seconds, microseconds) > (now.as_secs(), u64::from(now.subsec_micros()))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid process start time",
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]
@@ -157,6 +226,7 @@ fn inspect_native(pid: u32) -> io::Result<ProcessSnapshot> {
             "process is not live",
         ));
     }
+    validate_macos_start(info.pbi_start_tvsec, info.pbi_start_tvusec)?;
     Ok(ProcessSnapshot {
         identity: ProcessIdentity {
             boot_id: boot_uuid(&boot_id)?,
@@ -327,16 +397,34 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn macos_record_rejects_invalid_fields() -> io::Result<()> {
+        assert_eq!(
+            validate_macos_record(42, 42, 10, 501, 2, b"login\0")?,
+            (501, 10, "login".into())
+        );
+        for (actual, parent, status, command) in [
+            (43, 10, 2, b"login\0".as_slice()),
+            (42, u32::MAX, 2, b"login\0".as_slice()),
+            (42, 10, 5, b"login\0".as_slice()),
+            (42, 10, 2, b"login".as_slice()),
+            (42, 10, 2, b"\0".as_slice()),
+            (42, 10, 2, b"\xff\0".as_slice()),
+        ] {
+            assert!(validate_macos_record(42, actual, parent, 501, status, command).is_err());
+        }
+        assert!(validate_macos_start(u64::MAX, 0).is_err());
+        assert!(validate_macos_start(0, 1_000_000).is_err());
+        validate_macos_start(1, 0)
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn macos_boundary_matches_readable_libproc() -> io::Result<()> {
         use libproc::{bsd_info::BSDInfo, proc_pid::pidinfo};
         use psutil::process::os::macos::kinfo_proc;
         assert_eq!(std::mem::size_of::<kinfo_proc>(), 648);
-        assert_eq!(
-            std::mem::offset_of!(kinfo_proc, kp_proc.p_un.p_starttime),
-            0
-        );
+        assert_eq!(std::mem::offset_of!(kinfo_proc, kp_proc.p_un), 0);
         assert_eq!(std::mem::offset_of!(kinfo_proc, kp_proc.p_pid), 40);
         assert_eq!(std::mem::offset_of!(kinfo_proc, kp_proc.p_comm), 243);
         assert_eq!(
@@ -365,6 +453,22 @@ mod tests {
         );
         assert!(command.len() == 15 || command.len() == boundary.command.len());
         assert!(boundary.command.len() <= 16);
+        for pid in [pid, full.parent_pid] {
+            let info = pidinfo::<BSDInfo>(pid as i32, 0).map_err(io::Error::other)?;
+            let (uid, parent, command) = macos_public_record(pid)?;
+            assert_eq!(uid, info.pbi_uid);
+            assert_eq!(parent, info.pbi_ppid);
+            let bytes: Vec<u8> = info
+                .pbi_comm
+                .iter()
+                .map(|byte| *byte as u8)
+                .take_while(|byte| *byte != 0)
+                .collect();
+            assert_eq!(
+                command.as_bytes().get(..bytes.len()),
+                Some(bytes.as_slice())
+            );
+        }
         Ok(())
     }
 

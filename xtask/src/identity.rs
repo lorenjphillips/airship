@@ -79,7 +79,14 @@ pub fn run_suite() -> io::Result<()> {
         }
     }
     #[cfg(target_os = "macos")]
-    crate::safety::container::run_identity()?;
+    {
+        socket_admission()?;
+        crate::safety::container::run_identity()?;
+    }
+    #[cfg(target_os = "linux")]
+    println!(
+        "PENDING: Linux socket admission requires Tokio and its native dependency build; std-only rustc bootstrap exercises only the process inspector"
+    );
     require(
         status.success(),
         "native identity fixture failed; inspect retained evidence",
@@ -354,4 +361,69 @@ fn kernel_boundary_values(boundary: &process::BoundaryProcess) -> io::Result<u64
         "proc boundary values mismatch",
     )?;
     number(19)
+}
+
+#[cfg(target_os = "macos")]
+fn socket_admission() -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let executable = std::env::current_exe()?.canonicalize()?;
+    let directory = executable
+        .parent()
+        .ok_or_else(|| io::Error::other("missing target directory"))?
+        .join("deps");
+    let mut candidates = Vec::new();
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        let path = entry.path();
+        if entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.starts_with("airship_engine-") && !name.contains('.'))
+            && path.is_file()
+            && path.metadata()?.permissions().mode() & 0o111 != 0
+        {
+            candidates.push((path.metadata()?.modified()?, path));
+        }
+    }
+    candidates.sort();
+    let (_, binary) = candidates.last().ok_or_else(|| io::Error::other(
+        "PENDING: build engine tests with cargo test --locked --workspace --no-run before test-identity",
+    ))?;
+    let fixture = Fixture::new(std::slice::from_ref(binary))?;
+    fs::write(
+        fixture.root().join("home/.airship/identity-contained"),
+        b"socket admission",
+    )?;
+    let status = fixture.run(
+        binary.as_os_str(),
+        &[
+            "--ignored".into(),
+            "--exact".into(),
+            "identity::tests::native_socket_admission".into(),
+            "--nocapture".into(),
+        ],
+        Duration::from_secs(20),
+    )?;
+    for entry in fs::read_dir(fixture.root())? {
+        let entry = entry?;
+        if entry.file_name().to_str().is_some_and(|name| {
+            (name.starts_with("stdout-") || name.starts_with("stderr-")) && name.ends_with(".log")
+        }) {
+            print!("{}", fs::read_to_string(entry.path())?);
+        }
+    }
+    require(
+        status.success(),
+        "native socket admission failed; fixture retained",
+    )?;
+    require(
+        fs::read(fixture.root().join("home/.airship/peer.receipt"))?
+            == b"kernel peer admission verified",
+        "native socket admission receipt missing",
+    )?;
+    fixture.cleanup()?;
+    println!(
+        "caller-platform native socket peer PID/UID/GID/start and managed/external admission passed"
+    );
+    Ok(())
 }
