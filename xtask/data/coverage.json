@@ -19346,6 +19346,14 @@
         {
           "commit": "0e093783320730da652d1a3d28112fd6b10cff4a",
           "check": "cargo test -p airship --test builtins native_failure_boundaries_contained"
+        },
+        {
+          "commit": "a098bd2fba09882a5ef145a9fdb93ce28d098069",
+          "check": "cargo test -p airship --test builtins native_reference_black_box_parity"
+        },
+        {
+          "commit": "a098bd2fba09882a5ef145a9fdb93ce28d098069",
+          "check": "cargo test -p airship --test builtins native_failure_boundaries_contained"
         }
       ],
       "scenarios": [
@@ -19358,6 +19366,11 @@
           "id": "FW-airship-data-frameworks-default-framework-json-roles-orchestrator-resolve-case-02",
           "action": "Inject timeout, crash, invalid JSON and oversized output into airship/data/frameworks/default/framework.json:roles.orchestrator.resolve.",
           "expected": "The owning command returns its registered failure within bounds, preserves state and never broadens callback authority."
+        },
+        {
+          "id": "FW-airship-data-frameworks-default-framework-json-roles-orchestrator-resolve-case-03",
+          "action": "Exercise contained helper exit with owned descendants after success, nonzero status and invalid output, plus FIFO/oversized templates and expired in-process hook deadlines.",
+          "expected": "Only the unreaped owned process group receives TERM then KILL before helper return; template reads require regular files and read at most 1 MiB plus a detection byte; at most four in-process workers run and hook deadlines return framework_hook_failed (frameworks section 6.1; service sections 3 and 5)."
         }
       ]
     },
@@ -19381,6 +19394,14 @@
         {
           "commit": "0e093783320730da652d1a3d28112fd6b10cff4a",
           "check": "cargo test -p airship --test builtins native_failure_boundaries_contained"
+        },
+        {
+          "commit": "a098bd2fba09882a5ef145a9fdb93ce28d098069",
+          "check": "cargo test -p airship --test builtins native_reference_black_box_parity"
+        },
+        {
+          "commit": "a098bd2fba09882a5ef145a9fdb93ce28d098069",
+          "check": "cargo test -p airship --test builtins native_failure_boundaries_contained"
         }
       ],
       "scenarios": [
@@ -19393,6 +19414,11 @@
           "id": "FW-airship-data-frameworks-default-framework-json-roles-build-resolve-case-02",
           "action": "Inject timeout, crash, invalid JSON and oversized output into airship/data/frameworks/default/framework.json:roles.build.resolve.",
           "expected": "The owning command returns its registered failure within bounds, preserves state and never broadens callback authority."
+        },
+        {
+          "id": "FW-airship-data-frameworks-default-framework-json-roles-build-resolve-case-03",
+          "action": "Exercise contained helper exit with owned descendants after success, nonzero status and invalid output, plus FIFO/oversized templates and expired in-process hook deadlines.",
+          "expected": "Only the unreaped owned process group receives TERM then KILL before helper return; template reads require regular files and read at most 1 MiB plus a detection byte; at most four in-process workers run and hook deadlines return framework_hook_failed (frameworks section 6.1; service sections 3 and 5)."
         }
       ]
     },
@@ -19416,6 +19442,14 @@
         {
           "commit": "0e093783320730da652d1a3d28112fd6b10cff4a",
           "check": "cargo test -p airship --test builtins native_failure_boundaries_contained"
+        },
+        {
+          "commit": "a098bd2fba09882a5ef145a9fdb93ce28d098069",
+          "check": "cargo test -p airship --test builtins native_reference_black_box_parity"
+        },
+        {
+          "commit": "a098bd2fba09882a5ef145a9fdb93ce28d098069",
+          "check": "cargo test -p airship --test builtins native_failure_boundaries_contained"
         }
       ],
       "scenarios": [
@@ -19428,6 +19462,11 @@
           "id": "FW-airship-data-frameworks-default-framework-json-roles-build-run-case-02",
           "action": "Inject timeout, crash, invalid JSON and oversized output into airship/data/frameworks/default/framework.json:roles.build.run.",
           "expected": "The owning command returns its registered failure within bounds, preserves state and never broadens callback authority."
+        },
+        {
+          "id": "FW-airship-data-frameworks-default-framework-json-roles-build-run-case-03",
+          "action": "Simulate accepted push or PR creation with a lost response/checkpoint, remote advancement, closed/merged matching PRs, absent attempts and uncertain label writes using contained synthetic git/gh.",
+          "expected": "Durable remote/ref/OID and head/attempt-marker intents reconcile before another effect; accepted PR number persists across all PR states; inconclusive pushes, PR creations and label writes stay fenced. PR/label failures intentionally fence instead of reference retries or label omission (architecture sections 3.4 and 10; service section 7; frameworks sections 7.1 and 13.4)."
         }
       ]
     },
@@ -19451,6 +19490,14 @@
         {
           "commit": "0e093783320730da652d1a3d28112fd6b10cff4a",
           "check": "cargo test -p airship --test builtins native_failure_boundaries_contained"
+        },
+        {
+          "commit": "a098bd2fba09882a5ef145a9fdb93ce28d098069",
+          "check": "cargo test -p airship --test builtins native_reference_black_box_parity"
+        },
+        {
+          "commit": "a098bd2fba09882a5ef145a9fdb93ce28d098069",
+          "check": "cargo test -p airship --test builtins native_failure_boundaries_contained"
         }
       ],
       "scenarios": [
@@ -19463,6 +19510,11 @@
           "id": "FW-airship-data-frameworks-default-framework-json-roles-review-resolve-case-02",
           "action": "Inject timeout, crash, invalid JSON and oversized output into airship/data/frameworks/default/framework.json:roles.review.resolve.",
           "expected": "The owning command returns its registered failure within bounds, preserves state and never broadens callback authority."
+        },
+        {
+          "id": "FW-airship-data-frameworks-default-framework-json-roles-review-resolve-case-03",
+          "action": "Exercise contained helper exit with owned descendants after success, nonzero status and invalid output, plus FIFO/oversized templates and expired in-process hook deadlines.",
+          "expected": "Only the unreaped owned process group receives TERM then KILL before helper return; template reads require regular files and read at most 1 MiB plus a detection byte; at most four in-process workers run and hook deadlines return framework_hook_failed (frameworks section 6.1; service sections 3 and 5)."
         }
       ]
     },
@@ -19486,6 +19538,14 @@
         {
           "commit": "0e093783320730da652d1a3d28112fd6b10cff4a",
           "check": "cargo test -p airship --test builtins native_failure_boundaries_contained"
+        },
+        {
+          "commit": "a098bd2fba09882a5ef145a9fdb93ce28d098069",
+          "check": "cargo test -p airship --test builtins native_reference_black_box_parity"
+        },
+        {
+          "commit": "a098bd2fba09882a5ef145a9fdb93ce28d098069",
+          "check": "cargo test -p airship --test builtins native_failure_boundaries_contained"
         }
       ],
       "scenarios": [
@@ -19498,6 +19558,11 @@
           "id": "FW-airship-data-frameworks-default-framework-json-roles-review-run-case-02",
           "action": "Inject timeout, crash, invalid JSON and oversized output into airship/data/frameworks/default/framework.json:roles.review.run.",
           "expected": "The owning command returns its registered failure within bounds, preserves state and never broadens callback authority."
+        },
+        {
+          "id": "FW-airship-data-frameworks-default-framework-json-roles-review-run-case-03",
+          "action": "Exercise contained helper exit with owned descendants after success, nonzero status and invalid output, plus FIFO/oversized templates and expired in-process hook deadlines.",
+          "expected": "Only the unreaped owned process group receives TERM then KILL before helper return; template reads require regular files and read at most 1 MiB plus a detection byte; at most four in-process workers run and hook deadlines return framework_hook_failed (frameworks section 6.1; service sections 3 and 5)."
         }
       ]
     },
@@ -19521,6 +19586,14 @@
         {
           "commit": "0e093783320730da652d1a3d28112fd6b10cff4a",
           "check": "cargo test -p airship --test builtins native_failure_boundaries_contained"
+        },
+        {
+          "commit": "a098bd2fba09882a5ef145a9fdb93ce28d098069",
+          "check": "cargo test -p airship --test builtins native_reference_black_box_parity"
+        },
+        {
+          "commit": "a098bd2fba09882a5ef145a9fdb93ce28d098069",
+          "check": "cargo test -p airship --test builtins native_failure_boundaries_contained"
         }
       ],
       "scenarios": [
@@ -19533,6 +19606,11 @@
           "id": "FW-airship-data-frameworks-default-framework-json-roles-resolve-resolve-case-02",
           "action": "Inject timeout, crash, invalid JSON and oversized output into airship/data/frameworks/default/framework.json:roles.resolve.resolve.",
           "expected": "The owning command returns its registered failure within bounds, preserves state and never broadens callback authority."
+        },
+        {
+          "id": "FW-airship-data-frameworks-default-framework-json-roles-resolve-resolve-case-03",
+          "action": "Exercise contained helper exit with owned descendants after success, nonzero status and invalid output, plus FIFO/oversized templates and expired in-process hook deadlines.",
+          "expected": "Only the unreaped owned process group receives TERM then KILL before helper return; template reads require regular files and read at most 1 MiB plus a detection byte; at most four in-process workers run and hook deadlines return framework_hook_failed (frameworks section 6.1; service sections 3 and 5)."
         }
       ]
     },
@@ -19556,6 +19634,14 @@
         {
           "commit": "0e093783320730da652d1a3d28112fd6b10cff4a",
           "check": "cargo test -p airship --test builtins native_failure_boundaries_contained"
+        },
+        {
+          "commit": "a098bd2fba09882a5ef145a9fdb93ce28d098069",
+          "check": "cargo test -p airship --test builtins native_reference_black_box_parity"
+        },
+        {
+          "commit": "a098bd2fba09882a5ef145a9fdb93ce28d098069",
+          "check": "cargo test -p airship --test builtins native_failure_boundaries_contained"
         }
       ],
       "scenarios": [
@@ -19568,6 +19654,11 @@
           "id": "FW-airship-data-frameworks-default-framework-json-roles-resolve-run-case-02",
           "action": "Inject timeout, crash, invalid JSON and oversized output into airship/data/frameworks/default/framework.json:roles.resolve.run.",
           "expected": "The owning command returns its registered failure within bounds, preserves state and never broadens callback authority."
+        },
+        {
+          "id": "FW-airship-data-frameworks-default-framework-json-roles-resolve-run-case-03",
+          "action": "Simulate accepted push or PR creation with a lost response/checkpoint, remote advancement, closed/merged matching PRs, absent attempts and uncertain label writes using contained synthetic git/gh.",
+          "expected": "Durable remote/ref/OID and head/attempt-marker intents reconcile before another effect; accepted PR number persists across all PR states; inconclusive pushes, PR creations and label writes stay fenced. PR/label failures intentionally fence instead of reference retries or label omission (architecture sections 3.4 and 10; service section 7; frameworks sections 7.1 and 13.4)."
         }
       ]
     },
@@ -19591,6 +19682,14 @@
         {
           "commit": "0e093783320730da652d1a3d28112fd6b10cff4a",
           "check": "cargo test -p airship --test builtins native_failure_boundaries_contained"
+        },
+        {
+          "commit": "a098bd2fba09882a5ef145a9fdb93ce28d098069",
+          "check": "cargo test -p airship --test builtins native_reference_black_box_parity"
+        },
+        {
+          "commit": "a098bd2fba09882a5ef145a9fdb93ce28d098069",
+          "check": "cargo test -p airship --test builtins native_failure_boundaries_contained"
         }
       ],
       "scenarios": [
@@ -19603,6 +19702,11 @@
           "id": "FW-airship-data-frameworks-default-framework-json-roles-gate-resolve-case-02",
           "action": "Inject timeout, crash, invalid JSON and oversized output into airship/data/frameworks/default/framework.json:roles.gate.resolve.",
           "expected": "The owning command returns its registered failure within bounds, preserves state and never broadens callback authority."
+        },
+        {
+          "id": "FW-airship-data-frameworks-default-framework-json-roles-gate-resolve-case-03",
+          "action": "Exercise contained helper exit with owned descendants after success, nonzero status and invalid output, plus FIFO/oversized templates and expired in-process hook deadlines.",
+          "expected": "Only the unreaped owned process group receives TERM then KILL before helper return; template reads require regular files and read at most 1 MiB plus a detection byte; at most four in-process workers run and hook deadlines return framework_hook_failed (frameworks section 6.1; service sections 3 and 5)."
         }
       ]
     },
@@ -19626,6 +19730,14 @@
         {
           "commit": "0e093783320730da652d1a3d28112fd6b10cff4a",
           "check": "cargo test -p airship --test builtins native_failure_boundaries_contained"
+        },
+        {
+          "commit": "a098bd2fba09882a5ef145a9fdb93ce28d098069",
+          "check": "cargo test -p airship --test builtins native_reference_black_box_parity"
+        },
+        {
+          "commit": "a098bd2fba09882a5ef145a9fdb93ce28d098069",
+          "check": "cargo test -p airship --test builtins native_failure_boundaries_contained"
         }
       ],
       "scenarios": [
@@ -19638,6 +19750,11 @@
           "id": "FW-airship-data-frameworks-default-framework-json-roles-gate-run-case-02",
           "action": "Inject timeout, crash, invalid JSON and oversized output into airship/data/frameworks/default/framework.json:roles.gate.run.",
           "expected": "The owning command returns its registered failure within bounds, preserves state and never broadens callback authority."
+        },
+        {
+          "id": "FW-airship-data-frameworks-default-framework-json-roles-gate-run-case-03",
+          "action": "Exercise contained helper exit with owned descendants after success, nonzero status and invalid output, plus FIFO/oversized templates and expired in-process hook deadlines.",
+          "expected": "Only the unreaped owned process group receives TERM then KILL before helper return; template reads require regular files and read at most 1 MiB plus a detection byte; at most four in-process workers run and hook deadlines return framework_hook_failed (frameworks section 6.1; service sections 3 and 5)."
         }
       ]
     },
@@ -19661,6 +19778,14 @@
         {
           "commit": "0e093783320730da652d1a3d28112fd6b10cff4a",
           "check": "cargo test -p airship --test builtins native_failure_boundaries_contained"
+        },
+        {
+          "commit": "a098bd2fba09882a5ef145a9fdb93ce28d098069",
+          "check": "cargo test -p airship --test builtins native_reference_black_box_parity"
+        },
+        {
+          "commit": "a098bd2fba09882a5ef145a9fdb93ce28d098069",
+          "check": "cargo test -p airship --test builtins native_failure_boundaries_contained"
         }
       ],
       "scenarios": [
@@ -19673,6 +19798,11 @@
           "id": "FW-airship-data-frameworks-default-framework-json-refresh-busy_probe-exec-case-02",
           "action": "Inject timeout, crash, invalid JSON and oversized output into airship/data/frameworks/default/framework.json:refresh.busy_probe.exec.",
           "expected": "The owning command returns its registered failure within bounds, preserves state and never broadens callback authority."
+        },
+        {
+          "id": "FW-airship-data-frameworks-default-framework-json-refresh-busy_probe-exec-case-03",
+          "action": "Exercise contained helper exit with owned descendants after success, nonzero status and invalid output, plus FIFO/oversized templates and expired in-process hook deadlines.",
+          "expected": "Only the unreaped owned process group receives TERM then KILL before helper return; template reads require regular files and read at most 1 MiB plus a detection byte; at most four in-process workers run and hook deadlines return framework_hook_failed (frameworks section 6.1; service sections 3 and 5)."
         }
       ]
     },
@@ -19696,6 +19826,14 @@
         {
           "commit": "0e093783320730da652d1a3d28112fd6b10cff4a",
           "check": "cargo test -p airship --test builtins native_failure_boundaries_contained"
+        },
+        {
+          "commit": "a098bd2fba09882a5ef145a9fdb93ce28d098069",
+          "check": "cargo test -p airship --test builtins native_reference_black_box_parity"
+        },
+        {
+          "commit": "a098bd2fba09882a5ef145a9fdb93ce28d098069",
+          "check": "cargo test -p airship --test builtins native_failure_boundaries_contained"
         }
       ],
       "scenarios": [
@@ -19708,6 +19846,11 @@
           "id": "FW-airship-data-frameworks-default-framework-json-ticks-checks-0-exec-case-02",
           "action": "Inject timeout, crash, invalid JSON and oversized output into airship/data/frameworks/default/framework.json:ticks.checks.0.exec.",
           "expected": "The owning command returns its registered failure within bounds, preserves state and never broadens callback authority."
+        },
+        {
+          "id": "FW-airship-data-frameworks-default-framework-json-ticks-checks-0-exec-case-03",
+          "action": "Exercise contained helper exit with owned descendants after success, nonzero status and invalid output, plus FIFO/oversized templates and expired in-process hook deadlines.",
+          "expected": "Only the unreaped owned process group receives TERM then KILL before helper return; template reads require regular files and read at most 1 MiB plus a detection byte; at most four in-process workers run and hook deadlines return framework_hook_failed (frameworks section 6.1; service sections 3 and 5)."
         }
       ]
     },
@@ -19731,6 +19874,14 @@
         {
           "commit": "0e093783320730da652d1a3d28112fd6b10cff4a",
           "check": "cargo test -p airship --test builtins native_failure_boundaries_contained"
+        },
+        {
+          "commit": "a098bd2fba09882a5ef145a9fdb93ce28d098069",
+          "check": "cargo test -p airship --test builtins native_reference_black_box_parity"
+        },
+        {
+          "commit": "a098bd2fba09882a5ef145a9fdb93ce28d098069",
+          "check": "cargo test -p airship --test builtins native_failure_boundaries_contained"
         }
       ],
       "scenarios": [
@@ -19743,6 +19894,11 @@
           "id": "FW-airship-data-frameworks-default-framework-json-ticks-checks-1-exec-case-02",
           "action": "Inject timeout, crash, invalid JSON and oversized output into airship/data/frameworks/default/framework.json:ticks.checks.1.exec.",
           "expected": "The owning command returns its registered failure within bounds, preserves state and never broadens callback authority."
+        },
+        {
+          "id": "FW-airship-data-frameworks-default-framework-json-ticks-checks-1-exec-case-03",
+          "action": "Exercise contained helper exit with owned descendants after success, nonzero status and invalid output, plus FIFO/oversized templates and expired in-process hook deadlines.",
+          "expected": "Only the unreaped owned process group receives TERM then KILL before helper return; template reads require regular files and read at most 1 MiB plus a detection byte; at most four in-process workers run and hook deadlines return framework_hook_failed (frameworks section 6.1; service sections 3 and 5)."
         }
       ]
     },
@@ -19766,6 +19922,14 @@
         {
           "commit": "0e093783320730da652d1a3d28112fd6b10cff4a",
           "check": "cargo test -p airship --test builtins native_failure_boundaries_contained"
+        },
+        {
+          "commit": "a098bd2fba09882a5ef145a9fdb93ce28d098069",
+          "check": "cargo test -p airship --test builtins native_reference_black_box_parity"
+        },
+        {
+          "commit": "a098bd2fba09882a5ef145a9fdb93ce28d098069",
+          "check": "cargo test -p airship --test builtins native_failure_boundaries_contained"
         }
       ],
       "scenarios": [
@@ -19778,6 +19942,11 @@
           "id": "FW-airship-data-frameworks-default-framework-json-ticks-checks-2-exec-case-02",
           "action": "Inject timeout, crash, invalid JSON and oversized output into airship/data/frameworks/default/framework.json:ticks.checks.2.exec.",
           "expected": "The owning command returns its registered failure within bounds, preserves state and never broadens callback authority."
+        },
+        {
+          "id": "FW-airship-data-frameworks-default-framework-json-ticks-checks-2-exec-case-03",
+          "action": "Exercise contained helper exit with owned descendants after success, nonzero status and invalid output, plus FIFO/oversized templates and expired in-process hook deadlines.",
+          "expected": "Only the unreaped owned process group receives TERM then KILL before helper return; template reads require regular files and read at most 1 MiB plus a detection byte; at most four in-process workers run and hook deadlines return framework_hook_failed (frameworks section 6.1; service sections 3 and 5)."
         }
       ]
     },
@@ -19801,6 +19970,14 @@
         {
           "commit": "0e093783320730da652d1a3d28112fd6b10cff4a",
           "check": "cargo test -p airship --test builtins native_failure_boundaries_contained"
+        },
+        {
+          "commit": "a098bd2fba09882a5ef145a9fdb93ce28d098069",
+          "check": "cargo test -p airship --test builtins native_reference_black_box_parity"
+        },
+        {
+          "commit": "a098bd2fba09882a5ef145a9fdb93ce28d098069",
+          "check": "cargo test -p airship --test builtins native_failure_boundaries_contained"
         }
       ],
       "scenarios": [
@@ -19813,6 +19990,11 @@
           "id": "FW-airship-data-frameworks-default-framework-json-ticks-checks-3-exec-case-02",
           "action": "Inject timeout, crash, invalid JSON and oversized output into airship/data/frameworks/default/framework.json:ticks.checks.3.exec.",
           "expected": "The owning command returns its registered failure within bounds, preserves state and never broadens callback authority."
+        },
+        {
+          "id": "FW-airship-data-frameworks-default-framework-json-ticks-checks-3-exec-case-03",
+          "action": "Exercise contained helper exit with owned descendants after success, nonzero status and invalid output, plus FIFO/oversized templates and expired in-process hook deadlines.",
+          "expected": "Only the unreaped owned process group receives TERM then KILL before helper return; template reads require regular files and read at most 1 MiB plus a detection byte; at most four in-process workers run and hook deadlines return framework_hook_failed (frameworks section 6.1; service sections 3 and 5)."
         }
       ]
     },
@@ -19836,6 +20018,14 @@
         {
           "commit": "0e093783320730da652d1a3d28112fd6b10cff4a",
           "check": "cargo test -p airship --test builtins native_failure_boundaries_contained"
+        },
+        {
+          "commit": "a098bd2fba09882a5ef145a9fdb93ce28d098069",
+          "check": "cargo test -p airship --test builtins native_reference_black_box_parity"
+        },
+        {
+          "commit": "a098bd2fba09882a5ef145a9fdb93ce28d098069",
+          "check": "cargo test -p airship --test builtins native_failure_boundaries_contained"
         }
       ],
       "scenarios": [
@@ -19848,6 +20038,11 @@
           "id": "FW-airship-data-frameworks-default-framework-json-status-exec-case-02",
           "action": "Inject timeout, crash, invalid JSON and oversized output into airship/data/frameworks/default/framework.json:status.exec.",
           "expected": "The owning command returns its registered failure within bounds, preserves state and never broadens callback authority."
+        },
+        {
+          "id": "FW-airship-data-frameworks-default-framework-json-status-exec-case-03",
+          "action": "Exercise contained helper exit with owned descendants after success, nonzero status and invalid output, plus FIFO/oversized templates and expired in-process hook deadlines.",
+          "expected": "Only the unreaped owned process group receives TERM then KILL before helper return; template reads require regular files and read at most 1 MiB plus a detection byte; at most four in-process workers run and hook deadlines return framework_hook_failed (frameworks section 6.1; service sections 3 and 5)."
         }
       ]
     },
@@ -19871,6 +20066,14 @@
         {
           "commit": "0e093783320730da652d1a3d28112fd6b10cff4a",
           "check": "cargo test -p airship --test builtins native_failure_boundaries_contained"
+        },
+        {
+          "commit": "a098bd2fba09882a5ef145a9fdb93ce28d098069",
+          "check": "cargo test -p airship --test builtins native_reference_black_box_parity"
+        },
+        {
+          "commit": "a098bd2fba09882a5ef145a9fdb93ce28d098069",
+          "check": "cargo test -p airship --test builtins native_failure_boundaries_contained"
         }
       ],
       "scenarios": [
@@ -19883,6 +20086,11 @@
           "id": "FW-airship-data-frameworks-default-framework-json-move-preflight-exec-case-02",
           "action": "Inject timeout, crash, invalid JSON and oversized output into airship/data/frameworks/default/framework.json:move.preflight.exec.",
           "expected": "The owning command returns its registered failure within bounds, preserves state and never broadens callback authority."
+        },
+        {
+          "id": "FW-airship-data-frameworks-default-framework-json-move-preflight-exec-case-03",
+          "action": "Exercise contained helper exit with owned descendants after success, nonzero status and invalid output, plus FIFO/oversized templates and expired in-process hook deadlines.",
+          "expected": "Only the unreaped owned process group receives TERM then KILL before helper return; template reads require regular files and read at most 1 MiB plus a detection byte; at most four in-process workers run and hook deadlines return framework_hook_failed (frameworks section 6.1; service sections 3 and 5)."
         }
       ]
     },
