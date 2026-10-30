@@ -1095,3 +1095,32 @@ These are part of the gate before the repo goes public (see [testing.md](testing
 8. Evacuate.
 9. The app sheet, states, the permission-change path, and the evacuate offer.
 10. `docs/moves.md`, with the exit-code table and the check catalogue generated from the registries.
+
+### 25.1 Same-service native cutover
+
+An explicit same-host destination may exercise both roles on one service, including a
+single-host inventory. This cutover path retains the unit name, copies its workspace into
+the move-owned destination directory, and keeps the source workspace. The source and
+destination records share the authoritative database generation. Destination reservation
+admission excludes the source unit's existing slot from the replacement capacity check.
+The unit's native session ID remains unchanged; the resumed process receives a new immutable
+launch ID. The destination launch is admitted only against the persisted source fence and
+its matching destination start intent.
+
+The durable job advances from source and destination records, independently of the invoking
+client. Public wait observes the job. Ordinary admission, input, control, refresh, session clear
+and reconciliation respect its unit lease. Hooks may record current-launch turn observations
+without acquiring move authority. Decision parking and restoration use the same writer.
+
+Before continuation input, the job persists the exact launch, session, transcript device,
+inode, byte offset and text. A matching native user event is the delivery receipt. A recovered
+intended or unknown continuation inspects that receipt and never types again. A successful
+terminal resume retains the same launch and receipt.
+
+Delegated move bodies bind the move and unit, source and destination hosts and database
+generations, destination role, driver and phase epochs, and frozen manifest digest. Bounded
+chunks additionally bind their offset, total, bytes and digest. The authenticated channel
+covers the body. These fields narrow a verified job; they do not establish caller or job
+identity. Cross-host mutation additionally requires durable controller job authority and
+peer receipts accepted under that authority. A local record lookup or caller-supplied JSON
+cannot substitute for those receipts.

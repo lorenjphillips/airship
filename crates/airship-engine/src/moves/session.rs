@@ -353,7 +353,84 @@ fn writers(reference: &SessionRef) -> Result<bool> {
     writer_output(&output.stdout, &paths)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
+fn writers(reference: &SessionRef) -> Result<bool> {
+    use crate::host::process::{NativeProcessInspector, ProcessInspector};
+    let targets: Vec<_> = reference
+        .files
+        .iter()
+        .map(|path| reference.config.join(path))
+        .chain(reference.locks.iter().cloned())
+        .filter(|path| path.exists())
+        .map(|path| stamp(&path).map(|stamp| (stamp.device, stamp.inode)))
+        .collect::<Result<_>>()?;
+    if targets.is_empty() {
+        return Ok(false);
+    }
+    let uid = fs::metadata(&reference.config).map_err(error)?.uid();
+    let until = std::time::Instant::now() + Duration::from_secs(2);
+    for (index, entry) in fs::read_dir("/proc").map_err(error)?.enumerate() {
+        if index >= 65536 || std::time::Instant::now() >= until {
+            return Err(error("session writer inspection bound reached"));
+        }
+        let entry = entry.map_err(error)?;
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|value| value.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        let metadata = match entry.metadata() {
+            Ok(metadata) => metadata,
+            Err(value) if value.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(value) => return Err(error(value)),
+        };
+        if metadata.uid() != uid {
+            continue;
+        }
+        let before = match NativeProcessInspector.inspect(pid) {
+            Ok(process) => process.identity,
+            Err(value) if value.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(value) => return Err(error(value)),
+        };
+        let descriptors = match fs::read_dir(entry.path().join("fd")) {
+            Ok(descriptors) => descriptors,
+            Err(value) if value.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(value) => return Err(error(value)),
+        };
+        for (index, descriptor) in descriptors.enumerate() {
+            if index >= 8192 || std::time::Instant::now() >= until {
+                return Err(error("session descriptor inspection bound reached"));
+            }
+            let descriptor = descriptor.map_err(error)?;
+            let metadata = match fs::metadata(descriptor.path()) {
+                Ok(metadata) => metadata,
+                Err(value) if value.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(value) => return Err(error(value)),
+            };
+            if !targets.contains(&(metadata.dev(), metadata.ino())) {
+                continue;
+            }
+            let info = fs::read_to_string(entry.path().join("fdinfo").join(descriptor.file_name()))
+                .map_err(error)?;
+            let flags = info
+                .lines()
+                .find_map(|line| line.strip_prefix("flags:"))
+                .and_then(|flags| u32::from_str_radix(flags.trim(), 8).ok())
+                .ok_or_else(|| error("session descriptor access mode is unknown"))?;
+            if NativeProcessInspector.inspect(pid).map_err(error)?.identity != before {
+                return Err(error("session writer process changed identity"));
+            }
+            if flags & 3 != 0 {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn writers(_reference: &SessionRef) -> Result<bool> {
     Err(AdapterError {
         code: "not_implemented".into(),
@@ -361,6 +438,7 @@ fn writers(_reference: &SessionRef) -> Result<bool> {
     })
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn writer_output(bytes: &[u8], paths: &[PathBuf]) -> Result<bool> {
     let mut numeric = false;
     let mut access = None;

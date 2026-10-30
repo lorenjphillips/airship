@@ -34,9 +34,17 @@ pub struct Manifest {
 }
 
 fn git(cwd: &Path, args: &[OsString]) -> Result<Vec<u8>> {
+    let mut arguments = words(&[
+        "--no-pager",
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "core.hooksPath=/dev/null",
+    ]);
+    arguments.extend_from_slice(args);
     let output = command::run(
         Path::new("/usr/bin/git"),
-        args,
+        &arguments,
         Some(cwd),
         Duration::from_secs(30),
         32 * 1024 * 1024,
@@ -448,7 +456,16 @@ pub fn verify(workspace: &Path, manifest: &Manifest) -> Result<()> {
         }
         let staged = git(
             workspace,
-            &words(&["diff", "--cached", "--binary", "--full-index", "HEAD", "--"]),
+            &words(&[
+                "diff",
+                "--cached",
+                "--binary",
+                "--full-index",
+                "--no-ext-diff",
+                "--no-textconv",
+                "HEAD",
+                "--",
+            ]),
         )?;
         if Some(crate::operations::hash(&staged)).as_ref() != manifest.index_sha256.as_ref() {
             return Err(error("prepared workspace index differs"));

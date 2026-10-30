@@ -765,6 +765,7 @@ pub async fn public_unit(service: &Service, unit: &Unit) -> Result<Value, ErrorR
     let projection = projection(service, unit).await?;
     let mut value = observations::public_unit(unit, Some(&projection));
     value["queue"] = delivery::public_queue(service, unit).await?;
+    super::moves::decorate(service, unit, &mut value).await?;
     if let Some(adapter) = service
         .units
         .as_ref()

@@ -353,7 +353,7 @@ async fn unit(service: &Service, id: &str) -> Result<airship_engine::units::Unit
         .units
         .into_iter()
         .find(|unit| unit.id == id && unit.closed.is_none())
-        .ok_or_else(|| error("not_found", "move unit is unavailable"))
+        .ok_or_else(|| error("unit_not_found", "move unit is unavailable"))
 }
 
 async fn native(
@@ -1024,6 +1024,25 @@ async fn advance(service: &Service, id: &str) -> Result<(), ErrorRecord> {
     }) {
         return resolve_effect(service, attempt, true).await;
     }
+    if destination
+        .expires
+        .is_some_and(|expires| expires < SystemClock.now().saturating_add(3600))
+        && !destination.state.terminal()
+    {
+        moves::request(
+            &service.writer,
+            Request::Claim {
+                id: id.into(),
+                role: Role::Destination,
+                expected_revision: destination.revision,
+                driver: destination.driver.clone(),
+                take_over: false,
+            },
+        )
+        .await
+        .map_err(failure)?;
+        return Ok(());
+    }
     match source.state {
         State::Leased => {
             return transition(
@@ -1040,6 +1059,11 @@ async fn advance(service: &Service, id: &str) -> Result<(), ErrorRecord> {
             let saved = unit(service, &source.binding.unit).await?;
             let (_, _, ready) = native(service, &saved, false).await?;
             if !ready && source.spec["request"]["arguments"]["when"] != "now" {
+                if source.wait_reason.as_deref() == Some("waiting for idle")
+                    && SystemClock.now().saturating_sub(source.driver.beat) < 30
+                {
+                    return Ok(());
+                }
                 moves::request(
                     &service.writer,
                     Request::Wait {
@@ -1280,11 +1304,6 @@ async fn wait_move(service: &Service, id: &str, timeout: Duration) -> DispatchRe
             failure.details = data;
             return Err(failure);
         }
-        if let Err(failure) = advance(service, id).await {
-            if failure.code != "not_ready" {
-                return Err(failure);
-            }
-        }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
@@ -1339,6 +1358,12 @@ async fn preflight(
         return Err(error(
             "not_implemented",
             "cross-host bulk move transport is unavailable; source is untouched",
+        ));
+    }
+    if service.home.starts_with(Path::new(&saved.spec.cwd)) {
+        return Err(error(
+            "preflight_failed",
+            "source workspace contains managed state; choose a separate workspace",
         ));
     }
     if saved.phase != "live" {
@@ -1769,4 +1794,44 @@ async fn evacuate(service: &Service, invocation: &Invocation) -> DispatchResult 
     );
     failure.details = json!({"plan":plan});
     Err(failure)
+}
+
+pub(super) async fn decorate(
+    service: &Service,
+    unit: &airship_engine::units::Unit,
+    value: &mut Value,
+) -> Result<(), ErrorRecord> {
+    let Reply::Records(records) =
+        moves::request(&service.writer, Request::List { active_only: false })
+            .await
+            .map_err(failure)?
+    else {
+        return Err(error("internal", "move unit view unavailable"));
+    };
+    let source = records
+        .iter()
+        .filter(|record| record.role == Role::Source && record.binding.unit == unit.id)
+        .max_by_key(|record| record.updated);
+    if let Some(source) = source {
+        if !source.state.terminal()
+            || source.failed_phase.is_some()
+                && SystemClock.now().saturating_sub(source.updated) <= 600
+        {
+            value["move"] = json!({"id":source.binding.id,"role":if unit.launch_id==source.binding.source_launch {"source"} else {"destination"},"phase":source.phase,"state":attention(source),"from":source.binding.source,"to":source.binding.destination,"wait_reason":source.wait_reason,"error":source.error,"hint":source.hint});
+            if unit.phase == "stopped"
+                && matches!(
+                    source.state,
+                    State::Frozen | State::Snapshotted | State::Committing
+                )
+            {
+                value["activity"] = json!("frozen");
+            }
+        }
+        if source.state == State::Released {
+            value["moved_from"] = json!(source.binding.source);
+            value["moved_at"] = json!(source.updated);
+            value["move_notes"] = json!(["Source workspace retained"]);
+        }
+    }
+    Ok(())
 }
