@@ -1,3 +1,4 @@
+pub mod commands;
 pub mod hooks;
 pub mod jobs;
 mod merge;

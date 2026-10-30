@@ -1,0 +1,440 @@
+use super::{Service, error, flag, text};
+use airship_engine::{
+    config::document::Document,
+    framework::{Framework, Loader, commands},
+};
+use airship_protocol::{CommandId, ipc::Invocation, public::ErrorRecord};
+use serde_json::{Value, json};
+use std::path::Path;
+
+fn failure(value: airship_engine::framework::Failure) -> ErrorRecord {
+    let mut result = error(&value.code, value.message);
+    result.hint = Some(value.hint);
+    result
+}
+
+fn loader<'a>(home: &'a Path, config: &Value, strict: bool) -> Loader<'a> {
+    let mut loader = Loader::new(home);
+    loader.bundled = airship_framework_default::RESOURCES
+        .iter()
+        .map(|resource| (resource.path, resource.bytes))
+        .collect();
+    loader.native_modes = airship_framework_default::NATIVE_MODES
+        .iter()
+        .copied()
+        .collect();
+    loader.setting_overrides = config["framework_settings"].clone();
+    loader.strict = strict;
+    loader
+}
+
+pub(super) async fn dispatch(
+    service: &Service,
+    invocation: &Invocation,
+) -> Result<Value, ErrorRecord> {
+    let home = service.home.clone();
+    let host = service.host.clone();
+    let invocation = invocation.clone();
+    tokio::task::spawn_blocking(move || read(&home, &host, &invocation))
+        .await
+        .map_err(|e| error("internal", e.to_string()))?
+}
+
+fn read(home: &Path, host: &str, invocation: &Invocation) -> Result<Value, ErrorRecord> {
+    let document = Document::load(home)?;
+    let config = document.resolved(Some(host), "operator", home)?;
+    let active_name = config["framework"].as_str().unwrap_or("default");
+    let name = invocation
+        .arguments
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or(active_name);
+    let loader = loader(home, &config, flag(invocation, "strict"));
+    let active = loader.active(active_name, &config["framework_overrides"]);
+    match invocation.command {
+        CommandId::TiersLs => Ok(
+            json!({"default":active.document["tiers"]["default"],"order":active.tier_order,"tiers":commands::tiers(&active,&config)}),
+        ),
+        CommandId::RoleLs => Ok(json!({"roles":commands::roles(&active,&config)})),
+        CommandId::FrameworkDescribe => Ok(commands::describe(&active, &config)),
+        CommandId::FrameworkLs => {
+            commands::list(&loader, &active, host, &config["framework_overrides"])
+        }
+        CommandId::FrameworkSettings => {
+            if invocation
+                .arguments
+                .get("value")
+                .is_some_and(|value| !value.is_null())
+            {
+                return Err(error(
+                    "not_implemented",
+                    "framework settings writes require a service writer configuration operation",
+                ));
+            }
+            if invocation.options.get("dry_run") == Some(&Value::Bool(true)) {
+                return Err(error(
+                    "bad_args",
+                    "reading framework settings does not take --dry-run",
+                ));
+            }
+            let key = invocation.arguments.get("key").and_then(Value::as_str);
+            if let Some(key) = key
+                && !active.settings.contains_key(key)
+            {
+                return Err(error("unknown_key", format!("unknown setting: {key}")));
+            }
+            Ok(
+                json!({"key":key.map(|key|format!("framework_settings.{key}")).unwrap_or_else(||"framework_settings".into()),"value":key.map(|key|active.values.get(key).cloned().unwrap_or(Value::Null)).unwrap_or_else(||json!(active.values)),"source":if key.is_some_and(|key|config["framework_settings"].get(key).is_some()){"config"}else{"default"}}),
+            )
+        }
+        CommandId::FrameworkValidate => {
+            let loaded = loader.load(name, &config["framework_overrides"]);
+            let mut checks = Vec::new();
+            let identity;
+            match loaded {
+                Ok(framework) => {
+                    identity = json!(framework.identity);
+                    checks.push(check(
+                        "framework.manifest",
+                        "pass",
+                        "Framework API and inheritance valid",
+                        "",
+                    ));
+                    for warning in &framework.warnings {
+                        checks.push(check(
+                            &format!("framework.{}", warning.code),
+                            "warn",
+                            &warning.message,
+                            warning.hint.as_deref().unwrap_or(""),
+                        ));
+                    }
+                    let context = context(&framework, &config, host, home);
+                    match framework.validate(&context) {
+                        Ok(()) => checks.push(check(
+                            "framework.files",
+                            "pass",
+                            "Framework files and templates valid",
+                            "",
+                        )),
+                        Err(e) => {
+                            checks.push(check("framework.files", "fail", &e.message, &e.hint))
+                        }
+                    }
+                    write_directories(&framework, &context, &mut checks);
+                    if flag(invocation, "deep") {
+                        checks.push(check(
+                            "framework.effort",
+                            "warn",
+                            "Adapter effort compatibility unavailable",
+                            "No adapter-known effort roster was supplied to validation.",
+                        ));
+                        checks.push(check("framework.hooks","warn","Hook dry-run validation unavailable","Hook-specific dry-run inputs and contained helper execution are required."));
+                    }
+                    if invocation
+                        .options
+                        .get("host")
+                        .is_some_and(|value| !value.is_null())
+                        && framework.document.get("requires").is_some()
+                    {
+                        checks.push(check(
+                            "framework.host",
+                            "warn",
+                            "Host requirements were not probed",
+                            "Host validation requires bounded adapter-owned requirement probes.",
+                        ));
+                    }
+                }
+                Err(e) => {
+                    identity = Value::Null;
+                    checks.push(check("framework.manifest", "fail", &e.message, &e.hint));
+                }
+            }
+            let verdict = if checks.iter().any(|row| row["level"] == "fail") {
+                "fail"
+            } else if checks.iter().any(|row| row["level"] == "warn") {
+                "warn"
+            } else {
+                "ok"
+            };
+            let result = json!({"identity":identity,"verdict":verdict,"checks":checks});
+            if verdict == "fail" {
+                let mut error = error("framework_checks_failed", "framework validation failed");
+                error.details = json!({"checks":checks,"report":result});
+                return Err(error);
+            }
+            Ok(result)
+        }
+        CommandId::FrameworkShow | CommandId::FrameworkDiff => {
+            let framework = loader
+                .load(name, &config["framework_overrides"])
+                .map_err(failure)?;
+            if invocation.command == CommandId::FrameworkDiff {
+                let parent = framework
+                    .document
+                    .get("extends")
+                    .or_else(|| framework.document.get("ejected_from"))
+                    .and_then(Value::as_str);
+                let base = if let Some(parent) = parent {
+                    loader
+                        .load(
+                            parent.split('@').next().unwrap_or(parent),
+                            &config["framework_overrides"],
+                        )
+                        .map_err(failure)?
+                        .document
+                } else {
+                    json!({})
+                };
+                return Ok(
+                    json!({"identity":framework.identity,"against":parent,"changes":commands::changes(&base,&framework.document)}),
+                );
+            }
+            if !text(invocation, "render").is_empty() {
+                if flag(invocation, "resolved") || !text(invocation, "block").is_empty() {
+                    return Err(error(
+                        "bad_args",
+                        "--render cannot be combined with --resolved or --block",
+                    ));
+                }
+                return Err(error(
+                    "not_implemented",
+                    "framework brief preview requires the shared launch brief composer",
+                ));
+            }
+            let resolved = if text(invocation, "block").is_empty() {
+                framework.document.clone()
+            } else {
+                commands::block(&framework.document, text(invocation, "block"))?
+            };
+            Ok(
+                json!({"identity":framework.identity,"resolved":resolved,"readme":readme(&framework)?}),
+            )
+        }
+        CommandId::FrameworkUse | CommandId::FrameworkNew | CommandId::FrameworkEject => {
+            Err(error(
+                "not_implemented",
+                "framework mutations require service writer configuration and file-publication operations",
+            ))
+        }
+        _ => Err(error("bad_args", "unknown framework command")),
+    }
+}
+fn readme(framework: &Framework) -> Result<String, ErrorRecord> {
+    let Some(origin) = framework.chain.last() else {
+        return Ok(String::new());
+    };
+    match std::fs::read_to_string(origin.directory.join("README.md")) {
+        Ok(value) => Ok(value),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let name = framework.document["name"].as_str().unwrap_or("");
+            Ok(airship_framework_default::RESOURCES
+                .iter()
+                .find(|resource| resource.path == format!("{name}/README.md"))
+                .filter(|_| framework.source == "builtin" && !origin.directory.exists())
+                .map(|resource| String::from_utf8_lossy(resource.bytes).into_owned())
+                .unwrap_or_default())
+        }
+        Err(e) => Err(error("framework_invalid", e.to_string())),
+    }
+}
+fn check(id: &str, level: &str, title: &str, detail: &str) -> Value {
+    json!({"id":id,"area":"framework","level":level,"title":title,"detail":detail,"remedy":null,"command":null,"operator_only":false,"leavable":false})
+}
+fn context(framework: &Framework, config: &Value, host: &str, home: &Path) -> Value {
+    let unit = home.join("validation/unit");
+    let workspace = home.join("validation/workspace");
+    let host_config = config["hosts"][host].clone();
+    let runtime: serde_json::Map<String, Value> = config["models"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(key, _)| (key.clone(), Value::Bool(false)))
+        .collect();
+    json!({"operator":"operator","core":{"version":env!("CARGO_PKG_VERSION")},"unit":{"name":"sample","role":"sample","kind":"lane","runtime":"sample","dir":workspace,"unit_dir":unit,"handoff_path":unit.join("handoff.md"),"caps":{"refresh":true,"inbox":true,"restart":true},"parent":null},"host":host_config,"hosts":[host_config],"repo":{"name":"sample","remote":"","default_branch":"main"},"roles":commands::roles(framework,config),"tiers":commands::tiers(framework,config),"settings":framework.values,"runtime":runtime,"permission":{"mode":"ask","ask":true,"auto":false,"unattended":false},"decisions":config["decisions"],"ctx_limit":1000,"ref":"sample","slug":"sample","vars":{"title":"Sample task","branch":"feature","base":"main"},"goal":"Sample task","k":1,"lim":1000,"parent":null,"n":1})
+}
+fn write_directories(framework: &Framework, context: &Value, checks: &mut Vec<Value>) {
+    for (name, role) in &framework.roles {
+        for directory in role
+            .fields
+            .get("permissions")
+            .and_then(|value| value.pointer("/allow/write_dirs"))
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let result = directory
+                .as_str()
+                .ok_or_else(|| "write directory must be a string".to_string())
+                .and_then(|source| {
+                    airship_engine::framework::render(source, context).map_err(|e| e.message)
+                });
+            let valid = result.as_ref().is_ok_and(|value| {
+                let path = Path::new(value);
+                path.is_absolute()
+                    && !path
+                        .components()
+                        .any(|part| matches!(part, std::path::Component::ParentDir))
+                    && ["dir", "unit_dir"].iter().any(|key| {
+                        context["unit"][key]
+                            .as_str()
+                            .is_some_and(|root| path.starts_with(root))
+                    })
+            });
+            checks.push(check(
+                &format!("framework.write_dirs.{name}"),
+                if valid { "pass" } else { "fail" },
+                if valid {
+                    "Write directory stays in the workspace or unit directory"
+                } else {
+                    "Write directory escapes the workspace and unit directory"
+                },
+                result.as_ref().err().map(String::as_str).unwrap_or(""),
+            ));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    struct Fixture(std::path::PathBuf);
+    impl Fixture {
+        fn new() -> Result<Self, Box<dyn std::error::Error>> {
+            let path = std::env::temp_dir().join(format!(
+                "airship-test-framework-commands-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir(&path)?;
+            std::fs::write(
+                path.join("config.json"),
+                json!({"version":1,"self":"fixture","hosts":{"fixture":{}},"framework":"none"})
+                    .to_string(),
+            )?;
+            Ok(Self(path))
+        }
+        fn read(&self, command: CommandId, arguments: Value) -> Result<Value, ErrorRecord> {
+            read(
+                &self.0,
+                "fixture",
+                &Invocation {
+                    command,
+                    arguments: serde_json::from_value(arguments)
+                        .map_err(|e| error("internal", e.to_string()))?,
+                    options: Default::default(),
+                },
+            )
+        }
+    }
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    fn io_error(error: ErrorRecord) -> std::io::Error {
+        std::io::Error::other(format!("{}: {}", error.code, error.message))
+    }
+    #[test]
+    fn read_commands_use_bundled_data_without_extracting() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let fixture = Fixture::new()?;
+        let description = fixture
+            .read(CommandId::FrameworkDescribe, json!({}))
+            .map_err(io_error)?;
+        assert_eq!(description["roles"], json!([]));
+        assert_eq!(
+            fixture
+                .read(CommandId::TiersLs, json!({}))
+                .map_err(io_error)?["tiers"],
+            json!([])
+        );
+        let listing = fixture
+            .read(CommandId::FrameworkLs, json!({}))
+            .map_err(io_error)?;
+        assert!(
+            listing["frameworks"]
+                .as_array()
+                .ok_or("rows")?
+                .iter()
+                .any(|row| row["name"] == "none" && row["active"] == true)
+        );
+        let show = fixture
+            .read(
+                CommandId::FrameworkShow,
+                json!({"name":"default","block":"roles.build"}),
+            )
+            .map_err(io_error)?;
+        assert!(show["resolved"]["roles"]["build"].is_object());
+        assert!(!show["readme"].as_str().ok_or("readme")?.is_empty());
+        assert!(!fixture.0.join("lib").exists());
+        let report = fixture
+            .read(CommandId::FrameworkValidate, json!({"deep":true}))
+            .map_err(io_error)?;
+        assert_eq!(report["verdict"], "warn");
+        Ok(())
+    }
+    #[test]
+    fn broken_validation_and_mutations_are_explicit() -> Result<(), Box<dyn std::error::Error>> {
+        let fixture = Fixture::new()?;
+        let missing = fixture
+            .read(CommandId::FrameworkValidate, json!({"name":"missing"}))
+            .err()
+            .ok_or("expected failure")?;
+        assert_eq!(missing.code, "framework_checks_failed");
+        assert_eq!(missing.details["checks"][0]["level"], "fail");
+        let invalid = fixture
+            .read(CommandId::FrameworkSettings, json!({"key":"missing"}))
+            .err()
+            .ok_or("expected failure")?;
+        assert_eq!(invalid.code, "unknown_key");
+        for command in [
+            CommandId::FrameworkUse,
+            CommandId::FrameworkNew,
+            CommandId::FrameworkEject,
+        ] {
+            assert_eq!(
+                fixture
+                    .read(command, json!({"name":"sample"}))
+                    .err()
+                    .ok_or("expected failure")?
+                    .code,
+                "not_implemented"
+            );
+        }
+        assert!(!fixture.0.join("frameworks").exists());
+        Ok(())
+    }
+    #[test]
+    fn settings_tier_resolution_and_write_scope() -> Result<(), Box<dyn std::error::Error>> {
+        let fixture = Fixture::new()?;
+        let home = &fixture.0;
+        std::fs::create_dir_all(home.join("frameworks/sample"))?;
+        std::fs::write(home.join("frameworks/sample/framework.json"),json!({"api":1,"name":"sample","summary":"Synthetic framework","version":"1.0.0","requires_core":">=1.0,<2","settings":{"limit":{"type":"int","default":2}},"roles":{"work":{"kind":"lane","runtime":"fixture","permissions":{"allow":{"write_dirs":["/outside"]}}}},"tiers":{"default":"normal","order":["normal"],"levels":{"normal":{"effort":{"fixture":"low"}}}}}).to_string())?;
+        std::fs::write(home.join("config.json"),json!({"version":1,"self":"fixture","hosts":{"fixture":{}},"framework":"sample","framework_settings":{"limit":3},"models":{"fixture":{"default":{"model":"synthetic-model"}}},"tiers":{"normal":{"fixture":{"effort":"medium"}}}}).to_string())?;
+        assert_eq!(
+            fixture
+                .read(CommandId::FrameworkSettings, json!({"key":"limit"}))
+                .map_err(io_error)?,
+            json!({"key":"framework_settings.limit","value":3,"source":"config"})
+        );
+        let tiers = fixture
+            .read(CommandId::TiersLs, json!({}))
+            .map_err(io_error)?;
+        assert_eq!(tiers["tiers"][0]["effort"]["fixture"], "medium");
+        assert_eq!(tiers["tiers"][0]["model"]["fixture"], "synthetic-model");
+        let report = fixture
+            .read(CommandId::FrameworkValidate, json!({}))
+            .err()
+            .ok_or("expected scope failure")?;
+        assert!(
+            report.details["checks"]
+                .as_array()
+                .ok_or("checks")?
+                .iter()
+                .any(|row| row["id"] == "framework.write_dirs.work" && row["level"] == "fail")
+        );
+        Ok(())
+    }
+}

@@ -1,5 +1,6 @@
 mod config;
 mod framework;
+mod framework_cmds;
 mod observations;
 mod runtime_cmds;
 mod units;
@@ -880,6 +881,24 @@ async fn dispatch(
         CommandId::ConfigSet | CommandId::ConfigUnset | CommandId::ConfigPush
     ) {
         return config::dispatch(service, caller, invocation, key).await;
+    }
+    if matches!(
+        invocation.command,
+        CommandId::TiersLs
+            | CommandId::RoleLs
+            | CommandId::FrameworkLs
+            | CommandId::FrameworkShow
+            | CommandId::FrameworkDescribe
+            | CommandId::FrameworkUse
+            | CommandId::FrameworkNew
+            | CommandId::FrameworkEject
+            | CommandId::FrameworkDiff
+            | CommandId::FrameworkValidate
+            | CommandId::FrameworkSettings
+    ) {
+        return framework_cmds::dispatch(service, invocation)
+            .await
+            .map(|data| (data, None));
     }
     let result = match invocation.command {
         CommandId::ConfigGet | CommandId::ConfigValidate | CommandId::HostLs => {
