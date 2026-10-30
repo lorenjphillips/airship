@@ -514,6 +514,7 @@ pub fn run(
     }
     let runtime = runtime()?;
     match invocation.command {
+        CommandId::Upload => service::session_cmds::controller_upload(config, &invocation),
         CommandId::ServiceRun => runtime.block_on(service::run(
             home,
             config,

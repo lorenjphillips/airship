@@ -155,6 +155,50 @@ impl Client {
 }
 
 #[derive(Clone)]
+pub struct AdoptedPane {
+    server: ForeignServer,
+    pane: String,
+    unit: String,
+    launch: String,
+    identity: ProcessIdentity,
+}
+impl AdoptedPane {
+    pub fn release(&self) -> Result<()> {
+        let Some(row) = self
+            .server
+            .panes()?
+            .into_iter()
+            .find(|row| row.id == self.pane)
+        else {
+            return Ok(());
+        };
+        if row.unit != self.unit
+            || row.launch != self.launch
+            || row.pid != self.identity.pid
+            || NativeProcessInspector.inspect(row.pid)?.identity != self.identity
+        {
+            return Err(Error::IdentityChanged);
+        }
+        for key in [
+            "@airship_unit",
+            "@airship_launch",
+            "@airship_host",
+            "@airship_origin",
+        ] {
+            self.server.0.invoke(vec![
+                "set-option".into(),
+                "-p".into(),
+                "-u".into(),
+                "-t".into(),
+                self.pane.clone(),
+                key.into(),
+            ])?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone)]
 pub struct ForeignServer(Client);
 impl ForeignServer {
     pub fn socket(&self) -> &Socket {
@@ -186,30 +230,33 @@ impl ForeignServer {
         .map_err(|_| Error::Invalid("tmux worker failed"))?
     }
 
-    pub fn release_tags(&self, pane: &str, unit: &str, launch: &str) -> Result<()> {
+    pub fn adopted_pane(
+        &self,
+        pane: &str,
+        unit: &str,
+        launch: &str,
+        identity: ProcessIdentity,
+    ) -> Result<AdoptedPane> {
         pane_id(pane)?;
-        let Some(row) = self.panes()?.into_iter().find(|row| row.id == pane) else {
-            return Ok(());
-        };
-        if row.unit != unit || row.launch != launch {
+        let row = self
+            .panes()?
+            .into_iter()
+            .find(|row| row.id == pane)
+            .ok_or(Error::IdentityChanged)?;
+        if row.unit != unit
+            || row.launch != launch
+            || row.pid != identity.pid
+            || NativeProcessInspector.inspect(identity.pid)?.identity != identity
+        {
             return Err(Error::IdentityChanged);
         }
-        for key in [
-            "@airship_unit",
-            "@airship_launch",
-            "@airship_host",
-            "@airship_origin",
-        ] {
-            self.0.invoke(vec![
-                "set-option".into(),
-                "-p".into(),
-                "-u".into(),
-                "-t".into(),
-                pane.into(),
-                key.into(),
-            ])?;
-        }
-        Ok(())
+        Ok(AdoptedPane {
+            server: self.clone(),
+            pane: pane.into(),
+            unit: unit.into(),
+            launch: launch.into(),
+            identity,
+        })
     }
     pub fn panes(&self) -> Result<Vec<Pane>> {
         let mut panes = self.pane_snapshot()?;
