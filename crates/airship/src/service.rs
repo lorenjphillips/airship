@@ -5,7 +5,7 @@ mod delivery;
 pub(crate) mod doctor;
 mod framework;
 mod framework_cmds;
-mod host_cmds;
+pub(crate) mod host_cmds;
 pub(crate) mod install;
 mod moves;
 mod observations;
@@ -894,17 +894,23 @@ async fn finish(
             }
             (
                 if command == "doctor" {
-                    airship_engine::doctor::Report::envelope(&service.host, data)
+                    doctor::envelope(&service.host, data)
                 } else {
                     Envelope::success(command, &service.host, data)
                 },
                 receipt.map(|receipt| receipt.operation),
             )
         }
-        Err(failure) => (
-            delivery::failure_envelope(command, &service.host, failure),
-            None,
-        ),
+        Err(failure) => {
+            let retained = (command == "host approve")
+                .then(|| failure.details.get("data").cloned())
+                .flatten();
+            let mut envelope = delivery::failure_envelope(command, &service.host, failure);
+            if let Some(data) = retained {
+                envelope.data = data;
+            }
+            (envelope, None)
+        }
     };
     sink.send(Message::Reply {
         id,
@@ -1131,6 +1137,9 @@ async fn dispatch_secret(
             | CommandId::HostAdd
             | CommandId::HostSet
             | CommandId::HostRm
+            | CommandId::HostPropose
+            | CommandId::HostApprove
+            | CommandId::HostDeploy
             | CommandId::ConfigSet
             | CommandId::ConfigUnset
             | CommandId::ConfigPush
@@ -1172,11 +1181,13 @@ async fn dispatch_secret(
             | CommandId::QueueReorder
             | CommandId::DecisionsResolve
             | CommandId::Interrupt
-    ) || (invocation.command == CommandId::FrameworkSettings
-        && invocation
-            .arguments
-            .get("value")
-            .is_some_and(|value| !value.is_null()))
+    ) || (invocation.command == CommandId::Doctor
+        && (flag(invocation, "repair") || flag(invocation, "canary")))
+        || (invocation.command == CommandId::FrameworkSettings
+            && invocation
+                .arguments
+                .get("value")
+                .is_some_and(|value| !value.is_null()))
         || (invocation.command == CommandId::Dialog
             && invocation
                 .arguments
@@ -1491,6 +1502,7 @@ async fn dispatch_secret(
                 .at_policy(policy_revision);
             let key = key.ok_or_else(|| error("invalid_value", "mutation requires request key"))?;
             let input = DecisionInput {
+                action: None,
                 asker,
                 question: text(invocation, "question").into(),
                 recommendation: text(invocation, "rec").into(),

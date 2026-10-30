@@ -423,6 +423,7 @@ fn decision(value: &Value, units: &BTreeMap<String, String>) -> Result<Decision>
         *unit = units.get(unit).cloned().ok_or(Error::MigrationRequired)?;
     }
     let input = DecisionInput {
+        action: None,
         asker,
         question: fields.required("question")?,
         recommendation: fields.required("recommendation")?,

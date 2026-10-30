@@ -38,10 +38,15 @@ pub struct DecisionInput {
     pub recommendation: String,
     pub options: Vec<String>,
     pub context: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<serde_json::Value>,
 }
 
 impl DecisionInput {
     pub(crate) fn validate(&self) -> Result<()> {
+        if let Some(action) = &self.action {
+            crate::doctor::proposals::validate(action)?;
+        }
         for (field, text, limit) in [
             ("question", &self.question, 200),
             ("recommendation", &self.recommendation, 600),

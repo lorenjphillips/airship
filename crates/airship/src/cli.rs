@@ -413,6 +413,53 @@ fn execute_at(
                 invocation(spec, &matches),
             );
         }
+        if spec.id == CommandId::HostSetupPrompt {
+            config = Config::load(home).ok();
+            let request = invocation(spec, &matches);
+            return crate::service::host_cmds::setup_prompt(
+                config
+                    .as_ref()
+                    .map_or("local", |config| config.host.as_str()),
+                request
+                    .arguments
+                    .get("target")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default(),
+                request
+                    .arguments
+                    .get("runtime")
+                    .and_then(Value::as_str)
+                    .unwrap_or("claude"),
+            );
+        }
+        if spec.id == CommandId::Doctor {
+            let loaded = Config::load(home).unwrap_or_else(|_| Config {
+                host: "local".into(),
+                hosts: vec!["local".into()],
+                framework: "none".into(),
+                warnings: Vec::new(),
+            });
+            let request = invocation(spec, &matches);
+            let local = request
+                .options
+                .get("host")
+                .and_then(Value::as_str)
+                .is_none_or(|host| host == loaded.host);
+            let response = crate::client::execute(home, &loaded, request.clone());
+            let response = if local
+                && response
+                    .error
+                    .as_ref()
+                    .is_some_and(|error| error.code == "service_unavailable")
+            {
+                crate::service::doctor::offline(home, &loaded.host, &request)?
+            } else {
+                response
+            };
+            config = Some(loaded);
+            service_envelope = Some(response.clone());
+            return Ok(response.data);
+        }
         let mut loaded = Config::load(home)?;
         if let Some(name) = framework_override.filter(|s| !s.is_empty()) {
             loaded.framework = name.into();
@@ -729,6 +776,9 @@ pub fn render(envelope: &Envelope, json_mode: bool, raw_schema: bool) -> String 
     if json_mode {
         return serde_json::to_string(envelope)
             .unwrap_or_else(|e| format!("serialization failed: {e}"));
+    }
+    if envelope.ok && envelope.command == "host setup-prompt" {
+        return envelope.data["prompt"].as_str().unwrap_or_default().into();
     }
     if let Some(error) = &envelope.error {
         return format!(

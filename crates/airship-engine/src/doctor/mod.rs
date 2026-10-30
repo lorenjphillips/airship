@@ -1,8 +1,9 @@
 pub mod power;
 pub mod probe;
+pub mod proposals;
 pub mod ssh;
 
-use airship_protocol::public::{Envelope, ErrorRecord};
+use airship_protocol::public::ErrorRecord;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -84,28 +85,26 @@ impl Report {
         }
     }
 
-    pub fn envelope(host: &str, data: Value) -> Envelope {
-        let mut envelope = Envelope::success("doctor", host, data);
-        if envelope.data["verdict"] == "fail" {
-            let failed: Vec<_> = envelope.data["checks"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|check| check["level"] == "fail")
-                .collect();
-            let mut error = crate::config::document::error(
-                "requirement_missing",
-                format!("doctor found {} problem(s)", failed.len()),
-            );
-            error.details =
-                json!({"failed":failed.iter().map(|check| &check["id"]).collect::<Vec<_>>()});
-            error.hint = failed
-                .iter()
-                .find_map(|check| check["remedy"].as_str().map(String::from));
-            envelope.ok = false;
-            envelope.error = Some(error);
+    pub fn failure(data: &Value) -> Option<ErrorRecord> {
+        if data["verdict"] != "fail" {
+            return None;
         }
-        envelope
+        let failed: Vec<_> = data["checks"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|check| check["level"] == "fail")
+            .collect();
+        let mut error = crate::config::document::error(
+            "requirement_missing",
+            format!("doctor found {} problem(s)", failed.len()),
+        );
+        error.details =
+            json!({"failed":failed.iter().map(|check| &check["id"]).collect::<Vec<_>>()});
+        error.hint = failed
+            .iter()
+            .find_map(|check| check["remedy"].as_str().map(String::from));
+        Some(error)
     }
 
     pub fn value(self) -> Result<Value, ErrorRecord> {
@@ -177,11 +176,10 @@ mod tests {
             false,
         )
         .value()?;
-        let envelope = Report::envelope("box-a", report.clone());
-        assert_eq!(envelope.exit_code(), 6);
-        assert_eq!(envelope.data, report);
+        let failure = Report::failure(&report);
+        assert_eq!(failure.as_ref().map(|e| e.kind.code()), Some(6));
         assert_eq!(
-            envelope.error.as_ref().map(|e| &e.details),
+            failure.as_ref().map(|e| &e.details),
             Some(&json!({"failed":["missing"]}))
         );
         Ok(())

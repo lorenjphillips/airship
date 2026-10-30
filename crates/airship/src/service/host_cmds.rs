@@ -296,11 +296,252 @@ fn append_report(rows: &mut Vec<Check>, route: &str, report: Value) -> Result<()
     Ok(())
 }
 
+async fn propose(
+    service: &Service,
+    caller: &VerifiedCaller,
+    request: &Invocation,
+    key: Option<airship_protocol::ipc::RequestKey>,
+) -> DispatchResult {
+    caller
+        .require_verified()
+        .map_err(|failure| error(failure.code(), failure.to_string()))?;
+    if caller.restrictions().oneshot {
+        return Err(error(
+            "lane_cannot_ask",
+            "oneshot units cannot propose machines",
+        ));
+    }
+    if caller.restrictions().read_only {
+        return Err(error(
+            "operator_only",
+            "read-only callers cannot propose machines",
+        ));
+    }
+    let document = Document::load(&service.home)?;
+    if !document.controller {
+        return Err(error(
+            "not_controller",
+            "machine proposals require the controller",
+        ));
+    }
+    let id = text(request, "id");
+    let alias = text(request, "ssh");
+    let label = text(request, "as_");
+    let asker = match caller.principal() {
+        Principal::External { origin_host, .. } => {
+            if label.is_empty() {
+                return Err(error(
+                    "as_required",
+                    "external machine proposals require --as",
+                ));
+            }
+            Asker::External {
+                label: label.into(),
+                caller_host: origin_host.clone(),
+                via_unit: None,
+            }
+        }
+        Principal::Unit { unit_id, .. } => {
+            let unit = units::snapshot(service)
+                .await?
+                .units
+                .into_iter()
+                .find(|unit| unit.id == *unit_id && unit.closed.is_none())
+                .ok_or_else(|| error("caller_unverified", "unit is unavailable"))?;
+            if unit.spec.oneshot {
+                return Err(error(
+                    "lane_cannot_ask",
+                    "oneshot units cannot propose machines",
+                ));
+            }
+            if unit.spec.capabilities.contains("inbox") {
+                Asker::Unit {
+                    unit: unit_id.clone(),
+                }
+            } else if label.is_empty() {
+                return Err(error(
+                    "as_required",
+                    "machine proposals without an inbox require --as",
+                ));
+            } else {
+                Asker::External {
+                    label: label.into(),
+                    caller_host: service.host.clone(),
+                    via_unit: Some(unit_id.clone()),
+                }
+            }
+        }
+        _ => return Err(error("operator_only", "caller cannot propose machines")),
+    };
+    let mut create = CreateDecision {
+        authorization: Authorization::for_caller(caller, false, Some(label))
+            .map_err(storage_error)?
+            .at_policy(framework::policy(service).await?),
+        generation: service.generation.clone(),
+        key: key
+            .map(|key| RequestKey {
+                random: key.random,
+                issued_at: key.issued_at,
+            })
+            .ok_or_else(|| error("bad_args", "machine proposal requires a request key"))?,
+        expected_policy_revision: framework::policy(service).await?,
+        input: DecisionInput {
+            asker,
+            question: format!("Add {id} (ssh {alias})?"),
+            recommendation: "Add machine".into(),
+            options: vec!["Not now".into()],
+            context: text(request, "note").into(),
+            action: Some(
+                json!({"kind":"host.add","host_id":id,"ssh":alias,"check":{"verdict":"ok","checks":[]}}),
+            ),
+        },
+    };
+    service
+        .writer
+        .submit(DbRequest::ValidateDecision(create.clone()))
+        .await
+        .map_err(storage_error)?;
+    if config_host(service, id)? {
+        return Err(error("already_exists", "host is already in the inventory"));
+    }
+    let report = preflight(service, alias).await?;
+    create.input.action = Some(json!({"kind":"host.add","host_id":id,"ssh":alias,"check":report}));
+    if flag(request, "dry_run") {
+        return Ok((
+            json!({"dry_run":true,"validated":true,"check":report,"action":create.input.action}),
+            None,
+        ));
+    }
+    let reply = service
+        .writer
+        .submit(DbRequest::CreateDecision(create))
+        .await
+        .map_err(storage_error)?;
+    let DbReply::Committed(receipt) = reply else {
+        return Err(error("internal", "unexpected proposal writer reply"));
+    };
+    let data = json!({"decision":public_decision(&receipt.result),"check":report,"hint":format!("Only the user may approve; poll airship decisions get {} --wait 60 --json",receipt.result.id)});
+    Ok((
+        data,
+        Some(Receipt {
+            operation: OperationId::try_from(receipt.operation_id)
+                .map_err(|e| error("internal", e.to_string()))?,
+            cursor: cursor(receipt.cursor),
+            shutdown: false,
+            job: None,
+            policy: None,
+            delivery: None,
+        }),
+    ))
+}
+
+async fn approve(
+    service: &Service,
+    caller: &VerifiedCaller,
+    request: &Invocation,
+    key: Option<airship_protocol::ipc::RequestKey>,
+) -> DispatchResult {
+    external(caller)?;
+    if !flag(request, "operator") {
+        return Err(error(
+            "operator_flag_required",
+            "host approve requires --operator",
+        ));
+    }
+    if !Document::load(&service.home)?.controller {
+        return Err(error(
+            "not_controller",
+            "machine approval requires the controller",
+        ));
+    }
+    let id = text(request, "id");
+    let decision = service
+        .status()
+        .await?
+        .decisions
+        .into_iter()
+        .find(|decision| decision.id == id)
+        .ok_or_else(|| error("decision_not_found", "machine proposal was not found"))?;
+    if decision.status == "moving" {
+        return Err(error("decision_moving", "machine proposal is moving"));
+    }
+    if decision.status != "open" {
+        return Err(error(
+            "already_answered",
+            "machine proposal is no longer open",
+        ));
+    }
+    let action = decision
+        .input
+        .action
+        .as_ref()
+        .ok_or_else(|| error("invalid_value", "decision is not a machine proposal"))?;
+    airship_engine::doctor::proposals::validate(action).map_err(storage_error)?;
+    if flag(request, "dry_run") {
+        return Ok((
+            json!({"decision":public_decision(&decision),"dry_run":true}),
+            None,
+        ));
+    }
+    let alias = action["ssh"]
+        .as_str()
+        .ok_or_else(|| error("invalid_value", "proposal has no SSH alias"))?;
+    let (checked, failure) = match preflight(service, alias).await {
+        Ok(report) if report["verdict"] == "fail" => {
+            let mut failure = error(
+                "requirement_missing",
+                "machine prerequisites need attention",
+            );
+            failure.hint = Some(format!("airship host check --ssh {alias} --json"));
+            (Some(report), failure)
+        }
+        Ok(report) => (Some(report), deployment_unavailable()),
+        Err(failure) => (None, failure),
+    };
+    let key = key.ok_or_else(|| error("bad_args", "machine approval requires a request key"))?;
+    let reply = service
+        .writer
+        .submit(DbRequest::HostProposalFailure(
+            airship_engine::doctor::proposals::Failure {
+                authorization: Authorization::for_caller(caller, true, None)
+                    .map_err(storage_error)?
+                    .at_policy(framework::policy(service).await?),
+                generation: service.generation.clone(),
+                key: RequestKey {
+                    random: key.random,
+                    issued_at: key.issued_at,
+                },
+                decision: id.into(),
+                revision: decision.revision,
+                failure: failure.clone(),
+                check: checked,
+            },
+        ))
+        .await
+        .map_err(storage_error)?;
+    let DbReply::ConfigControlled(data) = reply else {
+        return Err(error("internal", "unexpected proposal outcome reply"));
+    };
+    let mut failure = failure;
+    failure.details["data"] = data;
+    Err(failure)
+}
+
+fn deployment_unavailable() -> ErrorRecord {
+    let mut failure = ErrorRecord::not_implemented(
+        "checksummed native artifact selection and initial authenticated host enrollment",
+    );
+    failure.hint = Some(
+        "native deployment requires the artifact resolver and bootstrap enrollment contract".into(),
+    );
+    failure
+}
+
 pub(super) async fn dispatch(
     service: &Service,
     caller: &mut VerifiedCaller,
     request: &Invocation,
-    _key: Option<airship_protocol::ipc::RequestKey>,
+    key: Option<airship_protocol::ipc::RequestKey>,
 ) -> DispatchResult {
     match request.command {
         CommandId::HostSetupPrompt => Ok((
@@ -325,19 +566,21 @@ pub(super) async fn dispatch(
             }
             Ok((json!({"hosts":rows}), None))
         }
-        CommandId::HostPropose | CommandId::HostApprove | CommandId::HostDeploy => {
+        CommandId::HostPropose => propose(service, caller, request, key).await,
+        CommandId::HostApprove => approve(service, caller, request, key).await,
+        CommandId::HostDeploy => {
+            external(caller)?;
             if !Document::load(&service.home)?.controller {
                 return Err(error(
                     "not_controller",
-                    "machine enrollment requires the controller",
+                    "machine deployment requires the controller",
                 ));
             }
-            if request.command != CommandId::HostPropose {
-                external(caller)?;
+            let id = text(request, "id");
+            if id != "all" && !config_host(service, id)? {
+                return Err(error("host_not_found", "host is absent from inventory"));
             }
-            Err(ErrorRecord::not_implemented(
-                "durable typed machine proposal and native artifact enrollment",
-            ))
+            Err(deployment_unavailable())
         }
         _ => Err(error("bad_args", "unknown host health command")),
     }
@@ -378,7 +621,7 @@ mod tests {
         assert_eq!(rows[0].level, Level::Pass);
         assert_eq!(rows[1].id, "mesh.box-a.box-b.clock.lag");
         assert_eq!(rows[1].remedy.as_deref(), Some("sync the clock"));
-        let envelope = Report::envelope(
+        let envelope = super::super::doctor::envelope(
             "box-b",
             Report::new(
                 vec![Check::new("storage", Level::Fail, "Storage failed")],

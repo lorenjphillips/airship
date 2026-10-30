@@ -78,6 +78,7 @@ fn request(generation: &str, now: u64) -> Result<CreateDecision> {
         key: RequestKey::generate(now)?,
         expected_policy_revision: 0,
         input: DecisionInput {
+            action: None,
             asker: Asker::External {
                 label: "sample".into(),
                 caller_host: "host-test".into(),
@@ -1807,5 +1808,88 @@ fn launch_roots_read_only_preserves_old_schema_and_clock() -> TestResult {
             Ok((unsigned(row, 0)?, unsigned(row, 1)?))
         })?;
     assert_eq!(meta, (1, 1));
+    Ok(())
+}
+
+#[test]
+fn machine_proposal_action_is_atomic_idempotent_and_survives_restart() -> TestResult {
+    let fixture = Fixture::new()?;
+    let writer = fixture.writer()?;
+    let generation = status(&writer)?.cursor.generation;
+    let mut create = request(&generation, fixture.clock.now())?;
+    create.input.action = Some(
+        serde_json::json!({"kind":"host.add","host_id":"box-b","ssh":"box-b","check":{"verdict":"fail","checks":[{"id":"tmux","area":"host","level":"fail","title":"tmux is missing","detail":"","remedy":"install tmux"}]}}),
+    );
+    let first = committed(&writer, create.clone())?;
+    let second = committed(&writer, create.clone())?;
+    assert_eq!(first.operation_id, second.operation_id);
+    assert_eq!(first.result.input.action, create.input.action);
+    let after = status(&writer)?;
+    assert_eq!(after.decisions.len(), 1);
+    assert_eq!(after.decisions[0].input.action, create.input.action);
+    drop(writer);
+    let restarted = fixture.writer()?;
+    assert_eq!(
+        status(&restarted)?.decisions[0].input.action,
+        create.input.action
+    );
+    Ok(())
+}
+
+#[test]
+fn approval_failure_remains_open_audited_and_bound_to_operator_generation() -> TestResult {
+    let fixture = Fixture::new()?;
+    let writer = fixture.writer()?;
+    let generation = status(&writer)?.cursor.generation;
+    let mut create = request(&generation, fixture.clock.now())?;
+    create.input.action = Some(
+        serde_json::json!({"kind":"host.add","host_id":"box-b","ssh":"box-b","check":{"verdict":"ok","checks":[]}}),
+    );
+    let receipt = committed(&writer, create)?;
+    let key = RequestKey::generate(fixture.clock.now())?;
+    let mut operator = authorization();
+    operator.inspect = InspectionScope::Operator;
+    let failure = || crate::doctor::proposals::Failure {
+        authorization: operator.clone(),
+        generation: generation.clone(),
+        key: key.clone(),
+        decision: receipt.result.id.clone(),
+        revision: receipt.result.revision,
+        failure: crate::config::document::error(
+            "requirement_missing",
+            "prerequisites need attention",
+        ),
+        check: Some(serde_json::json!({"verdict":"fail","checks":[]})),
+    };
+    let denied = crate::doctor::proposals::Failure {
+        authorization: authorization(),
+        ..failure()
+    };
+    assert!(matches!(
+        run(writer.submit(DbRequest::HostProposalFailure(denied)))?,
+        Err(Error::Refused)
+    ));
+    let wrong = crate::doctor::proposals::Failure {
+        generation: "wrong-generation".into(),
+        ..failure()
+    };
+    assert!(matches!(
+        run(writer.submit(DbRequest::HostProposalFailure(wrong)))?,
+        Err(Error::IdempotencyConflict(_))
+    ));
+    run(writer.submit(DbRequest::HostProposalFailure(failure())))??;
+    let first = status(&writer)?;
+    assert_eq!(first.decisions[0].status, "open");
+    assert_eq!(first.decisions[0].revision, 2);
+    assert_eq!(
+        first.decisions[0]
+            .input
+            .action
+            .as_ref()
+            .map(|a| &a["error"]["code"]),
+        Some(&serde_json::json!("requirement_missing"))
+    );
+    run(writer.submit(DbRequest::HostProposalFailure(failure())))??;
+    assert_eq!(status(&writer)?.cursor, first.cursor);
     Ok(())
 }

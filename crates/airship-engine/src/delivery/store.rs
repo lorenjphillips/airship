@@ -303,6 +303,9 @@ fn mutation(db: &mut Connection, mutation: Mutation, now: u64) -> Result<Reply> 
             {
                 return Err(Error::InvalidRequest("answer selection"));
             }
+            if saved.input.action.is_some() && (*accept || choose.is_some()) {
+                return Err(code("operator_only"));
+            }
             let answer = if let Some(text) = text {
                 text.clone()
             } else if *accept {
@@ -346,6 +349,10 @@ fn mutation(db: &mut Connection, mutation: Mutation, now: u64) -> Result<Reply> 
                 if (!ids.is_empty() && !ids.contains(&saved.id))
                     || asker.as_ref().is_some_and(|asker| asker != key)
                 {
+                    continue;
+                }
+                if saved.input.action.is_some() {
+                    skipped.push(json!({"id":saved.id,"reason":"typed action requires its approval command"}));
                     continue;
                 }
                 if saved.status != "open" {
@@ -1665,6 +1672,44 @@ mod tests {
         assert_eq!(value["resolved_at"], 1000);
         assert_eq!(value["delivered"], false);
         assert_eq!(value["delivery_pending"], false);
+        Ok(())
+    }
+
+    #[test]
+    fn typed_proposals_cannot_be_accepted_by_generic_answers() -> Result<()> {
+        let mut db = database()?;
+        insert_decision(&db, "proposal")?;
+        db.execute("INSERT INTO decision_actions VALUES('proposal',?1)",[json!({"kind":"host.add","host_id":"box-b","ssh":"box-b","check":{"verdict":"ok","checks":[]}}).to_string()])?;
+        assert!(matches!(
+            answer(&mut db, "proposal"),
+            Err(Error::DeliveryCode("operator_only"))
+        ));
+        let batch = mutate(
+            &mut db,
+            Action::AnswerBatch {
+                ids: vec!["proposal".into()],
+                asker: None,
+            },
+            false,
+        )?;
+        assert!(
+            matches!(batch,Reply::Accepted{ref result,..} if result["answered"].as_array().is_some_and(Vec::is_empty))
+        );
+        assert_eq!(decision(&db, "proposal")?.status, "open");
+        mutate(
+            &mut db,
+            Action::Answer {
+                id: "proposal".into(),
+                text: Some("Not now".into()),
+                accept: false,
+                choose: None,
+            },
+            false,
+        )?;
+        assert_eq!(
+            decision(&db, "proposal")?.answer.as_deref(),
+            Some("Not now")
+        );
         Ok(())
     }
 }

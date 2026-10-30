@@ -339,20 +339,110 @@ pub(super) async fn dispatch(
     if flag(invocation, "live") && !flag(invocation, "canary") {
         return Err(error("bad_args", "--live requires --canary"));
     }
-    if flag(invocation, "repair") {
+    let mut repaired = if flag(invocation, "repair") {
         external(caller)?;
-        return Err(ErrorRecord::not_implemented(
-            "audited recovery of missing unit state from verified terminal evidence",
-        ));
-    }
+        repair(service).await?
+    } else {
+        Vec::new()
+    };
     if flag(invocation, "canary") {
         return Err(ErrorRecord::not_implemented(
             "durable canary lifecycle and owned teardown",
         ));
     }
     let mut rows = local(service).await?;
+    rows.append(&mut repaired);
     if flag(invocation, "mesh") {
         rows.extend(super::host_cmds::mesh(service, caller).await?);
     }
     Ok((Report::new(rows, flag(invocation, "strict")).value()?, None))
+}
+
+async fn repair(service: &Service) -> Result<Vec<Check>, ErrorRecord> {
+    let context = service
+        .units
+        .as_ref()
+        .ok_or_else(|| error("not_ready", "verified terminal context is unavailable"))?;
+    let _guard = context.gate.lock().await;
+    let snapshot = units::snapshot(service).await?;
+    let launcher = context.launcher.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut rows=Vec::new();
+        let mut recovered=0;
+        for unit in snapshot.units.iter().filter(|unit|unit.closed.is_none() && unit.phase == "launch_unknown") {
+            if airship_engine::units::move_hooks::reconciliation_held(&launcher.writer,&unit.id).map_err(storage_error)? { continue; }
+            let Some(launch)=snapshot.launches.iter().find(|launch|launch.id==unit.launch_id && launch.phase=="released" && launch.root.is_some()) else { continue; };
+            match launcher.receipt(unit,launch,false) {
+                Ok(())=>recovered+=1,
+                Err(_) => rows.push(Check::new("state.repair",Level::Warn,"Stored launch evidence could not be reconciled").detail(unit.name.clone()).remedy("inspect the unit and its launch evidence before retrying")),
+            }
+        }
+        let panes=launcher.server.read().panes().map_err(|_|error("not_ready","managed terminal inventory could not be read"))?;
+        for pane in panes.iter().filter(|pane| !pane.unit.is_empty() && !snapshot.units.iter().any(|unit|unit.name==pane.unit && unit.closed.is_none())) {
+            rows.push(Check::new("state.orphan",Level::Fail,"Terminal tags have no corresponding verified unit record").detail(pane.unit.clone()).remedy("restore the verified unit and launch records from a backup; terminal tags alone cannot establish launch identity"));
+        }
+        rows.push(Check::new("state.repair",Level::Pass,format!("Recovered {recovered} verified unit projections")).detail("Each recovered projection uses the stored launch identity and records a unit state event"));
+        Ok(rows)
+    }).await.map_err(|_|error("internal","repair worker failed"))?
+}
+
+pub(crate) fn envelope(host: &str, data: Value) -> Envelope {
+    let failure = Report::failure(&data);
+    let mut envelope = Envelope::success("doctor", host, data);
+    if let Some(failure) = failure {
+        envelope.ok = false;
+        envelope.error = Some(failure);
+    }
+    envelope
+}
+
+pub(crate) fn offline(
+    home: &Path,
+    host: &str,
+    invocation: &Invocation,
+) -> Result<Envelope, ErrorRecord> {
+    if ["repair", "canary", "mesh"]
+        .into_iter()
+        .any(|name| flag(invocation, name))
+    {
+        return Err(error(
+            "service_unavailable",
+            "this diagnostic mode requires an explicitly running host service",
+        ));
+    }
+    if flag(invocation, "live") {
+        return Err(error("bad_args", "--live requires --canary"));
+    }
+    let own = NativeProcessInspector
+        .inspect(std::process::id())
+        .map_err(|_| {
+            error(
+                "caller_unverified",
+                "current process identity is unavailable",
+            )
+        })?;
+    let mut rows = local_files(home, host, own.identity.uid, &NativeRunner);
+    rows.push(
+        Check::new("service", Level::Fail, "Host service is unavailable")
+            .remedy("start the configured host service, or explicitly run airship service run"),
+    );
+    rows.push(Check::new(
+        "storage.schema",
+        Level::Info,
+        "Storage schema could not be checked by the host service",
+    ));
+    rows.push(Check::new(
+        "storage.generation",
+        Level::Info,
+        "Storage generation could not be checked by the host service",
+    ));
+    rows.push(Check::new(
+        "clock.lag",
+        Level::Info,
+        "Persisted clock lag could not be checked by the host service",
+    ));
+    Ok(envelope(
+        host,
+        Report::new(rows, flag(invocation, "strict")).value()?,
+    ))
 }
