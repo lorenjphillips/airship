@@ -124,7 +124,7 @@ pub fn stage(
     launcher: &Launcher,
     unit: &Unit,
     step: &Step,
-    plan: LaunchPlan,
+    mut plan: LaunchPlan,
 ) -> storage::Result<Step> {
     if step
         .execution
@@ -137,12 +137,27 @@ pub fn stage(
         || step.launch_id != unit.launch_id
         || step.phase != "running"
         || plan.argv.is_empty()
-        || !plan.secret_env.is_empty()
     {
         return Err(storage::Error::Refused);
     }
     launcher.paths.validate()?;
     let id = super::new_launch_id()?;
+    if let Some(binding) = crate::runtimes::providers::wrap_launch(&mut plan, Some(&step.key))? {
+        match launcher
+            .writer
+            .submit_blocking(storage::DbRequest::Providers(
+                crate::runtimes::providers::Request::RecordLaunch {
+                    unit: unit.id.clone(),
+                    launch: unit.launch_id.clone(),
+                    step: Some(step.key.clone()),
+                    execution: id.clone(),
+                    binding,
+                },
+            ))? {
+            storage::DbReply::Providers(Ok(crate::runtimes::providers::Reply::Saved)) => (),
+            _ => return Err(storage::Error::Refused),
+        }
+    }
     let base = launcher
         .paths
         .home()

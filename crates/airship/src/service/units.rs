@@ -251,12 +251,6 @@ fn resolve(
     invocation: &Invocation,
     authority: ResolverAuthority,
 ) -> Result<(Spec, Option<String>), ErrorRecord> {
-    if option(invocation, "provider").is_some() {
-        return Err(error(
-            "provider_unsupported",
-            "Configured providers are not supported by this service.",
-        ));
-    }
     for unsupported in ["worktree", "allow_shared_worktree"] {
         if flag(invocation, unsupported) {
             return Err(error(
@@ -520,6 +514,57 @@ fn resolve(
             "effort":tier.effort.get(&runtime).or_else(||tier.effort.get("*"))
         }})
     });
+    let provider_id = airship_engine::runtimes::providers::resolve_id(
+        &raw,
+        host,
+        &runtime,
+        kind,
+        tier.as_deref(),
+        option(invocation, "provider").as_deref(),
+        role.and_then(|role| role.fields.get("provider"))
+            .and_then(Value::as_str),
+    );
+    let provider = if let Some(id) = provider_id {
+        let adapter = runtimes
+            .get(&runtime)
+            .ok_or_else(|| error("provider_unsupported", "runtime has no provider adapter"))?
+            .read_adapter();
+        if !airship_engine::runtimes::providers::supports(adapter) {
+            return Err(error(
+                "provider_unsupported",
+                "runtime does not support custom providers",
+            ));
+        }
+        let config = airship_engine::config::document::Document::load(home)?.resolved(
+            Some(host),
+            "",
+            home,
+        )?;
+        let provider = airship_engine::runtimes::providers::configured(&config)?
+            .remove(&id)
+            .ok_or_else(|| error("provider_not_found", "provider metadata is not configured"))?;
+        if provider.wire_api != "responses" {
+            return Err(error(
+                "provider_unsupported",
+                "runtime requires a Responses API provider",
+            ));
+        }
+        Some(
+            serde_json::to_value(provider)
+                .map_err(|_| error("internal", "provider serialization failed"))?,
+        )
+    } else {
+        None
+    };
+    let mut model_config = raw.clone();
+    if provider.is_some() {
+        if let Some(models) = model_config["models"][&runtime].as_object_mut() {
+            models.remove("windows");
+        }
+        if let Some(models) = model_config["hosts"][host]["models"][&runtime].as_object_mut() {
+            models.remove("windows");
+        }
+    }
     let overrides = airship_engine::config::models::Overrides {
         model: option(invocation, "model"),
         effort: option(invocation, "effort"),
@@ -534,7 +579,7 @@ fn resolve(
             .transpose()?,
     };
     let resolution = airship_engine::config::models::Request {
-        config: &raw,
+        config: &model_config,
         host,
         runtime: &runtime,
         role: kind,
@@ -744,7 +789,7 @@ fn resolve(
                 unit_dir: String::new(),
                 mode: "tui".into(),
                 model,
-                provider: None,
+                provider,
                 effort,
                 permission: permissions,
                 allow: Vec::new(),
@@ -1284,21 +1329,8 @@ pub(super) async fn execute_job(service: &Service, operation: &str) -> Result<Va
                 .into_iter()
                 .find(|launch| launch.id == unit.launch_id)
                 .ok_or_else(|| error("internal", "launch missing"))?;
-            let prepared = Prepared {
-                argv: vec![
-                    "/bin/bash".into(),
-                    context
-                        .launcher
-                        .paths
-                        .home()
-                        .join("units")
-                        .join(&unit.name)
-                        .join(&unit.launch_id)
-                        .join("launch.sh")
-                        .display()
-                        .to_string(),
-                ],
-            };
+            let prepared = Prepared::restore(&context.launcher.paths, &unit.name, &unit.launch_id)
+                .map_err(unit_error)?;
             let launcher = context.launcher.clone();
             let saved = unit.clone();
             tokio::task::spawn_blocking(move || launcher.spawn(&saved, &stored, prepared))

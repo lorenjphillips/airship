@@ -97,6 +97,10 @@ pub async fn providers(
     secret_input: Option<airship_protocol::ipc::SecretInput>,
 ) -> DispatchResult {
     use airship_engine::{runtimes::providers, secrets};
+    if invocation.command == CommandId::InternalProviderExec {
+        provider_execution_identity(service, caller)?;
+        return Ok((json!({"accepted":true}), None));
+    }
     let document = document::Document::load(&service.home)?;
     let config = document.resolved(Some(&service.host), "", &service.home)?;
     let records = providers::configured(&config)?;
@@ -541,14 +545,7 @@ fn model_edits(
         if !provider.is_empty() && !airship_engine::secrets::valid_id(provider) {
             return Err(error("invalid_value", "invalid provider id"));
         }
-        edits.push(edit(
-            format!("{prefix}.provider"),
-            Some(if provider.is_empty() {
-                Value::Null
-            } else {
-                json!(provider)
-            }),
-        ));
+        edits.push(edit(format!("{prefix}.provider"), Some(json!(provider))));
     }
     Ok(edits)
 }
@@ -1548,4 +1545,95 @@ async fn cached_roster(service: &Service, runtime: &str) -> Result<Roster, Error
     Ok(value
         .and_then(|value| serde_json::from_value(value).ok())
         .unwrap_or_default())
+}
+
+fn provider_execution_identity(
+    service: &Service,
+    caller: &VerifiedCaller,
+) -> Result<
+    (
+        String,
+        String,
+        airship_engine::host::process::ProcessIdentity,
+    ),
+    ErrorRecord,
+> {
+    if caller.restrictions().read_only {
+        return Err(error(
+            "operator_only",
+            "read-only callers cannot execute a provider launch",
+        ));
+    }
+    let Principal::Unit {
+        unit_id,
+        launch_id,
+        origin_host,
+        ..
+    } = caller.principal()
+    else {
+        return Err(error(
+            "not_managed",
+            "provider executor requires a saved managed launch",
+        ));
+    };
+    if origin_host != &service.host {
+        return Err(error(
+            "not_managed",
+            "provider executor requires local launch identity",
+        ));
+    }
+    let evidence = caller
+        .evidence()
+        .map_err(|failure| error(failure.code(), failure.to_string()))?;
+    let peer = evidence
+        .ancestry
+        .first()
+        .filter(|process| Some(process.identity.pid) == evidence.peer.pid)
+        .map(|process| process.identity.clone())
+        .ok_or_else(|| error("caller_unverified", "provider execution peer is unverified"))?;
+    Ok((unit_id.clone(), launch_id.clone(), peer))
+}
+pub(super) async fn provider_execution(
+    service: &Service,
+    caller: &VerifiedCaller,
+    invocation: &Invocation,
+) -> Result<airship_engine::runtimes::providers::ExecutionPermit, ErrorRecord> {
+    let (unit, launch, peer) = provider_execution_identity(service, caller)?;
+    let argv = invocation
+        .arguments
+        .get("argv")
+        .and_then(Value::as_array)
+        .ok_or_else(|| error("bad_args", "provider execution requires saved runtime argv"))?
+        .iter()
+        .map(|value| {
+            value
+                .as_str()
+                .map(String::from)
+                .ok_or_else(|| error("bad_args", "invalid runtime argv"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let authorization = Authorization::for_caller(caller, false, None)
+        .map_err(storage_error)?
+        .at_policy(framework::policy(service).await?);
+    match provider_request(
+        service,
+        airship_engine::runtimes::providers::Request::Execution {
+            authorization,
+            unit,
+            launch,
+            step: invocation
+                .arguments
+                .get("key")
+                .and_then(Value::as_str)
+                .map(String::from),
+            peer,
+            provider: text(invocation, "id").into(),
+            argv,
+        },
+    )
+    .await?
+    {
+        airship_engine::runtimes::providers::Reply::Execution(permit) => Ok(permit),
+        _ => Err(error("internal", "unexpected provider execution permit")),
+    }
 }

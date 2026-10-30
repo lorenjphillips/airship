@@ -58,8 +58,45 @@ fn durable(path: &Path, text: &[u8]) -> storage::Result<()> {
 
 pub struct Prepared {
     pub argv: Vec<String>,
+    pub provider: Option<crate::runtimes::providers::Binding>,
 }
 impl Prepared {
+    pub fn restore(paths: &Paths, name: &str, launch: &str) -> storage::Result<Self> {
+        paths.validate()?;
+        if !valid_name(name)
+            || launch.len() != 32
+            || !launch.bytes().all(|byte| byte.is_ascii_hexdigit())
+        {
+            return Err(storage::Error::InvalidRequest("launch"));
+        }
+        let root = paths.home().join("units").join(name).join(launch);
+        for path in [
+            paths.home().join("units"),
+            paths.home().join("units").join(name),
+            root.clone(),
+        ] {
+            let metadata = fs::symlink_metadata(path)?;
+            if !metadata.is_dir()
+                || metadata.file_type().is_symlink()
+                || metadata.mode() & 0o077 != 0
+            {
+                return Err(storage::Error::InvalidRequest("launch_directory"));
+            }
+        }
+        let provider =
+            match crate::runtimes::roster::read_native_file(&root.join("provider-launch.json")) {
+                Ok(bytes) => Some(serde_json::from_slice(&bytes)?),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                Err(error) => return Err(error.into()),
+            };
+        Ok(Self {
+            argv: vec![
+                "/bin/bash".into(),
+                root.join("launch.sh").display().to_string(),
+            ],
+            provider,
+        })
+    }
     pub fn validate(
         paths: &Paths,
         name: &str,
@@ -70,6 +107,14 @@ impl Prepared {
     ) -> Result<Option<String>, crate::runtimes::AdapterError> {
         if spec.runner.is_some() {
             return Ok(spec.launch.session_id.clone());
+        }
+        if let Some(provider) = spec
+            .launch
+            .provider
+            .as_ref()
+            .and_then(|provider| provider.as_str().or_else(|| provider["id"].as_str()))
+        {
+            crate::runtimes::providers::ensure_key(paths, provider)?;
         }
         let mut input = spec.launch.clone();
         input.unit_dir = paths
@@ -190,7 +235,14 @@ impl Prepared {
         .map_err(failure)?;
         Self::stage(&root, &spec.cwd, launch, plan)
     }
-    fn stage(root: &Path, cwd: &str, launch: &str, plan: LaunchPlan) -> storage::Result<Self> {
+    fn stage(root: &Path, cwd: &str, launch: &str, mut plan: LaunchPlan) -> storage::Result<Self> {
+        let provider = crate::runtimes::providers::wrap_launch(&mut plan, None)?;
+        if let Some(binding) = &provider {
+            durable(
+                &root.join("provider-launch.json"),
+                &serde_json::to_vec(binding)?,
+            )?;
+        }
         if plan.argv.is_empty()
             || !plan.secret_env.is_empty()
             || plan
@@ -275,6 +327,7 @@ impl Prepared {
         script.push('\n');
         durable(&root.join("launch.sh"), script.as_bytes())?;
         Ok(Self {
+            provider,
             argv: vec![
                 "/bin/bash".into(),
                 root.join("launch.sh").display().to_string(),
@@ -473,6 +526,20 @@ impl Launcher {
         Ok(())
     }
     pub fn spawn(&self, unit: &Unit, launch: &Launch, prepared: Prepared) -> storage::Result<()> {
+        if let Some(binding) = prepared.provider.clone() {
+            match self.writer.submit_blocking(storage::DbRequest::Providers(
+                crate::runtimes::providers::Request::RecordLaunch {
+                    unit: unit.id.clone(),
+                    launch: unit.launch_id.clone(),
+                    step: None,
+                    execution: unit.launch_id.clone(),
+                    binding,
+                },
+            ))? {
+                storage::DbReply::Providers(Ok(crate::runtimes::providers::Reply::Saved)) => (),
+                _ => return Err(storage::Error::Refused),
+            }
+        }
         let record = |identity| {
             let managed = ManagedRoot {
                 process: identity,

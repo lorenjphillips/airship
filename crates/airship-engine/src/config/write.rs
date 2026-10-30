@@ -503,6 +503,18 @@ pub(crate) fn apply(
     now: u64,
 ) -> storage::Result<Result<Value, ErrorRecord>> {
     owner.validate()?;
+    if let Action::Edit(edit) = &request.action
+        && (edit.key == "providers"
+            || edit.key.starts_with("providers.")
+            || edit.key.contains(".providers."))
+        && !matches!(
+            request.authorization.inspect,
+            crate::operations::InspectionScope::Operator
+                | crate::operations::InspectionScope::External
+        )
+    {
+        return Err(storage::Error::Refused);
+    }
     let payload = serde_json::to_string(&request.action)?;
     let command = match &request.action {
         Action::Edit(edit) if edit.value.is_some() => "config set",
@@ -524,7 +536,7 @@ pub(crate) fn apply(
         && edit.value.is_none()
     {
         let in_use: bool = connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM units WHERE closed IS NULL AND (json_extract(spec,'$.launch.provider.id')=?1 OR json_extract(spec,'$.launch.provider')=?1))",
+            "SELECT EXISTS(SELECT 1 FROM units WHERE closed IS NULL AND (json_extract(spec,'$.launch.provider.id')=?1 OR json_extract(spec,'$.launch.provider')=?1)) OR EXISTS(SELECT 1 FROM runner_steps AS steps JOIN units ON units.id=steps.unit WHERE units.closed IS NULL AND steps.unfinished=1 AND json_extract(steps.payload,'$.provider')=?1 AND steps.revision=(SELECT max(revision) FROM runner_steps WHERE unit=steps.unit AND key=steps.key))",
             [id], |row| row.get(0))?;
         if in_use {
             return Ok(Err(document::error(

@@ -547,14 +547,43 @@ async fn connection(mut stream: UnixStream, service: Arc<Service>) -> io::Result
                 )
                 .await
             };
-            finish(
-                &service,
-                result,
-                id,
-                command,
-                &mut ReplySink::Local(&mut stream),
-            )
-            .await?;
+            if invocation.command == CommandId::InternalProviderExec && result.is_ok() {
+                match runtime_cmds::provider_execution(&service, &caller, &invocation).await {
+                    Ok(permit) => {
+                        wire::send(
+                            &mut stream,
+                            Message::ProviderExecution {
+                                id,
+                                argv: permit.argv,
+                                secret_input: permit.secret,
+                            },
+                        )
+                        .await?
+                    }
+                    Err(failure) => {
+                        let envelope = Envelope::failure(command, &service.host, failure);
+                        wire::send(
+                            &mut stream,
+                            Message::Reply {
+                                id,
+                                exit: envelope.exit_code(),
+                                envelope,
+                                operation_id: None,
+                            },
+                        )
+                        .await?;
+                    }
+                }
+            } else {
+                finish(
+                    &service,
+                    result,
+                    id,
+                    command,
+                    &mut ReplySink::Local(&mut stream),
+                )
+                .await?;
+            }
         }
         Message::Subscribe {
             id,
@@ -1203,6 +1232,7 @@ async fn dispatch_secret(
             | CommandId::ProvidersRm
             | CommandId::ModelsUse
             | CommandId::ModelsCtx
+            | CommandId::InternalProviderExec
             | CommandId::RuntimesSignIn
             | CommandId::InternalSignIn
             | CommandId::Send

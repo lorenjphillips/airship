@@ -200,6 +200,7 @@ Internal protocol `airship-service/1`, independently versioned from public `airs
 Hello { protocol, supported_minor, host_id, generation, capabilities, limits }
 Request { kind:"request", id, generation, request_key?, timeout_ms, invocation, secret_input? }
 Accepted { kind:"accepted", id, operation_id, cursor }
+ProviderExecution { kind:"provider_execution", id, argv, secret_input }
 Reply { kind:"reply", id, exit, envelope: PublicEnvelope, operation_id? }
 Subscribe { kind:"subscribe", id, view, cursor? }
 SnapshotBegin { id, generation, watermark }
@@ -222,6 +223,14 @@ only provider id and removal intent. A repeated completed request returns the or
 result; an uncertain write is never replayed automatically.
 
 Wire field types: request IDs are client-chosen strings unique per connection; `Hello.supported_minor` is an array of u32; snapshot watermarks and `earliest_cursor` are Cursor objects; `limits`, subscription `view` and event `data` are JSON objects whose keys are owned by the consuming slice; `Invocation.arguments` and `Invocation.options` are JSON object maps keyed by the catalog's argument names, validated by catalog admission rather than per-command wire schemas. Peers parse frames only through the protocol codec, which owns length, depth, duplicate-key and authority-field rejection. All requests have per-connection unique IDs. Mutations require a durable request key; ordinary CLI generates one per invocation. Reads do not create operation rows. Service validates exit/envelope consistency; public output remains exactly one final envelope after documented JSONL events, with hook/attach/raw-schema exceptions retained. Status watch translates internal snapshot and deltas to existing full host frames; respects interval coalescing, stdin `refresh` and stdin EOF behavior. CLI continues consuming updates to prevent backpressure and coalesces presentation only, without omitting current host state. No public replacement with internal Event records.
+
+Provider execution uses a separate private reply, never a public envelope. It is local-only
+and available only to the verified process of the exact saved launch (or the bound
+unfinished runner step). The writer compares provider, endpoint, native argv and launch
+identity against the saved receipt, commits a one-use credential delivery intent, and
+then reads the host key. Unknown delivery is never retried. The raw helper installs the
+key in the native environment and executes the saved argv; runner-step output is
+redacted before it reaches files. Debug output redacts the private credential field.
 
 Only private read/subscription connections may multiplex local requests; privileged local mutations use fresh single-request connections. The global/per-connection in-flight bounds also apply to multiplexed service bridges.
 

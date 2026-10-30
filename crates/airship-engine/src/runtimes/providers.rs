@@ -190,10 +190,26 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 const RESPONSE_LIMIT: usize = 2 * 1024 * 1024;
 const HEADER_LIMIT: usize = 32 * 1024;
 
-pub(crate) const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS provider_models(id TEXT PRIMARY KEY,endpoint TEXT NOT NULL,models TEXT NOT NULL,fetched_at INTEGER NOT NULL);";
+pub(crate) const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS provider_models(id TEXT PRIMARY KEY,endpoint TEXT NOT NULL,models TEXT NOT NULL,fetched_at INTEGER NOT NULL);CREATE TABLE IF NOT EXISTS provider_launches(unit TEXT NOT NULL,launch TEXT NOT NULL,step TEXT NOT NULL,execution TEXT NOT NULL,provider TEXT NOT NULL,argv TEXT NOT NULL,metadata TEXT NOT NULL,claimed_by TEXT,PRIMARY KEY(unit,launch,step,execution));";
 
 pub enum Request {
     Prepare(String),
+    RecordLaunch {
+        unit: String,
+        launch: String,
+        step: Option<String>,
+        execution: String,
+        binding: Binding,
+    },
+    Execution {
+        authorization: crate::operations::Authorization,
+        unit: String,
+        launch: String,
+        step: Option<String>,
+        peer: crate::host::process::ProcessIdentity,
+        provider: String,
+        argv: Vec<String>,
+    },
     Cached {
         id: String,
         endpoint: String,
@@ -206,6 +222,7 @@ pub enum Request {
 }
 pub enum Reply {
     Prepared(Probe),
+    Execution(ExecutionPermit),
     Cached(Vec<String>),
     Saved,
 }
@@ -484,6 +501,34 @@ fn response_body(response: &[u8]) -> Result<Vec<u8>, ()> {
 
 pub(crate) fn bytes(request: &Request) -> storage::Result<usize> {
     let bytes = match request {
+        Request::RecordLaunch {
+            unit,
+            launch,
+            step,
+            execution,
+            binding,
+        } => {
+            unit.len()
+                + launch.len()
+                + step.as_ref().map_or(0, String::len)
+                + execution.len()
+                + serde_json::to_vec(binding)?.len()
+        }
+        Request::Execution {
+            unit,
+            launch,
+            step,
+            provider,
+            argv,
+            ..
+        } => {
+            unit.len()
+                + launch.len()
+                + step.as_ref().map_or(0, String::len)
+                + provider.len()
+                + serde_json::to_vec(argv)?.len()
+                + 4096
+        }
         Request::Prepare(id) => id.len(),
         Request::Cached { id, endpoint } => id.len() + endpoint.len(),
         Request::Save {
@@ -505,8 +550,15 @@ pub(crate) fn apply(
     now: u64,
 ) -> storage::Result<Result<Reply, ErrorRecord>> {
     bytes(&request)?;
+    if matches!(
+        &request,
+        Request::RecordLaunch { .. } | Request::Execution { .. }
+    ) {
+        return execution_request(connection, paths, request, now);
+    }
     let id = match &request {
         Request::Prepare(id) | Request::Cached { id, .. } | Request::Save { id, .. } => id,
+        _ => return Err(storage::Error::InvalidRequest("provider_execution")),
     };
     let document = match Document::load(paths.home()) {
         Ok(document) => document,
@@ -586,10 +638,11 @@ pub(crate) fn apply(
             connection.execute("INSERT INTO provider_models VALUES(?1,?2,?3,?4) ON CONFLICT(id) DO UPDATE SET endpoint=excluded.endpoint,models=excluded.models,fetched_at=excluded.fetched_at", params![id,endpoint,serde_json::to_string(&models)?,storage::db(now)?])?;
             Ok(Ok(Reply::Saved))
         }
+        _ => Err(storage::Error::InvalidRequest("provider_execution")),
     }
 }
 
-fn secret_in_model(value: &str, secret: &str) -> bool {
+fn key_forms(secret: &str) -> Vec<String> {
     let bytes = secret.as_bytes();
     let hex = bytes
         .iter()
@@ -625,18 +678,87 @@ fn secret_in_model(value: &str, secret: &str) -> bool {
             '='
         });
     }
-    [
-        secret,
-        &hex,
-        &hex.to_ascii_uppercase(),
-        &percent,
-        &percent.to_ascii_lowercase(),
-        &html,
-        json.trim_matches('"'),
-        &base64,
+    let partial = secret
+        .bytes()
+        .map(|byte| {
+            if byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte) {
+                (byte as char).to_string()
+            } else {
+                format!("%{byte:02X}")
+            }
+        })
+        .collect::<String>();
+    let mut escaped = String::new();
+    for ch in secret.chars() {
+        if ch.is_ascii() {
+            escaped.push(ch);
+        } else {
+            for unit in ch.encode_utf16(&mut [0; 2]) {
+                escaped.push_str(&format!("\\u{unit:04x}"));
+            }
+        }
+    }
+    vec![
+        secret.into(),
+        hex.clone(),
+        hex.to_ascii_uppercase(),
+        percent.clone(),
+        percent.to_ascii_lowercase(),
+        partial.clone(),
+        partial.to_ascii_lowercase(),
+        html.clone(),
+        html.replace("&#x27;", "&#39;"),
+        json.trim_matches('"').into(),
+        escaped,
+        base64.clone(),
+        base64
+            .trim_end_matches('=')
+            .replace('+', "-")
+            .replace('/', "_"),
     ]
-    .into_iter()
-    .any(|form| !form.is_empty() && value.contains(form))
+}
+fn secret_in_model(value: &str, secret: &str) -> bool {
+    key_forms(secret)
+        .iter()
+        .any(|form| !form.is_empty() && value.contains(form))
+}
+pub fn redact_output(
+    secret: &SecretInput,
+    mut reader: impl std::io::Read,
+    writer: impl std::io::Write,
+) -> std::io::Result<()> {
+    use std::io::Write;
+    let patterns = key_forms(secret.expose())
+        .into_iter()
+        .filter(|form| !form.is_empty())
+        .map(String::into_bytes)
+        .collect::<Vec<_>>();
+    let retained = patterns.iter().map(Vec::len).max().unwrap_or(1);
+    let mut pending = Vec::new();
+    let mut writer = std::io::BufWriter::new(writer);
+    loop {
+        let mut chunk = [0; 8192];
+        let size = reader.read(&mut chunk)?;
+        pending.extend_from_slice(&chunk[..size]);
+        let mut consumed = 0;
+        while consumed < pending.len() && (size == 0 || pending.len() - consumed >= retained) {
+            if let Some(pattern) = patterns
+                .iter()
+                .find(|pattern| pending[consumed..].starts_with(pattern))
+            {
+                writer.write_all(b"[redacted]")?;
+                consumed += pattern.len();
+            } else {
+                writer.write_all(&pending[consumed..consumed + 1])?;
+                consumed += 1;
+            }
+        }
+        pending.drain(..consumed);
+        writer.flush()?;
+        if size == 0 {
+            return Ok(());
+        }
+    }
 }
 
 #[cfg(test)]
@@ -841,6 +963,379 @@ mod probe_tests {
             json!({"providers":{"example":changed}}).to_string(),
         )?;
         assert!(cached()?.is_empty());
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Binding {
+    pub provider: String,
+    pub argv: Vec<String>,
+}
+pub struct ExecutionPermit {
+    pub argv: Vec<String>,
+    pub secret: SecretInput,
+}
+impl std::fmt::Debug for ExecutionPermit {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("ProviderExecution([redacted])")
+    }
+}
+pub fn wrap_launch(
+    plan: &mut super::LaunchPlan,
+    step: Option<&str>,
+) -> storage::Result<Option<Binding>> {
+    if plan.secret_env.is_empty() {
+        return Ok(None);
+    }
+    if plan.secret_env.len() != 1 {
+        return Err(storage::Error::Refused);
+    }
+    let provider = plan
+        .secret_env
+        .get("AIRSHIP_PROVIDER_KEY")
+        .filter(|id| valid_id(id))
+        .cloned()
+        .ok_or(storage::Error::Refused)?;
+    if plan.argv.len() > 4096 || serde_json::to_vec(&plan.argv)?.len() > 512 * 1024 {
+        return Err(storage::Error::InvalidRequest("provider_argv"));
+    }
+    let binding = Binding {
+        provider: provider.clone(),
+        argv: plan.argv.clone(),
+    };
+    let executable = std::env::current_exe()?;
+    let mut argv = vec![
+        executable.display().to_string(),
+        "_provider-exec".into(),
+        provider,
+    ];
+    if let Some(step) = step {
+        argv.extend(["--key".into(), step.into()]);
+    }
+    argv.push("--".into());
+    argv.extend(plan.argv.clone());
+    plan.argv = argv;
+    plan.secret_env.clear();
+    for key in [
+        "AIRSHIP_CALLER",
+        "AIRSHIP_FORWARDED",
+        "AIRSHIP_ORIGIN_HOST",
+        "AIRSHIP_DELEGATED",
+    ] {
+        plan.env.remove(key);
+    }
+    Ok(Some(binding))
+}
+fn provider_id(value: &Value) -> Option<&str> {
+    value.as_str().or_else(|| value["id"].as_str())
+}
+fn execution_request(
+    connection: &Connection,
+    paths: &Paths,
+    request: Request,
+    now: u64,
+) -> storage::Result<Result<Reply, ErrorRecord>> {
+    use crate::{
+        host::process::{NativeProcessInspector, ProcessInspector},
+        operations::InspectionScope,
+    };
+    let (unit_id, launch, step_key) = match &request {
+        Request::RecordLaunch {
+            unit, launch, step, ..
+        }
+        | Request::Execution {
+            unit, launch, step, ..
+        } => (unit.clone(), launch.clone(), step.clone()),
+        _ => return Err(storage::Error::Refused),
+    };
+    let unit_id = &unit_id;
+    let launch = &launch;
+    let step_key = &step_key;
+    let snapshot = crate::units::store::snapshot(connection)?;
+    let unit = snapshot
+        .units
+        .iter()
+        .find(|unit| &unit.id == unit_id && &unit.launch_id == launch && unit.closed.is_none())
+        .ok_or(storage::Error::Refused)?;
+    let step = if let Some(key) = step_key {
+        let value:Option<String>=connection.query_row("SELECT payload FROM runner_steps WHERE unit=?1 AND key=?2 ORDER BY revision DESC LIMIT 1",params![unit_id,key],|row|row.get(0)).optional()?;
+        let step: crate::units::steps::Step =
+            serde_json::from_str(&value.ok_or(storage::Error::Refused)?)?;
+        if step.launch_id != *launch || step.phase == "finished" {
+            return Err(storage::Error::Refused);
+        }
+        Some(step)
+    } else {
+        None
+    };
+    let selected_provider = step
+        .as_ref()
+        .and_then(|step| step.provider.as_deref())
+        .or_else(|| unit.spec.launch.provider.as_ref().and_then(provider_id))
+        .ok_or(storage::Error::Refused)?;
+    let runtime = step
+        .as_ref()
+        .map(|step| step.runtime.as_str())
+        .unwrap_or(&unit.spec.runtime);
+    if !super::roster::adapter(runtime).is_some_and(supports) {
+        return Ok(Err(error(
+            "provider_unsupported",
+            "runtime does not support custom providers",
+        )));
+    }
+    let document = match Document::load(paths.home()) {
+        Ok(document) => document,
+        Err(error) => return Ok(Err(error)),
+    };
+    let config = match document.resolved(Some(&unit.host), "", paths.home()) {
+        Ok(config) => config,
+        Err(error) => return Ok(Err(error)),
+    };
+    let mut records = match configured(&config) {
+        Ok(records) => records,
+        Err(error) => return Ok(Err(error)),
+    };
+    let Some(provider) = records.remove(selected_provider) else {
+        return Ok(Err(error(
+            "provider_not_found",
+            "provider metadata is not configured",
+        )));
+    };
+    let step_name = step_key.as_deref().unwrap_or_default();
+    match request {
+        Request::RecordLaunch {
+            binding, execution, ..
+        } => {
+            if binding.provider != selected_provider
+                || binding.argv.is_empty()
+                || provider.wire_api != "responses"
+            {
+                return Err(storage::Error::Refused);
+            }
+            let prefix = format!(
+                "model_providers.airship_{}.base_url={}",
+                provider.id.replace('-', "_"),
+                json!(provider.base_url)
+            );
+            if !binding.argv.iter().any(|argument| argument == &prefix) {
+                return Err(storage::Error::RevisionChanged);
+            }
+            let argv = serde_json::to_string(&binding.argv)?;
+            let metadata = serde_json::to_string(&provider)?;
+            let previous:Option<(String,String)>=connection.query_row("SELECT argv,metadata FROM provider_launches WHERE unit=?1 AND launch=?2 AND step=?3 AND execution=?4",params![unit_id,launch,step_name,execution],|row|Ok((row.get(0)?,row.get(1)?))).optional()?;
+            if let Some((saved, saved_metadata)) = previous {
+                if saved != argv || saved_metadata != metadata {
+                    return Err(storage::Error::RevisionChanged);
+                }
+            } else {
+                connection.execute(
+                    "INSERT INTO provider_launches VALUES(?1,?2,?3,?4,?5,?6,?7,NULL)",
+                    params![
+                        unit_id,
+                        launch,
+                        step_name,
+                        execution,
+                        provider.id,
+                        argv,
+                        metadata
+                    ],
+                )?;
+            }
+            Ok(Ok(Reply::Saved))
+        }
+        Request::Execution {
+            authorization,
+            peer,
+            provider: requested,
+            argv,
+            ..
+        } => {
+            let policy: u64 = connection.query_row(
+                "SELECT policy_revision FROM meta WHERE singleton=1",
+                [],
+                |row| storage::unsigned(row, 0),
+            )?;
+            if authorization.policy_revision != policy
+                || !matches!(&authorization.inspect,InspectionScope::Unit(unit) if unit==unit_id)
+                || requested != selected_provider
+            {
+                return Err(storage::Error::Refused);
+            }
+            let execution = if let Some(step) = &step {
+                step.execution
+                    .as_ref()
+                    .filter(|execution| !execution.stopped)
+                    .ok_or(storage::Error::Refused)?
+                    .id
+                    .as_str()
+            } else {
+                launch
+            };
+            let root = if let Some(step) = &step {
+                step.execution
+                    .as_ref()
+                    .and_then(|execution| execution.root.as_ref())
+            } else {
+                snapshot
+                    .launches
+                    .iter()
+                    .find(|saved| saved.id == *launch)
+                    .and_then(|saved| saved.root.as_ref())
+            }
+            .ok_or(storage::Error::Refused)?
+            .managed()?
+            .process;
+            if step.is_none() && root != peer {
+                return Err(storage::Error::Refused);
+            }
+            if NativeProcessInspector.inspect(peer.pid)?.identity != peer {
+                return Err(storage::Error::Refused);
+            }
+            if step.is_some() {
+                let mut pid = peer.pid;
+                let mut found = false;
+                for _ in 0..64 {
+                    let process = NativeProcessInspector.inspect(pid)?;
+                    if process.identity == root {
+                        found = true;
+                        break;
+                    }
+                    if process.parent_pid <= 1 || process.parent_pid == pid {
+                        break;
+                    }
+                    pid = process.parent_pid;
+                }
+                if !found {
+                    return Err(storage::Error::Refused);
+                }
+            }
+            let saved:Option<(String,String,Option<String>)>=connection.query_row("SELECT argv,metadata,claimed_by FROM provider_launches WHERE unit=?1 AND launch=?2 AND step=?3 AND execution=?4",params![unit_id,launch,step_name,execution],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?))).optional()?;
+            let (saved, metadata, claimed) = saved.ok_or(storage::Error::Refused)?;
+            let saved: Vec<String> = serde_json::from_str(&saved)?;
+            let metadata: Provider = serde_json::from_str(&metadata)?;
+            if saved != argv
+                || claimed.is_some()
+                || metadata.base_url != provider.base_url
+                || metadata.wire_api != provider.wire_api
+                || metadata.headers != provider.headers
+            {
+                return Err(storage::Error::Refused);
+            }
+            let marker = format!("{}:{}:{}", peer.boot_id, peer.pid, now);
+            let transaction = connection.unchecked_transaction()?;
+            transaction.execute("UPDATE provider_launches SET claimed_by=?5 WHERE unit=?1 AND launch=?2 AND step=?3 AND execution=?4 AND claimed_by IS NULL",params![unit_id,launch,step_name,execution,marker])?;
+            transaction.execute("INSERT INTO events(transaction_id,kind,entity_id,revision,visibility,payload,created_at) VALUES(?1,'provider.execution_intent',?2,1,'public',?3,?4)",params![unit.operation_id,launch,json!({"provider":provider.id,"step":step_name}).to_string(),storage::db(now)?])?;
+            transaction.commit()?;
+            match crate::secrets::credential(paths, &provider.id) {
+                Ok(Some(secret)) => Ok(Ok(Reply::Execution(ExecutionPermit { argv, secret }))),
+                Ok(None) => Ok(Err(error(
+                    "provider_key_missing",
+                    "provider key is missing on this host",
+                ))),
+                Err(_) => Ok(Err(error(
+                    "provider_secret_unavailable",
+                    "provider credential store is unavailable",
+                ))),
+            }
+        }
+        _ => Err(storage::Error::Refused),
+    }
+}
+
+pub fn resolve_id(
+    config: &Value,
+    host: &str,
+    runtime: &str,
+    role: &str,
+    tier: Option<&str>,
+    explicit: Option<&str>,
+    framework: Option<&str>,
+) -> Option<String> {
+    if let Some(explicit) = explicit {
+        return (!explicit.is_empty()).then(|| explicit.to_owned());
+    }
+    let mut candidates = Vec::new();
+    if let Some(tier) = tier {
+        candidates.extend([
+            &config["hosts"][host]["tiers"][tier][runtime]["provider"],
+            &config["tiers"][tier][runtime]["provider"],
+        ]);
+    }
+    candidates.extend([
+        &config["hosts"][host]["models"][runtime][role]["provider"],
+        &config["models"][runtime][role]["provider"],
+        &config["hosts"][host]["models"][runtime]["default"]["provider"],
+        &config["models"][runtime]["default"]["provider"],
+    ]);
+    if let Some(id) = candidates.into_iter().find_map(Value::as_str) {
+        return (!id.is_empty()).then(|| id.into());
+    }
+    framework.filter(|id| !id.is_empty()).map(String::from)
+}
+
+pub fn ensure_key(paths: &Paths, id: &str) -> Result<(), super::AdapterError> {
+    let code = match crate::secrets::credential(paths, id) {
+        Ok(Some(_)) => return Ok(()),
+        Ok(None) => "provider_key_missing",
+        Err(_) => "provider_secret_unavailable",
+    };
+    Err(super::AdapterError {
+        code: code.into(),
+        message: "provider credential is unavailable on this host".into(),
+    })
+}
+
+#[cfg(test)]
+mod execution_tests {
+    use super::*;
+    #[test]
+    fn provider_launches_record_only_ids_and_saved_argv() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let mut plan = super::super::LaunchPlan {
+            argv: vec![
+                "synthetic-runtime".into(),
+                "--model".into(),
+                "synthetic-model".into(),
+            ],
+            env: BTreeMap::from([("AIRSHIP_FORWARDED".into(), "removed".into())]),
+            files: BTreeMap::new(),
+            stdin: None,
+            session_id: None,
+            notes: Vec::new(),
+            secret_env: BTreeMap::from([("AIRSHIP_PROVIDER_KEY".into(), "example".into())]),
+        };
+        let binding = wrap_launch(&mut plan, Some("sample-step"))?.ok_or("missing binding")?;
+        assert_eq!(binding.provider, "example");
+        assert_eq!(binding.argv[0], "synthetic-runtime");
+        assert!(plan.secret_env.is_empty());
+        assert!(!plan.env.contains_key("AIRSHIP_FORWARDED"));
+        assert!(
+            plan.argv
+                .iter()
+                .any(|argument| argument == "_provider-exec")
+        );
+        assert!(plan.argv.iter().any(|argument| argument == "--key"));
+        let key = SecretInput::new("a+b<&\"'".into())?;
+        for encoded in key_forms(key.expose()) {
+            let input = format!("before {encoded} after");
+            let mut output = Vec::new();
+            redact_output(&key, input.as_bytes(), &mut output)?;
+            assert_eq!(String::from_utf8(output)?, "before [redacted] after");
+        }
+        let config = json!({"models":{"synthetic":{"default":{"provider":"example"},"agent":{"provider":""}}}});
+        assert_eq!(
+            resolve_id(
+                &config,
+                "local",
+                "synthetic",
+                "agent",
+                None,
+                None,
+                Some("framework")
+            ),
+            None
+        );
         Ok(())
     }
 }

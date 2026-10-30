@@ -156,7 +156,7 @@ pub fn defaults_row(
         .into_iter()
         .find_map(|value| value.as_str())
     };
-    let provider = field("provider");
+    let provider = field("provider").filter(|id| !id.is_empty());
     let overrides = Overrides {
         model: if field("model").is_none() && provider.is_none() {
             roster.default_model.clone()
@@ -1361,5 +1361,13 @@ mod command_metadata_tests {
             .is_err()
         );
         Ok(())
+    }
+}
+
+pub fn adapter(name: &str) -> Option<super::ReadAdapter> {
+    match name {
+        "claude" => Some(super::ReadAdapter::Claude),
+        "codex" => Some(super::ReadAdapter::Codex),
+        _ => None,
     }
 }

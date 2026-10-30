@@ -704,3 +704,167 @@ mod provider_input_tests {
         Ok(())
     }
 }
+
+pub fn provider_exec(args: &[String]) -> Option<std::process::ExitCode> {
+    if args.first().map(String::as_str) != Some("_provider-exec") {
+        return None;
+    }
+    let result = (|| {
+        let spec = airship_protocol::catalog::COMMANDS
+            .iter()
+            .find(|spec| spec.id == CommandId::InternalProviderExec)
+            .ok_or_else(|| error("internal", "provider executor catalog is unavailable"))?;
+        let matches = crate::cli::command_parser(spec)
+            .try_get_matches_from(&args[1..])
+            .map_err(|_| error("bad_args", "invalid provider execution arguments"))?;
+        let invocation = crate::cli::validate_invocation(&crate::cli::invocation(spec, &matches))?;
+        let step = invocation.arguments.get("key").is_some();
+        let home = std::env::var_os("AIRSHIP_HOME")
+            .map(std::path::PathBuf::from)
+            .ok_or_else(|| {
+                error(
+                    "not_managed",
+                    "provider executor requires the saved launch home",
+                )
+            })?;
+        let runtime = runtime()?;
+        let (argv, secret) = runtime.block_on(async {
+            let (mut stream, generation, _) = connect(&home).await?;
+            let key = RequestKey::generate(service::now()).map_err(service::storage_error)?;
+            wire::send(
+                &mut stream,
+                Message::Request {
+                    id: key.random.clone(),
+                    generation,
+                    request_key: Some(airship_protocol::ipc::RequestKey {
+                        random: key.random.clone(),
+                        issued_at: key.issued_at,
+                    }),
+                    timeout_ms: 30000,
+                    invocation: invocation.clone(),
+                    secret_input: None,
+                },
+            )
+            .await
+            .map_err(|_| unavailable())?;
+            match tokio::time::timeout(Duration::from_secs(30), wire::receive(&mut stream))
+                .await
+                .map_err(|_| unavailable())?
+                .map_err(|_| unavailable())?
+            {
+                Message::ProviderExecution {
+                    id,
+                    argv,
+                    secret_input,
+                } if id == key.random => Ok((argv, secret_input)),
+                Message::Reply { envelope, .. } => Err(envelope.error.unwrap_or_else(|| {
+                    error(
+                        "provider_unavailable",
+                        "provider execution permit is unavailable",
+                    )
+                })),
+                _ => Err(error(
+                    "provider_unavailable",
+                    "provider execution permit is unavailable",
+                )),
+            }
+        })?;
+        let expected = invocation
+            .arguments
+            .get("argv")
+            .and_then(Value::as_array)
+            .ok_or_else(|| error("bad_args", "missing saved runtime argv"))?
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>();
+        if argv.is_empty() || !argv.iter().map(String::as_str).eq(expected) {
+            return Err(error(
+                "provider_unavailable",
+                "provider runtime argv changed",
+            ));
+        }
+        let mut command = std::process::Command::new(&argv[0]);
+        command
+            .args(&argv[1..])
+            .env("AIRSHIP_PROVIDER_KEY", secret.expose());
+        for name in [
+            "AIRSHIP_CALLER",
+            "AIRSHIP_FORWARDED",
+            "AIRSHIP_ORIGIN_HOST",
+            "AIRSHIP_DELEGATED",
+        ] {
+            command.env_remove(name);
+        }
+        if !step {
+            use std::os::unix::process::CommandExt;
+            let _ = command.exec();
+            return Err(error(
+                "provider_unavailable",
+                "provider runtime execution failed",
+            ));
+        }
+        command
+            .stdin(std::process::Stdio::inherit())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let mut child = command
+            .spawn()
+            .map_err(|_| error("provider_unavailable", "provider runtime execution failed"))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| error("internal", "provider output pipe is unavailable"))?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| error("internal", "provider error pipe is unavailable"))?;
+        let status = std::thread::scope(|scope| {
+            let out = scope.spawn(|| {
+                airship_engine::runtimes::providers::redact_output(
+                    &secret,
+                    stdout,
+                    io::stdout().lock(),
+                )
+            });
+            let err = scope.spawn(|| {
+                airship_engine::runtimes::providers::redact_output(
+                    &secret,
+                    stderr,
+                    io::stderr().lock(),
+                )
+            });
+            let status = child
+                .wait()
+                .map_err(|_| error("provider_unavailable", "provider runtime execution failed"))?;
+            for worker in [out, err] {
+                worker
+                    .join()
+                    .map_err(|_| error("provider_unavailable", "provider output handling failed"))?
+                    .map_err(|_| {
+                        error("provider_unavailable", "provider output handling failed")
+                    })?;
+            }
+            Ok::<_, ErrorRecord>(status)
+        })?;
+        use std::os::unix::process::ExitStatusExt;
+        Ok(status
+            .code()
+            .and_then(|code| u8::try_from(code).ok())
+            .unwrap_or_else(|| {
+                status
+                    .signal()
+                    .and_then(|signal| u8::try_from(128 + signal).ok())
+                    .unwrap_or(1)
+            }))
+    })();
+    Some(match result {
+        Ok(code) => std::process::ExitCode::from(code),
+        Err(failure) => {
+            eprintln!("provider execution failed [{}]", failure.code);
+            std::process::ExitCode::from(
+                airship_protocol::public::Envelope::failure("_provider-exec", "local", failure)
+                    .exit_code(),
+            )
+        }
+    })
+}

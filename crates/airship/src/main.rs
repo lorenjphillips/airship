@@ -7,6 +7,9 @@ fn main() -> std::process::ExitCode {
     if args.first().is_some_and(|arg| arg == "--framework-builtin") {
         return builtin(&args[1..]);
     }
+    if let Some(status) = airship::client::provider_exec(&args) {
+        return status;
+    }
     if let Some(status) = airship::hooks::execute(&args) {
         return status;
     }

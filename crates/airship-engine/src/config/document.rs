@@ -463,6 +463,18 @@ pub fn validate(raw: &Value) -> Result<(), ErrorRecord> {
             return Err(invalid_key("version", "must equal 1"));
         }
     }
+    crate::runtimes::providers::configured(raw)?;
+    for host in raw["hosts"]
+        .as_object()
+        .into_iter()
+        .flat_map(|hosts| hosts.values())
+    {
+        if let Some(overlay) = host.get("providers") {
+            let mut providers = raw.get("providers").cloned().unwrap_or_else(|| json!({}));
+            merge(&mut providers, overlay);
+            crate::runtimes::providers::configured(&json!({"providers":providers}))?;
+        }
+    }
     let builtins = defaults("")?;
     for (key, value) in raw.as_object().into_iter().flatten() {
         if let Some(expected) = builtins.get(key).filter(|_| key.as_str() != "hosts") {

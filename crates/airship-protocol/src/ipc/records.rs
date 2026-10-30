@@ -182,6 +182,11 @@ pub enum Message {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         secret_input: Option<SecretInput>,
     },
+    ProviderExecution {
+        id: String,
+        argv: Vec<String>,
+        secret_input: SecretInput,
+    },
     Accepted {
         id: String,
         operation_id: OperationId,

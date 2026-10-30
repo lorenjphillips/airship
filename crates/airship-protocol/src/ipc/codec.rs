@@ -65,9 +65,9 @@ pub fn decode_payload(payload: &[u8]) -> Result<Record, DecodeError> {
     let kind = value.get("kind").and_then(|value| value.as_str());
     match kind {
         Some(
-            "hello" | "request" | "accepted" | "reply" | "subscribe" | "snapshot_begin"
-            | "snapshot_chunk" | "snapshot_end" | "event" | "caught_up" | "cancel"
-            | "resync_required",
+            "hello" | "request" | "provider_execution" | "accepted" | "reply" | "subscribe"
+            | "snapshot_begin" | "snapshot_chunk" | "snapshot_end" | "event" | "caught_up"
+            | "cancel" | "resync_required",
         ) => {}
         _ => return Err(DecodeError::UnknownKind),
     }
