@@ -35,6 +35,10 @@ pub fn ssh(args: &[String]) -> io::Result<()> {
     if root.join(format!("down-{alias}")).exists() {
         return Err(io::Error::other("synthetic peer unavailable"));
     }
+    let home_prefix = format!("AIRSHIP_HOME='{}' ", home.replace('\'', "'\\''"));
+    let remote = remote
+        .strip_prefix(&home_prefix)
+        .ok_or_else(|| io::Error::other("SSH peer home binding missing"))?;
     let binary = remote
         .strip_suffix(" _service-bridge")
         .and_then(|text| text.strip_prefix('\''))

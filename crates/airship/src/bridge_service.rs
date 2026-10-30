@@ -256,7 +256,9 @@ async fn connect_remote(
 ) -> Result<AuthenticatedChannel<transport::ssh::SshStream>, ErrorRecord> {
     let context = context(service).await?;
     let peer = context.trust.enrollment(host).map_err(failure)?;
-    let stream = ssh(&service.home, host, &peer)?.spawn().map_err(failure)?;
+    let stream = ssh(&service.home, host, &peer)?
+        .spawn_in_home(Path::new(&peer.endpoint.identity.home))
+        .map_err(failure)?;
     AuthenticatedChannel::connect(
         stream,
         &context.identity,
