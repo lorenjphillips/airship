@@ -516,6 +516,75 @@ async fn connection(mut stream: UnixStream, service: Arc<Service>) -> io::Result
         Right(_) => return Ok(()),
     };
     match message {
+        Message::UploadRequest {
+            id,
+            generation,
+            request_key,
+            destination,
+            content,
+            dry_run,
+        } => {
+            let admission = async {
+                if generation != service.generation {
+                    let mut failure = error("idempotency_conflict", "database generation changed");
+                    failure.details = json!({"reason":"generation"});
+                    return Err(failure);
+                }
+                content.validate(airship_protocol::ipc::bulk::BINARY_LIMIT).map_err(|failure| {
+                    let mut record = error("upload_too_large", failure.to_string());
+                    record.details = json!({"bytes":content.bytes,"limit":airship_protocol::ipc::bulk::BINARY_LIMIT}); record
+                })?;
+                session_cmds::upload::admit(&service, &mut caller).await?;
+                if destination != service.host && !Config::load(&service.home)?.hosts.contains(&destination) { return Err(error("host_not_found", "upload destination is not configured")); }
+                let lease = session_cmds::upload::Lease::new(&destination)?;
+                let file = session_cmds::upload::spool().map_err(|e| error("internal", e.to_string()))?;
+                Ok((lease, file))
+            }.await;
+            let (_lease, mut file) = match admission {
+                Ok(admission) => admission,
+                Err(failure) => {
+                    let envelope = Envelope::failure("_upload", &service.host, failure);
+                    return wire::send(
+                        &mut stream,
+                        Message::Reply {
+                            id,
+                            exit: envelope.exit_code(),
+                            envelope,
+                            operation_id: None,
+                        },
+                    )
+                    .await;
+                }
+            };
+            wire::send(&mut stream, Message::UploadReady { id: id.clone() }).await?;
+            wire::receive_binary(&mut stream, &content, &mut file, service.ingress.clone()).await?;
+            if destination == service.host {
+                session_cmds::upload::receive(
+                    &service,
+                    &mut caller,
+                    request_key,
+                    content,
+                    file,
+                    dry_run,
+                    &mut ReplySink::Local(&mut stream),
+                    id,
+                )
+                .await?;
+            } else {
+                bridge::upload(
+                    &service,
+                    &mut caller,
+                    request_key,
+                    &destination,
+                    content,
+                    &mut file,
+                    dry_run,
+                    &mut stream,
+                    &id,
+                )
+                .await?;
+            }
+        }
         Message::Request {
             id,
             generation,

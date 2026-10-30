@@ -86,6 +86,27 @@ pub struct Content {
     pub sha256: String,
 }
 impl Content {
+    pub fn read(source: &mut impl std::io::Read, limit: u64) -> Result<Self, Error> {
+        let mut hash = Sha256::new();
+        let mut bytes = 0u64;
+        let mut buffer = vec![0; CHUNK_LEN];
+        loop {
+            let count = source.read(&mut buffer)?;
+            if count == 0 {
+                break;
+            }
+            bytes = bytes.checked_add(count as u64).ok_or(Error::TooLarge)?;
+            if bytes > limit {
+                return Err(Error::TooLarge);
+            }
+            hash.update(&buffer[..count]);
+        }
+        Ok(Self {
+            bytes,
+            sha256: hash.finalize().iter().map(|b| format!("{b:02x}")).collect(),
+        })
+    }
+
     pub fn of(bytes: &[u8]) -> Self {
         Self {
             bytes: bytes.len() as u64,

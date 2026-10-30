@@ -502,7 +502,7 @@ fn delegated_body_hash_bounds_and_local_refusal() -> TestResult {
                 .forward(
                     ForwardRequest {
                         invocation: invocation(),
-                        body: Some("x".repeat(ipc::MAX_FRAME_LEN + 1)),
+                        body: Some("x".repeat(ipc::bulk::TEXT_LIMIT + 1)),
                         request_key: request.request_key.clone(),
                         scope: request.scope.clone(),
                         remaining: Duration::from_secs(5),

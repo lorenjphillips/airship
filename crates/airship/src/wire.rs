@@ -142,3 +142,183 @@ pub fn validate_content(
         record
     })
 }
+
+pub async fn send_binary(
+    stream: &mut (impl AsyncWrite + Unpin),
+    content: &bulk::Content,
+    source: &mut (impl std::io::Read + Send),
+) -> io::Result<()> {
+    let _transfer = bulk::Transfer::new().map_err(io::Error::other)?;
+    let mut verifier =
+        bulk::Verifier::new(content.clone(), bulk::BINARY_LIMIT).map_err(io::Error::other)?;
+    let mut buffer = vec![0; bulk::CHUNK_LEN];
+    let mut offset = 0u64;
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let count = source.read(&mut buffer)?;
+            if count == 0 {
+                break;
+            }
+            let frame = bulk::Frame::chunk(content, offset, &buffer[..count]);
+            verifier
+                .push(frame.clone(), &mut io::sink())
+                .map_err(io::Error::other)?;
+            send_frame(stream, Message::Bulk { frame }).await?;
+            offset += count as u64;
+            tokio::task::yield_now().await;
+        }
+        verifier.finish().map_err(io::Error::other)?;
+        send_frame(
+            stream,
+            Message::Bulk {
+                frame: bulk::Frame::End,
+            },
+        )
+        .await
+    })
+    .await
+    .map_err(io::Error::other)?
+}
+
+pub async fn receive_binary(
+    stream: &mut (impl AsyncRead + Unpin),
+    content: &bulk::Content,
+    sink: &mut (impl std::io::Write + Send),
+    budget: Arc<Semaphore>,
+) -> io::Result<()> {
+    let _transfer = bulk::Transfer::new().map_err(io::Error::other)?;
+    let mut verifier =
+        bulk::Verifier::new(content.clone(), bulk::BINARY_LIMIT).map_err(io::Error::other)?;
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let (message, _charge) = frame(stream, budget.clone()).await?;
+            let Message::Bulk { frame } = message else {
+                return Err(io::Error::other("binary upload interrupted"));
+            };
+            if frame == bulk::Frame::End {
+                return verifier.finish().map_err(io::Error::other);
+            }
+            verifier.push(frame, sink).map_err(io::Error::other)?;
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .map_err(io::Error::other)?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    fn runtime() -> io::Result<tokio::runtime::Runtime> {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+    }
+
+    #[test]
+    fn small_records_keep_the_existing_bytes() -> io::Result<()> {
+        let _serial = SERIAL.lock().map_err(io::Error::other)?;
+        let message = Message::UploadReady {
+            id: "fixture".into(),
+        };
+        let expected = ipc::encode(&Record::new(message.clone())).map_err(io::Error::other)?;
+        runtime()?.block_on(async {
+            let (mut sender, mut receiver) = tokio::io::duplex(4096);
+            send(&mut sender, message).await?;
+            let mut actual = vec![0; expected.len()];
+            receiver.read_exact(&mut actual).await?;
+            assert_eq!(actual, expected);
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn large_request_and_reply_roundtrip_with_small_frame_budget() -> io::Result<()> {
+        let _serial = SERIAL.lock().map_err(io::Error::other)?;
+        runtime()?.block_on(async {
+            let text = "λ\n".repeat(400_000);
+            let invocation = ipc::Invocation {
+                command: airship_protocol::CommandId::Send,
+                arguments: serde_json::from_value(
+                    serde_json::json!({"target":"fixture","text":text}),
+                )
+                .map_err(io::Error::other)?,
+                options: Default::default(),
+            };
+            let request = Message::Request {
+                id: "fixture".into(),
+                generation: "fixture-generation".into(),
+                request_key: None,
+                timeout_ms: 30000,
+                invocation,
+                secret_input: None,
+            };
+            let envelope = airship_protocol::public::Envelope::success(
+                "transcript",
+                "fixture-host",
+                serde_json::json!({"events":[{"text":text}]}),
+            );
+            let reply = Message::Reply {
+                id: "fixture".into(),
+                exit: 0,
+                envelope,
+                operation_id: None,
+            };
+            for message in [request, reply] {
+                let expected = message.clone();
+                let (mut sender, mut receiver) = tokio::io::duplex(8192);
+                let (sent, received) = tokio::join!(
+                    send(&mut sender, message),
+                    receive_charged(&mut receiver, Arc::new(Semaphore::new(ipc::MAX_FRAME_LEN)))
+                );
+                sent?;
+                assert_eq!(received?.0, expected);
+            }
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn binary_parts_preserve_non_utf8_and_reject_truncation() -> io::Result<()> {
+        let _serial = SERIAL.lock().map_err(io::Error::other)?;
+        runtime()?.block_on(async {
+            let bytes: Vec<u8> = (0..1024 * 1024).map(|i| (i % 256) as u8).collect();
+            let content = bulk::Content::of(&bytes);
+            let mut source = io::Cursor::new(&bytes);
+            let mut actual = Vec::new();
+            let (mut sender, mut receiver) = tokio::io::duplex(8192);
+            let (sent, received) = tokio::join!(
+                send_binary(&mut sender, &content, &mut source),
+                receive_binary(
+                    &mut receiver,
+                    &content,
+                    &mut actual,
+                    Arc::new(Semaphore::new(ipc::MAX_FRAME_LEN))
+                )
+            );
+            sent?;
+            received?;
+            assert_eq!(actual, bytes);
+            let (mut sender, mut receiver) = tokio::io::duplex(8192);
+            send_frame(
+                &mut sender,
+                Message::Bulk {
+                    frame: bulk::Frame::End,
+                },
+            )
+            .await?;
+            assert!(
+                receive_binary(
+                    &mut receiver,
+                    &content,
+                    &mut Vec::new(),
+                    Arc::new(Semaphore::new(ipc::MAX_FRAME_LEN))
+                )
+                .await
+                .is_err()
+            );
+            Ok(())
+        })
+    }
+}

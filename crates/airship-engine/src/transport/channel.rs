@@ -52,8 +52,13 @@ pub struct DelegatedCaller {
     pub(crate) request: DelegatedRequest,
     pub(crate) authority: ChannelAuthority,
     pub(crate) expires: Instant,
+    upload: Option<ipc::bulk::Content>,
+    _bulk: Option<ipc::bulk::Reservation>,
 }
 impl DelegatedCaller {
+    pub fn upload(&self) -> Option<&ipc::bulk::Content> {
+        self.upload.as_ref()
+    }
     pub fn request(&self) -> &DelegatedRequest {
         &self.request
     }
@@ -281,6 +286,50 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AuthenticatedChannel<S> {
         F: FnMut(Message) -> Fut,
         Fut: std::future::Future<Output = Result<()>>,
     {
+        self.forward_content(request, caller, &mut accepted, None)
+            .await
+    }
+
+    pub async fn forward_upload_observed<F, Fut>(
+        &mut self,
+        request: ForwardRequest,
+        caller: &VerifiedCaller,
+        content: ipc::bulk::Content,
+        source: &mut (dyn std::io::Read + Send),
+        mut accepted: F,
+    ) -> Result<Message>
+    where
+        F: FnMut(Message) -> Fut,
+        Fut: std::future::Future<Output = Result<()>>,
+    {
+        if request.invocation.command != airship_protocol::CommandId::InternalUpload
+            || request.body.as_deref()
+                != Some(
+                    serde_json::to_string(&content)
+                        .map_err(|_| Error::Codec)?
+                        .as_str(),
+                )
+        {
+            return Err(Error::Delegation);
+        }
+        content
+            .validate(ipc::bulk::BINARY_LIMIT)
+            .map_err(|_| Error::Codec)?;
+        self.forward_content(request, caller, &mut accepted, Some((content, source)))
+            .await
+    }
+
+    async fn forward_content<F, Fut>(
+        &mut self,
+        request: ForwardRequest,
+        caller: &VerifiedCaller,
+        accepted: &mut F,
+        upload: Option<(ipc::bulk::Content, &mut (dyn std::io::Read + Send))>,
+    ) -> Result<Message>
+    where
+        F: FnMut(Message) -> Fut,
+        Fut: std::future::Future<Output = Result<()>>,
+    {
         if !self.outbound {
             return Err(Error::Delegation);
         }
@@ -329,13 +378,14 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AuthenticatedChannel<S> {
         let result = tokio::time::timeout(
             request.remaining,
             guard(&self.authority, async {
-                send(
-                    self.stream.as_mut().ok_or(Error::Revoked)?,
-                    ChannelMessage::DelegatedRequest {
-                        request: Box::new(delegated),
-                    },
-                )
-                .await?;
+                if let Some((content, source)) = upload {
+                    let stream = self.stream.as_mut().ok_or(Error::Revoked)?;
+                    send(stream, ChannelMessage::UploadRequest { request: Box::new(delegated), content: content.clone() }).await?;
+                    if !matches!(receive(stream).await?, ChannelMessage::UploadReady { sequence: received } if received == sequence.to_string()) { return Err(Error::Delegation); }
+                    send_binary(stream, &content, source).await?;
+                } else {
+                    send(self.stream.as_mut().ok_or(Error::Revoked)?, ChannelMessage::DelegatedRequest { request: Box::new(delegated) }).await?;
+                }
                 loop {
                 match receive(self.stream.as_mut().ok_or(Error::Revoked)?).await? {
                     ChannelMessage::DelegatedReply { sequence: received, response }
@@ -407,6 +457,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AuthenticatedChannel<S> {
         }
         let admitted = DelegatedCaller {
             expires: Instant::now() + Duration::from_millis(request.remaining_ms),
+            upload: None,
+            _bulk: None,
             request,
             authority: self.authority.clone(),
         };
@@ -421,14 +473,38 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AuthenticatedChannel<S> {
             Duration::from_secs(30),
             guard(
                 &self.authority,
-                receive(self.stream.as_mut().ok_or(Error::Revoked)?),
+                receive_charged(self.stream.as_mut().ok_or(Error::Revoked)?),
             ),
         )
         .await
         .map_err(|_| Error::Deadline)
         .and_then(|value| value);
         match result {
-            Ok(ChannelMessage::DelegatedRequest { request }) => self.admit(*request),
+            Ok((ChannelMessage::UploadRequest { request, content }, charge)) => {
+                content
+                    .validate(ipc::bulk::BINARY_LIMIT)
+                    .map_err(|_| Error::Codec)?;
+                if request.invocation.command != airship_protocol::CommandId::InternalUpload
+                    || request.body.as_deref()
+                        != Some(
+                            serde_json::to_string(&content)
+                                .map_err(|_| Error::Codec)?
+                                .as_str(),
+                        )
+                {
+                    self.close();
+                    return Err(Error::Delegation);
+                }
+                let mut caller = self.admit(*request)?;
+                caller.upload = Some(content);
+                caller._bulk = charge;
+                Ok(caller)
+            }
+            Ok((ChannelMessage::DelegatedRequest { request }, charge)) => {
+                let mut caller = self.admit(*request)?;
+                caller._bulk = charge;
+                Ok(caller)
+            }
             Ok(_) => {
                 self.close();
                 Err(Error::Delegation)
@@ -438,6 +514,50 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AuthenticatedChannel<S> {
                 Err(error)
             }
         }
+    }
+
+    pub async fn receive_upload(
+        &mut self,
+        admitted: &DelegatedCaller,
+        sink: &mut (impl std::io::Write + Send),
+    ) -> Result<()> {
+        let content = admitted.upload.as_ref().ok_or(Error::Delegation)?;
+        if admitted.request.binding != self.binding || admitted.expires <= Instant::now() {
+            return Err(Error::Delegation);
+        }
+        let _transfer = ipc::bulk::Transfer::new().map_err(|_| Error::Capacity)?;
+        let mut verifier = ipc::bulk::Verifier::new(content.clone(), ipc::bulk::BINARY_LIMIT)
+            .map_err(|_| Error::Codec)?;
+        let result = tokio::time::timeout(
+            admitted.expires.saturating_duration_since(Instant::now()),
+            guard(&self.authority, async {
+                let stream = self.stream.as_mut().ok_or(Error::Revoked)?;
+                send(
+                    stream,
+                    ChannelMessage::UploadReady {
+                        sequence: admitted.request.sequence.to_string(),
+                    },
+                )
+                .await?;
+                loop {
+                    let ChannelMessage::Bulk { frame } = receive_frame(stream).await? else {
+                        return Err(Error::Codec);
+                    };
+                    if frame == ipc::bulk::Frame::End {
+                        return verifier.finish().map_err(|_| Error::Codec);
+                    }
+                    verifier.push(frame, sink).map_err(|_| Error::Codec)?;
+                    tokio::task::yield_now().await;
+                }
+            }),
+        )
+        .await
+        .map_err(|_| Error::Deadline)
+        .and_then(|result| result);
+        if result.is_err() {
+            self.close();
+        }
+        result
     }
 
     pub async fn respond(&mut self, admitted: &DelegatedCaller, response: Message) -> Result<()> {
@@ -556,9 +676,15 @@ async fn receive_frame(stream: &mut (impl AsyncRead + Unpin)) -> Result<ChannelM
 }
 
 async fn receive(stream: &mut (impl AsyncRead + Unpin)) -> Result<ChannelMessage> {
+    receive_charged(stream).await.map(|(message, _)| message)
+}
+
+async fn receive_charged(
+    stream: &mut (impl AsyncRead + Unpin),
+) -> Result<(ChannelMessage, Option<ipc::bulk::Reservation>)> {
     let message = receive_frame(stream).await?;
     let ChannelMessage::Bulk { frame } = message else {
-        return Ok(message);
+        return Ok((message, None));
     };
     let mut assembly = ipc::bulk::Assembly::new(frame).map_err(|_| Error::Capacity)?;
     loop {
@@ -566,14 +692,14 @@ async fn receive(stream: &mut (impl AsyncRead + Unpin)) -> Result<ChannelMessage
             return Err(Error::Codec);
         };
         if frame == ipc::bulk::Frame::End {
-            let (value, _reservation) = assembly.finish().map_err(|_| Error::Codec)?;
+            let (value, reservation) = assembly.finish().map_err(|_| Error::Codec)?;
             let message = ipc::decode_authenticated_value(value)
                 .map_err(|_| Error::Codec)?
                 .message;
             if matches!(message, ChannelMessage::Bulk { .. }) {
                 return Err(Error::Codec);
             }
-            return Ok(message);
+            return Ok((message, Some(reservation)));
         }
         assembly.push(frame).map_err(|_| Error::Codec)?;
     }
@@ -615,6 +741,39 @@ async fn send(stream: &mut (impl AsyncWrite + Unpin), message: ChannelMessage) -
             tokio::task::yield_now().await;
         }
     }
+    send_frame(
+        stream,
+        ChannelMessage::Bulk {
+            frame: ipc::bulk::Frame::End,
+        },
+    )
+    .await
+}
+
+async fn send_binary(
+    stream: &mut (impl AsyncWrite + Unpin),
+    content: &ipc::bulk::Content,
+    source: &mut (dyn std::io::Read + Send),
+) -> Result<()> {
+    let _transfer = ipc::bulk::Transfer::new().map_err(|_| Error::Capacity)?;
+    let mut verifier = ipc::bulk::Verifier::new(content.clone(), ipc::bulk::BINARY_LIMIT)
+        .map_err(|_| Error::Codec)?;
+    let mut buffer = vec![0; ipc::bulk::CHUNK_LEN];
+    let mut offset = 0u64;
+    loop {
+        let count = source.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        let frame = ipc::bulk::Frame::chunk(content, offset, &buffer[..count]);
+        verifier
+            .push(frame.clone(), &mut std::io::sink())
+            .map_err(|_| Error::Codec)?;
+        send_frame(stream, ChannelMessage::Bulk { frame }).await?;
+        offset += count as u64;
+        tokio::task::yield_now().await;
+    }
+    verifier.finish().map_err(|_| Error::Codec)?;
     send_frame(
         stream,
         ChannelMessage::Bulk {

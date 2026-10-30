@@ -519,7 +519,12 @@ pub fn execute(
     }
     let envelope = if matches!(
         command,
-        CommandId::Init | CommandId::Uninstall | CommandId::ServiceRun | CommandId::ServiceStatus
+        CommandId::Init
+            | CommandId::Uninstall
+            | CommandId::ServiceRun
+            | CommandId::ServiceStatus
+            | CommandId::Upload
+            | CommandId::InternalUpload
     ) || command == CommandId::Status
         && invocation.arguments.get("watch") == Some(&Value::Bool(true))
     {
@@ -567,7 +572,32 @@ pub fn run(
     }
     let runtime = runtime()?;
     match invocation.command {
-        CommandId::Upload => service::session_cmds::controller_upload(config, &invocation),
+        CommandId::Upload => service::session_cmds::controller_upload(home, config, &invocation),
+        CommandId::InternalUpload => {
+            let mut file = service::session_cmds::upload::spool()
+                .map_err(|e| error("invalid_value", e.to_string()))?;
+            let copied = io::copy(
+                &mut io::stdin()
+                    .lock()
+                    .take(airship_protocol::ipc::bulk::BINARY_LIMIT + 1),
+                &mut file,
+            )
+            .map_err(|e| error("invalid_value", e.to_string()))?;
+            if copied > airship_protocol::ipc::bulk::BINARY_LIMIT {
+                let mut failure = error("upload_too_large", "upload tar exceeds 512 MiB");
+                failure.details =
+                    json!({"bytes":copied,"limit":airship_protocol::ipc::bulk::BINARY_LIMIT});
+                return Err(failure);
+            }
+            let content = service::session_cmds::upload::content(&mut file)?;
+            runtime.block_on(upload(
+                home,
+                &config.host,
+                content,
+                &mut file,
+                invocation.options.get("dry_run") == Some(&Value::Bool(true)),
+            ))
+        }
         CommandId::ServiceRun => runtime.block_on(service::run(
             home,
             config,
@@ -943,6 +973,87 @@ async fn finish_uninstall_request(
                 "service_unavailable",
                 "uninstall handoff pending; retry uninstall",
             ));
+        }
+    }
+}
+
+pub(crate) async fn upload(
+    home: &Path,
+    destination: &str,
+    content: airship_protocol::ipc::bulk::Content,
+    file: &mut std::fs::File,
+    dry_run: bool,
+) -> Result<Value, ErrorRecord> {
+    let (mut stream, generation, _) = connect(home).await?;
+    let key = RequestKey::generate(service::now()).map_err(service::storage_error)?;
+    let id = key.random.clone();
+    wire::send(
+        &mut stream,
+        Message::UploadRequest {
+            id: id.clone(),
+            generation,
+            request_key: airship_protocol::ipc::RequestKey {
+                random: key.random,
+                issued_at: key.issued_at,
+            },
+            destination: destination.into(),
+            content: content.clone(),
+            dry_run,
+        },
+    )
+    .await
+    .map_err(|_| unavailable())?;
+    let ready = wire::receive(&mut stream)
+        .await
+        .map_err(|_| unavailable())?;
+    match ready {
+        Message::UploadReady { id: received } if received == id => {}
+        Message::Reply { envelope, .. } => {
+            return Err(envelope
+                .error
+                .unwrap_or_else(|| error("internal", "upload refused without an error")));
+        }
+        _ => {
+            return Err(error(
+                "delegation_invalid",
+                "invalid upload readiness reply",
+            ));
+        }
+    }
+    wire::send_binary(&mut stream, &content, file)
+        .await
+        .map_err(|e| error("unreachable", e.to_string()))?;
+    let mut operation = None;
+    loop {
+        match wire::receive(&mut stream).await {
+            Ok(Message::Accepted {
+                id: received,
+                operation_id,
+                ..
+            }) if received == id => {
+                eprintln!("operation: {}", operation_id.as_str());
+                operation = Some(operation_id);
+            }
+            Ok(Message::Reply {
+                id: received,
+                envelope,
+                ..
+            }) if received == id => {
+                if envelope.ok {
+                    return Ok(envelope.data);
+                }
+                return Err(envelope
+                    .error
+                    .unwrap_or_else(|| error("internal", "upload failed without an error")));
+            }
+            _ => {
+                let mut failure = error(
+                    "operation_outcome_unknown",
+                    "upload connection ended before the result",
+                );
+                failure.details = json!({"request_key":{"random":id,"issued_at":key.issued_at},"operation_id":operation.as_ref().map(|id|id.as_str()),"inspect":operation.as_ref().map(|id|format!("airship operation show {} --host {destination}",id.as_str()))});
+                return Err(failure);
+            }
         }
     }
 }

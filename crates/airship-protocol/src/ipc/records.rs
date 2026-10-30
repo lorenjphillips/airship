@@ -165,6 +165,19 @@ impl<'de> Deserialize<'de> for SecretInput {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Message {
+    UploadRequest {
+        id: String,
+        generation: String,
+        request_key: RequestKey,
+        destination: String,
+        content: super::bulk::Content,
+        #[serde(default)]
+        dry_run: bool,
+    },
+    UploadReady {
+        id: String,
+    },
+
     Bulk {
         frame: super::bulk::Frame,
     },

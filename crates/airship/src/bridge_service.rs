@@ -118,6 +118,33 @@ pub(super) async fn inbound(stream: UnixStream, service: Arc<Service>) -> io::Re
         let mut caller = identity::verify_delegate(&request, &Restrictions::default())
             .map_err(io::Error::other)?;
         let delegated = request.request();
+        if let Some(content) = request.upload().cloned() {
+            let _lease = super::session_cmds::upload::Lease::new(&service.host)
+                .map_err(|e| io::Error::other(e.message))?;
+            super::session_cmds::upload::admit(&service, &mut caller)
+                .await
+                .map_err(|e| io::Error::other(e.message))?;
+            admit_target(&service, delegated)
+                .await
+                .map_err(|e| io::Error::other(e.message))?;
+            let mut file = super::session_cmds::upload::spool()?;
+            channel
+                .receive_upload(&request, &mut file)
+                .await
+                .map_err(io::Error::other)?;
+            super::session_cmds::upload::receive(
+                &service,
+                &mut caller,
+                delegated.request_key.clone(),
+                content,
+                file,
+                delegated.invocation.options.get("dry_run") == Some(&Value::Bool(true)),
+                &mut ReplySink::Delegated(&mut channel, &request),
+                delegated.request_key.random.clone(),
+            )
+            .await?;
+            continue;
+        }
         let invocation = &delegated.invocation;
         let result = match admit_target(&service, delegated).await {
             Ok(invocation) => {
@@ -917,4 +944,93 @@ pub(super) async fn forward_secret(
         body
     };
     forward(service, caller, invocation, key, host, body, accepted).await
+}
+
+pub(super) async fn upload(
+    service: &Service,
+    caller: &mut VerifiedCaller,
+    key: airship_protocol::ipc::RequestKey,
+    host: &str,
+    content: airship_protocol::ipc::bulk::Content,
+    file: &mut std::fs::File,
+    dry_run: bool,
+    stream: &mut UnixStream,
+    id: &str,
+) -> io::Result<()> {
+    use std::io::Seek;
+    let result = async {
+        let invocation = Invocation {
+            command: CommandId::InternalUpload,
+            arguments: Default::default(),
+            options: serde_json::from_value(json!({"dry_run":dry_run}))
+                .map_err(|e| error("internal", e.to_string()))?,
+        };
+        revalidate(service, caller, &invocation).await?;
+        let mut channel = connect_remote(service, host).await?;
+        revalidate(service, caller, &invocation).await?;
+        file.rewind()
+            .map_err(|e| error("internal", e.to_string()))?;
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        let request = channel.forward_upload_observed(
+            ForwardRequest {
+                invocation,
+                body: Some(
+                    serde_json::to_string(&content)
+                        .map_err(|e| error("internal", e.to_string()))?,
+                ),
+                request_key: key.clone(),
+                scope: TargetScope {
+                    host: host.into(),
+                    unit: None,
+                },
+                remaining: Duration::from_secs(30),
+                policy_revision: framework::policy(service).await?,
+            },
+            caller,
+            content,
+            file,
+            move |message| {
+                let tx = tx.clone();
+                async move {
+                    let (sent, received) = tokio::sync::oneshot::channel();
+                    tx.send((message, sent))
+                        .await
+                        .map_err(|_| transport::Error::OutcomeUnknown)?;
+                    received.await.map_err(|_| transport::Error::OutcomeUnknown)
+                }
+            },
+        );
+        let mut request = std::pin::pin!(request);
+        loop {
+            match race(request.as_mut(), rx.recv()).await {
+                Left(result) => return result.map_err(failure),
+                Right(Some((message, delivered))) => {
+                    wire::send(stream, message)
+                        .await
+                        .map_err(|e| error("operation_outcome_unknown", e.to_string()))?;
+                    let _ = delivered.send(());
+                }
+                Right(None) => return request.await.map_err(failure),
+            }
+        }
+    }
+    .await;
+    match result {
+        Ok(message) => wire::send(stream, message).await,
+        Err(mut failure) => {
+            failure.details =
+                json!({"request_key":key,"inspect":format!("airship operation ls --host {host}")});
+            let envelope = Envelope::failure("_upload", host, failure);
+            wire::send(
+                stream,
+                Message::Reply {
+                    id: id.into(),
+                    exit: envelope.exit_code(),
+                    envelope,
+                    operation_id: None,
+                },
+            )
+            .await
+        }
+    }
 }

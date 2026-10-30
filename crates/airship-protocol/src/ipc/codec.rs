@@ -70,9 +70,9 @@ pub fn decode_value(value: serde_json::Value) -> Result<Record, DecodeError> {
     let kind = value.get("kind").and_then(|value| value.as_str());
     match kind {
         Some(
-            "bulk" | "hello" | "request" | "provider_execution" | "accepted" | "reply"
-            | "subscribe" | "snapshot_begin" | "snapshot_chunk" | "snapshot_end" | "event"
-            | "caught_up" | "cancel" | "resync_required",
+            "upload_request" | "upload_ready" | "bulk" | "hello" | "request" | "provider_execution"
+            | "accepted" | "reply" | "subscribe" | "snapshot_begin" | "snapshot_chunk"
+            | "snapshot_end" | "event" | "caught_up" | "cancel" | "resync_required",
         ) => {}
         _ => return Err(DecodeError::UnknownKind),
     }
@@ -350,6 +350,8 @@ pub fn decode_authenticated_value(
     }
     let fields = value.as_object().ok_or(DecodeError::UnknownKind)?;
     let allowed: &[&str] = match value.get("kind").and_then(|value| value.as_str()) {
+        Some("upload_request") => &["protocol", "kind", "request", "content"],
+        Some("upload_ready") => &["protocol", "kind", "sequence"],
         Some("bulk") => &["protocol", "kind", "frame"],
         Some("channel_hello") => &["protocol", "kind", "binding"],
         Some("delegated_request") => &["protocol", "kind", "request"],
