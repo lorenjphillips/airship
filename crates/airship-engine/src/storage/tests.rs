@@ -1650,3 +1650,162 @@ fn dry_run_checks_readiness_without_consuming_key_or_advancing_state() -> TestRe
     drop(writer);
     Ok(())
 }
+
+#[test]
+fn service_stop_durable_retry_conflict_and_inspection() -> TestResult {
+    let fixture = Fixture::new()?;
+    let writer = fixture.writer()?;
+    let generation = status(&writer)?.cursor.generation;
+    let mut auth = authorization();
+    auth.inspect = InspectionScope::Operator;
+    let stop = ServiceStop {
+        authorization: auth.clone(),
+        generation: generation.clone(),
+        key: RequestKey::generate(fixture.clock.now())?,
+        dry_run: false,
+    };
+    let receipt = match run(writer.submit(DbRequest::ServiceStop(stop.clone())))?? {
+        DbReply::ServiceStopped {
+            receipt: Some(receipt),
+            shutdown: true,
+        } => receipt,
+        _ => return Err("stop receipt missing".into()),
+    };
+    drop(writer);
+    let writer = fixture.writer()?;
+    let retried = match run(writer.submit(DbRequest::ServiceStop(stop.clone())))?? {
+        DbReply::ServiceStopped {
+            receipt: Some(receipt),
+            shutdown: false,
+        } => receipt,
+        _ => return Err("retry receipt missing".into()),
+    };
+    assert_eq!(receipt, retried);
+    let inspected = run(writer.submit(DbRequest::LookupOperation {
+        authorization: auth,
+        operation_id: receipt.operation_id.clone(),
+    }))??;
+    let DbReply::Operation(operation) = inspected else {
+        return Err("inspection missing".into());
+    };
+    assert_eq!(operation.phase, "succeeded");
+    assert_eq!(operation.result, Some(serde_json::to_string(&receipt)?));
+    let mut changed = stop.clone();
+    changed.authorization.principal_key.push_str(":other");
+    assert!(matches!(
+        run(writer.submit(DbRequest::ServiceStop(changed)))?,
+        Err(Error::IdempotencyConflict("payload_or_principal"))
+    ));
+    let mut changed = stop.clone();
+    changed.key.issued_at += 1;
+    assert!(matches!(
+        run(writer.submit(DbRequest::ServiceStop(changed)))?,
+        Err(Error::IdempotencyConflict("payload_or_principal"))
+    ));
+    let mut changed = stop.clone();
+    changed.key.random = "bad".into();
+    assert!(matches!(
+        run(writer.submit(DbRequest::ServiceStop(changed)))?,
+        Err(Error::InvalidRequest("request_key"))
+    ));
+    let mut changed = stop.clone();
+    changed.key = RequestKey::generate(fixture.clock.now().saturating_sub(86401))?;
+    assert!(matches!(
+        run(writer.submit(DbRequest::ServiceStop(changed)))?,
+        Err(Error::IdempotencyConflict("key_expired"))
+    ));
+    let mut changed = stop.clone();
+    changed.generation.push_str("-changed");
+    assert!(matches!(
+        run(writer.submit(DbRequest::ServiceStop(changed)))?,
+        Err(Error::IdempotencyConflict("generation"))
+    ));
+    let mut changed = stop.clone();
+    changed.key = RequestKey::generate(fixture.clock.now())?;
+    changed.authorization.policy_revision = 1;
+    assert!(matches!(
+        run(writer.submit(DbRequest::ServiceStop(changed)))?,
+        Err(Error::RevisionChanged)
+    ));
+    let before = status(&writer)?;
+    fixture.clock.set(fixture.clock.now() + 1);
+    let mut changed = stop;
+    changed.key = RequestKey::generate(fixture.clock.now())?;
+    changed.dry_run = true;
+    assert!(matches!(
+        run(writer.submit(DbRequest::ServiceStop(changed)))??,
+        DbReply::ServiceStopped {
+            receipt: None,
+            shutdown: false
+        }
+    ));
+    assert_eq!(status(&writer)?.clock_floor, before.clock_floor);
+    assert_eq!(status(&writer)?.cursor.seq, 1);
+    let DbReply::Operations(rows) = run(writer.submit(DbRequest::ListOperations {
+        authorization: authorization(),
+        state: OperationState::All,
+        unit: None,
+    }))??
+    else {
+        return Err("list missing".into());
+    };
+    assert_eq!(rows.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn launch_roots_read_only_preserves_old_schema_and_clock() -> TestResult {
+    let fixture = Fixture::new()?;
+    let database = fixture.database()?;
+    let root = LaunchRoot {
+        launch_id: "fixture-launch".into(),
+        unit_id: "fixture-unit".into(),
+        pid: 42,
+        native_start: "ticks:1".into(),
+        boot_id: "fixture-boot".into(),
+        uid: std::fs::metadata(fixture.paths.home())?.uid(),
+        gid: 42,
+        capabilities: None,
+        oneshot: false,
+        read_only: false,
+        created_at: fixture.clock.now(),
+    };
+    database
+        .connection
+        .execute("UPDATE meta SET schema_version=1,clock_floor=1", [])?;
+    database.connection.execute(
+        "INSERT INTO launch_roots VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+        params![
+            root.launch_id,
+            root.unit_id,
+            root.pid,
+            root.native_start,
+            root.boot_id,
+            root.uid,
+            root.gid,
+            "[null,false,false]",
+            db(root.created_at)?
+        ],
+    )?;
+    drop(database);
+    let before = std::fs::read(fixture.paths.database())?;
+    let entries = std::fs::read_dir(fixture.paths.home().join("state"))?.count();
+    fixture.clock.set(fixture.clock.now() + 1000);
+    assert_eq!(
+        read_launch_roots(fixture.paths.home(), root.uid)?,
+        vec![root]
+    );
+    assert_eq!(std::fs::read(fixture.paths.database())?, before);
+    assert_eq!(
+        std::fs::read_dir(fixture.paths.home().join("state"))?.count(),
+        entries
+    );
+    let connection =
+        Connection::open_with_flags(fixture.paths.database(), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let meta: (u64, u64) =
+        connection.query_row("SELECT schema_version,clock_floor FROM meta", [], |row| {
+            Ok((unsigned(row, 0)?, unsigned(row, 1)?))
+        })?;
+    assert_eq!(meta, (1, 1));
+    Ok(())
+}

@@ -325,7 +325,11 @@ pub fn run(
 ) -> Result<Value, ErrorRecord> {
     let runtime = runtime()?;
     match invocation.command {
-        CommandId::ServiceRun => runtime.block_on(service::run(home, config)),
+        CommandId::ServiceRun => runtime.block_on(service::run(
+            home,
+            config,
+            invocation.options.get("dry_run") == Some(&Value::Bool(true)),
+        )),
         CommandId::ServiceStatus => runtime.block_on(status(home, &config.host)),
         CommandId::Status if invocation.arguments.get("watch") == Some(&Value::Bool(true)) => {
             let interval = invocation

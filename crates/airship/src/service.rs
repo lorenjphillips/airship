@@ -83,10 +83,78 @@ struct Service {
     ingress: Arc<Semaphore>,
 }
 
-pub async fn run(home: &Path, config: &Config) -> Result<Value, ErrorRecord> {
-    let own = NativeProcessInspector
+fn admit_run(
+    home: &Path,
+    host: &str,
+    inspector: &impl ProcessInspector,
+) -> Result<(airship_engine::identity::ProcessSnapshot, Vec<ManagedRoot>), ErrorRecord> {
+    let own = inspector
         .inspect(std::process::id())
         .map_err(|e| error("caller_unverified", e.to_string()))?;
+    let peer = PeerCredentials {
+        uid: own.identity.uid,
+        gid: own.gid,
+        pid: Some(own.identity.pid),
+    };
+    let provisional = identity::verify_local(peer, inspector, &scope(host, own.identity.uid, &[]))
+        .map_err(|e| error(e.code(), e.to_string()))?;
+    provisional
+        .require_verified()
+        .map_err(|e| error(e.code(), e.to_string()))?;
+    let roots = storage::read_launch_roots(home, own.identity.uid)
+        .map_err(|failure| error("caller_unverified", failure.to_string()))?
+        .iter()
+        .map(|root| root.managed())
+        .collect::<storage::Result<Vec<_>>>()
+        .map_err(storage_error)?;
+    let caller = identity::verify_local(peer, inspector, &scope(host, own.identity.uid, &roots))
+        .map_err(|e| error(e.code(), e.to_string()))?;
+    external(&caller)?;
+    Ok((own, roots))
+}
+
+pub async fn run(home: &Path, config: &Config, dry_run: bool) -> Result<Value, ErrorRecord> {
+    let (own, roots) = admit_run(home, &config.host, &NativeProcessInspector)?;
+    if dry_run {
+        match std::fs::File::open(home) {
+            Ok(directory) => {
+                directory.try_lock().map_err(|failure| match failure {
+                    std::fs::TryLockError::WouldBlock => {
+                        error("store_busy", "home already has an owner")
+                    }
+                    std::fs::TryLockError::Error(failure) => error("internal", failure.to_string()),
+                })?;
+                let lock_path = home.join("run/owner.lock");
+                match std::fs::symlink_metadata(&lock_path) {
+                    Ok(metadata)
+                        if metadata.is_file()
+                            && !metadata.file_type().is_symlink()
+                            && metadata.uid() == own.identity.uid
+                            && metadata.nlink() == 1 =>
+                    {
+                        let lock = std::fs::File::open(lock_path)
+                            .map_err(|failure| error("internal", failure.to_string()))?;
+                        lock.try_lock().map_err(|failure| match failure {
+                            std::fs::TryLockError::WouldBlock => {
+                                error("store_busy", "home already has an owner")
+                            }
+                            std::fs::TryLockError::Error(failure) => {
+                                error("internal", failure.to_string())
+                            }
+                        })?;
+                    }
+                    Ok(_) => return Err(error("internal", "invalid owner lock path")),
+                    Err(failure) if failure.kind() == io::ErrorKind::NotFound => {}
+                    Err(failure) => return Err(error("internal", failure.to_string())),
+                }
+            }
+            Err(failure) if failure.kind() == io::ErrorKind::NotFound => {}
+            Err(failure) => return Err(error("internal", failure.to_string())),
+        }
+        return Ok(
+            json!({"dry_run": true, "validated": true, "command": "service run", "would_initialize": !home.join("state/control.sqlite3").exists(), "would_listen": true}),
+        );
+    }
     let paths =
         Paths::resolve(home, own.identity.uid).map_err(|e| error("internal", e.to_string()))?;
     let writer = Writer::open(
@@ -96,29 +164,6 @@ pub async fn run(home: &Path, config: &Config) -> Result<Value, ErrorRecord> {
         DecisionLimits::default(),
     )
     .map_err(storage_error)?;
-    let roots = match writer
-        .submit(DbRequest::LoadLaunchRoots)
-        .await
-        .map_err(storage_error)?
-    {
-        DbReply::LaunchRoots(roots) => roots
-            .iter()
-            .map(|root| root.managed())
-            .collect::<storage::Result<Vec<_>>>()
-            .map_err(storage_error)?,
-        _ => return Err(error("internal", "unexpected startup result")),
-    };
-    let caller = identity::verify_local(
-        PeerCredentials {
-            uid: own.identity.uid,
-            gid: own.gid,
-            pid: Some(own.identity.pid),
-        },
-        &NativeProcessInspector,
-        &scope(&config.host, own.identity.uid, &roots),
-    )
-    .map_err(|e| error(e.code(), e.to_string()))?;
-    external(&caller)?;
     let generation = match writer
         .submit(DbRequest::ReadStatus)
         .await
@@ -288,20 +333,24 @@ async fn connection(mut stream: UnixStream, service: Arc<Service>) -> io::Result
             };
             let (envelope, operation_id) = match result {
                 Ok((data, receipt)) => {
-                    if let Some((operation, committed)) = &receipt {
-                        wire::send(
+                    if let Some(receipt) = &receipt {
+                        let sent = wire::send(
                             &mut stream,
                             Message::Accepted {
                                 id: id.clone(),
-                                operation_id: operation.clone(),
-                                cursor: committed.clone(),
+                                operation_id: receipt.operation.clone(),
+                                cursor: receipt.cursor.clone(),
                             },
                         )
-                        .await?;
+                        .await;
+                        if receipt.shutdown {
+                            service.stop.send_replace(true);
+                        }
+                        sent?;
                     }
                     (
                         Envelope::success(command, &service.host, data),
-                        receipt.map(|(operation, _)| operation),
+                        receipt.map(|receipt| receipt.operation),
                     )
                 }
                 Err(failure) => (Envelope::failure(command, &service.host, failure), None),
@@ -433,7 +482,12 @@ async fn connection(mut stream: UnixStream, service: Arc<Service>) -> io::Result
                         Message::Event {
                             id: id.clone(),
                             cursor: cursor(event.cursor.clone()),
-                            entity_kind: "decision".into(),
+                            entity_kind: if event.kind == "service.stop_requested" {
+                                "service"
+                            } else {
+                                "decision"
+                            }
+                            .into(),
                             entity_id: event.entity_id.clone(),
                             revision: event.revision,
                             event_type: event.kind.clone(),
@@ -494,7 +548,13 @@ fn read_authorization(caller: &VerifiedCaller) -> Authorization {
     Authorization::public_view(caller)
 }
 
-type DispatchResult = Result<(Value, Option<(OperationId, Cursor)>), ErrorRecord>;
+struct Receipt {
+    operation: OperationId,
+    cursor: Cursor,
+    shutdown: bool,
+}
+
+type DispatchResult = Result<(Value, Option<Receipt>), ErrorRecord>;
 
 async fn dispatch(
     service: &Service,
@@ -531,6 +591,20 @@ async fn dispatch(
                     .operator_only_values
                     .contains(&text(invocation, arg.name))
         });
+    if caller.verified()
+        || requires_operator
+        || matches!(
+            invocation.command,
+            CommandId::OperationShow | CommandId::OperationLs
+        )
+    {
+        caller
+            .revalidate(
+                &NativeProcessInspector,
+                &scope(&service.host, service.uid, &service.roots),
+            )
+            .map_err(|e| error(e.code(), e.to_string()))?;
+    }
     if requires_operator {
         external(caller)?;
     }
@@ -640,12 +714,50 @@ async fn dispatch(
                 .map_err(|e| error("internal", e.to_string()))?;
             return Ok((
                 json!({"decision": public_decision(&receipt.result)}),
-                Some((operation, cursor(receipt.cursor))),
+                Some(Receipt {
+                    operation,
+                    cursor: cursor(receipt.cursor),
+                    shutdown: false,
+                }),
             ));
         }
         CommandId::ServiceStop => {
-            service.stop.send_replace(true);
-            json!({"stopped": true, "units_preserved": true})
+            let key = key.ok_or_else(|| error("invalid_value", "mutation requires request key"))?;
+            let dry_run = invocation.options.get("dry_run") == Some(&Value::Bool(true));
+            let reply = service
+                .writer
+                .submit(DbRequest::ServiceStop(storage::ServiceStop {
+                    authorization: Authorization::for_caller(caller, true, None)
+                        .map_err(storage_error)?,
+                    generation: service.generation.clone(),
+                    key: RequestKey {
+                        random: key.random,
+                        issued_at: key.issued_at,
+                    },
+                    dry_run,
+                }))
+                .await
+                .map_err(storage_error)?;
+            let DbReply::ServiceStopped { receipt, shutdown } = reply else {
+                return Err(error("internal", "unexpected stop reply"));
+            };
+            if dry_run {
+                return Ok((
+                    json!({"dry_run": true, "validated": true, "command": "service stop", "would_stop": true, "generation": service.generation}),
+                    None,
+                ));
+            }
+            let receipt = receipt.ok_or_else(|| error("internal", "missing stop receipt"))?;
+            let operation = OperationId::try_from(receipt.operation_id)
+                .map_err(|e| error("internal", e.to_string()))?;
+            return Ok((
+                receipt.result,
+                Some(Receipt {
+                    operation,
+                    cursor: cursor(receipt.cursor),
+                    shutdown,
+                }),
+            ));
         }
         CommandId::OperationShow => {
             let authorization =
@@ -696,14 +808,30 @@ pub fn public_decision(decision: &Decision) -> Value {
 }
 
 fn public_operation(operation: Operation) -> Result<Value, ErrorRecord> {
-    let result = operation
+    let stored = operation
         .result
-        .map(|value| serde_json::from_str::<storage::CommitReceipt>(&value))
+        .as_deref()
+        .map(serde_json::from_str::<Value>)
         .transpose()
-        .map_err(|failure| error("internal", failure.to_string()))?
-        .map(|receipt| json!({"decision": public_decision(&receipt.result)}));
+        .map_err(|failure| error("internal", failure.to_string()))?;
+    let (command, result) = match stored {
+        Some(value) if value.get("command").and_then(Value::as_str) == Some("service stop") => {
+            let receipt: storage::StopReceipt = serde_json::from_value(value)
+                .map_err(|failure| error("internal", failure.to_string()))?;
+            ("service stop", Some(receipt.result))
+        }
+        Some(value) => {
+            let receipt: storage::CommitReceipt = serde_json::from_value(value)
+                .map_err(|failure| error("internal", failure.to_string()))?;
+            (
+                "ask",
+                Some(json!({"decision": public_decision(&receipt.result)})),
+            )
+        }
+        None => ("ask", None),
+    };
     Ok(
-        json!({"id": operation.id, "command": "ask", "phase": operation.phase, "outcome": operation.outcome, "result": result, "created_at": operation.created_at, "updated_at": operation.updated_at}),
+        json!({"id": operation.id, "command": command, "phase": operation.phase, "outcome": operation.outcome, "result": result, "created_at": operation.created_at, "updated_at": operation.updated_at}),
     )
 }
 
@@ -812,6 +940,166 @@ mod tests {
             .options
             .insert("caller".into(), json!({"kind":"external"}));
         assert!(crate::cli::validate_invocation(&invocation).is_err());
+        Ok(())
+    }
+    use airship_engine::host::process::{BoundaryProcess, ProcessSnapshot};
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    use std::path::PathBuf;
+
+    struct Incomplete;
+    impl ProcessInspector for Incomplete {
+        fn inspect(&self, pid: u32) -> io::Result<ProcessSnapshot> {
+            NativeProcessInspector.inspect(pid)
+        }
+        fn inspect_boundary(&self, _pid: u32) -> io::Result<BoundaryProcess> {
+            Err(io::Error::other("incomplete fixture provenance"))
+        }
+    }
+
+    struct Ssh;
+    impl ProcessInspector for Ssh {
+        fn inspect(&self, pid: u32) -> io::Result<ProcessSnapshot> {
+            let mut process = NativeProcessInspector.inspect(pid)?;
+            if pid == std::process::id() {
+                process.executable = "/usr/sbin/sshd".into();
+            }
+            Ok(process)
+        }
+        fn inspect_boundary(&self, pid: u32) -> io::Result<BoundaryProcess> {
+            let mut process = NativeProcessInspector.inspect_boundary(pid)?;
+            if pid == std::process::id() {
+                process.executable = Some("/usr/sbin/sshd".into());
+            }
+            Ok(process)
+        }
+    }
+
+    fn fingerprint(path: &Path) -> io::Result<u64> {
+        fn visit(path: &Path, hash: &mut DefaultHasher) -> io::Result<()> {
+            let metadata = std::fs::symlink_metadata(path)?;
+            path.hash(hash);
+            metadata.mode().hash(hash);
+            if metadata.is_file() {
+                std::fs::read(path)?.hash(hash);
+            } else if metadata.is_dir() {
+                let mut entries = std::fs::read_dir(path)?.collect::<io::Result<Vec<_>>>()?;
+                entries.sort_by_key(|entry| entry.file_name());
+                for entry in entries {
+                    visit(&entry.path(), hash)?;
+                }
+            }
+            Ok(())
+        }
+        let mut hash = DefaultHasher::new();
+        visit(path, &mut hash)?;
+        Ok(hash.finish())
+    }
+
+    #[test]
+    #[ignore = "requires contained service fixture"]
+    fn contained_admission_and_stale_launch() -> Result<(), Box<dyn std::error::Error>> {
+        let root = PathBuf::from(std::env::var_os("AIRSHIP_HOME").ok_or("fixture missing")?);
+        if std::env::var("AIRSHIP_TEST_NO_SERVICES").as_deref() != Ok("1")
+            || !root.join("service-contained").is_file()
+        {
+            return Err("contained service fixture required".into());
+        }
+        let home = root.join("admission");
+        let before = fingerprint(&root)?;
+        let failure = admit_run(&home, "local", &Incomplete)
+            .err()
+            .ok_or("unverified admitted")?;
+        assert_eq!(failure.code, "caller_unverified");
+        assert_eq!(fingerprint(&root)?, before);
+        let failure = admit_run(&home, "local", &Ssh)
+            .err()
+            .ok_or("SSH admitted")?;
+        assert_eq!(failure.code, "caller_unverified");
+        assert_eq!(fingerprint(&root)?, before);
+        let own = NativeProcessInspector.inspect(std::process::id())?;
+        let paths = Paths::resolve(&home, own.identity.uid)?;
+        let writer = Writer::open(
+            paths.clone(),
+            "local".into(),
+            Arc::new(SystemClock),
+            DecisionLimits::default(),
+        )?;
+        let managed = ManagedRoot {
+            process: own.identity.clone(),
+            unit_id: "fixture-unit".into(),
+            launch_id: "fixture-launch".into(),
+            restrictions: Default::default(),
+            known_descendants: Vec::new(),
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        runtime.block_on(writer.submit(DbRequest::RegisterLaunchRoot(
+            storage::LaunchRoot::from_managed(&managed, own.gid, now()),
+        )))?;
+        drop(writer);
+        let before = fingerprint(&root)?;
+        let failure = admit_run(&home, "local", &NativeProcessInspector)
+            .err()
+            .ok_or("managed admitted")?;
+        assert_eq!(failure.code, "operator_only");
+        assert_eq!(fingerprint(&root)?, before);
+        let failure = admit_run(&home, "local", &Incomplete)
+            .err()
+            .ok_or("unverified admitted")?;
+        assert_eq!(failure.code, "caller_unverified");
+        assert_eq!(fingerprint(&root)?, before);
+        let original = managed.clone();
+        let mut replacement = managed;
+        replacement.launch_id = "replacement-launch".into();
+        let writer = Writer::open(
+            paths,
+            "local".into(),
+            Arc::new(SystemClock),
+            DecisionLimits::default(),
+        )?;
+        let (stop, _) = watch::channel(false);
+        let service = Service {
+            writer,
+            host: "local".into(),
+            uid: own.identity.uid,
+            roots: vec![replacement],
+            generation: "fixture-generation".into(),
+            stop,
+            ingress: Arc::new(Semaphore::new(1024)),
+        };
+        for command in [CommandId::OperationShow, CommandId::OperationLs] {
+            let mut caller = identity::verify_local(
+                PeerCredentials {
+                    uid: own.identity.uid,
+                    gid: own.gid,
+                    pid: Some(own.identity.pid),
+                },
+                &NativeProcessInspector,
+                &scope("local", own.identity.uid, std::slice::from_ref(&original)),
+            )?;
+            let arguments = if command == CommandId::OperationShow {
+                json!({"operation_id":"op-00000000000000000000000000000000"})
+            } else {
+                json!({"state":"all"})
+            };
+            let invocation = Invocation {
+                command,
+                arguments: arguments.as_object().ok_or("arguments")?.clone(),
+                options: Default::default(),
+            };
+            let failure = runtime
+                .block_on(dispatch(&service, &mut caller, &invocation, None))
+                .err()
+                .ok_or("stale launch admitted")?;
+            assert_eq!(failure.code, "caller_unverified");
+        }
+        drop(service);
+        std::fs::write(
+            root.join("service-tests.receipt"),
+            b"admission and stale launch denied",
+        )?;
         Ok(())
     }
 }

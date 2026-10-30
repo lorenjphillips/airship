@@ -82,7 +82,14 @@ impl ChildGuard {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             if let Some(status) = self.child.try_wait()? {
-                return require(status.success(), "owned child failed");
+                if !status.success() {
+                    let mut stderr = String::new();
+                    if let Some(stream) = self.child.stderr.take() {
+                        stream.take(8192).read_to_string(&mut stderr)?;
+                    }
+                    return Err(io_error(format!("owned child failed: {status}: {stderr}")));
+                }
+                return Ok(());
             }
             require(Instant::now() < deadline, "owned child timeout")?;
             thread::sleep(Duration::from_millis(10));
@@ -176,10 +183,10 @@ fn start(binary: &Path) -> io::Result<ChildGuard> {
     }
     Ok(process)
 }
-fn send(stream: &mut UnixStream, message: Message) -> io::Result<()> {
+fn send(stream: &mut impl Write, message: Message) -> io::Result<()> {
     stream.write_all(&ipc::encode(&Record::new(message)).map_err(io_error)?)
 }
-fn receive(stream: &mut UnixStream) -> io::Result<Message> {
+fn receive(stream: &mut impl Read) -> io::Result<Message> {
     let mut length = [0; 4];
     stream.read_exact(&mut length)?;
     let length = u32::from_be_bytes(length) as usize;
@@ -263,6 +270,43 @@ fn reply(stream: &mut UnixStream) -> io::Result<Envelope> {
         }
     }
 }
+fn tree(path: &Path) -> io::Result<Vec<(PathBuf, u32, Vec<u8>)>> {
+    let mut snapshot = Vec::new();
+    if !path.exists() {
+        return Ok(snapshot);
+    }
+    let mut entries = fs::read_dir(path)?.collect::<io::Result<Vec<_>>>()?;
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries {
+        let metadata = fs::symlink_metadata(entry.path())?;
+        let bytes = if metadata.is_file() {
+            fs::read(entry.path())?
+        } else {
+            Vec::new()
+        };
+        snapshot.push((entry.path(), metadata.mode(), bytes));
+        if metadata.is_dir() {
+            snapshot.extend(tree(&entry.path())?);
+        }
+    }
+    Ok(snapshot)
+}
+
+fn stop_request(request_key: Option<ipc::RequestKey>, dry_run: bool) -> io::Result<UnixStream> {
+    let (mut stream, generation) = connect()?;
+    let mut invocation = invocation(CommandId::ServiceStop, json!({"operator":true}))?;
+    invocation.options.insert("dry_run".into(), json!(dry_run));
+    let request_key = request_key.map(|key| json!({"random":key.random,"issued_at":key.issued_at}));
+    let bytes = serde_json::to_vec(&json!({
+        "protocol":ipc::PROTOCOL, "kind":"request", "id":"stop", "generation":generation,
+        "request_key":request_key, "timeout_ms":30000, "invocation":invocation,
+    }))
+    .map_err(io_error)?;
+    stream.write_all(&(bytes.len() as u32).to_be_bytes())?;
+    stream.write_all(&bytes)?;
+    Ok(stream)
+}
+
 fn stop(binary: &Path, service: &mut ChildGuard) -> io::Result<()> {
     require(
         cli(binary, &["service", "stop", "--operator"])?.ok,
@@ -273,6 +317,67 @@ fn stop(binary: &Path, service: &mut ChildGuard) -> io::Result<()> {
         !home()?.join("run/service.sock").exists(),
         "socket remained after shutdown",
     )
+}
+
+fn admission_suite(executable: &Path) -> io::Result<()> {
+    let directory = executable
+        .parent()
+        .ok_or_else(|| io_error("binary parent missing"))?
+        .join("deps");
+    let mut candidates = Vec::new();
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if name
+            .to_str()
+            .is_some_and(|name| name.starts_with("airship-") && !name.contains('.'))
+            && entry.path().is_file()
+            && entry.metadata()?.mode() & 0o111 != 0
+            && fs::read_to_string(entry.path().with_extension("d"))?
+                .contains("crates/airship/src/lib.rs")
+        {
+            candidates.push((entry.metadata()?.modified()?, entry.path()));
+        }
+    }
+    candidates.sort();
+    let (_, binary) = candidates
+        .last()
+        .ok_or_else(|| io_error("build airship library tests before test-service"))?;
+    let fixture = Fixture::new(std::slice::from_ref(binary))?;
+    fs::write(
+        fixture.root().join("home/.airship/service-contained"),
+        b"admission",
+    )?;
+    let status = fixture.run(
+        binary.as_os_str(),
+        &[
+            "--ignored".into(),
+            "--exact".into(),
+            "service::tests::contained_admission_and_stale_launch".into(),
+            "--nocapture".into(),
+        ],
+        Duration::from_secs(20),
+    )?;
+    if !status.success() {
+        for log in fs::read_dir(fixture.root())? {
+            let log = log?;
+            if log.path().extension().is_some_and(|ext| ext == "log") {
+                eprint!("{}", fs::read_to_string(log.path())?);
+            }
+        }
+    }
+    require(
+        status.success(),
+        "contained admission tests failed; evidence retained",
+    )?;
+    require(
+        fixture
+            .root()
+            .join("home/.airship/service-tests.receipt")
+            .is_file(),
+        "contained admission receipt missing",
+    )?;
+    fixture.cleanup()
 }
 
 pub fn run_suite() -> io::Result<()> {
@@ -286,6 +391,7 @@ pub fn run_suite() -> io::Result<()> {
         .ok_or_else(|| io_error("binary parent missing"))?
         .join("airship");
     require(binary.is_file(), "build airship before test-service")?;
+    admission_suite(&executable)?;
     let fixture = Fixture::new(std::slice::from_ref(&binary))?;
     let receipt = fixture.root().join("service.receipt");
     let result = fixture.run_measured(
@@ -298,6 +404,7 @@ pub fn run_suite() -> io::Result<()> {
         Duration::from_secs(90),
     )?;
     if !result.status.success() {
+        eprint!("{}", String::from_utf8_lossy(&result.stderr));
         for entry in fs::read_dir(fixture.root())? {
             let entry = entry?;
             if entry
@@ -346,6 +453,20 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
     ] {
         require(cli(binary, &args)?.ok, "offline discovery failed")?;
     }
+    let fresh_home = root.join("dry-home");
+    let before = tree(root)?;
+    let dry = capture(command(binary).env("AIRSHIP_HOME", &fresh_home).args([
+        "service",
+        "run",
+        "--dry-run",
+        "--json",
+    ]))?;
+    let dry: Envelope = serde_json::from_slice(&dry.stdout).map_err(io_error)?;
+    require(
+        dry.ok && dry.data["validated"] == true,
+        "fresh run dry-run failed",
+    )?;
+    require(tree(root)? == before, "run dry-run changed fixture tree")?;
     let mut service = start(binary)?;
     require(
         fs::metadata(home.join("run/service.sock"))?.mode() & 0o777 == 0o600,
@@ -369,6 +490,46 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
     require(
         cli(binary, &["whoami"])?.data["caller"]["verified"] == true,
         "external caller unverified",
+    )?;
+    let before = tree(&home)?;
+    require(
+        cli(binary, &["service", "run", "--dry-run"])?
+            .error
+            .is_some_and(|failure| failure.code == "store_busy"),
+        "run dry-run missed owner",
+    )?;
+    require(tree(&home)? == before, "busy run dry-run changed home")?;
+    require(
+        cli(binary, &["service", "stop", "--operator", "--dry-run"])?.ok,
+        "stop CLI dry-run failed",
+    )?;
+    require(tree(&home)? == before, "stop CLI dry-run changed home")?;
+    let mut direct = stop_request(Some(key()?), true)?;
+    require(reply(&mut direct)?.ok, "stop IPC dry-run failed")?;
+    require(tree(&home)? == before, "stop IPC dry-run changed home")?;
+    for request_key in [
+        None,
+        Some(ipc::RequestKey {
+            random: "bad".into(),
+            issued_at: SystemClock.now(),
+        }),
+    ] {
+        let mut direct = stop_request(request_key, false)?;
+        let denied = match reply(&mut direct) {
+            Ok(envelope) => envelope
+                .error
+                .is_some_and(|failure| failure.code == "invalid_value"),
+            Err(_) => true,
+        };
+        require(denied, "stop accepted missing or malformed key")?;
+    }
+    require(
+        cli(binary, &["status", "--brief"])?.ok,
+        "dry-run or invalid stop shut down service",
+    )?;
+    require(
+        fs::metadata(home.join("run/service.sock"))?.ino() == socket_identity,
+        "dry-run replaced running socket",
     )?;
     let request_key = key()?;
     let mut dry = ask_with_options(&request_key, true)?;
@@ -415,6 +576,17 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
     require(
         cli(binary, &["operation", "show", &operation])?.ok,
         "operation recovery failed",
+    )?;
+    let mut reused = stop_request(Some(request_key.clone()), false)?;
+    require(
+        reply(&mut reused)?
+            .error
+            .is_some_and(|failure| failure.code == "idempotency_conflict"),
+        "stop reused an ask request key",
+    )?;
+    require(
+        cli(binary, &["status", "--brief"])?.ok,
+        "conflicting stop shut down service",
     )?;
     let listed = cli(binary, &["operation", "ls", "--state", "all"])?;
     require(
@@ -555,6 +727,42 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
             .is_some_and(|rows| rows.iter().any(|row| row["id"] == lost_operation)),
         "fresh CLI could not discover lost response",
     )?;
+    for mode in ["show", "ls"] {
+        let ready = root.join(format!("held-{mode}.ready"));
+        let go = root.join(format!("held-{mode}.go"));
+        let done = root.join(format!("held-{mode}.done"));
+        let mut connector = ChildGuard::spawn(
+            command(&std::env::current_exe()?)
+                .arg("service-lost")
+                .arg("connector")
+                .arg(mode)
+                .arg(&operation)
+                .arg(&ready)
+                .arg(&go)
+                .arg(&done),
+        )?;
+        connector.wait()?;
+        require(ready.exists(), "connector did not leave held socket")?;
+        let pid: u32 = fs::read_to_string(&ready)?.parse().map_err(io_error)?;
+        let holder = NativeProcessInspector.inspect(pid)?.identity;
+        fs::write(&go, b"send")?;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done.exists()
+            || NativeProcessInspector
+                .inspect(pid)
+                .is_ok_and(|now| now.identity == holder)
+        {
+            require(
+                Instant::now() < deadline,
+                "held descriptor client teardown deadline",
+            )?;
+            thread::sleep(Duration::from_millis(10));
+        }
+        require(
+            fs::read(&done)? == b"denied",
+            "dead connector retained protected scope",
+        )?;
+    }
     let mut samples = Vec::new();
     for _ in 0..100 {
         let start = Instant::now();
@@ -562,7 +770,36 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
         samples.push(start.elapsed().as_micros());
     }
     samples.sort_unstable();
+    let stop_key = key()?;
+    let mut stopping = stop_request(Some(stop_key.clone()), false)?;
+    let stop_operation = accepted(&mut stopping)?;
+    drop(stopping);
+    service.wait()?;
+    service = start(binary)?;
+    let recovered = cli(binary, &["operation", "show", &stop_operation])?;
+    require(
+        recovered.ok
+            && recovered.data["operation"]["command"] == "service stop"
+            && recovered.data["operation"]["result"]["stopped"] == true,
+        "lost stop reply was not inspectable after restart",
+    )?;
+    let mut duplicate_stop = stop_request(Some(stop_key), false)?;
+    require(
+        accepted(&mut duplicate_stop)? == stop_operation,
+        "stop retry changed operation",
+    )?;
+    require(reply(&mut duplicate_stop)?.ok, "stop retry failed")?;
+    require(
+        cli(binary, &["status", "--brief"])?.ok,
+        "stop retry repeated shutdown",
+    )?;
     stop(binary, &mut service)?;
+    let before = tree(&home)?;
+    require(
+        cli(binary, &["service", "run", "--dry-run"])?.ok,
+        "stopped run dry-run failed",
+    )?;
+    require(tree(&home)? == before, "stopped run dry-run changed home")?;
     let executable = std::env::current_exe()?;
     let ready = root.join("managed.ready");
     let done = root.join("managed.done");
@@ -601,6 +838,18 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
         "offline launch registration failed",
     )?;
     drop(writer);
+    let before = tree(&home)?;
+    fs::write(&ready, b"startup")?;
+    let startup_done = ready.with_extension("startup");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !startup_done.exists() {
+        require(Instant::now() < deadline, "managed startup deadline")?;
+        thread::sleep(Duration::from_millis(10));
+    }
+    require(
+        tree(&home)? == before,
+        "managed startup refusal changed home",
+    )?;
     service = start(binary)?;
     fs::write(&ready, b"ready")?;
     managed.wait()?;
@@ -612,7 +861,7 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
     fs::write(
         receipt,
         format!(
-            "macOS contained service: offline discovery, ownership/symlink, crash retry, operation recovery, replay/live handoff, public watch refresh/EOF, managed denial passed; warm status --brief 100 samples p50={}us p95={}us (information only)",
+            "macOS contained service: offline discovery, ownership/symlink, crash retry, operation recovery, replay/live handoff, public watch refresh/EOF, managed startup denial, admission fingerprints, lifecycle dry-runs, dead connector protected reads, durable stop recovery passed; warm status --brief 100 samples p50={}us p95={}us (information only)",
             samples[49], samples[94]
         ),
     )
@@ -629,6 +878,23 @@ pub fn managed(args: &[String]) -> io::Result<()> {
         thread::sleep(Duration::from_millis(10));
     }
     let binary = Path::new(&args[0]);
+    for args in [vec!["service", "run"], vec!["service", "run", "--dry-run"]] {
+        let denied = cli(binary, &args)?;
+        require(
+            denied.error.is_some_and(|failure| {
+                failure.code == "operator_only" || failure.code == "caller_unverified"
+            }),
+            "managed startup admitted",
+        )?;
+    }
+    fs::write(Path::new(&args[1]).with_extension("startup"), b"denied")?;
+    while fs::read(&args[1])? != b"ready" {
+        require(
+            Instant::now() < deadline,
+            "managed running readiness timeout",
+        )?;
+        thread::sleep(Duration::from_millis(10));
+    }
     let identity = cli(binary, &["whoami"])?;
     require(
         identity.data["caller"]["kind"] == "unit"
@@ -673,6 +939,66 @@ pub fn managed(args: &[String]) -> io::Result<()> {
 }
 
 pub fn lost(args: &[String]) -> io::Result<()> {
+    if args.first().is_some_and(|arg| arg == "connector") {
+        require(args.len() == 6, "invalid connector arguments")?;
+        let (stream, generation) = connect()?;
+        let input: std::os::fd::OwnedFd = stream.try_clone()?.into();
+        let output: std::os::fd::OwnedFd = stream.into();
+        let child = Command::new(std::env::current_exe()?)
+            .arg("service-lost")
+            .arg("held")
+            .arg(&args[1])
+            .arg(&args[2])
+            .arg(&generation)
+            .arg(&args[4])
+            .arg(&args[5])
+            .stdin(Stdio::from(input))
+            .stdout(Stdio::from(output))
+            .stderr(Stdio::inherit())
+            .spawn()?;
+        fs::write(&args[3], child.id().to_string())?;
+        return Ok(());
+    }
+    if args.first().is_some_and(|arg| arg == "held") {
+        require(args.len() == 6, "invalid held arguments")?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !Path::new(&args[4]).exists() {
+            require(Instant::now() < deadline, "held descriptor trigger timeout")?;
+            thread::sleep(Duration::from_millis(10));
+        }
+        let invocation = if args[1] == "show" {
+            invocation(
+                CommandId::OperationShow,
+                json!({"operation_id":args[2], "operator":true}),
+            )?
+        } else {
+            invocation(
+                CommandId::OperationLs,
+                json!({"state":"all", "operator":true}),
+            )?
+        };
+        let mut output = io::stdout().lock();
+        send(
+            &mut output,
+            Message::Request {
+                id: "held".into(),
+                generation: args[3].clone(),
+                request_key: None,
+                timeout_ms: 30000,
+                invocation,
+            },
+        )?;
+        output.flush()?;
+        let denied = match receive(&mut io::stdin().lock()) {
+            Ok(Message::Reply { envelope, .. }) => envelope
+                .error
+                .is_some_and(|failure| failure.code == "caller_unverified"),
+            Err(_) => true,
+            _ => false,
+        };
+        require(denied, "dead connector returned protected payload")?;
+        return fs::write(&args[5], b"denied");
+    }
     require(args.len() == 1, "invalid lost client arguments")?;
     let mut stream = ask(&key()?)?;
     let operation = accepted(&mut stream)?;

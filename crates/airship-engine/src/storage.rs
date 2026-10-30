@@ -97,6 +97,22 @@ pub struct CommitReceipt {
     pub result: Decision,
 }
 
+#[derive(Clone, Debug)]
+pub struct ServiceStop {
+    pub authorization: Authorization,
+    pub generation: String,
+    pub key: crate::operations::RequestKey,
+    pub dry_run: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StopReceipt {
+    pub operation_id: String,
+    pub cursor: Cursor,
+    pub command: String,
+    pub result: serde_json::Value,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OperationState {
     Unknown,
@@ -233,6 +249,68 @@ fn register_launch_root(connection: &mut Connection, mut root: LaunchRoot, now: 
     Ok(())
 }
 
+pub fn read_launch_roots(home: &std::path::Path, uid: u32) -> Result<Vec<LaunchRoot>> {
+    use std::os::unix::fs::MetadataExt;
+    for path in [home.to_owned(), home.join("state"), home.join("run")] {
+        match std::fs::symlink_metadata(&path) {
+            Ok(metadata)
+                if metadata.is_dir()
+                    && !metadata.file_type().is_symlink()
+                    && metadata.uid() == uid => {}
+            Ok(_) => return Err(crate::paths::Error::InvalidPath.into()),
+            Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => {}
+            Err(failure) => return Err(failure.into()),
+        }
+    }
+    let database = home.join("state/control.sqlite3");
+    let mut exists = false;
+    for path in [
+        database.clone(),
+        home.join("state/control.sqlite3-wal"),
+        home.join("state/control.sqlite3-shm"),
+    ] {
+        match std::fs::symlink_metadata(&path) {
+            Ok(metadata)
+                if metadata.is_file()
+                    && !metadata.file_type().is_symlink()
+                    && metadata.uid() == uid
+                    && metadata.nlink() == 1 =>
+            {
+                exists |= path == database;
+            }
+            Ok(_) => return Err(crate::paths::Error::InvalidPath.into()),
+            Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => {}
+            Err(failure) => return Err(failure.into()),
+        }
+    }
+    if !exists {
+        return Ok(Vec::new());
+    }
+    let mut uri = String::from("file:");
+    for byte in database.as_os_str().as_encoded_bytes() {
+        use std::fmt::Write;
+        write!(&mut uri, "%{byte:02X}").map_err(|_| Error::InvalidRequest("home"))?;
+    }
+    uri.push_str("?mode=ro&readonly_shm=1");
+    let connection = Connection::open_with_flags(
+        uri,
+        OpenFlags::SQLITE_OPEN_READ_ONLY
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | OpenFlags::SQLITE_OPEN_URI,
+    )?;
+    connection.busy_timeout(Duration::ZERO)?;
+    let exists: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='launch_roots')",
+        [],
+        |row| row.get(0),
+    )?;
+    if exists {
+        load_launch_roots(&connection)
+    } else {
+        Ok(Vec::new())
+    }
+}
+
 fn load_launch_roots(connection: &Connection) -> Result<Vec<LaunchRoot>> {
     let mut statement = connection.prepare("SELECT launch_id,unit_id,pid,native_start,boot_id,uid,gid,restrictions,created_at FROM launch_roots ORDER BY launch_id LIMIT 10001")?;
     let mut rows = statement.query([])?;
@@ -317,6 +395,7 @@ pub enum DbRequest {
     },
     RegisterLaunchRoot(LaunchRoot),
     LoadLaunchRoots,
+    ServiceStop(ServiceStop),
     CreateDecision(CreateDecision),
     ValidateDecision(CreateDecision),
     LookupOperation {
@@ -338,6 +417,10 @@ pub enum DbReply {
     LaunchRootRegistered,
     Committed(Box<CommitReceipt>),
     DecisionValidated,
+    ServiceStopped {
+        receipt: Option<StopReceipt>,
+        shutdown: bool,
+    },
     Operation(Operation),
     Subscription(Subscription),
     Maintained,
@@ -440,6 +523,11 @@ impl RequestCharge {
                 } => {
                     authorization_bytes(authorization)
                         + cursor.as_ref().map_or(0, |cursor| cursor.generation.len())
+                }
+                DbRequest::ServiceStop(request) => {
+                    request.generation.len()
+                        + request.key.random.len()
+                        + authorization_bytes(&request.authorization)
                 }
                 DbRequest::ListOperations {
                     authorization,
@@ -905,6 +993,12 @@ impl Database {
                         .map(DbReply::Operations),
                 );
             }
+            DbRequest::ServiceStop(request) => {
+                reply.send(
+                    self.service_stop(request)
+                        .map(|(receipt, shutdown)| DbReply::ServiceStopped { receipt, shutdown }),
+                );
+            }
             DbRequest::RegisterLaunchRoot(root) => {
                 reply.send(
                     register_launch_root(&mut self.connection, root, self.clock.now())
@@ -1209,6 +1303,97 @@ impl Database {
         });
         self.uncertain_commit = None;
         Ok(Some(receipt))
+    }
+
+    fn service_stop(&mut self, request: ServiceStop) -> Result<(Option<StopReceipt>, bool)> {
+        self._owner.validate()?;
+        self.reconcile_commit()?;
+        if !matches!(
+            request.authorization.inspect,
+            crate::operations::InspectionScope::Operator
+        ) {
+            return Err(Error::Refused);
+        }
+        if !request.dry_run {
+            self.checkpoint_if_due(4 * 1024 * 1024)?;
+        }
+        if self.outstanding_wal_bytes.saturating_add(4 * 1024 * 1024) > 64 * 1024 * 1024 {
+            return Err(Error::StoreBusy);
+        }
+        let canonical = serde_json::to_vec(&(1u8, "service_stop", 0u64, request.key.issued_at))?;
+        let payload_hash = hash(&canonical);
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (generation, policy, host): (String, u64, String) = transaction.query_row(
+            "SELECT generation,policy_revision,host_identity FROM meta WHERE singleton=1",
+            [],
+            |row| Ok((row.get(0)?, unsigned(row, 1)?, row.get(2)?)),
+        )?;
+        let now = update_floor(&transaction, self.clock.now())?;
+        if generation != request.generation {
+            return Err(Error::IdempotencyConflict("generation"));
+        }
+        let existing: Option<(String, String, Option<String>)> = transaction.query_row(
+            "SELECT principal_key,payload_hash,result FROM operations WHERE request_key=?1 AND generation=?2",
+            params![request.key.random, request.generation],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        ).optional()?;
+        if let Some((principal, stored_hash, result)) = existing {
+            if principal != request.authorization.principal_key || stored_hash != payload_hash {
+                return Err(Error::IdempotencyConflict("payload_or_principal"));
+            }
+            let receipt =
+                serde_json::from_str(&result.ok_or(Error::IdempotencyConflict("key_expired"))?)?;
+            if !request.dry_run {
+                transaction.commit()?;
+            }
+            return Ok((Some(receipt), false));
+        }
+        request.key.validate(now)?;
+        if request.authorization.policy_revision != policy {
+            return Err(Error::RevisionChanged);
+        }
+        let operations: u64 = transaction.query_row(
+            "SELECT count(*) FROM operations WHERE generation=?1",
+            [&generation],
+            |row| unsigned(row, 0),
+        )?;
+        let nonterminal: u64 = transaction.query_row(
+            "SELECT count(*) FROM operations WHERE generation=?1 AND (phase NOT IN ('succeeded','failed','cancelled') OR outcome='unknown')",
+            [&generation], |row| unsigned(row, 0),
+        )?;
+        if operations >= 180000 || nonterminal >= 1024 {
+            return Err(Error::StoreBusy);
+        }
+        if request.dry_run {
+            return Ok((None, false));
+        }
+        let operation_id = format!("op-{}", random_hex(16)?);
+        transaction.execute(
+            "INSERT INTO operations(generation,id,request_key,issued_at,principal_key,payload_hash,payload,kind,phase,outcome,revision,result,created_at,updated_at,policy_revision) VALUES(?1,?2,?3,?4,?5,?6,?7,'service_stop','accepted','confirmed',1,NULL,?8,?8,?9)",
+            params![generation,operation_id,request.key.random,db(request.key.issued_at)?,request.authorization.principal_key,payload_hash,canonical,db(now)?,db(policy)?],
+        )?;
+        transaction.execute(
+            "INSERT INTO events(transaction_id,kind,entity_id,revision,visibility,payload,created_at) VALUES(?1,'service.stop_requested',?2,1,'public','{}',?3)",
+            params![random_hex(16)?, host, db(now)?],
+        )?;
+        let seq =
+            u64::try_from(transaction.last_insert_rowid()).map_err(|_| Error::SchemaMismatch)?;
+        let receipt = StopReceipt {
+            operation_id: operation_id.clone(),
+            cursor: Cursor { generation, seq },
+            command: "service stop".into(),
+            result: serde_json::json!({"stopped": true, "units_preserved": true}),
+        };
+        transaction.execute(
+            "UPDATE operations SET phase='succeeded',revision=2,result=?1 WHERE id=?2",
+            params![serde_json::to_string(&receipt)?, operation_id],
+        )?;
+        self.uncertain_commit = Some((request.generation, request.key.random));
+        transaction.commit()?;
+        self.uncertain_commit = None;
+        Ok((Some(receipt), true))
     }
 
     fn reconcile_commit(&mut self) -> Result<()> {
