@@ -74,7 +74,7 @@ pub fn apply(
                 "max".into(),
             ]
         });
-    let resolution = models::Request {
+    let mut resolution = models::Request {
         config,
         host,
         runtime: &spec.runtime,
@@ -102,6 +102,28 @@ pub fn apply(
         },
     }
     .resolve()?;
+    if resolution.saved.model != saved.model && !model_changed {
+        resolution = models::Request {
+            config,
+            host,
+            runtime: &spec.runtime,
+            role: &spec.role,
+            tier: spec.tier.as_deref(),
+            framework_tier: None,
+            overrides: &overrides,
+            saved: Some(&saved),
+            moving: true,
+            policy: RuntimePolicy {
+                efforts: &efforts,
+                default_percent: None,
+                window: None,
+                window_source: "unknown",
+                ceiling: None,
+                roster: &[],
+            },
+        }
+        .resolve()?;
+    }
     if overrides.context.is_none()
         && saved
             .context_source

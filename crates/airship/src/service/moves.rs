@@ -1477,13 +1477,36 @@ async fn advance(service: &Service, id: &str) -> Result<(), ErrorRecord> {
                 service,
                 &source,
                 CommandId::InternalMoveReserve,
-                json!({}),
+                if same_move_driver(&source.driver, &destination.driver) {
+                    json!({})
+                } else {
+                    json!({"claim":{"revision":destination.revision,"driver":source.driver}})
+                },
                 None,
             )
             .await?
         } else {
             destination
         };
+    if source.binding.source == service.host
+        && source.binding.destination == service.host
+        && !destination.state.terminal()
+        && !same_move_driver(&source.driver, &destination.driver)
+    {
+        moves::request(
+            &service.writer,
+            Request::Claim {
+                id: id.into(),
+                role: Role::Destination,
+                expected_revision: destination.revision,
+                driver: source.driver.clone(),
+                take_over: true,
+            },
+        )
+        .await
+        .map_err(failure)?;
+        return Ok(());
+    }
     if source.binding.source == service.host && !source.state.terminal() {
         if source.state == State::RollingBack {
             return rollback(service, &source).await;
@@ -2334,6 +2357,59 @@ async fn mutate(
         if invocation.options.get("dry_run") == Some(&Value::Bool(true)) {
             return Ok((outcome(&view(service, id).await?, false)?, None));
         }
+        if flag(invocation, "take_over") {
+            let context = service
+                .units
+                .as_ref()
+                .ok_or_else(|| error("internal", "unit context unavailable"))?;
+            let _guard = context.gate.lock().await;
+            let source = record(service, id, Role::Source).await?;
+            if !source.state.terminal() {
+                let destination = record(service, id, Role::Destination).await?;
+                let mut driver = source.driver.clone();
+                if same_move_driver(&source.driver, &destination.driver) {
+                    driver.host = service.host.clone();
+                    driver.service_generation = service.generation.clone();
+                    driver.operation = format!(
+                        "op-{}",
+                        airship_engine::operations::random_hex(16).map_err(storage_error)?
+                    );
+                    driver.epoch = driver
+                        .epoch
+                        .checked_add(1)
+                        .ok_or_else(|| error("move_frozen", "move driver epoch exhausted"))?;
+                    moves::request(
+                        &service.writer,
+                        Request::Claim {
+                            id: id.into(),
+                            role: Role::Source,
+                            expected_revision: source.revision,
+                            driver: driver.clone(),
+                            take_over: true,
+                        },
+                    )
+                    .await
+                    .map_err(failure)?;
+                }
+                if source.binding.destination == service.host
+                    && !destination.state.terminal()
+                    && !same_move_driver(&destination.driver, &driver)
+                {
+                    moves::request(
+                        &service.writer,
+                        Request::Claim {
+                            id: id.into(),
+                            role: Role::Destination,
+                            expected_revision: destination.revision,
+                            driver,
+                            take_over: true,
+                        },
+                    )
+                    .await
+                    .map_err(failure)?;
+                }
+            }
+        }
         advance(service, id).await?;
         return wait_move(service, id, Duration::from_secs(120)).await;
     }
@@ -2874,6 +2950,33 @@ pub(super) async fn host_operation(
                     .map_err(failure)?;
             }
             Err(problem) => return Err(problem),
+        }
+    }
+    if let Some(claim) = body.payload.get("claim") {
+        let destination = record(service, &scope.move_id, Role::Destination).await?;
+        let driver: moves::Driver = serde_json::from_value(claim["driver"].clone())
+            .map_err(|_| error("delegation_invalid", "invalid move takeover"))?;
+        if !same_move_driver(&driver, &source.driver) {
+            return Err(error(
+                "delegation_invalid",
+                "takeover exceeds controller authority",
+            ));
+        }
+        if !same_move_driver(&destination.driver, &driver) {
+            moves::request(
+                &service.writer,
+                Request::Claim {
+                    id: scope.move_id.clone(),
+                    role: Role::Destination,
+                    expected_revision: claim["revision"]
+                        .as_u64()
+                        .ok_or_else(|| error("delegation_invalid", "takeover revision missing"))?,
+                    driver,
+                    take_over: true,
+                },
+            )
+            .await
+            .map_err(failure)?;
         }
     }
     moves::request(&service.writer, Request::Peer(Box::new(source)))
@@ -3798,4 +3901,11 @@ async fn transport_failure(
     .await
     .map_err(failure)?;
     Ok(())
+}
+
+fn same_move_driver(left: &moves::Driver, right: &moves::Driver) -> bool {
+    left.host == right.host
+        && left.operation == right.operation
+        && left.service_generation == right.service_generation
+        && left.epoch == right.epoch
 }
