@@ -72,6 +72,39 @@ fn unit_server(service: &Service, unit: &Unit) -> Result<ForeignServer, ErrorRec
     }
 }
 
+async fn unit_pane(service: &Service, unit: &Unit) -> Result<Option<Pane>, ErrorRecord> {
+    let Some(pane) = unit.pane.clone() else {
+        return Ok(None);
+    };
+    let root = units::snapshot(service)
+        .await?
+        .launches
+        .into_iter()
+        .find(|launch| launch.id == unit.launch_id)
+        .and_then(|launch| launch.root)
+        .map(|root| root.managed().map(|root| root.process))
+        .transpose()
+        .map_err(storage_error)?;
+    let saved = unit.clone();
+    unit_server(service, unit)?
+        .on_blocking_pool(move |server| {
+            Ok(server.panes()?.into_iter().find(|row| {
+                row.id == pane
+                    && ((row.unit == saved.name && row.launch == saved.launch_id)
+                        || (!saved.spec.socket.is_empty()
+                            && root.as_ref().is_some_and(|root| {
+                                row.pid == root.pid
+                                    && (row.dead
+                                        || NativeProcessInspector
+                                            .inspect(row.pid)
+                                            .is_ok_and(|current| current.identity == *root))
+                            })))
+            }))
+        })
+        .await
+        .map_err(|failure| error("internal", failure.to_string()))
+}
+
 async fn pane_target(
     service: &Service,
     target: &str,
@@ -236,8 +269,8 @@ pub(super) async fn dispatch(service: &Service, invocation: &Invocation) -> Disp
         CommandId::Peek => {
             let lines = line_count(invocation)?;
             let escapes = flag(invocation, "escapes");
-            let output = if let Some(pane) = &unit.pane {
-                let pane = pane.clone();
+            let output = if let Some(pane) = unit_pane(service, &unit).await? {
+                let pane = pane.id;
                 unit_server(service, &unit)?
                     .on_blocking_pool(move |server| {
                         if server.panes()?.iter().any(|row| row.id == pane) {
@@ -264,16 +297,9 @@ pub(super) async fn dispatch(service: &Service, invocation: &Invocation) -> Disp
                 matches!(&decision.input.asker, Asker::Unit {unit:asker} if (asker == &unit.id || asker == &unit.name) && !matches!(decision.status.as_str(), "answered" | "resolved"))
             });
             let dead = if until == "exited" && !matches!(activity, "stopped" | "done" | "failed") {
-                let pane = unit.pane.clone();
-                unit_server(service, &unit)?
-                    .on_blocking_pool(move |server| {
-                        Ok(server
-                            .panes()?
-                            .into_iter()
-                            .any(|row| Some(row.id) == pane && row.dead))
-                    })
-                    .await
-                    .unwrap_or(false)
+                unit_pane(service, &unit)
+                    .await?
+                    .is_some_and(|pane| pane.dead)
             } else {
                 false
             };
@@ -296,12 +322,11 @@ pub(super) async fn dispatch(service: &Service, invocation: &Invocation) -> Disp
                 }
                 json!({"shell":true,"cwd":cwd})
             } else {
-                let pane = unit
-                    .pane
-                    .clone()
+                let pane = unit_pane(service, &unit)
+                    .await?
                     .ok_or_else(|| error("pane_not_found", "unit has no pane"))?;
                 let server = unit_server(service, &unit)?;
-                json!({"socket":socket_value(service,server.socket()),"target":pane})
+                json!({"socket":socket_value(service,server.socket()),"target":pane.id})
             }
         }
         _ => return Err(error("bad_args", "unknown terminal command")),
