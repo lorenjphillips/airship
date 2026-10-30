@@ -1,0 +1,504 @@
+use super::{Check, Record, check, selector};
+use crate::{
+    operations::random_hex,
+    paths::Paths,
+    storage::{self, Error, Result},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    fs::{self, File},
+    os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt},
+    path::Path,
+};
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Journal {
+    format: u32,
+    home_identity: String,
+    phase: String,
+    generation: String,
+    epoch: u64,
+    previous: Option<selector::Selector>,
+    manifest: Vec<Record>,
+    maintenance: Value,
+}
+
+fn journal(home: &Path, uid: u32) -> Result<Option<Journal>> {
+    match fs::symlink_metadata(home.join("migration")) {
+        Ok(metadata)
+            if !metadata.is_dir()
+                || metadata.file_type().is_symlink()
+                || metadata.uid() != uid
+                || metadata.mode() & 0o077 != 0 =>
+        {
+            return Err(Error::MigrationRequired);
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    }
+    let saved = selector::read(home, "migration/journal.json", uid)?;
+    let Some(saved) = saved else {
+        return Ok(None);
+    };
+    let journal: Journal = serde_json::from_slice(&saved)?;
+    if journal.format != 1
+        || journal.home_identity != selector::home_identity(home)?
+        || journal.generation.len() != 32
+        || !journal
+            .generation
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit())
+    {
+        return Err(Error::MigrationRequired);
+    }
+    Ok(Some(journal))
+}
+
+fn save(home: &Path, journal: &Journal) -> Result<()> {
+    selector::publish(
+        home,
+        "migration/journal.json",
+        &serde_json::to_vec(journal)?,
+    )
+}
+
+pub fn status(home: &Path, uid: u32) -> Result<Value> {
+    let selected = selector::load(home, uid)?;
+    let journal = journal(home, uid)?;
+    let accepted = storage::migration_accepted(home, uid, selected.as_ref())?;
+    if let Some(saved) = &journal {
+        if let Some(selected) = &selected
+            && selected.engine != "legacy"
+            && (selected.generation != saved.generation || selected.migration_epoch != saved.epoch)
+        {
+            return Err(Error::MigrationRequired);
+        }
+    }
+    Ok(
+        json!({"phase":if accepted {"accepted"} else {journal.as_ref().map_or("not_started", |saved|saved.phase.as_str())},"engine":selected.as_ref().map_or("legacy",|selected|selected.engine.as_str()),"generation":selected.map(|selected|selected.generation),"rollback_allowed":!accepted && journal.as_ref().is_some_and(|saved|saved.phase != "aborted")}),
+    )
+}
+
+pub fn apply(home: &Path, uid: u32, host: &str) -> Result<Value> {
+    apply_with(home, uid, host, &|| check(home, uid))
+}
+
+fn apply_with(home: &Path, uid: u32, host: &str, inspect: &impl Fn() -> Check) -> Result<Value> {
+    let before = inspect();
+    if !before.eligible {
+        return Err(Error::MigrationRequired);
+    }
+    let paths = Paths::resolve(home, uid)?;
+    let owner = paths.acquire_owner()?;
+    let verified = inspect();
+    if !verified.eligible || before.plan.authoritative_json != verified.plan.authoritative_json {
+        return Err(Error::MigrationRequired);
+    }
+    if storage::migration_accepted(home, uid, selector::load(home, uid)?.as_ref())? {
+        return Err(Error::MigrationRequired);
+    }
+    let mut saved = if let Some(saved) = journal(home, uid)? {
+        if saved.phase == "aborted" {
+            return Err(Error::MigrationRequired);
+        }
+        saved
+    } else {
+        if paths.database().try_exists()? {
+            return Err(Error::MigrationRequired);
+        }
+        let previous = selector::load(home, uid)?;
+        if previous
+            .as_ref()
+            .is_some_and(|selected| selected.engine != "legacy")
+        {
+            return Err(Error::MigrationRequired);
+        }
+        let saved = Journal {
+            format: 1,
+            home_identity: selector::home_identity(home)?,
+            phase: "prepared".into(),
+            generation: random_hex(16)?,
+            epoch: previous.as_ref().map_or(Ok(1), |selected| {
+                selected
+                    .migration_epoch
+                    .checked_add(1)
+                    .ok_or(Error::MigrationRequired)
+            })?,
+            previous,
+            manifest: verified.plan.authoritative_json.clone(),
+            maintenance: serde_json::to_value(&verified)?,
+        };
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(home.join("migration"))?;
+        File::open(home)?.sync_all()?;
+        save(home, &saved)?;
+        saved
+    };
+    let selected = selector::Selector {
+        format: 1,
+        home_identity: saved.home_identity.clone(),
+        engine: "migrating".into(),
+        migration_epoch: saved.epoch,
+        generation: saved.generation.clone(),
+    };
+    selector::save(home, &selected)?;
+    owner.validate()?;
+    if saved.phase == "prepared" {
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(home.join("migration/backup"))
+            .or_else(|error| {
+                if error.kind() == std::io::ErrorKind::AlreadyExists {
+                    Ok(())
+                } else {
+                    Err(error)
+                }
+            })?;
+        for record in &saved.manifest {
+            validate_record(record)?;
+            let bytes = verified_record(home, record, uid)?;
+            let backup = home.join("migration/backup").join(&record.path);
+            let parent = backup.parent().ok_or(Error::MigrationRequired)?;
+            fs::create_dir_all(parent)?;
+            fs::set_permissions(parent, fs::Permissions::from_mode(0o700))?;
+            selector::publish(&home.join("migration/backup"), &record.path, &bytes)?;
+            fs::set_permissions(&backup, fs::Permissions::from_mode(record.mode))?;
+            File::open(&backup)?.sync_all()?;
+            verify_backup(home, record, uid)?;
+        }
+        saved.phase = "backed_up".into();
+        save(home, &saved)?;
+    }
+    if saved.phase == "backed_up" {
+        for record in &saved.manifest {
+            verify_backup(home, record, uid)?;
+            verified_record(home, record, uid)?;
+        }
+        storage::migration_create(&paths, &owner, host, &saved.generation, saved.epoch)?;
+        saved.phase = "imported".into();
+        save(home, &saved)?;
+    }
+    if saved.phase == "imported" {
+        storage::migration_publish(&paths, &owner, &saved.generation)?;
+        saved.phase = "selected".into();
+        save(home, &saved)?;
+    }
+    if saved.phase != "selected" {
+        return Err(Error::MigrationRequired);
+    }
+    let mut selected = selected;
+    selected.engine = "rust".into();
+    selector::save(home, &selected)?;
+    storage::migration_accept(&paths, &owner, &selected)?;
+    saved.phase = "accepted".into();
+    save(home, &saved)?;
+    Ok(json!({"phase":"accepted","generation":saved.generation,"rollback_allowed":false}))
+}
+
+fn validate_record(record: &Record) -> Result<()> {
+    let path = Path::new(&record.path);
+    if path.is_absolute()
+        || path
+            .components()
+            .any(|part| !matches!(part, std::path::Component::Normal(_)))
+        || !["config.json", "host.json", "install.json", "repos.json"]
+            .contains(&record.path.as_str())
+            && ![
+                "state",
+                "units",
+                "decisions",
+                "history",
+                "transcripts",
+                "moves",
+                "jobs",
+            ]
+            .iter()
+            .any(|prefix| path.starts_with(prefix))
+        || record.bytes > 8 * 1024 * 1024
+        || record.mode & !0o777 != 0
+    {
+        return Err(Error::MigrationRequired);
+    }
+    Ok(())
+}
+
+fn verified_record(home: &Path, record: &Record, uid: u32) -> Result<Vec<u8>> {
+    validate_record(record)?;
+    let path = home.join(&record.path);
+    let mut parent = path.parent();
+    while let Some(path) = parent.filter(|path| *path != home) {
+        let metadata = fs::symlink_metadata(path)?;
+        if !metadata.is_dir() || metadata.file_type().is_symlink() || metadata.uid() != uid {
+            return Err(Error::MigrationRequired);
+        }
+        parent = path.parent();
+    }
+    let bytes = super::inventory::read_record(&path, uid)?;
+    if bytes.len() as u64 != record.bytes
+        || crate::operations::hash(&bytes) != record.sha256
+        || fs::symlink_metadata(path)?.mode() & 0o777 != record.mode
+    {
+        return Err(Error::MigrationRequired);
+    }
+    Ok(bytes)
+}
+
+fn verify_backup(home: &Path, record: &Record, uid: u32) -> Result<()> {
+    verified_record(&home.join("migration/backup"), record, uid).map(|_| ())
+}
+
+pub fn abort(home: &Path, uid: u32) -> Result<Value> {
+    let paths = Paths::resolve(home, uid)?;
+    let owner = paths.acquire_owner()?;
+    let mut saved = journal(home, uid)?.ok_or(Error::MigrationRequired)?;
+    let selected = selector::load(home, uid)?;
+    if storage::migration_accepted(home, uid, selected.as_ref())? || saved.phase == "accepted" {
+        return Err(Error::MigrationRequired);
+    }
+    if saved.phase == "aborted" {
+        return Ok(json!({"phase":"aborted","engine":"legacy"}));
+    }
+    if !["prepared", "backed_up", "imported", "selected"].contains(&saved.phase.as_str()) {
+        return Err(Error::MigrationRequired);
+    }
+    if let Some(selected) = &selected
+        && (selected.generation != saved.generation || selected.migration_epoch != saved.epoch)
+    {
+        return Err(Error::MigrationRequired);
+    }
+    if saved.phase != "prepared" {
+        for record in &saved.manifest {
+            verify_backup(home, record, uid)?;
+            verified_record(home, record, uid)?;
+        }
+    }
+    owner.validate()?;
+    storage::migration_discard(&paths, &owner, &saved.generation)?;
+    let restored = saved.previous.clone().unwrap_or(selector::Selector {
+        format: 1,
+        home_identity: saved.home_identity.clone(),
+        engine: "legacy".into(),
+        migration_epoch: saved.epoch,
+        generation: saved.generation.clone(),
+    });
+    selector::save(home, &restored)?;
+    saved.phase = "aborted".into();
+    save(home, &saved)?;
+    Ok(json!({"phase":"aborted","engine":"legacy"}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        decisions::DecisionLimits,
+        storage::{SystemClock, Writer},
+    };
+    use std::{path::PathBuf, sync::Arc};
+
+    type TestResult = std::result::Result<(), Box<dyn std::error::Error>>;
+
+    struct Home(PathBuf);
+    impl Home {
+        fn new() -> std::result::Result<Self, Box<dyn std::error::Error>> {
+            let path = std::env::temp_dir().join(format!("airship-offline-{}", random_hex(16)?));
+            fs::DirBuilder::new().mode(0o700).create(&path)?;
+            Ok(Self(path))
+        }
+        fn uid(&self) -> std::io::Result<u32> {
+            Ok(fs::metadata(&self.0)?.uid())
+        }
+        fn writer(&self) -> storage::Result<Writer> {
+            Writer::open(
+                Paths::resolve(&self.0, self.uid()?)?,
+                "box-a".into(),
+                Arc::new(SystemClock),
+                DecisionLimits::default(),
+            )
+        }
+        fn inspect(&self) -> Check {
+            let mut report = check(
+                &self.0,
+                fs::metadata(&self.0).map_or(u32::MAX, |metadata| metadata.uid()),
+            );
+            report.blockers.clear();
+            for entry in &mut report.plan.writer_entrypoints {
+                entry.absence_verified = true;
+            }
+            report.eligible = true;
+            report
+        }
+        fn prepared(
+            &self,
+        ) -> std::result::Result<
+            (Paths, crate::paths::OwnerLock, Journal, selector::Selector),
+            Box<dyn std::error::Error>,
+        > {
+            let paths = Paths::resolve(&self.0, self.uid()?)?;
+            let owner = paths.acquire_owner()?;
+            fs::DirBuilder::new()
+                .mode(0o700)
+                .create(self.0.join("migration"))?;
+            let generation = random_hex(16)?;
+            let saved = Journal {
+                format: 1,
+                home_identity: selector::home_identity(&self.0)?,
+                phase: "backed_up".into(),
+                generation: generation.clone(),
+                epoch: 1,
+                previous: None,
+                manifest: vec![],
+                maintenance: json!({"synthetic":true}),
+            };
+            save(&self.0, &saved)?;
+            let selected = selector::Selector {
+                format: 1,
+                home_identity: saved.home_identity.clone(),
+                engine: "migrating".into(),
+                migration_epoch: 1,
+                generation,
+            };
+            selector::save(&self.0, &selected)?;
+            Ok((paths, owner, saved, selected))
+        }
+    }
+    impl Drop for Home {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn native_preflight_refuses_before_creating_state() -> TestResult {
+        let home = Home::new()?;
+        assert!(apply(&home.0, home.uid()?, "box-a").is_err());
+        assert!(!home.0.join("migration").exists());
+        assert!(!home.0.join("run").exists());
+        assert!(!home.0.join("engine.json").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn empty_native_home_is_accepted_and_reopens() -> TestResult {
+        let home = Home::new()?;
+        drop(home.writer()?);
+        assert_eq!(status(&home.0, home.uid()?)?["phase"], "accepted");
+        drop(home.writer()?);
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_state_requires_migration_without_database_creation() -> TestResult {
+        let home = Home::new()?;
+        fs::create_dir(home.0.join("state"))?;
+        fs::write(home.0.join("state/sample.json"), b"{}")?;
+        assert!(matches!(home.writer(), Err(Error::MigrationRequired)));
+        assert!(!home.0.join("state/control.sqlite3").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn verified_empty_import_seals_backup_and_enables_once() -> TestResult {
+        let home = Home::new()?;
+        fs::write(home.0.join("config.json"), b"{}")?;
+        let applied = apply_with(&home.0, home.uid()?, "box-a", &|| home.inspect())?;
+        assert_eq!(applied["rollback_allowed"], false);
+        assert_eq!(
+            fs::read(home.0.join("migration/backup/config.json"))?,
+            b"{}"
+        );
+        let connection = rusqlite::Connection::open(home.0.join("state/control.sqlite3"))?;
+        let count: i64 = connection.query_row(
+            "SELECT count(*) FROM events WHERE kind='migration.accepted'",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(count, 1);
+        drop(connection);
+        assert!(abort(&home.0, home.uid()?).is_err());
+        drop(home.writer()?);
+        Ok(())
+    }
+
+    #[test]
+    fn unaccepted_selection_blocks_normal_writer() -> TestResult {
+        let home = Home::new()?;
+        let (paths, owner, _, mut selected) = home.prepared()?;
+        storage::migration_create(&paths, &owner, "box-a", &selected.generation, 1)?;
+        storage::migration_publish(&paths, &owner, &selected.generation)?;
+        selected.engine = "rust".into();
+        selector::save(&home.0, &selected)?;
+        drop(owner);
+        assert!(matches!(home.writer(), Err(Error::MigrationRequired)));
+        Ok(())
+    }
+
+    #[test]
+    fn abort_discards_only_unaccepted_generation_and_keeps_backup() -> TestResult {
+        let home = Home::new()?;
+        let (paths, owner, mut saved, _) = home.prepared()?;
+        storage::migration_create(&paths, &owner, "box-a", &saved.generation, 1)?;
+        storage::migration_publish(&paths, &owner, &saved.generation)?;
+        saved.phase = "selected".into();
+        save(&home.0, &saved)?;
+        drop(owner);
+        assert_eq!(abort(&home.0, home.uid()?)?["engine"], "legacy");
+        assert!(!paths.database().exists());
+        assert_eq!(status(&home.0, home.uid()?)?["phase"], "aborted");
+        assert!(matches!(home.writer(), Err(Error::MigrationRequired)));
+        assert_eq!(abort(&home.0, home.uid()?)?["phase"], "aborted");
+        Ok(())
+    }
+
+    #[test]
+    fn enabling_transaction_remains_boundary_when_journal_lags() -> TestResult {
+        let home = Home::new()?;
+        let (paths, owner, mut saved, mut selected) = home.prepared()?;
+        storage::migration_create(&paths, &owner, "box-a", &saved.generation, 1)?;
+        storage::migration_publish(&paths, &owner, &saved.generation)?;
+        saved.phase = "selected".into();
+        save(&home.0, &saved)?;
+        selected.engine = "rust".into();
+        selector::save(&home.0, &selected)?;
+        storage::migration_accept(&paths, &owner, &selected)?;
+        drop(owner);
+        assert_eq!(status(&home.0, home.uid()?)?["rollback_allowed"], false);
+        assert!(abort(&home.0, home.uid()?).is_err());
+        assert!(paths.database().exists());
+        Ok(())
+    }
+
+    #[test]
+    fn owner_lock_prevents_migration_and_abort() -> TestResult {
+        let home = Home::new()?;
+        let (_paths, owner, _, _) = home.prepared()?;
+        assert!(matches!(
+            abort(&home.0, home.uid()?),
+            Err(Error::Paths(crate::paths::Error::OwnerBusy))
+        ));
+        assert!(matches!(
+            apply_with(&home.0, home.uid()?, "box-a", &|| home.inspect()),
+            Err(Error::Paths(crate::paths::Error::OwnerBusy))
+        ));
+        drop(owner);
+        Ok(())
+    }
+
+    #[test]
+    fn mismatched_generation_and_selector_symlink_are_refused() -> TestResult {
+        let home = Home::new()?;
+        drop(home.writer()?);
+        let mut selected = selector::load(&home.0, home.uid()?)?.ok_or("missing selector")?;
+        selected.generation = random_hex(16)?;
+        selector::save(&home.0, &selected)?;
+        assert!(matches!(home.writer(), Err(Error::MigrationRequired)));
+        fs::rename(home.0.join("engine.json"), home.0.join("other.json"))?;
+        std::os::unix::fs::symlink("other.json", home.0.join("engine.json"))?;
+        assert!(status(&home.0, home.uid()?).is_err());
+        Ok(())
+    }
+}

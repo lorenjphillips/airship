@@ -1,5 +1,21 @@
 pub const SCHEMAS: &[(&str, &str)] = &[
     (
+        "migrate-check",
+        include_str!("../data/schemas/migrate-check.json"),
+    ),
+    (
+        "migrate-apply",
+        include_str!("../data/schemas/migrate-apply.json"),
+    ),
+    (
+        "migrate-status",
+        include_str!("../data/schemas/migrate-status.json"),
+    ),
+    (
+        "migrate-abort",
+        include_str!("../data/schemas/migrate-abort.json"),
+    ),
+    (
         "service-run",
         include_str!("../data/schemas/service-run.json"),
     ),

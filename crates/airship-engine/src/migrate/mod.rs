@@ -1,6 +1,9 @@
 mod inventory;
+mod offline;
+pub use offline::{abort, apply, status};
+pub mod selector;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -25,7 +28,7 @@ pub struct SchedulerEntry {
     pub ownership_verified: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Record {
     pub path: String,
     pub bytes: u64,

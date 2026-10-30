@@ -4,14 +4,22 @@
     "service status",
     "service stop",
     "operation show",
-    "operation ls"
+    "operation ls",
+    "migrate check",
+    "migrate apply",
+    "migrate status",
+    "migrate abort"
   ],
   "schemas": [
     "service-run",
     "service-status",
     "service-stop",
     "operation-show",
-    "operation-ls"
+    "operation-ls",
+    "migrate-check",
+    "migrate-apply",
+    "migrate-status",
+    "migrate-abort"
   ],
   "schema_fields": {
     "whoami": {

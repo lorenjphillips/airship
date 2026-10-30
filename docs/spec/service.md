@@ -418,6 +418,16 @@ remains a blocker. Selector refusal prevents later app/candidate admission; it d
 to stop already loaded legacy code. Preserve the maintenance actions and verified absence proof
 in the migration journal so interrupted maintenance remains reviewable/recoverable.
 
+A new native home may bootstrap only when no selector, database, legacy state, installation
+record or unit artifacts exist. Editable configuration alone does not establish legacy state.
+Bootstrap writes an accepted native generation and durably publishes its selector while holding
+the owner lock. Existing homes require matching selector format, canonical-home filesystem
+identity, generation, epoch and transactional acceptance before writable recovery or jobs.
+Missing or inconsistent acceptance never authorizes initialization over existing state.
+Migration reads bypass configuration loading so malformed legacy configuration remains visible
+to offline inventory. An unrepresentable authoritative record or queue is a specific check
+blocker; retaining its bytes in a backup does not count as importing its native behavior.
+
 A stable `run/owner.lock` is held exclusively for import, repair and the service lifetime. `engine.json` records selector format, home identity, engine (`legacy|migrating|rust`), migration epoch and selected DB generation. File and directory fsync protect selector writes. A private migration journal records phase, checksums, manifest, created artifacts, rollback eligibility and verified writer quiescence. No directory timestamp infers success.
 
 Phases, each restartable from journal plus selector:

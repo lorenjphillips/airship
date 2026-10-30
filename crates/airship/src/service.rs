@@ -50,6 +50,7 @@ pub fn error(code: &str, message: impl Into<String>) -> ErrorRecord {
 pub fn storage_error(failure: storage::Error) -> ErrorRecord {
     let code = match &failure {
         storage::Error::DeliveryCode(code) => code,
+        storage::Error::MigrationRequired => "migration_required",
         storage::Error::NotFound => "operation_not_found",
         storage::Error::Refused => "operator_only",
         storage::Error::StoreBusy => "store_busy",
@@ -97,7 +98,7 @@ struct Service {
     jobs: tokio::sync::Mutex<JoinSet<()>>,
 }
 
-fn admit_run(
+pub(crate) fn admit_run(
     home: &Path,
     host: &str,
     inspector: &impl ProcessInspector,
@@ -136,6 +137,7 @@ fn admit_run(
 
 pub async fn run(home: &Path, config: &Config, dry_run: bool) -> Result<Value, ErrorRecord> {
     let (own, roots) = admit_run(home, &config.host, &NativeProcessInspector)?;
+    airship_engine::migrate::selector::admission(home, own.identity.uid).map_err(storage_error)?;
     if dry_run {
         match std::fs::File::open(home) {
             Ok(directory) => {

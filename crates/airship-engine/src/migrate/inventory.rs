@@ -129,7 +129,9 @@ impl Inventory<'_> {
                 Ok(metadata) if !metadata.is_file() => {
                     self.report.block("legacy_special_file", display(&child));
                 }
-                Ok(_) => {}
+                Ok(_) => self
+                    .report
+                    .block("legacy_artifact_import_unavailable", display(&child)),
                 Err(_) => self.report.block("legacy_file_unreadable", display(&child)),
             }
         }
@@ -202,6 +204,16 @@ impl Inventory<'_> {
             sha256: crate::operations::hash(&bytes),
         });
         self.record(relative, &value);
+        if relative != Path::new("config.json")
+            && relative != Path::new("host.json")
+            && !(relative == Path::new("install.json")
+                && value == serde_json::json!({"scheduler":false,"outside":[]}))
+        {
+            self.report.block(
+                "legacy_record_not_losslessly_representable",
+                display(relative),
+            );
+        }
     }
 
     fn record(&mut self, path: &Path, value: &Value) {
@@ -293,6 +305,9 @@ impl Inventory<'_> {
                 self.report.block("invalid_queue", source);
                 continue;
             };
+            if !queue.is_empty() {
+                self.report.block("legacy_queue_import_unavailable", source);
+            }
             if key == "outbox" && queue.len() > 20 {
                 self.report.block("invalid_queue", source);
             }
@@ -385,4 +400,32 @@ fn same(left: &Metadata, right: &Metadata) -> bool {
 
 fn display(path: &Path) -> String {
     path.to_string_lossy().into_owned()
+}
+
+pub(super) fn read_record(path: &Path, uid: u32) -> crate::storage::Result<Vec<u8>> {
+    let before = fs::symlink_metadata(path)?;
+    if !before.is_file()
+        || before.file_type().is_symlink()
+        || before.nlink() != 1
+        || before.uid() != uid
+        || before.len() > MAX_FILE
+    {
+        return Err(crate::storage::Error::MigrationRequired);
+    }
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
+        .open(path)?;
+    if !same(&before, &file.metadata()?) {
+        return Err(crate::storage::Error::MigrationRequired);
+    }
+    let mut bytes = Vec::new();
+    (&file).take(MAX_FILE + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 != before.len()
+        || !same(&before, &file.metadata()?)
+        || !same(&before, &fs::symlink_metadata(path)?)
+    {
+        return Err(crate::storage::Error::MigrationRequired);
+    }
+    Ok(bytes)
 }

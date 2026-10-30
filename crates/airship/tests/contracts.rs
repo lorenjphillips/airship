@@ -76,15 +76,15 @@ fn minimal(spec: &CommandSpec, selected: Option<&ArgSpec>) -> Vec<String> {
 }
 #[test]
 fn catalog_and_all_arguments_parse() {
-    assert_eq!(catalog::COMMANDS.len(), 142);
-    assert_eq!(CommandId::ALL.len(), 142);
+    assert_eq!(catalog::COMMANDS.len(), 146);
+    assert_eq!(CommandId::ALL.len(), 146);
     assert_eq!(
         catalog::COMMANDS
             .iter()
             .map(|s| s.id.wire())
             .collect::<BTreeSet<_>>()
             .len(),
-        142
+        146
     );
     let mut tested = 0;
     for spec in catalog::COMMANDS {
@@ -131,7 +131,7 @@ fn catalog_and_all_arguments_parse() {
             );
         }
     }
-    assert_eq!(tested, 379);
+    assert_eq!(tested, 381);
 }
 #[test]
 fn registry_matches_owning_spec() {
@@ -215,7 +215,7 @@ fn envelope_shapes() -> Result<(), Box<dyn std::error::Error>> {
 }
 #[test]
 fn schema_bytes_match_reference() -> Result<(), Box<dyn std::error::Error>> {
-    assert_eq!(schema::SCHEMAS.len(), 42);
+    assert_eq!(schema::SCHEMAS.len(), 46);
     let additions: Value = serde_json::from_str(include_str!("fixtures/native-additions.json"))?;
     for (name, source) in schema::SCHEMAS {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -269,6 +269,10 @@ fn parsing_and_dispatch_fail_closed() {
                 | CommandId::Help
                 | CommandId::Commands
                 | CommandId::Schema
+                | CommandId::MigrateCheck
+                | CommandId::MigrateStatus
+                | CommandId::MigrateApply
+                | CommandId::MigrateAbort
                 | CommandId::ServiceRun
                 | CommandId::ServiceStatus
                 | CommandId::ConfigValidate

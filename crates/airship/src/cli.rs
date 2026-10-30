@@ -379,6 +379,20 @@ fn execute_at(
             };
             return Ok(json!({"raw":source}));
         }
+        if matches!(
+            spec.id,
+            CommandId::MigrateCheck
+                | CommandId::MigrateApply
+                | CommandId::MigrateStatus
+                | CommandId::MigrateAbort
+        ) {
+            config = Config::load(home).ok();
+            return crate::migration::run(
+                home,
+                config.as_ref().map_or("local", |value| value.host.as_str()),
+                invocation(spec, &matches),
+            );
+        }
         let mut loaded = Config::load(home)?;
         if let Some(name) = framework_override.filter(|s| !s.is_empty()) {
             loaded.framework = name.into();
@@ -533,7 +547,11 @@ fn dispatch(
                     serde_json::from_str(s).map_err(|e| usage("internal", e.to_string(), None))
                 }),
         },
-        CommandId::ServiceRun
+        CommandId::MigrateCheck
+        | CommandId::MigrateApply
+        | CommandId::MigrateStatus
+        | CommandId::MigrateAbort
+        | CommandId::ServiceRun
         | CommandId::ServiceStatus
         | CommandId::ServiceStop
         | CommandId::OperationShow

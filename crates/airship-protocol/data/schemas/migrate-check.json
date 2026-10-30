@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": [
+    "eligible",
+    "blockers",
+    "plan"
+  ],
+  "properties": {
+    "eligible": {
+      "type": "boolean"
+    },
+    "blockers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "reason",
+          "source"
+        ]
+      }
+    },
+    "plan": {
+      "type": "object"
+    }
+  }
+}

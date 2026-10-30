@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": [
+    "phase",
+    "generation",
+    "rollback_allowed"
+  ],
+  "properties": {
+    "phase": {
+      "type": "string"
+    },
+    "generation": {
+      "type": "string"
+    },
+    "rollback_allowed": {
+      "const": false
+    }
+  }
+}

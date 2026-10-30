@@ -11,3 +11,5 @@ pub mod framework_builtin;
 pub mod hooks;
 
 mod redacted;
+
+mod migration;

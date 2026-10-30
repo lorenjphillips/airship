@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": [
+    "phase",
+    "engine",
+    "rollback_allowed"
+  ],
+  "properties": {
+    "phase": {
+      "type": "string"
+    },
+    "engine": {
+      "enum": [
+        "legacy",
+        "migrating",
+        "rust"
+      ]
+    },
+    "generation": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "rollback_allowed": {
+      "type": "boolean"
+    }
+  }
+}

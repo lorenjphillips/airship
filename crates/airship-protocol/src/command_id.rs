@@ -3,6 +3,14 @@ use serde::{Deserialize, Serialize};
 pub enum CommandId {
     #[serde(rename = "guide")]
     Guide,
+    #[serde(rename = "migrate check")]
+    MigrateCheck,
+    #[serde(rename = "migrate apply")]
+    MigrateApply,
+    #[serde(rename = "migrate status")]
+    MigrateStatus,
+    #[serde(rename = "migrate abort")]
+    MigrateAbort,
     #[serde(rename = "service run")]
     ServiceRun,
     #[serde(rename = "service status")]
@@ -289,6 +297,10 @@ pub enum CommandId {
 impl CommandId {
     pub const ALL: &[Self] = &[
         Self::Guide,
+        Self::MigrateCheck,
+        Self::MigrateApply,
+        Self::MigrateStatus,
+        Self::MigrateAbort,
         Self::ServiceRun,
         Self::ServiceStatus,
         Self::ServiceStop,
@@ -434,6 +446,10 @@ impl CommandId {
     pub const fn wire(self) -> &'static str {
         match self {
             Self::Guide => "guide",
+            Self::MigrateCheck => "migrate check",
+            Self::MigrateApply => "migrate apply",
+            Self::MigrateStatus => "migrate status",
+            Self::MigrateAbort => "migrate abort",
             Self::ServiceRun => "service run",
             Self::ServiceStatus => "service status",
             Self::ServiceStop => "service stop",

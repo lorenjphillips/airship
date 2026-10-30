@@ -1,12 +1,15 @@
 mod deadline;
+mod migration;
 use crate::decisions::{Asker, CreateDecision, Decision, DecisionInput, DecisionLimits};
 use crate::events::{Cursor, Event, Frame, Subscriber, Subscription};
 use crate::operations::{Authorization, Operation, hash, random_hex};
 use crate::paths::{OwnerLock, Paths};
 use deadline::{Deadline, Watchdog};
+pub(crate) use migration::*;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use std::fmt;
+use std::os::unix::fs::MetadataExt;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Weak, mpsc};
 use std::thread::{self, JoinHandle};
@@ -31,6 +34,7 @@ pub enum Error {
     RevisionChanged,
     StoreBusy,
     SchemaMismatch,
+    MigrationRequired,
     NotFound,
     Refused,
     Random,
@@ -608,6 +612,11 @@ impl Writer {
             return Err(Error::InvalidRequest("host_identity"));
         }
         let owner = paths.acquire_owner()?;
+        let uid = std::fs::metadata(paths.home())?.uid();
+        let selected = crate::migrate::selector::admission(paths.home(), uid)?;
+        if selected.is_some() && !migration_accepted(paths.home(), uid, selected.as_ref())? {
+            return Err(Error::MigrationRequired);
+        }
         paths.prepare_database()?;
         let (sender, receiver) = mpsc::sync_channel(128);
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
@@ -937,6 +946,20 @@ impl Database {
                 | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
         owner.validate()?;
+        let uid = std::fs::metadata(paths.home())?.uid();
+        let selector = crate::migrate::selector::load(paths.home(), uid)?;
+        if let Some(selector) = &selector {
+            let selected: (String, u64, bool) = connection.query_row(
+                "SELECT generation,migration_epoch,rust_accepted FROM meta WHERE singleton=1",
+                [],
+                |row| Ok((row.get(0)?, unsigned(row, 1)?, row.get(2)?)),
+            )?;
+            if selector.engine != "rust"
+                || selected != (selector.generation.clone(), selector.migration_epoch, true)
+            {
+                return Err(Error::MigrationRequired);
+            }
+        }
         configure(&connection, true)?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         transaction.execute_batch(SCHEMA)?;
@@ -964,11 +987,28 @@ impl Database {
             update_floor(&transaction, clock.now())?;
         } else {
             transaction.execute(
-                "INSERT INTO meta VALUES(1,2,?1,?2,0,0,0,?3,0)",
+                "INSERT INTO meta VALUES(1,2,?1,?2,0,0,1,?3,0)",
                 params![host, random_hex(16)?, db(clock.now())?],
             )?;
         }
         transaction.commit()?;
+        if selector.is_none() {
+            let generation: String = connection.query_row(
+                "SELECT generation FROM meta WHERE singleton=1",
+                [],
+                |row| row.get(0),
+            )?;
+            crate::migrate::selector::save(
+                paths.home(),
+                &crate::migrate::selector::Selector {
+                    format: 1,
+                    home_identity: crate::migrate::selector::home_identity(paths.home())?,
+                    engine: "rust".into(),
+                    migration_epoch: 0,
+                    generation,
+                },
+            )?;
+        }
         paths.prepare_database()?;
         crate::config::write::recover(&mut connection, &paths, &owner, clock.now())?;
         crate::install::recover(&mut connection, &paths, &owner, clock.now())?;
@@ -1701,6 +1741,21 @@ impl Database {
         transaction.execute("DELETE FROM events", [])?;
         transaction.execute("DELETE FROM sqlite_sequence WHERE name='events'", [])?;
         transaction.commit()?;
+        let epoch: u64 = self.connection.query_row(
+            "SELECT migration_epoch FROM meta WHERE singleton=1",
+            [],
+            |row| unsigned(row, 0),
+        )?;
+        crate::migrate::selector::save(
+            self.paths.home(),
+            &crate::migrate::selector::Selector {
+                format: 1,
+                home_identity: crate::migrate::selector::home_identity(self.paths.home())?,
+                engine: "rust".into(),
+                migration_epoch: epoch,
+                generation: generation.clone(),
+            },
+        )?;
         for subscriber in self
             .subscribers
             .drain(..)
