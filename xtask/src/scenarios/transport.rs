@@ -24,7 +24,7 @@ pub fn run_suite() -> io::Result<()> {
     let (_, binary) = binaries.last().ok_or_else(|| io::Error::other("build engine library tests with cargo test --locked -p airship-engine --lib --no-run before test-transport"))?;
     #[cfg(target_os = "linux")]
     {
-        run_linux(binary, "transport::tests::", 8, false)?;
+        run_linux(binary, "transport::tests::", 9, false)?;
         service_suite()
     }
     #[cfg(target_os = "macos")]
@@ -53,7 +53,7 @@ pub fn run_suite() -> io::Result<()> {
                 output.push_str(&fs::read_to_string(entry.path())?);
             }
         }
-        if !output.contains("test result: ok. 8 passed;") {
+        if !output.contains("test result: ok. 9 passed;") {
             return Err(io::Error::other(format!(
                 "transport test count is incomplete; evidence {}",
                 fixture.root().display()

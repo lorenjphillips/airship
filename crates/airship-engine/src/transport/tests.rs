@@ -460,11 +460,27 @@ fn delegated_body_hash_bounds_and_local_refusal() -> TestResult {
             Some("x".repeat(ipc::MAX_FRAME_LEN + 1)),
             Some("\"".repeat(ipc::MAX_FRAME_LEN / 2)),
         ] {
+            request.body = body;
+            request.request_hash = request_hash(&request)?;
+            assert!(
+                ipc::bulk::Plan::new(serde_json::to_value(ipc::ChannelRecord::new(
+                    ipc::ChannelMessage::DelegatedRequest {
+                        request: Box::new(request.clone()),
+                    },
+                ))?)?
+                .is_some()
+            );
+        }
+        for body in [
+            "x".repeat(ipc::bulk::TEXT_LIMIT + 1),
+            "λ".repeat(ipc::bulk::TEXT_LIMIT / 2 + 1),
+            "\"".repeat(ipc::bulk::TEXT_LIMIT + 1),
+        ] {
             let result = origin
                 .forward(
                     ForwardRequest {
                         invocation: invocation(),
-                        body,
+                        body: Some(body),
                         request_key: request.request_key.clone(),
                         scope: request.scope.clone(),
                         remaining: Duration::from_secs(5),
