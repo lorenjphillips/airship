@@ -225,7 +225,7 @@ fn verification_roots(connection: &Connection) -> Result<Vec<crate::identity::Ma
             serde_json::from_str::<Vec<super::launch::SavedStopMember>>(&payload)?,
         );
     }
-    roots
+    let mut current = roots
         .into_iter()
         .map(|saved| {
             let mut root = saved.managed()?;
@@ -254,7 +254,9 @@ fn verification_roots(connection: &Connection) -> Result<Vec<crate::identity::Ma
             }
             Ok(root)
         })
-        .collect()
+        .collect::<Result<Vec<_>>>()?;
+    current.extend(super::steps::verification_roots(connection)?);
+    Ok(current)
 }
 
 fn event(transaction: &Transaction<'_>, unit: &str, phase: &str, now: u64) -> Result<()> {

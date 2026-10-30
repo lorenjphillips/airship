@@ -332,6 +332,10 @@ Creation is one invocation: `tmux new-session -d -s <name> -e AIRSHIP_LAUNCH=<la
 with the explicit managed socket. AIRSHIP_LAUNCH exists from pane birth, avoiding any creation-to-
 stamp gap. Read `show-environment -t <name> AIRSHIP_LAUNCH` and verify pane_pid/start identity for
 the receipt; mirror verified launch ID to @airship_launch for the recoverable pane index.
+Released-launch reconciliation may batch session-environment receipt reads, but every fast-path
+match requires that authoritative receipt as well as pane tags and exact process identity.
+Admission collects launch roots, retained descendants and current live runner-step roots in one
+writer request, preserving launch and lifecycle fences without per-unit writer round trips.
 
 Recovery first searches by session name/launch ID. If found and process evidence matches,
 record receipt; mismatching launch ID fences visible launch_unknown for explicit restart/operator

@@ -418,11 +418,6 @@ impl Launcher {
         let Reply::VerificationRoots(current) = self.request(Request::VerificationRoots)? else {
             return Err(storage::Error::Closed);
         };
-        let Reply::Snapshot(snapshot) = self.request(Request::Read)? else {
-            return Err(storage::Error::Closed);
-        };
-        let mut current = current;
-        current.extend(super::step_exec::verification_roots(self, &snapshot.units)?);
         *roots = current;
         Ok(roots.clone())
     }
@@ -931,6 +926,7 @@ impl Launcher {
             return Err(storage::Error::Closed);
         };
         let mut live_panes = None;
+        let mut live_receipts = None;
         for unit in snapshot.units.iter().filter(|unit| unit.closed.is_none()) {
             if super::move_hooks::reconciliation_held(&self.writer, &unit.id)? {
                 continue;
@@ -981,15 +977,34 @@ impl Launcher {
                     Some(panes) => panes,
                     None => live_panes.insert(self.server.read().panes().map_err(failure)?),
                 };
+                let receipts = match &live_receipts {
+                    Some(receipts) => receipts,
+                    None => {
+                        let names: Vec<_> = snapshot
+                            .units
+                            .iter()
+                            .filter(|unit| {
+                                unit.closed.is_none()
+                                    && unit.phase == "live"
+                                    && panes.iter().any(|pane| pane.session == unit.name)
+                            })
+                            .map(|unit| unit.name.as_str())
+                            .collect();
+                        live_receipts
+                            .insert(self.server.launch_receipts(&names).unwrap_or_default())
+                    }
+                };
                 let process = root.managed()?.process;
-                if panes.iter().any(|pane| {
-                    Some(&pane.id) == unit.pane.as_ref()
-                        && pane.session == unit.name
-                        && pane.unit == unit.name
-                        && pane.launch == unit.launch_id
-                        && !pane.dead
-                        && self.server.process_matches(pane, &process)
-                }) {
+                if receipts.get(&unit.name) == Some(&unit.launch_id)
+                    && panes.iter().any(|pane| {
+                        Some(&pane.id) == unit.pane.as_ref()
+                            && pane.session == unit.name
+                            && pane.unit == unit.name
+                            && pane.launch == unit.launch_id
+                            && !pane.dead
+                            && self.server.process_matches(pane, &process)
+                    })
+                {
                     if let Some(step) = super::step_exec::current(self, &unit.id)?
                         && step
                             .execution

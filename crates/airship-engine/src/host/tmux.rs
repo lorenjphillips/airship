@@ -1028,6 +1028,44 @@ impl ManagedServer {
         }
         Ok(())
     }
+    pub fn launch_receipts(&self, names: &[&str]) -> Result<BTreeMap<String, String>> {
+        let mut receipts = BTreeMap::new();
+        let mut targets = Vec::new();
+        let mut args = Vec::new();
+        for name in names {
+            token(name)?;
+            if let Some(registry) = &self.0.supervisors
+                && let Some(receipt) = registry.for_unit(name)?
+            {
+                receipts.insert((*name).into(), receipt.launch);
+                continue;
+            }
+            if !args.is_empty() {
+                args.push(";".into());
+            }
+            args.extend([
+                "show-environment".into(),
+                "-t".into(),
+                format!("={name}"),
+                "AIRSHIP_LAUNCH".into(),
+            ]);
+            targets.push(*name);
+        }
+        if !args.is_empty() {
+            let output = self.0.invoke(args)?;
+            let lines: Vec<_> = output.split_terminator('\n').collect();
+            if lines.len() != targets.len() {
+                return Err(Error::Invalid("invalid launch receipts"));
+            }
+            for (name, line) in targets.into_iter().zip(lines) {
+                let launch = line
+                    .strip_prefix("AIRSHIP_LAUNCH=")
+                    .ok_or(Error::Invalid("missing launch receipt"))?;
+                receipts.insert(name.into(), launch.into());
+            }
+        }
+        Ok(receipts)
+    }
     pub fn launch_receipt(&self, name: &str) -> Result<String> {
         if let Some(registry) = &self.0.supervisors
             && let Some(receipt) = registry.for_unit(name)?

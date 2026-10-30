@@ -182,6 +182,40 @@ pub async fn receipt(
     )
     .await
 }
+pub(super) fn verification_roots(
+    connection: &Connection,
+) -> Result<Vec<crate::identity::ManagedRoot>> {
+    let mut statement = connection.prepare(
+        "SELECT s.payload FROM runner_steps s JOIN units u ON u.id=s.unit AND u.launch_id=s.launch WHERE u.closed IS NULL AND u.phase IN ('live','stop_intent','restart_intent') AND s.unfinished=1 AND s.revision=(SELECT max(revision) FROM runner_steps WHERE unit=s.unit AND key=s.key) LIMIT 10001",
+    )?;
+    let mut roots = Vec::new();
+    let mut bytes = 0;
+    for (index, row) in statement
+        .query_map([], |row| row.get::<_, String>(0))?
+        .enumerate()
+    {
+        let payload = row?;
+        bytes += payload.len();
+        if index >= 10000 || bytes > 8 * 1024 * 1024 {
+            return Err(Error::StoreBusy);
+        }
+        let step: Step = serde_json::from_str(&payload)?;
+        if let Some(execution) = step.execution
+            && !execution.stopped
+            && let Some(root) = execution.root
+        {
+            let mut managed = root.managed()?;
+            for member in execution.members {
+                managed
+                    .known_descendants
+                    .push(member.root.managed()?.process);
+            }
+            roots.push(managed);
+        }
+    }
+    Ok(roots)
+}
+
 fn current(connection: &Connection, unit: &str) -> Result<Option<Step>> {
     let payload: Option<String> = connection.query_row("SELECT payload FROM runner_steps s WHERE unit=?1 AND unfinished=1 AND revision=(SELECT max(revision) FROM runner_steps WHERE unit=s.unit AND key=s.key) LIMIT 1", [unit], |row| row.get(0)).optional()?;
     payload

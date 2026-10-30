@@ -1132,3 +1132,99 @@ fn pending_runner_session_binds_once_and_fences_spawn_claims() -> Result<()> {
     assert_eq!(recovered.execution.ok_or(Error::Closed)?.id, execution.id);
     Ok(())
 }
+
+#[test]
+fn verification_snapshot_includes_only_current_live_step_roots() -> Result<()> {
+    let mut connection = database()?;
+    let unit = live(&mut connection, "fixture")?;
+    let root = LaunchRoot {
+        launch_id: unit.launch_id.clone(),
+        unit_id: unit.id.clone(),
+        pid: 43,
+        native_start: "ticks:101".into(),
+        boot_id: "fixture-boot".into(),
+        uid: 1000,
+        gid: 1000,
+        capabilities: None,
+        oneshot: false,
+        read_only: false,
+        created_at: 1000,
+    };
+    let mut member = root.clone();
+    member.pid = 44;
+    let mut step = steps::Step {
+        revision: 1,
+        policy_revision: 0,
+        unit_id: unit.id.clone(),
+        launch_id: unit.launch_id.clone(),
+        key: "fixture".into(),
+        session_id: "session-fixture".into(),
+        runtime: "fixture".into(),
+        provider: None,
+        phase: "running".into(),
+        result: None,
+        execution: Some(super::super::step_exec::Execution {
+            id: "fixture".into(),
+            directory: "/fixture/step".into(),
+            window: "step-fixture".into(),
+            pane: Some("%2".into()),
+            client: None,
+            root: Some(root.clone()),
+            members: vec![super::super::step_exec::Member {
+                root: member.clone(),
+                parent: 43,
+                group: 43,
+                session: 42,
+            }],
+            stopped: false,
+            dispatching: true,
+        }),
+    };
+    connection.execute(
+        "INSERT INTO runner_steps VALUES(?1,?2,1,?3,1,?4,1001)",
+        params![
+            unit.id,
+            step.key,
+            unit.launch_id,
+            serde_json::to_string(&step)?
+        ],
+    )?;
+    let roots = verification_roots(&connection)?;
+    let saved = roots
+        .iter()
+        .find(|saved| saved.process.pid == 43)
+        .ok_or(Error::NotFound)?;
+    assert_eq!(saved.process, root.managed()?.process);
+    assert_eq!(saved.known_descendants, vec![member.managed()?.process]);
+    step.revision = 2;
+    step.execution.as_mut().ok_or(Error::Closed)?.stopped = true;
+    connection.execute(
+        "INSERT INTO runner_steps VALUES(?1,?2,2,?3,1,?4,1002)",
+        params![
+            unit.id,
+            step.key,
+            unit.launch_id,
+            serde_json::to_string(&step)?
+        ],
+    )?;
+    assert!(
+        verification_roots(&connection)?
+            .iter()
+            .all(|saved| saved.process.pid != 43)
+    );
+    connection.execute("DELETE FROM runner_steps WHERE revision=2", [])?;
+    connection.execute("UPDATE runner_steps SET unfinished=0", [])?;
+    assert!(
+        verification_roots(&connection)?
+            .iter()
+            .all(|saved| saved.process.pid != 43)
+    );
+    connection.execute("UPDATE runner_steps SET unfinished=1", [])?;
+    connection.execute("UPDATE units SET closed=1003", [])?;
+    assert!(
+        verification_roots(&connection)?
+            .iter()
+            .all(|saved| saved.process.pid != 43)
+    );
+    Ok(())
+}

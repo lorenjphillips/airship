@@ -387,35 +387,6 @@ pub fn output(step: &Step) -> storage::Result<(String, Option<i32>)> {
     };
     Ok((String::from_utf8_lossy(&bytes).into_owned(), exit))
 }
-pub fn verification_roots(
-    launcher: &Launcher,
-    units: &[Unit],
-) -> storage::Result<Vec<ManagedRoot>> {
-    let mut roots = Vec::new();
-    for unit in units.iter().filter(|unit| {
-        unit.closed.is_none()
-            && matches!(
-                unit.phase.as_str(),
-                "live" | "stop_intent" | "restart_intent"
-            )
-    }) {
-        if let Some(step) = current(launcher, &unit.id)?
-            && step.launch_id == unit.launch_id
-            && let Some(execution) = step.execution
-            && !execution.stopped
-            && let Some(root) = execution.root
-        {
-            let mut managed = root.managed()?;
-            for member in execution.members {
-                managed
-                    .known_descendants
-                    .push(member.root.managed()?.process);
-            }
-            roots.push(managed);
-        }
-    }
-    Ok(roots)
-}
 pub fn stop(launcher: &Launcher, unit: &Unit) -> storage::Result<()> {
     let Some(mut step) = current(launcher, &unit.id)? else {
         return Ok(());
