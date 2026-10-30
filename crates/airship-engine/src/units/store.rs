@@ -4,6 +4,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use storage::{Error, Result, db, optional_unsigned, unsigned};
 
 pub const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS unit_launch_specs(launch TEXT PRIMARY KEY REFERENCES unit_launches(id),spec TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS unit_stop_evidence(launch TEXT PRIMARY KEY REFERENCES unit_launches(id),payload TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS unit_jobs(operation TEXT PRIMARY KEY REFERENCES operations(id),unit TEXT NOT NULL,command TEXT NOT NULL,launch TEXT NOT NULL,spec TEXT NOT NULL,phase TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS units(id TEXT PRIMARY KEY,name TEXT NOT NULL,host TEXT NOT NULL,spec TEXT NOT NULL,launch_id TEXT NOT NULL,session_id TEXT,pane TEXT,phase TEXT NOT NULL,diagnostic TEXT,revision INTEGER NOT NULL,started INTEGER NOT NULL,closed INTEGER,operation_id TEXT NOT NULL);
@@ -118,7 +119,18 @@ pub fn snapshot(connection: &Connection) -> Result<Snapshot> {
     let mut statement = connection.prepare("SELECT id,host,name,role,runtime,cwd,session_id,started,closed,model,tags,unit_id,launch_id FROM unit_history ORDER BY closed DESC,id DESC LIMIT 1000")?;
     let mut history = Vec::new();
     let mut history_bytes = 0;
-    for row in statement.query_map([], |row| Ok(History {unit_id:row.get(11)?,launch_id:row.get(12)?,record:serde_json::json!({"id":row.get::<_,String>(0)?,"host":row.get::<_,String>(1)?,"name":row.get::<_,String>(2)?,"role":row.get::<_,String>(3)?,"runtime":row.get::<_,String>(4)?,"cwd":row.get::<_,String>(5)?,"session_id":row.get::<_,Option<String>>(6)?,"started":unsigned(row,7)?,"closed":unsigned(row,8)?,"model":row.get::<_,Option<String>>(9)?,"tags":serde_json::from_str::<Value>(&row.get::<_,String>(10)?).map_err(|error| rusqlite::Error::FromSqlConversionFailure(10,rusqlite::types::Type::Text,Box::new(error)))?,"exit":null,"last_line":"","origin":"launched","moved_to":null,"move_id":null,"adopted_as":null,"resumable":true})}))? { let row=row?;history_bytes+=serde_json::to_vec(&row)?.len();if history_bytes>8*1024*1024 {return Err(Error::StoreBusy);} history.push(row); }
+    for row in statement.query_map([], |row| Ok(History {unit_id:row.get(11)?,launch_id:row.get(12)?,record:serde_json::json!({"id":row.get::<_,String>(0)?,"host":row.get::<_,String>(1)?,"name":row.get::<_,String>(2)?,"role":row.get::<_,String>(3)?,"runtime":row.get::<_,String>(4)?,"cwd":row.get::<_,String>(5)?,"session_id":row.get::<_,Option<String>>(6)?,"started":unsigned(row,7)?,"closed":unsigned(row,8)?,"model":row.get::<_,Option<String>>(9)?,"tags":serde_json::from_str::<Value>(&row.get::<_,String>(10)?).map_err(|error| rusqlite::Error::FromSqlConversionFailure(10,rusqlite::types::Type::Text,Box::new(error)))?,"exit":null,"last_line":"","origin":"launched","moved_to":null,"move_id":null,"adopted_as":null,"resumable":true})}))? { let mut row=row?;
+        let spec: Option<String> = connection.query_row("SELECT spec FROM unit_launch_specs WHERE launch=?1",[&row.launch_id],|saved|saved.get(0)).optional()?;
+        if let Some(spec) = spec {
+            let spec: Spec = serde_json::from_str(&spec)?;
+            row.record["model"] = serde_json::json!(spec.model);
+            row.record["effort"] = serde_json::json!(spec.effort);
+            row.record["permissions"] = serde_json::json!({"mode":spec.permissions});
+            if let Value::Object(inputs) = serde_json::to_value(&spec.inputs)? {
+                for (key,value) in inputs { row.record[key] = value; }
+            }
+        }
+        history_bytes+=serde_json::to_vec(&row)?.len();if history_bytes>8*1024*1024 {return Err(Error::StoreBusy);} history.push(row); }
     if serde_json::to_vec(&history)?.len() > 8 * 1024 * 1024 {
         return Err(Error::StoreBusy);
     }
@@ -432,6 +444,12 @@ fn begin(connection: &mut Connection, request: Begin, now: u64) -> Result<Reply>
             params![unit.phase, db(unit.revision)?, operation_id, unit.id],
         )?;
     }
+    if request.command == "start" {
+        transaction.execute(
+            "INSERT INTO unit_launch_specs VALUES(?1,?2)",
+            params![unit.launch_id, serde_json::to_string(&unit.spec)?],
+        )?;
+    }
     event(&transaction, &unit.id, &unit.phase, now)?;
     let snapshot = snapshot(&transaction)?;
     let launch = snapshot
@@ -514,6 +532,26 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
         [db(now)?],
     )?;
     match request {
+        Request::AppliedSpec {unit,launch,revision,spec} => {
+            let saved = units(&transaction)?.into_iter().find(|row|row.id==unit && row.launch_id==launch && row.revision==revision && row.closed.is_none() && row.phase=="live").ok_or(Error::RevisionChanged)?;
+            let mut expected = saved.spec.clone();
+            expected.model = spec.model.clone();
+            expected.effort = spec.effort.clone();
+            expected.permissions = spec.permissions.clone();
+            expected.inputs = spec.inputs.clone();
+            expected.launch.model = spec.launch.model.clone();
+            expected.launch.effort = spec.launch.effort.clone();
+            expected.launch.permission = spec.launch.permission.clone();
+            if serde_json::to_value(&expected)? != serde_json::to_value(&spec)? || spec.model != spec.launch.model || spec.effort != spec.launch.effort || spec.permissions != spec.launch.permission {
+                return Err(Error::InvalidRequest("applied_spec"));
+            }
+            let payload = serde_json::to_string(&spec)?;
+            if payload.len()>512*1024 {return Err(Error::StoreBusy);}
+            transaction.execute("UPDATE units SET spec=?1,revision=revision+1 WHERE id=?2",params![payload,unit])?;
+            transaction.execute("INSERT INTO unit_launch_specs VALUES(?1,?2) ON CONFLICT(launch) DO UPDATE SET spec=excluded.spec",params![launch,payload])?;
+            transaction.execute("UPDATE unit_jobs SET spec=?1 WHERE launch=?2",params![payload,launch])?;
+            event(&transaction,&unit,"spec_applied",now)?;
+        }
         Request::StopEvidence {launch,evidence} => {
             let payload=serde_json::to_string(&evidence)?;
             if payload.len()>8*1024*1024 || evidence.as_array().is_none_or(|members|members.len()>8192) {return Err(Error::InvalidRequest("stop_evidence"));}
@@ -553,7 +591,11 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
                 "INSERT OR IGNORE INTO unit_reservations VALUES(?1,?2,?3)",
                 params![unit, saved.spec.weight, db(now)?],
             )?;
-            let mut spec=saved.spec.clone();spec.permissions=permissions.clone();spec.launch.permission=permissions;spec.launch.prompt=None;
+            let payload: String = transaction.query_row("SELECT spec FROM unit_jobs WHERE operation=?1 AND unit=?2 AND launch=?3 AND command='restart'",params![operation,unit,launch],|row|row.get(0))?;
+            let mut spec: Spec=serde_json::from_str(&payload)?;
+            if spec.permissions != permissions {return Err(Error::RevisionChanged);}
+            spec.launch.prompt=None;
+            transaction.execute("INSERT INTO unit_launch_specs VALUES(?1,?2)",params![launch,serde_json::to_string(&spec)?])?;
             transaction.execute("UPDATE units SET launch_id=?1,phase='launch_intent',revision=revision+1,spec=?3 WHERE id=?2",params![launch,unit,serde_json::to_string(&spec)?])?;
             transaction.execute("UPDATE unit_jobs SET phase='prepared' WHERE operation=?1",[&operation])?;
             event(&transaction, &saved.id, "launch_intent", now)?;

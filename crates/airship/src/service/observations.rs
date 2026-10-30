@@ -30,6 +30,8 @@ pub async fn projection(service: &Service, unit: &Unit) -> Result<Projection, Er
                 && projection.fence.session == unit.session_id =>
         {
             projection.fence.unit_revision = unit.revision;
+            projection.data["ctx_limit"] = json!(unit.spec.inputs.ctx_limit);
+            projection.data["ctx_limit_source"] = json!(unit.spec.inputs.ctx_limit_source);
             Ok(projection)
         }
         Reply::Projection(_) => Ok(Projection {
@@ -193,6 +195,21 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
     let server = context.launcher.server.read();
     let saved = unit.clone();
     let mut previous = projection.data.clone();
+    for (key, value) in serde_json::to_value(&unit.spec.inputs)
+        .map_err(|_| error("internal", "launch inputs serialization failed"))?
+        .as_object()
+        .into_iter()
+        .flatten()
+    {
+        if !projection
+            .data
+            .get(key)
+            .is_some_and(|value| !value.is_null())
+        {
+            projection.data[key] = value.clone();
+        }
+        previous[key] = projection.data[key].clone();
+    }
     previous["started"] = json!(unit.started);
     previous["session_id"] = json!(unit.session_id);
     let result = tokio::task::spawn_blocking(move || -> Result<_, ErrorRecord> {
@@ -412,12 +429,6 @@ pub async fn public_unit(service: &Service, unit: &Unit) -> Result<Value, ErrorR
     let projection = projection(service, unit).await?;
     let mut value = observations::public_unit(unit, Some(&projection));
     if let Some(pending) = policy::pending(service, &unit.id).await? {
-        value["ctx_limit"] = pending.limits["ctx_limit"].clone();
-        value["ctx_limit_source"] = pending.limits["ctx_limit_source"].clone();
-        if pending.applied_launch.as_deref() == Some(unit.launch_id.as_str()) {
-            value["model"] = json!(pending.spec.model);
-            value["effort"] = json!(pending.spec.effort);
-        }
         if !pending.applied {
             value["pending"] = json!({"model":pending.spec.model,"effort":pending.spec.effort,"apply":pending.apply});
         }

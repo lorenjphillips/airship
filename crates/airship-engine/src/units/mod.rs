@@ -11,10 +11,23 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub use launch::{Launcher, Prepared};
 
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Inputs {
+    pub ctx_limit: Option<u64>,
+    pub ctx_window: Option<u64>,
+    pub ctx_limit_source: Option<String>,
+    pub window_source: Option<String>,
+    pub model_source: Option<String>,
+    pub effort_source: Option<String>,
+    pub runtime_capabilities: BTreeSet<String>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Spec {
     #[serde(default)]
     pub socket: String,
+    #[serde(default)]
+    pub inputs: Inputs,
     pub role: String,
     pub runtime: String,
     pub cwd: String,
@@ -94,6 +107,12 @@ pub enum Request {
         key: RequestKey,
         command: String,
         payload: Value,
+    },
+    AppliedSpec {
+        unit: String,
+        launch: String,
+        revision: u64,
+        spec: Box<Spec>,
     },
     JobPhase {
         operation: String,
@@ -200,6 +219,11 @@ pub fn public_unit(unit: &Unit) -> Value {
     if let (Value::Object(base), Value::Object(extra)) = (&mut value, extra) {
         base.extend(extra);
     }
+    if let Value::Object(inputs) = serde_json::to_value(&unit.spec.inputs).unwrap_or(Value::Null) {
+        for (key, input) in inputs {
+            value[key] = input;
+        }
+    }
     value
 }
 
@@ -236,6 +260,9 @@ impl Request {
             }
             Self::Replay { payload, .. } => serde_json::to_vec(payload)?.len() + 4096,
             Self::JobResult { operation } => operation.len(),
+            Self::AppliedSpec {
+                unit, launch, spec, ..
+            } => unit.len() + launch.len() + serde_json::to_vec(spec)?.len(),
             Self::JobPhase {
                 operation,
                 from,
@@ -289,7 +316,7 @@ pub fn answer_forgery(text: &str) -> bool {
 }
 
 pub fn start_result(unit: &Unit) -> Value {
-    serde_json::json!({"unit":public_unit(unit),"attach":format!("airship attach {}:{}",unit.host,unit.name),"permissions":{"mode":unit.spec.permissions,"label":unit.spec.permissions,"explanation":"Unit permissions follow the host policy.","undo":format!("airship stop {}:{}",unit.host,unit.name)},"resolved":{"model":unit.spec.model,"effort":unit.spec.effort,"ctx_limit":null,"sources":{}}})
+    serde_json::json!({"unit":public_unit(unit),"attach":format!("airship attach {}:{}",unit.host,unit.name),"permissions":{"mode":unit.spec.permissions,"label":unit.spec.permissions,"explanation":"Unit permissions follow the host policy.","undo":format!("airship stop {}:{}",unit.host,unit.name)},"resolved":{"model":unit.spec.model,"effort":unit.spec.effort,"ctx_limit":unit.spec.inputs.ctx_limit,"sources":{"model":unit.spec.inputs.model_source,"effort":unit.spec.inputs.effort_source,"ctx_limit":unit.spec.inputs.ctx_limit_source}}})
 }
 
 pub fn socket_name(paths: &crate::paths::Paths) -> String {

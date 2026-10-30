@@ -240,3 +240,142 @@ fn unknown_request_replay_keeps_operation_after_unit_progress() -> Result<()> {
     assert_eq!(snapshot(&connection)?.jobs.len(), 1);
     Ok(())
 }
+
+fn live(connection: &mut Connection, name: &str) -> Result<Unit> {
+    let request = begin_request(name)?;
+    let Reply::Accepted { unit, .. } = apply(connection, Request::Begin(Box::new(request)), 1000)?
+    else {
+        return Err(Error::Closed);
+    };
+    let root = LaunchRoot {
+        launch_id: unit.launch_id.clone(),
+        unit_id: unit.id.clone(),
+        pid: 42,
+        native_start: "ticks:100".into(),
+        boot_id: "fixture-boot".into(),
+        uid: 1000,
+        gid: 1000,
+        capabilities: None,
+        oneshot: false,
+        read_only: false,
+        created_at: 1000,
+    };
+    apply(
+        connection,
+        Request::Receipt {
+            launch: unit.launch_id,
+            pane: "%1".into(),
+            root,
+        },
+        1001,
+    )?;
+    snapshot(connection)?
+        .units
+        .into_iter()
+        .next()
+        .ok_or(Error::NotFound)
+}
+
+#[test]
+fn replacement_applies_job_spec_and_preserves_each_launch_history() -> Result<()> {
+    let mut connection = database()?;
+    let unit = live(&mut connection, "replacement")?;
+    let mut replacement = begin_request("replacement")?;
+    replacement.command = "restart".into();
+    let mut spec = unit.spec.clone();
+    spec.model = Some("fixture-model".into());
+    spec.launch.model = spec.model.clone();
+    spec.effort = Some("high".into());
+    spec.launch.effort = spec.effort.clone();
+    spec.inputs.ctx_limit = Some(100000);
+    spec.inputs.ctx_window = Some(200000);
+    spec.inputs.effort_source = Some("explicit".into());
+    replacement.spec = Some(Box::new(spec.clone()));
+    let next_launch = replacement.launch_id.clone();
+    let Reply::Accepted { unit: admitted, .. } =
+        apply(&mut connection, Request::Begin(Box::new(replacement)), 1002)?
+    else {
+        return Err(Error::Closed);
+    };
+    apply(
+        &mut connection,
+        Request::Transition {
+            unit: unit.id.clone(),
+            operation: admitted.operation_id.clone(),
+            phase: "stopped".into(),
+            diagnostic: None,
+        },
+        1003,
+    )?;
+    apply(
+        &mut connection,
+        Request::Replace {
+            unit: unit.id.clone(),
+            operation: admitted.operation_id.clone(),
+            launch: next_launch.clone(),
+            permissions: spec.permissions.clone(),
+        },
+        1004,
+    )?;
+    let current = snapshot(&connection)?;
+    assert_eq!(current.units[0].spec.model, spec.model);
+    assert_eq!(current.units[0].spec.inputs.ctx_limit, Some(100000));
+    assert_eq!(public_unit(&current.units[0])["effort"], "high");
+    assert_eq!(current.history[0].record["model"], Value::Null);
+    apply(
+        &mut connection,
+        Request::Transition {
+            unit: unit.id,
+            operation: admitted.operation_id,
+            phase: "stopped".into(),
+            diagnostic: None,
+        },
+        1005,
+    )?;
+    let current = snapshot(&connection)?;
+    let history = current
+        .history
+        .iter()
+        .find(|row| row.launch_id == next_launch)
+        .ok_or(Error::NotFound)?;
+    assert_eq!(history.record["model"], "fixture-model");
+    assert_eq!(history.record["effort"], "high");
+    assert_eq!(history.record["ctx_limit"], 100000);
+    Ok(())
+}
+
+#[test]
+fn applied_inputs_check_revision_and_leave_identity_unchanged() -> Result<()> {
+    let mut connection = database()?;
+    let unit = live(&mut connection, "inputs")?;
+    let mut spec = unit.spec.clone();
+    spec.inputs.ctx_limit = Some(100000);
+    let request = Request::AppliedSpec {
+        unit: unit.id.clone(),
+        launch: unit.launch_id.clone(),
+        revision: unit.revision,
+        spec: Box::new(spec.clone()),
+    };
+    apply(&mut connection, request.clone(), 1002)?;
+    assert!(matches!(
+        apply(&mut connection, request, 1003),
+        Err(Error::RevisionChanged)
+    ));
+    let current = snapshot(&connection)?.units.remove(0);
+    assert_eq!(public_unit(&current)["ctx_limit"], 100000);
+    spec.runtime = "different".into();
+    assert!(matches!(
+        apply(
+            &mut connection,
+            Request::AppliedSpec {
+                unit: unit.id,
+                launch: unit.launch_id,
+                revision: current.revision,
+                spec: Box::new(spec)
+            },
+            1004
+        ),
+        Err(Error::InvalidRequest("applied_spec"))
+    ));
+    Ok(())
+}

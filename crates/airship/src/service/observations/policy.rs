@@ -62,7 +62,11 @@ pub async fn queue(
         spec.launch.effort = Some(effort.into());
     }
     let projection = projection(service, unit).await?;
-    let mut limits = json!({"ctx_window":projection.data["ctx_window"]});
+    let mut limits = serde_json::to_value(&spec.inputs)
+        .map_err(|_| error("internal", "launch inputs serialization failed"))?;
+    if let Some(window) = projection.data["ctx_window"].as_u64() {
+        limits["ctx_window"] = json!(window);
+    }
     if let Some(limit) = invocation
         .arguments
         .get("ctx_limit")
@@ -104,6 +108,14 @@ pub async fn queue(
             "invalid_value",
             "a model, effort or context limit is required",
         ));
+    }
+    spec.inputs = serde_json::from_value(limits.clone())
+        .map_err(|_| error("internal", "launch inputs deserialization failed"))?;
+    if invocation.arguments.contains_key("model") {
+        spec.inputs.model_source = Some("explicit".into());
+    }
+    if invocation.arguments.contains_key("effort") {
+        spec.inputs.effort_source = Some("explicit".into());
     }
     super::super::units::validate_policy(service, unit, &spec, &limits).await?;
     let key = key.ok_or_else(|| error("bad_args", "policy change requires a request key"))?;
@@ -176,6 +188,19 @@ pub async fn apply(service: &Service, unit: &Unit) -> Result<(), ErrorRecord> {
             .and_then(|context| context.runtimes.get(&unit.spec.runtime))
             .is_some_and(|runtime| runtime.read_adapter().live_context_limit())
     {
+        let mut spec = unit.spec.clone();
+        spec.inputs = pending.spec.inputs.clone();
+        units::request(
+            &service.writer,
+            units::Request::AppliedSpec {
+                unit: unit.id.clone(),
+                launch: unit.launch_id.clone(),
+                revision: unit.revision,
+                spec: Box::new(spec),
+            },
+        )
+        .await
+        .map_err(storage_error)?;
         observations::request(
             &service.writer,
             Request::Policy(policy::Request::Applied {

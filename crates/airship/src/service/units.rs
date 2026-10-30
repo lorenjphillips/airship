@@ -497,60 +497,73 @@ fn resolve(
     } else {
         None
     };
-    let choose = |field: &str| {
-        option(invocation, field)
-            .or_else(|| {
-                tier.as_ref().and_then(|tier| {
-                    host_config["tiers"][tier][&runtime][field]
-                        .as_str()
-                        .map(String::from)
-                })
-            })
-            .or_else(|| {
-                tier.as_ref().and_then(|tier| {
-                    raw["tiers"][tier][&runtime][field]
-                        .as_str()
-                        .map(String::from)
-                })
-            })
-            .or_else(|| {
-                resolved_tier.and_then(|tier| {
-                    if field == "model" {
-                        tier.model
-                            .get(&runtime)
-                            .or_else(|| tier.model.get("*"))
-                            .cloned()
-                    } else {
-                        tier.effort
-                            .get(&runtime)
-                            .or_else(|| tier.effort.get("*"))
-                            .cloned()
-                    }
-                })
-            })
-            .or_else(|| {
-                host_config["models"][&runtime][kind][field]
-                    .as_str()
-                    .map(String::from)
-            })
-            .or_else(|| {
-                raw["models"][&runtime][kind][field]
-                    .as_str()
-                    .map(String::from)
-            })
-            .or_else(|| {
-                host_config["models"][&runtime]["default"][field]
-                    .as_str()
-                    .map(String::from)
-            })
-            .or_else(|| {
-                raw["models"][&runtime]["default"][field]
-                    .as_str()
-                    .map(String::from)
-            })
+    let framework_tier = resolved_tier.map(|tier| {
+        json!({runtime.clone():{
+            "model":tier.model.get(&runtime).or_else(||tier.model.get("*")),
+            "effort":tier.effort.get(&runtime).or_else(||tier.effort.get("*"))
+        }})
+    });
+    let overrides = airship_engine::config::models::Overrides {
+        model: option(invocation, "model"),
+        effort: option(invocation, "effort"),
+        context: option(invocation, "ctx_limit")
+            .as_deref()
+            .map(airship_engine::config::models::Limit::parse)
+            .transpose()?,
+        environment_context: std::env::var("AIRSHIP_CTX_LIMIT")
+            .ok()
+            .as_deref()
+            .map(airship_engine::config::models::Limit::parse)
+            .transpose()?,
     };
-    let model = choose("model");
-    let effort = choose("effort");
+    let resolution = airship_engine::config::models::Request {
+        config: &raw,
+        host,
+        runtime: &runtime,
+        role: kind,
+        tier: tier.as_deref(),
+        framework_tier: framework_tier.as_ref(),
+        overrides: &overrides,
+        saved: None,
+        moving: false,
+        policy: airship_engine::config::models::RuntimePolicy {
+            efforts: &[
+                overrides.effort.as_deref(),
+                resolved_tier
+                    .and_then(|tier| tier.effort.get(&runtime).or_else(|| tier.effort.get("*")))
+                    .map(String::as_str),
+                raw["models"][&runtime][kind]["effort"].as_str(),
+                host_config["models"][&runtime][kind]["effort"].as_str(),
+                raw["models"][&runtime]["default"]["effort"].as_str(),
+                host_config["models"][&runtime]["default"]["effort"].as_str(),
+                tier.as_ref()
+                    .and_then(|tier| raw["tiers"][tier][&runtime]["effort"].as_str()),
+                tier.as_ref()
+                    .and_then(|tier| host_config["tiers"][tier][&runtime]["effort"].as_str()),
+            ]
+            .into_iter()
+            .flatten()
+            .map(String::from)
+            .collect::<Vec<_>>(),
+            default_percent: None,
+            window: None,
+            window_source: "unknown",
+            ceiling: None,
+            roster: &[],
+        },
+    }
+    .resolve()?;
+    let model = resolution.saved.model;
+    let effort = resolution.saved.effort;
+    let inputs = units::Inputs {
+        ctx_limit: resolution.context_limit,
+        ctx_window: resolution.window,
+        ctx_limit_source: resolution.saved.context_source,
+        window_source: Some(resolution.window_source),
+        model_source: Some(resolution.saved.model_source),
+        effort_source: Some(resolution.saved.effort_source),
+        runtime_capabilities: BTreeSet::new(),
+    };
     let entropy = launch_id()?;
     let mut bytes = [0; 16];
     for (index, byte) in bytes.iter_mut().enumerate() {
@@ -610,6 +623,7 @@ fn resolve(
     Ok((
         Spec {
             socket: String::new(),
+            inputs,
             role: kind.into(),
             runtime,
             cwd: cwd.display().to_string(),
@@ -709,9 +723,14 @@ pub async fn dispatch(
                 spec["tags"] = json!(unit.spec.tags);
                 spec["owns_worktree"] = json!(false);
                 spec["branch"] = Value::Null;
-                spec["ctx_limit_source"] = observed[&unit.id]["ctx_limit_source"].clone();
-                spec["model"] = observed[&unit.id]["model"].clone();
-                spec["effort"] = observed[&unit.id]["effort"].clone();
+                for (key, value) in serde_json::to_value(&unit.spec.inputs)
+                    .map_err(|_| error("internal", "launch inputs serialization failed"))?
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                {
+                    spec[key] = value.clone();
+                }
                 let status = service.status().await?;
                 let decisions:Vec<_>=status.decisions.iter().filter(|decision|matches!(&decision.input.asker,Asker::Unit {unit:asker} if asker==&unit.id || asker==&unit.name)).map(public_decision).collect();
                 json!({"unit":observed[&unit.id],"exit":observed[&unit.id]["exit"],"finished":observed[&unit.id]["finished"],"spec":spec,"decisions":decisions,"exec":{},"result":null,"paths":{"unit_dir":dir,"state":context.launcher.paths.database(),"handoff":dir.join("handoff.md"),"log":dir.join("log")},"history":snapshot.history.iter().filter(|row|row.record["name"]==name).take(5).map(|row|&row.record).collect::<Vec<_>>()})
@@ -896,7 +915,8 @@ pub async fn dispatch(
             .ok_or_else(|| error("runtime_not_installed", "runtime adapter is unavailable"))?;
         let runtime = ConfiguredRuntime {
             runtime: runtime.clone(),
-            limits: json!({}),
+            limits: serde_json::to_value(&spec.inputs)
+                .map_err(|_| error("internal", "launch inputs serialization failed"))?,
         };
         let session_id = Prepared::validate(
             &context.launcher.paths,
@@ -1068,10 +1088,8 @@ pub(super) async fn execute_job(service: &Service, operation: &str) -> Result<Va
                 .get(&job.spec.runtime)
                 .ok_or_else(|| error("runtime_not_installed", "runtime adapter is unavailable"))?
                 .clone();
-            let limits = super::observations::policy::pending(service, &unit.id)
-                .await?
-                .map(|pending| pending.limits)
-                .unwrap_or_else(|| json!({}));
+            let limits = serde_json::to_value(&job.spec.inputs)
+                .map_err(|_| error("internal", "launch inputs serialization failed"))?;
             let runtime = ConfiguredRuntime { runtime, limits };
             let paths = context.launcher.paths.clone();
             let name = unit.name.clone();
