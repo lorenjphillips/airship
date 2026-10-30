@@ -2575,6 +2575,8 @@ async fn preflight_probe(service: &Service, request: &Value) -> Result<Value, Er
 }
 
 struct PreflightInspection {
+    on_move: String,
+    framework: airship_engine::framework::Framework,
     saved: airship_engine::units::Unit,
     reference: moves::session::SessionRef,
     identity: String,
@@ -2757,6 +2759,8 @@ async fn inspect_preflight(
         )
     };
     Ok(PreflightInspection {
+        on_move,
+        framework,
         saved,
         reference,
         identity,
@@ -2806,7 +2810,7 @@ async fn preflight_destination(
     let identity = source.identity.clone();
     let ready = source.ready;
     let native_failure = source.native_failure.clone();
-    let (on_move, _) = move_policy(service, &saved)?;
+    let on_move = source.on_move.as_str();
     let context = service
         .units
         .as_ref()
@@ -3252,7 +3256,7 @@ async fn preflight_destination(
         "",
     ));
     let permissions = host["permissions"].as_str().unwrap_or("ask");
-    let framework = move_framework(service, &saved)?;
+    let framework = &source.framework;
     let role = framework.roles.get(&saved.spec.role);
     let required = role
         .and_then(|role| role.fields.get("permissions"))
