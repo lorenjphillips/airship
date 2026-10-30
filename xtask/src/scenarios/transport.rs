@@ -52,7 +52,7 @@ pub fn run_suite() -> io::Result<()> {
                 output.push_str(&fs::read_to_string(entry.path())?);
             }
         }
-        if !output.contains("test result: ok. 6 passed;") {
+        if !output.contains("test result: ok. 7 passed;") {
             return Err(io::Error::other(format!(
                 "transport test count is incomplete; evidence {}",
                 fixture.root().display()
@@ -112,7 +112,7 @@ fn run_linux(binary: &std::path::Path) -> io::Result<()> {
         .stderr(fs::File::create(root.join("stderr.log"))?);
     let status = OwnedChild::spawn(&mut command)?.wait(Duration::from_secs(90))?;
     let output = fs::read_to_string(root.join("stdout.log"))?;
-    if !status.success() || !output.contains("test result: ok. 6 passed;") {
+    if !status.success() || !output.contains("test result: ok. 7 passed;") {
         return Err(io::Error::other(format!(
             "contained Linux transport failed; {}; {}; evidence {}",
             output,

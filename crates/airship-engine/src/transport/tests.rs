@@ -221,6 +221,7 @@ fn record(
             issued_at: 1,
         },
         invocation: invocation(),
+        body: None,
         request_hash: String::new(),
     };
     record.request_hash = request_hash(&record)?;
@@ -278,6 +279,10 @@ fn mutual_auth_forward_preserves_local_principal_and_restrictions() -> TestResul
             let expected_restrictions = local.restrictions().clone();
             let task = tokio::spawn(async move {
                 let admitted = destination.receive_request().await?;
+                assert_eq!(
+                    admitted.request().body.as_deref(),
+                    Some("{\"settings\":{\"label\":\"synthetic λ\"}}\n")
+                );
                 let mut delegated = identity::verify_delegate(&admitted, &Restrictions::default())?;
                 assert_eq!(delegated.principal(), &expected);
                 assert_eq!(delegated.restrictions(), &expected_restrictions);
@@ -303,6 +308,7 @@ fn mutual_auth_forward_preserves_local_principal_and_restrictions() -> TestResul
                 .forward(
                     ForwardRequest {
                         invocation: invocation(),
+                        body: Some("{\"settings\":{\"label\":\"synthetic λ\"}}\n".into()),
                         request_key: RequestKey {
                             random: "b".repeat(32),
                             issued_at: 1,
@@ -329,6 +335,7 @@ fn mutual_auth_forward_preserves_local_principal_and_restrictions() -> TestResul
             .forward(
                 ForwardRequest {
                     invocation: invocation(),
+                    body: None,
                     request_key: RequestKey {
                         random: "e".repeat(32),
                         issued_at: 1,
@@ -397,6 +404,137 @@ fn replay_reorder_binding_generation_scope_and_hash_refused() -> TestResult {
                 assert_eq!(error.code(), "idempotency_conflict");
             }
             assert!(destination.authority().revalidate().is_err());
+        }
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "requires contained cargo xtask test-transport"]
+fn delegated_body_hash_bounds_and_local_refusal() -> TestResult {
+    run(async {
+        let homes = Homes::new()?;
+        let (mut origin, mut destination) = homes.pair().await?;
+        let mut request = record(&origin, 1)?;
+        let absent_hash = request_hash(&request)?;
+        request.body = Some(String::new());
+        assert_ne!(absent_hash, request_hash(&request)?);
+        request.body = Some("{\"self\":\"box-b\"}".into());
+        request.request_hash = request_hash(&request)?;
+        let encoded = ipc::encode_authenticated(&ipc::ChannelRecord::new(
+            ipc::ChannelMessage::DelegatedRequest {
+                request: Box::new(request.clone()),
+            },
+        ))?;
+        let decoded = ipc::decode_authenticated_payload(&encoded[4..])?;
+        assert!(
+            matches!(decoded.message, ipc::ChannelMessage::DelegatedRequest { request: decoded } if *decoded == request)
+        );
+        request.body = Some("{\"self\":\"box-c\"}".into());
+        assert!(matches!(destination.admit(request), Err(Error::Delegation)));
+
+        let mut request = record(&origin, 1)?;
+        let mut low = 0;
+        let mut high = ipc::MAX_FRAME_LEN;
+        while low < high {
+            let length = low + (high - low).div_ceil(2);
+            request.body = Some("x".repeat(length));
+            if request_hash(&request).is_ok() {
+                low = length;
+            } else {
+                high = length - 1;
+            }
+        }
+        request.body = Some("x".repeat(low));
+        request.request_hash = request_hash(&request)?;
+        assert!(
+            ipc::encode_authenticated(&ipc::ChannelRecord::new(
+                ipc::ChannelMessage::DelegatedRequest {
+                    request: Box::new(request.clone())
+                },
+            ))
+            .is_err()
+        );
+        for body in [
+            request.body.take(),
+            Some("x".repeat(ipc::MAX_FRAME_LEN + 1)),
+            Some("\"".repeat(ipc::MAX_FRAME_LEN / 2)),
+        ] {
+            let result = origin
+                .forward(
+                    ForwardRequest {
+                        invocation: invocation(),
+                        body,
+                        request_key: request.request_key.clone(),
+                        scope: request.scope.clone(),
+                        remaining: Duration::from_secs(5),
+                        policy_revision: 0,
+                    },
+                    &caller(false)?,
+                )
+                .await;
+            assert!(matches!(result, Err(Error::Codec)));
+            origin.authority().revalidate()?;
+        }
+
+        let (mut origin, mut destination) = homes.pair().await?;
+        let request = record(&origin, 1)?;
+        let task = tokio::spawn(async move {
+            let admitted = destination.receive_request().await?;
+            assert_eq!(admitted.request().sequence, 1);
+            assert_eq!(admitted.request().body.as_deref(), Some("{}\n"));
+            let envelope = Envelope::success("status", "box-b", serde_json::json!({"hosts":[]}));
+            destination
+                .respond(
+                    &admitted,
+                    Message::Reply {
+                        id: admitted.request().request_key.random.clone(),
+                        exit: envelope.exit_code(),
+                        envelope,
+                        operation_id: None,
+                    },
+                )
+                .await?;
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+        });
+        assert!(matches!(
+            origin
+                .forward(
+                    ForwardRequest {
+                        invocation: invocation(),
+                        body: Some("x".repeat(ipc::MAX_FRAME_LEN + 1)),
+                        request_key: request.request_key.clone(),
+                        scope: request.scope.clone(),
+                        remaining: Duration::from_secs(5),
+                        policy_revision: 0,
+                    },
+                    &caller(false)?
+                )
+                .await,
+            Err(Error::Codec)
+        ));
+        origin
+            .forward(
+                ForwardRequest {
+                    invocation: invocation(),
+                    body: Some("{}\n".into()),
+                    request_key: request.request_key,
+                    scope: request.scope,
+                    remaining: Duration::from_secs(5),
+                    policy_revision: 0,
+                },
+                &caller(false)?,
+            )
+            .await?;
+        task.await??;
+
+        for body in [serde_json::Value::Null, serde_json::json!("{}\n")] {
+            let local = serde_json::json!({
+                "protocol": ipc::PROTOCOL, "kind": "request", "id": "body", "generation": "generation-a",
+                "timeout_ms": 30000, "invocation": invocation(), "body": body,
+            });
+            assert!(matches!(ipc::decode_payload(&serde_json::to_vec(&local)?),
+                Err(ipc::DecodeError::UnknownRequestField { field }) if field == "body"));
         }
         Ok(())
     })

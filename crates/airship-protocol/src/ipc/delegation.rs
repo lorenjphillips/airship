@@ -85,6 +85,8 @@ pub struct DelegatedRequest {
     pub caller: CallerBinding,
     pub request_key: RequestKey,
     pub invocation: Invocation,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
     pub request_hash: String,
 }
 

@@ -41,6 +41,7 @@ impl ChannelPool {
 
 pub struct ForwardRequest {
     pub invocation: Invocation,
+    pub body: Option<String>,
     pub request_key: RequestKey,
     pub scope: TargetScope,
     pub remaining: Duration,
@@ -288,10 +289,15 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AuthenticatedChannel<S> {
             caller,
             request_key: request.request_key,
             invocation: request.invocation,
+            body: request.body,
             request_hash: String::new(),
         };
         validate_scope(&delegated)?;
         delegated.request_hash = request_hash(&delegated)?;
+        ipc::encode_authenticated(&ChannelRecord::new(ChannelMessage::DelegatedRequest {
+            request: Box::new(delegated.clone()),
+        }))
+        .map_err(|_| Error::Codec)?;
         self.sequence = sequence;
         let expected_id = delegated.request_key.random.clone();
         let expected_command = delegated.invocation.command.wire();
@@ -455,7 +461,14 @@ fn validate_scope(request: &DelegatedRequest) -> Result<()> {
 }
 
 pub fn request_hash(request: &DelegatedRequest) -> Result<String> {
-    let bytes = serde_json::to_vec(&(
+    if request
+        .body
+        .as_ref()
+        .is_some_and(|body| body.len() > ipc::MAX_FRAME_LEN)
+    {
+        return Err(Error::Codec);
+    }
+    let payload = (
         1u8,
         &request.binding.origin.identity,
         &request.binding.destination.identity,
@@ -464,7 +477,11 @@ pub fn request_hash(request: &DelegatedRequest) -> Result<String> {
         &request.caller.restrictions,
         request.caller.policy_revision,
         &request.invocation,
-    ))
+    );
+    let bytes = match &request.body {
+        Some(body) => serde_json::to_vec(&(2u8, &payload, body)),
+        None => serde_json::to_vec(&payload),
+    }
     .map_err(|_| Error::Codec)?;
     if bytes.len() > ipc::MAX_FRAME_LEN {
         return Err(Error::Codec);
