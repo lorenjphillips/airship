@@ -213,9 +213,9 @@ pub async fn hook(
     )
     .await
     .map_err(storage_error)?;
-    let response = delivery::hook(service, unit, event, payload).await?;
+    let response = delivery::hook(service, &unit, event, payload).await?;
     if !response.is_null() {
-        let mut projection = self::projection(service, unit).await?;
+        let mut projection = self::projection(service, &unit).await?;
         projection.data["state"] = json!("working");
         projection.data["complete"] = json!(false);
         projection.data["observation"]["activity"] = json!("working");
