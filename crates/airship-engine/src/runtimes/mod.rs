@@ -833,7 +833,27 @@ impl Reader {
                     reconciliation: reconciliation || compressed,
                     reset,
                     diagnostic,
-                    window: complete.then_some(reader.parser.state.window).flatten(),
+                    window: if complete
+                        && input.state["context_identity"]["provider_alias_collision"] == true
+                    {
+                        None
+                    } else if complete && input.state["context_identity"].is_object() {
+                        codex::session::observed_window_for_landing(
+                            &reader.parser.state,
+                            input
+                                .expected_session
+                                .or_else(|| {
+                                    selected
+                                        .as_ref()
+                                        .map(|selection| selection.session_id.as_str())
+                                })
+                                .unwrap_or_default(),
+                            input.state["context_identity"]["model"].as_str(),
+                            input.state["context_identity"]["provider"].as_str(),
+                        )
+                    } else {
+                        complete.then_some(reader.parser.state.window).flatten()
+                    },
                     tokens: complete.then_some(reader.parser.usage.tokens).flatten(),
                     offset,
                 }

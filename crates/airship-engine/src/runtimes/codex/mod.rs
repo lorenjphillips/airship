@@ -199,6 +199,7 @@ pub struct RolloutState {
     pub ctx_tokens: Option<u64>,
     pub last_message: String,
     pub model: Option<String>,
+    pub provider: Option<String>,
     pub window: Option<u64>,
 }
 

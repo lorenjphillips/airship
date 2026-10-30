@@ -193,14 +193,89 @@ pub fn select_with_budget(
 }
 
 pub fn observed_window(state: &super::RolloutState, sid: &str, model: Option<&str>) -> Option<u64> {
-    if state.session_id.as_deref() != Some(sid)
+    if sid.is_empty()
+        || state.session_id.as_deref() != Some(sid)
         || model
             .zip(state.model.as_deref())
             .is_some_and(|(a, b)| a != b)
     {
         None
     } else {
-        state.window
+        state.window.filter(|window| *window > 0)
+    }
+}
+
+pub fn observed_window_for_landing(
+    state: &super::RolloutState,
+    sid: &str,
+    model: Option<&str>,
+    provider: Option<&str>,
+) -> Option<u64> {
+    let actual = state.provider.as_deref()?;
+    let provider_matches = match provider {
+        Some(id) => actual == format!("airship_{}", id.replace('-', "_")),
+        None => !actual.starts_with("airship_"),
+    };
+    if !provider_matches || model.is_some_and(|model| state.model.as_deref() != Some(model)) {
+        return None;
+    }
+    observed_window(state, sid, model)
+}
+
+#[cfg(test)]
+mod window_tests {
+    use super::*;
+
+    #[test]
+    fn landing_window_requires_model_and_provider_identity() {
+        let mut state = super::super::RolloutState {
+            session_id: Some("session-a".into()),
+            model: Some("synthetic-model".into()),
+            provider: Some("airship_endpoint_a".into()),
+            window: Some(200000),
+            ..Default::default()
+        };
+        assert_eq!(
+            observed_window_for_landing(
+                &state,
+                "session-a",
+                Some("synthetic-model"),
+                Some("endpoint-a")
+            ),
+            Some(200000)
+        );
+        assert_eq!(
+            observed_window_for_landing(
+                &state,
+                "session-a",
+                Some("other-model"),
+                Some("endpoint-a")
+            ),
+            None
+        );
+        assert_eq!(
+            observed_window_for_landing(
+                &state,
+                "session-a",
+                Some("synthetic-model"),
+                Some("endpoint-b")
+            ),
+            None
+        );
+        assert_eq!(
+            observed_window_for_landing(&state, "session-a", Some("synthetic-model"), None),
+            None
+        );
+        state.provider = Some("native".into());
+        assert_eq!(
+            observed_window_for_landing(&state, "session-a", Some("synthetic-model"), None),
+            Some(200000)
+        );
+        state.provider = None;
+        assert_eq!(
+            observed_window_for_landing(&state, "session-a", Some("synthetic-model"), None),
+            None
+        );
     }
 }
 

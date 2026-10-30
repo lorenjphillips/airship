@@ -76,6 +76,9 @@ pub fn apply_with_roster(
         old_provider,
     );
     let provider_changed = provider_id.as_deref() != old_provider;
+    let provider_alias_collision = old_provider
+        .zip(provider_id.as_deref())
+        .is_some_and(|(old, new)| old != new && old.replace('-', "_") == new.replace('-', "_"));
     let provider = if let Some(id) = &provider_id {
         crate::runtimes::providers::configured(config)?
             .remove(id)
@@ -185,6 +188,10 @@ pub fn apply_with_roster(
     spec.inputs.window_source = Some(resolution.window_source);
     if changed {
         spec.launch.env.remove("AIRSHIP_OBSERVED_CONTEXT_WINDOW");
+        spec.launch.env.insert(
+            "AIRSHIP_CONTEXT_OBSERVATION_RESET".into(),
+            serde_json::json!({"model":spec.model,"provider":provider_id,"provider_alias_collision":provider_alias_collision}).to_string(),
+        );
     }
     Ok(resolution.warnings)
 }

@@ -138,11 +138,15 @@ impl Parser {
                 return Vec::new();
             }
             self.state.session_id = Some(self.sid.clone());
+            self.state.provider = p["model_provider"].as_str().map(String::from);
         }
         if self.state.session_id.is_none() && outer != "session_meta" {
             return Vec::new();
         }
         if outer == "turn_context" {
+            if let Some(provider) = p["model_provider"].as_str() {
+                self.state.provider = Some(provider.into());
+            }
             self.state.model = p["model"].as_str().map(String::from);
             self.state.window = p["model_context_window"].as_u64().filter(|n| *n > 0);
         }

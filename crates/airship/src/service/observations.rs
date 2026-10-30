@@ -549,6 +549,15 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
     let saved = unit.clone();
     let discovery = context.observers.discovery.clone();
     let mut previous = projection.data.clone();
+    if let Some(identity) = saved
+        .spec
+        .launch
+        .env
+        .get("AIRSHIP_CONTEXT_OBSERVATION_RESET")
+        .and_then(|value| serde_json::from_str::<Value>(value).ok())
+    {
+        previous["context_identity"] = identity;
+    }
     for (key, value) in serde_json::to_value(&unit.spec.inputs)
         .map_err(|_| error("internal", "launch inputs serialization failed"))?
         .as_object()
