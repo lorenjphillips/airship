@@ -937,6 +937,33 @@ async fn effect(
                 )
                 .map_err(adapter_error)?;
             }
+            if source.spec["strategy"] == "handoff" {
+                let history = service
+                    .home
+                    .join("units")
+                    .join(&destination.name)
+                    .join("moves")
+                    .join(id)
+                    .join("session");
+                moves::session::directory(
+                    &service.home,
+                    history
+                        .strip_prefix(&service.home)
+                        .map_err(|e| error("internal", e.to_string()))?,
+                )
+                .map_err(adapter_error)?;
+                let blob: moves::session::SessionBlob = serde_json::from_slice(
+                    &moves::session::read(&bundle, Path::new("session.json"))
+                        .map_err(adapter_error)?,
+                )
+                .map_err(|e| error("internal", e.to_string()))?;
+                for file in blob.files {
+                    let bytes =
+                        moves::session::read(&bundle, &Path::new("session").join(&file.path))
+                            .map_err(adapter_error)?;
+                    moves::session::put(&history, &file.path, &bytes).map_err(adapter_error)?;
+                }
+            }
             rehydrate(service, source, &workspace).await?;
             Ok(Evidence::Prepared {
                 workspace_digest: destination
@@ -1764,7 +1791,14 @@ async fn advance(service: &Service, id: &str) -> Result<(), ErrorRecord> {
                 text.push_str(&format!(
                     "\nContinue from this handoff:\n{}\nThe old transcript is retained at {}.",
                     String::from_utf8_lossy(&handoff),
-                    bundle.join("session").display()
+                    service
+                        .home
+                        .join("units")
+                        .join(&destination.name)
+                        .join("moves")
+                        .join(id)
+                        .join("session")
+                        .display()
                 ));
             } else if source.spec["strategy"] == "fresh"
                 && let Some(prompt) = source.spec["unit"]["spec"]["launch"]["prompt"].as_str()
@@ -3464,23 +3498,33 @@ async fn abort_local(service: &Service, destination: &Record) -> Result<(), Erro
         return Ok(());
     }
     if let Some(launch) = &destination.destination_launch {
-        if let Ok(saved) = unit(service, &destination.binding.unit).await {
-            if saved.launch_id != *launch {
+        let snapshot = units::snapshot(service).await?;
+        let intended = snapshot.launches.iter().any(|record| record.id == *launch);
+        let saved = snapshot.units.into_iter().find(|unit| {
+            unit.id == destination.binding.unit
+                && unit.closed.is_none()
+                && unit.launch_id == *launch
+        });
+        match saved {
+            Some(saved) => {
+                let launcher = service
+                    .units
+                    .as_ref()
+                    .ok_or_else(|| error("internal", "unit context unavailable"))?
+                    .launcher
+                    .clone();
+                tokio::task::spawn_blocking(move || launcher.stop(&saved))
+                    .await
+                    .map_err(|e| error("internal", e.to_string()))?
+                    .map_err(storage_error)?;
+            }
+            None if !intended => {}
+            None => {
                 return Err(error(
                     "move_frozen",
-                    "destination launch changed before abort",
+                    "destination launch intent exists without a verifiable current unit; process death is unconfirmed",
                 ));
             }
-            let launcher = service
-                .units
-                .as_ref()
-                .ok_or_else(|| error("internal", "unit context unavailable"))?
-                .launcher
-                .clone();
-            tokio::task::spawn_blocking(move || launcher.stop(&saved))
-                .await
-                .map_err(|e| error("internal", e.to_string()))?
-                .map_err(storage_error)?;
         }
     }
     let view = view(service, &destination.binding.id).await?;
