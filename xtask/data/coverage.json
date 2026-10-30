@@ -31197,6 +31197,160 @@
           "expected": "The declared schema exists and parses as JSON."
         }
       ]
+    },
+    {
+      "id": "runtime-adapter:claude:launch",
+      "kind": "behavior",
+      "owner": "runtime-adapters",
+      "wave": 2,
+      "scenario": "BEHAVIOR-runtime-claude-launch-case-01",
+      "expected": "Launch, resume and exec plans per permission mode with explicit permission flags, nullable model/effort and effort clamping; custom providers refuse provider_unsupported.",
+      "status": "implemented",
+      "evidence": [
+        {
+          "commit": "7021a9815c4c",
+          "check": "cargo test -p airship-engine --test runtime_claude claude_launch_fixture_parity"
+        }
+      ],
+      "scenarios": [
+        {
+          "id": "BEHAVIOR-runtime-claude-launch-case-01",
+          "action": "Run the native Claude adapter against the frozen reference fixtures in isolation.",
+          "expected": "Launch, resume and exec plans per permission mode with explicit permission flags, nullable model/effort and effort clamping; custom providers refuse provider_unsupported."
+        }
+      ]
+    },
+    {
+      "id": "runtime-adapter:claude:hooks",
+      "kind": "behavior",
+      "owner": "runtime-adapters",
+      "wave": 2,
+      "scenario": "BEHAVIOR-runtime-claude-hooks-case-01",
+      "expected": "Seven lifecycle hooks: settings, normalized payloads and native hook responses.",
+      "status": "implemented",
+      "evidence": [
+        {
+          "commit": "7021a9815c4c",
+          "check": "cargo test -p airship-engine --test runtime_claude claude_hook_fixture_parity"
+        }
+      ],
+      "scenarios": [
+        {
+          "id": "BEHAVIOR-runtime-claude-hooks-case-01",
+          "action": "Run the native Claude adapter against the frozen reference fixtures in isolation.",
+          "expected": "Seven lifecycle hooks: settings, normalized payloads and native hook responses."
+        }
+      ]
+    },
+    {
+      "id": "runtime-adapter:claude:dialogs",
+      "kind": "behavior",
+      "owner": "runtime-adapters",
+      "wave": 2,
+      "scenario": "BEHAVIOR-runtime-claude-dialogs-case-01",
+      "expected": "Screen classification (ready, busy, draft, dialog fingerprint, login, trust, picker, bypass) and single-step navigation.",
+      "status": "implemented",
+      "evidence": [
+        {
+          "commit": "7021a9815c4c",
+          "check": "cargo test -p airship-engine --test runtime_claude claude_screen_fixture_parity"
+        }
+      ],
+      "scenarios": [
+        {
+          "id": "BEHAVIOR-runtime-claude-dialogs-case-01",
+          "action": "Run the native Claude adapter against the frozen reference fixtures in isolation.",
+          "expected": "Screen classification (ready, busy, draft, dialog fingerprint, login, trust, picker, bypass) and single-step navigation."
+        }
+      ]
+    },
+    {
+      "id": "runtime-adapter:claude:transcript",
+      "kind": "behavior",
+      "owner": "runtime-adapters",
+      "wave": 2,
+      "scenario": "BEHAVIOR-runtime-claude-transcript-case-01",
+      "expected": "Incremental JSONL transcript parsing with stable event IDs, partial records, Unicode and rotation/truncation detection.",
+      "status": "implemented",
+      "evidence": [
+        {
+          "commit": "7021a9815c4c",
+          "check": "cargo test -p airship-engine --test runtime_claude claude_transcript_fixture_parity"
+        }
+      ],
+      "scenarios": [
+        {
+          "id": "BEHAVIOR-runtime-claude-transcript-case-01",
+          "action": "Run the native Claude adapter against the frozen reference fixtures in isolation.",
+          "expected": "Incremental JSONL transcript parsing with stable event IDs, partial records, Unicode and rotation/truncation detection."
+        }
+      ]
+    },
+    {
+      "id": "runtime-adapter:claude:session",
+      "kind": "behavior",
+      "owner": "runtime-adapters",
+      "wave": 2,
+      "scenario": "BEHAVIOR-runtime-claude-session-case-01",
+      "expected": "Exact session identity from PID/session/pane evidence; conflicting IDs stay unknown.",
+      "status": "implemented",
+      "evidence": [
+        {
+          "commit": "7021a9815c4c",
+          "check": "cargo test -p airship-engine --test runtime_claude claude_exact_session_identity"
+        }
+      ],
+      "scenarios": [
+        {
+          "id": "BEHAVIOR-runtime-claude-session-case-01",
+          "action": "Run the native Claude adapter against the frozen reference fixtures in isolation.",
+          "expected": "Exact session identity from PID/session/pane evidence; conflicting IDs stay unknown."
+        }
+      ]
+    },
+    {
+      "id": "runtime-adapter:claude:statusline",
+      "kind": "behavior",
+      "owner": "runtime-adapters",
+      "wave": 2,
+      "scenario": "BEHAVIOR-runtime-claude-statusline-case-01",
+      "expected": "Sanitized StatusLine usage/context snapshot collection (chaining owned by the hook entrypoint).",
+      "status": "implemented",
+      "evidence": [
+        {
+          "commit": "7021a9815c4c",
+          "check": "cargo test -p airship-engine --test runtime_claude claude_statusline_fixture_parity"
+        }
+      ],
+      "scenarios": [
+        {
+          "id": "BEHAVIOR-runtime-claude-statusline-case-01",
+          "action": "Run the native Claude adapter against the frozen reference fixtures in isolation.",
+          "expected": "Sanitized StatusLine usage/context snapshot collection (chaining owned by the hook entrypoint)."
+        }
+      ]
+    },
+    {
+      "id": "runtime-adapter:claude:usage",
+      "kind": "behavior",
+      "owner": "runtime-adapters",
+      "wave": 2,
+      "scenario": "BEHAVIOR-runtime-claude-usage-case-01",
+      "expected": "Derived effort and usage/context-window extraction without provider requests.",
+      "status": "implemented",
+      "evidence": [
+        {
+          "commit": "7021a9815c4c",
+          "check": "cargo test -p airship-engine --test runtime_claude claude_derived_effort_and_usage"
+        }
+      ],
+      "scenarios": [
+        {
+          "id": "BEHAVIOR-runtime-claude-usage-case-01",
+          "action": "Run the native Claude adapter against the frozen reference fixtures in isolation.",
+          "expected": "Derived effort and usage/context-window extraction without provider requests."
+        }
+      ]
     }
   ]
 }

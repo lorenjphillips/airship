@@ -1,5 +1,4 @@
-#[path = "../src/runtimes/mod.rs"]
-pub mod runtimes;
+use airship_engine::runtimes;
 
 use std::fs;
 use std::path::PathBuf;

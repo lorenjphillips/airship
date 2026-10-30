@@ -1,5 +1,4 @@
-#[path = "../src/runtimes/mod.rs"]
-pub mod runtimes;
+use airship_engine::runtimes;
 
 #[cfg(target_os = "macos")]
 mod macos {
