@@ -50,6 +50,14 @@ pub fn run(
     }
     let nest = invocation.arguments["nest"] == true;
     let target = invocation.arguments["target"].as_str().unwrap_or("");
+    if invocation.arguments["shell"] == true
+        && (nest || target.starts_with('%') || target.contains(":%"))
+    {
+        return Err(error(
+            "invalid_value",
+            "--shell requires a managed unit and cannot use --nest",
+        ));
+    }
     let qualified = target.split_once(':').filter(|(host, rest)| {
         !rest.starts_with('%') || config.hosts.iter().any(|known| known == host)
     });
@@ -72,11 +80,18 @@ pub fn run(
         };
     }
     let metadata = client::runtime()?.block_on(client::request(home, invocation))?;
+    let shell = nix::unistd::User::from_uid(nix::unistd::Uid::current())
+        .ok()
+        .flatten()
+        .map(|user| user.shell)
+        .filter(|shell| shell.is_absolute())
+        .and_then(|shell| shell.to_str().map(str::to_owned))
+        .or_else(|| std::env::var("SHELL").ok());
     let plan = plan(
         &metadata,
         nest,
         std::env::var("TMUX").ok().as_deref(),
-        std::env::var("SHELL").ok().as_deref(),
+        shell.as_deref(),
     )?;
     if dry_run {
         return Ok(plan);
@@ -168,17 +183,16 @@ pub(crate) fn plan(
         .and_then(|current| current.split(',').next())
         .filter(|current| !current.is_empty());
     let same = current.is_some_and(|current| {
-        if flag == "-S" {
-            current == socket
+        let resolved = metadata["socket"]["resolved"].as_str().unwrap_or(socket);
+        if flag == "-S" || metadata["socket"]["resolved"].is_string() {
+            current == resolved
                 || Path::new(current)
                     .canonicalize()
                     .ok()
-                    .zip(Path::new(socket).canonicalize().ok())
+                    .zip(Path::new(resolved).canonicalize().ok())
                     .is_some_and(|(a, b)| a == b)
         } else {
-            Path::new(current)
-                .file_name()
-                .is_some_and(|name| name == socket)
+            false
         }
     });
     if current.is_some() && !same && !nest {
@@ -198,8 +212,30 @@ pub fn wait(home: &Path, invocation: Invocation) -> Result<Value, ErrorRecord> {
     let timeout = duration(invocation.arguments["timeout"].as_str().unwrap_or("600"))?;
     let runtime = client::runtime()?;
     let started = Instant::now();
+    let mut previous = Value::Null;
     loop {
-        let mut data = runtime.block_on(client::request(home, invocation.clone()))?;
+        let request = async {
+            tokio::time::timeout(
+                if previous.is_null() {
+                    Duration::from_secs(30)
+                } else {
+                    timeout
+                        .saturating_sub(started.elapsed())
+                        .max(Duration::from_millis(1))
+                },
+                client::request(home, invocation.clone()),
+            )
+            .await
+        };
+        let mut data = match runtime.block_on(request) {
+            Ok(result) => result?,
+            Err(_) => {
+                previous["waited_s"] = json!(started.elapsed().as_secs_f64());
+                let mut failure = error("timeout", "wait timed out");
+                failure.details = json!({"data":previous});
+                return Err(failure);
+            }
+        };
         data["waited_s"] = json!(started.elapsed().as_secs_f64());
         if data["met"] == true {
             return Ok(data);
@@ -218,6 +254,7 @@ pub fn wait(home: &Path, invocation: Invocation) -> Result<Value, ErrorRecord> {
             .and_then(|()| output.flush())
             .map_err(|failure| error("internal", failure.to_string()))?;
         drop(output);
+        previous = data;
         std::thread::sleep(Duration::from_secs(2).min(timeout.saturating_sub(started.elapsed())));
     }
 }
@@ -299,6 +336,30 @@ mod tests {
         for text in ["-1", "NaN", "inf", "1e999", "bad"] {
             assert!(duration(text).is_err());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn remote_attach_quotes_targets_and_preserves_terminal_fallback() -> Result<(), ErrorRecord> {
+        let result = remote_plan(&json!({"ssh":"fixture-peer"}), "unit'quoted", true, true)?;
+        let argv = result["argv"]
+            .as_array()
+            .ok_or_else(|| error("internal", "missing argv"))?;
+        assert_eq!(argv[0], "ssh");
+        assert_eq!(argv[1], "-t");
+        assert_eq!(argv[6], "--");
+        assert_eq!(argv[7], "fixture-peer");
+        let command = argv[8].as_str().unwrap_or("");
+        assert!(command.contains("infocmp \"$TERM\"") && command.contains("TERM=xterm-256color"));
+        assert!(command.ends_with("'unit'\\''quoted' --nest --shell"));
+        assert!(remote_plan(&json!({"ssh":"-bad"}), "fixture", false, false).is_err());
+        let metadata =
+            json!({"socket":{"name":"fixture","resolved":"/fixture/socket/fixture"},"target":"%1"});
+        assert!(plan(&metadata, false, Some("/another/socket/fixture,1,0"), None).is_err());
+        assert_eq!(
+            plan(&metadata, false, Some("/fixture/socket/fixture,1,0"), None)?["argv"][3],
+            "switch-client"
+        );
         Ok(())
     }
 }

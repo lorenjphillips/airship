@@ -41,6 +41,7 @@ dependencies = [
 name = "airship-fake-runtime"
 version = "1.0.0"
 dependencies = [
+ "airship-engine",
  "nix 0.31.3",
  "serde",
  "serde_json",

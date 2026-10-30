@@ -15,6 +15,7 @@ signal-hook = "=0.3.18"
 nix = { version = "=0.31.3", default-features = false, features = ["term"] }
 
 [dev-dependencies]
+airship-engine = { path = "../airship-engine" }
 xtask = { path = "../../xtask" }
 
 [[test]]

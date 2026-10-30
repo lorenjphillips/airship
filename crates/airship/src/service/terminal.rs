@@ -1,5 +1,9 @@
 use super::*;
-use airship_engine::{host::tmux::Socket, units::Unit};
+use airship_engine::{
+    host::tmux::{ForeignServer, Pane, Socket},
+    runtimes::Observation,
+    units::Unit,
+};
 
 async fn unit(service: &Service, target: &str) -> Result<Unit, ErrorRecord> {
     let name = match target.split_once(':') {
@@ -20,29 +24,215 @@ async fn unit(service: &Service, target: &str) -> Result<Unit, ErrorRecord> {
         .ok_or_else(|| error("unit_not_found", "unit was not found"))
 }
 
-pub(super) async fn dispatch(service: &Service, invocation: &Invocation) -> DispatchResult {
+fn line_count(invocation: &Invocation) -> Result<usize, ErrorRecord> {
+    text(invocation, "lines")
+        .parse::<usize>()
+        .ok()
+        .filter(|lines| (1..=2000).contains(lines))
+        .ok_or_else(|| error("invalid_value", "lines must be between 1 and 2000"))
+}
+
+fn socket_value(service: &Service, socket: &Socket) -> Value {
+    let temporary = std::env::var_os("TMUX_TMPDIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/tmp"));
+    let resolved = socket.path(service.uid, &temporary);
+    let resolved = resolved.canonicalize().unwrap_or(resolved);
+    match socket {
+        Socket::Name(name) => json!({"name":name,"resolved":resolved}),
+        Socket::Path(path) => json!({"path":path,"resolved":resolved}),
+    }
+}
+
+fn unit_server(service: &Service, unit: &Unit) -> Result<ForeignServer, ErrorRecord> {
+    let server = service
+        .units
+        .as_ref()
+        .ok_or_else(|| error("internal", "unit context is unavailable"))?
+        .launcher
+        .server
+        .read();
+    if unit.spec.socket.is_empty() {
+        Ok(server)
+    } else {
+        let socket = if unit.spec.socket.starts_with('/') {
+            Socket::Path(unit.spec.socket.clone().into())
+        } else {
+            Socket::Name(unit.spec.socket.clone())
+        };
+        server
+            .at_socket(socket)
+            .map_err(|failure| error("config_invalid", failure.to_string()))
+    }
+}
+
+async fn pane_target(
+    service: &Service,
+    target: &str,
+) -> Result<(ForeignServer, Pane), ErrorRecord> {
+    let target = target
+        .strip_prefix(&format!("{}:", service.host))
+        .unwrap_or(target);
+    let (requested, pane) = target
+        .rsplit_once(':')
+        .map_or((None, target), |(server, pane)| (Some(server), pane));
+    if !pane.strip_prefix('%').is_some_and(|digits| {
+        !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
+    }) {
+        return Err(error("invalid_value", "invalid pane reference"));
+    }
     let context = service
         .units
         .as_ref()
         .ok_or_else(|| error("internal", "unit context is unavailable"))?;
+    let managed = context.launcher.server.read();
+    let mut servers = vec![("airship".to_owned(), managed.clone())];
+    let config = units::raw_config(&service.home)?;
+    let watched = config["tmux"]["watch"]
+        .as_array()
+        .cloned()
+        .unwrap_or_else(|| vec![json!("default")]);
+    let temporary = std::env::var_os("TMUX_TMPDIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/tmp"));
+    for watched in watched {
+        let Some(name) = watched.as_str() else {
+            return Err(error(
+                "config_invalid",
+                "tmux.watch entries must be strings",
+            ));
+        };
+        let sockets = if name == "*" {
+            let directory = Socket::Name("default".into())
+                .path(service.uid, &temporary)
+                .parent()
+                .map(Path::to_owned)
+                .ok_or_else(|| error("internal", "tmux socket directory is unavailable"))?;
+            match std::fs::read_dir(directory) {
+                Ok(entries) => entries
+                    .take(256)
+                    .filter_map(Result::ok)
+                    .map(|entry| Socket::Path(entry.path()))
+                    .collect::<Vec<_>>(),
+                Err(failure) if failure.kind() == io::ErrorKind::NotFound => Vec::new(),
+                Err(failure) => return Err(error("internal", failure.to_string())),
+            }
+        } else if name.starts_with('/') {
+            vec![Socket::Path(name.into())]
+        } else {
+            vec![Socket::Name(name.into())]
+        };
+        for socket in sockets {
+            if socket.path(service.uid, &temporary)
+                == managed.socket().path(service.uid, &temporary)
+            {
+                continue;
+            }
+            let name = match &socket {
+                Socket::Name(name) => name.clone(),
+                Socket::Path(path) => path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("")
+                    .to_owned(),
+            };
+            let server = managed
+                .at_socket(socket)
+                .map_err(|failure| error("config_invalid", failure.to_string()))?;
+            servers.push((name, server));
+        }
+    }
+    for (name, server) in servers {
+        if requested.is_some_and(|requested| requested != name) {
+            continue;
+        }
+        let id = pane.to_owned();
+        let found = server
+            .on_blocking_pool(move |server| {
+                Ok(server.panes()?.into_iter().find(|pane| pane.id == id))
+            })
+            .await;
+        if let Ok(Some(pane)) = found {
+            return Ok((server, pane));
+        }
+    }
+    Err(error(
+        "pane_not_found",
+        "pane was not found on a configured server",
+    ))
+}
+
+async fn other(service: &Service, invocation: &Invocation) -> DispatchResult {
+    if flag(invocation, "shell") {
+        return Err(error("invalid_value", "--shell requires a managed unit"));
+    }
     let target = text(invocation, "target");
+    let (server, pane) = pane_target(service, target).await?;
+    if invocation.command == CommandId::Attach {
+        return Ok((
+            json!({"socket":socket_value(service,server.socket()),"target":pane.id}),
+            None,
+        ));
+    }
+    let lines = line_count(invocation)?;
+    let escapes = flag(invocation, "escapes");
+    let id = pane.id.clone();
+    let output = server
+        .on_blocking_pool(move |server| server.capture_with_escapes(&id, lines, false, escapes))
+        .await
+        .map_err(|failure| error("internal", failure.to_string()))?;
+    let mut activity = if pane.dead { "stopped" } else { "running" };
+    if !pane.dead
+        && let Some(adapter) = service
+            .units
+            .as_ref()
+            .and_then(|context| context.read_adapters.get(&pane.command))
+    {
+        let mut observation = Observation {
+            activity: "unknown".into(),
+            reason: String::new(),
+            since: None,
+            blocked: None,
+            draft: String::new(),
+            turn_active: None,
+            session_id: None,
+            transcript: None,
+            ctx_tokens: None,
+            last_message: String::new(),
+            model_seen: None,
+        };
+        adapter.delivery_screen(&output, &mut observation, now() as i64);
+        activity = if observation.blocked.is_some() {
+            "needs_you"
+        } else if adapter.interrupt_complete(&output) {
+            "idle"
+        } else {
+            "working"
+        };
+    }
+    Ok((
+        json!({"unit":target,"host":service.host,"target":pane.id,"activity":activity,"lines":output.lines().collect::<Vec<_>>(),"captured_at":now()}),
+        None,
+    ))
+}
+
+pub(super) async fn dispatch(service: &Service, invocation: &Invocation) -> DispatchResult {
+    let target = text(invocation, "target");
+    if matches!(invocation.command, CommandId::Peek | CommandId::Attach)
+        && (target.starts_with('%') || target.contains(":%"))
+    {
+        return other(service, invocation).await;
+    }
     let unit = unit(service, target).await?;
     let public = observations::public_unit(service, &unit).await?;
     let activity = public["activity"].as_str().unwrap_or("unknown");
     let data = match invocation.command {
         CommandId::Peek => {
-            let lines = text(invocation, "lines")
-                .parse::<usize>()
-                .ok()
-                .filter(|lines| (1..=2000).contains(lines))
-                .ok_or_else(|| error("invalid_value", "lines must be between 1 and 2000"))?;
+            let lines = line_count(invocation)?;
             let escapes = flag(invocation, "escapes");
             let output = if let Some(pane) = &unit.pane {
                 let pane = pane.clone();
-                context
-                    .launcher
-                    .server
-                    .read()
+                unit_server(service, &unit)?
                     .on_blocking_pool(move |server| {
                         if server.panes()?.iter().any(|row| row.id == pane) {
                             server.capture_with_escapes(&pane, lines, false, escapes)
@@ -67,7 +257,21 @@ pub(super) async fn dispatch(service: &Service, invocation: &Invocation) -> Disp
             let answered = !service.status().await?.decisions.iter().any(|decision| {
                 matches!(&decision.input.asker, Asker::Unit {unit:asker} if (asker == &unit.id || asker == &unit.name) && !matches!(decision.status.as_str(), "answered" | "resolved"))
             });
-            let met = condition(until, activity, ready, answered)?;
+            let dead = if until == "exited" && !matches!(activity, "stopped" | "done" | "failed") {
+                let pane = unit.pane.clone();
+                unit_server(service, &unit)?
+                    .on_blocking_pool(move |server| {
+                        Ok(server
+                            .panes()?
+                            .into_iter()
+                            .any(|row| Some(row.id) == pane && row.dead))
+                    })
+                    .await
+                    .unwrap_or(false)
+            } else {
+                false
+            };
+            let met = dead || condition(until, activity, ready, answered)?;
             json!({"unit":unit.id,"until":until,"met":met,"activity":activity,"waited_s":0})
         }
         CommandId::Attach => {
@@ -88,12 +292,10 @@ pub(super) async fn dispatch(service: &Service, invocation: &Invocation) -> Disp
             } else {
                 let pane = unit
                     .pane
+                    .clone()
                     .ok_or_else(|| error("pane_not_found", "unit has no pane"))?;
-                let socket = match context.launcher.server.socket() {
-                    Socket::Name(name) => json!({"name":name}),
-                    Socket::Path(path) => json!({"path":path}),
-                };
-                json!({"socket":socket,"target":pane})
+                let server = unit_server(service, &unit)?;
+                json!({"socket":socket_value(service,server.socket()),"target":pane})
             }
         }
         _ => return Err(error("bad_args", "unknown terminal command")),

@@ -3,7 +3,7 @@ use std::{
     collections::BTreeMap,
     ffi::OsString,
     fmt, io,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -53,6 +53,12 @@ pub enum Socket {
     Path(PathBuf),
 }
 impl Socket {
+    pub fn path(&self, uid: u32, temporary: &Path) -> PathBuf {
+        match self {
+            Self::Name(name) => temporary.join(format!("tmux-{uid}")).join(name),
+            Self::Path(path) => path.clone(),
+        }
+    }
     fn args(&self) -> Result<[OsString; 2]> {
         match self {
             Self::Name(name)
@@ -151,6 +157,15 @@ impl Client {
 #[derive(Clone)]
 pub struct ForeignServer(Client);
 impl ForeignServer {
+    pub fn socket(&self) -> &Socket {
+        &self.0.socket
+    }
+    pub fn at_socket(&self, socket: Socket) -> Result<Self> {
+        socket.args()?;
+        let mut client = self.0.clone();
+        client.socket = socket;
+        Ok(Self(client))
+    }
     pub async fn on_blocking_pool<T: Send + 'static>(
         &self,
         operation: impl FnOnce(Self) -> Result<T> + Send + 'static,

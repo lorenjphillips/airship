@@ -544,6 +544,108 @@ fn scripted_tui() -> Result<()> {
     fixture.cleanup()
 }
 
+fn capture_tui(socket: &str) -> Result<()> {
+    use airship_engine::host::tmux::{Client, Socket};
+    let environment = [
+        "HOME",
+        "PATH",
+        "USER",
+        "LOGNAME",
+        "LANG",
+        "LC_ALL",
+        "TERM",
+        "TMPDIR",
+        "TMUX_TMPDIR",
+        "AIRSHIP_HOME",
+        "AIRSHIP_TEST_NO_SERVICES",
+    ]
+    .into_iter()
+    .filter_map(|key| std::env::var_os(key).map(|value| (key.into(), value)))
+    .collect();
+    let server = Client::new(
+        "/opt/homebrew/bin/tmux".into(),
+        Socket::Path(socket.into()),
+        environment,
+    )
+    .map_err(io::Error::other)?
+    .foreign();
+    let deadline = std::time::Instant::now() + Duration::from_secs(4);
+    loop {
+        if let Ok(panes) = server.panes()
+            && let Some(pane) = panes.first()
+        {
+            let plain = server
+                .capture(&pane.id, 40, false)
+                .map_err(io::Error::other)?;
+            if plain.contains("Try a synthetic prompt") {
+                let escaped = server
+                    .capture_with_escapes(&pane.id, 40, false, true)
+                    .map_err(io::Error::other)?;
+                require(
+                    !plain.contains('\x1b') && escaped.contains('\x1b'),
+                    "capture did not distinguish SGR preservation",
+                )?;
+                return Ok(());
+            }
+        }
+        require(
+            std::time::Instant::now() < deadline,
+            "scripted TUI capture timed out",
+        )?;
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn scripted_tui_tmux() -> Result<()> {
+    let tmux = PathBuf::from("/opt/homebrew/bin/tmux");
+    let fixture = Fixture::new(&[
+        tmux.clone(),
+        PathBuf::from(env!("CARGO_BIN_EXE_airship-fake-runtime")),
+        PathBuf::from("/bin/sh"),
+        PathBuf::from("/bin/bash"),
+        PathBuf::from("/bin/sleep"),
+    ])?;
+    let socket = fixture.root().join("run/tmux.sock");
+    let config = fixture.root().join("tmux.conf");
+    let candidate = PathBuf::from(env!("CARGO_BIN_EXE_airship-fake-runtime"));
+    let entry = format!(
+        "export AIRSHIP_STUB_UNIT_DIR={}; exec {} _stub-tui --session-id fixture-session",
+        quote(&fixture.root().join("home/stub-unit")),
+        quote(&candidate)
+    );
+    fs::write(
+        &config,
+        format!(
+            "set -g default-shell /bin/sh\nnew-session -d -s fixture -x 100 -y 30 /bin/sh -c {}\nset -g exit-empty on\n",
+            quote(Path::new(&entry))
+        ),
+    )?;
+    let script = format!(
+        "(\n{} capture-tui {}\nresult=$?\n{} -S {} send-keys -t fixture C-c\nexit $result\n) &\nprobe=$!\n{} -D -f {} -S {}\nwait $probe\n",
+        quote(&std::env::current_exe()?),
+        quote(&socket),
+        quote(&tmux),
+        quote(&socket),
+        quote(&tmux),
+        quote(&config),
+        quote(&socket)
+    );
+    let output = fixture.run_measured(
+        Path::new("/bin/sh").as_os_str(),
+        &["-c".into(), script.into()],
+        Duration::from_secs(7),
+    )?;
+    require(
+        output.status.success(),
+        &format!(
+            "contained scripted TUI capture failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        ),
+    )?;
+    fixture.cleanup()
+}
+
 fn suite() -> Result<()> {
     faults()?;
     native_records_and_hooks()?;
@@ -553,6 +655,7 @@ fn suite() -> Result<()> {
         signals()?;
         tmux()?;
         scripted_tui()?;
+        scripted_tui_tmux()?;
     }
     #[cfg(not(target_os = "macos"))]
     return Err(io::Error::other(
@@ -575,6 +678,12 @@ fn main() -> ExitCode {
         Some("tmux") => tmux(),
         #[cfg(target_os = "macos")]
         Some("scripted-tui") => scripted_tui(),
+        #[cfg(target_os = "macos")]
+        Some("scripted-tui-tmux") => scripted_tui_tmux(),
+        Some("capture-tui") => args
+            .get(1)
+            .ok_or_else(|| io::Error::other("missing disposable socket"))
+            .and_then(|socket| capture_tui(socket)),
         #[cfg(target_os = "macos")]
         Some("safety-measure") => xtask::safety::measure(&args[1..]),
         _ => suite(),
