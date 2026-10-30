@@ -192,6 +192,7 @@ async fn make(home: &Path, host: &str) -> TestResult<Arc<Service>> {
         stop,
         ingress: Arc::new(Semaphore::new(8 * 1024 * 1024)),
         jobs: tokio::sync::Mutex::new(JoinSet::new()),
+        tick_gate: tokio::sync::Mutex::new(()),
         maintenance: std::sync::atomic::AtomicBool::new(false),
         maintenance_owner: false,
         identity_maintenance: std::sync::atomic::AtomicBool::new(false),
