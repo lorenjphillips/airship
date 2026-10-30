@@ -43,10 +43,14 @@ case "$1 $2" in
   'issue view') /bin/cat "$FIXTURE_ROOT/data/issue" ;;
   'pr view') /bin/cat "$FIXTURE_ROOT/data/pr" ;;
   'pr list')
+    if [ "$4" = all ] && [ -f "$FIXTURE_ROOT/accepted-pr" ]; then /bin/cat "$FIXTURE_ROOT/accepted-pr"; exit 0; fi
     if [ "$4" = merged ]; then /bin/cat "$FIXTURE_ROOT/data/merged"; else /bin/cat "$FIXTURE_ROOT/data/open"; fi ;;
   'label create')
+    : > "$FIXTURE_ROOT/label-tried"
     if [ "${LABEL_FAIL:-0}" = 1 ]; then printf 'label unavailable' >&2; exit 1; fi ;;
   'pr create')
+    (shift 2; while [ "$#" -gt 0 ]; do if [ "$1" = --body ]; then shift; printf '%s' "$1" > "$FIXTURE_ROOT/accepted-body"; break; fi; shift; done)
+    if [ "${PR_ACCEPT_ERROR:-0}" = 1 ]; then printf 'connection lost' >&2; exit 1; fi
     if [ "${PR_FAIL:-0}" = 1 ]; then printf 'forge unavailable' >&2; exit 1; fi
     if [ "${LABEL_MISSING:-0}" = 1 ] && [ ! -f "$FIXTURE_ROOT/label-tried" ]; then
       : > "$FIXTURE_ROOT/label-tried"
@@ -66,12 +70,15 @@ for arg in "$@"; do printf '\\t%s' "$arg" >> "$FIXTURE_ROOT/calls"; done
 printf '\\n' >> "$FIXTURE_ROOT/calls"
 case "$1" in
   rev-parse) printf 'base\\n' ;;
+  ls-remote) if [ -f "$FIXTURE_ROOT/remote-oid" ]; then printf '%s\\trefs/heads/topic\\n' "$(/bin/cat "$FIXTURE_ROOT/remote-oid")"; fi ;;
   rev-list) printf '%s\\n' "${AHEAD:-1}" ;;
   symbolic-ref) printf 'refs/remotes/origin/main\\n' ;;
   branch) printf 'topic\\n' ;;
   status) if [ "${DIRTY:-0}" = 1 ]; then printf ' M file\\n'; fi ;;
   show) if [ "${PINNED:-0}" = 1 ]; then printf '#!/bin/sh\\nexit 0\\n'; else exit 1; fi ;;
-  push) if [ "${PUSH_RETRY:-0}" = 1 ] && [ ! -f "$FIXTURE_ROOT/pushed" ]; then : > "$FIXTURE_ROOT/pushed"; printf 'non-fast-forward' >&2; exit 1; fi ;;
+  push)
+    if [ "${PUSH_ACCEPT_ERROR:-0}" = 1 ]; then printf base > "$FIXTURE_ROOT/remote-oid"; printf 'connection lost' >&2; exit 1; fi
+    if [ "${PUSH_RETRY:-0}" = 1 ] && [ ! -f "$FIXTURE_ROOT/pushed" ]; then : > "$FIXTURE_ROOT/pushed"; printf 'non-fast-forward' >&2; exit 1; fi; printf base > "$FIXTURE_ROOT/remote-oid" ;;
   merge) if [ "${MERGE_FAIL:-0}" = 1 ] && [ "$2" != --abort ]; then printf 'conflict' >&2; exit 1; fi ;;
   *) : ;;
 esac
@@ -110,7 +117,7 @@ esac
         for key, value in values.items():
             (data / key).write_text(json.dumps(value))
         (data / 'message').write_text('SUMMARY:\n- Fixture change\n')
-        for name in ['calls','label-tried','pushed']:
+        for name in ['calls','label-tried','pushed','remote-oid','accepted-pr','accepted-body']:
             (root / name).unlink(missing_ok=True)
 
     def hook(mode, kind, values=None, settings=None, state=None, extra=None, fixtures=None):
@@ -208,10 +215,13 @@ esac
                 runenv['PR_FAIL'] = '0'
                 first = invoke(argv,runenv)
                 result = json.loads((directory/'result.json').read_text())
+                if native:
+                    assert result['status'] == 'failed' and 'uncertain' in result['summary'], result
             assert (root/'calls').exists(), (role,native,result,first.stdout,first.stderr)
             previous_calls = (root/'calls').read_text()
             second = invoke(argv,runenv)
-            assert json.loads((directory/'result.json').read_text()) == result
+            if not (native and modifiers and modifiers.get('LABEL_FAIL') == '1'):
+                assert json.loads((directory/'result.json').read_text()) == result
             later_calls = (root/'calls').read_text()[len(previous_calls):]
             assert 'airship\texec' not in later_calls and 'gh\tpr\tcreate' not in later_calls and 'git\tpush' not in later_calls, later_calls
             assert first.returncode == second.returncode
@@ -219,9 +229,23 @@ esac
             transcripts.append(previous_calls.replace(str(directory),'<unit>'))
             checkpoints.append(json.loads((directory/'runner.json').read_text()) if (directory/'runner.json').exists() else {})
             assert prompt.read_text().count('Task context:') == (0 if role == 'gate' else 1)
-        assert results[0] == results[1], (role,modifiers,results)
-        assert checkpoints[0] == checkpoints[1], (role,checkpoints)
-        assert transcripts[0] == transcripts[1], (role,transcripts)
+        intended_fence = modifiers and (modifiers.get('PR_FAIL') == '1' or modifiers.get('LABEL_FAIL') == '1')
+        if intended_fence:
+            assert results[1][1]['status'] == 'failed', results
+        else:
+            assert results[0] == results[1], (role,modifiers,results)
+            for checkpoint in checkpoints:
+                checkpoint.pop('push_intent', None)
+                checkpoint.pop('pr_intent', None)
+                checkpoint.pop('label_intent', None)
+                checkpoint.get('steps', {}).pop('owner-label', None)
+            assert checkpoints[0] == checkpoints[1], (role,checkpoints)
+            def normalize(transcript):
+                import re
+                records = re.split(r'(?m)^(?=git\t|gh\t|airship\t)', transcript)
+                return [record.replace('base:refs/heads/', 'HEAD:refs/heads/') for record in records
+                        if record and not record.startswith(('git\tls-remote', 'git\trev-parse\tHEAD', 'gh\tlabel\tcreate', 'gh\tpr\tcreate'))]
+            assert normalize(transcripts[0]) == normalize(transcripts[1]), (role,transcripts)
         count += 1
 
     for role in ['build','review','resolve','gate']:
@@ -270,6 +294,57 @@ esac
         assert 'gh\tpr\tcomment' not in later and 'gh\tpr\treview' not in later and 'airship\texec' not in later, later
         assert 'delivery is uncertain' in json.loads((directory/'result.json').read_text())['summary']
 
+    recovery_cases = 0
+    for effect in ['push-accepted-error', 'push-advanced', 'push-crash', 'push-advanced-resolve', 'pr-closed-error', 'pr-merged-crash', 'pr-absent', 'label-unknown']:
+        reset({'open':[]})
+        directory = root / 'recovery-unit'
+        if directory.exists():
+            shutil.rmtree(directory)
+        directory.mkdir()
+        prompt = directory/'prompt.md'
+        prompt.write_text('Fixture prompt')
+        spec = {'name':'lane','cwd':str(work),'base':'base','branch':'topic','ref':'3',
+                'repo':{'remote':'fixture/repo'},'prompt_file':str(prompt),'settings':{}}
+        if effect == 'label-unknown':
+            spec['parent'] = 'owner'
+        (directory/'spec.json').write_text(json.dumps(spec))
+        runenv = {**env,'AIRSHIP_UNIT_DIR':str(directory),'AIRSHIP_SPEC':str(directory/'spec.json')}
+        if effect.startswith('push-') and effect != 'push-crash':
+            runenv['PUSH_ACCEPT_ERROR'] = '1'
+        elif effect.startswith('pr-') and effect != 'pr-merged-crash':
+            runenv['PR_ACCEPT_ERROR'] = '1'
+        elif effect == 'label-unknown':
+            runenv['LABEL_FAIL'] = '1'
+        argv = [binary,'--framework-builtin','default.resolve' if effect == 'push-advanced-resolve' else 'default.build']
+        invoke(argv,runenv)
+        state = json.loads((directory/'runner.json').read_text())
+        if effect.startswith('push-'):
+            assert state['push_intent'] == {'remote':'origin','ref':'refs/heads/topic','oid':'base','previous':''}, state
+            state['steps'].pop('push', None)
+            if effect.startswith('push-advanced'):
+                (root/'remote-oid').write_text('advanced')
+        elif effect.startswith('pr-'):
+            state['steps'].pop('pr', None)
+            intent = state['pr_intent']
+            assert intent['head'] == 'topic' and intent['marker'] in (root/'accepted-body').read_text()
+            if effect != 'pr-absent':
+                (root/'accepted-pr').write_text(json.dumps([{**pr,'state':'MERGED' if 'merged' in effect else 'CLOSED','body':(root/'accepted-body').read_text()}]))
+        else:
+            assert state['pending_delivery']['step'] == 'owner-label', state
+        (directory/'runner.json').write_text(json.dumps(state))
+        before = (root/'calls').read_text()
+        second = invoke(argv,runenv)
+        later = (root/'calls').read_text()[len(before):]
+        assert 'git\tpush' not in later and 'git\tpull' not in later and 'gh\tpr\tcreate' not in later and 'gh\tlabel\tcreate' not in later, later
+        after = json.loads((directory/'runner.json').read_text())
+        if effect in ['pr-closed-error','pr-merged-crash']:
+            assert after['steps']['pr']['number'] == 17 and second.returncode == 0, (after,second)
+        elif effect.startswith('push-') and not effect.startswith('push-advanced'):
+            assert 'push' in after['steps'], after
+        else:
+            assert second.returncode == 1 and 'uncertain' in json.loads((directory/'result.json').read_text())['summary'], second
+        recovery_cases += 1
+
     unknown = invoke([binary,'--framework-builtin','default.unknown'],env,{})
     assert unknown.returncode == 1 and json.loads(unknown.stdout)['error']['code'] == 'framework_hook_failed'
-    print(json.dumps({'cases':count,'python_free_native_path':str(bins),'containment':'inherited','uncertain_delivery_cases':2}))
+    print(json.dumps({'cases':count,'python_free_native_path':str(bins),'containment':'inherited','uncertain_delivery_cases':2,'recovery_cases':recovery_cases,'intended_differences':{'PR_FAIL':'frameworks.md 13.4; architecture 3.4/10: uncertain creation fenced','LABEL_FAIL':'architecture 3.4/10; service.md 7: uncertain label write fenced'}}))

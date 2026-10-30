@@ -38,7 +38,12 @@ pub(super) fn call(host: &mut impl Host, op: &str, spec: &Value, data: Value) ->
                 "pr".into(),
                 "list".into(),
                 "--state".into(),
-                if op == "pr-list" { "open" } else { "merged" }.into(),
+                if op == "pr-list" {
+                    text(&data, "state", "open")
+                } else {
+                    "merged"
+                }
+                .into(),
                 "--limit".into(),
                 "300".into(),
                 "--json".into(),
@@ -57,6 +62,7 @@ pub(super) fn call(host: &mut impl Host, op: &str, spec: &Value, data: Value) ->
             }
             args
         }
+        "label-create" => vec!["label".into(), "create".into(), string(&data["label"])],
         "pr-create" => {
             let mut args = vec!["pr".into(), "create".into()];
             for key in ["title", "body", "head", "base"] {
@@ -100,45 +106,11 @@ pub(super) fn call(host: &mut impl Host, op: &str, spec: &Value, data: Value) ->
     if !remote.is_empty() {
         args.extend(["--repo".into(), remote.into()]);
     }
-    let mut output = invoke(host, spec, &args)?;
-    let mut warnings = Vec::new();
-    let mut repaired = std::collections::BTreeSet::new();
-    while output.code != 0 && op == "pr-create" {
-        let missing = rows(&data["labels"]).iter().map(string).find(|label| {
-            !repaired.contains(label)
-                && [
-                    format!("'{label}' not found"),
-                    format!("\"{label}\" not found"),
-                ]
-                .iter()
-                .any(|message| output.stderr.contains(message))
-        });
-        let Some(label) = missing else { break };
-        repaired.insert(label.clone());
-        let mut create = vec!["label".into(), "create".into(), label.clone()];
-        if !remote.is_empty() {
-            create.extend(["--repo".into(), remote.into()]);
-        }
-        let available = invoke(host, spec, &create).is_ok_and(|p| {
-            p.code == 0
-                || format!("{}{}", p.stderr, p.stdout)
-                    .to_lowercase()
-                    .contains("already exists")
-        });
-        if !available {
-            let warning = format!("PR opened without owner label {label}: label creation failed.");
-            if let Some(index) = args
-                .windows(2)
-                .position(|pair| pair[0] == "--label" && pair[1] == label)
-            {
-                args.drain(index..index + 2);
-            }
-            if let Some(index) = args.iter().position(|arg| arg == "--body") {
-                args[index + 1].push_str(&format!("\n\n## Label warning\n{warning}"));
-            }
-            warnings.push(warning);
-        }
-        output = invoke(host, spec, &args)?;
+    let output = invoke(host, spec, &args)?;
+    if op == "label-create"
+        && (output.code == 0 || output.stderr.to_lowercase().contains("already exists"))
+    {
+        return Ok(json!({"label":data["label"]}));
     }
     if output.code != 0 {
         return Err(if output.stderr.trim().is_empty() {
@@ -155,11 +127,7 @@ pub(super) fn call(host: &mut impl Host, op: &str, spec: &Value, data: Value) ->
                 .next()
                 .and_then(|number| number.parse::<u64>().ok())
         });
-        let mut result = json!({"url":url,"number":number});
-        if !warnings.is_empty() {
-            result["warnings"] = json!(warnings);
-        }
-        return Ok(result);
+        return Ok(json!({"url":url,"number":number}));
     }
     let mut result: Value = serde_json::from_str(&output.stdout).map_err(|e| e.to_string())?;
     if matches!(op, "issue-get" | "pr-get") && !result.is_object()

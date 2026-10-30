@@ -7,14 +7,16 @@ use std::fs::{self, File, OpenOptions};
 use std::io::Read;
 use std::os::unix::{
     fs::{DirBuilderExt, OpenOptionsExt},
-    process::{CommandExt, ExitStatusExt},
+    process::CommandExt,
 };
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 const LIMIT: u64 = 1024 * 1024;
+static WORKERS: AtomicUsize = AtomicUsize::new(0);
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
 pub fn invocation(
@@ -49,6 +51,7 @@ pub fn dispatch(
     let Some(mode) = &entry.builtin else {
         return hooks::dispatch(entry, hook, request, context, timeout);
     };
+    let deadline = Instant::now() + timeout;
     let result: native::Result<hooks::Reply> = (|| {
         if serde_json::to_vec(request)
             .map_err(|e| e.to_string())?
@@ -84,11 +87,40 @@ pub fn dispatch(
             bin: context.airship_bin.clone(),
             directory: entry.directory.clone(),
             environment,
-            deadline: Some(Instant::now() + timeout),
+            deadline: Some(deadline),
             bounded: true,
             warnings: vec![],
         };
-        let response = native::hook(mode, request, &mut host)?;
+        if WORKERS
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                (count < 4).then_some(count + 1)
+            })
+            .is_err()
+        {
+            return Err("framework hook workers busy".into());
+        }
+        struct Permit;
+        impl Drop for Permit {
+            fn drop(&mut self) {
+                WORKERS.fetch_sub(1, Ordering::AcqRel);
+            }
+        }
+        let permit = Permit;
+        let mode = mode.clone();
+        let request = request.clone();
+        let (sender, receiver) = mpsc::sync_channel(1);
+        std::thread::Builder::new()
+            .name("framework-hook".into())
+            .spawn(move || {
+                let _permit = permit;
+                let response = native::hook(&mode, &request, &mut host);
+                let _ = sender.send((response, host));
+            })
+            .map_err(|e| e.to_string())?;
+        let (response, host) = receiver
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .map_err(|_| "framework hook timed out".to_owned())?;
+        let response = response?;
         if host
             .deadline
             .is_some_and(|deadline| Instant::now() >= deadline)
@@ -187,12 +219,15 @@ impl Host for ProcessHost {
             return Err("framework deadline exceeded".into());
         }
         let capture = Capture::new()?;
-        let mut command = Command::new(program);
+        let status_file = capture.0.join("status");
+        let mut command = Command::new("/bin/sh");
         command
-            .args(&argv[1..])
+            .args(["-c", "status=$1; shift; \"$@\" </dev/null; code=$?; printf '%s' \"$code\" > \"$status\"; read -r release", "airship-helper"])
+            .arg(&status_file)
+            .args(argv)
             .env_clear()
             .envs(&self.environment)
-            .stdin(Stdio::null())
+            .stdin(Stdio::piped())
             .stdout(capture.file("stdout")?)
             .stderr(capture.file("stderr")?)
             .process_group(0);
@@ -212,43 +247,37 @@ impl Host for ProcessHost {
                 .stderr(Stdio::null())
                 .status();
         };
-        loop {
+        let outcome = loop {
             let oversized = ["stdout", "stderr"]
                 .iter()
                 .any(|name| fs::metadata(capture.0.join(name)).is_ok_and(|m| m.len() > LIMIT));
             if self.bounded && oversized || Instant::now() >= deadline {
-                stop_group("-TERM");
-                stop_group("-KILL");
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(if self.bounded && oversized {
+                break Err(if self.bounded && oversized {
                     "framework subprocess output exceeds 1 MiB"
                 } else {
                     "framework subprocess timed out"
                 }
-                .into());
+                .to_owned());
             }
-            match child.try_wait() {
-                Ok(Some(status)) => {
-                    return Ok(Output {
-                        code: status
-                            .code()
-                            .or_else(|| status.signal().map(|signal| -signal))
-                            .unwrap_or(1),
-                        stdout: capture.read("stdout", self.bounded)?,
-                        stderr: capture.read("stderr", self.bounded)?,
-                    });
-                }
-                Ok(None) => std::thread::sleep(Duration::from_millis(5)),
-                Err(error) => {
-                    stop_group("-KILL");
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(error.to_string());
-                }
+            if let Ok(code) = fs::read_to_string(&status_file)
+                && let Ok(code) = code.parse::<i32>()
+            {
+                break Ok(code);
             }
-        }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        stop_group("-TERM");
+        std::thread::sleep(Duration::from_millis(25));
+        stop_group("-KILL");
+        let _ = child.wait();
+        let code = outcome?;
+        Ok(Output {
+            code,
+            stdout: capture.read("stdout", self.bounded)?,
+            stderr: capture.read("stderr", self.bounded)?,
+        })
     }
+
     fn airship_bin(&self) -> &Path {
         &self.bin
     }

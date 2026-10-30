@@ -84,6 +84,179 @@ impl<H: Host> Runner<'_, H> {
         save(&self.dir.join("runner.json"), &self.state)?;
         Ok(value)
     }
+    fn checkpoint(&mut self, name: &str, value: Value) -> Result<Value> {
+        self.state["steps"][name] = value.clone();
+        save(&self.dir.join("runner.json"), &self.state)?;
+        Ok(value)
+    }
+    fn remote_oid(&mut self, remote: &str, reference: &str) -> Result<String> {
+        let output = self.git(&["ls-remote", "--refs", remote, reference], true)?;
+        if output.is_empty() {
+            return Ok(String::new());
+        }
+        let fields = output.split_whitespace().collect::<Vec<_>>();
+        if fields.len() != 2 || fields[1] != reference {
+            return Err("invalid push reconciliation response".into());
+        }
+        Ok(fields[0].into())
+    }
+    fn push(&mut self, branch: &str, resolve: bool) -> Result<()> {
+        if self.state["steps"].get("push").is_some() {
+            return Ok(());
+        }
+        if self.state.get("push_intent").is_some() {
+            return self.reconcile_push(branch, resolve);
+        }
+        let reference = format!("refs/heads/{branch}");
+        let oid = self.git(&["rev-parse", "HEAD"], true)?;
+        let previous = self.remote_oid("origin", &reference)?;
+        self.state["push_intent"] =
+            json!({"remote":"origin","ref":reference,"oid":oid,"previous":previous});
+        save(&self.dir.join("runner.json"), &self.state)?;
+        let head = format!("{oid}:{reference}");
+        let output = self.execute(&["git", "push", "-u", "origin", &head], false)?;
+        if output.code == 0 {
+            self.checkpoint("push", json!({"branch":branch}))?;
+            return Ok(());
+        }
+        if output.stderr.contains("non-fast-forward") || output.stderr.contains("fetch first") {
+            self.state["push_intent"]["rejected"] = json!(true);
+            save(&self.dir.join("runner.json"), &self.state)?;
+        }
+        self.reconcile_push(branch, resolve)
+    }
+    fn reconcile_push(&mut self, branch: &str, resolve: bool) -> Result<()> {
+        let intent = self.state["push_intent"].clone();
+        let remote = text(&intent, "remote", "");
+        let reference = text(&intent, "ref", "");
+        if remote.is_empty() || reference != format!("refs/heads/{branch}") {
+            return Err("push intent destination changed; inspect before recovery".into());
+        }
+        let observed = self.remote_oid(remote, reference)?;
+        if observed == text(&intent, "oid", "") && !observed.is_empty() {
+            self.checkpoint("push", json!({"branch":branch}))?;
+            return Ok(());
+        }
+        if resolve && intent["rejected"] == true && intent["retry"] != true {
+            self.git(&["pull", "--rebase", remote, branch], true)?;
+            let oid = self.git(&["rev-parse", "HEAD"], true)?;
+            self.state["push_intent"] =
+                json!({"remote":remote,"ref":reference,"oid":oid,"previous":observed,"retry":true});
+            save(&self.dir.join("runner.json"), &self.state)?;
+            let head = format!("{oid}:{reference}");
+            let output = self.execute(&["git", "push", remote, &head], false)?;
+            if output.code == 0 || self.remote_oid(remote, reference)? == oid {
+                self.checkpoint("push", json!({"branch":branch}))?;
+                return Ok(());
+            }
+        }
+        Err("push outcome is uncertain; inspect remote before recovery".into())
+    }
+    fn create_pr(
+        &mut self,
+        branch: &str,
+        base: &str,
+        reference: &str,
+        content: (&str, &str, &str),
+        draft: bool,
+    ) -> Result<Value> {
+        let (title, message, notes) = content;
+        if let Some(record) = self.state["steps"].get("pr") {
+            return Ok(record.clone());
+        }
+        if let Some(intent) = self.state.get("pr_intent").cloned() {
+            if intent["head"] != branch || intent["remote"] != self.spec["repo"]["remote"] {
+                return Err("PR creation head changed; inspect before recovery".into());
+            }
+            let found = self.forge("pr-list", json!({"head":branch,"state":"all"}))?;
+            let marker = text(&intent, "marker", "");
+            let matching = rows(&found)
+                .iter()
+                .filter(|pr| {
+                    pr["headRefName"] == branch
+                        && !marker.is_empty()
+                        && text(pr, "body", "").contains(marker)
+                })
+                .collect::<Vec<_>>();
+            if matching.len() == 1 && matching[0]["number"].as_u64().is_some() {
+                return self.checkpoint("pr", matching[0].clone());
+            }
+            return Err(
+                "PR creation is uncertain; inspect the recorded attempt before recovery".into(),
+            );
+        }
+        let existing = self.forge("pr-list", json!({"head":branch}))?;
+        if let Some(pr) = rows(&existing).first() {
+            return self.checkpoint("pr", pr.clone());
+        }
+        if truth(&self.spec["parent"]) {
+            let label = format!(
+                "{}{}",
+                text(&self.spec["settings"], "labels.owner_prefix", "airship:"),
+                string(&self.spec["parent"])
+            );
+            if self.state.get("label_intent").is_none() {
+                self.state["label_intent"] =
+                    json!({"remote":self.spec["repo"]["remote"],"label":label});
+                save(&self.dir.join("runner.json"), &self.state)?;
+            }
+            if self.state["label_intent"]["label"] != label
+                || self.state["label_intent"]["remote"] != self.spec["repo"]["remote"]
+            {
+                return Err("label intent destination changed; inspect before recovery".into());
+            }
+            self.delivery("owner-label", |r| {
+                r.forge("label-create", json!({"label":label}))
+            })?;
+        }
+        let attempt = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|e| e.to_string())?
+            .as_nanos();
+        let marker = format!(
+            "<!-- airship-pr-attempt:{}-{attempt} -->",
+            std::process::id()
+        );
+        self.state["pr_intent"] =
+            json!({"head":branch,"marker":marker,"remote":self.spec["repo"]["remote"]});
+        save(&self.dir.join("runner.json"), &self.state)?;
+        let summary = message
+            .split_once("SUMMARY:")
+            .map_or(message, |(_, s)| s)
+            .trim();
+        let closes = if digits(reference) {
+            format!("\n\nCloses #{reference}")
+        } else {
+            String::new()
+        };
+        let body = format!(
+            "{summary}{closes}\n\n## Notes\n{}\n\n{}\n\n{marker}",
+            if notes.is_empty() { "None." } else { notes },
+            self.footer()
+        );
+        let title = format!(
+            "{title}{}",
+            if digits(reference) {
+                format!(" (#{reference})")
+            } else {
+                String::new()
+            }
+        );
+        let labels = if truth(&self.spec["parent"]) {
+            vec![format!(
+                "{}{}",
+                text(&self.spec["settings"], "labels.owner_prefix", "airship:"),
+                string(&self.spec["parent"])
+            )]
+        } else {
+            vec![]
+        };
+        let record = self.forge("pr-create",json!({"title":title,"body":body,"head":branch,"base":base,"draft":truth(&self.spec["flags"]["draft"]) || draft,"labels":labels}))?;
+        if record["number"].as_u64().is_none() {
+            return Err("PR creation returned no accepted number; inspect recorded attempt".into());
+        }
+        self.checkpoint("pr", record)
+    }
     fn git(&mut self, args: &[&str], check: bool) -> Result<String> {
         git(self.host, &self.spec, args, check)
     }
@@ -259,33 +432,15 @@ impl<H: Host> Runner<'_, H> {
         if branch.is_empty() || branch.strip_prefix("refs/heads/").unwrap_or(&branch) == default {
             return Err("refusing to push the default branch or detached HEAD".into());
         }
-        self.step("push", |r| {
-            let head = format!("HEAD:refs/heads/{branch}");
-            let output = r.execute(&["git", "push", "-u", "origin", &head], false)?;
-            if output.code != 0 {
-                if role == "resolve"
-                    && (output.stderr.contains("non-fast-forward")
-                        || output.stderr.contains("fetch first"))
-                {
-                    r.git(&["pull", "--rebase", "origin", &branch], true)?;
-                    r.git(&["push", "origin", &head], true)?;
-                } else {
-                    return Err(output.stderr);
-                }
-            }
-            Ok(json!({"branch":branch}))
-        })?;
+        self.push(&branch, role == "resolve")?;
         let record = if role == "build" {
-            self.step("pr",|r| {
-                let existing = r.forge("pr-list",json!({"head":branch}))?;
-                if let Some(pr) = rows(&existing).first() {return Ok(pr.clone());}
-                let summary = message.split_once("SUMMARY:").map_or(message.as_str(),|(_,s)|s).trim();
-                let closes = if digits(&reference) {format!("\n\nCloses #{reference}")} else {String::new()};
-                let body = format!("{summary}{closes}\n\n## Notes\n{}\n\n{}",if notes.is_empty() {"None."} else {&notes},r.footer());
-                let title = format!("{title}{}",if digits(&reference) {format!(" (#{reference})")} else {String::new()});
-                let labels = if truth(&r.spec["parent"]) {vec![format!("{}{}",text(&r.spec["settings"],"labels.owner_prefix","airship:"),string(&r.spec["parent"]))]} else {vec![]};
-                r.forge("pr-create",json!({"title":title,"body":body,"head":branch,"base":default,"draft":truth(&r.spec["flags"]["draft"]) || !blocked.is_empty(),"labels":labels}))
-            })?
+            self.create_pr(
+                &branch,
+                &default,
+                &reference,
+                (&title, &message, &notes),
+                !blocked.is_empty(),
+            )?
         } else {
             let body = format!(
                 "{}\n\n{}",

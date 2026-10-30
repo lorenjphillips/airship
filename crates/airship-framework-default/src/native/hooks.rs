@@ -417,7 +417,7 @@ fn ticks(request: &Value, host: &mut impl Host) -> Result<(Value, Value)> {
                     .framework_dir()
                     .join("prompts")
                     .join(format!("tick-{id}.md"));
-                match std::fs::read_to_string(path) {
+                match read_template(&path) {
                     Ok(template) => message = template.trim().to_owned(),
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                     Err(error) => return Err(error.to_string()),
@@ -438,4 +438,33 @@ fn ticks(request: &Value, host: &mut impl Host) -> Result<(Value, Value)> {
         }
     }
     Ok((json!({"actions":actions}), state))
+}
+
+fn read_template(path: &Path) -> std::io::Result<String> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    #[cfg(target_os = "macos")]
+    let nonblocking = 0x4;
+    #[cfg(not(target_os = "macos"))]
+    let nonblocking = 0x800;
+    if !std::fs::metadata(path)?.is_file() {
+        return Err(std::io::Error::other(
+            "hook template must be a regular file",
+        ));
+    }
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(nonblocking)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::other(
+            "hook template must be a regular file",
+        ));
+    }
+    let mut template = String::new();
+    file.take(1024 * 1024 + 1).read_to_string(&mut template)?;
+    if template.len() > 1024 * 1024 {
+        return Err(std::io::Error::other("hook template exceeds 1 MiB"));
+    }
+    Ok(template)
 }

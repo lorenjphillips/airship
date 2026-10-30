@@ -73,7 +73,7 @@ fn native_reference_black_box_parity() -> Result<(), Box<dyn std::error::Error>>
     fs::write(
         &profile,
         format!(
-            "(version 1)\n(deny default)\n(allow file-read* sysctl-read process-info* process-fork signal)\n(allow file-write* (subpath {}) (literal \"/dev/null\"))\n(allow process-exec (literal {}) (literal {}) (literal \"/bin/sh\") (literal \"/bin/bash\") (literal \"/bin/cat\") (literal \"/bin/kill\") (subpath {}))\n",
+            "(version 1)\n(deny default)\n(allow file-read* sysctl-read process-info* process-fork signal)\n(allow file-write* (subpath {}) (literal \"/dev/null\"))\n(allow process-exec (literal {}) (literal {}) (literal \"/bin/sh\") (literal \"/bin/bash\") (literal \"/bin/cat\") (literal \"/bin/kill\") (literal \"/usr/bin/mkfifo\") (subpath {}))\n",
             quote(&fixture)?,
             quote(&python)?,
             quote(&binary)?,
@@ -155,7 +155,7 @@ fn native_failure_boundaries_contained() -> Result<(), Box<dyn std::error::Error
     fs::write(
         &profile,
         format!(
-            "(version 1)\n(deny default)\n(allow file-read* sysctl-read process-info* process-fork signal)\n(allow file-write* (subpath {}) (literal \"/dev/null\"))\n(allow process-exec (literal {}) (literal \"/bin/sh\") (literal \"/bin/bash\") (literal \"/bin/sleep\") (literal \"/bin/kill\") (subpath {}))\n",
+            "(version 1)\n(deny default)\n(allow file-read* sysctl-read process-info* process-fork signal)\n(allow file-write* (subpath {}) (literal \"/dev/null\"))\n(allow process-exec (literal {}) (literal \"/bin/sh\") (literal \"/bin/bash\") (literal \"/bin/sleep\") (literal \"/bin/kill\") (literal \"/usr/bin/mkfifo\") (subpath {}))\n",
             quote(&root)?,
             quote(&binary)?,
             quote(&root)?
@@ -293,6 +293,43 @@ fn boundary_cases(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
         assert_eq!(failure.failure.code, "framework_hook_failed");
         assert!(started.elapsed() < Duration::from_secs(2));
     }
+    for ending in [
+        "printf '{\"title\":\"Synthetic\",\"body\":\"\",\"labels\":[]}'",
+        "exit 2",
+        "printf garbage",
+    ] {
+        fs::write(
+            &gh,
+            format!("#!/bin/sh\n/bin/sleep 30 &\nprintf '%s' \"$!\" > child.pid\n{ending}\n"),
+        )?;
+        let reply = dispatch(
+            &entry,
+            "role.resolve",
+            &request,
+            &context,
+            Duration::from_secs(2),
+        );
+        assert_eq!(reply.is_ok(), ending.starts_with("printf '{"));
+        let pid = fs::read_to_string(root.join("child.pid"))?;
+        let deadline = Instant::now() + Duration::from_secs(1);
+        loop {
+            let alive = std::process::Command::new("/bin/kill")
+                .args(["-0", pid.trim()])
+                .stdin(std::process::Stdio::null())
+                .output()?
+                .status
+                .success();
+            if !alive {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "owned descendant survived helper exit"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    fs::write(&gh, "#!/bin/sh\n/bin/sleep 30\n")?;
     for (mode, hook, input) in [
         (
             "default.move",
@@ -361,6 +398,44 @@ fn boundary_cases(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
         reply.response["result"]["actions"][0]["text"],
         "Customized framework nudge."
     );
+    let template = root.join("prompts/tick-idle.md");
+    fs::write(&template, vec![b'x'; 1024 * 1024 + 1])?;
+    let oversized = dispatch(
+        &tick,
+        "tick.check",
+        &custom,
+        &context,
+        Duration::from_millis(100),
+    )
+    .err()
+    .ok_or("oversized template accepted")?;
+    assert!(oversized.failure.message.contains("template exceeds"));
+    fs::remove_file(&template)?;
+    assert!(
+        std::process::Command::new("/usr/bin/mkfifo")
+            .arg(&template)
+            .stdin(std::process::Stdio::null())
+            .status()?
+            .success()
+    );
+    let started = Instant::now();
+    let fifo = dispatch(
+        &tick,
+        "tick.check",
+        &custom,
+        &context,
+        Duration::from_millis(100),
+    )
+    .err()
+    .ok_or("FIFO template accepted")?;
+    assert!(fifo.failure.message.contains("regular file"));
+    assert!(started.elapsed() < Duration::from_secs(1));
+    fs::remove_file(&template)?;
+    let deadline = dispatch(&tick, "tick.check", &custom, &context, Duration::ZERO)
+        .err()
+        .ok_or("expired hook accepted")?;
+    assert_eq!(deadline.failure.code, "framework_hook_failed");
+    assert!(deadline.failure.message.contains("timed out"));
     let empty = json!({"api":1,"hook":"status.collect","now":0,"settings":{},"input":{"units":[]}});
     let status = EntryPoint {
         builtin: Some("default.status".into()),
