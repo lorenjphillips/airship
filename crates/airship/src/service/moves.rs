@@ -2521,8 +2521,9 @@ async fn preflight_probe(service: &Service, request: &Value) -> Result<Value, Er
         .map(|runtime| runtime.read_adapter().mcp_config_files(&config))
         .unwrap_or_default();
     let home = service.home.clone();
+    let requirements = framework.document["requires"]["commands"].clone();
     let mut facts = tokio::task::spawn_blocking(move || {
-        moves::preflight::probe(&home, &mcp_files, &source, &required)
+        moves::preflight::probe(&home, &mcp_files, &source, &required, &requirements)
     })
     .await
     .map_err(|failure| error("internal", failure.to_string()))?;

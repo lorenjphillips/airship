@@ -336,6 +336,7 @@ pub fn probe(
     mcp_files: &[PathBuf],
     request: &Source,
     required: &BTreeSet<String>,
+    requirements: &Value,
 ) -> Value {
     let until = std::time::Instant::now() + Duration::from_secs(7);
     let names = request
@@ -362,9 +363,15 @@ pub fn probe(
                         } else {
                             None
                         };
+                        let required_ok = if required.contains(tool) && std::time::Instant::now()<until {
+                            Some(if let Some(args)=requirements[tool]["check"].as_array() {
+                                let args=args.iter().filter_map(Value::as_str).collect::<Vec<_>>();
+                                args.first().and_then(|name|executable(name)).and_then(|program|output(&program,&args[1..],home,6)).is_some()
+                            } else {version.is_some()})
+                        } else {None};
                         (
                             tool.clone(),
-                            json!({"available":program.is_some(),"version":version}),
+                            json!({"available":program.is_some(),"version":version,"required_ok":required_ok}),
                         )
                     })
                 })
@@ -461,23 +468,29 @@ pub fn checks(source: &Source, facts: &Value, required: &BTreeSet<String>) -> Ve
         .tools
         .iter()
         .chain(&required)
-        .filter(|tool| facts["tools"][*tool]["available"] != true)
+        .filter(|tool| {
+            facts["tools"][*tool]["available"] != true
+                || required.contains(*tool) && facts["tools"][*tool]["required_ok"] == false
+        })
         .cloned()
         .collect::<BTreeSet<_>>();
+    let required_unknown = required
+        .iter()
+        .any(|tool| !facts["tools"][tool]["required_ok"].is_boolean());
     checks.push(check(
         "dest.tools",
         if absent.iter().any(|tool| required.contains(tool)) {
             "fail"
-        } else if !absent.is_empty() || facts["tools"].is_null() {
+        } else if !absent.is_empty() || facts["tools"].is_null() || required_unknown {
             "warn"
         } else {
             "pass"
         },
         format!(
-            "Missing destination tools: {}",
+            "Missing or failing destination tools: {}",
             absent.into_iter().collect::<Vec<_>>().join(", ")
         ),
-        "Install the required commands on the destination",
+        "Install required commands and satisfy the destination framework command checks",
     ));
     let mismatches = source
         .pins
@@ -1196,6 +1209,28 @@ mod compose_tests {
         assert_eq!(
             compose_projects(Path::new("/synthetic/workspace"), &[process], &containers).1,
             vec!["synthetic"]
+        );
+    }
+}
+
+#[cfg(test)]
+mod requirement_tests {
+    use super::*;
+    #[test]
+    fn installed_framework_commands_must_also_pass_their_configured_check() {
+        let source = Source::default();
+        let mut facts = json!({"mcp":[],"tools":{"synthetic":{"available":true,"required_ok":false}},"required":["synthetic"],"case_insensitive":false});
+        let evaluated = checks(&source, &facts, &BTreeSet::new());
+        assert!(
+            evaluated
+                .iter()
+                .any(|check| check["id"] == "dest.tools" && check["level"] == "fail")
+        );
+        facts["tools"]["synthetic"]["required_ok"] = json!(true);
+        assert!(
+            checks(&source, &facts, &BTreeSet::new())
+                .iter()
+                .any(|check| check["id"] == "dest.tools" && check["level"] == "pass")
         );
     }
 }
