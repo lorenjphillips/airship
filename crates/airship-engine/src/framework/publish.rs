@@ -861,7 +861,9 @@ pub(super) fn synchronized(home: &Path, name: &str) -> Result<Option<PathBuf>, F
         return Ok(None);
     };
     if path.components().any(|part| part == Component::ParentDir)
-        || !path.is_absolute() && !relative(path)
+        || !path.is_absolute()
+            && (!relative(path)
+                || !(path.starts_with("frameworks/.synced") || path.starts_with("lib/frameworks")))
     {
         return Err(Failure::invalid("invalid synchronized framework index"));
     }
@@ -926,8 +928,25 @@ mod sync_tests {
                 PathBuf::from("units/fixture"),
             ] {
                 fs::write(&index, serde_json::to_vec(&json!({"fixture":path}))?)?;
-                assert!(synchronized(&alias, "fixture").is_err());
+                assert_eq!(
+                    synchronized(&alias, "fixture")
+                        .err()
+                        .ok_or("unconfined index accepted")?
+                        .code,
+                    "framework_invalid"
+                );
             }
+            fs::write(
+                &index,
+                serde_json::to_vec(&json!({"fixture":"frameworks/.synced/missing"}))?,
+            )?;
+            assert_eq!(
+                synchronized(&alias, "fixture")
+                    .err()
+                    .ok_or("missing target accepted")?
+                    .code,
+                "framework_missing"
+            );
             Ok(())
         })();
         fs::remove_dir_all(&root)?;
