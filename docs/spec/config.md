@@ -632,13 +632,15 @@ Compatibility `install.json` export shape (SQLite is authoritative):
 
 Native uninstall persists maintenance intent and individual removal receipts through the service
 writer before final cleanup. Admission and periodic mutation stop during this maintenance. The
-process drains clients and jobs, closes the writer and its owner lock, then verifies the original
-home and executable-directory identities before deleting them. A retained database fences a new
+process drains clients and jobs and closes the writer and its owner lock. The maintenance
+caller acquires that same exclusive home lock, verifies the committed plan and original home
+and executable-directory identities, unregisters unchanged owned definitions, and finishes cleanup.
+The preparation response is not completion proof; only the maintenance result reports completed. A retained database fences a new
 foreground service until explicit initialization clears maintenance. Unchanged terminfo entries
-are removed individually; edited entries remain. Native registered-service uninstall requires a
-manager handoff that can unregister the service without terminating the maintenance owner;
-until that handoff is available it refuses before stopping units. Retained worktree or move
-artifacts also refuse final deletion pending their preservation workflow.
+are removed individually; edited entries remain. The maintenance caller has independent lifetime from the registered host service. Worktree and
+move directories containing retained artifacts are preserved conservatively and reported. Until
+repository reachability and worktree relocation are verified, retained directories stay at their
+original paths; all other home entries are removed when data retention was not requested.
 
 ```
 airship uninstall [--host ID|all] [--keep-data] [--stop-units] [--dry-run] [--json]

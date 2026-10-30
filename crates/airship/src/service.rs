@@ -416,9 +416,7 @@ pub async fn run(home: &Path, config: &Config, dry_run: bool) -> Result<Value, E
         .map_err(|_| error("internal", "maintenance state unavailable"))?
         .take();
     drop(service);
-    if let Some(plan) = uninstall {
-        plan.finish().map_err(storage_error)?;
-    }
+    let _ = uninstall;
     Ok(
         json!({"stopped_by": stopped_by, "generation": generation, "pending_operations": pending_operations}),
     )

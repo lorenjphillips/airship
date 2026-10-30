@@ -3,6 +3,7 @@ use airship_engine::{
     identity::PeerCredentials,
     install::{self, Options, Resource},
 };
+use std::os::unix::fs::MetadataExt;
 
 fn options(invocation: &Invocation) -> Result<Options, ErrorRecord> {
     if flag(invocation, "scheduler") && flag(invocation, "no_scheduler") {
@@ -265,9 +266,6 @@ pub(super) async fn uninstall(
     {
         install::manager::refuse_test_services()
             .map_err(|e| error("invalid_value", e.to_string()))?;
-        return Err(ErrorRecord::not_implemented(
-            "registered service uninstall maintenance handoff",
-        ));
     }
     if !dry_run {
         service
@@ -383,8 +381,27 @@ pub fn offline_uninstall(home: &Path, invocation: &Invocation) -> Result<Value, 
         _ => return Err(error("internal", "unexpected uninstall reply")),
     };
     drop(writer);
-    if let Some(plan) = plan {
-        plan.finish().map_err(storage_error)?;
+    if plan.is_some() {
+        return finish_uninstall(home);
     }
     Ok(data)
+}
+
+pub fn finish_uninstall(home: &Path) -> Result<Value, ErrorRecord> {
+    let uid = std::fs::metadata(home)
+        .map_err(|e| error("internal", e.to_string()))?
+        .uid();
+    let paths = Paths::resolve(home, uid).map_err(|e| error("internal", e.to_string()))?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        match install::uninstall::complete(&paths, &install::manager::NativeServiceManager) {
+            Ok(data) => return Ok(data),
+            Err(airship_engine::storage::Error::Paths(airship_engine::paths::Error::OwnerBusy))
+                if std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(failure) => return Err(storage_error(failure)),
+        }
+    }
 }

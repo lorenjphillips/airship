@@ -533,7 +533,11 @@ pub fn run(
     if invocation.command == CommandId::Uninstall {
         let runtime = runtime()?;
         if runtime.block_on(connect(home)).is_ok() {
-            return runtime.block_on(request(home, invocation));
+            let data = runtime.block_on(request(home, invocation))?;
+            if data["maintenance"] == true {
+                return service::install::finish_uninstall(home);
+            }
+            return Ok(data);
         }
         return service::install::offline_uninstall(home, &invocation);
     }

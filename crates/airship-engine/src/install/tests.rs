@@ -230,7 +230,8 @@ fn uninstall_keeps_data_and_edited_outside_files() -> TestResult {
     assert_eq!(data["kept"], json!([outside]));
     assert!(uninstall::pending(fixture.paths.home())?);
     drop(writer);
-    plan.ok_or("missing cleanup plan")?.finish()?;
+    assert!(plan.is_some());
+    uninstall::complete(&fixture.paths, &manager::NativeServiceManager)?;
     assert!(fixture.paths.database().is_file());
     assert!(fixture.paths.home().join("config.json").is_file());
     assert!(!fixture.paths.home().join("lib").exists());
@@ -258,7 +259,7 @@ fn uninstall_removes_only_tracked_terminal_file_and_checks_directory_identity() 
     fs::create_dir(&run)?;
     assert!(plan.ok_or("missing cleanup plan")?.finish().is_err());
     assert!(fixture.paths.database().is_file());
-    assert!(!fixture.root.join(".terminfo/x/xterm-ghostty").exists());
+    assert!(fixture.root.join(".terminfo/x/xterm-ghostty").exists());
     assert_eq!(fs::read(unrelated)?, b"retained");
     Ok(())
 }
@@ -397,5 +398,33 @@ fn injected_manager_registers_tracked_definitions_after_bootstrap_releases_owner
             .path,
     )?;
     assert!(contents.contains(&crate::units::socket_name(&fixture.paths)));
+    Ok(())
+}
+
+#[test]
+fn uninstall_handoff_requires_writer_release_and_preserves_work() -> TestResult {
+    let fixture = Fixture::new()?;
+    let writer = fixture.writer()?;
+    apply(&writer, fixture.request())?;
+    let work = fixture.paths.home().join("worktrees/fixture");
+    fs::create_dir_all(&work)?;
+    fs::write(work.join("uncommitted"), b"retain unique work")?;
+    let (data, plan) = remove(&writer, false, false)?;
+    assert_eq!(data["completed"], false);
+    assert_eq!(
+        data["preserved_work"],
+        json!([fixture.paths.home().join("worktrees")])
+    );
+    assert!(plan.is_some());
+    assert!(matches!(
+        uninstall::complete(&fixture.paths, &manager::NativeServiceManager),
+        Err(storage::Error::Paths(crate::paths::Error::OwnerBusy))
+    ));
+    assert!(fixture.paths.database().is_file());
+    drop(writer);
+    let result = uninstall::complete(&fixture.paths, &manager::NativeServiceManager)?;
+    assert_eq!(result["completed"], true);
+    assert_eq!(fs::read(work.join("uncommitted"))?, b"retain unique work");
+    assert!(!fixture.paths.database().exists());
     Ok(())
 }

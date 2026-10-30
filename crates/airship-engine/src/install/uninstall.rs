@@ -43,6 +43,8 @@ pub struct Plan {
     directories: Vec<Directory>,
     pub removed: Vec<PathBuf>,
     pub kept: Vec<PathBuf>,
+    #[serde(default)]
+    pub preserved_work: Vec<PathBuf>,
 }
 impl Plan {
     pub fn finish(&self) -> storage::Result<()> {
@@ -56,8 +58,22 @@ impl Plan {
                 directory.verify()?;
                 fs::remove_dir_all(&directory.path)?;
             }
-        } else {
+        } else if self.preserved_work.is_empty() {
             fs::remove_dir_all(&self.home.path)?;
+        } else {
+            for entry in fs::read_dir(&self.home.path)? {
+                let path = entry?.path();
+                if self.preserved_work.contains(&path) {
+                    continue;
+                }
+                self.home.verify()?;
+                let metadata = fs::symlink_metadata(&path)?;
+                if metadata.is_dir() && !metadata.file_type().is_symlink() {
+                    fs::remove_dir_all(path)?;
+                } else {
+                    fs::remove_file(path)?;
+                }
+            }
         }
         if let Some(parent) = self.home.path.parent() {
             fs::File::open(parent)?.sync_all()?;
@@ -137,12 +153,14 @@ pub(crate) fn apply(
             "resolve active moves before uninstalling",
         )));
     }
+    let mut preserved_work = Vec::new();
     for name in ["worktrees", "moves"] {
         let path = paths.home().join(name);
-        if path.exists() && fs::read_dir(path)?.next().is_some() {
-            return Ok(Err(ErrorRecord::not_implemented(
-                "uninstall preservation of retained worktrees and move artifacts",
-            )));
+        if let Some(directory) = Directory::capture(path.clone())? {
+            directory.verify()?;
+            if fs::read_dir(&path)?.next().is_some() {
+                preserved_work.push(path);
+            }
         }
     }
     let saved: Option<String> = connection
@@ -184,16 +202,11 @@ pub(crate) fn apply(
             .collect(),
         removed,
         kept,
+        preserved_work,
     };
-    let data = json!({"dry_run":request.dry_run,"keep_data":request.keep_data,"files_outside_home":plan.removed,"kept":plan.kept,"maintenance":!request.dry_run});
+    let data = json!({"dry_run":request.dry_run,"keep_data":request.keep_data,"files_outside_home":plan.removed,"kept":plan.kept,"preserved_work":plan.preserved_work,"maintenance":!request.dry_run,"completed":false});
     if request.dry_run {
         return Ok(Ok((data, None)));
-    }
-    if effects.iter().any(|r| r.label != "terminfo") {
-        manager::refuse_test_services()?;
-        return Ok(Err(ErrorRecord::not_implemented(
-            "registered service uninstall maintenance handoff",
-        )));
     }
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     transaction.execute("INSERT INTO uninstall_maintenance VALUES(1,?1,'intent') ON CONFLICT(singleton) DO UPDATE SET plan=excluded.plan,phase='intent'", [serde_json::to_string(&plan)?])?;
@@ -202,12 +215,61 @@ pub(crate) fn apply(
     }
     transaction.execute("INSERT INTO events(transaction_id,kind,entity_id,revision,visibility,payload,created_at) VALUES(?1,'install.uninstall_intent','installation',1,'public',?2,?3)", params![crate::operations::random_hex(16)?,data.to_string(),crate::storage::db(now)?])?;
     transaction.commit()?;
+    Ok(Ok((data, Some(plan))))
+}
+
+pub fn complete(paths: &Paths, manager: &dyn manager::ServiceManager) -> storage::Result<Value> {
+    let owner = paths.acquire_owner()?;
+    owner.validate()?;
+    let connection =
+        Connection::open_with_flags(paths.database(), OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    let (bytes, phase): (String, String) = connection.query_row(
+        "SELECT plan,phase FROM uninstall_maintenance WHERE singleton=1",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    if !["intent", "ready"].contains(&phase.as_str()) {
+        return Err(storage::Error::RevisionChanged);
+    }
+    let plan: Plan = serde_json::from_str(&bytes)?;
+    plan.home.verify()?;
+    for directory in &plan.directories {
+        directory.verify()?;
+    }
+    let state = super::state(paths.home())?.unwrap_or_default();
+    let effects = state
+        .outside
+        .iter()
+        .filter(|r| plan.removed.contains(&r.path))
+        .collect::<Vec<_>>();
+    if effects.iter().any(|r| r.label != "terminfo") {
+        manager.preflight()?;
+    }
+    let mut effects = effects;
+    effects.sort_by_key(|r| r.label.contains("tmux"));
     for registration in effects {
         owner.validate()?;
         publish::parents(&registration.path, false)?;
         if let Some(bytes) = publish::source(&registration.path, plan.home.uid)? {
             if manager::digest(&bytes) != registration.digest {
                 return Err(storage::Error::RevisionChanged);
+            }
+            if registration.label != "terminfo" {
+                let definition = manager::OwnedDefinition {
+                    path: registration.path.clone(),
+                    digest: registration.digest.clone(),
+                    label: registration.label.clone(),
+                    uid: plan.home.uid,
+                    backend: if cfg!(target_os = "macos") {
+                        manager::Backend::Launchd
+                    } else {
+                        manager::Backend::Systemd
+                    },
+                };
+                manager.request(definition.clone(), manager::Action::Unregister)?;
+                if definition.backend == manager::Backend::Systemd {
+                    manager.request(definition, manager::Action::Stop)?;
+                }
             }
             fs::remove_file(&registration.path)?;
             if let Some(parent) = registration.path.parent() {
@@ -219,14 +281,17 @@ pub(crate) fn apply(
             [registration.path.to_string_lossy().as_ref()],
         )?;
     }
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    transaction.execute(
+    connection.execute(
         "UPDATE uninstall_maintenance SET phase='ready' WHERE singleton=1",
         [],
     )?;
-    transaction.execute("INSERT INTO events(transaction_id,kind,entity_id,revision,visibility,payload,created_at) VALUES(?1,'install.uninstall_ready','installation',1,'public','{}',?2)", params![crate::operations::random_hex(16)?,crate::storage::db(now)?])?;
-    transaction.commit()?;
-    Ok(Ok((data, Some(plan))))
+    connection.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
+    drop(connection);
+    owner.validate()?;
+    plan.finish()?;
+    Ok(
+        json!({"completed":true,"keep_data":plan.keep_data,"files_outside_home":plan.removed,"kept":plan.kept,"preserved_work":plan.preserved_work}),
+    )
 }
 
 pub fn preview(
