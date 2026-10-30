@@ -62,9 +62,9 @@ pub fn run(
             "--shell requires a managed unit and cannot use --nest",
         ));
     }
-    let qualified = target.split_once(':').filter(|(host, rest)| {
-        !rest.starts_with('%') || config.hosts.iter().any(|known| known == host)
-    });
+    let qualified = target
+        .split_once(':')
+        .filter(|(_, rest)| !rest.starts_with('%'));
     let host = invocation.options["host"]
         .as_str()
         .or_else(|| qualified.map(|(host, _)| host))
@@ -220,7 +220,7 @@ pub fn wait(home: &Path, invocation: Invocation) -> Result<Value, ErrorRecord> {
     loop {
         let request = async {
             tokio::time::timeout(
-                if previous.is_null() {
+                if previous.is_null() && timeout.is_zero() {
                     Duration::from_secs(30)
                 } else {
                     timeout
@@ -234,6 +234,9 @@ pub fn wait(home: &Path, invocation: Invocation) -> Result<Value, ErrorRecord> {
         let mut data = match runtime.block_on(request) {
             Ok(result) => result?,
             Err(_) => {
+                if previous.is_null() {
+                    previous = json!({"unit":invocation.arguments["target"],"until":invocation.arguments["until"],"met":false,"activity":"unknown"});
+                }
                 previous["waited_s"] = json!(started.elapsed().as_secs_f64());
                 let mut failure = error("timeout", "wait timed out");
                 failure.details = json!({"data":previous});

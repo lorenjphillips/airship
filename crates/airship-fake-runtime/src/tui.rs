@@ -177,6 +177,7 @@ impl Tui {
                 _ => {}
             }
         }
+        cwd = cwd.canonicalize()?;
         let session = session.unwrap_or_else(|| {
             let number = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -514,9 +515,17 @@ impl Tui {
                             Duration::from_millis(50).min(duration.saturating_sub(began.elapsed())),
                         ) {
                             Ok(27 | 3) => break,
-                            Ok(byte) => self.queued.push_back(byte),
+                            Ok(byte) => {
+                                if self.queued.len() >= 16 * 1024 * 1024 {
+                                    return Err(io::Error::other("TUI queued input exceeds bound"));
+                                }
+                                self.queued.push_back(byte);
+                            }
                             Err(mpsc::RecvTimeoutError::Timeout) => {}
-                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                            Err(mpsc::RecvTimeoutError::Disconnected) => std::thread::sleep(
+                                Duration::from_millis(50)
+                                    .min(duration.saturating_sub(began.elapsed())),
+                            ),
                         }
                     }
                 }
