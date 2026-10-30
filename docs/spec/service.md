@@ -338,6 +338,9 @@ Periodic launch reconciliation queues fairly behind observation work on the life
 a continuously dirty observer cannot starve receipt validation or launch-authority revocation.
 Admission collects launch roots, retained descendants and current live runner-step roots in one
 writer request, preserving launch and lifecycle fences without per-unit writer round trips.
+Status reuses host display metrics for at most thirty seconds, keyed by the canonical service
+home with one retained sample. Unit capacity and policy are read fresh; placement preflight and
+admission continue to collect current host metrics rather than using this display cache.
 
 Recovery first searches by session name/launch ID. If found and process evidence matches,
 record receipt; mismatching launch ID fences visible launch_unknown for explicit restart/operator

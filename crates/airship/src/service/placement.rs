@@ -33,6 +33,10 @@ fn capacity(config: &Value, used: u64, reserved: u64, heavy_used: u64) -> Capaci
 }
 
 pub(super) async fn local(service: &Service) -> Result<Candidate, ErrorRecord> {
+    local_with_metrics(service, metrics::collect(&service.home).await).await
+}
+
+async fn local_with_metrics(service: &Service, metrics: Metrics) -> Result<Candidate, ErrorRecord> {
     let document = Document::load(&service.home)?;
     let reply =
         airship_engine::units::request(&service.writer, airship_engine::units::Request::Capacity)
@@ -54,13 +58,32 @@ pub(super) async fn local(service: &Service) -> Result<Candidate, ErrorRecord> {
             reserved,
             heavy_used,
         )),
-        metrics: metrics::collect(&service.home).await,
+        metrics,
         reasons: Vec::new(),
     })
 }
 
 pub(super) async fn publish(service: &Service, data: &mut Value) -> Result<(), ErrorRecord> {
-    let candidate = local(service).await?;
+    static METRICS: tokio::sync::Mutex<Option<(PathBuf, tokio::time::Instant, Metrics)>> =
+        tokio::sync::Mutex::const_new(None);
+    let metrics = {
+        let mut cached = METRICS.lock().await;
+        if let Some((home, sampled, metrics)) = cached.as_ref()
+            && home == &service.home
+            && sampled.elapsed() < Duration::from_secs(30)
+        {
+            metrics.clone()
+        } else {
+            let metrics = metrics::collect(&service.home).await;
+            *cached = Some((
+                service.home.clone(),
+                tokio::time::Instant::now(),
+                metrics.clone(),
+            ));
+            metrics
+        }
+    };
+    let candidate = local_with_metrics(service, metrics).await?;
     let capacity = candidate
         .capacity
         .ok_or_else(|| error("internal", "local capacity missing"))?;
