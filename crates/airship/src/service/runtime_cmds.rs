@@ -442,7 +442,31 @@ async fn provider_metadata(
         return Ok((data, None));
     }
     let (pushed, failed) = config::push_pending(service, caller, false).await?;
-    let stale = provider_publication_stale(&data, &pushed, failed);
+    let mut acknowledged = pushed.clone();
+    for host in data["stale"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+    {
+        if acknowledged.iter().any(|pushed| pushed == host) {
+            continue;
+        }
+        let DbReply::ConfigControlled(state) = service
+            .writer
+            .submit(DbRequest::ConfigControl(
+                airship_engine::config::control::Request::PublicationState(host.into()),
+            ))
+            .await
+            .map_err(storage_error)?
+        else {
+            return Err(error("internal", "unexpected provider publication state"));
+        };
+        if state["stale"] == false && state["digest"].is_string() {
+            acknowledged.push(host.into());
+        }
+    }
+    let stale = provider_publication_stale(&data, &acknowledged, failed);
     data["remote_pushed"] = json!(pushed);
     data["stale"] = json!(stale);
     if (secret_input.is_some() || remove) && !stale.iter().any(|host| host == &target) {

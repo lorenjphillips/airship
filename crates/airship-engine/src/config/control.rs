@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 pub enum Request {
     Show(String),
+    PublicationState(String),
     PendingTags,
     TagApplied {
         unit: String,
@@ -34,7 +35,7 @@ pub enum Request {
 impl Request {
     pub(crate) fn bytes(&self) -> usize {
         match self {
-            Self::Show(host) => host.len(),
+            Self::Show(host) | Self::PublicationState(host) => host.len(),
             Self::TagApplied { unit, launch } => unit.len() + launch.len(),
             Self::NotificationFinished {
                 operation, host, ..
@@ -76,6 +77,19 @@ pub(crate) fn apply(
             )?;
             transaction.commit()?;
             Ok(Value::Null)
+        }
+        Request::PublicationState(host) => {
+            let state: Option<(String, bool)> = connection
+                .query_row(
+                    "SELECT digest,stale FROM config_host_push WHERE host=?1",
+                    [&host],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+            Ok(match state {
+                Some((digest, stale)) => json!({"host":host,"digest":digest,"stale":stale}),
+                None => json!({"host":host,"digest":null,"stale":true}),
+            })
         }
         Request::Show(id) => {
             let document = Document::load(paths.home())

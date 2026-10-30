@@ -127,7 +127,9 @@ fn resolve_input(
         .as_str()
         .map(PathBuf::from)
         .unwrap_or_else(|| cwd.clone());
-    if worktree && let Ok(relative) = Path::new(&argv[0]).strip_prefix(&cwd) {
+    if let Some(source) = workspace["source"].as_str()
+        && let Ok(relative) = Path::new(&argv[0]).strip_prefix(source)
+    {
         argv[0] = destination.join(relative).display().to_string();
     }
     let raw = units::raw_config(paths.home())?;
