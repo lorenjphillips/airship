@@ -1,8 +1,0 @@
-› Check the workspace and run the tests.
-
-• Working (1m 12s • esc to interrupt)
-  Tip: Use /status to inspect this session.
-
-›
-
-  ? for shortcuts                                  94% context left

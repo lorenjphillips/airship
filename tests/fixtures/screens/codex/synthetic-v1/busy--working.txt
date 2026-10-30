@@ -1,7 +1,0 @@
-› Check the workspace and run the tests.
-
-• Working (54s • esc to interrupt)
-
-›
-
-  ? for shortcuts                                  94% context left

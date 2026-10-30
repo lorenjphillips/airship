@@ -1,3 +1,0 @@
-{"type":"session_meta","payload":{"id":"11111111-1111-1111-1111-111111111111","cwd":"/tmp/example"}}
-{"type":"turn_context","payload":{"model":"example-extended"}}
-{"type":"event_msg","payload":{"type":"token_count","info":{"model_context_window":950000,"last_token_usage":{"input_tokens":171594}}}}

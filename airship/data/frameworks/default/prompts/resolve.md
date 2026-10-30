@@ -1,1 +1,0 @@
-Resolve PR #{{ref}}. Fix every BLOCKER and MAJOR and failing check. Address MINOR/NIT only when trivial; decline others with a reason. End with RESOLUTION: table mapping finding to outcome. Don't push; the runner does.

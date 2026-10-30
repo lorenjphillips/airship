@@ -1,6 +1,0 @@
-Choose a path
-Which option should I use?
-❯ 1. First
-  2. Second
-Esc to cancel
-↑/↓ to navigate questions · Type your answer

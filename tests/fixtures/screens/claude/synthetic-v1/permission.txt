@@ -1,5 +1,0 @@
-Run a command
-Allow this command?
-❯ 1. Yes, proceed
-  2. No, cancel
-Esc to cancel

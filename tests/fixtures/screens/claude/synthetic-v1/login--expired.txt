@@ -1,2 +1,0 @@
-❯ 
-[31mLogin expired · Please run /login[0m

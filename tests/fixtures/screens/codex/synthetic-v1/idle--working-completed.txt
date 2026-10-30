@@ -1,9 +1,0 @@
-› Check the workspace and run the tests.
-
-• The checks passed.
-
-─ Worked for 54s ───────────────────────────────────────────────
-
-›
-
-  ? for shortcuts                                  94% context left

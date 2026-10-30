@@ -1,1 +1,0 @@
-Implement {{ref}}: {{vars.title}}. Keep the slice below {{settings.slice.max_lines}} lines. Stay within the task and write tests that verify behavior. Run allowed checks. Don't push or open PRs. Record ASSUMED(...) choices and BLOCKED: <question> — recommend: <answer> lines. Finish with SUMMARY: and 3–6 bullets.

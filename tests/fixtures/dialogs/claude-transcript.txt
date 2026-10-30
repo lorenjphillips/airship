@@ -1,7 +1,0 @@
-⏺ The command failed. I'll run it via a login shell.
-⏺ Not logged in was the earlier error; authentication now works.
-⏺ We also discussed whether to trust this folder.
-────────────────────────────────────────────
-❯
-────────────────────────────────────────────
-⏵⏵ auto mode (shift+tab to cycle)

@@ -1,1 +1,0 @@
-The tick is your scheduler: it delivers answers, nudges when idle or stalled, reports finished lanes and restarts you if you exit. No cron jobs, watchdogs or headless copies of yourself. End your turn while you wait.

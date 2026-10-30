@@ -1,5 +1,0 @@
-• Your access token could not be refreshed because your refresh token has expired. Please log out and sign in again.
-• Sign in with ChatGPT is an onboarding option.
-• Run codex login to authenticate the test account.
-Your access token could not be refreshed is the failure text covered by the tests.
-› 

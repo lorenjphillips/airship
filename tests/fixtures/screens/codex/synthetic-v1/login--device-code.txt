@@ -1,2 +1,0 @@
-Sign in with Device Code
-Open the browser and enter the one-time code

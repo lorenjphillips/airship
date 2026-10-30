@@ -1,4 +1,0 @@
-⏺ Login expired · Please run /login
-⏺ OAuth token unavailable
-OAuth token unavailable is a fixture label in the regression test.
-❯ 

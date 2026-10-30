@@ -1,1 +1,0 @@
-"""The Codex adapter package."""
