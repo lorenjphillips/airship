@@ -428,7 +428,7 @@ These additive catalog rows are native contracts; the frozen legacy reference ne
 
 | Command | Effect / authority | Output / exits |
 |---|---|---|
-| `service run` | write; verified external operator context, agent_safe false | foreground service; final envelope on stop; 0,1,2,5,6 |
+| `service run` | write; verified external operator context, agent_safe false | foreground service; final envelope on stop with data `{stopped_by: "stop"\|"signal", generation, pending_operations}` (pending_operations = nonterminal durable operations left for the next start); 0,1,2,5,6 |
 | `service status` | agent_safe offline read | `{running,host,generation?,socket?,schema_version?}`; 0,1,2 |
 | `service stop --operator` | operator-only write | `{stopped:true,units_preserved:true}`; 0,1,2,5,6,7 |
 | `operation show <operation_id> [--operator]` | principal-scoped agent_safe read; operator flag broadens only verified external lookup | `{operation:{id,command,phase,outcome,result?,created_at,updated_at}}`; 0,1,2,4,6,7 |

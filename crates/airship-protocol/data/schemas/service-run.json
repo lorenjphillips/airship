@@ -2,5 +2,26 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "airship/v1/service-run",
   "title": "service-run",
-  "type": "object"
+  "type": "object",
+  "properties": {
+    "stopped_by": {
+      "type": "string",
+      "enum": [
+        "stop",
+        "signal"
+      ]
+    },
+    "generation": {
+      "type": "string"
+    },
+    "pending_operations": {
+      "type": "integer",
+      "minimum": 0
+    }
+  },
+  "required": [
+    "stopped_by",
+    "generation",
+    "pending_operations"
+  ]
 }
