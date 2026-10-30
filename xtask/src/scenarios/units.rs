@@ -314,8 +314,14 @@ pub fn run_suite() -> io::Result<()> {
             r#"#!/bin/sh
 {tool_environment}
 {cutpoints}
+stop_window=0
+stop_option=0
 for argument do
- if [ "$argument" = set-option ] && [ -f {} ]; then
+ [ "$argument" != -w ] || stop_window=1
+ [ "$argument" != remain-on-exit ] || stop_option=1
+done
+for argument do
+ if [ "$argument" = set-option ] && [ "$stop_window" = 1 ] && [ "$stop_option" = 1 ] && [ -f {} ]; then
   printf '%s\n' "$$" > {}
   n=0
   while [ ! -f {} ]; do
@@ -758,6 +764,13 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
         "service restart replaced unit",
     )?;
     fs::write(root.join("pause-stop"), "hold")?;
+    server
+        .own(&pane.id, "fixture", &stamp, identity.clone())
+        .map_err(error)?;
+    require(
+        !root.join("stop-client").exists(),
+        "metadata update triggered the stop barrier",
+    )?;
     let mut stopping = request(CommandId::Stop, json!({"target":"fixture"}), &key()?)?;
     let _ = accepted(&mut stopping)?;
     wait(|| Ok(root.join("stop-client").exists().then_some(())))?;
