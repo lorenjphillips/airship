@@ -3,6 +3,7 @@ use crate::operations::InspectionScope;
 fn database() -> Result<Connection> {
     let connection = Connection::open_in_memory()?;
     connection.execute_batch(storage::SCHEMA)?;
+    connection.execute_batch(crate::notifications::SCHEMA)?;
     connection.execute_batch(SCHEMA)?;
     connection.execute_batch(super::super::move_hooks::SCHEMA)?;
     connection.execute(
@@ -474,6 +475,7 @@ fn runner_steps_preserve_session_and_fence_launch_key_and_completion() -> Result
         .open(&path)?;
     let mut connection = Connection::open(&path)?;
     connection.execute_batch(storage::SCHEMA)?;
+    connection.execute_batch(crate::notifications::SCHEMA)?;
     connection.execute_batch(SCHEMA)?;
     connection.execute_batch(super::super::move_hooks::SCHEMA)?;
     connection.execute(

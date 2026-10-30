@@ -145,3 +145,22 @@ impl ReadAdapter {
         }
     }
 }
+
+impl ReadAdapter {
+    pub fn owns_process(self, identity: &crate::host::process::ProcessIdentity) -> bool {
+        let expected = match self {
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+        };
+        NativeProcessInspector
+            .inspect(identity.pid)
+            .is_ok_and(|process| {
+                process.identity == *identity
+                    && process
+                        .executable
+                        .file_stem()
+                        .and_then(|name| name.to_str())
+                        == Some(expected)
+            })
+    }
+}

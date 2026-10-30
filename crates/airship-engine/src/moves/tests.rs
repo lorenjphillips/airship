@@ -9,6 +9,7 @@ fn database() -> Result<Connection> {
     let connection = Connection::open_in_memory()?;
     connection.execute_batch("PRAGMA foreign_keys=ON")?;
     connection.execute_batch(storage::SCHEMA)?;
+    connection.execute_batch(crate::notifications::SCHEMA)?;
     connection.execute_batch(crate::units::store::SCHEMA)?;
     connection.execute_batch(store::SCHEMA)?;
     connection.execute(

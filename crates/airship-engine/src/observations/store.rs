@@ -92,12 +92,30 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
                 [&fence.unit],
                 |row| row.get(0),
             )?;
-            crate::notifications::blocked(
-                &transaction,
-                &name,
-                &projection.data["observation"]["blocked"],
-                now,
-            )?;
+            if projection.data["complete"] == true
+                || projection.data["observation"]["blocked"].is_object()
+            {
+                crate::notifications::blocked(
+                    &transaction,
+                    &name,
+                    &projection.data["observation"]["blocked"],
+                    now,
+                )?;
+            }
+            if let Some(event) = projection
+                .data
+                .get("notification_event")
+                .filter(|event| event.is_object())
+            {
+                crate::notifications::emit(
+                    &transaction,
+                    &serde_json::from_value::<crate::notifications::Event>(event.clone())?,
+                    now,
+                )?;
+            }
+            if let Some(object) = projection.data.as_object_mut() {
+                object.remove("notification_event");
+            }
             let saved = read(&transaction, &fence.unit)?;
             let current = saved.as_ref().filter(|saved| {
                 saved.fence.launch == fence.launch && saved.fence.session == fence.session

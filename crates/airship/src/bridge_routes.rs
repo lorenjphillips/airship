@@ -25,6 +25,17 @@ pub(super) async fn resolve(
         return Ok(service.host.clone());
     }
     let explicit = invocation.options.get("host").and_then(Value::as_str);
+    if invocation.command == CommandId::Adopt {
+        let pane = text(invocation, "pane");
+        if pane.matches(':').count() >= 2
+            && let Some((host, _)) = pane.split_once(':')
+        {
+            if explicit.is_some_and(|selected| selected != host) {
+                return Err(error("bad_args", "pane host conflicts with --host"));
+            }
+            return Ok(host.into());
+        }
+    }
     let target = text(invocation, "target");
     if let Some((host, _)) = target.split_once(':') {
         if explicit.is_some_and(|selected| selected != host) {

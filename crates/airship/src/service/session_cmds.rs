@@ -97,7 +97,8 @@ pub async fn dispatch(
     }
     if matches!(
         invocation.command,
-        CommandId::Rename
+        CommandId::Adopt
+            | CommandId::Rename
             | CommandId::Auto
             | CommandId::Release
             | CommandId::HistoryForget
@@ -125,7 +126,7 @@ pub async fn dispatch(
         CommandId::Reap | CommandId::LaneReap => {
             return reap(service, caller, invocation, key).await;
         }
-        CommandId::Adopt => return adopt(service, caller, invocation, key).await,
+        CommandId::Adopt => return admit_adoption(service, caller, invocation, key).await,
         CommandId::HistoryResume => return resume(service, caller, invocation, key).await,
         CommandId::Refresh => return refresh(service, caller, invocation, key).await,
         CommandId::InternalRehydrate => return rehydrate(service, caller, invocation, key).await,
@@ -341,6 +342,58 @@ mod tests {
     }
 }
 
+async fn admit_adoption(
+    service: &Service,
+    caller: &mut VerifiedCaller,
+    invocation: &Invocation,
+    key: Option<airship_protocol::ipc::RequestKey>,
+) -> DispatchResult {
+    if invocation.options.get("dry_run") == Some(&Value::Bool(true)) {
+        return adopt(service, caller, invocation, key).await;
+    }
+    let key = key.ok_or_else(|| error("idempotency_conflict", "request key required"))?;
+    caller
+        .revalidate(
+            &NativeProcessInspector,
+            &scope(&service.host, service.uid, &service.current_roots().await?),
+        )
+        .map_err(|e| error(e.code(), e.to_string()))?;
+    let authorization = Authorization::for_caller(caller, false, None)
+        .map_err(storage_error)?
+        .at_policy(super::framework::policy(service).await?);
+    let reply = session_ops::request(
+        &service.writer,
+        Request::Mutate(Box::new(Mutation {
+            authorization,
+            generation: service.generation.clone(),
+            key: RequestKey {
+                random: key.random.clone(),
+                issued_at: key.issued_at,
+            },
+            command: "adopt".into(),
+            payload: serde_json::to_value(invocation)
+                .map_err(|e| error("internal", e.to_string()))?,
+            unit: None,
+            revision: 0,
+            action: Action::Work(json!({"adopt":invocation,"key":key.random})),
+            dry_run: false,
+        })),
+    )
+    .await
+    .map_err(failure)?;
+    match reply {
+        Reply::Intent(operation) => {
+            let mut receipt = units::receipt(service, operation.clone()).await?;
+            receipt.job = Some(operation);
+            Ok((Value::Null, Some(receipt)))
+        }
+        Reply::Complete { operation, result } => {
+            Ok((result, Some(units::receipt(service, operation).await?)))
+        }
+        _ => Err(error("internal", "adoption admission unavailable")),
+    }
+}
+
 async fn adopt(
     service: &Service,
     caller: &mut VerifiedCaller,
@@ -372,6 +425,24 @@ async fn adopt(
     } else {
         Socket::Name(socket.into())
     };
+    for existing in units::snapshot(service)
+        .await?
+        .units
+        .into_iter()
+        .filter(|unit| unit.closed.is_none() && unit.pane.as_deref() == Some(pane))
+    {
+        if state(service, &existing.id)
+            .await?
+            .adoption
+            .as_ref()
+            .is_some_and(|adoption| adoption.socket == socket)
+        {
+            if !reparent {
+                return Err(error("already_exists", "pane is already adopted"));
+            }
+            return reparent_existing(service, caller, invocation, key, existing).await;
+        }
+    }
     let foreign = context
         .launcher
         .server
@@ -406,6 +477,18 @@ async fn adopt(
     })
     .await
     .map_err(|_| error("internal", "adoption discovery failed"))??;
+    let source_warnings = if reparent {
+        context
+            .launcher
+            .server
+            .read()
+            .at_socket(socket.clone())
+            .map_err(|e| error("not_adoptable", e.to_string()))?
+            .adoption_warnings(&discovered.adoption)
+            .map_err(|e| error("not_adoptable", e.to_string()))?
+    } else {
+        Vec::new()
+    };
     let mut name = text(invocation, "as_").to_owned();
     if name.is_empty() {
         name = format!("adopted-{}", discovered.adoption.runtime.pid);
@@ -705,7 +788,7 @@ async fn adopt(
     released
         .release_adoption(&adopted.name, &adopted.launch_id)
         .map_err(|failure| error("operation_outcome_unknown", failure.to_string()))?;
-    let result = json!({"unit":name,"target":format!("{}:{name}",service.host),"session_id":discovered.session,"mode":"reparent","from":{"server":adopted.spec.socket,"pane_id":pane}});
+    let result = json!({"unit":name,"target":format!("{}:{name}",service.host),"session_id":discovered.session,"mode":"reparent","_warnings":source_warnings,"from":{"server":adopted.spec.socket,"pane_id":pane}});
     session_ops::request(
         &service.writer,
         Request::AdoptionComplete {
@@ -1016,6 +1099,9 @@ pub(super) async fn health(
     fast: bool,
     dry_run: bool,
 ) -> Result<Value, ErrorRecord> {
+    let Ok(_tick_guard) = service.tick_gate.try_lock() else {
+        return Ok(json!({"host":service.host,"fast":fast,"skipped":true,"actions":[]}));
+    };
     if !dry_run {
         super::observations::poll(service).await?;
         units::reconcile(service).await?;
@@ -1205,6 +1291,7 @@ pub(super) async fn health(
         .map_err(storage_error)?;
     }
     if !dry_run {
+        watched_notifications(service).await?;
         notification_channels(service).await?;
     }
     Ok(json!({"host":service.host,"fast":fast,"actions":actions}))
@@ -1880,6 +1967,48 @@ pub(super) async fn run_job(service: &Service, operation: &str) -> Result<Value,
     else {
         return Err(error("internal", "dependency plan missing"));
     };
+    if let Some(invocation) = plan.get("adopt") {
+        let invocation: Invocation = serde_json::from_value(invocation.clone())
+            .map_err(|e| error("internal", e.to_string()))?;
+        let mut caller = service_caller(service)?;
+        let key = airship_protocol::ipc::RequestKey {
+            random: session_key(
+                plan["key"]
+                    .as_str()
+                    .ok_or_else(|| error("internal", "adoption request key unavailable"))?,
+                "adopt",
+            ),
+            issued_at: now(),
+        };
+        let result = adopt(service, &mut caller, &invocation, Some(key)).await;
+        match result {
+            Ok((result, _)) => {
+                session_ops::request(
+                    &service.writer,
+                    Request::WorkResult {
+                        operation: operation.into(),
+                        result: result.clone(),
+                    },
+                )
+                .await
+                .map_err(failure)?;
+                return Ok(result);
+            }
+            Err(error) => {
+                session_ops::request(
+                    &service.writer,
+                    Request::WorkFailure {
+                        operation: operation.into(),
+                        error: serde_json::to_value(&error)
+                            .map_err(|e| super::error("internal", e.to_string()))?,
+                    },
+                )
+                .await
+                .map_err(failure)?;
+                return Err(error);
+            }
+        }
+    }
     let root = plan["root"]
         .as_str()
         .map(PathBuf::from)
@@ -3489,4 +3618,280 @@ pub(super) async fn framework_status(
     Ok(
         json!({"identity":framework.identity,"errors":errors,"warnings":framework.warnings,"stale_s":now().saturating_sub(updated_at),"host":result["host"],"units":result["units"]}),
     )
+}
+
+async fn reparent_existing(
+    service: &Service,
+    caller: &mut VerifiedCaller,
+    invocation: &Invocation,
+    key: Option<airship_protocol::ipc::RequestKey>,
+    original: engine_units::Unit,
+) -> DispatchResult {
+    use airship_engine::host::tmux::Socket;
+    let context = service
+        .units
+        .as_ref()
+        .ok_or_else(|| error("internal", "unit context unavailable"))?;
+    let saved = state(service, &original.id).await?;
+    let adoption = saved
+        .adoption
+        .ok_or_else(|| error("not_adoptable", "unit is not adopted in place"))?;
+    let source_warnings = context
+        .launcher
+        .server
+        .read()
+        .at_socket(adoption.socket.clone())
+        .map_err(|e| error("not_adoptable", e.to_string()))?
+        .adoption_warnings(&adoption)
+        .map_err(|e| error("not_adoptable", e.to_string()))?;
+    let session = original
+        .session_id
+        .clone()
+        .ok_or_else(|| error("not_adoptable", "adopted session unavailable"))?;
+    if !text(invocation, "as_").is_empty() && text(invocation, "as_") != original.name {
+        return Err(error(
+            "invalid_value",
+            "rename the adopted unit before reparenting",
+        ));
+    }
+    let start=Invocation {command:CommandId::Start,arguments:json!({"name":original.name,"role":text(invocation,"role"),"runtime":original.spec.runtime,"cwd":original.spec.cwd,"resume":session,"idle":true}).as_object().cloned().ok_or_else(||error("internal","replacement invocation unavailable"))?,options:invocation.options.clone()};
+    let mut spec = units::adoption_spec(service, caller, &start).await?;
+    spec.inputs = original.spec.inputs.clone();
+    spec.model = original.spec.model.clone();
+    spec.effort = original.spec.effort.clone();
+    spec.launch.model = spec.model.clone();
+    spec.launch.effort = spec.effort.clone();
+    spec.launch.session_id = Some(session.clone());
+    spec.launch.resume_id = Some(session.clone());
+    spec.launch.unit = original.name.clone();
+    spec.launch
+        .env
+        .insert("AIRSHIP_UNIT".into(), original.name.clone());
+    spec.launch.prompt = None;
+    spec.tags.insert(
+        "adoption_force".into(),
+        flag(invocation, "force").to_string(),
+    );
+    spec.socket = match context.launcher.server.socket() {
+        Socket::Name(name) => name.clone(),
+        Socket::Path(path) => path.display().to_string(),
+    };
+    let timeout = invocation
+        .arguments
+        .get("wait")
+        .and_then(|value| {
+            value
+                .as_u64()
+                .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
+        })
+        .unwrap_or(0)
+        .min(14400);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout);
+    if !flag(invocation, "force") {
+        loop {
+            match reparent_ready(service, &original).await {
+                Ok(()) => break,
+                Err(failure)
+                    if failure.code == "busy" && tokio::time::Instant::now() < deadline =>
+                {
+                    tokio::time::sleep(
+                        Duration::from_secs(10)
+                            .min(deadline.saturating_duration_since(tokio::time::Instant::now())),
+                    )
+                    .await
+                }
+                Err(failure) => return Err(failure),
+            }
+        }
+    }
+    let key = key.ok_or_else(|| error("idempotency_conflict", "request key required"))?;
+    let authorization = Authorization::for_caller(caller, false, None)
+        .map_err(storage_error)?
+        .at_policy(super::framework::policy(service).await?);
+    let dry_run = invocation.options.get("dry_run") == Some(&Value::Bool(true));
+    let _guard = context.gate.lock().await;
+    caller
+        .revalidate(
+            &NativeProcessInspector,
+            &scope(&service.host, service.uid, &service.current_roots().await?),
+        )
+        .map_err(|e| error(e.code(), e.to_string()))?;
+    let reply = session_ops::request(
+        &service.writer,
+        Request::Mutate(Box::new(Mutation {
+            authorization: authorization.clone(),
+            generation: service.generation.clone(),
+            key: RequestKey {
+                random: key.random.clone(),
+                issued_at: key.issued_at,
+            },
+            command: "adopt".into(),
+            payload: serde_json::to_value(invocation)
+                .map_err(|e| error("internal", e.to_string()))?,
+            unit: Some(original.id.clone()),
+            revision: original.revision,
+            action: Action::Work(json!({"reparent":original.id,"source":adoption})),
+            dry_run,
+        })),
+    )
+    .await
+    .map_err(failure)?;
+    let operation = match reply {
+        Reply::Validated => {
+            return Ok((
+                json!({"dry_run":true,"mode":"reparent","unit":original.name,"session_id":session}),
+                None,
+            ));
+        }
+        Reply::Complete { operation, result } => {
+            return Ok((result, Some(units::receipt(service, operation).await?)));
+        }
+        Reply::Intent(operation) => operation,
+        _ => return Err(error("internal", "replacement intent unavailable")),
+    };
+    session_ops::request(&service.writer, Request::Claim(operation.clone()))
+        .await
+        .map_err(failure)?;
+    let raw = units::raw_config(&service.home)?;
+    let host = &raw["hosts"][&service.host];
+    let reply = engine_units::request(
+        &service.writer,
+        engine_units::Request::Begin(Box::new(engine_units::Begin {
+            authorization,
+            generation: service.generation.clone(),
+            key: RequestKey {
+                random: session_key(&key.random, &original.id),
+                issued_at: key.issued_at,
+            },
+            command: "restart".into(),
+            payload: json!({"reparent":operation,"arguments":{"target":original.id}}),
+            name: original.name.clone(),
+            spec: Some(Box::new(spec)),
+            launch_id: engine_units::new_launch_id().map_err(failure)?,
+            slots: host["slots"].as_u64().unwrap_or(2),
+            heavy_slots: host["heavy_slots"].as_u64().unwrap_or(1),
+            dry_run: false,
+        })),
+    )
+    .await
+    .map_err(failure)?;
+    let engine_units::Reply::Accepted {
+        unit: restarting, ..
+    } = reply
+    else {
+        return Err(error(
+            "operation_outcome_unknown",
+            "replacement registration unavailable",
+        ));
+    };
+    arm_unit_job(service, &restarting.operation_id).await?;
+    units::execute_job(service, &restarting.operation_id).await?;
+    context
+        .launcher
+        .server
+        .for_adoption(adoption.clone())
+        .map_err(|e| error("internal", e.to_string()))?
+        .release_adoption(&original.name, &original.launch_id)
+        .map_err(|e| error("operation_outcome_unknown", e.to_string()))?;
+    let result = json!({"unit":original.name,"target":format!("{}:{}",service.host,original.name),"session_id":session,"mode":"reparent","_warnings":source_warnings,"from":{"server":original.spec.socket,"pane_id":adoption.pane}});
+    session_ops::request(
+        &service.writer,
+        Request::WorkResult {
+            operation: operation.clone(),
+            result: result.clone(),
+        },
+    )
+    .await
+    .map_err(failure)?;
+    Ok((result, Some(units::receipt(service, operation).await?)))
+}
+
+pub(super) async fn watched_notifications(service: &Service) -> Result<(), ErrorRecord> {
+    let Some(context) = &service.units else {
+        return Ok(());
+    };
+    let raw = units::raw_config(&service.home)?;
+    let names = raw["tmux"]["watch"]
+        .as_array()
+        .cloned()
+        .unwrap_or_else(|| vec![json!("default")]);
+    for name in names
+        .into_iter()
+        .filter_map(|name| name.as_str().map(String::from))
+        .take(16)
+    {
+        let socket = if name.starts_with('/') {
+            airship_engine::host::tmux::Socket::Path(name.clone().into())
+        } else {
+            airship_engine::host::tmux::Socket::Name(name.clone())
+        };
+        let server = context
+            .launcher
+            .server
+            .read()
+            .at_socket(socket)
+            .map_err(|e| error("invalid_value", e.to_string()))?;
+        let adapters = context.read_adapters.values().copied().collect::<Vec<_>>();
+        let dialogs = server
+            .on_blocking_pool(move |server| {
+                let panes = match server.panes() {
+                    Ok(panes) => panes,
+                    Err(_) => return Ok(Vec::new()),
+                };
+                let mut dialogs = Vec::new();
+                for pane in panes
+                    .into_iter()
+                    .filter(|pane| pane.unit.is_empty() && pane.launch.is_empty() && !pane.dead)
+                    .take(40)
+                {
+                    let Ok(root) = NativeProcessInspector.inspect(pane.pid) else {
+                        continue;
+                    };
+                    let Ok(tree) =
+                        airship_engine::observations::process::descendants(&root.identity)
+                    else {
+                        continue;
+                    };
+                    let Some(adapter) = adapters
+                        .iter()
+                        .find(|adapter| tree.iter().any(|process| adapter.owns_process(process)))
+                    else {
+                        continue;
+                    };
+                    let frame = server.capture(&pane.id, 120, false)?;
+                    let mut observed = airship_engine::runtimes::Observation {
+                        activity: "unknown".into(),
+                        reason: String::new(),
+                        since: None,
+                        blocked: None,
+                        draft: String::new(),
+                        turn_active: None,
+                        session_id: None,
+                        transcript: None,
+                        ctx_tokens: None,
+                        last_message: String::new(),
+                        model_seen: None,
+                    };
+                    adapter.delivery_screen(&frame, &mut observed, now() as i64);
+                    dialogs.push((
+                        format!("{name}:{}", pane.id),
+                        serde_json::to_value(observed.blocked).map_err(|_| {
+                            airship_engine::host::tmux::Error::Invalid("blocked projection")
+                        })?,
+                    ));
+                }
+                Ok(dialogs)
+            })
+            .await
+            .map_err(|e| error("internal", e.to_string()))?;
+        for (unit, blocked) in dialogs {
+            airship_engine::notifications::request(
+                &service.writer,
+                airship_engine::notifications::Request::Blocked { unit, blocked },
+            )
+            .await
+            .map_err(storage_error)?;
+        }
+    }
+    Ok(())
 }

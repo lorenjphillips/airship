@@ -95,6 +95,30 @@ fn event(
     phase: Option<Phase>,
     now: u64,
 ) -> Result<()> {
+    let notification = match record.state {
+        State::RolledBack => Some(("rolled_back", "normal")),
+        State::Released if record.error.is_some() => Some(("release_pending", "normal")),
+        State::Committed => Some(("moved", "quiet")),
+        State::Frozen | State::Snapshotted | State::Committing if record.error.is_some() => {
+            Some(("frozen", "urgent"))
+        }
+        _ => None,
+    };
+    if let Some((state, level)) = notification {
+        crate::notifications::emit(
+            transaction,
+            &crate::notifications::Event {
+                kind: "move".into(),
+                level: level.into(),
+                unit: Some(record.name.clone()),
+                title: format!("{}: move {state}", record.name),
+                body: record.error.clone().unwrap_or_default(),
+                key: format!("move:{}:{state}", record.binding.id),
+                data: serde_json::json!({"move_id":record.binding.id,"state":state}),
+            },
+            now,
+        )?;
+    }
     let payload = serde_json::json!({"move_id":record.binding.id,"role":record.role,
         "state":record.state,"phase":phase,"wait_reason":record.wait_reason});
     transaction.execute("INSERT INTO events(transaction_id,kind,entity_id,revision,visibility,payload,created_at) VALUES(?1,'move.changed',?2,?3,'public',?4,?5)",

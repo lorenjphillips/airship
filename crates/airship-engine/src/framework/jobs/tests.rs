@@ -3,6 +3,7 @@ use crate::identity::{ManagedRoot, NativeStartIdentity, ProcessIdentity, Restric
 fn database() -> Result<Connection> {
     let connection = Connection::open_in_memory()?;
     connection.execute_batch(storage::SCHEMA)?;
+    connection.execute_batch(crate::notifications::SCHEMA)?;
     connection.execute_batch(crate::units::store::SCHEMA)?;
     connection.execute_batch(SCHEMA)?;
     connection.execute(
@@ -350,5 +351,44 @@ fn served_helper_ask_requires_current_inbox_and_ask_capabilities() -> Result<()>
         [serde_json::to_string(&root)?],
     )?;
     assert!(check_decision(&connection, &authorization, &asker, 1003).is_err());
+    Ok(())
+}
+
+#[test]
+fn due_uses_attempt_time_even_when_a_check_fails() -> Result<()> {
+    let mut connection = database()?;
+    let due = || Request::Due {
+        framework: "fixture@1".into(),
+        hook: "tick.check".into(),
+        hook_id: "fixture".into(),
+        interval: 60,
+    };
+    assert!(matches!(
+        apply(&mut connection, due(), 1000)?,
+        Reply::Due(true)
+    ));
+    apply(
+        &mut connection,
+        Request::Begin(intent("check-attempt", "tick.check")),
+        1000,
+    )?;
+    apply(
+        &mut connection,
+        Request::Complete {
+            job: "check-attempt".into(),
+            response: None,
+            failure: Some("fixture_failure".into()),
+            logs: vec![],
+        },
+        1001,
+    )?;
+    assert!(matches!(
+        apply(&mut connection, due(), 1059)?,
+        Reply::Due(false)
+    ));
+    assert!(matches!(
+        apply(&mut connection, due(), 1060)?,
+        Reply::Due(true)
+    ));
     Ok(())
 }

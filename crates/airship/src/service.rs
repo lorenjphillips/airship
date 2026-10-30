@@ -108,6 +108,7 @@ struct Service {
     stop: watch::Sender<bool>,
     ingress: Arc<Semaphore>,
     jobs: tokio::sync::Mutex<JoinSet<()>>,
+    tick_gate: tokio::sync::Mutex<()>,
     maintenance: std::sync::atomic::AtomicBool,
     maintenance_owner: bool,
     identity_maintenance: std::sync::atomic::AtomicBool,
@@ -297,6 +298,7 @@ pub(super) async fn run_inner(
         generation: generation.clone(),
         ingress: Arc::new(Semaphore::new(8 * 1024 * 1024)),
         jobs: tokio::sync::Mutex::new(JoinSet::new()),
+        tick_gate: tokio::sync::Mutex::new(()),
         maintenance: std::sync::atomic::AtomicBool::new(maintenance_owner || identity_pending),
         maintenance_owner,
         identity_maintenance: std::sync::atomic::AtomicBool::new(identity_pending),
@@ -309,6 +311,9 @@ pub(super) async fn run_inner(
     let mut periodic = tokio::spawn(async move {
         let maintenance_deadline = tokio::time::Instant::now() + Duration::from_secs(30);
         let mut last_health = tokio::time::Instant::now();
+        let mut last_full = last_health;
+        let mut health_interval = Duration::from_secs(60);
+        let mut full_interval = Duration::from_secs(600);
         loop {
             match race(
                 periodic_stop.changed(),
@@ -353,9 +358,25 @@ pub(super) async fn run_inner(
                             &failure,
                         );
                     }
-                    if last_health.elapsed() >= Duration::from_secs(60) {
+                    if last_health.elapsed() >= health_interval {
                         last_health = tokio::time::Instant::now();
-                        let _ = session_cmds::health(&periodic_service, false, false).await;
+                        let fast = last_full.elapsed() < full_interval;
+                        if !fast {
+                            last_full = last_health;
+                        }
+                        let _ = session_cmds::health(&periodic_service, fast, false).await;
+                        if let Ok(raw) = units::raw_config(&periodic_service.home) {
+                            health_interval = Duration::from_secs(
+                                raw["tick"]["fast_seconds"].as_u64().unwrap_or(60).max(1),
+                            );
+                            full_interval = Duration::from_secs(
+                                raw["tick"]["every_minutes"]
+                                    .as_u64()
+                                    .unwrap_or(10)
+                                    .max(1)
+                                    .saturating_mul(60),
+                            );
+                        }
                     }
                 }
             }
@@ -1023,7 +1044,7 @@ async fn finish(
                     let worker = service.clone();
                     let operation = operation.clone();
                     let (completed, outcome) = tokio::sync::oneshot::channel();
-                    let rehydrate_job = command == "_rehydrate";
+                    let rehydrate_job = matches!(command, "_rehydrate" | "adopt");
                     {
                         let mut jobs = service.jobs.lock().await;
                         while jobs.try_join_next().is_some() {}
@@ -1708,6 +1729,7 @@ async fn dispatch_inner(
             .map_err(|failure| error("internal", failure.to_string()))??
         }
         CommandId::Status => {
+            session_cmds::watched_notifications(service).await?;
             if invocation.options.get("client").and_then(Value::as_str) == Some("app") {
                 airship_engine::notifications::request(
                     &service.writer,
@@ -1980,6 +2002,7 @@ fn public_operation(operation: Operation) -> Result<Value, ErrorRecord> {
                 .and_then(Value::as_str)
                 .is_some_and(|command| {
                     [
+                        "adopt",
                         "start",
                         "stop",
                         "restart",
@@ -1996,7 +2019,7 @@ fn public_operation(operation: Operation) -> Result<Value, ErrorRecord> {
         {
             let command = value["command"].as_str().unwrap_or("start").to_owned();
             return Ok(
-                json!({"id":operation.id,"command":command,"phase":operation.phase,"outcome":operation.outcome,"result":value["result"],"created_at":operation.created_at,"updated_at":operation.updated_at}),
+                json!({"id":operation.id,"command":command,"phase":operation.phase,"outcome":operation.outcome,"result":value["result"],"error":value["error"],"created_at":operation.created_at,"updated_at":operation.updated_at}),
             );
         }
         Some(value)
@@ -2297,6 +2320,7 @@ mod tests {
             stop,
             ingress: Arc::new(Semaphore::new(1024)),
             jobs: tokio::sync::Mutex::new(JoinSet::new()),
+            tick_gate: tokio::sync::Mutex::new(()),
             maintenance: std::sync::atomic::AtomicBool::new(false),
             maintenance_owner: false,
             identity_maintenance: std::sync::atomic::AtomicBool::new(false),

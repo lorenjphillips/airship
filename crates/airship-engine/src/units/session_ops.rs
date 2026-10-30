@@ -74,6 +74,10 @@ pub struct Mutation {
 
 #[derive(Clone, Debug)]
 pub enum Request {
+    WorkFailure {
+        operation: String,
+        error: Value,
+    },
     RetireAlias {
         unit: String,
         alias: String,
@@ -134,7 +138,8 @@ impl Request {
         match self {
             Self::Read(_) => false,
             Self::Mutate(mutation) => !mutation.dry_run,
-            Self::RetireAlias { .. }
+            Self::WorkFailure { .. }
+            | Self::RetireAlias { .. }
             | Self::FrameworkMessage { .. }
             | Self::AdoptionComplete { .. }
             | Self::Adopted { .. }
@@ -147,6 +152,9 @@ impl Request {
     }
     pub(super) fn bytes(&self) -> Result<usize> {
         Ok(match self {
+            Self::WorkFailure { operation, error } => {
+                operation.len() + serde_json::to_vec(error)?.len()
+            }
             Self::RetireAlias {
                 unit,
                 alias,
@@ -290,6 +298,12 @@ pub(super) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
     }
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let reply = match request {
+        Request::WorkFailure { operation, error } => {
+            if transaction.execute("UPDATE unit_session_work SET phase='failed' WHERE operation=?1 AND phase='intended'",[&operation])?!=1 {return Err(Error::RevisionChanged);}
+            transaction.execute("UPDATE operations SET phase='failed',outcome='unknown',result=json_set(result,'$.error',json(?1)),updated_at=?2,revision=revision+1 WHERE id=?3",params![error.to_string(),db(now)?,operation])?;
+            Reply::Validated
+        }
+
         Request::RetireAlias {
             unit,
             alias,

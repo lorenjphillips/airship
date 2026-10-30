@@ -392,6 +392,19 @@ pub(crate) fn record(
         change.to.label(),
         change.changed_by
     );
+    crate::notifications::emit(
+        transaction,
+        &crate::notifications::Event {
+            kind: "permission_changed".into(),
+            level: "normal".into(),
+            unit: None,
+            title: format!("{} permissions changed", change.host),
+            body: message.clone(),
+            key: format!("perm:{}:{now}", change.host),
+            data: json!({"host":change.host,"from":change.from,"to":change.to}),
+        },
+        now,
+    )?;
     transaction.execute(
         "INSERT INTO permission_notifications VALUES(?1,?2,?3,'pending')",
         params![operation, change.host, message],

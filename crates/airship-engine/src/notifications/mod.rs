@@ -29,6 +29,7 @@ pub struct Event {
 }
 
 pub enum Request {
+    Blocked { unit: String, blocked: Value },
     Claim,
     Finish { seq: u64, delivered: bool },
     Read { after: u64 },
@@ -47,6 +48,7 @@ impl Request {
     pub(crate) fn bytes(&self) -> Result<usize> {
         let size = match self {
             Self::Emit(event) => serde_json::to_vec(event)?.len(),
+            Self::Blocked { unit, blocked } => unit.len() + serde_json::to_vec(blocked)?.len(),
             _ => 128,
         };
         if size > 64 * 1024 {
@@ -178,6 +180,12 @@ pub(crate) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
     let mut claimed = None;
     let is_claim = matches!(request, Request::Claim);
     match request {
+        Request::Blocked {
+            unit,
+            blocked: dialog,
+        } => {
+            blocked(&transaction, &unit, &dialog, now)?;
+        }
         Request::Claim => {
             use rusqlite::OptionalExtension;
             let pending:Option<(u64,String)> = transaction.query_row("SELECT p.seq,p.payload FROM notification_projection p JOIN notification_dispatch d ON d.seq=p.seq WHERE d.phase='pending' ORDER BY p.seq LIMIT 1",[],|row|Ok((unsigned(row,0)?,row.get(1)?))).optional()?;
@@ -252,6 +260,43 @@ mod tests {
             transaction.query_row("SELECT count(*) FROM events", [], |row| unsigned(row, 0))?;
         assert_eq!(count, 3);
         transaction.commit()?;
+        Ok(())
+    }
+    #[test]
+    fn claimed_channel_delivery_is_never_automatically_retried() -> Result<()> {
+        let mut connection = Connection::open_in_memory()?;
+        connection.execute_batch("CREATE TABLE meta(host_identity TEXT);INSERT INTO meta VALUES('fixture');CREATE TABLE events(transaction_id TEXT,kind TEXT,entity_id TEXT,revision INTEGER,visibility TEXT,payload TEXT,created_at INTEGER);")?;
+        connection.execute_batch(SCHEMA)?;
+        let event = Event {
+            kind: "framework".into(),
+            level: "normal".into(),
+            unit: None,
+            title: "Fixture".into(),
+            body: String::new(),
+            key: "fixture:channel".into(),
+            data: json!({}),
+        };
+        apply(&mut connection, Request::Emit(event), 1000000)?;
+        assert!(matches!(
+            apply(&mut connection, Request::Claim, 1000001)?,
+            Reply::Claimed(Some(_))
+        ));
+        assert!(matches!(
+            apply(&mut connection, Request::Claim, 1000002)?,
+            Reply::Claimed(None)
+        ));
+        apply(
+            &mut connection,
+            Request::Finish {
+                seq: 1,
+                delivered: false,
+            },
+            1000003,
+        )?;
+        assert!(matches!(
+            apply(&mut connection, Request::Claim, 1000004)?,
+            Reply::Claimed(None)
+        ));
         Ok(())
     }
 }

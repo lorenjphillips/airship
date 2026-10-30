@@ -260,6 +260,44 @@ impl ForeignServer {
             identity,
         })
     }
+    pub fn adoption_warnings(&self, adoption: &Adoption) -> Result<Vec<String>> {
+        let pane = self
+            .panes()?
+            .into_iter()
+            .find(|pane| pane.id == adoption.pane)
+            .ok_or(Error::IdentityChanged)?;
+        adoption.verify(&pane)?;
+        let mut warnings = Vec::new();
+        let remain = self.0.invoke(vec![
+            "show-options".into(),
+            "-w".into(),
+            "-v".into(),
+            "-t".into(),
+            pane.id,
+            "remain-on-exit".into(),
+        ])?;
+        if matches!(remain.trim(), "on" | "failed") {
+            warnings.push("adoption_remain_on_exit".into());
+        }
+        for process in crate::observations::process::descendants(&adoption.pane_root)? {
+            if process == adoption.runtime {
+                continue;
+            }
+            let Ok((argv, _)) = crate::observations::process::launch_details(&process) else {
+                continue;
+            };
+            if argv.iter().any(|arg| {
+                arg.contains("while ")
+                    || arg.contains("until ")
+                    || arg.contains("printf ")
+                    || arg.contains("echo ")
+            }) {
+                warnings.push("adoption_wrapper".into());
+                break;
+            }
+        }
+        Ok(warnings)
+    }
     pub fn panes(&self) -> Result<Vec<Pane>> {
         let mut panes = self.pane_snapshot()?;
         for _ in 0..10 {
@@ -517,7 +555,7 @@ impl ManagedServer {
             return Ok(());
         };
         if row.pid != adoption.pane_root.pid
-            || NativeProcessInspector.inspect(row.pid)?.identity != adoption.pane_root
+            || !row.dead && NativeProcessInspector.inspect(row.pid)?.identity != adoption.pane_root
             || row.unit != unit
             || row.launch != launch
         {

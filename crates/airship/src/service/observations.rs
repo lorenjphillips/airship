@@ -273,6 +273,42 @@ pub async fn hook(
         };
         projection.data["observation"] = json!({"activity":activity,"reason":"","session_id":session,"since":now(),"turn_active":activity=="working","transcript":projection.data["transcript"],"ctx_tokens":projection.data["ctx_tokens"],"last_message":projection.data["last_message"],"blocked":null,"draft":""});
     }
+    if event == "Notification" && projection.data["state"] == "waiting" {
+        let server = super::session_cmds::server(service, &unit).await?;
+        if let Some(pane) = unit.pane.clone()
+            && let Ok(frame) = server
+                .read()
+                .on_blocking_pool(move |server| server.capture(&pane, 120, false))
+                .await
+        {
+            if let Ok(mut observed) = serde_json::from_value::<airship_engine::runtimes::Observation>(
+                projection.data["observation"].clone(),
+            ) {
+                adapter.delivery_screen(&frame, &mut observed, now() as i64);
+                projection.data["observation"] =
+                    serde_json::to_value(observed).map_err(|e| error("internal", e.to_string()))?;
+            }
+        }
+    }
+    if event == "StopFailure" {
+        projection.data["notification_event"] =
+            serde_json::to_value(airship_engine::notifications::Event {
+                kind: "stop_failure".into(),
+                level: "normal".into(),
+                unit: Some(unit.name.clone()),
+                title: format!("{} failed to stop", unit.name),
+                body: payload["message"]
+                    .as_str()
+                    .or_else(|| payload["error"].as_str())
+                    .unwrap_or_default()
+                    .chars()
+                    .take(16384)
+                    .collect(),
+                key: format!("stopfail:{}:{}", unit.name, now()),
+                data: json!({"launch":unit.launch_id}),
+            })
+            .map_err(|e| error("internal", e.to_string()))?;
+    }
     caller
         .revalidate(
             &NativeProcessInspector,

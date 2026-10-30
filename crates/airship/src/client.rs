@@ -112,6 +112,25 @@ pub(crate) async fn request_envelope(
         &serde_json::to_value(&invocation).map_err(|e| error("internal", e.to_string()))?,
     )?;
     let secret_input = provider_input(&invocation, &mut io::stdin().lock())?;
+    let adoption = invocation.command == CommandId::Adopt;
+    let adoption_options = invocation.options.clone();
+    let adoption_wait = invocation
+        .arguments
+        .get("wait")
+        .and_then(|value| {
+            value
+                .as_u64()
+                .or_else(|| value.as_str().and_then(|value| value.parse().ok()))
+        })
+        .unwrap_or(0)
+        .min(14400);
+    let adoption_host = invocation
+        .arguments
+        .get("pane")
+        .and_then(Value::as_str)
+        .filter(|pane| pane.matches(':').count() >= 2)
+        .and_then(|pane| pane.split(':').next())
+        .map(String::from);
     let waited_decision = invocation.command == CommandId::DecisionsGet;
     let asked_as = invocation.command == CommandId::Ask
         && invocation
@@ -172,6 +191,16 @@ pub(crate) async fn request_envelope(
         let message = tokio::time::timeout(response_timeout, wire::receive(&mut stream)).await;
         match message {
             Ok(Ok(Message::Accepted { operation_id, .. })) => {
+                if adoption {
+                    return poll_adoption(
+                        home,
+                        &operation_id,
+                        adoption_options.clone(),
+                        adoption_host.clone(),
+                        adoption_wait,
+                    )
+                    .await;
+                }
                 eprintln!("operation: {}", operation_id.as_str());
                 accepted = Some(operation_id);
             }
@@ -211,6 +240,88 @@ pub(crate) async fn request_envelope(
                 return Err(failure);
             }
         }
+    }
+}
+
+async fn poll_adoption(
+    home: &Path,
+    operation: &airship_protocol::ipc::OperationId,
+    mut options: serde_json::Map<String, Value>,
+    host: Option<String>,
+    wait: u64,
+) -> Result<airship_protocol::public::Envelope, ErrorRecord> {
+    if let Some(host) = host {
+        options.insert("host".into(), json!(host));
+    }
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(wait.saturating_add(300));
+    loop {
+        let invocation = Invocation {
+            command: CommandId::OperationShow,
+            arguments: json!({"operation_id":operation.as_str()})
+                .as_object()
+                .cloned()
+                .ok_or_else(|| error("internal", "operation lookup unavailable"))?,
+            options: options.clone(),
+        };
+        let envelope = Box::pin(request_envelope(home, invocation)).await?;
+        if !envelope.ok {
+            return Err(envelope
+                .error
+                .unwrap_or_else(|| error("internal", "operation lookup failed")));
+        }
+        let saved = &envelope.data["operation"];
+        if saved["phase"] == "succeeded" {
+            let mut data = saved["result"].clone();
+            let codes = data
+                .as_object_mut()
+                .and_then(|object| object.remove("_warnings"))
+                .and_then(|value| value.as_array().cloned())
+                .unwrap_or_default();
+            let mut result =
+                airship_protocol::public::Envelope::success("adopt", &envelope.host, data);
+            for code in codes
+                .into_iter()
+                .filter_map(|code| code.as_str().map(String::from))
+            {
+                result.warnings.push(airship_protocol::public::Warning {code,message:"The source pane may be controlled by a restart wrapper".into(),hint:Some("Disable its previous supervisor restart before adoption and verify there is exactly one live conversation".into())});
+            }
+            return Ok(result);
+        }
+        if saved["phase"] == "failed" {
+            let mut failure = serde_json::from_value::<ErrorRecord>(saved["error"].clone())
+                .unwrap_or_else(|_| {
+                    error(
+                        "operation_outcome_unknown",
+                        "adoption failed; inspect its operation before retrying",
+                    )
+                });
+            failure.details = json!({"operation_id":operation.as_str(),"inspect":format!("airship operation show {}",operation.as_str())});
+            return Err(failure);
+        }
+        if std::env::args().any(|arg| arg == "--json") {
+            let line = EventLine {
+                schema: airship_protocol::SCHEMA.into(),
+                command: "adopt".into(),
+                host: envelope.host.clone(),
+                event: json!({"ts":service::now(),"type":"phase","phase":"waiting","host":envelope.host,"operation_id":operation.as_str()}),
+            };
+            let mut output = io::stdout().lock();
+            serde_json::to_writer(&mut output, &line)
+                .map_err(|e| error("internal", e.to_string()))?;
+            output
+                .write_all(b"\n")
+                .and_then(|_| output.flush())
+                .map_err(|e| error("internal", e.to_string()))?;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            let mut failure = error(
+                "operation_outcome_unknown",
+                "adoption is still running; inspect its operation",
+            );
+            failure.details = json!({"operation_id":operation.as_str()});
+            return Err(failure);
+        }
+        tokio::time::sleep(Duration::from_secs(10)).await;
     }
 }
 
