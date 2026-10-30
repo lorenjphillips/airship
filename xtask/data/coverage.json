@@ -29232,7 +29232,7 @@
     {
       "id": "followup:dynamic-discovery",
       "kind": "behavior",
-      "owner": "frameworks-tools",
+      "owner": "framework-tools",
       "wave": 2,
       "scenario": "FOLLOW-dynamic-discovery-case-01",
       "expected": "catalog dynamic choices (hosts, runtimes, roles, tiers, units, panes, decisions, moves, models) come from engine/framework loader, replacing the native implementation offline snapshot with bundled default roles.",
@@ -30816,6 +30816,23 @@
           "id": "STORAGE-disk-full-case-01",
           "action": "Run in-process storage fault scenario sqlite_full_rolls_back_all_rows against disposable SQLite state.",
           "expected": "SQLite full rolls back all decision, event and operation rows."
+        }
+      ]
+    },
+    {
+      "id": "followup:xtask-guard-env",
+      "kind": "behavior",
+      "owner": "contracts-harness",
+      "wave": 2,
+      "scenario": "FOLLOW-xtask-guard-env-case-01",
+      "expected": "Every xtask test-* and bench entry supplies AIRSHIP_TEST_NO_SERVICES=1 to its children without requiring caller configuration; missing-guard diagnostics identify the launcher.",
+      "status": "pending",
+      "evidence": [],
+      "scenarios": [
+        {
+          "id": "FOLLOW-xtask-guard-env-case-01",
+          "action": "Remove AIRSHIP_TEST_NO_SERVICES from the caller environment and run cargo xtask test-identity with closed stdin; repeat test-safety and verify launcher diagnostics for a missing guard.",
+          "expected": "Every xtask test-* and bench entry supplies AIRSHIP_TEST_NO_SERVICES=1 to its children without requiring caller configuration; missing-guard diagnostics identify the launcher."
         }
       ]
     }
