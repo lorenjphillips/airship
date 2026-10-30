@@ -42,6 +42,7 @@ pub struct Authorization {
 
 #[derive(Clone, Debug)]
 pub enum InspectionScope {
+    Unverified,
     Operator,
     External,
     Unit(String),
@@ -50,6 +51,7 @@ pub enum InspectionScope {
 impl Authorization {
     pub(crate) fn may_inspect(&self, principal: &str) -> bool {
         match &self.inspect {
+            InspectionScope::Unverified => false,
             InspectionScope::Operator => true,
             InspectionScope::External => principal.starts_with("external:"),
             InspectionScope::Unit(unit) => principal.starts_with(&format!("unit:{unit}:")),
@@ -80,4 +82,68 @@ pub(crate) fn hash(payload: &[u8]) -> String {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
+}
+
+impl Authorization {
+    pub fn for_caller(
+        caller: &crate::identity::VerifiedCaller,
+        operator: bool,
+        label: Option<&str>,
+    ) -> Result<Self> {
+        use crate::identity::Principal;
+        caller.require_verified().map_err(|_| Error::Refused)?;
+        let (principal_key, inspect, asker_key) = match caller.principal() {
+            Principal::Unit {
+                unit_id, launch_id, ..
+            } if !operator => (
+                format!("unit:{unit_id}:{launch_id}"),
+                InspectionScope::Unit(unit_id.clone()),
+                format!("unit:{unit_id}"),
+            ),
+            Principal::External {
+                origin_host,
+                process,
+            } => (
+                {
+                    let start = match process.start {
+                        crate::identity::NativeStartIdentity::LinuxTicks(ticks) => {
+                            format!("ticks:{ticks}")
+                        }
+                        crate::identity::NativeStartIdentity::MacOs {
+                            seconds,
+                            microseconds,
+                        } => format!("time:{seconds}:{microseconds}"),
+                    };
+                    format!(
+                        "external:{origin_host}:{}:{}:{start}",
+                        process.boot_id, process.pid
+                    )
+                },
+                if operator {
+                    InspectionScope::Operator
+                } else {
+                    InspectionScope::External
+                },
+                format!("label:{}", label.unwrap_or("external")),
+            ),
+            _ => return Err(Error::Refused),
+        };
+        Ok(Self {
+            principal_key,
+            asker_key,
+            policy_revision: 0,
+            inspect,
+        })
+    }
+}
+
+impl Authorization {
+    pub fn public_view(caller: &crate::identity::VerifiedCaller) -> Self {
+        Self::for_caller(caller, false, None).unwrap_or_else(|_| Self {
+            principal_key: "unverified".into(),
+            asker_key: String::new(),
+            policy_revision: 0,
+            inspect: InspectionScope::Unverified,
+        })
+    }
 }

@@ -1,0 +1,808 @@
+use crate::async_util::{
+    Either::{Left, Right},
+    race,
+};
+use crate::wire;
+use airship_engine::{
+    config::Config,
+    decisions::{Asker, CreateDecision, Decision, DecisionInput, DecisionLimits},
+    events::{Cursor as EngineCursor, Frame},
+    host::process::{NativeProcessInspector, ProcessInspector},
+    identity::{self, ManagedRoot, ManagedRoots, PeerCredentials, Principal, VerifiedCaller},
+    operations::{Authorization, Operation, RequestKey},
+    paths::Paths,
+    storage::{self, Clock, DbReply, DbRequest, OperationState, Status, SystemClock, Writer},
+};
+use airship_protocol::{
+    CommandId, catalog,
+    ipc::{Cursor, Invocation, Message, OperationId},
+    public::{Caller, CallerMay, Envelope, ErrorRecord, Whoami},
+};
+use serde_json::{Value, json};
+use std::{
+    io,
+    os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt},
+    path::Path,
+    sync::Arc,
+    time::Duration,
+};
+use tokio::{
+    net::{UnixListener, UnixStream},
+    sync::{Semaphore, watch},
+    task::JoinSet,
+};
+
+pub fn error(code: &str, message: impl Into<String>) -> ErrorRecord {
+    let message = message.into();
+    ErrorRecord::registered(code, &message).unwrap_or_else(|| ErrorRecord::usage(message))
+}
+
+pub fn storage_error(failure: storage::Error) -> ErrorRecord {
+    let code = match &failure {
+        storage::Error::NotFound => "operation_not_found",
+        storage::Error::Refused => "operator_only",
+        storage::Error::StoreBusy => "store_busy",
+        storage::Error::IdempotencyConflict(_) => "idempotency_conflict",
+        storage::Error::AnswerForgery => "answer_forgery",
+        storage::Error::AskCap => "ask_cap",
+        storage::Error::AskCapHost => "ask_cap_host",
+        storage::Error::FieldTooLong(_) => "field_too_long",
+        storage::Error::InvalidRequest(_) => "invalid_value",
+        storage::Error::Paths(airship_engine::paths::Error::OwnerBusy) => "store_busy",
+        _ => "internal",
+    };
+    let mut record = error(code, failure.to_string());
+    if let storage::Error::IdempotencyConflict(reason) = failure {
+        record.details = json!({"reason": reason});
+    }
+    record
+}
+
+fn cursor(value: EngineCursor) -> Cursor {
+    Cursor {
+        generation: value.generation,
+        seq: value.seq,
+    }
+}
+
+fn scope<'a>(host: &'a str, uid: u32, roots: &'a [ManagedRoot]) -> ManagedRoots<'a> {
+    ManagedRoots {
+        origin_host: host,
+        owner_uid: uid,
+        roots,
+    }
+}
+
+struct Service {
+    writer: Writer,
+    host: String,
+    uid: u32,
+    roots: Vec<ManagedRoot>,
+    generation: String,
+    stop: watch::Sender<bool>,
+    ingress: Arc<Semaphore>,
+}
+
+pub async fn run(home: &Path, config: &Config) -> Result<Value, ErrorRecord> {
+    let own = NativeProcessInspector
+        .inspect(std::process::id())
+        .map_err(|e| error("caller_unverified", e.to_string()))?;
+    let paths =
+        Paths::resolve(home, own.identity.uid).map_err(|e| error("internal", e.to_string()))?;
+    let writer = Writer::open(
+        paths.clone(),
+        config.host.clone(),
+        Arc::new(SystemClock),
+        DecisionLimits::default(),
+    )
+    .map_err(storage_error)?;
+    let roots = match writer
+        .submit(DbRequest::LoadLaunchRoots)
+        .await
+        .map_err(storage_error)?
+    {
+        DbReply::LaunchRoots(roots) => roots
+            .iter()
+            .map(|root| root.managed())
+            .collect::<storage::Result<Vec<_>>>()
+            .map_err(storage_error)?,
+        _ => return Err(error("internal", "unexpected startup result")),
+    };
+    let caller = identity::verify_local(
+        PeerCredentials {
+            uid: own.identity.uid,
+            gid: own.gid,
+            pid: Some(own.identity.pid),
+        },
+        &NativeProcessInspector,
+        &scope(&config.host, own.identity.uid, &roots),
+    )
+    .map_err(|e| error(e.code(), e.to_string()))?;
+    external(&caller)?;
+    let generation = match writer
+        .submit(DbRequest::ReadStatus)
+        .await
+        .map_err(storage_error)?
+    {
+        DbReply::Status(status) => status.cursor.generation,
+        _ => return Err(error("internal", "unexpected startup status")),
+    };
+    writer
+        .submit(DbRequest::Maintain)
+        .await
+        .map_err(storage_error)?;
+    let socket = paths.home().join("run/service.sock");
+    match std::fs::symlink_metadata(&socket) {
+        Ok(metadata) if metadata.file_type().is_socket() && metadata.uid() == own.identity.uid => {
+            std::fs::remove_file(&socket).map_err(|e| error("internal", e.to_string()))?
+        }
+        Ok(_) => {
+            return Err(error(
+                "internal",
+                "service socket path is not an owned socket",
+            ));
+        }
+        Err(failure) if failure.kind() == io::ErrorKind::NotFound => {}
+        Err(failure) => return Err(error("internal", failure.to_string())),
+    }
+    let listener = UnixListener::bind(&socket).map_err(|e| error("internal", e.to_string()))?;
+    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))
+        .map_err(|e| error("internal", e.to_string()))?;
+    let socket_identity =
+        std::fs::symlink_metadata(&socket).map_err(|e| error("internal", e.to_string()))?;
+    let (stop, mut shutdown) = watch::channel(false);
+    let service = Arc::new(Service {
+        writer,
+        host: config.host.clone(),
+        uid: own.identity.uid,
+        roots,
+        generation: generation.clone(),
+        ingress: Arc::new(Semaphore::new(8 * 1024 * 1024)),
+        stop,
+    });
+    let admission = Arc::new(Semaphore::new(32));
+    let mut tasks = JoinSet::new();
+    let mut signal = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        .map_err(|e| error("internal", e.to_string()))?;
+    let stopped_by = loop {
+        let completed = async {
+            if tasks.is_empty() {
+                std::future::pending::<()>().await;
+            }
+            tasks.join_next().await
+        };
+        match race(
+            signal.recv(),
+            race(shutdown.changed(), race(completed, listener.accept())),
+        )
+        .await
+        {
+            Left(_) => break "signal",
+            Right(Left(_)) => break "stop",
+            Right(Right(Left(_))) => {}
+            Right(Right(Right(accepted))) => {
+                let (stream, _) = accepted.map_err(|e| error("internal", e.to_string()))?;
+                if let Ok(permit) = admission.clone().try_acquire_owned() {
+                    let service = service.clone();
+                    tasks.spawn(async move {
+                        let _permit = permit;
+                        let _ = connection(stream, service).await;
+                    });
+                }
+            }
+        }
+    };
+    drop(listener);
+    service.stop.send_replace(true);
+    let drained = tokio::time::timeout(Duration::from_secs(10), async {
+        while tasks.join_next().await.is_some() {}
+    })
+    .await;
+    if drained.is_err() {
+        tasks.abort_all();
+        while tasks.join_next().await.is_some() {}
+    }
+    service
+        .writer
+        .submit(DbRequest::Maintain)
+        .await
+        .map_err(storage_error)?;
+    if let Ok(metadata) = std::fs::symlink_metadata(&socket)
+        && (metadata.dev(), metadata.ino()) == (socket_identity.dev(), socket_identity.ino())
+    {
+        std::fs::remove_file(&socket).map_err(|e| error("internal", e.to_string()))?;
+    }
+    drop(service);
+    Ok(json!({"stopped_by": stopped_by, "generation": generation, "pending_operations": 0}))
+}
+
+fn external(caller: &VerifiedCaller) -> Result<(), ErrorRecord> {
+    caller
+        .require_verified()
+        .map_err(|e| error(e.code(), e.to_string()))?;
+    if !matches!(caller.principal(), Principal::External { .. }) {
+        return Err(error(
+            "operator_only",
+            "command requires verified external authority",
+        ));
+    }
+    Ok(())
+}
+
+async fn connection(mut stream: UnixStream, service: Arc<Service>) -> io::Result<()> {
+    let peer = PeerCredentials::from_stream(&stream)?;
+    let managed = scope(&service.host, service.uid, &service.roots);
+    let mut caller = identity::verify_local(peer, &NativeProcessInspector, &managed)
+        .map_err(io::Error::other)?;
+    let hello = tokio::time::timeout(
+        Duration::from_secs(2),
+        wire::receive_charged(&mut stream, service.ingress.clone()),
+    )
+    .await
+    .map_err(io::Error::other)??;
+    if !matches!(hello.0, Message::Hello { .. }) {
+        return Err(io::Error::other("expected hello"));
+    }
+    drop(hello);
+    wire::send(
+        &mut stream,
+        Message::Hello {
+            supported_minor: vec![0],
+            host_id: service.host.clone(),
+            generation: service.generation.clone(),
+            capabilities: vec!["status".into(), "operations".into()],
+            limits: json!({"frame_bytes": 1048576, "schema_version": 2}),
+        },
+    )
+    .await?;
+    let mut shutdown = service.stop.subscribe();
+    let (message, _charge) = match race(
+        tokio::time::timeout(
+            Duration::from_secs(30),
+            wire::receive_charged(&mut stream, service.ingress.clone()),
+        ),
+        shutdown.changed(),
+    )
+    .await
+    {
+        Left(message) => message.map_err(io::Error::other)??,
+        Right(_) => return Ok(()),
+    };
+    match message {
+        Message::Request {
+            id,
+            generation,
+            request_key,
+            timeout_ms,
+            invocation,
+        } => {
+            let command = invocation.command.wire();
+            let result = if timeout_ms == 0 || timeout_ms > 30000 {
+                Err(error("invalid_value", "request timeout outside bounds"))
+            } else if generation != service.generation {
+                let mut failure = error("idempotency_conflict", "database generation changed");
+                failure.details = json!({"reason": "generation"});
+                Err(failure)
+            } else {
+                dispatch(&service, &mut caller, &invocation, request_key).await
+            };
+            let (envelope, operation_id) = match result {
+                Ok((data, receipt)) => {
+                    if let Some((operation, committed)) = &receipt {
+                        wire::send(
+                            &mut stream,
+                            Message::Accepted {
+                                id: id.clone(),
+                                operation_id: operation.clone(),
+                                cursor: committed.clone(),
+                            },
+                        )
+                        .await?;
+                    }
+                    (
+                        Envelope::success(command, &service.host, data),
+                        receipt.map(|(operation, _)| operation),
+                    )
+                }
+                Err(failure) => (Envelope::failure(command, &service.host, failure), None),
+            };
+            wire::send(
+                &mut stream,
+                Message::Reply {
+                    id,
+                    exit: envelope.exit_code(),
+                    envelope,
+                    operation_id,
+                },
+            )
+            .await?;
+        }
+        Message::Subscribe {
+            id,
+            view,
+            cursor: requested,
+        } => {
+            if view != json!({"command": "status"}) {
+                return Err(io::Error::other("unknown subscription view"));
+            }
+            if caller.verified() {
+                caller
+                    .revalidate(&NativeProcessInspector, &managed)
+                    .map_err(io::Error::other)?;
+            }
+            let authorization = read_authorization(&caller);
+            let reply = service
+                .writer
+                .submit(DbRequest::SnapshotAndSubscribe {
+                    authorization,
+                    cursor: requested.map(|c| EngineCursor {
+                        generation: c.generation,
+                        seq: c.seq,
+                    }),
+                })
+                .await
+                .map_err(io::Error::other)?;
+            let DbReply::Subscription(mut subscription) = reply else {
+                return Err(io::Error::other("unexpected subscription result"));
+            };
+            let (mut reader, mut stream) = stream.into_split();
+            let (incoming_tx, mut incoming) = tokio::sync::mpsc::channel(1);
+            let mut readers = JoinSet::new();
+            let ingress = service.ingress.clone();
+            readers.spawn(async move {
+                loop {
+                    let message = wire::receive_charged(&mut reader, ingress.clone()).await;
+                    let closed = message.is_err();
+                    if incoming_tx.send(message).await.is_err() || closed {
+                        break;
+                    }
+                }
+            });
+            let mut index = 0;
+            loop {
+                let frame = match race(
+                    shutdown.changed(),
+                    race(subscription.next(), incoming.recv()),
+                )
+                .await
+                {
+                    Left(_) => return Ok(()),
+                    Right(Left(frame)) => frame,
+                    Right(Right(message)) => {
+                        match message
+                            .ok_or_else(|| io::Error::other("subscription input closed"))??
+                            .0
+                        {
+                            Message::Subscribe { view, .. }
+                                if view == json!({"command": "status", "refresh": true}) =>
+                            {
+                                let status = service
+                                    .status()
+                                    .await
+                                    .map_err(|e| io::Error::other(e.message))?;
+                                wire::send(
+                                    &mut stream,
+                                    Message::Event {
+                                        id: id.clone(),
+                                        cursor: cursor(status.cursor.clone()),
+                                        entity_kind: "host".into(),
+                                        entity_id: service.host.clone(),
+                                        revision: status.cursor.seq,
+                                        event_type: "refresh".into(),
+                                        data: host_status(&status, false),
+                                    },
+                                )
+                                .await?;
+                                continue;
+                            }
+                            _ => return Err(io::Error::other("invalid subscription input")),
+                        }
+                    }
+                };
+                let Some(frame) = frame else {
+                    return Ok(());
+                };
+                let message = match frame {
+                    Frame::SnapshotBegin(watermark) => Message::SnapshotBegin {
+                        id: id.clone(),
+                        generation: watermark.generation.clone(),
+                        watermark: cursor(watermark),
+                    },
+                    Frame::SnapshotChunk(decisions) => {
+                        let message = Message::SnapshotChunk {
+                            id: id.clone(),
+                            chunk_index: index,
+                            data: json!(decisions.iter().map(public_decision).collect::<Vec<_>>()),
+                        };
+                        index += 1;
+                        message
+                    }
+                    Frame::SnapshotEnd(watermark) => Message::SnapshotEnd {
+                        id: id.clone(),
+                        watermark: cursor(watermark),
+                    },
+                    Frame::CaughtUp(c) | Frame::Checkpoint(c) => Message::CaughtUp {
+                        id: id.clone(),
+                        cursor: cursor(c),
+                    },
+                    Frame::Event(event) => {
+                        let status = service
+                            .status()
+                            .await
+                            .map_err(|e| io::Error::other(e.message))?;
+                        Message::Event {
+                            id: id.clone(),
+                            cursor: cursor(event.cursor.clone()),
+                            entity_kind: "decision".into(),
+                            entity_id: event.entity_id.clone(),
+                            revision: event.revision,
+                            event_type: event.kind.clone(),
+                            data: host_status(&status, false),
+                        }
+                    }
+                    Frame::ResyncRequired => Message::ResyncRequired {
+                        id: id.clone(),
+                        reason: "subscription bounds exceeded".into(),
+                        earliest_cursor: Cursor {
+                            generation: service.generation.clone(),
+                            seq: 0,
+                        },
+                    },
+                };
+                let resync = matches!(message, Message::ResyncRequired { .. });
+                wire::send(&mut stream, message).await?;
+                if resync {
+                    return Ok(());
+                }
+            }
+        }
+        _ => return Err(io::Error::other("expected request or subscription")),
+    }
+    Ok(())
+}
+
+impl Service {
+    async fn status(&self) -> Result<Status, ErrorRecord> {
+        match self
+            .writer
+            .submit(DbRequest::ReadStatus)
+            .await
+            .map_err(storage_error)?
+        {
+            DbReply::Status(status) => Ok(status),
+            _ => Err(error("internal", "unexpected status reply")),
+        }
+    }
+}
+
+fn flag(invocation: &Invocation, name: &str) -> bool {
+    invocation
+        .arguments
+        .get(name)
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+fn text<'a>(invocation: &'a Invocation, name: &str) -> &'a str {
+    invocation
+        .arguments
+        .get(name)
+        .and_then(Value::as_str)
+        .unwrap_or("")
+}
+
+fn read_authorization(caller: &VerifiedCaller) -> Authorization {
+    Authorization::public_view(caller)
+}
+
+type DispatchResult = Result<(Value, Option<(OperationId, Cursor)>), ErrorRecord>;
+
+async fn dispatch(
+    service: &Service,
+    caller: &mut VerifiedCaller,
+    invocation: &Invocation,
+    key: Option<airship_protocol::ipc::RequestKey>,
+) -> DispatchResult {
+    let invocation = &crate::cli::validate_invocation(invocation)?;
+    if invocation
+        .options
+        .get("host")
+        .and_then(Value::as_str)
+        .is_some_and(|host| host != service.host)
+    {
+        return Err(error(
+            "host_not_found",
+            "requested host is not this service",
+        ));
+    }
+    let spec = catalog::COMMANDS
+        .iter()
+        .find(|spec| spec.id == invocation.command)
+        .ok_or_else(|| error("bad_args", "unknown command"))?;
+    let operator = flag(invocation, "operator");
+    let requires_operator = spec.operator_only
+        || operator
+        || spec.args.iter().any(|arg| {
+            (arg.operator_only
+                && invocation
+                    .arguments
+                    .get(arg.name)
+                    .is_some_and(|v| v != &Value::Bool(false)))
+                || arg
+                    .operator_only_values
+                    .contains(&text(invocation, arg.name))
+        });
+    if requires_operator {
+        external(caller)?;
+    }
+    if spec.operator_flag && !operator {
+        return Err(error("operator_only", "--operator is required"));
+    }
+    let mutation = matches!(
+        invocation.command,
+        CommandId::Ask | CommandId::ServiceStop | CommandId::Answer
+    );
+    if mutation {
+        caller
+            .admit_privileged_mutation(
+                &NativeProcessInspector,
+                &scope(&service.host, service.uid, &service.roots),
+            )
+            .map_err(|e| error(e.code(), e.to_string()))?;
+    }
+    let result = match invocation.command {
+        CommandId::Status => {
+            let status = service.status().await?;
+            json!({"hosts": [host_status(&status, flag(invocation, "brief"))]})
+        }
+        CommandId::Whoami => public_whoami(caller, &service.host)?,
+        CommandId::Ask => {
+            if caller.restrictions().oneshot
+                || caller.restrictions().read_only
+                || caller
+                    .restrictions()
+                    .capabilities
+                    .as_ref()
+                    .is_some_and(|caps| !caps.contains("ask"))
+            {
+                return Err(error("operator_only", "caller may not ask"));
+            }
+            let label = text(invocation, "as_");
+            if matches!(caller.principal(), Principal::External { .. }) && label.is_empty() {
+                return Err(error("as_required", "external ask requires --as"));
+            }
+            let asker = match caller.principal() {
+                Principal::External { origin_host, .. } => Asker::External {
+                    label: label.into(),
+                    caller_host: origin_host.clone(),
+                    via_unit: None,
+                },
+                Principal::Unit { unit_id, .. } if label.is_empty() => Asker::Unit {
+                    unit: unit_id.clone(),
+                },
+                _ => {
+                    return Err(error(
+                        "operator_only",
+                        "--as requires verified external caller",
+                    ));
+                }
+            };
+            let authorization =
+                Authorization::for_caller(caller, false, Some(label)).map_err(storage_error)?;
+            let key = key.ok_or_else(|| error("invalid_value", "mutation requires request key"))?;
+            let input = DecisionInput {
+                asker,
+                question: text(invocation, "question").into(),
+                recommendation: text(invocation, "rec").into(),
+                context: text(invocation, "context").into(),
+                options: invocation
+                    .arguments
+                    .get("option")
+                    .and_then(Value::as_array)
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+            };
+            if invocation.options.get("dry_run") == Some(&Value::Bool(true)) {
+                return Err(error("not_implemented", "ask dry-run is not implemented"));
+            }
+            let reply = service
+                .writer
+                .submit(DbRequest::CreateDecision(CreateDecision {
+                    authorization,
+                    generation: service.generation.clone(),
+                    key: RequestKey {
+                        random: key.random,
+                        issued_at: key.issued_at,
+                    },
+                    expected_policy_revision: 0,
+                    input,
+                }))
+                .await
+                .map_err(storage_error)?;
+            let DbReply::Committed(receipt) = reply else {
+                return Err(error("internal", "unexpected decision reply"));
+            };
+            let operation = OperationId::try_from(receipt.operation_id.clone())
+                .map_err(|e| error("internal", e.to_string()))?;
+            return Ok((
+                json!({"decision": public_decision(&receipt.result)}),
+                Some((operation, cursor(receipt.cursor))),
+            ));
+        }
+        CommandId::ServiceStop => {
+            service.stop.send_replace(true);
+            json!({"stopped": true, "units_preserved": true})
+        }
+        CommandId::OperationShow => {
+            let authorization =
+                Authorization::for_caller(caller, operator, None).map_err(storage_error)?;
+            let reply = service
+                .writer
+                .submit(DbRequest::LookupOperation {
+                    authorization,
+                    operation_id: text(invocation, "operation_id").into(),
+                })
+                .await
+                .map_err(storage_error)?;
+            let DbReply::Operation(operation) = reply else {
+                return Err(error("internal", "unexpected operation reply"));
+            };
+            json!({"operation": public_operation(operation)?})
+        }
+        CommandId::OperationLs => {
+            let authorization =
+                Authorization::for_caller(caller, operator, None).map_err(storage_error)?;
+            let state = match text(invocation, "state") {
+                "all" => OperationState::All,
+                "running" => OperationState::Running,
+                _ => OperationState::Unknown,
+            };
+            let unit = text(invocation, "unit");
+            let reply = service
+                .writer
+                .submit(DbRequest::ListOperations {
+                    authorization,
+                    state,
+                    unit: (!unit.is_empty()).then(|| unit.into()),
+                })
+                .await
+                .map_err(storage_error)?;
+            let DbReply::Operations(operations) = reply else {
+                return Err(error("internal", "unexpected operation list reply"));
+            };
+            json!({"operations": operations.into_iter().map(public_operation).collect::<Result<Vec<_>, _>>()?, "state": text(invocation, "state")})
+        }
+        _ => return Err(ErrorRecord::not_implemented(invocation.command.wire())),
+    };
+    Ok((result, None))
+}
+
+pub fn public_decision(decision: &Decision) -> Value {
+    json!({"id": decision.id, "host": decision.host, "asker": decision.input.asker, "question": decision.input.question, "recommendation": decision.input.recommendation, "options": decision.input.options, "context": decision.input.context, "status": decision.status, "created_at": decision.created_at, "updated_at": decision.updated_at, "answer": decision.answer, "answered_at": decision.answered_at, "answered_by": decision.answered_by, "delivery": decision.delivery, "delivered": decision.delivered, "delivered_at": decision.delivered_at, "delivered_via": decision.delivered_via})
+}
+
+fn public_operation(operation: Operation) -> Result<Value, ErrorRecord> {
+    let result = operation
+        .result
+        .map(|value| serde_json::from_str::<storage::CommitReceipt>(&value))
+        .transpose()
+        .map_err(|failure| error("internal", failure.to_string()))?
+        .map(|receipt| json!({"decision": public_decision(&receipt.result)}));
+    Ok(
+        json!({"id": operation.id, "command": "ask", "phase": operation.phase, "outcome": operation.outcome, "result": result, "created_at": operation.created_at, "updated_at": operation.updated_at}),
+    )
+}
+
+pub fn empty_host(host: &str, decisions: Vec<Value>, brief: bool) -> Value {
+    let mut data = json!({"id": host, "reachable": true, "capacity": {"slots": 0, "used": 0, "available": 0}, "metrics": {}});
+    if !brief {
+        data["units"] = json!([]);
+        data["decisions"] = json!(decisions);
+    }
+    data
+}
+
+fn host_status(status: &Status, brief: bool) -> Value {
+    empty_host(
+        &status.host_identity,
+        status.decisions.iter().map(public_decision).collect(),
+        brief,
+    )
+}
+
+pub fn now() -> u64 {
+    SystemClock.now()
+}
+
+fn public_whoami(caller: &VerifiedCaller, host: &str) -> Result<Value, ErrorRecord> {
+    let external = matches!(caller.principal(), Principal::External { .. });
+    let verified = caller.verified();
+    let unit = match caller.principal() {
+        Principal::Unit { unit_id, .. } => Some(unit_id.clone()),
+        _ => None,
+    };
+    let may_ask = verified
+        && !caller.restrictions().oneshot
+        && caller
+            .restrictions()
+            .capabilities
+            .as_ref()
+            .is_none_or(|caps| caps.contains("ask"));
+    serde_json::to_value(Whoami {
+        caller: Caller {
+            kind: if unit.is_some() { "unit" } else { "external" }.into(),
+            verified,
+            host: host.into(),
+            unit,
+            source: if verified { "ancestry" } else { "none" }.into(),
+            client: "cli".into(),
+        },
+        may: CallerMay {
+            ask: may_ask,
+            ask_as: external,
+            answer: external,
+            start: external,
+            send: verified && !caller.restrictions().read_only,
+            move_unit: external,
+            change_permissions: external,
+        },
+    })
+    .map_err(|e| error("internal", e.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unverified_public_identity_has_no_mutation_or_inspection_rights()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let caller = identity::verify_local(
+            PeerCredentials {
+                uid: 42,
+                gid: 42,
+                pid: None,
+            },
+            &NativeProcessInspector,
+            &scope("host-test", 42, &[]),
+        )?;
+        let public =
+            public_whoami(&caller, "host-test").map_err(|error| io::Error::other(error.message))?;
+        assert_eq!(public["caller"]["kind"], "external");
+        assert_eq!(public["caller"]["verified"], false);
+        assert!(
+            public["may"]
+                .as_object()
+                .is_some_and(|rights| rights.values().all(|right| right == false))
+        );
+        assert_eq!(
+            external(&caller).err().map(|error| error.code),
+            Some("caller_unverified".into())
+        );
+        assert!(Authorization::for_caller(&caller, false, None).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn wire_validation_normalizes_defaults_and_refuses_authority_options()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut invocation = Invocation {
+            command: CommandId::OperationLs,
+            arguments: Default::default(),
+            options: Default::default(),
+        };
+        let normalized = crate::cli::validate_invocation(&invocation)
+            .map_err(|error| io::Error::other(error.message))?;
+        assert_eq!(normalized.arguments.get("state"), Some(&json!("unknown")));
+        invocation
+            .options
+            .insert("caller".into(), json!({"kind":"external"}));
+        assert!(crate::cli::validate_invocation(&invocation).is_err());
+        Ok(())
+    }
+}

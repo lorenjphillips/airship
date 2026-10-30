@@ -23,6 +23,9 @@ fn main() -> std::process::ExitCode {
             );
         }
     }
+    if outcome.ok && outcome.command == "status" && args.iter().any(|arg| arg == "--watch") {
+        return std::process::ExitCode::SUCCESS;
+    }
     let raw = outcome.ok && outcome.command == "schema" && args.iter().any(|arg| arg == "--raw");
     let output = airship::cli::render(&outcome, json, raw);
     let result = if json || outcome.ok {

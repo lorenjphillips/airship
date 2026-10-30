@@ -42,6 +42,18 @@ fn run(args: &[String]) -> std::io::Result<()> {
         Some("contract") => Err(std::io::Error::other(
             "contract is macOS-only for now; Linux contract checks are pending",
         )),
+        #[cfg(target_os = "macos")]
+        Some("test-service") if args.len() == 1 => xtask::scenarios::service::run_suite(),
+        #[cfg(not(target_os = "macos"))]
+        Some("test-service") => Err(std::io::Error::other(
+            "PENDING: Linux service scenarios require coordinator-owned target dependencies and a full Cargo container build",
+        )),
+        #[cfg(target_os = "macos")]
+        Some("service-scenario") => xtask::scenarios::service::scenario(&args[1..]),
+        #[cfg(target_os = "macos")]
+        Some("service-lost") => xtask::scenarios::service::lost(&args[1..]),
+        #[cfg(target_os = "macos")]
+        Some("service-managed") => xtask::scenarios::service::managed(&args[1..]),
         Some("test-safety") if args.len() == 1 => xtask::safety::run_suite(),
         Some("test-identity") if args.len() == 1 => xtask::identity::run_suite(),
         Some("identity-parent") if args.len() == 2 => xtask::identity::parent(&args[1]),

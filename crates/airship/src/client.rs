@@ -1,0 +1,307 @@
+use crate::{
+    async_util::{
+        Either::{Left, Right},
+        race,
+    },
+    service::{self, error},
+    wire,
+};
+use airship_engine::operations::RequestKey;
+use airship_protocol::{
+    CommandId,
+    ipc::{Invocation, Message},
+    public::{ErrorRecord, EventLine},
+};
+use serde_json::{Value, json};
+use std::{
+    io::{self, Read, Write},
+    path::Path,
+    time::Duration,
+};
+use tokio::net::UnixStream;
+
+pub fn runtime() -> Result<tokio::runtime::Runtime, ErrorRecord> {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .max_blocking_threads(4)
+        .enable_all()
+        .build()
+        .map_err(|e| error("internal", e.to_string()))
+}
+
+fn unavailable() -> ErrorRecord {
+    let mut failure = error("service_unavailable", "host service is unavailable");
+    failure.hint = Some("start airship service run in the foreground".into());
+    failure
+}
+
+async fn connect(home: &Path) -> Result<(UnixStream, String, String), ErrorRecord> {
+    let mut stream = tokio::time::timeout(
+        Duration::from_secs(2),
+        UnixStream::connect(home.join("run/service.sock")),
+    )
+    .await
+    .map_err(|_| unavailable())?
+    .map_err(|_| unavailable())?;
+    wire::send(
+        &mut stream,
+        Message::Hello {
+            supported_minor: vec![0],
+            host_id: String::new(),
+            generation: String::new(),
+            capabilities: Vec::new(),
+            limits: json!({}),
+        },
+    )
+    .await
+    .map_err(|_| unavailable())?;
+    let hello = tokio::time::timeout(Duration::from_secs(2), wire::receive(&mut stream))
+        .await
+        .map_err(|_| unavailable())?
+        .map_err(|_| unavailable())?;
+    match hello {
+        Message::Hello {
+            generation,
+            host_id,
+            ..
+        } => Ok((stream, generation, host_id)),
+        _ => Err(unavailable()),
+    }
+}
+
+pub async fn status(home: &Path, host: &str) -> Result<Value, ErrorRecord> {
+    let owner = match std::fs::File::open(home.join("run/owner.lock")) {
+        Ok(file) => file,
+        Err(failure) if failure.kind() == io::ErrorKind::NotFound => {
+            return Ok(json!({"running": false, "host": host}));
+        }
+        Err(failure) => return Err(error("internal", failure.to_string())),
+    };
+    match owner.try_lock() {
+        Ok(()) => return Ok(json!({"running": false, "host": host})),
+        Err(std::fs::TryLockError::WouldBlock) => {}
+        Err(failure) => return Err(error("internal", failure.to_string())),
+    }
+    match connect(home).await {
+        Ok((_, generation, host)) => Ok(
+            json!({"running": true, "host": host, "generation": generation, "socket": home.join("run/service.sock"), "schema_version": 2}),
+        ),
+        Err(_) => Ok(json!({"running": false, "host": host})),
+    }
+}
+
+pub async fn request(home: &Path, invocation: Invocation) -> Result<Value, ErrorRecord> {
+    let (mut stream, generation, _) = connect(home).await?;
+    let key = RequestKey::generate(service::now()).map_err(service::storage_error)?;
+    wire::send(
+        &mut stream,
+        Message::Request {
+            id: key.random.clone(),
+            generation,
+            request_key: Some(airship_protocol::ipc::RequestKey {
+                random: key.random.clone(),
+                issued_at: key.issued_at,
+            }),
+            timeout_ms: 30000,
+            invocation,
+        },
+    )
+    .await
+    .map_err(|_| unavailable())?;
+    let mut accepted = None;
+    loop {
+        let message =
+            tokio::time::timeout(Duration::from_secs(30), wire::receive(&mut stream)).await;
+        match message {
+            Ok(Ok(Message::Accepted { operation_id, .. })) => {
+                eprintln!("operation: {}", operation_id.as_str());
+                accepted = Some(operation_id);
+            }
+            Ok(Ok(Message::Reply { envelope, .. })) => {
+                return if envelope.ok {
+                    Ok(envelope.data)
+                } else {
+                    Err(envelope
+                        .error
+                        .unwrap_or_else(|| error("internal", "service returned no error")))
+                };
+            }
+            _ => {
+                let mut failure = error(
+                    "operation_outcome_unknown",
+                    "connection ended before a result was received",
+                );
+                failure.details = json!({"request_key": {"random": key.random, "issued_at": key.issued_at}, "operation_id": accepted.as_ref().map(|id| id.as_str()), "inspect": accepted.as_ref().map_or_else(|| "airship operation ls".into(), |id| format!("airship operation show {}", id.as_str()))});
+                return Err(failure);
+            }
+        }
+    }
+}
+
+fn emit(host: &str, kind: &str, data: Option<&Value>) -> io::Result<()> {
+    let mut event = json!({"type": kind, "host": host, "ts": service::now()});
+    if let Some(data) = data {
+        event["data"] = data.clone();
+    }
+    let line = EventLine {
+        schema: airship_protocol::SCHEMA.into(),
+        command: "status".into(),
+        host: host.into(),
+        event,
+    };
+    let mut output = io::stdout().lock();
+    serde_json::to_writer(&mut output, &line).map_err(io::Error::other)?;
+    output.write_all(b"\n")?;
+    output.flush()
+}
+
+pub async fn watch(home: &Path, interval: Duration) -> Result<(), ErrorRecord> {
+    let (mut stream, _, host) = connect(home).await?;
+    wire::send(
+        &mut stream,
+        Message::Subscribe {
+            id: "status".into(),
+            view: json!({"command":"status"}),
+            cursor: None,
+        },
+    )
+    .await
+    .map_err(|_| unavailable())?;
+    let (mut reader, mut stream) = stream.into_split();
+    let (tx, mut messages) = tokio::sync::mpsc::channel(8);
+    let mut readers = tokio::task::JoinSet::new();
+    readers.spawn(async move {
+        loop {
+            let message = wire::receive(&mut reader).await;
+            let closed = message.is_err();
+            if tx.send(message).await.is_err() || closed {
+                break;
+            }
+        }
+    });
+    let (refresh_tx, mut refresh) = tokio::sync::mpsc::channel(1);
+    std::thread::Builder::new()
+        .name("watch-input".into())
+        .spawn(move || {
+            let mut line = Vec::new();
+            for byte in io::stdin().lock().bytes() {
+                let Ok(byte) = byte else {
+                    break;
+                };
+                if byte == b'\n' {
+                    if line == b"refresh" {
+                        let _ = refresh_tx.try_send(());
+                    }
+                    line.clear();
+                } else if line.len() < 64 {
+                    line.push(byte);
+                }
+            }
+        })
+        .map_err(|e| error("internal", e.to_string()))?;
+    let mut refresh_open = true;
+    let mut heartbeat = tokio::time::interval(interval.max(Duration::from_secs(2)));
+    heartbeat.tick().await;
+    let mut decisions = Vec::new();
+    let mut last = Value::Null;
+    loop {
+        let refreshed = async {
+            if !refresh_open {
+                std::future::pending::<()>().await;
+            }
+            refresh.recv().await
+        };
+        match race(messages.recv(), race(refreshed, heartbeat.tick())).await {
+            Left(message) => {
+                let message = message
+                    .ok_or_else(unavailable)?
+                    .map_err(|_| unavailable())?;
+                let data = match message {
+                    Message::SnapshotBegin { .. } => {
+                        decisions.clear();
+                        continue;
+                    }
+                    Message::SnapshotChunk {
+                        data: Value::Array(chunk),
+                        ..
+                    } => {
+                        decisions.extend(chunk);
+                        continue;
+                    }
+                    Message::SnapshotEnd { .. } => {
+                        service::empty_host(&host, std::mem::take(&mut decisions), false)
+                    }
+                    Message::Event {
+                        data, event_type, ..
+                    } => {
+                        if data == last && event_type != "refresh" {
+                            continue;
+                        }
+                        data
+                    }
+                    Message::ResyncRequired { .. } => {
+                        return Err(error(
+                            "store_busy",
+                            "status subscription requires resync; use status --brief",
+                        ));
+                    }
+                    _ => continue,
+                };
+                if let Err(failure) = emit(&host, "host", Some(&data)) {
+                    if failure.kind() == io::ErrorKind::BrokenPipe {
+                        return Ok(());
+                    }
+                    return Err(error("internal", failure.to_string()));
+                }
+                last = data;
+            }
+            Right(Left(Some(()))) => {
+                wire::send(
+                    &mut stream,
+                    Message::Subscribe {
+                        id: "status".into(),
+                        view: json!({"command":"status", "refresh":true}),
+                        cursor: None,
+                    },
+                )
+                .await
+                .map_err(|_| unavailable())?;
+            }
+            Right(Left(None)) => refresh_open = false,
+            Right(Right(_)) => {
+                if last != Value::Null
+                    && let Err(failure) = emit(&host, "host_beat", None)
+                {
+                    if failure.kind() == io::ErrorKind::BrokenPipe {
+                        return Ok(());
+                    }
+                    return Err(error("internal", failure.to_string()));
+                }
+            }
+        }
+    }
+}
+
+pub fn run(
+    home: &Path,
+    config: &airship_engine::config::Config,
+    invocation: Invocation,
+) -> Result<Value, ErrorRecord> {
+    let runtime = runtime()?;
+    match invocation.command {
+        CommandId::ServiceRun => runtime.block_on(service::run(home, config)),
+        CommandId::ServiceStatus => runtime.block_on(status(home, &config.host)),
+        CommandId::Status if invocation.arguments.get("watch") == Some(&Value::Bool(true)) => {
+            let interval = invocation
+                .arguments
+                .get("interval")
+                .and_then(Value::as_str)
+                .and_then(|text| text.parse::<f64>().ok())
+                .filter(|value| value.is_finite() && *value >= 2.0)
+                .unwrap_or(5.0);
+            runtime.block_on(watch(home, Duration::from_secs_f64(interval)))?;
+            Ok(Value::Null)
+        }
+        _ => runtime.block_on(request(home, invocation)),
+    }
+}

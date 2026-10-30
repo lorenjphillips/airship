@@ -357,6 +357,19 @@ fn execute_at(
         }
         framework = framework_choices(&loaded.framework, home);
         config = Some(loaded);
+        if !matches!(
+            spec.id,
+            CommandId::Help
+                | CommandId::Version
+                | CommandId::Commands
+                | CommandId::Schema
+                | CommandId::Guide
+        ) {
+            let loaded = config
+                .as_ref()
+                .ok_or_else(|| usage("internal", "config unavailable".into(), None))?;
+            return crate::client::run(home, loaded, invocation(spec, &matches));
+        }
         dispatch(
             spec.id,
             &matches,
@@ -831,4 +844,110 @@ fn framework_warning(code: &str, message: String) -> FrameworkChoices {
         }],
         ..FrameworkChoices::default()
     }
+}
+
+pub fn invocation(spec: &CommandSpec, matches: &ArgMatches) -> airship_protocol::ipc::Invocation {
+    let mut arguments = serde_json::Map::new();
+    for arg in spec.args {
+        if arg.kind == ArgType::Bool {
+            arguments.insert(arg.name.into(), json!(bool_arg(matches, arg.name)));
+        } else {
+            let values = strings(matches, arg.name);
+            if !values.is_empty() {
+                arguments.insert(
+                    arg.name.into(),
+                    if arg.repeatable || matches!(arg.nargs, Some("*" | "+")) {
+                        json!(values)
+                    } else {
+                        json!(values[0])
+                    },
+                );
+            }
+        }
+    }
+    let mut options = serde_json::Map::new();
+    options.insert("dry_run".into(), json!(bool_arg(matches, "dry_run")));
+    if let Some(host) = strings(matches, "host").first() {
+        options.insert("host".into(), json!(host));
+    }
+    airship_protocol::ipc::Invocation {
+        command: spec.id,
+        arguments,
+        options,
+    }
+}
+
+pub fn validate_invocation(
+    invocation: &airship_protocol::ipc::Invocation,
+) -> Result<airship_protocol::ipc::Invocation, ErrorRecord> {
+    let spec = catalog::COMMANDS
+        .iter()
+        .find(|spec| spec.id == invocation.command)
+        .ok_or_else(|| ErrorRecord::usage("unknown command"))?;
+    let mut tokens = Vec::new();
+    for key in invocation.arguments.keys() {
+        if !spec.args.iter().any(|arg| arg.name == key) {
+            return Err(ErrorRecord::usage("unknown command argument"));
+        }
+    }
+    for key in invocation.options.keys() {
+        if !["dry_run", "host"].contains(&key.as_str()) {
+            return Err(ErrorRecord::usage("unknown invocation option"));
+        }
+    }
+    if invocation
+        .options
+        .get("dry_run")
+        .is_some_and(|value| !value.is_boolean())
+        || invocation
+            .options
+            .get("host")
+            .is_some_and(|value| !value.is_string())
+    {
+        return Err(ErrorRecord::usage("invalid invocation option type"));
+    }
+    for arg in spec.args {
+        let Some(value) = invocation.arguments.get(arg.name) else {
+            continue;
+        };
+        if arg.kind == ArgType::Bool {
+            let value = value
+                .as_bool()
+                .ok_or_else(|| ErrorRecord::usage("expected boolean argument"))?;
+            if value {
+                tokens.extend(arg.flags.first().map(|flag| (*flag).to_owned()));
+            }
+        } else {
+            let values = match value {
+                Value::String(value) => vec![value.clone()],
+                Value::Array(values) if arg.repeatable || matches!(arg.nargs, Some("*" | "+")) => {
+                    values
+                        .iter()
+                        .map(|value| {
+                            value
+                                .as_str()
+                                .map(str::to_owned)
+                                .ok_or_else(|| ErrorRecord::usage("expected string argument"))
+                        })
+                        .collect::<Result<Vec<_>, _>>()?
+                }
+                _ => return Err(ErrorRecord::usage("expected string argument")),
+            };
+            for value in values {
+                tokens.extend(arg.flags.first().map(|flag| (*flag).to_owned()));
+                tokens.push(value);
+            }
+        }
+    }
+    if invocation.options.get("dry_run") == Some(&Value::Bool(true)) {
+        tokens.push("--dry-run".into());
+    }
+    if let Some(host) = invocation.options.get("host").and_then(Value::as_str) {
+        tokens.extend(["--host".into(), host.into()]);
+    }
+    let matches = command_parser(spec)
+        .try_get_matches_from(tokens)
+        .map_err(|e| ErrorRecord::usage(e.to_string()))?;
+    validate_globals(spec, &matches)?;
+    Ok(self::invocation(spec, &matches))
 }

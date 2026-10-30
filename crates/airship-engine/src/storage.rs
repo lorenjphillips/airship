@@ -97,8 +97,226 @@ pub struct CommitReceipt {
     pub result: Decision,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OperationState {
+    Unknown,
+    Running,
+    All,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LaunchRoot {
+    pub launch_id: String,
+    pub unit_id: String,
+    pub pid: u32,
+    pub native_start: String,
+    pub boot_id: String,
+    pub uid: u32,
+    pub gid: u32,
+    pub capabilities: Option<std::collections::BTreeSet<String>>,
+    pub oneshot: bool,
+    pub read_only: bool,
+    pub created_at: u64,
+}
+
+impl LaunchRoot {
+    pub fn from_managed(root: &crate::identity::ManagedRoot, gid: u32, created_at: u64) -> Self {
+        use crate::identity::NativeStartIdentity;
+        let native_start = match root.process.start {
+            NativeStartIdentity::LinuxTicks(ticks) => format!("ticks:{ticks}"),
+            NativeStartIdentity::MacOs {
+                seconds,
+                microseconds,
+            } => format!("time:{seconds}:{microseconds}"),
+        };
+        Self {
+            launch_id: root.launch_id.clone(),
+            unit_id: root.unit_id.clone(),
+            pid: root.process.pid,
+            native_start,
+            boot_id: root.process.boot_id.clone(),
+            uid: root.process.uid,
+            gid,
+            capabilities: root.restrictions.capabilities.clone(),
+            oneshot: root.restrictions.oneshot,
+            read_only: root.restrictions.read_only,
+            created_at,
+        }
+    }
+
+    pub fn managed(&self) -> Result<crate::identity::ManagedRoot> {
+        use crate::identity::{ManagedRoot, NativeStartIdentity, ProcessIdentity, Restrictions};
+        let parts: Vec<_> = self.native_start.split(':').collect();
+        let invalid = || Error::InvalidRequest("native_start");
+        let start = match parts.as_slice() {
+            ["ticks", ticks] => {
+                NativeStartIdentity::LinuxTicks(ticks.parse().map_err(|_| invalid())?)
+            }
+            ["time", seconds, microseconds] => {
+                let microseconds: u64 = microseconds.parse().map_err(|_| invalid())?;
+                if microseconds >= 1_000_000 {
+                    return Err(invalid());
+                }
+                NativeStartIdentity::MacOs {
+                    seconds: seconds.parse().map_err(|_| invalid())?,
+                    microseconds,
+                }
+            }
+            _ => return Err(invalid()),
+        };
+        Ok(ManagedRoot {
+            process: ProcessIdentity {
+                pid: self.pid,
+                start,
+                boot_id: self.boot_id.clone(),
+                uid: self.uid,
+            },
+            unit_id: self.unit_id.clone(),
+            launch_id: self.launch_id.clone(),
+            restrictions: Restrictions {
+                capabilities: self.capabilities.clone(),
+                oneshot: self.oneshot,
+                read_only: self.read_only,
+            },
+            known_descendants: Vec::new(),
+        })
+    }
+}
+
+fn register_launch_root(connection: &mut Connection, mut root: LaunchRoot, now: u64) -> Result<()> {
+    for value in [&root.launch_id, &root.unit_id] {
+        if value.is_empty()
+            || value.len() > 128
+            || !value
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+        {
+            return Err(Error::InvalidRequest("launch_root"));
+        }
+    }
+    if root.pid == 0
+        || root.pid > i32::MAX as u32
+        || root.boot_id.is_empty()
+        || root.boot_id.len() > 128
+        || root
+            .capabilities
+            .as_ref()
+            .is_some_and(|caps| caps.len() > 64 || caps.iter().any(|cap| cap.len() > 128))
+    {
+        return Err(Error::InvalidRequest("launch_root"));
+    }
+    root.managed()?;
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let (count, bytes): (u64, u64) = transaction.query_row("SELECT count(*),coalesce(sum(length(launch_id)+length(unit_id)+length(native_start)+length(boot_id)+length(restrictions)+128),0) FROM launch_roots", [], |row| {
+        Ok((unsigned(row, 0)?, unsigned(row, 1)?))
+    })?;
+    if count >= 10000 || bytes.saturating_add(serde_json::to_vec(&root)?.len() as u64) > 1024 * 1024
+    {
+        return Err(Error::StoreBusy);
+    }
+    root.created_at = update_floor(&transaction, now)?;
+    transaction.execute(
+        "INSERT INTO launch_roots VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+        params![
+            root.launch_id,
+            root.unit_id,
+            root.pid,
+            root.native_start,
+            root.boot_id,
+            root.uid,
+            root.gid,
+            serde_json::to_string(&(root.capabilities, root.oneshot, root.read_only))?,
+            db(root.created_at)?
+        ],
+    )?;
+    transaction.commit()?;
+    Ok(())
+}
+
+fn load_launch_roots(connection: &Connection) -> Result<Vec<LaunchRoot>> {
+    let mut statement = connection.prepare("SELECT launch_id,unit_id,pid,native_start,boot_id,uid,gid,restrictions,created_at FROM launch_roots ORDER BY launch_id LIMIT 10001")?;
+    let mut rows = statement.query([])?;
+    let mut roots = Vec::new();
+    let mut bytes = 0;
+    while let Some(row) = rows.next()? {
+        let restrictions: String = row.get(7)?;
+        let (capabilities, oneshot, read_only) = serde_json::from_str(&restrictions)?;
+        let root = LaunchRoot {
+            launch_id: row.get(0)?,
+            unit_id: row.get(1)?,
+            pid: row.get(2)?,
+            native_start: row.get(3)?,
+            boot_id: row.get(4)?,
+            uid: row.get(5)?,
+            gid: row.get(6)?,
+            capabilities,
+            oneshot,
+            read_only,
+            created_at: unsigned(row, 8)?,
+        };
+        bytes += serde_json::to_vec(&root)?.len();
+        if roots.len() >= 10000 || bytes > 1024 * 1024 {
+            return Err(Error::StoreBusy);
+        }
+        root.managed()?;
+        roots.push(root);
+    }
+    Ok(roots)
+}
+
+fn list_operations(
+    connection: &Connection,
+    authorization: &Authorization,
+    state: OperationState,
+    unit: Option<&str>,
+) -> Result<Vec<Operation>> {
+    use crate::operations::InspectionScope;
+    let prefix = match &authorization.inspect {
+        InspectionScope::Unverified => return Err(Error::Refused),
+        InspectionScope::Operator => String::new(),
+        InspectionScope::External => "external:".into(),
+        InspectionScope::Unit(unit) => format!("unit:{unit}:"),
+    };
+    let narrowing = unit.map(|unit| format!("unit:{unit}:")).unwrap_or_default();
+    let state = match state {
+        OperationState::Unknown => "unknown",
+        OperationState::Running => "running",
+        OperationState::All => "all",
+    };
+    let mut statement = connection.prepare("SELECT id,principal_key,phase,outcome,revision,result,created_at,updated_at FROM operations WHERE substr(principal_key,1,length(?1))=?1 AND substr(principal_key,1,length(?2))=?2 AND (?3='all' OR (?3='unknown' AND outcome='unknown') OR (?3='running' AND phase IN ('accepted','running','waiting'))) ORDER BY created_at DESC,id DESC LIMIT 1000")?;
+    let mut operations = Vec::new();
+    let mut bytes = 0;
+    for row in statement.query_map(params![prefix, narrowing, state], |row| {
+        Ok(Operation {
+            id: row.get(0)?,
+            principal_key: row.get(1)?,
+            phase: row.get(2)?,
+            outcome: row.get(3)?,
+            revision: unsigned(row, 4)?,
+            result: row.get(5)?,
+            created_at: unsigned(row, 6)?,
+            updated_at: unsigned(row, 7)?,
+        })
+    })? {
+        let operation = row?;
+        bytes += serde_json::to_vec(&operation)?.len();
+        if bytes > 512 * 1024 {
+            return Err(Error::StoreBusy);
+        }
+        operations.push(operation);
+    }
+    Ok(operations)
+}
+
 pub enum DbRequest {
     ReadStatus,
+    ListOperations {
+        authorization: Authorization,
+        state: OperationState,
+        unit: Option<String>,
+    },
+    RegisterLaunchRoot(LaunchRoot),
+    LoadLaunchRoots,
     CreateDecision(CreateDecision),
     LookupOperation {
         authorization: Authorization,
@@ -114,6 +332,9 @@ pub enum DbRequest {
 
 pub enum DbReply {
     Status(Status),
+    Operations(Vec<Operation>),
+    LaunchRoots(Vec<LaunchRoot>),
+    LaunchRootRegistered,
     Committed(Box<CommitReceipt>),
     Operation(Operation),
     Subscription(Subscription),
@@ -218,6 +439,13 @@ impl RequestCharge {
                     authorization_bytes(authorization)
                         + cursor.as_ref().map_or(0, |cursor| cursor.generation.len())
                 }
+                DbRequest::ListOperations {
+                    authorization,
+                    unit,
+                    ..
+                } => authorization_bytes(authorization) + unit.as_ref().map_or(0, String::len),
+                DbRequest::RegisterLaunchRoot(root) => serde_json::to_vec(root)?.len(),
+                DbRequest::LoadLaunchRoots => 0,
                 DbRequest::ReadStatus | DbRequest::Maintain | DbRequest::RotateGeneration => 0,
             };
         pending
@@ -578,13 +806,14 @@ impl Database {
             )
             .optional()?;
         if let Some((version, identity)) = existing {
-            if version != 1 || identity != host {
+            if !(1..=2).contains(&version) || identity != host {
                 return Err(Error::SchemaMismatch);
             }
+            transaction.execute("UPDATE meta SET schema_version=2 WHERE singleton=1", [])?;
             update_floor(&transaction, clock.now())?;
         } else {
             transaction.execute(
-                "INSERT INTO meta VALUES(1,1,?1,?2,0,0,0,?3,0)",
+                "INSERT INTO meta VALUES(1,2,?1,?2,0,0,0,?3,0)",
                 params![host, random_hex(16)?, db(clock.now())?],
             )?;
         }
@@ -664,6 +893,25 @@ impl Database {
         let reader = &self.readers[self.reader_index];
         self.reader_index = (self.reader_index + 1) % self.readers.len();
         match request {
+            DbRequest::ListOperations {
+                authorization,
+                state,
+                unit,
+            } => {
+                reply.send(
+                    list_operations(&self.connection, &authorization, state, unit.as_deref())
+                        .map(DbReply::Operations),
+                );
+            }
+            DbRequest::RegisterLaunchRoot(root) => {
+                reply.send(
+                    register_launch_root(&mut self.connection, root, self.clock.now())
+                        .map(|()| DbReply::LaunchRootRegistered),
+                );
+            }
+            DbRequest::LoadLaunchRoots => {
+                reply.send(load_launch_roots(&self.connection).map(DbReply::LaunchRoots));
+            }
             DbRequest::ReadStatus => reader.submit(ReadJob::Status {
                 now: self.clock.now(),
                 materialization: self.materialization.clone(),
@@ -1323,6 +1571,7 @@ fn optional_unsigned(row: &rusqlite::Row<'_>, column: usize) -> rusqlite::Result
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta(singleton INTEGER PRIMARY KEY CHECK(singleton=1),schema_version INTEGER NOT NULL,host_identity TEXT NOT NULL,generation TEXT NOT NULL,migration_epoch INTEGER NOT NULL,oldest_retained_seq INTEGER NOT NULL,rust_accepted INTEGER NOT NULL,clock_floor INTEGER NOT NULL,policy_revision INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS launch_roots(launch_id TEXT PRIMARY KEY,unit_id TEXT NOT NULL,pid INTEGER NOT NULL,native_start TEXT NOT NULL,boot_id TEXT NOT NULL,uid INTEGER NOT NULL,gid INTEGER NOT NULL,restrictions TEXT NOT NULL,created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS decisions(id TEXT PRIMARY KEY,host TEXT NOT NULL,asker_key TEXT NOT NULL,asker_kind TEXT NOT NULL,asker TEXT NOT NULL,question TEXT NOT NULL,recommendation TEXT NOT NULL,options TEXT NOT NULL,context TEXT NOT NULL,status TEXT NOT NULL,revision INTEGER NOT NULL,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,answer TEXT,answered_at INTEGER,answered_by TEXT,delivery TEXT NOT NULL,delivered INTEGER NOT NULL DEFAULT 0,delivered_at INTEGER,delivered_via TEXT,moving_from_status TEXT,moving_to TEXT);
 CREATE INDEX IF NOT EXISTS decisions_order ON decisions(created_at,id);
 CREATE INDEX IF NOT EXISTS decisions_asker ON decisions(asker_key,status);

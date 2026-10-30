@@ -143,10 +143,14 @@
             "string",
             "null"
           ]
+        },
+        "verified": {
+          "type": "boolean"
         }
       },
       "required": [
-        "kind"
+        "kind",
+        "verified"
       ]
     },
     "caps": {

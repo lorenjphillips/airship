@@ -1483,3 +1483,133 @@ fn read_pressure_cancels_without_waiting_for_checkpoint_cadence() -> TestResult 
     assert!(start.elapsed() < Duration::from_secs(2));
     Ok(())
 }
+
+#[test]
+fn operation_list_enforces_scope_and_state_in_sql() -> TestResult {
+    let fixture = Fixture::new()?;
+    let mut database = fixture.database()?;
+    let generation = cursor(&database.connection)?.0.generation;
+    let first = database.create_decision(request(&generation, fixture.clock.now())?)?;
+    let mut unit_request = request(&generation, fixture.clock.now())?;
+    unit_request.authorization.principal_key = "unit:unit-test:launch-test".into();
+    unit_request.authorization.asker_key = "unit:unit-test".into();
+    unit_request.input.asker = Asker::Unit {
+        unit: "unit-test".into(),
+    };
+    let second = database.create_decision(unit_request)?;
+    let auth = authorization();
+    assert!(
+        list_operations(&database.connection, &auth, OperationState::Unknown, None)?.is_empty()
+    );
+    let external = list_operations(&database.connection, &auth, OperationState::All, None)?;
+    assert_eq!(external.len(), 1);
+    assert_eq!(external[0].id, first.operation_id);
+    assert!(
+        list_operations(
+            &database.connection,
+            &auth,
+            OperationState::All,
+            Some("unit-test")
+        )?
+        .is_empty()
+    );
+    let mut unit = auth.clone();
+    unit.inspect = InspectionScope::Unit("unit-test".into());
+    assert_eq!(
+        list_operations(&database.connection, &unit, OperationState::All, None)?[0].id,
+        second.operation_id
+    );
+    let mut operator = auth;
+    operator.inspect = InspectionScope::Operator;
+    assert_eq!(
+        list_operations(&database.connection, &operator, OperationState::All, None)?.len(),
+        2
+    );
+    assert_eq!(
+        list_operations(
+            &database.connection,
+            &operator,
+            OperationState::All,
+            Some("unit-test")
+        )?
+        .len(),
+        1
+    );
+    database.connection.execute(
+        "UPDATE operations SET phase='running',outcome='unknown' WHERE id=?1",
+        [&second.operation_id],
+    )?;
+    assert_eq!(
+        list_operations(
+            &database.connection,
+            &operator,
+            OperationState::Unknown,
+            None
+        )?
+        .len(),
+        1
+    );
+    assert_eq!(
+        list_operations(
+            &database.connection,
+            &operator,
+            OperationState::Running,
+            None
+        )?
+        .len(),
+        1
+    );
+    assert!(
+        list_operations(
+            &database.connection,
+            &operator,
+            OperationState::All,
+            Some("unit%")
+        )?
+        .is_empty()
+    );
+    Ok(())
+}
+
+#[test]
+fn launch_roots_survive_restart_and_v1_migration() -> TestResult {
+    let fixture = Fixture::new()?;
+    let database = fixture.database()?;
+    database
+        .connection
+        .execute("UPDATE meta SET schema_version=1", [])?;
+    database.connection.execute("DROP TABLE launch_roots", [])?;
+    drop(database);
+    let mut database = fixture.database()?;
+    let root = LaunchRoot {
+        launch_id: "launch-test".into(),
+        unit_id: "unit-test".into(),
+        pid: 42,
+        native_start: "time:100:400".into(),
+        boot_id: "boot-test".into(),
+        uid: 501,
+        gid: 20,
+        capabilities: Some(["ask".into()].into_iter().collect()),
+        oneshot: true,
+        read_only: true,
+        created_at: fixture.clock.now(),
+    };
+    register_launch_root(&mut database.connection, root.clone(), fixture.clock.now())?;
+    assert!(
+        register_launch_root(&mut database.connection, root.clone(), fixture.clock.now()).is_err()
+    );
+    drop(database);
+    database = fixture.database()?;
+    let roots = load_launch_roots(&database.connection)?;
+    assert_eq!(roots, vec![root.clone()]);
+    assert_eq!(
+        roots[0].managed()?.restrictions.capabilities,
+        root.capabilities
+    );
+    let mut invalid = root;
+    invalid.launch_id = "other-launch".into();
+    invalid.native_start = "time:100:1000000".into();
+    assert!(register_launch_root(&mut database.connection, invalid, fixture.clock.now()).is_err());
+    assert_eq!(load_launch_roots(&database.connection)?.len(), 1);
+    Ok(())
+}

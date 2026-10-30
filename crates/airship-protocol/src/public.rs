@@ -96,3 +96,32 @@ pub struct EventLine {
     pub host: String,
     pub event: Value,
 }
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Caller {
+    pub kind: String,
+    pub verified: bool,
+    pub host: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+    pub source: String,
+    pub client: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CallerMay {
+    pub ask: bool,
+    pub ask_as: bool,
+    pub answer: bool,
+    pub start: bool,
+    pub send: bool,
+    #[serde(rename = "move")]
+    pub move_unit: bool,
+    pub change_permissions: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Whoami {
+    pub caller: Caller,
+    pub may: CallerMay,
+}
