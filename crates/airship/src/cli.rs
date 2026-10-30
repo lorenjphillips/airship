@@ -414,12 +414,10 @@ fn execute_at(
             );
         }
         if spec.id == CommandId::HostSetupPrompt {
-            config = Config::load(home).ok();
+            config = Some(Config::load(home)?);
             let request = invocation(spec, &matches);
-            return crate::service::host_cmds::setup_prompt(
-                config
-                    .as_ref()
-                    .map_or("local", |config| config.host.as_str()),
+            return crate::service::host_cmds::setup_prompt_for_home(
+                home,
                 request
                     .arguments
                     .get("target")

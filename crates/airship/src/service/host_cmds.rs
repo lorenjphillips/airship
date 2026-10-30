@@ -25,6 +25,30 @@ pub(crate) fn setup_prompt(
     )
 }
 
+pub(crate) fn setup_prompt_for_home(
+    home: &Path,
+    target: &str,
+    runtime: &str,
+) -> Result<Value, ErrorRecord> {
+    let config = Config::load(home)?;
+    let document = Document::load(home)?;
+    let controller = if document.controller {
+        config.host
+    } else {
+        airship_engine::config::document::read(&document.path)?["controller"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| {
+                error(
+                    "config_invalid",
+                    "worker document has no controller identity",
+                )
+            })?
+            .to_owned()
+    };
+    setup_prompt(&controller, target, runtime)
+}
+
 fn runtime_probes(service: &Service) -> Vec<ssh::RuntimeProbe> {
     service
         .units
@@ -581,8 +605,8 @@ pub(super) async fn dispatch(
 ) -> DispatchResult {
     match request.command {
         CommandId::HostSetupPrompt => Ok((
-            setup_prompt(
-                &service.host,
+            setup_prompt_for_home(
+                &service.home,
                 text(request, "target"),
                 text(request, "runtime"),
             )?,
