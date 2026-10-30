@@ -11,8 +11,11 @@ mod cargo_leg;
 #[path = "scenarios/config.rs"]
 mod config;
 mod contract;
+#[path = "scenarios/cutover.rs"]
+mod cutover;
 #[path = "scenarios/hooks_linux.rs"]
 mod hooks;
+mod phase_b;
 mod release;
 #[cfg(target_os = "linux")]
 #[path = "scenarios/service.rs"]
@@ -45,7 +48,8 @@ fn main() -> ExitCode {
 
 fn run(args: &[String]) -> std::io::Result<()> {
     if let Some(entry) = args.first()
-        && (entry.starts_with("test-") || entry == "bench")
+        && (entry.starts_with("test-")
+            || matches!(entry.as_str(), "bench" | "cutover-smoke" | "phase-b"))
         && std::env::var_os("AIRSHIP_TEST_NO_SERVICES").as_deref() != Some(OsStr::new("1"))
     {
         let error = Command::new(std::env::current_exe()?)
@@ -58,6 +62,9 @@ fn run(args: &[String]) -> std::io::Result<()> {
         )));
     }
     match args.first().map(String::as_str) {
+        Some("cutover-smoke") if args.len() == 1 => cutover::run(),
+        Some("cutover-scenario") => cutover::scenario(&args[1..]),
+        Some("phase-b") if args.len() == 1 => phase_b::run(),
         Some("release") => release::run(&args[1..]),
         Some("test-delivery") if args.len() == 1 => {
             xtask::scenarios::delivery::run_suite()?;
