@@ -1307,7 +1307,15 @@ fn dependency_plan(root: &Path) -> io::Result<Vec<Value>> {
     };
     let repository = capture(&["rev-parse", "--show-toplevel"]).is_ok();
     if repository {
-        let base = capture(&["rev-parse", "--verify", "HEAD^{commit}"])?;
+        let head = capture(&["rev-parse", "--verify", "HEAD^{commit}"])?;
+        let upstream = capture(&["rev-parse", "--abbrev-ref", "@{upstream}"])
+            .or_else(|_| capture(&["symbolic-ref", "refs/remotes/origin/HEAD"]));
+        let base = match upstream {
+            Ok(upstream) => {
+                capture(&["merge-base", "HEAD", upstream.trim()]).unwrap_or_else(|_| head.clone())
+            }
+            Err(_) => head,
+        };
         let base = base.trim();
         if let Ok(config) = capture(&["show", &format!("{base}:.airship/move.json")]) {
             let config: Value = serde_json::from_str(&config).map_err(io::Error::other)?;
