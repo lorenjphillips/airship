@@ -1,6 +1,7 @@
 mod files;
 mod hosting;
 pub mod mobile;
+mod rehost;
 pub mod tour;
 
 use crate::{
@@ -14,10 +15,18 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 pub(crate) use files::{SCHEMA, recover};
-pub use hosting::{HostPlan, HostingState, ensure, hosting, plan, status};
+pub use hosting::{
+    HostPlan, HostingChange, HostingEffect, HostingState, desired_definition, ensure, hosting,
+    plan, status,
+};
+pub use rehost::{ManagedHosting, reconcile};
 
 pub enum Request {
     Hosting,
+    HostingTransition {
+        revision: u64,
+        change: HostingChange,
+    },
     Rehost {
         authorization: Authorization,
         plan: HostPlan,
@@ -34,7 +43,7 @@ pub enum Request {
 impl Request {
     pub(crate) fn bytes(&self) -> storage::Result<usize> {
         Ok(match self {
-            Self::Hosting => 0,
+            Self::Hosting | Self::HostingTransition { .. } => 0,
             Self::Rehost { plan, .. } => serde_json::to_vec(plan)?.len(),
             Self::Skill { content, root, .. } => content.len() + root.as_os_str().len(),
         })
@@ -51,6 +60,11 @@ pub(crate) fn apply(
     owner.validate()?;
     let authorization = match &request {
         Request::Hosting => return Ok(Ok(hosting(connection)?)),
+        Request::HostingTransition { revision, change } => {
+            return Ok(Ok(hosting::transition(
+                connection, paths, owner, *revision, *change, now,
+            )?));
+        }
         Request::Rehost { authorization, .. } | Request::Skill { authorization, .. } => {
             authorization
         }
@@ -71,6 +85,9 @@ pub(crate) fn apply(
     }
     let result = match request {
         Request::Hosting => Ok(hosting(connection)?),
+        Request::HostingTransition { revision, change } => {
+            hosting::transition(connection, paths, owner, revision, change, now)
+        }
         Request::Rehost {
             authorization,
             plan,

@@ -86,15 +86,6 @@ pub(super) async fn dispatch(
     let data = match invocation.command {
         CommandId::ServerStatus => status(service).await?,
         CommandId::ServerEnsure => {
-            let current = status(service).await?;
-            if !dry_run(invocation)
-                && current["server"]["running"] != true
-                && current["server"]["rehost_pending"] == true
-            {
-                return Err(ErrorRecord::not_implemented(
-                    "owned service-manager rehost activation and retirement reconciliation",
-                ));
-            }
             let context = service
                 .units
                 .as_ref()
@@ -136,7 +127,7 @@ pub(super) async fn dispatch(
                 .as_u64()
                 .and_then(|pid| u32::try_from(pid).ok());
             plan.hosted_by = current["server"]["hosted_by"].as_str().map(String::from);
-            request(
+            let mut result = request(
                 service,
                 Request::Rehost {
                     authorization: Authorization::for_caller(caller, false, None)
@@ -146,7 +137,18 @@ pub(super) async fn dispatch(
                     dry_run: dry_run(invocation),
                 },
             )
-            .await?
+            .await?;
+            if !dry_run(invocation) && current["server"]["running"] != true {
+                let context = service.units.as_ref().ok_or_else(|| {
+                    error("requirement_missing", "managed tmux context unavailable")
+                })?;
+                server::ensure(&context.launcher.server, false)
+                    .await
+                    .map_err(|failure| error("unreachable", failure.to_string()))?;
+                result = status(service).await?["server"].clone();
+                result["files_outside_home"] = json!(plan_paths(&service.home)?);
+            }
+            result
         }
         CommandId::SkillInstall => {
             external(caller)?;
@@ -400,4 +402,22 @@ pub(crate) async fn live_tour(
         return Err(failure);
     }
     Ok(data)
+}
+
+fn plan_paths(home: &Path) -> Result<Vec<PathBuf>, ErrorRecord> {
+    Ok(airship_engine::install::state(home)
+        .map_err(storage_error)?
+        .unwrap_or_default()
+        .outside
+        .into_iter()
+        .filter(|record| {
+            [
+                "party.airship.tmux",
+                "party.airship.app.tmux",
+                "airship-tmux.service",
+            ]
+            .contains(&record.label.as_str())
+        })
+        .map(|record| record.path)
+        .collect())
 }

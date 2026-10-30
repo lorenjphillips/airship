@@ -1,4 +1,5 @@
 use crate::host::tmux::{self, HostingManager, RegisteredOwner, Socket};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     ffi::OsString,
@@ -11,13 +12,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Backend {
     Launchd,
     Systemd,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Action {
     Register,
     Start,
@@ -25,7 +26,7 @@ pub enum Action {
     Unregister,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct OwnedDefinition {
     pub path: PathBuf,
     pub digest: String,
@@ -87,13 +88,96 @@ pub fn digest(bytes: &[u8]) -> String {
     )
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Inspection {
+    pub loaded: bool,
+    pub enabled: bool,
+    pub active: bool,
+    pub pid: Option<u32>,
+    pub definition_current: bool,
+    pub loaded_path: Option<PathBuf>,
+    pub owner_uid: Option<u32>,
+}
+
+pub struct CommandOutput {
+    pub success: bool,
+    pub text: String,
+}
+
 pub trait CommandRunner: Send + Sync {
     fn run(&self, executable: &Path, arguments: &[OsString]) -> io::Result<()>;
+    fn inspect(&self, _: &Path, _: &[OsString]) -> io::Result<CommandOutput> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "manager inspection unavailable",
+        ))
+    }
 }
 
 pub struct NativeRunner;
 
 impl CommandRunner for NativeRunner {
+    fn inspect(&self, executable: &Path, arguments: &[OsString]) -> io::Result<CommandOutput> {
+        use std::os::unix::fs::DirBuilderExt;
+        refuse_test_services()?;
+        let directory = std::env::temp_dir().join(format!(
+            "airship-manager-{}",
+            crate::operations::random_hex(16).map_err(io::Error::other)?
+        ));
+        fs::DirBuilder::new().mode(0o700).create(&directory)?;
+        let result = (|| {
+            let path = directory.join("output");
+            let file = fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .mode(0o600)
+                .open(&path)?;
+            let mut child = Command::new(executable)
+                .args(arguments)
+                .env("LC_ALL", "C")
+                .stdin(Stdio::null())
+                .stdout(file.try_clone()?)
+                .stderr(file)
+                .spawn()?;
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let status = loop {
+                match child.try_wait() {
+                    Ok(Some(status)) => break status,
+                    Ok(None)
+                        if Instant::now() < deadline
+                            && fs::metadata(&path)
+                                .is_ok_and(|metadata| metadata.len() <= 65536) =>
+                    {
+                        std::thread::sleep(Duration::from_millis(10))
+                    }
+                    result => {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return Err(result.err().unwrap_or_else(|| {
+                            io::Error::other("manager inspection exceeded bounds")
+                        }));
+                    }
+                }
+            };
+            let mut bytes = Vec::new();
+            fs::File::open(path)?.take(65537).read_to_end(&mut bytes)?;
+            if bytes.len() > 65536 {
+                return Err(io::Error::other("manager inspection exceeded bounds"));
+            }
+            Ok(CommandOutput {
+                success: status.success(),
+                text: String::from_utf8(bytes).map_err(io::Error::other)?,
+            })
+        })();
+        let cleanup = fs::remove_dir_all(&directory);
+        match result {
+            Ok(value) => {
+                cleanup?;
+                Ok(value)
+            }
+            Err(error) => Err(error),
+        }
+    }
     fn run(&self, executable: &Path, arguments: &[OsString]) -> io::Result<()> {
         refuse_test_services()?;
         let mut child = Command::new(executable)
@@ -154,6 +238,18 @@ impl NativeManager {
 
     pub fn with_runner(definition: OwnedDefinition, runner: Arc<dyn CommandRunner>) -> Self {
         Self { definition, runner }
+    }
+
+    pub fn inspect(&self) -> io::Result<Inspection> {
+        refuse_test_services()?;
+        self.definition.validate()?;
+        let definition = &self.definition;
+        let (executable, arguments): (PathBuf, Vec<OsString>) = match definition.backend {
+            Backend::Launchd => ("/bin/launchctl".into(), vec!["print".into(), format!("gui/{}/{}",definition.uid,definition.label).into()]),
+            Backend::Systemd => ("/usr/bin/systemctl".into(), vec!["--user".into(),"show".into(),"--property=LoadState,FragmentPath,ActiveState,MainPID,UnitFileState,NeedDaemonReload".into(),definition.label.clone().into()]),
+        };
+        let output = self.runner.inspect(&executable, &arguments)?;
+        parse_inspection(definition, output)
     }
 
     pub fn apply(&self, action: Action) -> io::Result<()> {
@@ -395,11 +491,20 @@ mod tests {
 }
 
 pub trait ServiceManager: Send + Sync {
+    fn inspect(&self, _: &OwnedDefinition) -> io::Result<Inspection> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "manager inspection unavailable",
+        ))
+    }
     fn preflight(&self) -> io::Result<()>;
     fn request(&self, definition: OwnedDefinition, action: Action) -> io::Result<()>;
 }
 pub struct NativeServiceManager;
 impl ServiceManager for NativeServiceManager {
+    fn inspect(&self, definition: &OwnedDefinition) -> io::Result<Inspection> {
+        NativeManager::new(definition.clone()).inspect()
+    }
     fn preflight(&self) -> io::Result<()> {
         refuse_test_services()
     }
@@ -458,4 +563,178 @@ pub fn activate(
         }
     }
     Ok(deferred)
+}
+
+fn parse_inspection(definition: &OwnedDefinition, output: CommandOutput) -> io::Result<Inspection> {
+    let invalid = || io::Error::other("loaded service ownership cannot be verified");
+    match definition.backend {
+        Backend::Launchd => {
+            if !output.success {
+                if output.text.lines().any(|line| {
+                    line.contains("Could not find service")
+                        && line.contains(&format!("\"{}\"", definition.label))
+                }) {
+                    return Ok(Inspection::default());
+                }
+                return Err(invalid());
+            }
+            let property = |key: &str| {
+                output
+                    .text
+                    .lines()
+                    .filter_map(|line| line.trim().split_once(" = "))
+                    .find_map(|(name, value)| (name == key).then_some(value))
+            };
+            if property("path") != definition.path.to_str() {
+                return Err(invalid());
+            }
+            let pid = property("pid")
+                .map(str::parse::<u32>)
+                .transpose()
+                .map_err(|_| invalid())?
+                .filter(|pid| *pid > 0);
+            let active = property("state") == Some("running");
+            if active && pid.is_none() {
+                return Err(invalid());
+            }
+            Ok(Inspection {
+                loaded: true,
+                enabled: true,
+                active,
+                pid,
+                definition_current: true,
+                loaded_path: Some(definition.path.clone()),
+                owner_uid: Some(definition.uid),
+            })
+        }
+        Backend::Systemd => {
+            if !output.success {
+                return Err(invalid());
+            }
+            let mut properties = std::collections::BTreeMap::new();
+            for line in output.text.lines() {
+                let (key, value) = line.split_once('=').ok_or_else(invalid)?;
+                if properties.insert(key, value).is_some() {
+                    return Err(invalid());
+                }
+            }
+            if properties.get("LoadState") == Some(&"not-found") {
+                return Ok(Inspection::default());
+            }
+            if properties.get("LoadState") != Some(&"loaded")
+                || properties.get("FragmentPath").copied() != definition.path.to_str()
+            {
+                return Err(invalid());
+            }
+            let enabled = match properties.get("UnitFileState").copied() {
+                Some("enabled" | "enabled-runtime") => true,
+                Some("disabled" | "static") => false,
+                _ => return Err(invalid()),
+            };
+            let active = match properties.get("ActiveState").copied() {
+                Some("active" | "activating" | "reloading") => true,
+                Some("inactive" | "failed") => false,
+                _ => return Err(invalid()),
+            };
+            let pid = properties
+                .get("MainPID")
+                .ok_or_else(invalid)?
+                .parse::<u32>()
+                .map_err(|_| invalid())?;
+            if active && pid == 0 {
+                return Err(invalid());
+            }
+            Ok(Inspection {
+                loaded: true,
+                enabled,
+                active,
+                pid: (pid > 0).then_some(pid),
+                definition_current: properties.get("NeedDaemonReload") == Some(&"no"),
+                loaded_path: Some(definition.path.clone()),
+                owner_uid: Some(definition.uid),
+            })
+        }
+    }
+}
+
+#[cfg(test)]
+mod inspection_tests {
+    use super::*;
+    #[test]
+    fn loaded_definition_must_match_owned_path_and_known_manager_state() -> io::Result<()> {
+        let definition = OwnedDefinition {
+            path: "/fixture/airship-tmux.service".into(),
+            label: "airship-tmux.service".into(),
+            digest: String::new(),
+            uid: 1000,
+            backend: Backend::Systemd,
+        };
+        let text = "LoadState=loaded\nFragmentPath=/fixture/airship-tmux.service\nActiveState=active\nMainPID=1234\nUnitFileState=enabled\nNeedDaemonReload=no\n";
+        let inspect = |value: &str| {
+            parse_inspection(
+                &definition,
+                CommandOutput {
+                    success: true,
+                    text: value.into(),
+                },
+            )
+        };
+        let loaded = inspect(text)?;
+        assert_eq!(loaded.pid, Some(1234));
+        assert_eq!(loaded.owner_uid, Some(1000));
+        assert!(loaded.definition_current);
+        assert!(
+            inspect(&text.replace("/fixture/airship-tmux.service", "/fixture/unowned.service"))
+                .is_err()
+        );
+        assert!(inspect(&text.replace("MainPID=1234", "MainPID=0")).is_err());
+        assert!(inspect(&format!("{text}MainPID=4321\n")).is_err());
+        assert!(
+            !inspect(&text.replace("NeedDaemonReload=no", "NeedDaemonReload=yes"))?
+                .definition_current
+        );
+        assert!(!inspect("LoadState=not-found\n")?.loaded);
+        Ok(())
+    }
+    #[test]
+    fn launchd_absence_requires_exact_label_evidence() -> io::Result<()> {
+        let definition = OwnedDefinition {
+            path: "/fixture/tmux.plist".into(),
+            label: "party.airship.tmux".into(),
+            digest: String::new(),
+            uid: 1000,
+            backend: Backend::Launchd,
+        };
+        assert!(
+            !parse_inspection(
+                &definition,
+                CommandOutput {
+                    success: false,
+                    text: "Could not find service \"party.airship.tmux\" in domain".into()
+                }
+            )?
+            .loaded
+        );
+        assert!(
+            parse_inspection(
+                &definition,
+                CommandOutput {
+                    success: false,
+                    text: "permission denied".into()
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            parse_inspection(
+                &definition,
+                CommandOutput {
+                    success: false,
+                    text: "Could not find service \"party.airship.other\" in domain".into()
+                }
+            )
+            .is_err()
+        );
+        Ok(())
+    }
 }

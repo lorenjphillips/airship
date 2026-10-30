@@ -242,6 +242,19 @@ One service per canonical home and owner UID. Resolve canonical home once, rejec
 
 Startup order: validate home/selector/schema → exclusive lock → SQLite recovery/identity load → restore operation fences and launch roots → bounded runtime reconciliation → bind socket → ready. Mutations requiring unreconciled units return not-ready; no opportunistic writes by CLI. `help`, `version`, discovery, schema and offline doctor work without service. Normal reads return `service_unavailable` when needed. Initialization installs/starts only through existing tracked platform lifecycle. Foreground mode installs nothing; `AIRSHIP_TEST_NO_SERVICES=1` refuses every native service-manager mutation even under temp HOME.
 
+Tmux rehosting persists the desired definition and an ordered action journal before manager
+changes. A running server defers retirement and activation. On its next start, both explicit
+`server ensure` and implicit unit launch reconcile the journal: inspect the loaded service in
+the owning user domain, retire recorded tmux registrations, publish the owned replacement,
+register it and start it. Publication uses the existing file-intent recovery path. Definition
+publication is deferred alongside retirement so a replacement cannot invalidate the old
+registration's ownership proof. Setup reports deferred paths separately from written paths.
+Each manager action has a committed intent and a verified completion. Reconciliation advances
+an interrupted intent only when inspection proves its postcondition; inconclusive effects stay
+pending and are never replayed automatically. Manager output and process ancestry bind reported
+hosting ownership to the expected loaded path, user domain and live tmux process. Tests inject
+manager observations and effects; native manager inspection and mutation both refuse test mode.
+
 Shutdown: stop admission; commit accepted intents; cancel only pre-effect cancellable work; stop observers; wait at most 10 s for tracked jobs to reach persisted safe boundaries; unresolved external effects become/recover as unknown, not failed. Flush DB/checkpoint opportunistically, close channels and release lock. Never kill tmux units for service shutdown/restart. Before spawn, persist immutable launch ID intent. The atomic tmux birth stamp and reconciliation procedure below own the spawn proof; an inconclusive spawn never triggers a fresh launch. Units are never children of the host service: the independent tmux server owns them. Service-manager definitions must preserve tmux/units across stop, restart and upgrade, including group cleanup behavior; injected-manager tests verify this. Short-lived helper cancellation signals only verified owned process trees after their bounded deadline. An unreadable transcript during an idle policy apply leaves the process and pending change intact. A supervisor eventually has independent process lifetime; the service/runtime parity slices use existing tmux process ownership. Bounded blocking pool handles filesystem/process/Git work; dedicated writer thread handles SQLite; no blocking subprocess/SQL on Tokio executor. No thread per client. Pending jobs survive restart by persisted phases; an in-memory task handle is not authoritative.
 
 ### Large command text and oversized snapshots

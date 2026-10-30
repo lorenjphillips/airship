@@ -22,6 +22,31 @@ pub struct HostPlan {
 pub struct HostingState {
     pub plan: HostPlan,
     pub pending: bool,
+    #[serde(default)]
+    pub revision: u64,
+    #[serde(default)]
+    pub actions: Vec<HostingAction>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct HostingAction {
+    pub effect: HostingEffect,
+    pub phase: String,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum HostingEffect {
+    Manager {
+        definition: manager::OwnedDefinition,
+        action: manager::Action,
+    },
+    Publish,
+}
+#[derive(Clone, Copy)]
+pub enum HostingChange {
+    Prepare,
+    Intent,
+    Applied,
+    Publish,
+    Complete,
 }
 
 pub fn plan(
@@ -138,6 +163,26 @@ pub(crate) fn apply(
     now: u64,
     dry_run: bool,
 ) -> storage::Result<Value> {
+    let previous: Option<HostingState> = if hosting(connection)?.is_null() {
+        None
+    } else {
+        Some(serde_json::from_value(hosting(connection)?)?)
+    };
+    if let Some(previous) = &previous {
+        if previous.pending
+            && (previous.plan.owner != plan.owner
+                || previous.plan.path != plan.path
+                || previous.plan.content != plan.content)
+        {
+            return Err(storage::Error::RevisionChanged);
+        }
+        if previous.pending && !previous.actions.is_empty() {
+            return Ok(
+                json!({"socket":plan.socket,"running":plan.running,"pid":plan.pid,"hosted_by":plan.hosted_by,"service":previous.plan.label,"rehost_pending":true,"desired_owner":previous.plan.owner,"files_outside_home":[],"files_pending":previous.plan.path.iter().collect::<Vec<_>>(),"dry_run":dry_run}),
+            );
+        }
+    }
+    let actions = prepare_actions(paths, &plan, previous.as_ref())?;
     if let (Some(path), Some(content), Some(label)) = (&plan.path, &plan.content, &plan.label) {
         files::publish(
             connection,
@@ -148,12 +193,22 @@ pub(crate) fn apply(
             label,
             &authorization.principal_key,
             now,
-            dry_run,
+            true,
         )?;
     }
     let state = HostingState {
         pending: true,
         plan,
+        revision: previous
+            .map(|saved| {
+                saved
+                    .revision
+                    .checked_add(1)
+                    .ok_or(storage::Error::RevisionChanged)
+            })
+            .transpose()?
+            .unwrap_or(0),
+        actions,
     };
     if !dry_run {
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -162,7 +217,7 @@ pub(crate) fn apply(
         transaction.commit()?;
     }
     Ok(
-        json!({"socket":state.plan.socket,"running":state.plan.running,"pid":state.plan.pid,"hosted_by":state.plan.hosted_by,"service":state.plan.label,"rehost_pending":state.pending,"desired_owner":state.plan.owner,"files_outside_home":state.plan.path.iter().collect::<Vec<_>>(),"dry_run":dry_run}),
+        json!({"socket":state.plan.socket,"running":state.plan.running,"pid":state.plan.pid,"hosted_by":state.plan.hosted_by,"service":state.plan.label,"rehost_pending":state.pending,"desired_owner":state.plan.owner,"files_outside_home":[],"files_pending":state.plan.path.iter().collect::<Vec<_>>(),"dry_run":dry_run}),
     )
 }
 
@@ -184,7 +239,24 @@ pub async fn status(
             None => None,
         };
         let saved = if !state.is_null() { serde_json::from_value::<HostingState>(state).ok() } else { None };
-        let observed = observed.map(String::from).or_else(||saved.as_ref().filter(|state|state.plan.pid==pid && pid.is_some()).and_then(|state|state.plan.hosted_by.clone()));
+        let verified_loaded = saved.as_ref().filter(|state|!state.pending).and_then(|state| {
+            let definition=desired_definition(&state.plan,uid)?;
+            let manager=manager::NativeManager::new(definition);
+            let loaded=manager.inspect().ok()?;
+            if !loaded.active || !loaded.definition_current {return None;}
+            let owner_pid=loaded.pid?;
+            let mut process=pid?;
+            use crate::host::process::ProcessInspector;
+            for _ in 0..32 {
+                let inspected=crate::host::process::NativeProcessInspector.inspect(process).ok()?;
+                if inspected.identity.uid!=uid {return None;}
+                if process==owner_pid {return Some(state.plan.owner.clone());}
+                if inspected.parent_pid==process || inspected.parent_pid<=1 {return None;}
+                process=inspected.parent_pid;
+            }
+            None
+        });
+        let observed = verified_loaded.or_else(||observed.map(String::from)).or_else(||saved.as_ref().filter(|state|state.plan.pid==pid && pid.is_some()).and_then(|state|state.plan.hosted_by.clone()));
         let pending = saved.as_ref().is_some_and(|state|state.pending || running && observed.as_deref()!=Some(&state.plan.owner));
         Ok(json!({"version":server.read().version()?,"server":{"socket":server.socket().path(uid,&temporary),"running":running,"pid":pid,"hosted_by":observed,"service":saved.as_ref().and_then(|state|state.plan.label.clone()),"rehost_pending":pending},"watched":[]}))
     }).await
@@ -233,4 +305,159 @@ mod tests {
         assert_eq!(manager.0.load(Ordering::SeqCst), 0);
         Ok(())
     }
+}
+
+pub fn desired_definition(plan: &HostPlan, uid: u32) -> Option<manager::OwnedDefinition> {
+    Some(manager::OwnedDefinition {
+        path: plan.path.clone()?,
+        label: plan.label.clone()?,
+        digest: manager::digest(plan.content.as_ref()?.as_bytes()),
+        uid,
+        backend: match plan.owner.as_str() {
+            "app" | "launchd" => Backend::Launchd,
+            "systemd" => Backend::Systemd,
+            _ => return None,
+        },
+    })
+}
+
+pub(crate) fn transition(
+    connection: &mut Connection,
+    paths: &Paths,
+    owner: &OwnerLock,
+    revision: u64,
+    change: HostingChange,
+    now: u64,
+) -> storage::Result<Value> {
+    let value = hosting(connection)?;
+    let mut state: HostingState = serde_json::from_value(value)?;
+    if !state.pending || state.revision != revision {
+        return Err(storage::Error::RevisionChanged);
+    }
+    if matches!(change, HostingChange::Prepare) {
+        if !state.actions.is_empty() {
+            return Err(storage::Error::RevisionChanged);
+        }
+        state.actions = prepare_actions(paths, &state.plan, None)?;
+    }
+    let next = state
+        .actions
+        .iter_mut()
+        .find(|action| action.phase != "applied");
+    match (change, next) {
+        (HostingChange::Prepare, _) => {}
+        (HostingChange::Complete, None) => state.pending = false,
+        (HostingChange::Intent, Some(action))
+            if action.phase == "pending"
+                && matches!(&action.effect, HostingEffect::Manager { .. }) =>
+        {
+            action.phase = "intent".into()
+        }
+        (HostingChange::Applied, Some(action))
+            if matches!(&action.effect, HostingEffect::Manager { .. }) =>
+        {
+            action.phase = "applied".into()
+        }
+        (HostingChange::Publish, Some(action))
+            if matches!(&action.effect, HostingEffect::Publish) =>
+        {
+            if let (Some(path), Some(content), Some(label)) =
+                (&state.plan.path, &state.plan.content, &state.plan.label)
+            {
+                files::publish(
+                    connection,
+                    paths,
+                    owner,
+                    path,
+                    content.as_bytes(),
+                    label,
+                    "server-rehost",
+                    now,
+                    false,
+                )?;
+            }
+            action.phase = "applied".into();
+        }
+        _ => return Err(storage::Error::RevisionChanged),
+    }
+    state.revision = state
+        .revision
+        .checked_add(1)
+        .ok_or(storage::Error::RevisionChanged)?;
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    transaction.execute(
+        "UPDATE server_hosting SET content=?1 WHERE singleton=1",
+        [serde_json::to_string(&state)?],
+    )?;
+    transaction.execute("INSERT INTO events(transaction_id,kind,entity_id,revision,visibility,payload,created_at) VALUES(?1,'server.rehost_progress','tmux',?2,'public',?3,?4)",params![random_hex(16)?,storage::db(state.revision)?,json!({"pending":state.pending,"completed":state.actions.iter().filter(|action|action.phase=="applied").count()}).to_string(),storage::db(now)?])?;
+    transaction.commit()?;
+    serde_json::to_value(state).map_err(Into::into)
+}
+
+fn prepare_actions(
+    paths: &Paths,
+    plan: &HostPlan,
+    previous: Option<&HostingState>,
+) -> storage::Result<Vec<HostingAction>> {
+    use std::os::unix::fs::MetadataExt;
+    let uid = std::fs::metadata(paths.home())?.uid();
+    let mut definitions = crate::install::state(paths.home())?
+        .unwrap_or_default()
+        .outside
+        .into_iter()
+        .filter(|record| {
+            [
+                "party.airship.tmux",
+                "party.airship.app.tmux",
+                "airship-tmux.service",
+            ]
+            .contains(&record.label.as_str())
+        })
+        .map(|record| manager::OwnedDefinition {
+            path: record.path,
+            digest: record.digest,
+            label: record.label,
+            uid,
+            backend: if cfg!(target_os = "macos") {
+                Backend::Launchd
+            } else {
+                Backend::Systemd
+            },
+        })
+        .collect::<Vec<_>>();
+    if let Some(previous) = previous {
+        if let Some(definition) = desired_definition(&previous.plan, uid) {
+            if !definitions.iter().any(|old| old.label == definition.label) {
+                definitions.push(definition);
+            }
+        }
+    }
+    let mut actions = Vec::new();
+    for definition in definitions {
+        for action in [manager::Action::Stop, manager::Action::Unregister] {
+            actions.push(HostingAction {
+                effect: HostingEffect::Manager {
+                    definition: definition.clone(),
+                    action,
+                },
+                phase: "pending".into(),
+            });
+        }
+    }
+    actions.push(HostingAction {
+        effect: HostingEffect::Publish,
+        phase: "pending".into(),
+    });
+    if let Some(definition) = desired_definition(plan, uid) {
+        for action in [manager::Action::Register, manager::Action::Start] {
+            actions.push(HostingAction {
+                effect: HostingEffect::Manager {
+                    definition: definition.clone(),
+                    action,
+                },
+                phase: "pending".into(),
+            });
+        }
+    }
+    Ok(actions)
 }

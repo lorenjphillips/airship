@@ -152,6 +152,17 @@ pub fn initialize(
     } else {
         client.managed(Hosting::Unregistered)
     };
+    let server = server.with_hosting(
+        Hosting::Unregistered,
+        Arc::new(airship_engine::server::ManagedHosting {
+            base: server.clone(),
+            writer: writer.clone(),
+            paths: paths.clone(),
+            uid: std::fs::metadata(paths.home())
+                .map_err(|failure| error("internal", failure.to_string()))?
+                .uid(),
+        }),
+    );
     let adapter = Claude {
         capabilities: Capabilities::default(),
         efforts: Vec::new(),

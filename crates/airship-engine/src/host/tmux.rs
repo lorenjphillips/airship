@@ -386,6 +386,9 @@ pub enum HostedBy {
     Registered(RegisteredOwner),
 }
 pub trait HostingManager: Send + Sync {
+    fn ensure_override(&self, _: &Socket) -> Result<Option<HostedBy>> {
+        Ok(None)
+    }
     fn request_start(&self, owner: RegisteredOwner, socket: &Socket) -> Result<()>;
 }
 pub struct RefusingHostingManager;
@@ -423,6 +426,9 @@ impl ManagedServer {
         .map_err(|_| Error::Invalid("tmux worker failed"))?
     }
 
+    pub fn with_hosting(&self, hosting: Hosting, manager: Arc<dyn HostingManager>) -> Self {
+        self.0.clone().managed_with_hosting(hosting, manager)
+    }
     pub fn socket(&self) -> &Socket {
         &self.0.socket
     }
@@ -439,26 +445,30 @@ impl ManagedServer {
         if self.read().running()? {
             return Ok(());
         }
-        let hosted_by = match self.1 {
-            Hosting::Registered(owner) => {
-                self.2.request_start(owner, &self.0.socket)?;
-                HostedBy::Registered(owner)
-            }
-            Hosting::Unregistered => {
-                command::start_server(
-                    &self.0,
-                    &[
-                        "-f".into(),
-                        "/dev/null".into(),
-                        "start-server".into(),
-                        ";".into(),
-                        "set-option".into(),
-                        "-g".into(),
-                        "exit-empty".into(),
-                        "off".into(),
-                    ],
-                )?;
-                HostedBy::Cli
+        let hosted_by = if let Some(owner) = self.2.ensure_override(&self.0.socket)? {
+            owner
+        } else {
+            match self.1 {
+                Hosting::Registered(owner) => {
+                    self.2.request_start(owner, &self.0.socket)?;
+                    HostedBy::Registered(owner)
+                }
+                Hosting::Unregistered => {
+                    command::start_server(
+                        &self.0,
+                        &[
+                            "-f".into(),
+                            "/dev/null".into(),
+                            "start-server".into(),
+                            ";".into(),
+                            "set-option".into(),
+                            "-g".into(),
+                            "exit-empty".into(),
+                            "off".into(),
+                        ],
+                    )?;
+                    HostedBy::Cli
+                }
             }
         };
         let until = Instant::now() + Duration::from_secs(3);
