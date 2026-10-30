@@ -1,0 +1,77 @@
+{
+  "api": 1,
+  "name": "quickfix",
+  "version": "0.1.0",
+  "summary": "Make one failing command pass on a fresh branch. No PRs, no orchestrator.",
+  "requires_core": ">=1.0,<2",
+  "settings": {
+    "check": {
+      "type": "string",
+      "default": "make test",
+      "description": "Command that must pass"
+    }
+  },
+  "tiers": {
+    "default": "normal",
+    "order": [
+      "normal",
+      "hard"
+    ],
+    "levels": {
+      "normal": {
+        "effort": {
+          "claude": "medium",
+          "codex": "medium"
+        },
+        "use": "most fixes"
+      },
+      "hard": {
+        "effort": {
+          "claude": "high",
+          "codex": "high"
+        },
+        "use": "a fix that failed once"
+      }
+    }
+  },
+  "roles": {
+    "fix": {
+      "kind": "lane",
+      "summary": "Make settings.check pass",
+      "ref": {
+        "type": "text",
+        "help": "what is failing"
+      },
+      "name": "fix-{{slug}}",
+      "runtime": "claude",
+      "weight": "light",
+      "cwd": {
+        "strategy": "worktree",
+        "base": "@default",
+        "branch": "fix/{{slug}}"
+      },
+      "run": "bin/fix.sh",
+      "prompt": "prompts/fix.md",
+      "permissions": {
+        "allow": {
+          "access": "write",
+          "bash": [
+            "git",
+            "make test"
+          ]
+        }
+      }
+    }
+  },
+  "brief": {
+    "sections": [
+      {
+        "id": "rules",
+        "file": "rules.md",
+        "for": [
+          "lane"
+        ]
+      }
+    ]
+  }
+}

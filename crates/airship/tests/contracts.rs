@@ -328,7 +328,7 @@ fn isolated_python_reference_parity() -> Result<(), Box<dyn std::error::Error>> 
         String::from_utf8_lossy(&output.stderr)
     );
     let cases: Vec<Value> = serde_json::from_slice(&output.stdout)?;
-    assert_eq!(cases.len(), 212);
+    assert_eq!(cases.len(), 216);
     for case in cases {
         let argv: Vec<String> = serde_json::from_value(case["args"].clone())?;
         let fixture =
@@ -358,6 +358,15 @@ fn isolated_python_reference_parity() -> Result<(), Box<dyn std::error::Error>> 
                 fixture.join("frameworks/fixture-custom/framework.json"),
                 include_str!("fixtures/framework.json"),
             )?;
+        }
+        if case["config"]["framework"] == "fixture-child" {
+            std::fs::create_dir_all(fixture.join("frameworks/fixture-custom"))?;
+            std::fs::write(
+                fixture.join("frameworks/fixture-custom/framework.json"),
+                include_str!("fixtures/framework.json"),
+            )?;
+            std::fs::create_dir_all(fixture.join("frameworks/fixture-child"))?;
+            std::fs::write(fixture.join("frameworks/fixture-child/framework.json"),json!({"api":1,"name":"fixture-child","version":"1.0.0","summary":"Synthetic child","requires_core":">=1.0,<2","extends":"fixture-custom","roles":{"verify":null,"helper":{"kind":"lane"}},"tiers":{"levels":{"slow":null,"local":{"effort":{"*":"low"}}}}}).to_string())?;
         }
         let candidate = execute_with_home(&argv, true, &fixture);
         std::fs::remove_dir_all(&fixture)?;

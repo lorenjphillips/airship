@@ -1,6 +1,7 @@
 pub mod config;
 pub mod decisions;
 pub mod events;
+pub mod framework;
 pub mod host;
 pub mod identity;
 pub mod operations;

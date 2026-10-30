@@ -728,121 +728,35 @@ struct FrameworkChoices {
 }
 
 fn framework_choices(name: &str, home: &Path) -> FrameworkChoices {
-    if name == "none" {
-        return FrameworkChoices::default();
-    }
-    if !name.contains('/')
-        && (name.is_empty()
-            || name.len() > 32
-            || !name.as_bytes()[0].is_ascii_lowercase()
-            || !name
-                .bytes()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-'))
-    {
-        return framework_warning(
-            "framework_invalid",
-            format!("invalid framework name: {name}"),
-        );
-    }
-    if name == "default" && home.join("frameworks/default").is_dir() {
-        return framework_warning(
-            "framework_invalid",
-            "reserved user framework name: default".into(),
-        );
-    }
-    let document = if name == "default" {
-        Ok(include_str!("../../../airship/data/frameworks/default/framework.json").to_owned())
-    } else {
-        let directory = if name.contains('/') {
-            std::path::PathBuf::from(name)
-        } else {
-            home.join("frameworks").join(name)
-        };
-        if !directory.is_dir() {
-            return framework_warning(
-                "framework_missing",
-                format!("framework '{name}' is missing"),
-            );
-        }
-        std::fs::read_to_string(directory.join("framework.json"))
-    };
-    let source = match document {
-        Ok(source) => source,
-        Err(error) => return framework_warning("framework_invalid", error.to_string()),
-    };
-    let value: Value = match serde_json::from_str(&source) {
-        Ok(value) => value,
-        Err(error) => return framework_warning("framework_invalid", error.to_string()),
-    };
-    if !value.is_object() {
-        let path = if name.contains('/') {
-            std::path::PathBuf::from(name)
-        } else {
-            home.join("frameworks").join(name)
-        }
-        .join("framework.json");
-        return framework_warning(
-            "framework_invalid",
-            format!("{}: expected an object", path.display()),
-        );
-    }
-    for key in ["api", "name", "version", "summary", "requires_core"] {
-        if value.get(key).is_none() {
-            return framework_warning("framework_invalid", format!("framework.json missing {key}"));
-        }
-    }
-    if !["name", "version", "requires_core"]
+    let mut loader = airship_engine::framework::Loader::new(home);
+    loader.native_modes = airship_framework_default::NATIVE_MODES
         .iter()
-        .all(|key| value[key].is_string())
-    {
-        return framework_warning(
-            "framework_invalid",
-            "framework name, version and requires_core must be strings".into(),
-        );
-    }
-    if value["api"] != 1 {
-        return framework_warning(
-            "framework_incompatible",
-            "framework requires a different core/API version".into(),
-        );
-    }
-    if !value["summary"]
-        .as_str()
-        .is_some_and(|s| s.chars().count() <= 120)
-    {
-        return framework_warning(
-            "framework_invalid",
-            "summary must be at most 120 characters".into(),
-        );
-    }
-    for block in [
-        "roles", "brief", "tiers", "refresh", "ticks", "status", "move", "skills",
-    ] {
-        if value
-            .get(block)
-            .is_some_and(|v| !v.is_object() && !v.is_string())
-        {
-            return framework_warning(
-                "framework_invalid",
-                format!("{block} must be an object or JSON path"),
-            );
-        }
-    }
+        .copied()
+        .collect();
+    loader.bundled = airship_framework_default::RESOURCES
+        .iter()
+        .map(|resource| (resource.path, resource.bytes))
+        .collect();
+    let config_path = if home.join("config.json").is_file() {
+        home.join("config.json")
+    } else {
+        home.join("host.json")
+    };
+    let raw = std::fs::read(config_path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .unwrap_or(Value::Null);
+    let settings = if raw["schema"] == "airship/host/v1" {
+        &raw["settings"]
+    } else {
+        &raw
+    };
+    loader.setting_overrides = settings["framework_settings"].clone();
+    let framework = loader.active(name, &settings["framework_overrides"]);
     FrameworkChoices {
-        roles: config::object_keys(&source, "roles").unwrap_or_default(),
-        tiers: config::object_keys(&source, "tiers.levels").unwrap_or_default(),
-        warnings: Vec::new(),
-    }
-}
-
-fn framework_warning(code: &str, message: String) -> FrameworkChoices {
-    FrameworkChoices {
-        warnings: vec![airship_protocol::public::Warning {
-            code: code.into(),
-            message,
-            hint: Some("airship framework validate; or airship framework use none".into()),
-        }],
-        ..FrameworkChoices::default()
+        roles: framework.role_order,
+        tiers: framework.tier_order,
+        warnings: framework.warnings,
     }
 }
 

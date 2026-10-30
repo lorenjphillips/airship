@@ -1,0 +1,1 @@
+Review PR #{{ref}}. Read the diff and surrounding code. Findings: [BLOCKER|MAJOR|MINOR|NIT] path:line — finding — fix. BLOCKER: security/data loss or unusable behavior; MAJOR: incorrect behavior; MINOR: worthwhile improvement; NIT: style. End VERDICT: ready|changes-needed. Never approve or request changes; the runner posts your findings.

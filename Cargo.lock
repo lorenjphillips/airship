@@ -7,6 +7,7 @@ name = "airship"
 version = "1.0.0"
 dependencies = [
  "airship-engine",
+ "airship-framework-default",
  "airship-protocol",
  "clap",
  "serde_json",
@@ -20,6 +21,7 @@ dependencies = [
  "airship-protocol",
  "getrandom",
  "libproc",
+ "nix 0.31.3",
  "psutil",
  "rusqlite",
  "serde",
@@ -38,6 +40,10 @@ dependencies = [
  "signal-hook",
  "xtask",
 ]
+
+[[package]]
+name = "airship-framework-default"
+version = "1.0.0"
 
 [[package]]
 name = "airship-protocol"

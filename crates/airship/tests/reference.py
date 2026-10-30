@@ -60,7 +60,7 @@ cases += [["schema", name, "--json"] for name in SCHEMA_NAMES]
 cases += [["help", *spec.path, "--json"] for spec in COMMANDS]
 cases = [(args, None, {}) for args in cases]
 configured = {"version": 1, "self": "box-a", "framework": "none", "hosts": {"box-a": {}, "box-b": {"ssh": "fixture-peer"}}}
-for framework in ["none", "default", "fixture-missing", "fixture-invalid", "fixture-custom"]:
+for framework in ["none", "default", "fixture-missing", "fixture-invalid", "fixture-custom", "fixture-child"]:
     for args in [["commands", "--json"], ["version", "--json"], ["help", "start", "--json"], ["schema", "--json"]]:
         cases.append((args, {**configured, "framework": framework}, {}))
 cases += [(["version"], configured, {"AIRSHIP_JSON": "1"}),
@@ -108,6 +108,13 @@ for args, config, extra_env in cases:
                 manifest = Path(env["AIRSHIP_HOME"]) / "frameworks/fixture-custom/framework.json"
                 manifest.parent.mkdir(parents=True)
                 manifest.write_text((Path(sys.argv[1]) / "crates/airship/tests/fixtures/framework.json").read_text())
+        if config and config.get("framework") == "fixture-child":
+            parent = Path(env["AIRSHIP_HOME"]) / "frameworks/fixture-custom/framework.json"
+            parent.parent.mkdir(parents=True)
+            parent.write_text((Path(sys.argv[1]) / "crates/airship/tests/fixtures/framework.json").read_text())
+            child = Path(env["AIRSHIP_HOME"]) / "frameworks/fixture-child/framework.json"
+            child.parent.mkdir(parents=True)
+            child.write_text(json.dumps({"api": 1, "name": "fixture-child", "version": "1.0.0", "summary": "Synthetic child", "requires_core": ">=1.0,<2", "extends": "fixture-custom", "roles": {"verify": None, "helper": {"kind": "lane"}}, "tiers": {"levels": {"slow": None, "local": {"effort": {"*": "low"}}}}}))
         if not Path("/usr/bin/sandbox-exec").is_file():
             raise RuntimeError("native containment unavailable")
         profile = '(version 1)(allow default)(deny file-write*)(allow file-write* (subpath ' + json.dumps(str(bootstrap.ROOT.resolve())) + '))(deny network*)(deny process-exec)(allow process-exec (literal ' + json.dumps(str(Path(sys.executable).resolve())) + ') (literal ' + json.dumps(str(Path(sys.argv[2]).resolve())) + ') (literal "/bin/sh") (subpath ' + json.dumps(str(bootstrap.ROOT.resolve())) + '))'
@@ -140,7 +147,15 @@ for args, config, extra_env in cases:
                     doc["error"]["hint"] = None
             remove_native_additions(native, reference)
             if native != reference:
-                raise RuntimeError((args, "binary envelope differs", native, reference))
+                def changed(left, right, pointer=""):
+                    if left == right:
+                        return []
+                    if isinstance(left, dict) and isinstance(right, dict):
+                        return [item for key in sorted(set(left) | set(right)) for item in changed(left.get(key), right.get(key), pointer + "/" + key)][:12]
+                    if isinstance(left, list) and isinstance(right, list) and len(left) == len(right):
+                        return [item for i, pair in enumerate(zip(left, right)) for item in changed(*pair, pointer + "/" + str(i))][:12]
+                    return [(pointer, left, right)]
+                raise RuntimeError((args, "binary envelope differs", changed(native, reference)))
             results.append({"args": args, "config": config, "exit": result.returncode, "envelope": json.loads(result.stdout)})
         elif "fixture-missing" not in candidate.stderr or "fixture-missing" not in result.stderr:
             raise RuntimeError((args, "missing text framework warning", candidate.stderr, result.stderr))
