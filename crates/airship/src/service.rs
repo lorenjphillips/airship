@@ -841,7 +841,11 @@ async fn dispatch(
             | CommandId::Close
             | CommandId::Hook
             | CommandId::Set
-    );
+    ) || invocation.command == CommandId::FrameworkSettings
+        && invocation
+            .arguments
+            .get("value")
+            .is_some_and(|value| !value.is_null());
     if mutation {
         caller
             .admit_with_helpers(
@@ -896,9 +900,7 @@ async fn dispatch(
             | CommandId::FrameworkValidate
             | CommandId::FrameworkSettings
     ) {
-        return framework_cmds::dispatch(service, invocation)
-            .await
-            .map(|data| (data, None));
+        return framework_cmds::dispatch(service, caller, invocation, key).await;
     }
     let result = match invocation.command {
         CommandId::ConfigGet | CommandId::ConfigValidate | CommandId::HostLs => {

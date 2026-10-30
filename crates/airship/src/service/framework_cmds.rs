@@ -30,14 +30,57 @@ fn loader<'a>(home: &'a Path, config: &Value, strict: bool) -> Loader<'a> {
 
 pub(super) async fn dispatch(
     service: &Service,
+    caller: &airship_engine::identity::VerifiedCaller,
     invocation: &Invocation,
-) -> Result<Value, ErrorRecord> {
+    key: Option<airship_protocol::ipc::RequestKey>,
+) -> super::DispatchResult {
     let home = service.home.clone();
     let host = service.host.clone();
     let invocation = invocation.clone();
+    if invocation.command == CommandId::FrameworkSettings
+        && invocation
+            .arguments
+            .get("value")
+            .is_some_and(|value| !value.is_null())
+    {
+        let edit = tokio::task::spawn_blocking(move || settings_edit(&home, &host, &invocation))
+            .await
+            .map_err(|e| error("internal", e.to_string()))??;
+        return super::config::dispatch(service, caller, &edit, key).await;
+    }
     tokio::task::spawn_blocking(move || read(&home, &host, &invocation))
         .await
         .map_err(|e| error("internal", e.to_string()))?
+        .map(|data| (data, None))
+}
+
+fn settings_edit(
+    home: &Path,
+    host: &str,
+    invocation: &Invocation,
+) -> Result<Invocation, ErrorRecord> {
+    let document = Document::load(home)?;
+    let config = document.resolved(Some(host), "operator", home)?;
+    let framework = loader(home, &config, false)
+        .load(
+            config["framework"].as_str().unwrap_or("default"),
+            &config["framework_overrides"],
+        )
+        .map_err(failure)?;
+    let key = text(invocation, "key");
+    if !framework.settings.contains_key(key) {
+        return Err(error("unknown_key", format!("unknown setting: {key}")));
+    }
+    let source = text(invocation, "value");
+    let value = serde_json::from_str(source).unwrap_or_else(|_| json!(source));
+    let mut values = json!(framework.values);
+    values[key] = value;
+    framework.setting_values(&values).map_err(failure)?;
+    let mut edit = invocation.clone();
+    edit.command = CommandId::ConfigSet;
+    edit.arguments
+        .insert("key".into(), json!(format!("framework_settings.{key}")));
+    Ok(edit)
 }
 
 fn read(home: &Path, host: &str, invocation: &Invocation) -> Result<Value, ErrorRecord> {
@@ -419,6 +462,18 @@ mod tests {
                 .map_err(io_error)?,
             json!({"key":"framework_settings.limit","value":3,"source":"config"})
         );
+        let edit = Invocation {
+            command: CommandId::FrameworkSettings,
+            arguments: serde_json::from_value(json!({"key":"limit","value":"4"}))?,
+            options: Default::default(),
+        };
+        let mapped = settings_edit(home, "fixture", &edit).map_err(io_error)?;
+        assert_eq!(mapped.command, CommandId::ConfigSet);
+        assert_eq!(mapped.arguments["key"], "framework_settings.limit");
+        assert_eq!(mapped.arguments["value"], "4");
+        let mut invalid = edit;
+        invalid.arguments.insert("value".into(), json!("false"));
+        assert!(settings_edit(home, "fixture", &invalid).is_err());
         let tiers = fixture
             .read(CommandId::TiersLs, json!({}))
             .map_err(io_error)?;
