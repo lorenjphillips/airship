@@ -317,6 +317,7 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
                 generation,
                 request_key: None,
                 timeout_ms: 5000,
+                secret_input: None,
                 invocation: Invocation {
                     command: CommandId::Hook,
                     arguments: json!({"runtime":"claude","event":"Stop"})
