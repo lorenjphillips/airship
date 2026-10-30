@@ -707,7 +707,7 @@ pub(super) async fn dispatch(
     invocation: &Invocation,
 ) -> DispatchResult {
     let unit = unit(service, caller).await?;
-    if invocation.dry_run {
+    if invocation.options["dry_run"] == true {
         return Ok((
             json!({"unit":unit.name,"dry_run":true,"command":invocation.command.wire()}),
             None,
