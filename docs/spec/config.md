@@ -187,6 +187,15 @@ Env overrides config for a fixed list of variables. There is no generic mapping.
 | `python` | nullable path | legacy-reference metadata | Preserved for import compatibility; null/ignored by native deployment, never an interpreter requirement. |
 | `models`, `context`, `tiers`, `notify`, `moves`, `providers` | objects | none | **Host overlays.** They are deep-merged over the global key for units that run on this host. |
 
+Native placement reads authoritative live and pending reservations, including unexpired move
+reservations, and the destination's current metrics. Unknown memory or disk readings refuse
+placement. Free disk must be at least 5 decimal GB even when the configured minimum is lower.
+Lanes never select an `operator`-tagged host. Role `needs.host_tags` requirements apply before
+ranking. Eligible hosts rank by available slots, then free memory percentage, then ascending host
+ID; explicit engine preferences precede that ranking. Automatic starts select at the origin and
+repeat local capacity admission before the destination writer reserves a slot. Refusals return
+`no_capacity` with every considered host's reasons. Status publishes the same capacity and metrics.
+
 Commands (full flags in `cli.md`):
 
 ```

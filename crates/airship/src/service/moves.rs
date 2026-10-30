@@ -141,11 +141,38 @@ fn show(id: &str, view: View) -> Value {
 
 pub(super) async fn dispatch(
     service: &Service,
-    caller: &VerifiedCaller,
+    caller: &mut VerifiedCaller,
     invocation: &Invocation,
     key: Option<airship_protocol::ipc::RequestKey>,
 ) -> DispatchResult {
+    if invocation.command == CommandId::Evacuate {
+        return evacuate(service, caller, invocation).await;
+    }
+    if invocation.command == CommandId::Move && text(invocation, "to") == "auto" {
+        let (destination, considered) =
+            super::placement::move_target(service, caller, invocation).await?;
+        let mut resolved = invocation.clone();
+        resolved.arguments.insert("to".into(), json!(destination));
+        return mutate(service, caller, &resolved, key)
+            .await
+            .map_err(|mut failure| {
+                if !failure.details.is_object() {
+                    failure.details = json!({});
+                }
+                failure.details["destination"] = json!(destination);
+                failure.details["considered"] = considered;
+                failure
+            });
+    }
     if invocation.command == CommandId::MoveCheck {
+        if matches!(text(invocation, "to"), "auto" | "all") {
+            let mut source = invocation.clone();
+            source.arguments.insert("to".into(), json!(service.host));
+            let (unit, _, _, report) = preflight(service, &source).await?;
+            let report =
+                super::placement::move_check(service, caller, &unit, invocation, report).await?;
+            return Ok((report, None));
+        }
         let (_, _, _, report) = preflight(service, invocation).await?;
         return Ok((report, None));
     }
@@ -1593,9 +1620,6 @@ async fn mutate(
             "read-only callers cannot mutate moves",
         ));
     }
-    if invocation.command == CommandId::Evacuate {
-        return evacuate(service, invocation).await;
-    }
     if invocation.command == CommandId::Move {
         let key = key.ok_or_else(|| error("bad_args", "move requires a request key"))?;
         if key.random.len() != 32
@@ -1965,21 +1989,22 @@ async fn rollback_launch(service: &Service, source: &Record) -> Result<(), Error
     .await
 }
 
-async fn evacuate(service: &Service, invocation: &Invocation) -> DispatchResult {
-    let snapshot = units::snapshot(service).await?;
-    let mut candidates: Vec<_> = snapshot
-        .units
-        .into_iter()
-        .filter(|unit| unit.closed.is_none() && unit.phase == "live")
-        .collect();
-    candidates.sort_by_key(|unit| {
-        (
-            unit.spec.weight.as_deref() != Some("heavy"),
-            unit.name.clone(),
-        )
-    });
-    let plan:Vec<_>=candidates.iter().map(|unit|json!({"unit":unit.name,"to":null,"reason":"Cross-host bulk move transport is unavailable"})).collect();
-    if invocation.options.get("dry_run") == Some(&Value::Bool(true)) {
+async fn evacuate(
+    service: &Service,
+    caller: &mut VerifiedCaller,
+    invocation: &Invocation,
+) -> DispatchResult {
+    caller
+        .require_verified()
+        .map_err(|failure| error(failure.code(), failure.to_string()))?;
+    if caller.restrictions().read_only {
+        return Err(error(
+            "operator_only",
+            "read-only callers cannot evacuate units",
+        ));
+    }
+    let plan = super::placement::evacuation(service, caller, invocation).await?;
+    if invocation.options.get("dry_run") == Some(&Value::Bool(true)) || plan.is_empty() {
         return Ok((json!({"plan":plan,"units":[]}), None));
     }
     let mut failure = error(

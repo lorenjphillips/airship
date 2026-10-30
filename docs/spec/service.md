@@ -216,10 +216,14 @@ ResyncRequired { id, reason, earliest_cursor }
 `providers key --stdin` and `providers add --stdin` accept it; dry runs reject the field
 and never consume stdin. The client removes one final newline (and preceding carriage
 return), then requires 1–8192 UTF-8 bytes without control characters. Service decoding
-repeats that validation. Debug output is redacted. The field never enters delegation
-metadata, canonical requests, operations, audit, events, diagnostics or logs. Unsupported
-remote credential routing fails before forwarding. Credential mutation intent contains
-only provider id and removal intent. A repeated completed request returns the original
+repeats that validation. Debug output is redacted. Delegated provider stdin writes carry
+this bounded value as a JSON string in the authenticated private delegated body; the destination
+decodes it into the same private input channel before provider admission. Delegated request
+hashing binds the command and secret presence, excluding secret bytes. Delegated debug output
+redacts every body. The value never enters caller metadata, canonical requests, operations,
+audit, events, diagnostics or logs. Provider metadata publication retains its controller scope;
+unsupported remote metadata routing still refuses. Credential mutation intent contains only
+provider id and removal intent. A repeated completed request returns the original
 result; an uncertain write is never replayed automatically.
 
 Wire field types: request IDs are client-chosen strings unique per connection; `Hello.supported_minor` is an array of u32; snapshot watermarks and `earliest_cursor` are Cursor objects; `limits`, subscription `view` and event `data` are JSON objects whose keys are owned by the consuming slice; `Invocation.arguments` and `Invocation.options` are JSON object maps keyed by the catalog's argument names, validated by catalog admission rather than per-command wire schemas. Peers parse frames only through the protocol codec, which owns length, depth, duplicate-key and authority-field rejection. All requests have per-connection unique IDs. Mutations require a durable request key; ordinary CLI generates one per invocation. Reads do not create operation rows. Service validates exit/envelope consistency; public output remains exactly one final envelope after documented JSONL events, with hook/attach/raw-schema exceptions retained. Status watch translates internal snapshot and deltas to existing full host frames; respects interval coalescing, stdin `refresh` and stdin EOF behavior. CLI continues consuming updates to prevent backpressure and coalesces presentation only, without omitting current host state. No public replacement with internal Event records.

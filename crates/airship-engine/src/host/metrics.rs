@@ -118,12 +118,16 @@ pub async fn collect(home: &Path) -> Metrics {
     .await
     .unwrap_or_default();
     if cfg!(target_os = "macos") {
-        let (memory, free, load, chip) = tokio::join!(
-            probe("/usr/sbin/sysctl", &["-n", "hw.memsize"]),
-            probe("/usr/bin/memory_pressure", &[]),
-            probe("/usr/sbin/sysctl", &["-n", "vm.loadavg"]),
-            probe("/usr/sbin/sysctl", &["-n", "machdep.cpu.brand_string"])
-        );
+        let facts = probe(
+            "/usr/sbin/sysctl",
+            &["-n", "hw.memsize", "vm.loadavg", "machdep.cpu.brand_string"],
+        )
+        .await;
+        let mut fields = facts.as_deref().unwrap_or_default().lines();
+        let memory = fields.next();
+        let load = fields.next();
+        let chip = fields.next();
+        let free = probe("/usr/bin/memory_pressure", &[]).await;
         metrics.mem_gb = memory
             .as_deref()
             .and_then(number)
@@ -135,7 +139,7 @@ pub async fn collect(home: &Path) -> Metrics {
                 .next()
                 .and_then(number)
         });
-        metrics.chip = chip.filter(|value| !value.is_empty());
+        metrics.chip = chip.filter(|value| !value.is_empty()).map(String::from);
     }
     metrics
 }

@@ -183,6 +183,7 @@ pub(super) async fn candidates(
     let document = Document::load(&service.home)?;
     let config = Config::load(&service.home)?;
     let mut candidates = Vec::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
     for host in config.hosts {
         if exclude == Some(host.as_str()) {
             continue;
@@ -201,15 +202,13 @@ pub(super) async fn candidates(
         } else {
             let probe = Invocation {
                 command: CommandId::Status,
-                arguments: Default::default(),
-                options: [("host".into(), json!(host)), ("brief".into(), json!(true))]
-                    .into_iter()
-                    .collect(),
+                arguments: [("brief".into(), json!(true))].into_iter().collect(),
+                options: [("host".into(), json!(host))].into_iter().collect(),
             };
             let key = RequestKey::generate(now()).map_err(storage_error)?;
             let (accepted, _unused) = tokio::sync::mpsc::channel(1);
-            match tokio::time::timeout(
-                Duration::from_secs(3),
+            match tokio::time::timeout_at(
+                deadline.min(tokio::time::Instant::now() + Duration::from_secs(3)),
                 bridge::forward(
                     service,
                     caller,
@@ -332,5 +331,236 @@ mod tests {
             .is_ok()
         );
         assert_eq!(capacity(&json!({"slots":4}), 1, 2, 0).available(), 1);
+    }
+}
+
+fn moving_requirements(
+    home: &Path,
+    unit: &airship_engine::units::Unit,
+) -> Result<Requirements, ErrorRecord> {
+    let document = Document::load(home)?;
+    let active = framework(home, &document.raw);
+    let role = unit
+        .spec
+        .tags
+        .get("role")
+        .and_then(|role| active.roles.get(role));
+    let mut request = Requirements {
+        role: unit.spec.role.clone(),
+        weight: unit.spec.weight.clone(),
+        tags: role
+            .map(|role| strings(&role.fields.get("needs").unwrap_or(&Value::Null)["host_tags"]))
+            .unwrap_or_default(),
+        ..Requirements::default()
+    };
+    if request.role == "lane" {
+        request.excluded_tags.insert("operator".into());
+    }
+    Ok(request)
+}
+
+pub(super) async fn move_target(
+    service: &Service,
+    caller: &mut VerifiedCaller,
+    invocation: &Invocation,
+) -> Result<(String, Value), ErrorRecord> {
+    let target = text(invocation, "target");
+    let target = target
+        .strip_prefix(&format!("{}:", service.host))
+        .unwrap_or(target);
+    let unit = units::snapshot(service)
+        .await?
+        .units
+        .into_iter()
+        .find(|unit| unit.closed.is_none() && (unit.name == target || unit.id == target))
+        .ok_or_else(|| error("unit_not_found", "move target is unavailable"))?;
+    let request = moving_requirements(&service.home, &unit)?;
+    let candidates = candidates(service, caller, Some(&service.host), false).await?;
+    let host = choose(&candidates, &request)?;
+    let considered: Vec<_> = candidates.iter().map(|candidate| {
+        let why = placement::assess(candidate, &request);
+        json!({"host":candidate.host,"verdict":if why.is_empty(){"ok"}else{"fail"},"headline":if why.is_empty(){"Capacity available".into()}else{why.join("; ")}})
+    }).collect();
+    Ok((host, json!(considered)))
+}
+
+pub(super) async fn move_check(
+    service: &Service,
+    caller: &mut VerifiedCaller,
+    unit: &airship_engine::units::Unit,
+    invocation: &Invocation,
+    source: Value,
+) -> Result<Value, ErrorRecord> {
+    let request = moving_requirements(&service.home, unit)?;
+    let candidates = candidates(service, caller, Some(&service.host), false).await?;
+    let mut hosts = BTreeMap::new();
+    for candidate in &candidates {
+        let why = placement::assess(candidate, &request);
+        let capacity_passes = why.is_empty();
+        let headline = if capacity_passes {
+            "Cross-host bulk move transport is unavailable".into()
+        } else {
+            why.join("; ")
+        };
+        hosts.insert(candidate.host.clone(), json!({"verdict":"fail","headline":headline,"lands_at":null,"checks":[{"id":"dest.capacity","level":if capacity_passes{"pass"}else{"fail"},"title":if capacity_passes{"Destination has capacity".into()}else{why.join("; ")}}, {"id":"dest.transport","level":"fail","title":"Cross-host bulk move transport is unavailable","code":"not_implemented"}]}));
+    }
+    if text(invocation, "to") == "all" {
+        return Ok(
+            json!({"unit":unit.name,"from":service.host,"source":{"checks":source["checks"]},"hosts":hosts}),
+        );
+    }
+    let mut report = source;
+    report["verdict"] = json!("fail");
+    if let Some(checks) = report["checks"].as_array_mut() {
+        checks.retain(|check| check["id"] != "dest.same_host");
+    }
+    match choose(&candidates, &request) {
+        Ok(destination) => {
+            report["to"] = json!(destination);
+            report["headline"] = hosts[&destination]["headline"].clone();
+            if let Some(checks) = report["checks"].as_array_mut() {
+                checks.extend(
+                    hosts[&destination]["checks"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .cloned(),
+                );
+            }
+        }
+        Err(failure) => {
+            report["to"] = Value::Null;
+            report["headline"] = json!(failure.message);
+            if let Some(checks) = report["checks"].as_array_mut() {
+                checks.push(json!({"id":"dest.capacity","level":"fail","title":failure.message,"details":failure.details}));
+            }
+        }
+    }
+    report["considered"] = json!(candidates.iter().map(|candidate|json!({"host":candidate.host,"verdict":hosts[&candidate.host]["verdict"],"headline":hosts[&candidate.host]["headline"]})).collect::<Vec<_>>());
+    Ok(report)
+}
+
+fn assign(candidates: &mut [Candidate], request: &Requirements) -> Result<String, ErrorRecord> {
+    let host = choose(candidates, request)?;
+    if let Some(capacity) = candidates
+        .iter_mut()
+        .find(|candidate| candidate.host == host)
+        .and_then(|candidate| candidate.capacity.as_mut())
+    {
+        capacity.reserved = capacity.reserved.saturating_add(1);
+        if request.weight.as_deref() == Some("heavy") {
+            capacity.heavy_used = capacity.heavy_used.saturating_add(1);
+        }
+    }
+    Ok(host)
+}
+
+fn plan_units(
+    home: &Path,
+    units: &[airship_engine::units::Unit],
+    candidates: &mut [Candidate],
+) -> Result<Vec<Value>, ErrorRecord> {
+    let mut plan = Vec::new();
+    for unit in units {
+        let request = moving_requirements(home, unit)?;
+        match assign(candidates, &request) {
+            Ok(host) => {
+                plan.push(json!({"unit":unit.name,"to":host,"reason":null,"runnable":false,"blocker":"Cross-host bulk move transport is unavailable"}));
+            }
+            Err(failure) => plan.push(json!({"unit":unit.name,"to":null,"reason":failure.message,"details":failure.details})),
+        }
+    }
+    Ok(plan)
+}
+
+pub(super) async fn evacuation(
+    service: &Service,
+    caller: &mut VerifiedCaller,
+    invocation: &Invocation,
+) -> Result<Vec<Value>, ErrorRecord> {
+    if text(invocation, "source") != service.host {
+        return Err(error(
+            "not_implemented",
+            "remote-source evacuation transport is unavailable",
+        ));
+    }
+    let only: BTreeSet<_> = text(invocation, "only")
+        .split(',')
+        .filter(|name| !name.is_empty())
+        .collect();
+    let mut units: Vec<_> = units::snapshot(service)
+        .await?
+        .units
+        .into_iter()
+        .filter(|unit| {
+            unit.closed.is_none()
+                && unit.phase == "live"
+                && (unit.spec.role != "orchestrator" || flag(invocation, "include_orchestrators"))
+                && (only.is_empty()
+                    || only.contains(unit.name.as_str())
+                    || only.contains(format!("{}:{}", service.host, unit.name).as_str()))
+        })
+        .collect();
+    units.sort_by_key(|unit| {
+        (
+            unit.spec.weight.as_deref() != Some("heavy"),
+            unit.name.clone(),
+        )
+    });
+    let explicit: BTreeSet<_> = text(invocation, "to")
+        .split(',')
+        .filter(|host| !host.is_empty() && *host != "auto")
+        .collect();
+    let inventory = Config::load(&service.home)?;
+    if explicit
+        .iter()
+        .any(|host| !inventory.hosts.iter().any(|known| known == host))
+    {
+        return Err(error(
+            "host_not_found",
+            "evacuation destination is absent from inventory",
+        ));
+    }
+    let mut candidates =
+        candidates(service, caller, Some(&service.host), explicit.is_empty()).await?;
+    if !explicit.is_empty() {
+        candidates.retain(|candidate| explicit.contains(candidate.host.as_str()));
+    }
+    plan_units(&service.home, &units, &mut candidates)
+}
+
+#[cfg(test)]
+mod evacuation_tests {
+    use super::*;
+
+    #[test]
+    fn planned_assignments_consume_slots_and_heavy_capacity_without_writes() {
+        let mut candidates = [Candidate {
+            host: "box-a".into(),
+            capacity: Some(capacity(&json!({"slots":2,"heavy_slots":1}), 0, 0, 0)),
+            metrics: Metrics {
+                mem_free_pct: Some(50.0),
+                disk_free_gb: Some(20.0),
+                ..Metrics::default()
+            },
+            reasons: Vec::new(),
+        }];
+        let heavy = Requirements {
+            role: "agent".into(),
+            weight: Some("heavy".into()),
+            ..Requirements::default()
+        };
+        assert!(assign(&mut candidates, &heavy).is_ok());
+        assert!(assign(&mut candidates, &heavy).is_err());
+        let light = Requirements {
+            weight: Some("light".into()),
+            ..heavy
+        };
+        assert!(assign(&mut candidates, &light).is_ok());
+        assert!(assign(&mut candidates, &light).is_err());
+        assert_eq!(
+            candidates[0].capacity.as_ref().map(Capacity::available),
+            Some(0)
+        );
     }
 }
