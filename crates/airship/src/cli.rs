@@ -808,6 +808,39 @@ pub fn render(envelope: &Envelope, json_mode: bool, raw_schema: bool) -> String 
             .collect::<Vec<_>>()
             .join("\n");
     }
+    if envelope.command == "ls"
+        && let Some(units) = envelope.data["units"].as_array()
+    {
+        return units
+            .iter()
+            .map(|unit| {
+                let name = unit["id"]
+                    .as_str()
+                    .or_else(|| unit["name"].as_str())
+                    .unwrap_or_default();
+                let moving = &unit["move"];
+                if moving["state"] == "active" {
+                    let destination = moving["to"].as_str().unwrap_or_default();
+                    let waiting = moving["wait_reason"]
+                        .as_str()
+                        .filter(|reason| !reason.is_empty())
+                        .map(|reason| format!(" (waiting: {reason})"))
+                        .unwrap_or_default();
+                    format!("{name}  moving → {destination}{waiting}")
+                } else {
+                    let activity = unit["activity"].as_str().unwrap_or("unknown");
+                    let reason = moving["error"]
+                        .as_str()
+                        .or_else(|| unit["reason"].as_str())
+                        .filter(|reason| !reason.is_empty())
+                        .map(|reason| format!(" ({reason})"))
+                        .unwrap_or_default();
+                    format!("{name}  {activity}{reason}")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
     if let Some(command) = envelope.data.get("command") {
         let mut lines = vec![
             command["usage"].as_str().unwrap_or("").to_owned(),
@@ -861,6 +894,30 @@ pub fn render(envelope: &Envelope, json_mode: bool, raw_schema: bool) -> String 
             .join("\n");
     }
     serde_json::to_string_pretty(&envelope.data).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod move_render_tests {
+    use super::*;
+
+    #[test]
+    fn moving_units_explain_waits_and_keep_json_unchanged() {
+        let envelope = Envelope::success(
+            "ls",
+            "fixture-host",
+            serde_json::json!({"units":[{"id":"fixture-host:worker","activity":"working","move":{"state":"active","to":"destination","wait_reason":"workspace operation"}}]}),
+        );
+        assert_eq!(
+            render(&envelope, false, false),
+            "fixture-host:worker  moving → destination (waiting: workspace operation)"
+        );
+        let json: Value =
+            serde_json::from_str(&render(&envelope, true, false)).expect("fixture envelope");
+        assert_eq!(
+            json["data"]["units"][0]["move"]["wait_reason"],
+            "workspace operation"
+        );
+    }
 }
 
 #[derive(Default)]

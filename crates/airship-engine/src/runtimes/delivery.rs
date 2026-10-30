@@ -10,6 +10,83 @@ use std::{
 };
 
 impl ReadAdapter {
+    pub(super) fn recorded_turn_active(
+        self,
+        input: &super::ReadInput<'_>,
+    ) -> Result<Option<bool>, super::AdapterError> {
+        let state = input.state;
+        if matches!(self, Self::Claude) && state["hooks_disabled"] != true {
+            match state["state"].as_str() {
+                Some("idle") => return Ok(Some(false)),
+                Some("working" | "compacting" | "ended") => return Ok(Some(true)),
+                Some("waiting") => {
+                    return Err(crate::moves::session::error(
+                        "move waits for the runtime dialog to close",
+                    ));
+                }
+                _ => {}
+            }
+        }
+        if matches!(self, Self::Codex) {
+            let active = state["observation"]["turn_active"].as_bool();
+            return Ok(active.map(|active| active || state["complete"] != true));
+        }
+        let Some(path) = state["observation"]["transcript"].as_str() else {
+            return Ok(None);
+        };
+        let config = input
+            .config
+            .canonicalize()
+            .map_err(crate::moves::session::error)?;
+        let path = Path::new(path)
+            .canonicalize()
+            .map_err(crate::moves::session::error)?;
+        if !path.starts_with(config.join("projects")) {
+            return Err(crate::moves::session::error(
+                "transcript escapes runtime home",
+            ));
+        }
+        let mut file = File::open(&path).map_err(crate::moves::session::error)?;
+        let before = file.metadata().map_err(crate::moves::session::error)?;
+        let stamp = super::SourceStamp::new(&before);
+        let offset = before.len().saturating_sub(256 * 1024);
+        file.seek(SeekFrom::Start(offset))
+            .map_err(crate::moves::session::error)?;
+        let mut bytes = Vec::new();
+        file.take(256 * 1024)
+            .read_to_end(&mut bytes)
+            .map_err(crate::moves::session::error)?;
+        if super::SourceStamp::at(&path).as_ref() != Some(&stamp) {
+            return Ok(Some(true));
+        }
+        let mut lines: Vec<_> = bytes
+            .split(|byte| *byte == b'\n')
+            .skip(usize::from(offset > 0))
+            .collect();
+        if bytes.last() != Some(&b'\n') {
+            return Ok(Some(true));
+        }
+        lines.pop();
+        for line in lines.into_iter().rev() {
+            let Ok(record) = serde_json::from_slice::<Value>(line) else {
+                continue;
+            };
+            if record["sessionId"].as_str() != input.expected_session
+                || record["isSidechain"] == true
+            {
+                continue;
+            }
+            match record["type"].as_str() {
+                Some("assistant") => {
+                    return Ok(Some(record["message"]["stop_reason"] != "end_turn"));
+                }
+                Some("user") => return Ok(Some(true)),
+                _ => {}
+            }
+        }
+        Ok(None)
+    }
+
     pub fn retained_transcript(
         self,
         config: &Path,

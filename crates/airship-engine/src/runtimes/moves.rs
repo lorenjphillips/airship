@@ -14,6 +14,9 @@ impl ReadAdapter {
         if blocked.is_some() {
             return Err(error("move waits for the runtime dialog to close"));
         }
+        if let Some(active) = self.recorded_turn_active(input)? {
+            return Ok(!active);
+        }
         if matches!(self, Self::Claude) {
             let mut budget = super::ReadBudget::default();
             let records: Vec<_> = input
@@ -326,5 +329,78 @@ impl ReadAdapter {
         server.send_key(pane, "Escape", || Ok(())).map_err(error)?;
         std::thread::sleep(std::time::Duration::from_secs(4));
         Ok(json!({"key":"Escape","accepted":true,"settle_ms":4000}))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ready(adapter: ReadAdapter, state: &Value, frame: &str) -> Result<bool> {
+        adapter.move_ready(&ReadInput {
+            config: Path::new("/unavailable-runtime-fixture"),
+            cwd: Path::new("/fixture-work"),
+            launch: "fixture-launch",
+            pane: "%42",
+            pane_pid: 42,
+            processes: &[],
+            opened: &[],
+            expected_session: Some("fixture-session"),
+            frame,
+            running: true,
+            recent: true,
+            now: 1000,
+            state,
+        })
+    }
+
+    #[test]
+    fn recorded_turn_end_ignores_background_screen_activity_within_freeze_budget() -> Result<()> {
+        let start = std::time::Instant::now();
+        assert!(ready(
+            ReadAdapter::Claude,
+            &json!({"state":"idle"}),
+            "Working… esc to interrupt"
+        )?);
+        assert!(ready(
+            ReadAdapter::Codex,
+            &json!({"complete":true,"observation":{"turn_active":false}}),
+            "Working… esc to interrupt"
+        )?);
+        assert!(start.elapsed() < std::time::Duration::from_secs(2));
+        Ok(())
+    }
+
+    #[test]
+    fn recorded_active_or_incomplete_turn_never_uses_idle_screen() -> Result<()> {
+        assert!(!ready(
+            ReadAdapter::Claude,
+            &json!({"state":"working"}),
+            "❯ "
+        )?);
+        assert!(!ready(
+            ReadAdapter::Codex,
+            &json!({"complete":true,"observation":{"turn_active":true}}),
+            "› "
+        )?);
+        assert!(!ready(
+            ReadAdapter::Codex,
+            &json!({"complete":false,"observation":{"turn_active":false}}),
+            "› "
+        )?);
+        assert!(ready(ReadAdapter::Claude, &json!({"state":"waiting"}), "❯ ").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn screen_fallback_requires_absence_of_recorded_turn() -> Result<()> {
+        assert!(ready(ReadAdapter::Codex, &json!({}), "› ")?);
+        assert!(!ready(ReadAdapter::Codex, &json!({}), "")?);
+        assert!(ready(
+            ReadAdapter::Claude,
+            &json!({"hooks_disabled":true,"state":"working"}),
+            "❯ "
+        )?);
+        Ok(())
     }
 }

@@ -459,6 +459,8 @@ async fn native(
             .ok_or_else(|| error("preflight_failed", "move requires a verified launch root"))?,
     };
     let server = super::session_cmds::server(service, unit).await?;
+    let mut state = super::observations::projection(service, unit).await?.data;
+    state["session_id"] = json!(unit.session_id);
     let unit = unit.clone();
     tokio::task::spawn_blocking(move || {
         let managed = root.managed().map_err(storage_error)?;
@@ -529,7 +531,6 @@ async fn native(
                 }
             }
         }
-        let state = json!({"session_id":unit.session_id});
         let input = airship_engine::runtimes::ReadInput {
             config: &config,
             cwd: Path::new(&unit.spec.cwd),
@@ -1703,29 +1704,20 @@ async fn advance(service: &Service, id: &str) -> Result<(), ErrorRecord> {
                 }
             }
             let saved = unit(service, &source.binding.unit).await?;
-            let (_, _, ready) = if source.spec["session_ref"]["id"].is_null() {
-                empty_session(service, &saved).await?
+            let readiness = if source.spec["session_ref"]["id"].is_null() {
+                empty_session(service, &saved).await
             } else {
-                native(service, &saved, false).await?
+                native(service, &saved, false).await
+            };
+            let (_, _, ready) = match readiness {
+                Ok(ready) => ready,
+                Err(failure) if failure.code == "not_ready" => {
+                    return wait_reason(service, &source, &failure.message).await;
+                }
+                Err(failure) => return Err(failure),
             };
             if !ready && source.spec["request"]["arguments"]["when"] != "now" {
-                if source.wait_reason.as_deref() == Some("waiting for idle")
-                    && SystemClock.now().saturating_sub(source.driver.beat) < 30
-                {
-                    return Ok(());
-                }
-                moves::request(
-                    &service.writer,
-                    Request::Wait {
-                        id: id.into(),
-                        expected_revision: source.revision,
-                        driver: source.driver,
-                        reason: Some("waiting for idle".into()),
-                    },
-                )
-                .await
-                .map_err(failure)?;
-                return Ok(());
+                return wait_reason(service, &source, "waiting for turn end").await;
             }
             return transition(
                 service,
@@ -2041,7 +2033,16 @@ pub(super) async fn poll(service: &Service) -> Result<(), ErrorRecord> {
                 continue;
             }
         }
-        let _ = Box::pin(advance(service, &id)).await;
+        if let Err(failure) = Box::pin(advance(service, &id)).await
+            && failure.code == "not_ready"
+        {
+            let source = record(service, &id, Role::Source).await?;
+            if source.binding.source == service.host
+                && matches!(source.state, State::Leased | State::Quiescing)
+            {
+                wait_reason(service, &source, &failure.message).await?;
+            }
+        }
     }
     Ok(())
 }
@@ -3854,11 +3855,6 @@ fn handoff_stamp(path: &Path) -> Value {
 }
 
 async fn wait_reason(service: &Service, source: &Record, reason: &str) -> Result<(), ErrorRecord> {
-    if source.wait_reason.as_deref() == Some(reason)
-        && SystemClock.now().saturating_sub(source.driver.beat) < 30
-    {
-        return Ok(());
-    }
     moves::request(
         &service.writer,
         Request::Wait {
