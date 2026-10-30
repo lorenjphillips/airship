@@ -287,7 +287,7 @@ fn tree(path: &Path) -> io::Result<Vec<(PathBuf, u32, Vec<u8>)>> {
     entries.sort_by_key(|entry| entry.file_name());
     for entry in entries {
         let metadata = fs::symlink_metadata(entry.path())?;
-        let bytes = if metadata.is_file() {
+        let bytes = if metadata.is_file() && !entry.path().ends_with("state/control.sqlite3-shm") {
             fs::read(entry.path())?
         } else {
             Vec::new()
@@ -729,13 +729,24 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
         "watch refresh missing",
     )?;
     drop(watcher.child.stdin.take());
-    let beat: Value = serde_json::from_str(
-        &line_rx
-            .recv_timeout(Duration::from_secs(5))
-            .map_err(io_error)??,
-    )
-    .map_err(io_error)?;
-    require(beat["event"]["type"] == "host_beat", "watch stopped on EOF")?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let beat: Value = serde_json::from_str(
+            &line_rx
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .map_err(|failure| io_error(format!("watch after EOF: {failure}")))??,
+        )
+        .map_err(io_error)?;
+        match beat["event"]["type"].as_str() {
+            Some("host_beat") => break,
+            Some("host") => require(
+                beat["event"]["data"].is_object(),
+                "invalid host update after EOF",
+            )?,
+            _ => return Err(io_error(format!("invalid watch frame after EOF: {beat}"))),
+        }
+    }
+    require(watcher.child.try_wait()?.is_none(), "watch stopped on EOF")?;
     watcher.kill()?;
     let lost_receipt = root.join("lost.receipt");
     let mut lost = ChildGuard::spawn(

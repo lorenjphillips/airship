@@ -653,6 +653,7 @@ fn snapshot_and_replay_merge_with_commits_without_gaps() -> TestResult {
     ] {
         run(writer.submit(DbRequest::Notifications(request)))??;
     }
+    run(writer.submit(DbRequest::Units(crate::units::Request::ExpireAccepted)))??;
     assert_eq!(decision_event(&mut snapshot)?.cursor, second.cursor);
     let mut replay = subscription(&writer, Some(start.clone()))?;
     let third = committed(&writer, request(&start.generation, fixture.clock.now())?)?;

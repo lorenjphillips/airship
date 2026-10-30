@@ -1572,7 +1572,8 @@ impl Database {
                 reply.send(result);
             }
             DbRequest::Units(request) => {
-                let changed = request.changes_state();
+                let mut changed = request.changes_state();
+                let expiration = matches!(&request, crate::units::Request::ExpireAccepted);
                 let result = (|| {
                     self.reconcile_commit()?;
                     self.checkpoint_if_due(4 * 1024 * 1024)?;
@@ -1586,8 +1587,16 @@ impl Database {
                         |row| unsigned(row, 0),
                     )?;
                     let now = self.clock.now().max(floor);
-                    crate::units::store::apply(&mut self.connection, request, now)
-                        .map(DbReply::Units)
+                    let before = if expiration {
+                        Some(cursor(&self.connection)?.0)
+                    } else {
+                        None
+                    };
+                    let reply = crate::units::store::apply(&mut self.connection, request, now)?;
+                    if let Some(before) = before {
+                        changed = cursor(&self.connection)?.0 != before;
+                    }
+                    Ok(DbReply::Units(reply))
                 })();
                 if changed {
                     for subscriber in self.subscribers.iter().filter_map(Weak::upgrade) {

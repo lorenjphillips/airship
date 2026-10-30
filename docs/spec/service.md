@@ -429,6 +429,9 @@ Initial schema:
 Service startup and offline migration use the same ordered schema bootstrap. Base metadata,
 operations and events precede domain tables; unit records precede move leases, observations,
 sessions and delivery consumers. Metadata has exactly one row keyed by `singleton=1`.
+Read-only admission and dry runs preserve database and WAL bytes, tracked files and permissions.
+SQLite may refresh the existing `-shm` WAL-index cache while opening a read-only connection;
+that coordination cache is not authoritative state.
 
 Framework jobs persist intent, native root, scope, policy revision, deadline and terminal phase.
 Framework state/cache is keyed by framework identity, hook and hook ID. Job completion, root
@@ -796,6 +799,8 @@ Decision creation commits a notification event and a decision event; live public
 carry both in sequence order. Notification control events contain sequence, type, level and unit,
 while notification text remains in the projection. Reading notifications or updating dispatch
 claims, delivery outcomes or app-seen time does not invalidate control subscriptions.
+Unit acceptance-expiry maintenance invalidates subscriptions only when it commits a state event;
+a pass with no expired acceptance preserves live subscriptions and watch heartbeats.
 The notification sequence survives projection pruning. External notification channels claim each
 event durably before spawning; an interrupted or failed claim is retained as unknown and is not
 retried automatically. The durable control event log is independent of projection retention.
