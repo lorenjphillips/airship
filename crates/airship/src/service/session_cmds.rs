@@ -461,12 +461,17 @@ async fn adopt(
         .into_iter()
         .filter_map(|key| std::env::var(key).ok().map(|value| (key.to_owned(), value)))
         .collect::<std::collections::BTreeMap<_, _>>();
+    let runtime_home = invocation
+        .arguments
+        .get("runtime_home")
+        .and_then(Value::as_str)
+        .map(std::path::PathBuf::from);
     let pane_name = pane.to_owned();
     let discovered = tokio::task::spawn_blocking(move || {
         let mut found = Vec::new();
         for adapter in adapters.values() {
             if let Some(discovered) = adapter
-                .discover_adoption(&foreign, &pane_name, &environment)
+                .discover_adoption(&foreign, &pane_name, &environment, runtime_home.as_deref())
                 .map_err(|failure| error(&failure.code, failure.message))?
             {
                 found.push(discovered);
@@ -475,7 +480,7 @@ async fn adopt(
         if found.len() != 1 {
             return Err(error(
                 "not_adoptable",
-                "exact pane runtime and session are unavailable; send a first prompt, then retry",
+                "exact pane runtime and session are unavailable; use --runtime-home PATH for a private runtime home or send a first prompt, then retry",
             ));
         }
         found
@@ -513,6 +518,7 @@ async fn adopt(
     spec.launch.unit = name.clone();
     spec.launch.session_id = Some(discovered.session.clone());
     spec.launch.resume_id = Some(discovered.session.clone());
+    spec.launch.env.extend(discovered.environment.clone());
     spec.launch.env.insert("AIRSHIP_UNIT".into(), name.clone());
     spec.launch.prompt = None;
     let replacement = spec.clone();

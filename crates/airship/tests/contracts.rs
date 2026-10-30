@@ -127,7 +127,7 @@ fn catalog_and_all_arguments_parse() {
             );
         }
     }
-    assert_eq!(tested, 384);
+    assert_eq!(tested, 385);
 }
 #[test]
 fn registry_matches_owning_spec() {

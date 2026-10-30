@@ -1006,6 +1006,7 @@ Agent safe: true. Operator only: false. Internal: false. Output schema: unit.
 |---|---|---|
 | `pane` | true | [host:]server:%pane |
 | `--as` | false | unit name |
+| `--runtime-home` | false | explicit runtime configuration home owned by the pane user |
 | `--role` | false | role after adopting |
 | `--in-place` | false | tag the pane where it is (default for agent) |
 | `--reparent` | false | resume the same session on the airship server |

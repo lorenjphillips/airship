@@ -361,7 +361,7 @@ Read
 
 Sessions
   start [name] [start options]                                                         [W] remote|auto
-  adopt <pane> [--as NAME] [--role agent|orchestrator] [--in-place|--reparent]
+  adopt <pane> [--runtime-home PATH] [--as NAME] [--role agent|orchestrator] [--in-place|--reparent]
                [--wait S] [--force]                                                    [W] remote  streaming(--wait)
   release <target>                                                                     [W] remote
   send <target> (--text T | --file F | --stdin) [--queue] [--draft] [--attach PATH]... [--attach-range PATH:START:END]... [--attachment JSON]... [W] remote
@@ -921,6 +921,7 @@ Omitting the name uses the role's framework template (with a suffix for repeated
 - `--as NAME` default: a name derived from the pane's session. `--role` default `agent`.
 - `--in-place` (default for `agent`): tag the pane where it is; nothing restarts. `--reparent` (required for `orchestrator`; `--in-place` with that role exits 2 `role_requires_reparent`): wait for ready, stop the agent, resume the same session on the airship server.
 - `--wait S` (reparent): poll for readiness every 10 s up to S seconds (max 14400). Without it a busy pane exits 5 `busy`. `--force` skips the wait and loses the turn in flight.
+- `--runtime-home PATH` explicitly selects an absolute runtime configuration directory (`CLAUDE_CONFIG_DIR` or `CODEX_HOME`). The directory must belong to the same UID as the verified pane/runtime and service. Exact session and process-ancestry checks still apply. The selected home is saved on the unit for observation, delivery, reparenting and move export; automatic discovery continues to use configured homes only.
 - No claude/codex process or no session id: 6 `not_adoptable` with the reason.
 - `data`: `{unit, target, session_id, mode:"in_place|reparent", from:{server, pane_id}}`.
 

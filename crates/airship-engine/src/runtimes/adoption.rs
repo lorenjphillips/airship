@@ -4,7 +4,10 @@ use crate::host::{
     tmux::{Adoption, ForeignServer},
 };
 use serde_json::json;
-use std::path::PathBuf;
+use std::{
+    os::unix::fs::MetadataExt,
+    path::{Path, PathBuf},
+};
 
 pub struct Discovered {
     pub adoption: Adoption,
@@ -15,6 +18,7 @@ pub struct Discovered {
     pub transcript: String,
     pub evidence: String,
     pub frame: String,
+    pub environment: BTreeMap<String, String>,
 }
 
 impl ReadAdapter {
@@ -23,6 +27,7 @@ impl ReadAdapter {
         server: &ForeignServer,
         pane: &str,
         environment: &BTreeMap<String, String>,
+        runtime_home: Option<&Path>,
     ) -> Result<Option<Discovered>, AdapterError> {
         let inspect = || -> std::io::Result<Option<Discovered>> {
             let row = server
@@ -35,6 +40,16 @@ impl ReadAdapter {
                 return Ok(None);
             }
             let pane_root = NativeProcessInspector.inspect(row.pid)?.identity;
+            if pane_root.uid
+                != NativeProcessInspector
+                    .inspect(std::process::id())?
+                    .identity
+                    .uid
+            {
+                return Err(std::io::Error::other("pane belongs to another user"));
+            }
+            let runtime_environment =
+                self.adoption_environment(environment, runtime_home, pane_root.uid)?;
             let tree = crate::observations::process::descendants(&pane_root)?;
             let mut matches = Vec::new();
             for process in tree {
@@ -47,7 +62,7 @@ impl ReadAdapter {
                     continue;
                 }
                 let (argv, cwd) = crate::observations::process::launch_details(&process)?;
-                let config = self.config_home(environment);
+                let config = self.config_home(&runtime_environment);
                 let found = match self {
                     Self::Claude => claude::session::pid_session(&config, process.pid, pane)
                         .and_then(|record| {
@@ -103,6 +118,7 @@ impl ReadAdapter {
                         pane_root: pane_root.clone(),
                         runtime: process,
                     },
+                    environment: runtime_environment.clone(),
                     runtime: runtime.into(),
                     session,
                     cwd,
@@ -123,7 +139,41 @@ impl ReadAdapter {
             }
             Ok(found)
         };
-        inspect().map_err(|_|AdapterError {code:"not_adoptable".into(),message:"pane runtime identity or exact session is unavailable; send a first prompt, then retry".into()})
+        inspect().map_err(|failure| AdapterError {
+            code: "not_adoptable".into(),
+            message: format!("pane runtime identity or exact session is unavailable: {failure}; verify --runtime-home or send a first prompt, then retry"),
+        })
+    }
+    fn adoption_environment(
+        self,
+        environment: &BTreeMap<String, String>,
+        runtime_home: Option<&Path>,
+        uid: u32,
+    ) -> std::io::Result<BTreeMap<String, String>> {
+        let mut environment = environment.clone();
+        if let Some(home) = runtime_home {
+            if !home.is_absolute() {
+                return Err(std::io::Error::other("runtime home must be absolute"));
+            }
+            let home = home.canonicalize()?;
+            let metadata = home.metadata()?;
+            if !metadata.is_dir() || metadata.uid() != uid {
+                return Err(std::io::Error::other(
+                    "runtime home must be an owned directory",
+                ));
+            }
+            let variable = match self {
+                Self::Claude => "CLAUDE_CONFIG_DIR",
+                Self::Codex => "CODEX_HOME",
+            };
+            environment.insert(
+                variable.into(),
+                home.to_str()
+                    .ok_or_else(|| std::io::Error::other("runtime home must be UTF-8"))?
+                    .into(),
+            );
+        }
+        Ok(environment)
     }
     pub fn observed_launch(self, argv: &[String]) -> Value {
         match self {
@@ -173,3 +223,6 @@ impl ReadAdapter {
             })
     }
 }
+
+#[cfg(test)]
+mod tests;

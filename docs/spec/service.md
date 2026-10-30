@@ -804,6 +804,13 @@ Adoption registration reserves ordinary unit capacity and records external-effec
 pane tags change. Exact session binding requires matching adoption evidence. Release clears only
 that pane's saved tags and the unit's authority, preserving the runtime and shell.
 
+Explicit `adopt --runtime-home PATH` narrows session discovery to the selected canonical runtime
+configuration directory. It must be absolute, a directory and owned by the verified runtime UID,
+which must also match the service UID. It never replaces caller verification or pane/runtime
+ancestry and exact-session evidence. Save its adapter-specific environment key on the unit's
+launch specification before adoption registration, so later reads, delivery and session export
+use the same home and reparenting resumes there. Automatic discovery never searches other homes.
+
 Adoption executes as a service-owned durable session job. Acceptance precedes waiting or pane
 mutation. Clients follow that operation with bounded read requests and emit progress while it
 runs; loss of the original request stream does not repeat adoption. An intended job is never
