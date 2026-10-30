@@ -16,6 +16,7 @@ pub struct Source {
     pub tools: BTreeSet<String>,
     pub pins: BTreeMap<String, String>,
     pub ports: BTreeSet<u16>,
+    pub workspace_mode: String,
 }
 
 fn read(path: &Path) -> Option<String> {
@@ -186,6 +187,12 @@ pub fn inspect(
     )
     .and_then(|path| PathBuf::from(path.trim()).parent().map(Path::to_path_buf))
     .unwrap_or_else(|| root.into());
+    source.workspace_mode = if base.join(".git").exists() || root.join(".git").exists() {
+        "git"
+    } else {
+        "directory"
+    }
+    .into();
     let repo = match read(&base.join(".airship/move.json")) {
         Some(text) => serde_json::from_str::<Value>(&text).map_err(session::error)?,
         None => Value::Null,
@@ -239,6 +246,15 @@ pub fn inspect(
                     "Restore Docker before inspecting compose ownership",
                 ));
             }
+        }
+    } else if tree.iter().any(compose_process) {
+        for id in ["shared.stack", "shared.containers"] {
+            source.checks.push(check(
+                id,
+                "warn",
+                "Docker client unavailable for an active compose process",
+                "Restore Docker before inspecting active compose projects",
+            ));
         }
     }
     if let Some(pattern) = blockers["compose_project"].as_str() {
@@ -736,9 +752,27 @@ fn compose_projects(
         if !dir.is_empty() && Path::new(dir).starts_with(root) {
             owned.push(project.to_owned());
         } else if tree.iter().any(|process| {
-            let text = argv(process);
-            text.contains("compose")
-                && (text.contains(project) || process["cwd"].as_str() == Some(dir))
+            if !compose_process(process) {
+                return false;
+            }
+            let args = process["argv"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>();
+            let explicit = args
+                .windows(2)
+                .find(|pair| matches!(pair[0], "-p" | "--project-name"))
+                .map(|pair| pair[1])
+                .or_else(|| {
+                    args.iter()
+                        .find_map(|arg| arg.strip_prefix("--project-name="))
+                });
+            match explicit {
+                Some(name) => name == project,
+                None => process["cwd"].as_str() == Some(dir),
+            }
         }) {
             shared.push(project.to_owned());
         }
@@ -1120,5 +1154,47 @@ mod additional_tests {
         drop(listener);
         assert!(port_free(port));
         Ok(())
+    }
+}
+
+fn compose_process(process: &Value) -> bool {
+    let args = process["argv"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>();
+    let program = args
+        .first()
+        .and_then(|program| Path::new(program).file_name())
+        .and_then(|name| name.to_str());
+    (program == Some("docker-compose")
+        || program == Some("docker") && args.get(1) == Some(&"compose"))
+        && args.contains(&"up")
+}
+
+#[cfg(test)]
+mod compose_tests {
+    use super::*;
+    #[test]
+    fn runtime_prompts_and_project_substrings_cannot_match_shared_stacks() {
+        let containers = vec![
+            json!({"Config":{"Labels":{"com.docker.compose.project":"synthetic","com.docker.compose.project.working_dir":"/synthetic/stack"}}}),
+        ];
+        for process in [
+            json!({"argv":["synthetic-runtime","--prompt","docker compose -p synthetic up"]}),
+            json!({"argv":["docker","compose","-p","synthetic-other","up"]}),
+        ] {
+            assert!(
+                compose_projects(Path::new("/synthetic/workspace"), &[process], &containers)
+                    .1
+                    .is_empty()
+            );
+        }
+        let process = json!({"argv":["docker","compose","up"],"cwd":"/synthetic/stack"});
+        assert_eq!(
+            compose_projects(Path::new("/synthetic/workspace"), &[process], &containers).1,
+            vec!["synthetic"]
+        );
     }
 }

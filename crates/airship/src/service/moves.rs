@@ -2491,6 +2491,7 @@ async fn preflight_probe(service: &Service, request: &Value) -> Result<Value, Er
         saved.spec.framework.split('@').next().unwrap_or("none"),
         &raw["framework_overrides"],
     );
+    let workspace_mode = source.workspace_mode.clone();
     let required = moves::preflight::requirements(&framework.document, &saved.spec.role);
     if required.len() > 64 {
         return Err(error(
@@ -2530,7 +2531,7 @@ async fn preflight_probe(service: &Service, request: &Value) -> Result<Value, Er
     if framework.document["move"]["preflight"]["exec"].is_object()
         || framework.document["move"]["preflight"]["exec"].is_string()
     {
-        let result = super::session_cmds::framework_hook(service,&framework,"/move/preflight/exec","move.preflight","move-check",json!({"side":"dst","unit":airship_engine::units::public_unit(&saved),"spec":saved.spec,"process_tree":[],"cwd":landing,"repo":{},"mode":"directory"}),framework.document["move"]["preflight"]["timeout_s"].as_u64().unwrap_or(10).clamp(1,10)).await;
+        let result = super::session_cmds::framework_hook(service,&framework,"/move/preflight/exec","move.preflight","move-check",json!({"side":"dst","unit":airship_engine::units::public_unit(&saved),"spec":saved.spec,"process_tree":[],"cwd":landing,"repo":{},"mode":workspace_mode}),framework.document["move"]["preflight"]["timeout_s"].as_u64().unwrap_or(10).clamp(1,10)).await;
         match result {
             Ok(result)=>checks.extend(result["checks"].as_array().into_iter().flatten().cloned()),
             Err(failure)=>checks.push(moves::options::check("framework.preflight","fail",failure.message,"Repair the destination framework preflight hook or use --leave framework.preflight")),
@@ -3503,7 +3504,7 @@ async fn preflight_destination(
             .map(String::from);
         return Err(failure);
     }
-    let report = json!({"schema":"airship/move-check/v1","unit":format!("{}:{}",service.host,saved.name),"from":service.host,"to":selected,"when":if text(invocation,"when").is_empty(){"idle"}else{text(invocation,"when")},"verdict":verdict,"checks":checks,"plan":{"session":{"runtime":saved.spec.runtime,"id":reference.id,"strategy":strategy.strategy,"bytes":reference.bytes},"workspace":{"lands_at":landing},"model":{"value":target_spec.model,"provider":target_spec.launch.provider.as_ref().and_then(|provider| provider["id"].as_str()),"source":target_spec.inputs.model_source,"changed":target_spec.model!=saved.spec.model},"ctx_limit":target_spec.inputs.ctx_limit,"permissions":{"source":saved.spec.permissions,"dest":permissions}},"session":{"id":reference.id,"strategy":strategy.strategy},"warnings":reference.warnings});
+    let report = json!({"schema":"airship/move-check/v1","unit":format!("{}:{}",service.host,saved.name),"from":service.host,"to":selected,"when":if text(invocation,"when").is_empty(){"idle"}else{text(invocation,"when")},"verdict":verdict,"checks":checks,"plan":{"session":{"runtime":saved.spec.runtime,"id":reference.id,"strategy":strategy.strategy,"bytes":reference.bytes},"workspace":{"lands_at":landing,"provisional":invocation.command==CommandId::MoveCheck},"model":{"value":target_spec.model,"provider":target_spec.launch.provider.as_ref().and_then(|provider| provider["id"].as_str()),"source":target_spec.inputs.model_source,"changed":target_spec.model!=saved.spec.model},"ctx_limit":target_spec.inputs.ctx_limit,"permissions":{"source":saved.spec.permissions,"dest":permissions}},"session":{"id":reference.id,"strategy":strategy.strategy},"warnings":reference.warnings});
     Ok((saved, reference, identity, report))
 }
 
