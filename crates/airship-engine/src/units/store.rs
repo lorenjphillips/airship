@@ -83,7 +83,7 @@ fn units(connection: &Connection) -> Result<Vec<Unit>> {
 
 pub fn snapshot(connection: &Connection) -> Result<Snapshot> {
     let roots = storage::load_launch_roots(connection)?;
-    let mut statement = connection.prepare("SELECT id,unit_id,previous,phase,client_pid,client_start,client_boot,client_uid,root_launch,operation_id FROM unit_launches ORDER BY created_at,id LIMIT 10001")?;
+    let mut statement = connection.prepare("SELECT l.id,l.unit_id,l.previous,l.phase,l.client_pid,l.client_start,l.client_boot,l.client_uid,l.root_launch,l.operation_id,s.spec FROM unit_launches l LEFT JOIN unit_launch_specs s ON s.launch=l.id ORDER BY l.created_at,l.id LIMIT 10001")?;
     let mut launches = Vec::new();
     for row in statement.query_map([], |row| {
         let id: String = row.get(0)?;
@@ -107,8 +107,21 @@ pub fn snapshot(connection: &Connection) -> Result<Snapshot> {
             None
         };
         let root_launch: Option<String> = row.get(8)?;
+        let applied_spec = row
+            .get::<_, Option<String>>(10)?
+            .map(|spec| {
+                serde_json::from_str::<Spec>(&spec).map_err(|error| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        10,
+                        rusqlite::types::Type::Text,
+                        Box::new(error),
+                    )
+                })
+            })
+            .transpose()?;
         Ok(Launch {
             id,
+            applied_spec,
             operation_id: row.get(9)?,
             unit_id,
             previous: row.get(2)?,

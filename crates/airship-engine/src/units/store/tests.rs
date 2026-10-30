@@ -291,6 +291,9 @@ fn replacement_applies_job_spec_and_preserves_each_launch_history() -> Result<()
     spec.inputs.ctx_limit = Some(100000);
     spec.inputs.ctx_window = Some(200000);
     spec.inputs.effort_source = Some("explicit".into());
+    spec.inputs
+        .runtime_capabilities
+        .insert("fixture_capability".into());
     replacement.spec = Some(Box::new(spec.clone()));
     let next_launch = replacement.launch_id.clone();
     let Reply::Accepted { unit: admitted, .. } =
@@ -320,6 +323,15 @@ fn replacement_applies_job_spec_and_preserves_each_launch_history() -> Result<()
     )?;
     let current = snapshot(&connection)?;
     assert_eq!(current.units[0].spec.model, spec.model);
+    assert_eq!(
+        current
+            .launches
+            .iter()
+            .find(|launch| launch.id == next_launch)
+            .and_then(|launch| launch.applied_spec.as_ref())
+            .map(|spec| spec.inputs.ctx_limit),
+        Some(Some(100000))
+    );
     assert_eq!(current.units[0].spec.inputs.ctx_limit, Some(100000));
     assert_eq!(public_unit(&current.units[0])["effort"], "high");
     assert_eq!(current.history[0].record["model"], Value::Null);
@@ -342,6 +354,10 @@ fn replacement_applies_job_spec_and_preserves_each_launch_history() -> Result<()
     assert_eq!(history.record["model"], "fixture-model");
     assert_eq!(history.record["effort"], "high");
     assert_eq!(history.record["ctx_limit"], 100000);
+    assert_eq!(
+        history.record["runtime_capabilities"],
+        serde_json::json!(["fixture_capability"])
+    );
     Ok(())
 }
 

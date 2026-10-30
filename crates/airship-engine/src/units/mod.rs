@@ -79,6 +79,8 @@ pub struct Unit {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Launch {
     pub id: String,
+    #[serde(default)]
+    pub applied_spec: Option<Spec>,
     pub operation_id: String,
     pub unit_id: String,
     pub previous: Option<String>,

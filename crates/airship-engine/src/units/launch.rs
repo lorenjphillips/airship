@@ -721,10 +721,19 @@ impl Launcher {
         let absent = || -> storage::Result<bool> {
             let panes = self.server.read().panes().map_err(failure)?;
             let sessions = self.server.read().sessions().map_err(failure)?;
-            Ok(!panes
+            if panes
                 .iter()
                 .any(|pane| pane.session == unit.name || pane.launch == unit.launch_id)
-                && !sessions.iter().any(|session| session.name == unit.name))
+                || sessions.iter().any(|session| session.name == unit.name)
+            {
+                return Ok(false);
+            }
+            for session in sessions {
+                if self.server.launch_receipt(&session.name).map_err(failure)? == unit.launch_id {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
         };
         if !absent()? {
             return Ok(false);
