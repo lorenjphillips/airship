@@ -141,6 +141,7 @@ fn mutation(db: &mut Connection, mutation: Mutation, now: u64) -> Result<Reply> 
         key,
         action,
         dry_run,
+        answered_by,
     } = mutation;
     let canonical = serde_json::to_vec(&(1u8, &action))?;
     let digest = hash(&canonical);
@@ -321,7 +322,7 @@ fn mutation(db: &mut Connection, mutation: Mutation, now: u64) -> Result<Reply> 
             if answer.len() > 1024 * 1024 {
                 return Err(Error::FieldTooLong("answer"));
             }
-            tx.execute("UPDATE decisions SET status='answered',answer=?1,answered_at=?2,answered_by='operator',updated_at=?2,revision=revision+1 WHERE id=?3",params![answer,integer(now)?,id])?;
+            tx.execute("UPDATE decisions SET status='answered',answer=?1,answered_at=?2,answered_by=?4,updated_at=?2,revision=revision+1 WHERE id=?3",params![answer,integer(now)?,id,answered_by.as_ref().map(Value::to_string).unwrap_or_else(||json!({"kind":"operator","client":"cli","host":saved.host}).to_string())])?;
             event(&tx, "decision.answered", id, saved.revision + 1, now)?;
             json!({"decision":decision_public(&decision(&tx,id)?,now,None),"delivery":if saved.delivery=="poll" {"poll"} else {"queued"}})
         }
@@ -353,7 +354,7 @@ fn mutation(db: &mut Connection, mutation: Mutation, now: u64) -> Result<Reply> 
                     }
                     continue;
                 }
-                tx.execute("UPDATE decisions SET status='answered',answer=recommendation,answered_at=?1,answered_by='operator',updated_at=?1,revision=revision+1 WHERE id=?2",params![integer(now)?,saved.id])?;
+                tx.execute("UPDATE decisions SET status='answered',answer=recommendation,answered_at=?1,answered_by=?3,updated_at=?1,revision=revision+1 WHERE id=?2",params![integer(now)?,saved.id,answered_by.as_ref().map(Value::to_string).unwrap_or_else(||json!({"kind":"operator","client":"cli","host":saved.host}).to_string())])?;
                 event(&tx, "decision.answered", &saved.id, saved.revision + 1, now)?;
                 answered.push(saved.id);
             }
@@ -420,26 +421,40 @@ fn mutation(db: &mut Connection, mutation: Mutation, now: u64) -> Result<Reply> 
 }
 
 pub fn decision_public(decision: &Decision, now: u64, attempt: Option<&Attempt>) -> Value {
-    let mut value = serde_json::to_value(decision).unwrap_or(Value::Null);
-    if let Some(object) = value.as_object_mut() {
-        object.remove("input");
-        if let Ok(input) = serde_json::to_value(&decision.input)
-            && let Some(input) = input.as_object()
-        {
-            object.extend(input.clone());
-        }
-        let pending = decision.status == "delivery_unknown"
-            && now
-                < attempt
-                    .map_or(decision.updated_at, |attempt| attempt.created_at)
-                    .saturating_add(10);
-        object.insert("delivery_pending".into(), json!(pending));
-        if decision.status == "delivery_unknown" && !pending {
-            object.insert(
-                "hint".into(),
-                json!("Check Terminal, then airship decisions resolve with --operator"),
-            );
-        }
+    let pending = decision.status == "delivery_unknown"
+        && now
+            < attempt
+                .map_or(decision.updated_at, |attempt| attempt.created_at)
+                .saturating_add(10);
+    let answered_by = decision.answered_by.as_ref().map(|actor| {
+        serde_json::from_str::<Value>(actor)
+            .ok()
+            .filter(Value::is_object)
+            .unwrap_or_else(|| json!({"kind":"operator","client":"cli","host":decision.host}))
+    });
+    let via = decision
+        .delivered_via
+        .as_deref()
+        .map(|channel| match channel {
+            "terminal" => "send",
+            "Stop" => "hook_stop",
+            "SessionStart" => "hook_session_start",
+            channel => channel,
+        });
+    let mut value = json!({
+        "id":decision.id,"host":decision.host,"asker":decision.input.asker,
+        "created":decision.created_at,"status":decision.status,"moving_from_status":decision.moving_from_status,"moving_to":decision.moving_to,
+        "question":decision.input.question,"recommendation":decision.input.recommendation,"options":decision.input.options,"context":decision.input.context,
+        "answer":decision.answer,"answered":decision.answered_at,"answered_by":answered_by,
+        "delivery":decision.delivery,"delivered":decision.delivered,"delivered_at":decision.delivered_at,"delivered_via":via,
+        "asker_live":null,"age_s":now.saturating_sub(decision.created_at),"delivery_pending":pending
+    });
+    if decision.status == "delivery_unknown" && !pending {
+        value["delivery_hint"] =
+            json!("Check Terminal, then airship decisions resolve with --operator");
+    }
+    if decision.status == "resolved" {
+        value["resolved_at"] = json!(decision.updated_at);
     }
     value
 }
@@ -586,7 +601,7 @@ fn intent(db: &mut Connection, intent: Intent, now: u64) -> Result<Reply> {
             "INSERT INTO delivery_links VALUES(?1,?2)",
             params![id, attempt.id],
         )?;
-        tx.execute("UPDATE decisions SET status='delivery_unknown',delivered=0,delivered_via=?1,revision=revision+1,updated_at=?2 WHERE id=?3",params![attempt.channel,integer(now)?,id])?;
+        tx.execute("UPDATE decisions SET status='delivery_unknown',delivered=0,delivered_via=?1,delivered_at=?2,revision=revision+1,updated_at=?2 WHERE id=?3",params![match attempt.channel.as_str(){"Stop"=>"hook_stop","SessionStart"=>"hook_session_start","tick"=>"tick",_=>"send"},integer(now)?,id])?;
         event(
             &tx,
             "decision.delivery_unknown",
@@ -762,22 +777,26 @@ pub fn apply(db: &mut Connection, request: Request, now: u64) -> Result<Reply> {
             {
                 return Ok(Reply::Updated(false));
             }
-            confirm(
-                db,
-                Evidence {
-                    attempt: attempt.clone(),
-                    unit: fence.unit,
-                    launch: fence.launch,
-                    session: fence.session.unwrap_or_default(),
-                    source: None,
-                    native_id: String::new(),
-                    ts: now as f64,
-                    text,
-                    user: true,
-                    token: Some(attempt),
-                },
-                now,
-            )
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let valid: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM units u JOIN delivery_input_tokens t ON t.unit=u.id WHERE u.id=?1 AND u.launch_id=?2 AND u.session_id=?3 AND u.closed IS NULL AND t.token=?4)", params![fence.unit,fence.launch,fence.session,attempt], |row| row.get(0))?;
+            if !valid {
+                return Ok(Reply::Updated(false));
+            }
+            let mut queue = queue(&tx, &fence.unit)?;
+            let Some(message) = queue.messages.iter_mut().find(|message| {
+                Some(&message.id) == saved.message.as_ref() && message.status == "delivery_unknown"
+            }) else {
+                return Ok(Reply::Updated(false));
+            };
+            message.status = "delivered".into();
+            message.delivered_at = Some(now);
+            message.session_id = fence.session.clone();
+            let result = json!({"unit":fence.unit,"result":"drafted","message_id":message.id,"status":"delivered"});
+            tx.execute("UPDATE operations SET phase='succeeded',outcome='confirmed',result=?1,revision=revision+1,updated_at=?2 WHERE id=?3", params![result.to_string(),integer(now)?,message.operation])?;
+            save_queue(&tx, &mut queue, now)?;
+            event(&tx, "delivery.drafted", &attempt, 2, now)?;
+            tx.commit()?;
+            Ok(Reply::Updated(true))
         }
         Request::Receipts { unit, session } => {
             let mut statement=db.prepare("SELECT payload FROM delivery_receipts WHERE unit=?1 AND session=?2 ORDER BY rowid LIMIT 200")?;
@@ -889,6 +908,7 @@ mod tests {
                 key: RequestKey::generate(1000)?,
                 action,
                 dry_run,
+                answered_by: None,
             })),
             1000,
         )
@@ -1256,6 +1276,7 @@ mod tests {
                 draft: false,
             },
             dry_run: false,
+            answered_by: None,
         };
         apply(&mut db, Request::Mutate(Box::new(mutation.clone())), 1000)?;
         apply(&mut db, Request::Mutate(Box::new(mutation.clone())), 1000)?;
@@ -1493,6 +1514,157 @@ mod tests {
         assert!(begin(&mut db, None, "terminal")?.is_none());
         assert!(begin(&mut db, None, "SessionStart")?.is_some());
         assert!(begin(&mut db, None, "Stop")?.is_none());
+        Ok(())
+    }
+    #[test]
+    fn draft_paste_is_confirmed_without_inventing_a_native_user_receipt() -> Result<()> {
+        let mut db = database()?;
+        let Reply::Accepted {
+            operation, result, ..
+        } = mutate(
+            &mut db,
+            Action::Send {
+                unit: "unit".into(),
+                text: "draft".into(),
+                attachments: vec![],
+                draft: true,
+            },
+            false,
+        )?
+        else {
+            return Err(Error::NotFound);
+        };
+        apply(&mut db, Request::Arm(operation), 1000)?;
+        let attempt = begin(
+            &mut db,
+            result["message_id"].as_str().map(String::from),
+            "draft",
+        )?
+        .ok_or(Error::NotFound)?;
+        assert!(matches!(
+            apply(
+                &mut db,
+                Request::ConfirmDraft {
+                    attempt: attempt.id.clone(),
+                    fence: attempt.fence.clone(),
+                    text: "draft".into()
+                },
+                1001
+            )?,
+            Reply::Updated(true)
+        ));
+        assert_eq!(queue(&db, "unit")?.messages[0].status, "delivered");
+        assert_eq!(attempts(&db, "unit")?.len(), 1);
+        let receipts: u64 = db.query_row("SELECT count(*) FROM delivery_receipts", [], |row| {
+            unsigned(row, 0)
+        })?;
+        assert_eq!(receipts, 0);
+        assert!(confirmed(&mut db, evidence(&attempt))?);
+        assert!(attempts(&db, "unit")?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn control_receipts_are_session_scoped_and_superseded_keys_cannot_confirm() -> Result<()> {
+        let mut db = database()?;
+        let Reply::Accepted { operation, .. } = mutate(
+            &mut db,
+            Action::Control {
+                unit: "unit".into(),
+                launch: "launch".into(),
+                session: Some("session".into()),
+                kind: "dialog".into(),
+                choice: Some(1),
+                fingerprint: Some("menu".into()),
+            },
+            false,
+        )?
+        else {
+            return Err(Error::NotFound);
+        };
+        apply(&mut db, Request::Arm(operation.clone()), 1000)?;
+        let proof = intent_request(None, "terminal");
+        let step = super::super::controls::Step {
+            id: String::new(),
+            operation,
+            fence: proof.fence.clone(),
+            kind: "dialog".into(),
+            fingerprint: "menu".into(),
+            choice: Some(1),
+            key: "Enter".into(),
+            position: Some(1),
+            process: proof.process,
+            pane: proof.pane,
+            confirmed: false,
+            created_at: 1000,
+        };
+        let Reply::Result(saved) = apply(
+            &mut db,
+            Request::Control(super::super::controls::Request::Intent(Box::new(step))),
+            1000,
+        )?
+        else {
+            return Err(Error::NotFound);
+        };
+        let saved: super::super::controls::Step = serde_json::from_value(saved)?;
+        let find = |session: &str, choice| {
+            Request::Control(super::super::controls::Request::Find {
+                unit: "unit".into(),
+                launch: "launch".into(),
+                session: Some(session.into()),
+                kind: "dialog".into(),
+                fingerprint: "menu".into(),
+                choice,
+            })
+        };
+        assert!(
+            matches!(apply(&mut db, find("other-session", Some(1)), 1001)?, Reply::Result(value) if value.is_null())
+        );
+        assert!(
+            matches!(apply(&mut db, find("session", Some(2)), 1001)?, Reply::Result(value) if value["id"]==saved.id)
+        );
+        apply(
+            &mut db,
+            Request::Supersede {
+                fence: saved.fence.clone(),
+            },
+            1001,
+        )?;
+        assert!(matches!(
+            apply(
+                &mut db,
+                Request::Control(super::super::controls::Request::Confirm {
+                    id: saved.id,
+                    fence: saved.fence
+                }),
+                1001
+            )?,
+            Reply::Updated(false)
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn public_decisions_use_protocol_names_and_retain_uncertainty_after_resolution() -> Result<()> {
+        let mut db = database()?;
+        insert_decision(&db, "d-public")?;
+        answer(&mut db, "d-public")?;
+        let attempt = begin(&mut db, None, "Stop")?.ok_or(Error::NotFound)?;
+        let saved = decision(&db, "d-public")?;
+        let value = decision_public(&saved, 1001, Some(&attempt));
+        assert_eq!(value["created"], 1000);
+        assert_eq!(value["answered"], 1000);
+        assert_eq!(value["answered_by"]["kind"], "operator");
+        assert_eq!(value["delivered_via"], "hook_stop");
+        assert_eq!(value["delivered_at"], 1000);
+        assert_eq!(value["delivery_pending"], true);
+        assert!(value.get("input").is_none());
+        assert!(decision_public(&saved, 1010, Some(&attempt))["delivery_hint"].is_string());
+        mutate(&mut db, Action::Resolve { id: saved.id }, false)?;
+        let value = decision_public(&decision(&db, "d-public")?, 1010, Some(&attempt));
+        assert_eq!(value["resolved_at"], 1000);
+        assert_eq!(value["delivered"], false);
+        assert_eq!(value["delivery_pending"], false);
         Ok(())
     }
 }

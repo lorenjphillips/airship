@@ -807,8 +807,16 @@ async fn finish(
                     match outcome.await.map_err(io::Error::other)? {
                         Ok(result) => data = result,
                         Err(mut failure) => {
-                            failure.details = json!({"operation_id":receipt.operation.as_str(),"inspect":format!("airship operation show {}",receipt.operation.as_str())});
-                            let envelope = Envelope::failure(command, &service.host, failure);
+                            if !failure.details.is_object() {
+                                failure.details = json!({});
+                            }
+                            failure.details["operation_id"] = json!(receipt.operation.as_str());
+                            failure.details["inspect"] = json!(format!(
+                                "airship operation show {}",
+                                receipt.operation.as_str()
+                            ));
+                            let envelope =
+                                delivery::failure_envelope(command, &service.host, failure);
                             return sink
                                 .send(Message::Reply {
                                     id,
@@ -892,7 +900,10 @@ async fn finish(
                 receipt.map(|receipt| receipt.operation),
             )
         }
-        Err(failure) => (Envelope::failure(command, &service.host, failure), None),
+        Err(failure) => (
+            delivery::failure_envelope(command, &service.host, failure),
+            None,
+        ),
     };
     sink.send(Message::Reply {
         id,
@@ -1506,7 +1517,7 @@ async fn dispatch_secret(
             let operation = OperationId::try_from(receipt.operation_id.clone())
                 .map_err(|e| error("internal", e.to_string()))?;
             return Ok((
-                json!({"decision": public_decision(&receipt.result),"delivery":receipt.result.delivery,"hint":if receipt.result.delivery=="poll" {format!("airship decisions get {} --wait 3600",receipt.result.id)}else{format!("the answer arrives as a message starting with [answer {}]",receipt.result.id)}}),
+                json!({"decision": delivery::public_decision(service, &receipt.result).await?,"delivery":receipt.result.delivery,"hint":if receipt.result.delivery=="poll" {format!("airship decisions get {} --wait 3600",receipt.result.id)}else{format!("the answer arrives as a message starting with [answer {}]",receipt.result.id)}}),
                 Some(Receipt {
                     operation,
                     cursor: cursor(receipt.cursor),

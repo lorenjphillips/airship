@@ -25,6 +25,7 @@ pub enum Request {
     Find {
         unit: String,
         launch: String,
+        session: Option<String>,
         kind: String,
         fingerprint: String,
         choice: Option<usize>,
@@ -48,11 +49,12 @@ pub(super) fn apply(db: &mut Connection, request: Request, now: u64) -> Result<R
         Request::Find {
             unit,
             launch,
+            session,
             kind,
             fingerprint,
             choice,
         } => {
-            let payload:Option<String>=db.query_row("SELECT payload FROM delivery_controls WHERE unit=?1 AND launch=?2 AND kind=?3 AND fingerprint=?4 AND choice IS ?5 ORDER BY rowid DESC LIMIT 1",params![unit,launch,kind,fingerprint,choice.map(|choice|integer(choice as u64)).transpose()?],|row|row.get(0)).optional()?;
+            let payload:Option<String>=db.query_row("SELECT payload FROM delivery_controls WHERE unit=?1 AND launch=?2 AND session IS ?6 AND kind=?3 AND fingerprint=?4 AND (confirmed=0 OR choice IS ?5) ORDER BY confirmed,rowid DESC LIMIT 1",params![unit,launch,kind,fingerprint,choice.map(|choice|integer(choice as u64)).transpose()?,session],|row|row.get(0)).optional()?;
             Ok(Reply::Result(
                 payload
                     .map(|payload| serde_json::from_str(&payload))
@@ -121,7 +123,15 @@ pub(super) fn apply(db: &mut Connection, request: Request, now: u64) -> Result<R
             };
             let mut step: Step = serde_json::from_str(&payload)?;
             let valid:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM units WHERE id=?1 AND launch_id=?2 AND session_id=?3 AND closed IS NULL)",params![fence.unit,fence.launch,fence.session],|row|row.get(0))?;
+            let latest: Option<String> = tx
+                .query_row(
+                    "SELECT token FROM delivery_input_tokens WHERE unit=?1",
+                    [&fence.unit],
+                    |row| row.get(0),
+                )
+                .optional()?;
             if !valid
+                || latest.as_deref() != Some(step.id.as_str())
                 || step.fence.unit != fence.unit
                 || step.fence.launch != fence.launch
                 || step.fence.session != fence.session

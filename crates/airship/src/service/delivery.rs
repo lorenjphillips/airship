@@ -37,7 +37,10 @@ async fn attempts(service: &Service, unit: &str) -> Result<Vec<Attempt>, ErrorRe
         _ => Err(error("internal", "attempt reply")),
     }
 }
-async fn public_decision(service: &Service, decision: &Decision) -> Result<Value, ErrorRecord> {
+pub(super) async fn public_decision(
+    service: &Service,
+    decision: &Decision,
+) -> Result<Value, ErrorRecord> {
     let attempt = if let Asker::Unit { unit } = &decision.input.asker {
         attempts(service, unit)
             .await?
@@ -46,7 +49,16 @@ async fn public_decision(service: &Service, decision: &Decision) -> Result<Value
     } else {
         None
     };
-    Ok(delivery::decision_public(decision, now(), attempt.as_ref()))
+    let mut value = delivery::decision_public(decision, now(), attempt.as_ref());
+    if let Asker::Unit { unit: id } = &decision.input.asker {
+        let units = units::snapshot(service).await?;
+        let unit = units.units.iter().find(|unit| unit.id == *id);
+        if let Some(unit) = unit {
+            value["asker"]["unit"] = json!(unit.name);
+        }
+        value["asker_live"] = json!(unit.is_some());
+    }
+    Ok(value)
 }
 async fn find_unit(service: &Service, target: &str) -> Result<Unit, ErrorRecord> {
     let name = target
@@ -232,8 +244,10 @@ pub async fn dispatch(
                     Asker::External { label, .. } => label.as_str(),
                     Asker::Core => "core",
                 };
-                if matches && (asker.is_empty() || asker == by) {
-                    values.push(public_decision(service, &decision).await?);
+                let public = public_decision(service, &decision).await?;
+                if matches && (asker.is_empty() || asker == by || public["asker"]["unit"] == asker)
+                {
+                    values.push(public);
                 }
             }
             return Ok((json!({"decisions":values}), None));
@@ -280,8 +294,16 @@ pub async fn dispatch(
                 failure.details = json!({"decision":public_decision(service,&decision).await?});
                 return Err(failure);
             }
-            tokio::time::sleep(Duration::from_millis(250)).await;
+            tokio::time::sleep(
+                Duration::from_secs(2)
+                    .min(until.saturating_duration_since(tokio::time::Instant::now())),
+            )
+            .await;
             revalidate(service, caller).await?;
+            if matches!(caller.principal(), Principal::Helper { .. }) {
+                airship_engine::operations::authorize_callback(caller, invocation, None)
+                    .map_err(storage_error)?;
+            }
             if !dry_run {
                 reconcile_all(service).await?;
             }
@@ -574,18 +596,25 @@ pub async fn dispatch(
                 "interrupt"
             };
             if kind == "dialog" {
+                if text(invocation, "fingerprint").is_empty() {
+                    return Err(error("bad_args", "dialog choice requires a fingerprint"));
+                }
+                if number(invocation, "choose").is_none_or(|choice| choice == 0) {
+                    return Err(error("invalid_value", "dialog choice must be positive"));
+                }
                 let previous = request(
                     service,
                     Request::Control(airship_engine::delivery::controls::Request::Find {
                         unit: unit.id.clone(),
                         launch: unit.launch_id.clone(),
+                        session: unit.session_id.clone(),
                         kind: "dialog".into(),
                         fingerprint: text(invocation, "fingerprint").into(),
                         choice: number(invocation, "choose").map(|choice| choice as usize),
                     }),
                 )
                 .await?;
-                let closed_receipt = matches!(&previous,Reply::Result(value) if value["confirmed"]==true && value["key"]=="Enter");
+                let closed_receipt = matches!(&previous,Reply::Result(value) if value["key"]=="Enter" && value["choice"].as_u64()==number(invocation,"choose"));
                 let blocked = if let Some(blocked) = observed.blocked {
                     blocked
                 } else if closed_receipt {
@@ -633,14 +662,36 @@ pub async fn dispatch(
                 session: unit.session_id.clone(),
                 kind: kind.into(),
                 choice: number(invocation, "choose").map(|value| value as usize),
-                fingerprint: invocation
-                    .arguments
-                    .get("fingerprint")
-                    .and_then(Value::as_str)
-                    .map(String::from),
+                fingerprint: Some(if kind == "interrupt" {
+                    interrupt_fingerprint(service, unit).await?
+                } else {
+                    text(invocation, "fingerprint").to_owned()
+                }),
             }
         }
         CommandId::Answer => {
+            if flag(invocation, "accept_all")
+                && (!text(invocation, "id").is_empty()
+                    || invocation
+                        .arguments
+                        .get("text")
+                        .is_some_and(|value| !value.is_null())
+                    || flag(invocation, "accept")
+                    || number(invocation, "choose").is_some())
+            {
+                return Err(error(
+                    "bad_args",
+                    "accept-all cannot be combined with an individual answer",
+                ));
+            }
+            if !flag(invocation, "accept_all")
+                && (!text(invocation, "ids").is_empty() || !text(invocation, "asker").is_empty())
+            {
+                return Err(error(
+                    "bad_args",
+                    "ids and asker filters require accept-all",
+                ));
+            }
             if flag(invocation, "accept_all") {
                 Action::AnswerBatch {
                     ids: text(invocation, "ids")
@@ -648,8 +699,16 @@ pub async fn dispatch(
                         .filter(|id| !id.is_empty())
                         .map(String::from)
                         .collect(),
-                    asker: (!text(invocation, "asker").is_empty())
-                        .then(|| text(invocation, "asker").to_owned()),
+                    asker: if text(invocation, "asker").is_empty() {
+                        None
+                    } else {
+                        Some(
+                            find_unit(service, text(invocation, "asker"))
+                                .await
+                                .map(|unit| unit.id)
+                                .unwrap_or_else(|_| text(invocation, "asker").to_owned()),
+                        )
+                    },
                 }
             } else {
                 Action::Answer {
@@ -695,6 +754,15 @@ async fn admit(
         },
         action,
         dry_run,
+        answered_by: if operator {
+            let host = match caller.principal() {
+                Principal::External { origin_host, .. } => origin_host,
+                _ => &service.host,
+            };
+            Some(json!({"kind":"operator","client":"cli","host":host}))
+        } else {
+            None
+        },
     };
     match request(service, Request::Mutate(Box::new(mutation))).await? {
         Reply::Accepted {
@@ -891,6 +959,27 @@ pub async fn run_job(service: &Service, operation: &str) -> Result<Value, ErrorR
                 );
             }
         }
+    }
+    if let Some(id) = result["decision"]["id"].as_str().map(String::from)
+        && let Some(saved) = decisions(service)
+            .await?
+            .iter()
+            .find(|saved| saved.id == id)
+    {
+        result["decision"] = public_decision(service, saved).await?;
+    }
+    if let Some(id) = result["unit"].as_str().map(String::from)
+        && let Ok(unit) = find_unit(service, &id).await
+    {
+        result["unit"] = json!(unit.name);
+    }
+    if result["skipped"]
+        .as_array()
+        .is_some_and(|skipped| !skipped.is_empty())
+    {
+        let mut failure = error("partial", "some requested decisions could not be answered");
+        failure.details = json!({"data":result,"skipped":result["skipped"]});
+        return Err(failure);
     }
     if result["result"] == "unconfirmed" {
         return Err(error(
@@ -1269,6 +1358,7 @@ async fn run_control(
         Request::Control(controls::Request::Find {
             unit: unit.id.clone(),
             launch: unit.launch_id.clone(),
+            session: unit.session_id.clone(),
             kind: kind.into(),
             fingerprint: fingerprint.into(),
             choice,
@@ -1278,6 +1368,9 @@ async fn run_control(
     else {
         return Err(error("internal", "control lookup reply"));
     };
+    let adapter = adapter(service, &unit)?;
+    let mut last: Option<controls::Step> = None;
+    let started = tokio::time::Instant::now();
     if !prior.is_null() {
         let prior: controls::Step = serde_json::from_value(prior)
             .map_err(|_| error("internal", "invalid control receipt"))?;
@@ -1285,38 +1378,51 @@ async fn run_control(
         let closed = if kind == "dialog" {
             observed.blocked.is_none()
         } else {
-            observed.turn_active == Some(false)
-                || adapter(service, &unit)?.interrupt_complete(&frame)
+            observed.blocked.is_none()
+                && (observed.turn_active == Some(false) || adapter.interrupt_complete(&frame))
         };
-        if prior.confirmed && closed && matches!(prior.key.as_str(), "Enter" | "Escape") {
+        if prior.choice == choice && closed && matches!(prior.key.as_str(), "Enter" | "Escape") {
+            if !prior.confirmed && !confirm_control(service, &prior).await? {
+                return Err(error(
+                    if kind == "dialog" {
+                        "dialog_unconfirmed"
+                    } else {
+                        "interrupt_timeout"
+                    },
+                    "control receipt was superseded",
+                ));
+            }
             return Ok(
                 json!({"unit":unit.name,"result":if kind=="dialog"{"chosen"}else{"interrupted"},"chose":choice,"cleared":true}),
             );
         }
-        return Err(error(
-            if kind == "dialog" {
-                "dialog_unconfirmed"
-            } else {
-                "interrupt_timeout"
-            },
-            "previous key delivery is uncertain; inspect Terminal",
-        ));
+        if prior.choice != choice || !matches!(prior.key.as_str(), "Up" | "Down") {
+            return Err(error(
+                if kind == "dialog" {
+                    "dialog_unconfirmed"
+                } else {
+                    "interrupt_timeout"
+                },
+                "previous key delivery is uncertain; inspect Terminal",
+            ));
+        }
+        last = Some(prior);
     }
-    let adapter = adapter(service, &unit)?;
-    let mut last: Option<controls::Step> = None;
     for _ in 0..32 {
         let (root, frame, observation) = control_frame(service, &unit).await?;
         if kind == "dialog" {
             let Some(blocked) = observation.blocked.as_ref() else {
                 if let Some(step) = last.as_ref().filter(|step| step.key == "Enter") {
-                    request(
-                        service,
-                        Request::Control(controls::Request::Confirm {
-                            id: step.id.clone(),
-                            fence: step.fence.clone(),
-                        }),
-                    )
-                    .await?;
+                    if !confirm_control(service, &step).await? {
+                        return Err(error(
+                            if step.kind == "dialog" {
+                                "dialog_unconfirmed"
+                            } else {
+                                "interrupt_timeout"
+                            },
+                            "control receipt was superseded",
+                        ));
+                    }
                     return Ok(
                         json!({"unit":unit.name,"result":"chosen","chose":choice,"cleared":true}),
                     );
@@ -1365,14 +1471,12 @@ async fn run_control(
                     "previous key unconfirmed; inspect Terminal",
                 ));
             }
-            request(
-                service,
-                Request::Control(controls::Request::Confirm {
-                    id: previous.id.clone(),
-                    fence: previous.fence.clone(),
-                }),
-            )
-            .await?;
+            if !previous.confirmed && !confirm_control(service, previous).await? {
+                return Err(error(
+                    "dialog_unconfirmed",
+                    "navigation receipt was superseded",
+                ));
+            }
         }
         let projection = observations::projection(service, &unit).await?;
         let step = controls::Step {
@@ -1434,32 +1538,52 @@ async fn run_control(
                     {
                         return Err(airship_engine::host::tmux::Error::GateClosed);
                     }
+                    if kind == "interrupt"
+                        && (observed.blocked.is_some() || observed.turn_active == Some(false))
+                    {
+                        return Err(airship_engine::host::tmux::Error::GateClosed);
+                    }
                     Ok(())
                 })
-                .map_err(|_| error("dialog_unconfirmed", "key outcome unknown"))
+                .map_err(|_| {
+                    error(
+                        if kind == "dialog" {
+                            "dialog_unconfirmed"
+                        } else {
+                            "interrupt_timeout"
+                        },
+                        "key outcome unknown",
+                    )
+                })
         })
         .await;
         if step.key == "Enter" || step.key == "Escape" {
-            let until = tokio::time::Instant::now()
-                + Duration::from_secs(if step.key == "Enter" { 3 } else { 4 });
+            let until = if step.key == "Enter" {
+                tokio::time::Instant::now() + Duration::from_secs(3)
+            } else {
+                started + Duration::from_secs(10)
+            };
             while tokio::time::Instant::now() < until {
                 tokio::time::sleep(Duration::from_millis(100)).await;
                 let (_, observed_frame, observed) = control_frame(service, &unit).await?;
                 let closed = if step.kind == "dialog" {
                     observed.blocked.is_none()
                 } else {
-                    observed.turn_active == Some(false)
-                        || adapter.interrupt_complete(&observed_frame)
+                    observed.blocked.is_none()
+                        && (observed.turn_active == Some(false)
+                            || adapter.interrupt_complete(&observed_frame))
                 };
                 if closed {
-                    request(
-                        service,
-                        Request::Control(controls::Request::Confirm {
-                            id: step.id.clone(),
-                            fence: step.fence.clone(),
-                        }),
-                    )
-                    .await?;
+                    if !confirm_control(service, &step).await? {
+                        return Err(error(
+                            if step.kind == "dialog" {
+                                "dialog_unconfirmed"
+                            } else {
+                                "interrupt_timeout"
+                            },
+                            "control receipt was superseded",
+                        ));
+                    }
                     return Ok(
                         json!({"unit":unit.name,"result":if step.kind=="dialog"{"chosen"}else{"interrupted"},"chose":choice,"cleared":true}),
                     );
@@ -1481,4 +1605,68 @@ async fn run_control(
         "dialog_unconfirmed",
         "navigation bound reached; inspect Terminal",
     ))
+}
+
+async fn confirm_control(
+    service: &Service,
+    step: &delivery::controls::Step,
+) -> Result<bool, ErrorRecord> {
+    match request(
+        service,
+        Request::Control(delivery::controls::Request::Confirm {
+            id: step.id.clone(),
+            fence: step.fence.clone(),
+        }),
+    )
+    .await?
+    {
+        Reply::Updated(confirmed) => Ok(confirmed),
+        _ => Err(error("internal", "control confirmation reply")),
+    }
+}
+
+async fn interrupt_fingerprint(service: &Service, unit: &Unit) -> Result<String, ErrorRecord> {
+    let projection = observations::projection(service, unit).await?;
+    let airship_engine::observations::Reply::Events(events) =
+        airship_engine::observations::request(
+            &service.writer,
+            airship_engine::observations::Request::Events {
+                unit: unit.id.clone(),
+                launch: unit.launch_id.clone(),
+            },
+        )
+        .await
+        .map_err(storage_error)?
+    else {
+        return Err(error("internal", "interrupt turn identity reply"));
+    };
+    let user = events
+        .iter()
+        .rev()
+        .find(|event| event["kind"] == "user")
+        .map(|event| &event["id"]);
+    delivery::interrupt_fingerprint(
+        &unit.launch_id,
+        unit.session_id.as_deref(),
+        user,
+        &projection.data["submitted_at"],
+    )
+    .map_err(storage_error)
+}
+
+pub(super) fn failure_envelope(command: &str, host: &str, failure: ErrorRecord) -> Envelope {
+    let data = if matches!(
+        failure.code.as_str(),
+        "not_answered" | "decision_delivery_unknown"
+    ) && failure.details.get("decision").is_some()
+    {
+        json!({"decision":failure.details["decision"]})
+    } else if failure.code == "partial" {
+        failure.details["data"].clone()
+    } else {
+        Value::Null
+    };
+    let mut envelope = Envelope::failure(command, host, failure);
+    envelope.data = data;
+    envelope
 }

@@ -33,6 +33,20 @@ pub fn forbid_forgery(text: &str) -> Result<()> {
     Ok(())
 }
 
+pub fn interrupt_fingerprint(
+    launch: &str,
+    session: Option<&str>,
+    user: Option<&Value>,
+    submitted_at: &Value,
+) -> Result<String> {
+    Ok(crate::operations::hash(&serde_json::to_vec(&(
+        launch,
+        session,
+        user,
+        submitted_at,
+    ))?))
+}
+
 pub fn wait_duration(value: Option<&Value>) -> Result<std::time::Duration> {
     let Some(value) = value.filter(|value| !value.is_null()) else {
         return Ok(std::time::Duration::ZERO);
@@ -165,6 +179,7 @@ pub struct Mutation {
     pub key: RequestKey,
     pub action: Action,
     pub dry_run: bool,
+    pub answered_by: Option<Value>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Source {
