@@ -330,6 +330,9 @@ fn replay_reorder_binding_generation_scope_and_hash_refused() -> TestResult {
         let original = record(&first, 1)?;
         let mut retry = record(&second, 9)?;
         retry.remaining_ms = 100;
+        retry.request_key.random = "f".repeat(32);
+        retry.request_key.issued_at = 2;
+        retry.caller.evidence_digest = "e".repeat(64);
         assert_ne!(
             first.binding().connection_id,
             second.binding().connection_id

@@ -451,11 +451,12 @@ fn validate_scope(request: &DelegatedRequest) -> Result<()> {
 pub fn request_hash(request: &DelegatedRequest) -> Result<String> {
     let bytes = serde_json::to_vec(&(
         1u8,
-        &request.binding.origin,
-        &request.binding.destination,
+        &request.binding.origin.identity,
+        &request.binding.destination.identity,
         &request.scope,
-        &request.caller,
-        &request.request_key,
+        &request.caller.principal,
+        &request.caller.restrictions,
+        request.caller.policy_revision,
         &request.invocation,
     ))
     .map_err(|_| Error::Codec)?;
