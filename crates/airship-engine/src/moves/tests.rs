@@ -1243,3 +1243,56 @@ fn authenticated_peer_receipts_are_separate_monotonic_and_binding_scoped() -> Re
     assert!(store::apply(&mut connection, Request::Peer(Box::new(peer)), 1005).is_err());
     Ok(())
 }
+
+#[test]
+fn source_self_heal_wins_atomically_against_a_late_fence() -> Result<()> {
+    let mut connection = database()?;
+    setup(&mut connection)?;
+    for index in 0..5 {
+        let step = cutover_step(&connection, index)?;
+        intent(&mut connection, &step)?;
+        resolve(
+            &mut connection,
+            &step,
+            Outcome::Completed,
+            step.evidence.clone(),
+        )?;
+    }
+    let source = record(&connection, Role::Source)?;
+    let fence = cutover_step(&connection, 5)?;
+    intent(&mut connection, &fence)?;
+    let source = record(&connection, Role::Source)?;
+    assert!(
+        store::apply(
+            &mut connection,
+            Request::SelfHeal {
+                id: source.binding.id.clone(),
+                revision: source.revision,
+                stale_before: 0
+            },
+            3000
+        )
+        .is_err()
+    );
+    store::apply(
+        &mut connection,
+        Request::SelfHeal {
+            id: source.binding.id.clone(),
+            revision: source.revision,
+            stale_before: 2000,
+        },
+        3000,
+    )?;
+    assert_eq!(record(&connection, Role::Source)?.state, State::RollingBack);
+    assert!(
+        resolve(
+            &mut connection,
+            &fence,
+            Outcome::Completed,
+            fence.evidence.clone()
+        )
+        .is_err()
+    );
+    assert_eq!(record(&connection, Role::Source)?.state, State::RollingBack);
+    Ok(())
+}

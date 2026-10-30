@@ -1238,7 +1238,10 @@ async fn resolve_effect(
             if matches!(
                 attempt.step.key.phase,
                 moves::Phase::Snapshot | moves::Phase::Transfer | moves::Phase::Prepare
-            ) {
+            ) || attempt.step.key.phase == moves::Phase::Verify
+                && failure.code != "not_ready"
+                && SystemClock.now().saturating_sub(destination.updated) > 60
+            {
                 moves::Outcome::Failed
             } else {
                 moves::Outcome::Unknown
@@ -1335,6 +1338,29 @@ async fn advance(service: &Service, id: &str) -> Result<(), ErrorRecord> {
         } else {
             destination
         };
+    if source.binding.source == service.host && !source.state.terminal() {
+        if source.state == State::RollingBack {
+            return rollback(service, &source).await;
+        }
+        if destination.failed_phase.is_some()
+            || view
+                .attempts
+                .iter()
+                .any(|attempt| attempt.outcome == moves::Outcome::Failed)
+        {
+            if matches!(source.state, State::Leased | State::Quiescing) {
+                cancel_source(service, &source).await?;
+                cancel_destination(service, &destination).await?;
+                return Ok(());
+            }
+            if !matches!(
+                destination.state,
+                State::Verified | State::Live | State::Committed
+            ) {
+                return rollback(service, &source).await;
+            }
+        }
+    }
     if let Some(attempt) = view.attempts.into_iter().find(|attempt| {
         matches!(
             attempt.outcome,
@@ -1634,6 +1660,35 @@ pub(super) async fn poll(service: &Service) -> Result<(), ErrorRecord> {
         }
     }
     for id in ids.into_iter().take(16) {
+        if let Ok(source) = record(service, &id, Role::Source).await {
+            let stale_before = SystemClock.now().saturating_sub(
+                raw["moves"]["self_heal_min"]
+                    .as_u64()
+                    .unwrap_or(30)
+                    .saturating_mul(60),
+            );
+            if source.binding.source == service.host
+                && matches!(source.state, State::Frozen | State::Snapshotted)
+                && source.driver.beat <= stale_before
+            {
+                if let Some(context) = &service.units {
+                    let _guard = context.gate.lock().await;
+                    if let Ok(Reply::Record(restoring)) = moves::request(
+                        &service.writer,
+                        Request::SelfHeal {
+                            id: id.clone(),
+                            revision: source.revision,
+                            stale_before,
+                        },
+                    )
+                    .await
+                    {
+                        let _ = rollback_launch(service, &restoring).await;
+                    }
+                }
+                continue;
+            }
+        }
         let _ = advance(service, &id).await;
     }
     Ok(())
@@ -2083,14 +2138,20 @@ async fn cancel_destination(service: &Service, destination: &Record) -> Result<(
     if destination.state.terminal() {
         return Ok(());
     }
-    pure_transition(
-        service,
-        destination,
-        moves::Phase::Finalize,
-        State::Aborted,
-        moves::Evidence::None,
-    )
-    .await
+    if destination.binding.destination != service.host {
+        let source = record(service, &destination.binding.id, Role::Source).await?;
+        remote(
+            service,
+            &source,
+            CommandId::InternalMoveAbort,
+            json!({"abort":true}),
+            None,
+        )
+        .await?;
+        Ok(())
+    } else {
+        abort_local(service, destination).await
+    }
 }
 
 async fn rollback(service: &Service, source: &Record) -> Result<(), ErrorRecord> {
@@ -2106,10 +2167,11 @@ async fn rollback(service: &Service, source: &Record) -> Result<(), ErrorRecord>
     }
     let view = view(service, &source.binding.id).await?;
     if view.attempts.iter().any(|attempt| {
-        matches!(
-            attempt.outcome,
-            moves::Outcome::Intended | moves::Outcome::Unknown
-        )
+        attempt.step.key.role == Role::Source
+            && matches!(
+                attempt.outcome,
+                moves::Outcome::Intended | moves::Outcome::Unknown
+            )
     }) {
         return Err(error(
             "move_frozen",
@@ -2128,32 +2190,17 @@ async fn rollback(service: &Service, source: &Record) -> Result<(), ErrorRecord>
             "destination verified; finish the move instead of rolling back",
         ));
     }
-    if destination.state == State::Starting {
-        let saved = unit(service, &source.binding.unit).await?;
-        let launcher = service
-            .units
-            .as_ref()
-            .ok_or_else(|| error("internal", "unit context unavailable"))?
-            .launcher
-            .clone();
-        let launch = saved.launch_id.clone();
-        tokio::task::spawn_blocking(move || launcher.stop(&saved))
-            .await
-            .map_err(|failure| error("internal", failure.to_string()))?
-            .map_err(storage_error)?;
-        pure_transition(
+    if destination.binding.destination != service.host {
+        remote(
             service,
-            &destination,
-            Phase::Finalize,
-            State::Aborted,
-            Evidence::Stopped {
-                launch: launch.clone(),
-                process_identity: format!("stopped-{launch}"),
-            },
+            source,
+            CommandId::InternalMoveAbort,
+            json!({"abort":true}),
+            None,
         )
         .await?;
     } else {
-        cancel_destination(service, &destination).await?;
+        abort_local(service, &destination).await?;
     }
     let destination = record(service, &source.binding.id, Role::Destination).await?;
     let evidence = if source.state == State::Committing {
@@ -2378,7 +2425,10 @@ pub(super) async fn host_operation(
     moves::request(&service.writer, Request::Peer(Box::new(source)))
         .await
         .map_err(failure)?;
-    if invocation.command == CommandId::InternalMoveRecv
+    if invocation.command == CommandId::InternalMoveAbort && body.payload["abort"] == true {
+        let destination = record(service, &scope.move_id, Role::Destination).await?;
+        abort_local(service, &destination).await?;
+    } else if invocation.command == CommandId::InternalMoveRecv
         && let Some(chunk) = &body.chunk
     {
         let destination = record(service, &scope.move_id, Role::Destination).await?;
@@ -2836,4 +2886,78 @@ async fn runner_verified(
         session_id: saved.session_id,
         receipt: format!("runner-{}", saved.launch_id),
     })
+}
+
+async fn abort_local(service: &Service, destination: &Record) -> Result<(), ErrorRecord> {
+    if matches!(
+        destination.state,
+        State::Verified | State::Live | State::Committed
+    ) {
+        return Err(error("move_frozen", "a verified destination cannot abort"));
+    }
+    if destination.state.terminal() {
+        return Ok(());
+    }
+    if let Some(launch) = &destination.destination_launch {
+        if let Ok(saved) = unit(service, &destination.binding.unit).await {
+            if saved.launch_id != *launch {
+                return Err(error(
+                    "move_frozen",
+                    "destination launch changed before abort",
+                ));
+            }
+            let launcher = service
+                .units
+                .as_ref()
+                .ok_or_else(|| error("internal", "unit context unavailable"))?
+                .launcher
+                .clone();
+            tokio::task::spawn_blocking(move || launcher.stop(&saved))
+                .await
+                .map_err(|e| error("internal", e.to_string()))?
+                .map_err(storage_error)?;
+        }
+    }
+    let view = view(service, &destination.binding.id).await?;
+    for attempt in view.attempts.into_iter().filter(|attempt| {
+        attempt.step.key.role == Role::Destination
+            && matches!(
+                attempt.outcome,
+                moves::Outcome::Intended | moves::Outcome::Unknown
+            )
+    }) {
+        moves::request(
+            &service.writer,
+            Request::Resolve {
+                key: attempt.step.key,
+                driver: destination.driver.clone(),
+                outcome: moves::Outcome::Failed,
+                failure: Some("destination aborted with confirmed process death".into()),
+                evidence: moves::Evidence::None,
+            },
+        )
+        .await
+        .map_err(failure)?;
+    }
+    let current = record(service, &destination.binding.id, Role::Destination).await?;
+    let evidence = if current.state == State::Starting {
+        let launch = current
+            .destination_launch
+            .clone()
+            .ok_or_else(|| error("move_frozen", "abort launch missing"))?;
+        moves::Evidence::Stopped {
+            process_identity: format!("stopped-{launch}"),
+            launch,
+        }
+    } else {
+        moves::Evidence::None
+    };
+    pure_transition(
+        service,
+        &current,
+        moves::Phase::Finalize,
+        State::Aborted,
+        evidence,
+    )
+    .await
 }

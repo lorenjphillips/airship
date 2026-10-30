@@ -656,6 +656,39 @@ pub(crate) fn apply(connection: &mut Connection, request: Request, wall: u64) ->
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let now = storage::update_floor(&transaction, wall)?;
     let reply = match request {
+        Request::SelfHeal {
+            id,
+            revision,
+            stale_before,
+        } => {
+            let mut record = read(&transaction, &id, Role::Source)?;
+            check_revision(&record, revision)?;
+            if !matches!(record.state, State::Frozen | State::Snapshotted)
+                || record.driver.beat > stale_before
+            {
+                return Err(Error::Refused);
+            }
+            let mut statement = transaction.prepare("SELECT payload FROM move_steps WHERE move_id=?1 AND role='source' AND phase NOT IN ('create','peer') AND json_extract(payload,'$.outcome') IN ('intended','unknown')")?;
+            let pending = statement
+                .query_map([&id], |row| row.get::<_, String>(0))?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            drop(statement);
+            for payload in pending {
+                let mut attempt: Attempt = serde_json::from_str(&payload)?;
+                attempt.outcome = Outcome::Failed;
+                attempt.failure = Some("source self-healed before the fence".into());
+                attempt.receipt = Some(Evidence::None);
+                save_attempt(&transaction, &attempt)?;
+            }
+            record.state = State::RollingBack;
+            record.phase = Phase::Freeze;
+            record.revision += 1;
+            record.updated = now;
+            record.failed_phase = Some(Phase::Freeze);
+            record.error = Some("source self-healed before the fence".into());
+            persist(&transaction, &record, Some(Phase::Freeze), now)?;
+            Reply::Record(Box::new(record))
+        }
         Request::ImportCarry {
             id,
             driver,
@@ -717,7 +750,8 @@ pub(crate) fn apply(connection: &mut Connection, request: Request, wall: u64) ->
                 (
                     &source.name,
                     source.state == State::RollingBack
-                        && matches!(destination.state, State::Aborted | State::Expired),
+                        && (source.fence.is_none()
+                            || matches!(destination.state, State::Aborted | State::Expired)),
                 )
             } else {
                 (

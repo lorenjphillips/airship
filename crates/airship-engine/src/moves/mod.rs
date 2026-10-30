@@ -308,6 +308,11 @@ pub struct View {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Request {
     Active,
+    SelfHeal {
+        id: String,
+        revision: u64,
+        stale_before: u64,
+    },
     RunnerHold {
         unit: String,
         launch: String,
