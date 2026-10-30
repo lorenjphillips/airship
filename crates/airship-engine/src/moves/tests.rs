@@ -733,3 +733,267 @@ fn durable_intent_survives_database_reopen_without_reissuing_effects() -> TestRe
     std::fs::remove_dir_all(root)?;
     result
 }
+
+#[test]
+fn failed_pre_freeze_step_is_terminal_and_inspection_preserves_its_cause() -> TestResult {
+    let mut connection = database()?;
+    setup(&mut connection)?;
+    advance(
+        &mut connection,
+        Role::Source,
+        Phase::Quiesce,
+        State::Quiescing,
+        Evidence::None,
+    )?;
+    let export = step(
+        &connection,
+        Role::Source,
+        Phase::Freeze,
+        State::Frozen,
+        Evidence::None,
+    )?;
+    assert!(matches!(
+        store::apply(
+            &mut connection,
+            Request::Intent(Box::new(export.clone())),
+            1001
+        )?,
+        Reply::Attempt { replay: false, .. }
+    ));
+    assert!(matches!(
+        store::apply(
+            &mut connection,
+            Request::Intent(Box::new(export.clone())),
+            1001
+        )?,
+        Reply::Attempt { replay: true, .. }
+    ));
+    store::apply(
+        &mut connection,
+        Request::Resolve {
+            key: export.key.clone(),
+            driver: export.driver.clone(),
+            outcome: Outcome::Failed,
+            failure: Some("session export failed before stop".into()),
+            evidence: Evidence::None,
+        },
+        1002,
+    )?;
+    let retry = step(
+        &connection,
+        Role::Source,
+        Phase::Freeze,
+        State::Frozen,
+        Evidence::None,
+    )?;
+    assert!(intent(&mut connection, &retry).is_err());
+    let id = export.key.move_id;
+    let Reply::View(view) =
+        store::apply(&mut connection, Request::Inspect { id: id.clone() }, 1003)?
+    else {
+        return Err("missing move view".into());
+    };
+    let source = view.source.ok_or("missing source")?;
+    assert_eq!(source.state, State::Quiescing);
+    assert_eq!(
+        source.error.as_deref(),
+        Some("session export failed before stop")
+    );
+    assert_eq!(
+        view.attempts
+            .iter()
+            .filter(|attempt| attempt.outcome == Outcome::Failed)
+            .count(),
+        1
+    );
+    assert!(!view.events.is_empty());
+    let cancelled = advance(
+        &mut connection,
+        Role::Source,
+        Phase::Quiesce,
+        State::Cancelled,
+        Evidence::None,
+    )?;
+    assert_eq!(cancelled.error, source.error);
+    assert!(matches!(
+        store::apply(&mut connection, Request::Active, 1003)?,
+        Reply::Active(true)
+    ));
+    advance(
+        &mut connection,
+        Role::Destination,
+        Phase::Reserve,
+        State::Aborted,
+        Evidence::None,
+    )?;
+    assert!(matches!(
+        store::apply(&mut connection, Request::Active, 1003)?,
+        Reply::Active(false)
+    ));
+    Ok(())
+}
+
+#[test]
+fn unknown_go_is_not_reissued_after_takeover_and_can_only_complete_with_receipt() -> TestResult {
+    let mut connection = database()?;
+    setup(&mut connection)?;
+    snapshot(&mut connection)?;
+    prepare(&mut connection)?;
+    start(&mut connection)?;
+    advance(
+        &mut connection,
+        Role::Destination,
+        Phase::Verify,
+        State::Verified,
+        Evidence::Verified {
+            launch: "launch-destination".into(),
+            session_id: Some("session-test".into()),
+            receipt: "native-verify".into(),
+        },
+    )?;
+    let go = step(
+        &connection,
+        Role::Destination,
+        Phase::Go,
+        State::Live,
+        Evidence::None,
+    )?;
+    intent(&mut connection, &go)?;
+    resolve(&mut connection, &go, Outcome::Unknown, Evidence::None)?;
+    let destination = record(&connection, Role::Destination)?;
+    let mut replacement = destination.driver;
+    replacement.epoch += 1;
+    replacement.service_generation = "service-restarted".into();
+    store::apply(
+        &mut connection,
+        Request::Claim {
+            id: destination.binding.id,
+            role: Role::Destination,
+            expected_revision: destination.revision,
+            driver: replacement,
+            take_over: true,
+        },
+        1200,
+    )?;
+    let repeated = step(
+        &connection,
+        Role::Destination,
+        Phase::Go,
+        State::Live,
+        Evidence::None,
+    )?;
+    assert!(intent(&mut connection, &repeated).is_err());
+    assert!(resolve(&mut connection, &go, Outcome::Completed, Evidence::None).is_err());
+    assert_eq!(
+        resolve(
+            &mut connection,
+            &go,
+            Outcome::Completed,
+            Evidence::Delivered {
+                attempt: "input-attempt-test".into(),
+                receipt: "exact-native-receipt".into()
+            }
+        )?
+        .record
+        .state,
+        State::Live
+    );
+    Ok(())
+}
+
+#[test]
+fn start_requires_current_source_fence_and_unexpired_destination_reservation() -> TestResult {
+    let mut connection = database()?;
+    setup(&mut connection)?;
+    snapshot(&mut connection)?;
+    prepare(&mut connection)?;
+    let source = advance(
+        &mut connection,
+        Role::Source,
+        Phase::Fence,
+        State::Committing,
+        Evidence::None,
+    )?;
+    let proof = source.fence.ok_or(Error::Refused)?;
+    let mut changed = proof.clone();
+    changed.binding.destination_generation = "stale-generation".into();
+    let start = step(
+        &connection,
+        Role::Destination,
+        Phase::Start,
+        State::Starting,
+        Evidence::Fence(changed),
+    )?;
+    assert!(intent(&mut connection, &start).is_err());
+    connection.execute("UPDATE move_reservations SET expires_at=900", [])?;
+    let start = step(
+        &connection,
+        Role::Destination,
+        Phase::Start,
+        State::Starting,
+        Evidence::Fence(proof),
+    )?;
+    assert!(intent(&mut connection, &start).is_err());
+    Ok(())
+}
+
+#[test]
+fn source_launch_replacement_cannot_reuse_a_move_lease() -> TestResult {
+    let mut connection = database()?;
+    setup(&mut connection)?;
+    let step = step_for_cancel(&connection)?;
+    connection.execute("UPDATE units SET launch_id='replacement-launch'", [])?;
+    assert!(intent(&mut connection, &step).is_err());
+    Ok(())
+}
+
+#[test]
+fn single_writer_installs_move_tables_and_preserves_records_across_restart() -> TestResult {
+    use std::os::unix::fs::MetadataExt;
+    use std::sync::Arc;
+    let root = std::env::temp_dir().join(format!(
+        "airship-move-writer-{}",
+        crate::operations::random_hex(12)?
+    ));
+    std::fs::create_dir(&root)?;
+    let result = (|| -> TestResult {
+        let paths =
+            crate::paths::Paths::resolve(&root.join("home"), std::fs::metadata(&root)?.uid())?;
+        let open = || {
+            storage::Writer::open(
+                paths.clone(),
+                "host-test".into(),
+                Arc::new(storage::SystemClock),
+                crate::decisions::DecisionLimits::default(),
+            )
+        };
+        let writer = open()?;
+        let storage::DbReply::Status(status) =
+            writer.submit_blocking(storage::DbRequest::ReadStatus)?
+        else {
+            return Err("missing status".into());
+        };
+        let mut request = create(Role::Destination);
+        request.binding.destination_generation = status.cursor.generation;
+        let id = request.binding.id.clone();
+        writer.submit_blocking(storage::DbRequest::Moves(Request::Create(Box::new(
+            request,
+        ))))?;
+        drop(writer);
+        let writer = open()?;
+        let storage::DbReply::Moves(Reply::View(view)) =
+            writer.submit_blocking(storage::DbRequest::Moves(Request::Inspect { id }))?
+        else {
+            return Err("missing durable view".into());
+        };
+        assert_eq!(
+            view.destination.map(|record| record.state),
+            Some(State::Reserved)
+        );
+        assert!(view.source.is_none());
+        assert_eq!(view.events.len(), 1);
+        Ok(())
+    })();
+    std::fs::remove_dir_all(root)?;
+    result
+}

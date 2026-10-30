@@ -14,6 +14,14 @@ fn attention(record: &Record) -> &'static str {
     match record.state {
         State::RolledBack => "rolled_back",
         State::Cancelled if record.failed_phase.is_some() => "rolled_back",
+        State::Committing
+            if matches!(
+                record.failed_phase,
+                Some(moves::Phase::Release | moves::Phase::Finalize)
+            ) =>
+        {
+            "release_pending"
+        }
         State::Committing if record.failed_phase.is_some() => "frozen",
         State::Frozen | State::Snapshotted if record.failed_phase.is_some() => "frozen",
         State::Verified | State::Live if record.failed_phase.is_some() => "release_pending",
@@ -32,16 +40,47 @@ fn row(record: &Record) -> Value {
         "error":record.error,"hint":record.hint,"wait_reason":record.wait_reason})
 }
 
+fn combined(source: Option<Record>, destination: Option<Record>) -> Option<Record> {
+    match (source, destination) {
+        (Some(source), Some(mut destination))
+            if source.state == State::Released && destination.state != State::Committed =>
+        {
+            destination.name = source.name;
+            Some(destination)
+        }
+        (Some(source), Some(mut destination))
+            if source.state == State::Committing
+                && source.failed_phase.is_some()
+                && matches!(
+                    destination.state,
+                    State::Verified | State::Live | State::Committed
+                ) =>
+        {
+            destination.name = source.name;
+            destination.failed_phase = source.failed_phase;
+            destination.error = source.error;
+            destination.hint = source.hint;
+            Some(destination)
+        }
+        (Some(source), _) => Some(source),
+        (None, destination) => destination,
+    }
+}
+
 fn listing(records: Vec<Record>, invocation: &Invocation, now: u64) -> Value {
-    let mut selected = BTreeMap::<String, Record>::new();
+    let mut selected = BTreeMap::<String, (Option<Record>, Option<Record>)>::new();
     for record in records {
         let id = record.binding.id.clone();
-        if record.role == Role::Source || !selected.contains_key(&id) {
-            selected.insert(id, record);
+        let pair = selected.entry(id).or_default();
+        if record.role == Role::Source {
+            pair.0 = Some(record);
+        } else {
+            pair.1 = Some(record);
         }
     }
     let mut rows: Vec<_> = selected
         .into_values()
+        .filter_map(|(source, destination)| combined(source, destination))
         .filter(|record| {
             let state = attention(record);
             let active = state == "active";

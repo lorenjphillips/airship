@@ -78,6 +78,17 @@ fn check_revision(record: &Record, revision: u64) -> Result<()> {
     Ok(())
 }
 
+fn renew(transaction: &Transaction<'_>, record: &mut Record, now: u64) -> Result<()> {
+    if record.role == Role::Destination && !record.state.terminal() {
+        record.expires = Some(now.saturating_add(7200));
+        transaction.execute(
+            "UPDATE move_reservations SET expires_at=?1 WHERE move_id=?2",
+            params![db(now.saturating_add(7200))?, record.binding.id],
+        )?;
+    }
+    Ok(())
+}
+
 fn event(
     transaction: &Transaction<'_>,
     record: &Record,
@@ -437,6 +448,14 @@ fn transition(transaction: &Transaction<'_>, record: &mut Record, step: &Step) -
             });
         }
         (State::Starting, Evidence::Fence(proof)) => {
+            let reserved: bool = transaction.query_row(
+                "SELECT EXISTS(SELECT 1 FROM move_reservations WHERE move_id=?1 AND expires_at>?2)",
+                params![record.binding.id, db(record.updated)?],
+                |row| row.get(0),
+            )?;
+            if !reserved {
+                return Err(Error::Refused);
+            }
             let source = read(transaction, &record.binding.id, Role::Source)?;
             if source.state != State::Committing
                 || source.binding != record.binding
@@ -616,6 +635,13 @@ pub(crate) fn apply(connection: &mut Connection, request: Request, wall: u64) ->
                 }
             } else {
                 check_revision(&record, step.expected_revision)?;
+                if record.role == Role::Source {
+                    let leased: bool = transaction.query_row("SELECT EXISTS(SELECT 1 FROM move_unit_leases l JOIN units u ON u.id=l.unit_id WHERE l.move_id=?1 AND l.unit_id=?2 AND l.launch_id=?3 AND u.launch_id=l.launch_id AND u.closed IS NULL)",
+                        params![record.binding.id,record.binding.unit,record.binding.source_launch],|row|row.get(0))?;
+                    if !leased {
+                        return Err(Error::RevisionChanged);
+                    }
+                }
                 let busy: bool = transaction.query_row("SELECT EXISTS(SELECT 1 FROM move_steps WHERE move_id=?1 AND role=?2 AND phase!='create' AND json_extract(payload,'$.outcome') IN ('intended','unknown'))",
                     params![step.key.move_id,step.key.role.key()], |row| row.get(0))?;
                 if busy {
@@ -646,6 +672,9 @@ pub(crate) fn apply(connection: &mut Connection, request: Request, wall: u64) ->
                 record.phase = step.key.phase;
                 record.updated = now;
                 record.driver.beat = now;
+                if step.to != State::Expired {
+                    renew(&transaction, &mut record, now)?;
+                }
                 persist(&transaction, &record, Some(step.key.phase), now)?;
                 let attempt = Attempt {
                     step,
@@ -708,6 +737,9 @@ pub(crate) fn apply(connection: &mut Connection, request: Request, wall: u64) ->
                 }
                 record.revision += 1;
                 record.driver.beat = now;
+                if attempt.step.to != State::Expired {
+                    renew(&transaction, &mut record, now)?;
+                }
                 if record.state.terminal() {
                     transaction.execute(
                         "DELETE FROM move_unit_leases WHERE move_id=?1 AND role=?2",
