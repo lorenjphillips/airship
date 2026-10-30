@@ -252,6 +252,9 @@ impl Host for ProcessHost {
     fn airship_bin(&self) -> &Path {
         &self.bin
     }
+    fn framework_dir(&self) -> &Path {
+        &self.directory
+    }
     fn warning(&mut self, message: &str) {
         self.warnings.push(message.to_owned());
     }

@@ -343,6 +343,24 @@ fn boundary_cases(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
             .is_err()
         );
     }
+    fs::create_dir(root.join("prompts"))?;
+    fs::write(
+        root.join("prompts/tick-idle.md"),
+        " Customized framework nudge.\n",
+    )?;
+    let custom = json!({"api":1,"hook":"tick.check","id":"idle","now":100000,"settings":{},"input":{"units":[{"name":"owner","role":"orchestrator","activity":"idle","since":0}]}});
+    let reply = dispatch(
+        &tick,
+        "tick.check",
+        &custom,
+        &context,
+        Duration::from_secs(2),
+    )
+    .map_err(|e| e.failure)?;
+    assert_eq!(
+        reply.response["result"]["actions"][0]["text"],
+        "Customized framework nudge."
+    );
     let empty = json!({"api":1,"hook":"status.collect","now":0,"settings":{},"input":{"units":[]}});
     let status = EntryPoint {
         builtin: Some("default.status".into()),

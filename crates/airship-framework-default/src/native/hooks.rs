@@ -413,6 +413,15 @@ fn ticks(request: &Value, host: &mut impl Host) -> Result<(Value, Value)> {
                 }
                 .trim()
                 .to_owned();
+                let path = host
+                    .framework_dir()
+                    .join("prompts")
+                    .join(format!("tick-{id}.md"));
+                match std::fs::read_to_string(path) {
+                    Ok(template) => message = template.trim().to_owned(),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error.to_string()),
+                }
                 update["sent"] = request["now"].clone();
             }
         }

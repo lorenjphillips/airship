@@ -18,6 +18,7 @@ pub struct Output {
 pub trait Host {
     fn run(&mut self, argv: &[String], cwd: Option<&Path>) -> Result<Output>;
     fn airship_bin(&self) -> &Path;
+    fn framework_dir(&self) -> &Path;
     fn warning(&mut self, message: &str);
 }
 
