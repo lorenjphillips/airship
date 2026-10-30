@@ -279,7 +279,10 @@ pub(super) async fn forward(
     let mut channel = connect_remote(service, host).await?;
     revalidate(service, caller, &invocation).await?;
     let policy_revision = framework::policy(service).await?;
-    channel
+    let operation = Arc::new(tokio::sync::Mutex::new(None));
+    let observed = operation.clone();
+    let retained_key = key.clone();
+    let result = channel
         .forward_observed(
             ForwardRequest {
                 invocation,
@@ -295,7 +298,11 @@ pub(super) async fn forward(
             caller,
             move |message| {
                 let accepted = accepted.clone();
+                let observed = observed.clone();
                 async move {
+                    if let Message::Accepted { operation_id, .. } = &message {
+                        *observed.lock().await = Some(operation_id.clone());
+                    }
                     let (sent, received) = tokio::sync::oneshot::channel();
                     accepted
                         .send((message, sent))
@@ -306,7 +313,56 @@ pub(super) async fn forward(
             },
         )
         .await
-        .map_err(failure)
+        .map_err(failure);
+    let operation = operation.lock().await;
+    match result {
+        Ok(Message::Reply {
+            id,
+            exit,
+            mut envelope,
+            operation_id,
+        }) => {
+            if let Some(failure) = &mut envelope.error {
+                retain_inspection(
+                    failure,
+                    operation_id.as_ref().or(operation.as_ref()),
+                    &retained_key,
+                    host,
+                );
+            }
+            Ok(Message::Reply {
+                id,
+                exit,
+                envelope,
+                operation_id,
+            })
+        }
+        Ok(other) => Ok(other),
+        Err(mut failure) => {
+            retain_inspection(&mut failure, operation.as_ref(), &retained_key, host);
+            Err(failure)
+        }
+    }
+}
+
+fn retain_inspection(
+    failure: &mut ErrorRecord,
+    operation: Option<&OperationId>,
+    key: &airship_protocol::ipc::RequestKey,
+    host: &str,
+) {
+    if operation.is_none() && failure.code != "operation_outcome_unknown" {
+        return;
+    }
+    if !failure.details.is_object() {
+        failure.details = json!({});
+    }
+    failure.details["request_key"] = json!(key);
+    failure.details["operation_id"] = json!(operation.map(OperationId::as_str));
+    failure.details["inspect"] = json!(operation.map_or_else(
+        || format!("airship operation ls --host {host}"),
+        |id| format!("airship operation show {} --host {host}", id.as_str())
+    ));
 }
 
 fn selection(service: &Service, invocation: &Invocation) -> String {
@@ -368,19 +424,21 @@ pub(super) async fn route(
             ));
         }
         let key = key.ok_or_else(|| error("invalid_value", "forwarding requires request key"))?;
-        if host == "all" {
-            return fanout(service, caller, &invocation, key).await;
-        }
         let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-        let request = forward(service, caller, invocation.clone(), key, &host, None, tx);
+        let request = async {
+            if host == "all" {
+                return fanout(service, caller, &invocation, key, tx).await;
+            }
+            match forward(service, caller, invocation.clone(), key, &host, None, tx).await? {
+                Message::Reply { envelope, .. } => Ok(envelope),
+                _ => Err(error("delegation_invalid", "invalid remote reply")),
+            }
+        };
         let mut request = std::pin::pin!(request);
         loop {
             match race(request.as_mut(), rx.recv()).await {
                 Left(result) => {
-                    return match result? {
-                        Message::Reply { envelope, .. } => Ok(envelope),
-                        _ => Err(error("delegation_invalid", "invalid remote reply")),
-                    };
+                    return result;
                 }
                 Right(Some((mut message, delivered))) => {
                     if let Message::Accepted { id: request_id, .. } = &mut message {
@@ -392,10 +450,7 @@ pub(super) async fn route(
                     let _ = delivered.send(());
                 }
                 Right(None) => {
-                    return match request.await? {
-                        Message::Reply { envelope, .. } => Ok(envelope),
-                        _ => Err(error("delegation_invalid", "invalid remote reply")),
-                    };
+                    return request.await;
                 }
             }
         }
@@ -425,30 +480,16 @@ async fn fanout(
     caller: &mut VerifiedCaller,
     invocation: &Invocation,
     key: airship_protocol::ipc::RequestKey,
+    accepted: tokio::sync::mpsc::Sender<(Message, tokio::sync::oneshot::Sender<()>)>,
 ) -> Result<Envelope, ErrorRecord> {
     let spec = catalog::COMMANDS
         .iter()
         .find(|spec| spec.id == invocation.command)
         .ok_or_else(|| error("bad_args", "unknown command"))?;
-    if spec.scope != Scope::Fanout || spec.effects != airship_protocol::catalog::Effect::Read {
+    if spec.scope != Scope::Fanout {
         return Err(error("invalid_value", "command cannot fan out"));
     }
     let config = Config::load(&service.home)?;
-    let mut data = match invocation.command {
-        CommandId::Status => json!({"hosts":[]}),
-        CommandId::Ls => json!({"units":[],"other":[]}),
-        _ => json!({}),
-    };
-    if let Some((_, airship_protocol::catalog::DefaultValue::Strings(fields))) = spec
-        .defaults
-        .iter()
-        .find(|(name, _)| *name == "aggregate_fields")
-    {
-        for field in *fields {
-            data[*field] = json!([]);
-        }
-    }
-    let mut errors = BTreeMap::new();
     let peer = caller
         .evidence()
         .map_err(|e| error(e.code(), e.to_string()))?
@@ -463,6 +504,7 @@ async fn fanout(
         let mut invocation = invocation.clone();
         let key = key.clone();
         let principal = principal.clone();
+        let accepted = accepted.clone();
         invocation.options.insert("host".into(), json!(host));
         tasks.spawn(async move {
             let result = async {
@@ -481,19 +523,35 @@ async fn fanout(
                     return Err(error("caller_unverified", "fan-out caller changed"));
                 }
                 if host == service.host {
-                    return Ok(
-                        match dispatch(&service, &mut caller, &invocation, Some(key), None).await {
-                            Ok((value, _)) => {
-                                Envelope::success(invocation.command.wire(), &host, value)
-                            }
-                            Err(failure) => {
-                                Envelope::failure(invocation.command.wire(), &host, failure)
-                            }
+                    let result =
+                        dispatch(&service, &mut caller, &invocation, Some(key), None).await;
+                    let mut envelope = None;
+                    finish(
+                        &service,
+                        result,
+                        String::new(),
+                        invocation.command.wire(),
+                        &mut ReplySink::Fanout {
+                            accepted: &accepted,
+                            envelope: &mut envelope,
+                            host: &host,
                         },
-                    );
+                    )
+                    .await
+                    .map_err(|failure| error("operation_outcome_unknown", failure.to_string()))?;
+                    return envelope.ok_or_else(|| error("internal", "fan-out result missing"));
                 }
-                let (tx, _rx) = tokio::sync::mpsc::channel(8);
-                match forward(&service, &mut caller, invocation, key, &host, None, tx).await {
+                match forward(
+                    &service,
+                    &mut caller,
+                    invocation,
+                    key,
+                    &host,
+                    None,
+                    accepted,
+                )
+                .await
+                {
                     Ok(Message::Reply { envelope, .. }) => Ok(envelope),
                     Ok(_) => Err(error("delegation_invalid", "invalid remote reply")),
                     Err(failure) => Err(failure),
@@ -508,6 +566,37 @@ async fn fanout(
         let (host, result) = result.map_err(|e| error("internal", e.to_string()))?;
         results.insert(host, result);
     }
+    aggregate(invocation.command, &service.host, order, results)
+}
+
+fn aggregate(
+    command: CommandId,
+    origin: &str,
+    order: Vec<String>,
+    mut results: BTreeMap<String, Result<Envelope, ErrorRecord>>,
+) -> Result<Envelope, ErrorRecord> {
+    let spec = catalog::COMMANDS
+        .iter()
+        .find(|spec| spec.id == command)
+        .ok_or_else(|| error("bad_args", "unknown command"))?;
+    let mut data = match command {
+        CommandId::Status => json!({"hosts":[]}),
+        CommandId::Ls => json!({"units":[],"other":[]}),
+        _ => json!({}),
+    };
+    if let Some((_, airship_protocol::catalog::DefaultValue::Strings(fields))) = spec
+        .defaults
+        .iter()
+        .find(|(name, _)| *name == "aggregate_fields")
+    {
+        for field in *fields {
+            data[*field] = json!([]);
+        }
+    }
+    let mut errors = BTreeMap::new();
+    let mut unreachable = Vec::new();
+    let reports = matches!(command, CommandId::Doctor | CommandId::FrameworkValidate);
+    let mut worst = 0;
     let mut warnings = Vec::new();
     for host in order {
         let result = results
@@ -515,14 +604,44 @@ async fn fanout(
             .ok_or_else(|| error("internal", "host result missing"))?;
         let (mut envelope, reachable) = match result {
             Ok(envelope) => (envelope, true),
-            Err(failure) => (
-                Envelope::failure(invocation.command.wire(), &host, failure),
-                false,
-            ),
+            Err(failure) => (Envelope::failure(command.wire(), &host, failure), false),
         };
-        if let Some(failure) = &envelope.error {
+        let has_report = reports && reachable && envelope.data["checks"].is_array();
+        if has_report {
+            let rank = match envelope.data["verdict"].as_str() {
+                Some("fail") => 4,
+                Some("wait") => 3,
+                Some("warn") => 2,
+                _ => 1,
+            };
+            worst = worst.max(rank);
+            let mut report = envelope.data.clone();
+            report["host"] = json!(host);
+            data.as_object_mut()
+                .ok_or_else(|| error("internal", "invalid report aggregate"))?
+                .entry("hosts")
+                .or_insert_with(|| json!([]))
+                .as_array_mut()
+                .ok_or_else(|| error("internal", "invalid report rows"))?
+                .push(report);
+            if let Some(checks) = envelope.data["checks"].as_array_mut() {
+                for check in checks {
+                    for field in ["id", "title"] {
+                        if let Some(value) = check[field].as_str() {
+                            check[field] = json!(format!("{host}.{value}"));
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(failure) = &envelope.error
+            && !has_report
+        {
             errors.insert(host.clone(), failure.clone());
-            if invocation.command == CommandId::Status {
+            if !reachable {
+                unreachable.push(host.clone());
+            }
+            if command == CommandId::Status {
                 let mut row = envelope.data["hosts"]
                     .as_array()
                     .and_then(|rows| rows.iter().find(|row| row["id"] == host))
@@ -553,12 +672,33 @@ async fn fanout(
             }
         }
     }
-    let mut envelope = Envelope::success(invocation.command.wire(), &service.host, data);
+    if reports {
+        data["verdict"] = json!(match worst {
+            4 => "fail",
+            3 => "wait",
+            2 => "warn",
+            _ => "ok",
+        });
+    }
+    let mut envelope = Envelope::success(command.wire(), origin, data);
     envelope.warnings = warnings;
     if !errors.is_empty() {
         let mut failure = error("partial", "some hosts failed");
         failure.details = json!({"hosts":errors});
+        if command == CommandId::Doctor {
+            failure.details["unreachable"] = json!(unreachable);
+        }
         envelope.ok = false;
+        envelope.error = Some(failure);
+    } else if reports && worst == 4 {
+        let code = if command == CommandId::Doctor {
+            "requirement_missing"
+        } else {
+            "framework_checks_failed"
+        };
+        envelope.ok = false;
+        let mut failure = error(code, "host checks failed");
+        failure.details = json!({"checks":envelope.data["checks"]});
         envelope.error = Some(failure);
     }
     Ok(envelope)

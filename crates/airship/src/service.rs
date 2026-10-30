@@ -695,6 +695,11 @@ async fn connection(mut stream: UnixStream, service: Arc<Service>) -> io::Result
 
 enum ReplySink<'a> {
     Local(&'a mut UnixStream),
+    Fanout {
+        accepted: &'a tokio::sync::mpsc::Sender<(Message, tokio::sync::oneshot::Sender<()>)>,
+        envelope: &'a mut Option<Envelope>,
+        host: &'a str,
+    },
     Delegated(
         &'a mut airship_engine::transport::AuthenticatedChannel<UnixStream>,
         &'a airship_engine::transport::DelegatedCaller,
@@ -704,6 +709,42 @@ impl ReplySink<'_> {
     async fn send(&mut self, message: Message) -> io::Result<()> {
         match self {
             Self::Local(stream) => wire::send(*stream, message).await,
+            Self::Fanout {
+                accepted,
+                envelope: result,
+                host,
+            } => match message {
+                Message::Accepted { .. } => {
+                    let (sent, received) = tokio::sync::oneshot::channel();
+                    accepted
+                        .send((message, sent))
+                        .await
+                        .map_err(|_| io::Error::other("fan-out observer closed"))?;
+                    received.await.map_err(io::Error::other)
+                }
+                Message::Reply {
+                    mut envelope,
+                    operation_id,
+                    ..
+                } => {
+                    if let Some(failure) = &mut envelope.error
+                        && let Some(operation) = operation_id
+                    {
+                        if !failure.details.is_object() {
+                            failure.details = json!({});
+                        }
+                        failure.details["operation_id"] = json!(operation.as_str());
+                        failure.details["inspect"] = json!(format!(
+                            "airship operation show {} --host {}",
+                            operation.as_str(),
+                            host
+                        ));
+                    }
+                    **result = Some(envelope);
+                    Ok(())
+                }
+                _ => Err(io::Error::other("invalid fan-out response")),
+            },
             Self::Delegated(channel, request) => channel
                 .respond(request, message)
                 .await
