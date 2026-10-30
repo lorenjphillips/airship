@@ -153,21 +153,7 @@ pub(super) async fn dispatch(
         caller
             .require_verified()
             .map_err(|e| error(e.code(), e.to_string()))?;
-        let snapshot = units::snapshot(service).await?;
-        let mut result = Vec::new();
-        for unit in snapshot
-            .units
-            .into_iter()
-            .filter(|unit| unit.closed.is_none() && unit.phase == "live")
-        {
-            if !airship_engine::units::move_hooks::moving(&service.writer, &unit.id)
-                .await
-                .map_err(storage_error)?
-                && move_policy(service, &unit)?.0 != "refuse"
-            {
-                result.push(unit);
-            }
-        }
+        let result = movable_units(service).await?;
         return Ok((json!({"units":result}), None));
     }
     if invocation.command == CommandId::Move && text(invocation, "to") == "auto" {
@@ -3986,6 +3972,27 @@ async fn rollback_launch(service: &Service, source: &Record) -> Result<(), Error
     .await
 }
 
+pub(super) async fn movable_units(
+    service: &Service,
+) -> Result<Vec<airship_engine::units::Unit>, ErrorRecord> {
+    let snapshot = units::snapshot(service).await?;
+    let mut result = Vec::new();
+    for unit in snapshot
+        .units
+        .into_iter()
+        .filter(|unit| unit.closed.is_none() && unit.phase == "live")
+    {
+        if !airship_engine::units::move_hooks::moving(&service.writer, &unit.id)
+            .await
+            .map_err(storage_error)?
+            && move_policy(service, &unit)?.0 != "refuse"
+        {
+            result.push(unit);
+        }
+    }
+    Ok(result)
+}
+
 async fn evacuate(
     service: &Service,
     caller: &mut VerifiedCaller,
@@ -4010,41 +4017,7 @@ async fn evacuate(
                 "evacuation plan cannot be forwarded onward",
             ));
         }
-        let probe = Invocation {
-            command: CommandId::InternalMoveUnits,
-            arguments: Default::default(),
-            options: Default::default(),
-        };
-        let data = forward_live(service, caller, probe, source, None, None).await?;
-        let mut units: Vec<airship_engine::units::Unit> =
-            serde_json::from_value(data["units"].clone())
-                .map_err(|_| error("delegation_invalid", "source unit inventory missing"))?;
-        let only: std::collections::BTreeSet<_> = text(invocation, "only")
-            .split(',')
-            .filter(|name| !name.is_empty())
-            .collect();
-        units.retain(|unit| {
-            (flag(invocation, "include_orchestrators") || unit.spec.role != "orchestrator")
-                && (only.is_empty()
-                    || only.contains(unit.name.as_str())
-                    || only.contains(format!("{}:{}", source, unit.name).as_str()))
-        });
-        units.sort_by_key(|unit| {
-            (
-                unit.spec.weight.as_deref() != Some("heavy"),
-                unit.name.clone(),
-            )
-        });
-        let mut candidates =
-            super::placement::candidates(service, caller, Some(source), true).await?;
-        let requested: std::collections::BTreeSet<_> = text(invocation, "to")
-            .split(',')
-            .filter(|host| !host.is_empty() && *host != "auto")
-            .collect();
-        if !requested.is_empty() {
-            candidates.retain(|candidate| requested.contains(candidate.host.as_str()));
-        }
-        let plan = super::placement::plan_units(&service.home, &units, &mut candidates)?;
+        let plan = super::placement::evacuation(service, caller, invocation).await?;
         let data = forward_live(
             service,
             caller,
@@ -5588,7 +5561,7 @@ fn same_move_driver(left: &moves::Driver, right: &moves::Driver) -> bool {
         && left.epoch == right.epoch
 }
 
-async fn forward_live(
+pub(super) async fn forward_live(
     service: &Service,
     caller: &mut VerifiedCaller,
     invocation: Invocation,

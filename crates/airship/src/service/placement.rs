@@ -486,65 +486,372 @@ pub(super) fn plan_units(
     Ok(plan)
 }
 
-pub(super) async fn evacuation(
-    service: &Service,
-    caller: &mut VerifiedCaller,
+fn evacuation_destinations(
+    home: &Path,
     invocation: &Invocation,
-) -> Result<Vec<Value>, ErrorRecord> {
-    if text(invocation, "source") != service.host {
+) -> Result<BTreeSet<String>, ErrorRecord> {
+    let inventory = Config::load(home)?;
+    if !inventory
+        .hosts
+        .iter()
+        .any(|host| host == text(invocation, "source"))
+    {
         return Err(error(
-            "not_implemented",
-            "remote-source evacuation transport is unavailable",
+            "host_not_found",
+            "evacuation source is absent from inventory",
         ));
     }
+    let explicit: BTreeSet<_> = text(invocation, "to")
+        .split(',')
+        .filter(|host| !host.is_empty() && *host != "auto")
+        .map(String::from)
+        .collect();
+    if explicit.iter().any(|host| !inventory.hosts.contains(host)) {
+        return Err(error(
+            "host_not_found",
+            "evacuation destination is absent from inventory",
+        ));
+    }
+    Ok(explicit)
+}
+
+fn evacuation_inventory(
+    source: &str,
+    data: Value,
+) -> Result<Vec<airship_engine::units::Unit>, ErrorRecord> {
+    let units: Vec<airship_engine::units::Unit> = serde_json::from_value(data["units"].clone())
+        .map_err(|_| error("delegation_invalid", "source unit inventory missing"))?;
+    if units.iter().any(|unit| unit.host != source) {
+        return Err(error(
+            "delegation_invalid",
+            "source unit inventory host differs",
+        ));
+    }
+    Ok(units)
+}
+
+fn evacuation_plan(
+    home: &Path,
+    invocation: &Invocation,
+    mut units: Vec<airship_engine::units::Unit>,
+    candidates: &mut Vec<Candidate>,
+    explicit: &BTreeSet<String>,
+) -> Result<Vec<Value>, ErrorRecord> {
+    let source = text(invocation, "source");
     let only: BTreeSet<_> = text(invocation, "only")
         .split(',')
         .filter(|name| !name.is_empty())
         .collect();
-    let mut units: Vec<_> = units::snapshot(service)
-        .await?
-        .units
-        .into_iter()
-        .filter(|unit| {
-            unit.closed.is_none()
-                && unit.phase == "live"
-                && (unit.spec.role != "orchestrator" || flag(invocation, "include_orchestrators"))
-                && (only.is_empty()
-                    || only.contains(unit.name.as_str())
-                    || only.contains(format!("{}:{}", service.host, unit.name).as_str()))
-        })
-        .collect();
+    units.retain(|unit| {
+        unit.closed.is_none()
+            && unit.phase == "live"
+            && (unit.spec.role != "orchestrator" || flag(invocation, "include_orchestrators"))
+            && (only.is_empty()
+                || only.contains(unit.name.as_str())
+                || only.contains(format!("{}:{}", source, unit.name).as_str()))
+    });
     units.sort_by_key(|unit| {
         (
             unit.spec.weight.as_deref() != Some("heavy"),
             unit.name.clone(),
         )
     });
-    let explicit: BTreeSet<_> = text(invocation, "to")
-        .split(',')
-        .filter(|host| !host.is_empty() && *host != "auto")
-        .collect();
-    let inventory = Config::load(&service.home)?;
-    if explicit
-        .iter()
-        .any(|host| !inventory.hosts.iter().any(|known| known == host))
-    {
-        return Err(error(
-            "host_not_found",
-            "evacuation destination is absent from inventory",
-        ));
-    }
-    let mut candidates =
-        candidates(service, caller, Some(&service.host), explicit.is_empty()).await?;
-    if !explicit.is_empty() {
-        candidates.retain(|candidate| explicit.contains(candidate.host.as_str()));
-    }
-    plan_units(&service.home, &units, &mut candidates)
+    candidates.retain(|candidate| {
+        candidate.host != source && (explicit.is_empty() || explicit.contains(&candidate.host))
+    });
+    plan_units(home, &units, candidates)
+}
+
+pub(super) async fn evacuation(
+    service: &Service,
+    caller: &mut VerifiedCaller,
+    invocation: &Invocation,
+) -> Result<Vec<Value>, ErrorRecord> {
+    let explicit = evacuation_destinations(&service.home, invocation)?;
+    let source = text(invocation, "source");
+    let units = if source == service.host {
+        super::moves::movable_units(service).await?
+    } else {
+        let probe = Invocation {
+            command: CommandId::InternalMoveUnits,
+            arguments: Default::default(),
+            options: Default::default(),
+        };
+        let data = super::moves::forward_live(service, caller, probe, source, None, None).await?;
+        evacuation_inventory(source, data)?
+    };
+    let mut candidates = candidates(service, caller, Some(source), explicit.is_empty()).await?;
+    evacuation_plan(&service.home, invocation, units, &mut candidates, &explicit)
 }
 
 #[cfg(test)]
 mod evacuation_tests {
     use super::*;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    struct Fixture(PathBuf);
+
+    impl Fixture {
+        fn new() -> Result<Self, Box<dyn std::error::Error>> {
+            let home = std::env::temp_dir().join(airship_engine::units::new_launch_id()?);
+            std::fs::create_dir(&home)?;
+            let fixture = Self(home);
+            std::fs::write(
+                fixture.0.join("config.json"),
+                json!({"self":"box-a","framework":"none","hosts":{
+                    "box-a":{},"box-b":{},"box-c":{"evacuate_target":false}
+                }})
+                .to_string(),
+            )?;
+            Ok(fixture)
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn invocation(arguments: Value) -> Invocation {
+        Invocation {
+            command: CommandId::Evacuate,
+            arguments: arguments.as_object().cloned().unwrap_or_default(),
+            options: Default::default(),
+        }
+    }
+
+    fn remote_unit(name: &str, role: &str, weight: &str) -> Value {
+        let launch = json!({"unit":name,"cwd":"/fixture/work","unit_dir":"/fixture/unit","mode":"tui",
+            "model":null,"effort":null,"permission":"ask","allow":[],"brief":null,"prompt":null,
+            "session_id":null,"resume_id":null,"skills_dir":null,"extra_dirs":[],"env":{}});
+        let spec = json!({"role":role,"runtime":"stub","cwd":"/fixture/work","tier":null,"weight":weight,
+            "model":null,"effort":null,"permissions":"ask","framework":"none","parent":null,
+            "tags":{},"capabilities":[],"oneshot":false,"launch":launch});
+        json!({
+            "id":format!("u-{name}"),"name":name,"host":"box-b","launch_id":format!("launch-{name}"),
+            "session_id":null,"pane":null,"phase":"live","diagnostic":null,"revision":1,
+            "started":1,"closed":null,"operation_id":format!("op-{name}"),"spec":spec
+        })
+    }
+
+    fn host(name: &str, slots: u64) -> Candidate {
+        Candidate {
+            host: name.into(),
+            capacity: Some(capacity(&json!({"slots":slots,"heavy_slots":1}), 0, 0, 0)),
+            metrics: Metrics {
+                mem_free_pct: Some(50.0),
+                disk_free_gb: Some(20.0),
+                ..Metrics::default()
+            },
+            reasons: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn remote_source_revalidates_caller_before_transport() -> TestResult {
+        let fixture = Fixture::new()?;
+        let uid = std::fs::metadata(&fixture.0)?.uid();
+        let writer = Arc::new(Writer::open(
+            Paths::resolve(&fixture.0, uid)?,
+            "box-a".into(),
+            Arc::new(SystemClock),
+            DecisionLimits::default(),
+        )?);
+        let runtime = crate::client::runtime().map_err(|failure| failure.message)?;
+        runtime.block_on(async {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                let (stop, _) = watch::channel(false);
+                let service = Service {
+                    writer,
+                    home: fixture.0.clone(),
+                    host: "box-a".into(),
+                    uid,
+                    roots: Default::default(),
+                    units: None,
+                    generation: String::new(),
+                    stop,
+                    ingress: Arc::new(Semaphore::new(1024)),
+                    jobs: Default::default(),
+                    tick_gate: Default::default(),
+                    maintenance: false.into(),
+                    maintenance_owner: false,
+                    identity_maintenance: false.into(),
+                    upgrade_maintenance: false.into(),
+                    config_retry: false.into(),
+                    uninstall: Default::default(),
+                };
+                let mut caller = identity::verify_local(
+                    PeerCredentials {
+                        uid,
+                        gid: uid,
+                        pid: None,
+                    },
+                    &NativeProcessInspector,
+                    &scope("box-a", uid, &[]),
+                )?;
+                let outcome = evacuation(
+                    &service,
+                    &mut caller,
+                    &invocation(json!({"source":"box-b","to":"box-a"})),
+                )
+                .await;
+                let failure = outcome
+                    .err()
+                    .ok_or("unenrolled source unexpectedly succeeded")?;
+                assert_eq!(failure.code, "caller_unverified");
+                Ok(())
+            })
+            .await?
+        })
+    }
+
+    #[test]
+    fn remote_evacuation_plans_to_controller_and_reserves_heavy_capacity() -> TestResult {
+        let fixture = Fixture::new()?;
+        let request = invocation(json!({"source":"box-b","to":"box-a"}));
+        let destinations =
+            evacuation_destinations(&fixture.0, &request).map_err(|failure| failure.message)?;
+        let inventory = evacuation_inventory(
+            "box-b",
+            json!({"units":[
+                remote_unit("light", "agent", "light"),
+                remote_unit("heavy-b", "agent", "heavy"),
+                remote_unit("heavy-a", "agent", "heavy"),
+                remote_unit("leader", "orchestrator", "light")
+            ]}),
+        )
+        .map_err(|failure| failure.message)?;
+        let mut candidates = vec![host("box-b", 10), host("box-a", 2), host("box-c", 10)];
+        let plan = evacuation_plan(
+            &fixture.0,
+            &request,
+            inventory,
+            &mut candidates,
+            &destinations,
+        )
+        .map_err(|failure| failure.message)?;
+        assert_eq!(plan.len(), 3);
+        assert_eq!(plan[0]["unit"], "heavy-a");
+        assert_eq!(plan[0]["to"], "box-a");
+        assert_eq!(plan[1]["unit"], "heavy-b");
+        assert!(plan[1]["to"].is_null());
+        assert_eq!(
+            plan[1]["details"]["hosts"]["box-a"],
+            json!(["no heavy slots"])
+        );
+        assert_eq!(plan[2]["unit"], "light");
+        assert_eq!(plan[2]["to"], "box-a");
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(
+            candidates[0].capacity.as_ref().map(Capacity::available),
+            Some(0)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn remote_evacuation_filters_host_qualified_names_and_inactive_units() -> TestResult {
+        let fixture = Fixture::new()?;
+        let request = invocation(
+            json!({"source":"box-b","only":"box-b:leader,closed,starting,other:light",
+            "include_orchestrators":true}),
+        );
+        let mut closed = remote_unit("closed", "agent", "light");
+        closed["closed"] = json!(2);
+        let mut starting = remote_unit("starting", "agent", "light");
+        starting["phase"] = json!("starting");
+        let inventory = evacuation_inventory(
+            "box-b",
+            json!({"units":[
+                remote_unit("leader", "orchestrator", "light"),
+                remote_unit("light", "agent", "light"), closed, starting
+            ]}),
+        )
+        .map_err(|failure| failure.message)?;
+        let mut candidates = vec![host("box-b", 10), host("box-a", 2)];
+        let plan = evacuation_plan(
+            &fixture.0,
+            &request,
+            inventory,
+            &mut candidates,
+            &BTreeSet::new(),
+        )
+        .map_err(|failure| failure.message)?;
+        assert_eq!(
+            plan,
+            vec![
+                json!({"unit":"leader","to":"box-a","reason":null,"runnable":true,"blocker":null})
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn remote_evacuation_refuses_unknown_hosts_and_invalid_inventory() -> TestResult {
+        let fixture = Fixture::new()?;
+        for arguments in [
+            json!({"source":"missing"}),
+            json!({"source":"box-b","to":"missing"}),
+        ] {
+            assert!(
+                evacuation_destinations(&fixture.0, &invocation(arguments))
+                    .is_err_and(|failure| failure.code == "host_not_found")
+            );
+        }
+        assert_eq!(
+            evacuation_destinations(
+                &fixture.0,
+                &invocation(json!({"source":"box-b","to":"box-c"}))
+            )
+            .map_err(|failure| failure.message)?,
+            BTreeSet::from(["box-c".into()])
+        );
+        for data in [
+            json!({}),
+            json!({"units":[{}]}),
+            json!({"units":[{"host":"box-c"}]}),
+        ] {
+            assert!(
+                evacuation_inventory("box-b", data)
+                    .is_err_and(|failure| failure.code == "delegation_invalid")
+            );
+        }
+        let mut foreign = remote_unit("sample", "agent", "light");
+        foreign["host"] = json!("box-c");
+        assert!(
+            evacuation_inventory("box-b", json!({"units":[foreign]}))
+                .is_err_and(|failure| failure.code == "delegation_invalid")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn remote_evacuation_keeps_unreachable_destination_as_per_unit_failure() -> TestResult {
+        let fixture = Fixture::new()?;
+        let request = invocation(json!({"source":"box-b","to":"box-c"}));
+        let inventory = evacuation_inventory(
+            "box-b",
+            json!({"units":[remote_unit("sample", "agent", "light")]}),
+        )
+        .map_err(|failure| failure.message)?;
+        let mut unavailable = host("box-c", 2);
+        unavailable.capacity = None;
+        unavailable.reasons.push("unreachable".into());
+        let plan = evacuation_plan(
+            &fixture.0,
+            &request,
+            inventory,
+            &mut vec![unavailable],
+            &evacuation_destinations(&fixture.0, &request).map_err(|failure| failure.message)?,
+        )
+        .map_err(|failure| failure.message)?;
+        assert_eq!(plan[0]["unit"], "sample");
+        assert!(plan[0]["to"].is_null());
+        assert_eq!(plan[0]["details"]["hosts"]["box-c"], json!(["unreachable"]));
+        Ok(())
+    }
 
     #[test]
     fn planned_assignments_consume_slots_and_heavy_capacity_without_writes() {
