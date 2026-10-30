@@ -18,11 +18,15 @@ pub struct Cycle {
     pub started: u64,
     pub operation: Option<String>,
     pub handoff: String,
+    #[serde(default)]
+    pub handoff_before: Option<(u64, u64, u64, i64, i64)>,
     pub asks: u64,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct State {
+    #[serde(default)]
+    pub aliases: Vec<String>,
     pub disabled: bool,
     pub in_place: bool,
     pub origin: Option<String>,
@@ -186,6 +190,19 @@ fn apply_action(
                     transaction.execute("INSERT INTO unit_session_state VALUES(?1,?2) ON CONFLICT(unit) DO UPDATE SET payload=excluded.payload", params![unit, serde_json::to_string(&saved)?])?;
                 }
                 Action::Rename { name, spec } => {
+                    let prior: String = transaction.query_row(
+                        "SELECT name FROM units WHERE id=?1",
+                        [unit],
+                        |row| row.get(0),
+                    )?;
+                    let mut saved = state(transaction, unit)?;
+                    if prior != name && !saved.aliases.contains(&prior) {
+                        saved.aliases.push(prior);
+                    }
+                    if saved.aliases.len() > 100 {
+                        return Err(Error::StoreBusy);
+                    }
+                    transaction.execute("INSERT INTO unit_session_state VALUES(?1,?2) ON CONFLICT(unit) DO UPDATE SET payload=excluded.payload",params![unit,serde_json::to_string(&saved)?])?;
                     transaction.execute(
                         "UPDATE units SET name=?1,spec=?2 WHERE id=?3",
                         params![name, serde_json::to_string(&spec)?, unit],
@@ -259,6 +276,22 @@ pub(super) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
                 != expected
             {
                 return Err(Error::RevisionChanged);
+            }
+            if let Some(next) = &cycle {
+                if next.phase == "handoff"
+                    && saved
+                        .refresh
+                        .as_ref()
+                        .is_some_and(|previous| previous.phase == "handoff_intent")
+                    && next.operation.is_some()
+                {
+                    let target: String = transaction.query_row(
+                        "SELECT host||':'||name FROM units WHERE id=?1",
+                        [&unit],
+                        |row| row.get(0),
+                    )?;
+                    transaction.execute("UPDATE operations SET phase='succeeded',outcome='succeeded',result=?1,updated_at=?2 WHERE request_key=?3 AND kind='refresh' AND phase='running'",params![serde_json::json!({"command":"refresh","result":{"unit":target,"mode":"handoff","phase":"handoff"}}).to_string(),db(now)?,next.id])?;
+                }
             }
             saved.refresh = cycle;
             saved.cooldown_until = cooldown_until;
@@ -402,18 +435,32 @@ pub(super) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
                 "UPDATE meta SET clock_floor=max(clock_floor,?1) WHERE singleton=1",
                 [db(now)?],
             )?;
-            if matches!(
-                mutation.action,
-                Action::Auto(_) | Action::Forget(_) | Action::Refresh(_)
-            ) {
+            transaction.execute(
+                "UPDATE operations SET result=?1 WHERE id=?2",
+                params![
+                    serde_json::json!({"command":mutation.command,"result":null}).to_string(),
+                    operation
+                ],
+            )?;
+            if let Action::Refresh(cycle) = &mutation.action {
+                apply_action(
+                    &transaction,
+                    mutation.unit.as_deref(),
+                    Action::Refresh(cycle.clone()),
+                    now,
+                )?;
+                Reply::Intent(operation)
+            } else if matches!(mutation.action, Action::Auto(_) | Action::Forget(_)) {
                 let result = match &mutation.action {
                     Action::Auto(enabled) => {
-                        serde_json::json!({"unit":mutation.payload["arguments"]["target"],"auto":enabled})
+                        let target: String = transaction.query_row(
+                            "SELECT host||':'||name FROM units WHERE id=?1",
+                            [mutation.unit.as_deref().ok_or(Error::NotFound)?],
+                            |row| row.get(0),
+                        )?;
+                        serde_json::json!({"unit":target,"auto":enabled})
                     }
                     Action::Forget(id) => serde_json::json!({"forgotten":id}),
-                    Action::Refresh(cycle) => {
-                        serde_json::json!({"unit":mutation.payload["arguments"]["target"],"mode":"handoff","phase":cycle.phase})
-                    }
                     _ => return Err(Error::Closed),
                 };
                 apply_action(&transaction, mutation.unit.as_deref(), mutation.action, now)?;
@@ -631,4 +678,150 @@ pub fn run_command(
         let _ = child.wait();
     }
     result
+}
+
+#[cfg(test)]
+mod transaction_tests {
+    use super::*;
+    fn database() -> Result<(Connection, Unit)> {
+        let mut connection = Connection::open_in_memory()?;
+        connection.execute_batch(storage::SCHEMA)?;
+        connection.execute_batch(super::super::store::SCHEMA)?;
+        connection.execute_batch(super::super::move_hooks::SCHEMA)?;
+        connection.execute(
+            "INSERT INTO meta VALUES(1,2,'local','generation',0,0,0,1000,0)",
+            [],
+        )?;
+        let spec: Spec = serde_json::from_value(
+            serde_json::json!({"role":"agent","runtime":"fixture","cwd":"/fixture","tier":null,"weight":null,"model":null,"effort":null,"permissions":"ask","framework":"none","parent":null,"tags":{},"capabilities":[],"oneshot":false,"launch":{"unit":"fixture","cwd":"/fixture","unit_dir":"/fixture/unit","mode":"tui","model":null,"effort":null,"permission":"ask","allow":[],"brief":null,"prompt":null,"session_id":"fixture-session","resume_id":null,"skills_dir":null,"extra_dirs":[],"env":{}}}),
+        )?;
+        let begin = Begin {
+            authorization: authorization(),
+            generation: "generation".into(),
+            key: RequestKey::generate(1000)?,
+            command: "start".into(),
+            payload: serde_json::json!({}),
+            name: "fixture".into(),
+            spec: Some(Box::new(spec)),
+            launch_id: super::super::new_launch_id()?,
+            slots: 2,
+            heavy_slots: 1,
+            dry_run: false,
+        };
+        super::super::store::apply(
+            &mut connection,
+            super::super::Request::Begin(Box::new(begin)),
+            1000,
+        )?;
+        connection.execute("UPDATE units SET phase='live'", [])?;
+        let unit = super::super::store::snapshot(&connection)?
+            .units
+            .into_iter()
+            .next()
+            .ok_or(Error::Closed)?;
+        Ok((connection, unit))
+    }
+    fn authorization() -> Authorization {
+        Authorization {
+            principal_key: "external:fixture".into(),
+            asker_key: "label:fixture".into(),
+            policy_revision: 0,
+            inspect: crate::operations::InspectionScope::External,
+        }
+    }
+    fn mutation(unit: &Unit, action: Action) -> Result<Mutation> {
+        Ok(Mutation {
+            authorization: authorization(),
+            generation: "generation".into(),
+            key: RequestKey::generate(1000)?,
+            command: "auto".into(),
+            payload: serde_json::json!({"arguments":{"target":"fixture"}}),
+            unit: Some(unit.id.clone()),
+            revision: unit.revision,
+            action,
+            dry_run: false,
+        })
+    }
+    #[test]
+    fn auto_replay_is_atomic_and_dry_run_changes_nothing() -> Result<()> {
+        let (mut db, unit) = database()?;
+        let mut change = mutation(&unit, Action::Auto(false))?;
+        change.dry_run = true;
+        assert!(matches!(
+            apply(&mut db, Request::Mutate(Box::new(change.clone())), 1000)?,
+            Reply::Validated
+        ));
+        assert!(!state(&db, &unit.id)?.disabled);
+        assert_eq!(
+            super::super::store::snapshot(&db)?.units[0].revision,
+            unit.revision
+        );
+        change.dry_run = false;
+        let first = apply(&mut db, Request::Mutate(Box::new(change.clone())), 1000)?;
+        let second = apply(&mut db, Request::Mutate(Box::new(change)), 1001)?;
+        let (
+            Reply::Complete {
+                operation: first, ..
+            },
+            Reply::Complete {
+                operation: second, ..
+            },
+        ) = (first, second)
+        else {
+            return Err(Error::Closed);
+        };
+        assert_eq!(first, second);
+        assert!(state(&db, &unit.id)?.disabled);
+        assert_eq!(
+            super::super::store::snapshot(&db)?.units[0].revision,
+            unit.revision + 1
+        );
+        assert!(matches!(
+            apply(
+                &mut db,
+                Request::Mutate(Box::new(mutation(&unit, Action::Auto(true))?)),
+                1001
+            ),
+            Err(Error::RevisionChanged)
+        ));
+        Ok(())
+    }
+    #[test]
+    fn external_intent_fences_unit_and_never_replays_automatically() -> Result<()> {
+        let (mut db, unit) = database()?;
+        let mut spec = unit.spec.clone();
+        spec.launch.unit = "renamed".into();
+        let mut change = mutation(
+            &unit,
+            Action::Rename {
+                name: "renamed".into(),
+                spec: Box::new(spec),
+            },
+        )?;
+        change.command = "rename".into();
+        let Reply::Intent(operation) =
+            apply(&mut db, Request::Mutate(Box::new(change.clone())), 1000)?
+        else {
+            return Err(Error::Closed);
+        };
+        let fenced = super::super::store::snapshot(&db)?.units[0].clone();
+        assert_eq!(fenced.phase, "session_intent");
+        assert!(matches!(
+            apply(&mut db, Request::Mutate(Box::new(change)), 1001),
+            Err(Error::InvalidRequest("session_outcome_unknown"))
+        ));
+        apply(
+            &mut db,
+            Request::Finish {
+                operation,
+                result: serde_json::json!({"unit":"local:renamed"}),
+            },
+            1001,
+        )?;
+        let renamed = super::super::store::snapshot(&db)?.units[0].clone();
+        assert_eq!(renamed.phase, "live");
+        assert_eq!(renamed.name, "renamed");
+        assert_eq!(state(&db, &unit.id)?.aliases, vec!["fixture"]);
+        Ok(())
+    }
 }

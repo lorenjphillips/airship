@@ -148,12 +148,18 @@ pub async fn hook(
         return Ok((Value::Null, None));
     };
     let mut unit = unit.clone();
+    let aliases = super::session_cmds::state(service, &unit.id).await?.aliases;
     if invocation
         .options
         .get("unit_hint")
         .and_then(Value::as_str)
         .is_some_and(|hint| {
-            hint != unit.name && hint != unit.id && hint != format!("{}:{}", unit.host, unit.name)
+            hint != unit.name
+                && hint != unit.id
+                && hint != format!("{}:{}", unit.host, unit.name)
+                && !aliases
+                    .iter()
+                    .any(|alias| hint == alias || hint == format!("{}:{alias}", unit.host))
         })
         || invocation
             .options

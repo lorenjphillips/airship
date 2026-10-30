@@ -49,6 +49,9 @@ pub fn plan(
     {
         return (Action::Refreshing, next);
     }
+    if !matches!(unit.phase.as_str(), "live" | "stopped") {
+        return (Action::Stopped, next);
+    }
     if !dead {
         next.exited_seen = None;
         if state.restart_launch.as_deref() != Some(unit.launch_id.as_str()) {

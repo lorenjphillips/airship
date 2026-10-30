@@ -88,6 +88,20 @@ pub async fn dispatch(
             "read-only callers cannot change sessions",
         ));
     }
+    if matches!(
+        invocation.command,
+        CommandId::Rename
+            | CommandId::Auto
+            | CommandId::Release
+            | CommandId::HistoryForget
+            | CommandId::InternalRehydrate
+            | CommandId::Refresh
+    ) && invocation.options.get("dry_run") != Some(&Value::Bool(true))
+    {
+        if let Some(replayed) = replay(service, caller, invocation, key.as_ref()).await? {
+            return Ok(replayed);
+        }
+    }
     match invocation.command {
         CommandId::LaneLs | CommandId::LaneStop => {
             let mut alias = invocation.clone();
@@ -701,6 +715,56 @@ pub(super) async fn health(
             .await
             .map_err(failure)?;
         }
+        if !fast
+            && !dead
+            && !original.disabled
+            && now() >= original.cooldown_until
+            && unit.spec.capabilities.contains("refresh")
+            && context
+                .read_adapters
+                .get(&unit.spec.runtime)
+                .is_some_and(|adapter| adapter.refresh_mode() == "handoff")
+        {
+            let projection = super::observations::projection(service, &unit).await?;
+            if unit
+                .spec
+                .inputs
+                .ctx_limit
+                .zip(projection.data["ctx_tokens"].as_u64())
+                .is_some_and(|(limit, tokens)| tokens >= limit)
+            {
+                let mut caller = service_caller(service)?;
+                let key = RequestKey::generate(now()).map_err(failure)?;
+                let invocation = Invocation {
+                    command: CommandId::Refresh,
+                    arguments: json!({"target":unit.id})
+                        .as_object()
+                        .cloned()
+                        .ok_or_else(|| error("internal", "refresh arguments unavailable"))?,
+                    options: Default::default(),
+                };
+                match refresh(
+                    service,
+                    &mut caller,
+                    &invocation,
+                    Some(airship_protocol::ipc::RequestKey {
+                        random: key.random,
+                        issued_at: key.issued_at,
+                    }),
+                )
+                .await
+                {
+                    Ok((_, receipt)) => {
+                        if let Some(operation) = receipt.and_then(|receipt| receipt.delivery) {
+                            delivery::run_job(service, &operation).await?;
+                        }
+                    }
+                    Err(failure) => actions.push(
+                        json!({"unit":target,"step":"refresh","result":"failed","error":failure}),
+                    ),
+                }
+            }
+        }
         if action == airship_engine::tick::Action::Restart {
             let mut caller = service_caller(service)?;
             let invocation = Invocation {
@@ -863,6 +927,7 @@ async fn refresh(
         phase: "handoff_intent".into(),
         started: now(),
         operation: None,
+        handoff_before: handoff_stamp(Path::new(&handoff)),
         handoff,
         asks: 0,
     };
@@ -1047,14 +1112,15 @@ async fn refresh_pass(service: &Service, unit: &engine_units::Unit) -> Result<()
         return Ok(());
     }
     if cycle.phase == "handoff" {
-        let fresh = std::fs::metadata(&cycle.handoff).is_ok_and(|metadata| {
-            metadata.is_file()
-                && metadata
-                    .modified()
-                    .ok()
-                    .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-                    .is_some_and(|time| time.as_secs() >= cycle.started)
-        });
+        let fresh = handoff_stamp(Path::new(&cycle.handoff)) != cycle.handoff_before
+            && std::fs::metadata(&cycle.handoff).is_ok_and(|metadata| {
+                metadata.is_file()
+                    && metadata
+                        .modified()
+                        .ok()
+                        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                        .is_some_and(|time| time.as_secs() >= cycle.started)
+            });
         if !fresh {
             if cycle.asks
                 >= framework.document["refresh"]["max_asks"]
@@ -1604,7 +1670,7 @@ fn upload_size(
 ) -> Result<(), ErrorRecord> {
     const LIMIT: u64 = 512 * 1024 * 1024;
     *entries += 1;
-    if *entries > 100000 {
+    if *entries > 100000 || path.components().count() > 256 {
         return Err(error("invalid_value", "upload contains too many entries"));
     }
     let metadata = if top {
@@ -1656,4 +1722,57 @@ mod upload_tests {
         );
         Ok(())
     }
+}
+
+async fn replay(
+    service: &Service,
+    caller: &VerifiedCaller,
+    invocation: &Invocation,
+    key: Option<&airship_protocol::ipc::RequestKey>,
+) -> Result<Option<(Value, Option<Receipt>)>, ErrorRecord> {
+    let key = key.ok_or_else(|| error("idempotency_conflict", "request key is required"))?;
+    let authorization = Authorization::for_caller(caller, false, None)
+        .map_err(failure)?
+        .at_policy(super::framework::policy(service).await?);
+    let result = engine_units::request(
+        &service.writer,
+        engine_units::Request::Replay {
+            authorization,
+            generation: service.generation.clone(),
+            key: RequestKey {
+                random: key.random.clone(),
+                issued_at: key.issued_at,
+            },
+            command: invocation.command.wire().into(),
+            payload: serde_json::to_value(invocation)
+                .map_err(|e| error("internal", e.to_string()))?,
+        },
+    )
+    .await;
+    match result {
+        Ok(engine_units::Reply::Missing) => Ok(None),
+        Ok(engine_units::Reply::Complete {
+            operation_id,
+            result,
+        }) => Ok(Some((
+            result,
+            Some(units::receipt(service, operation_id).await?),
+        ))),
+        Ok(_) | Err(storage::Error::NotFound) => Err(error(
+            "operation_outcome_unknown",
+            "session operation is unfinished; inspect operation ls",
+        )),
+        Err(error) => Err(failure(error)),
+    }
+}
+
+fn handoff_stamp(path: &Path) -> Option<(u64, u64, u64, i64, i64)> {
+    let metadata = std::fs::metadata(path).ok()?;
+    Some((
+        metadata.dev(),
+        metadata.ino(),
+        metadata.len(),
+        metadata.mtime(),
+        metadata.mtime_nsec(),
+    ))
 }
