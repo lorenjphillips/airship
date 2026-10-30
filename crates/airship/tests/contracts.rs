@@ -17,11 +17,7 @@ use airship_protocol::{
     schema,
 };
 use serde_json::{Value, json};
-use std::{
-    collections::BTreeSet,
-    path::Path,
-    process::{Command, Stdio},
-};
+use std::{collections::BTreeSet, path::Path};
 
 fn args(words: &[&str]) -> Vec<String> {
     words.iter().map(|v| (*v).into()).collect()
@@ -219,7 +215,7 @@ fn schema_bytes_match_reference() -> Result<(), Box<dyn std::error::Error>> {
     let additions: Value = serde_json::from_str(include_str!("fixtures/native-additions.json"))?;
     for (name, source) in schema::SCHEMAS {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join(format!("../../airship/data/schemas/{name}.json"));
+            .join(format!("tests/fixtures/reference-schemas/{name}.json"));
         if !additions["schemas"]
             .as_array()
             .into_iter()
@@ -290,78 +286,6 @@ fn parsing_and_dispatch_fail_closed() {
         );
     }
 }
-fn guide_service_reply(
-    fixture: &Path,
-    argv: &[String],
-    reference: &Value,
-) -> Result<Envelope, Box<dyn std::error::Error>> {
-    use airship_protocol::ipc::{FrameReader, Message, Record, encode};
-    use std::{
-        io::Write,
-        os::unix::net::UnixListener,
-        time::{Duration, Instant},
-    };
-
-    std::fs::create_dir(fixture.join("run"))?;
-    let listener = UnixListener::bind(fixture.join("run/service.sock"))?;
-    listener.set_nonblocking(true)?;
-    let reply: Envelope = serde_json::from_value(reference.clone())?;
-    let server = std::thread::spawn(move || -> Result<(), String> {
-        let serve = || -> Result<(), Box<dyn std::error::Error>> {
-            let deadline = Instant::now() + Duration::from_secs(5);
-            let (mut stream, _) = loop {
-                match listener.accept() {
-                    Ok(connection) => break connection,
-                    Err(error)
-                        if error.kind() == std::io::ErrorKind::WouldBlock
-                            && Instant::now() < deadline =>
-                    {
-                        std::thread::sleep(Duration::from_millis(10));
-                    }
-                    Err(error) => return Err(error.into()),
-                }
-            };
-            stream.set_nonblocking(false)?;
-            stream.set_read_timeout(Some(Duration::from_secs(5)))?;
-            stream.set_write_timeout(Some(Duration::from_secs(5)))?;
-            let mut reader = FrameReader::new(stream.try_clone()?);
-            assert!(matches!(
-                reader.read_record()?.map(|record| record.message),
-                Some(Message::Hello { .. })
-            ));
-            stream.write_all(&encode(&Record::new(Message::Hello {
-                supported_minor: vec![0],
-                host_id: "box-a".into(),
-                generation: "fixture-generation".into(),
-                capabilities: vec![],
-                limits: json!({}),
-            }))?)?;
-            let Some(Record {
-                message: Message::Request { id, invocation, .. },
-                ..
-            }) = reader.read_record()?
-            else {
-                return Err("guide request missing".into());
-            };
-            assert_eq!(invocation.command, CommandId::Guide);
-            assert_eq!(
-                json!(invocation.arguments),
-                json!({"for_":"lane","format":"agents-md"})
-            );
-            stream.write_all(&encode(&Record::new(Message::Reply {
-                id,
-                exit: 0,
-                envelope: reply,
-                operation_id: None,
-            }))?)?;
-            Ok(())
-        };
-        serve().map_err(|error| error.to_string())
-    });
-    let envelope = execute_with_home(argv, false, fixture);
-    server.join().map_err(|_| "guide fixture panicked")??;
-    Ok(envelope)
-}
 #[test]
 fn offline_aliases() {
     assert_eq!(
@@ -377,114 +301,6 @@ fn offline_aliases() {
         execute(&args(&["help", "start", "--json"]), false)
     );
 }
-#[test]
-fn isolated_python_reference_parity() -> Result<(), Box<dyn std::error::Error>> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()?;
-    let output = Command::new("python3.12")
-        .args(["-c", include_str!("reference.py")])
-        .arg(root)
-        .arg(env!("CARGO_BIN_EXE_airship"))
-        .env("AIRSHIP_TEST_NO_SERVICES", "1")
-        .stdin(Stdio::null())
-        .output()?;
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let cases: Vec<Value> = serde_json::from_slice(&output.stdout)?;
-    assert_eq!(cases.len(), 220);
-    for case in cases {
-        let argv: Vec<String> = serde_json::from_value(case["args"].clone())?;
-        let fixture =
-            std::env::temp_dir().join(format!("airship-config-parity-{}", std::process::id()));
-        std::fs::create_dir(&fixture)?;
-        if !case["config"].is_null() {
-            let worker = case["config"].get("_host_document");
-            std::fs::write(
-                fixture.join(if worker.is_some() {
-                    "host.json"
-                } else {
-                    "config.json"
-                }),
-                serde_json::to_vec(worker.unwrap_or(&case["config"]))?,
-            )?;
-        }
-        if case["config"]["framework"] == "fixture-invalid" {
-            std::fs::create_dir_all(fixture.join("frameworks/fixture-invalid"))?;
-            std::fs::write(
-                fixture.join("frameworks/fixture-invalid/framework.json"),
-                "{}",
-            )?;
-        }
-        if case["config"]["framework"] == "fixture-custom" {
-            std::fs::create_dir_all(fixture.join("frameworks/fixture-custom"))?;
-            std::fs::write(
-                fixture.join("frameworks/fixture-custom/framework.json"),
-                include_str!("fixtures/framework.json"),
-            )?;
-        }
-        if case["config"]["framework"] == "fixture-child" {
-            std::fs::create_dir_all(fixture.join("frameworks/fixture-custom"))?;
-            std::fs::write(
-                fixture.join("frameworks/fixture-custom/framework.json"),
-                include_str!("fixtures/framework.json"),
-            )?;
-            std::fs::create_dir_all(fixture.join("frameworks/fixture-child"))?;
-            std::fs::write(fixture.join("frameworks/fixture-child/framework.json"),json!({"api":1,"name":"fixture-child","version":"1.0.0","summary":"Synthetic child","requires_core":">=1.0,<2","extends":"fixture-custom","roles":{"verify":null,"helper":{"kind":"lane"}},"tiers":{"levels":{"slow":null,"local":{"effort":{"*":"low"}}}}}).to_string())?;
-        }
-        let candidate = if argv[0] == "guide" && case["exit"] == 0 {
-            guide_service_reply(&fixture, &argv, &case["envelope"])?
-        } else {
-            execute_with_home(&argv, true, &fixture)
-        };
-        std::fs::remove_dir_all(&fixture)?;
-        assert_eq!(json!(candidate.exit_code()), case["exit"]);
-        let mut native = serde_json::to_value(candidate)?;
-        let mut reference = case["envelope"].clone();
-        if !native["ok"].as_bool().unwrap_or(false) {
-            for value in [&mut native, &mut reference] {
-                value["error"]["message"] = json!("PARSER MESSAGE");
-                value["error"]["hint"] = Value::Null;
-                if value["error"]["details"].get("path").is_some() {
-                    value["error"]["details"]["path"] = json!("CONFIG");
-                }
-            }
-        }
-        if argv[0] == "version" && native["ok"] == true {
-            native["data"]["version"] = json!("VERSION");
-            reference["data"]["version"] = json!("VERSION");
-            assert!(reference["data"]["python"].is_string());
-            assert_eq!(native["data"]["python"], Value::Null);
-            assert_eq!(
-                native["data"].as_object().map(|v| v.len()),
-                reference["data"].as_object().map(|v| v.len())
-            );
-            for (key, value) in reference["data"].as_object().into_iter().flatten() {
-                if key != "python" {
-                    assert_eq!(&native["data"][key], value, "version.{key}");
-                }
-            }
-            assert_eq!(native["command"], reference["command"]);
-            assert_eq!(native["host"], reference["host"]);
-            assert_eq!(native["schema"], reference["schema"]);
-            assert_eq!(native["ok"], reference["ok"]);
-            assert_eq!(native["warnings"], reference["warnings"]);
-            continue;
-        }
-        remove_native_additions(&mut native, &reference)?;
-        let differences = differences(&native, &reference, "");
-        assert!(
-            differences.is_empty(),
-            "{argv:?}: {}",
-            differences.join("\n")
-        );
-    }
-    Ok(())
-}
-
 fn differences(left: &Value, right: &Value, path: &str) -> Vec<String> {
     if left == right {
         return Vec::new();
@@ -588,54 +404,6 @@ fn text_help_contains_catalog_content() {
     }
 }
 
-fn remove_native_additions(
-    native: &mut Value,
-    reference: &Value,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let additions: Value = serde_json::from_str(include_str!("fixtures/native-additions.json"))?;
-    if native["command"] == "schema" && native["data"]["$id"] == "airship/v1/whoami" {
-        remove_schema_fields("whoami", &mut native["data"], &reference["data"])?;
-    }
-    for key in ["commands", "schemas"] {
-        let Some(values) = native
-            .get_mut("data")
-            .and_then(|data| data.get_mut(key))
-            .and_then(Value::as_array_mut)
-        else {
-            continue;
-        };
-        let expected: BTreeSet<String> = serde_json::from_value(additions[key].clone())?;
-        let identity = |value: &Value| -> String {
-            if key == "commands" {
-                value["path"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            } else {
-                value.as_str().unwrap_or("").into()
-            }
-        };
-        let found: BTreeSet<_> = values
-            .iter()
-            .map(&identity)
-            .filter(|v| expected.contains(v))
-            .collect();
-        assert_eq!(found, expected);
-        assert!(
-            !reference["data"][key]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .any(|v| expected.contains(&identity(v)))
-        );
-        values.retain(|value| !expected.contains(&identity(value)));
-    }
-    Ok(())
-}
-
 #[test]
 fn native_service_operation_catalog() -> Result<(), Box<dyn std::error::Error>> {
     let additions: Value = serde_json::from_str(include_str!("fixtures/native-additions.json"))?;
@@ -727,5 +495,28 @@ fn remove_schema_fields(
                 .remove(field);
         }
     }
+    Ok(())
+}
+
+#[test]
+fn native_offline_catalog_contracts() -> Result<(), Box<dyn std::error::Error>> {
+    for spec in catalog::COMMANDS {
+        let mut argv = vec!["help".into()];
+        argv.extend(spec.path.iter().map(|part| (*part).to_owned()));
+        argv.push("--json".into());
+        let reply = execute(&argv, false);
+        assert_eq!(reply.exit_code(), 0, "{}", spec.id.wire());
+        assert_eq!(reply.schema, "airship/v1");
+        assert!(!reply.data.is_null(), "{}", spec.id.wire());
+    }
+    for (name, source) in schema::SCHEMAS {
+        let reply = execute(&args(&["schema", name, "--json"]), false);
+        assert_eq!(reply.exit_code(), 0, "{name}");
+        assert_eq!(reply.data, serde_json::from_str::<Value>(source)?, "{name}");
+    }
+    let reply = execute(&args(&["version", "--json"]), false);
+    assert_eq!(reply.exit_code(), 0);
+    assert_eq!(reply.data["python"], Value::Null);
+    assert_eq!(reply.data["zipapp"], false);
     Ok(())
 }

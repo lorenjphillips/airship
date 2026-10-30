@@ -1,0 +1,88 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "airship/v1/sign-in",
+  "title": "Native runtime sign-in on one host",
+  "$defs": {
+    "sign_in_state": {
+      "type": "object",
+      "required": [
+        "runtime",
+        "installed",
+        "logged_in",
+        "state",
+        "attempt",
+        "expires_at",
+        "url",
+        "device_code",
+        "manual_code",
+        "input_required"
+      ],
+      "properties": {
+        "runtime": {
+          "type": "string"
+        },
+        "installed": {
+          "type": "boolean"
+        },
+        "logged_in": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "state": {
+          "enum": [
+            "signed_out",
+            "unknown",
+            "not_installed",
+            "starting",
+            "waiting",
+            "cancelling",
+            "signed_in",
+            "failed",
+            "expired",
+            "cancelled"
+          ]
+        },
+        "attempt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "expires_at": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "device_code": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "manual_code": {
+          "type": "boolean"
+        },
+        "input_required": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "data_runtimes_sign-in": {
+      "$ref": "#/$defs/sign_in_state"
+    },
+    "data_runtimes_sign-in-status": {
+      "$ref": "#/$defs/sign_in_state"
+    }
+  },
+  "$ref": "#/$defs/sign_in_state"
+}

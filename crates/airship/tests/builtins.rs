@@ -43,98 +43,6 @@ fn native_invocations_are_executable_owned() -> Result<(), Box<dyn std::error::E
 
 #[cfg(target_os = "macos")]
 #[test]
-fn native_reference_black_box_parity() -> Result<(), Box<dyn std::error::Error>> {
-    use std::fs;
-    use std::process::{Command, Stdio};
-    use std::time::{Duration, Instant};
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()?;
-    let binary = Path::new(env!("CARGO_BIN_EXE_airship")).canonicalize()?;
-    let python_output = Command::new("python3.12")
-        .args(["-c", "import sys; print(sys.executable)"])
-        .stdin(Stdio::null())
-        .output()?;
-    if !python_output.status.success() {
-        return Err("reference interpreter unavailable".into());
-    }
-    let python = PathBuf::from(String::from_utf8(python_output.stdout)?.trim()).canonicalize()?;
-    let fixture = std::env::temp_dir().join(format!("airship-builtin-test-{}", std::process::id()));
-    fs::create_dir(&fixture)?;
-    let fixture = fixture.canonicalize()?;
-    let profile = fixture.join("profile.sb");
-    let quote = |path: &Path| -> Result<String, Box<dyn std::error::Error>> {
-        let path = path.to_str().ok_or("invalid fixture path")?;
-        if path.contains(['\n', '\r', '"', '\\']) {
-            return Err("invalid profile path".into());
-        }
-        Ok(format!("\"{path}\""))
-    };
-    fs::write(
-        &profile,
-        format!(
-            "(version 1)\n(deny default)\n(allow file-read* sysctl-read process-info* process-fork signal)\n(allow file-write* (subpath {}) (literal \"/dev/null\"))\n(allow process-exec (literal {}) (literal {}) (literal \"/bin/sh\") (literal \"/bin/bash\") (literal \"/bin/cat\") (literal \"/bin/kill\") (literal \"/usr/bin/mkfifo\") (subpath {}))\n",
-            quote(&fixture)?,
-            quote(&python)?,
-            quote(&binary)?,
-            quote(&fixture)?
-        ),
-    )?;
-    let output = fs::File::create(fixture.join("stdout"))?;
-    let errors = fs::File::create(fixture.join("stderr"))?;
-    let mut child = Command::new("/usr/bin/sandbox-exec")
-        .arg("-f")
-        .arg(&profile)
-        .arg(&python)
-        .arg("-c")
-        .arg(include_str!("builtin_reference.py"))
-        .arg(&root)
-        .arg(&binary)
-        .env_clear()
-        .env("TMPDIR", &fixture)
-        .env("HOME", &fixture)
-        .env("AIRSHIP_HOME", fixture.join(".airship"))
-        .env("AIRSHIP_TEST_NO_SERVICES", "1")
-        .env("PYTHONDONTWRITEBYTECODE", "1")
-        .stdin(Stdio::null())
-        .stdout(output)
-        .stderr(errors)
-        .spawn()?;
-    let deadline = Instant::now() + Duration::from_secs(180);
-    let status = loop {
-        if let Some(status) = child.try_wait()? {
-            break status;
-        }
-        if Instant::now() >= deadline {
-            child.kill()?;
-            child.wait()?;
-            return Err(
-                format!("contained parity deadline; evidence {}", fixture.display()).into(),
-            );
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    };
-    let errors = fs::read_to_string(fixture.join("stderr"))?;
-    let output = fs::read_to_string(fixture.join("stdout"))?;
-    if !status.success() {
-        return Err(format!(
-            "contained parity failed: {errors}\n{output}\nevidence {}",
-            fixture.display()
-        )
-        .into());
-    }
-    let receipt: serde_json::Value = serde_json::from_str(&output)?;
-    assert_eq!(receipt["cases"], 134);
-    assert_eq!(receipt["recovery_cases"], 14);
-    assert_eq!(receipt["uncertain_delivery_cases"], 2);
-    assert_eq!(receipt["intended_differences"], serde_json::json!({}));
-    eprintln!("{output}");
-    fs::remove_dir_all(fixture)?;
-    Ok(())
-}
-
-#[cfg(target_os = "macos")]
-#[test]
 fn native_failure_boundaries_contained() -> Result<(), Box<dyn std::error::Error>> {
     use std::fs;
     use std::process::{Command, Stdio};
@@ -797,6 +705,78 @@ esac
             );
         }
         eprintln!("native recovery {effect} PASS");
+    }
+    Ok(())
+}
+
+#[test]
+fn native_hook_contract_matrix() -> Result<(), Box<dyn std::error::Error>> {
+    use airship_framework_default::native::{Host, Output, hook};
+    use serde_json::json;
+    struct Fixture;
+    impl Host for Fixture {
+        fn run(&mut self, _argv: &[String], _cwd: Option<&Path>) -> Result<Output, String> {
+            Err("unexpected external effect".into())
+        }
+        fn airship_bin(&self) -> &Path {
+            Path::new("/fixture/airship")
+        }
+        fn framework_dir(&self) -> &Path {
+            Path::new("/fixture/default")
+        }
+        fn warning(&mut self, _message: &str) {}
+    }
+    let mut host = Fixture;
+    for mode in airship_framework_default::NATIVE_MODES {
+        let reply = hook(mode, &json!({"hook":"describe"}), &mut host)?;
+        assert_eq!(reply["api"], 1);
+        assert_eq!(reply["ok"], true);
+        let reply = hook(mode, &json!({"hook":"unsupported"}), &mut host)?;
+        assert_eq!(reply["ok"], false);
+    }
+    for (argv, busy) in [
+        (json!(""), false),
+        (json!("gh pr merge 17"), true),
+        (json!("/bin/gh\tpr\nmerge --auto"), true),
+        (json!("echo gh pr merger"), false),
+        (json!("xgh pr merge"), false),
+        (json!("gh pr merge_x"), false),
+        (json!(["gh", "pr", "merge", "17"]), true),
+    ] {
+        let reply = hook(
+            "default.probe",
+            &json!({"hook":"refresh.busy","input":{"process_tree":[{"argv":argv}]}}),
+            &mut host,
+        )?;
+        assert_eq!(reply["result"]["busy"], busy);
+    }
+    for role in ["orchestrator", "build", "review", "resolve", "gate"] {
+        let reply = hook(
+            "default.roles",
+            &json!({"hook":"role.resolve","dry_run":true,"input":{"role":role,"ref":"3"}}),
+            &mut host,
+        )?;
+        assert_eq!(reply["ok"], true);
+    }
+    let reply = hook(
+        "default.move",
+        &json!({"hook":"move.preflight","input":{"side":"dst"}}),
+        &mut host,
+    )?;
+    assert_eq!(reply["result"]["checks"], json!([]));
+    let reply = hook(
+        "default.status",
+        &json!({"hook":"status.collect","input":{"units":[]}}),
+        &mut host,
+    )?;
+    assert_eq!(reply["ok"], true);
+    for id in ["lane-done", "idle", "stall", "gate-due"] {
+        let reply = hook(
+            "default.ticks",
+            &json!({"hook":"tick.check","id":id,"input":{"units":[],"all":{"hosts":[]}},"state":{}}),
+            &mut host,
+        )?;
+        assert_eq!(reply["ok"], true);
     }
     Ok(())
 }

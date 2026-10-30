@@ -1,7 +1,7 @@
 CARGO ?= cargo
 PLATFORM ?= macos-arm64
 
-.PHONY: test build scrub lint-boundary contract-update clean version check-version sync-version release-artifacts e2e
+.PHONY: test build scrub lint-boundary clean version check-version sync-version release-artifacts e2e
 
 test:
 	AIRSHIP_TEST_NO_SERVICES=1 $(CARGO) test --workspace --locked < /dev/null
@@ -27,10 +27,7 @@ scrub:
 	$(CARGO) xtask scrub --tree --history
 
 lint-boundary:
-	$(CARGO) xtask contract --check < /dev/null
-
-contract-update:
-	$(CARGO) xtask contract --write < /dev/null
+	$(CARGO) xtask lint-boundary < /dev/null
 
 e2e:
 	AIRSHIP_TEST_NO_SERVICES=1 $(CARGO) xtask phase-b < /dev/null

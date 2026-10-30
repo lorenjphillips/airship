@@ -1,0 +1,487 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "airship/v1/host",
+  "title": "a host inventory entry, and host read outputs",
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "label": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "ssh": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "slots": {
+      "type": "integer"
+    },
+    "heavy_slots": {
+      "type": "integer"
+    },
+    "min_free_pct": {
+      "type": "number"
+    },
+    "min_disk_gb": {
+      "type": "number"
+    },
+    "accepts": {
+      "type": "array",
+      "items": {
+        "enum": [
+          "orchestrator",
+          "lane",
+          "agent"
+        ]
+      }
+    },
+    "tags": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "evacuate_target": {
+      "type": "boolean"
+    },
+    "permissions": {
+      "type": "object"
+    },
+    "repos": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "worktree_root": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "extra_path": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "python": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "id"
+  ],
+  "$defs": {
+    "host_permissions": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "enum": [
+            "ask",
+            "auto",
+            "unattended"
+          ],
+          "description": "Permission mode id: ask (Asks first), auto (Auto-review), unattended (Full Access)."
+        },
+        "label": {
+          "type": "string"
+        },
+        "changed_at": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "changed_by": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "previous": {
+          "enum": [
+            "ask",
+            "auto",
+            "unattended",
+            null
+          ]
+        },
+        "policy_stale": {
+          "type": "boolean"
+        },
+        "supported": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "enum": [
+                "ask",
+                "auto",
+                "unattended"
+              ],
+              "description": "Permission mode id: ask (Asks first), auto (Auto-review), unattended (Full Access)."
+            }
+          }
+        },
+        "degraded": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "flags": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "required": [
+        "mode"
+      ]
+    },
+    "tmux": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "server": {
+          "type": "object",
+          "properties": {
+            "socket": {
+              "type": "string"
+            },
+            "running": {
+              "type": "boolean"
+            },
+            "pid": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "hosted_by": {
+              "enum": [
+                "app",
+                "launchd",
+                "systemd",
+                "cli",
+                null
+              ]
+            },
+            "service": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "rehost_pending": {
+              "type": "boolean"
+            },
+            "services_pending": {
+              "type": "boolean",
+              "description": "Legacy label migration or scheduler backend changes await a stopped managed server."
+            }
+          }
+        },
+        "watched": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "socket": {
+                "type": "string"
+              },
+              "running": {
+                "type": "boolean"
+              },
+              "panes": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            }
+          }
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      }
+    },
+    "data_host_ls": {
+      "type": "object",
+      "properties": {
+        "hosts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "label": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "ssh": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "local": {
+                "type": "boolean"
+              },
+              "slots": {
+                "type": "integer"
+              },
+              "heavy_slots": {
+                "type": "integer"
+              },
+              "accepts": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "tags": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "permissions": {
+                "type": "object",
+                "properties": {
+                  "mode": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": "string"
+                  }
+                }
+              },
+              "evacuate_target": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "id"
+            ]
+          }
+        }
+      },
+      "required": [
+        "hosts"
+      ]
+    },
+    "data_host_show": {
+      "type": "object",
+      "properties": {
+        "host": {
+          "type": "object"
+        },
+        "permissions": {
+          "$ref": "#/$defs/host_permissions"
+        },
+        "affected_units": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "audit_tail": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reachable": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "host"
+      ]
+    },
+    "data_host_permissions": {
+      "type": "object",
+      "properties": {
+        "hosts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "mode": {
+                "enum": [
+                  "ask",
+                  "auto",
+                  "unattended"
+                ],
+                "description": "Permission mode id: ask (Asks first), auto (Auto-review), unattended (Full Access)."
+              },
+              "label": {
+                "type": "string"
+              },
+              "changed_at": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "changed_by": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "previous": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "policy_stale": {
+                "type": "boolean"
+              },
+              "degraded": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                }
+              },
+              "looser_units": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "id",
+              "mode"
+            ]
+          }
+        }
+      },
+      "required": [
+        "hosts"
+      ]
+    },
+    "data_version": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "string"
+        },
+        "schema": {
+          "type": "string"
+        },
+        "framework_api": {
+          "type": "integer"
+        },
+        "move_api": {
+          "type": "integer"
+        },
+        "python": {
+          "type": "string"
+        },
+        "platform": {
+          "type": "string"
+        },
+        "zipapp": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "version",
+        "schema"
+      ]
+    },
+    "data_server_status": {
+      "$ref": "#/$defs/tmux"
+    },
+    "data_server_rehost": {
+      "type": "object",
+      "properties": {
+        "socket": {
+          "type": "string"
+        },
+        "running": {
+          "type": "boolean"
+        },
+        "pid": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "hosted_by": {
+          "enum": [
+            "app",
+            "launchd",
+            "systemd",
+            "cli",
+            null
+          ]
+        },
+        "service": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rehost_pending": {
+          "type": "boolean"
+        },
+        "files_outside_home": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "files_outside_home"
+      ]
+    }
+  }
+}

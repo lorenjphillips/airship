@@ -1,0 +1,271 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "airship/v1/move-report",
+  "title": "`move check` data (cli.md §9.9, moves.md §18)",
+  "anyOf": [
+    {
+      "$ref": "#/$defs/move_report_one"
+    },
+    {
+      "$ref": "#/$defs/move_report_all"
+    }
+  ],
+  "$defs": {
+    "check": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "area": {
+          "type": "string"
+        },
+        "level": {
+          "enum": [
+            "pass",
+            "info",
+            "warn",
+            "wait",
+            "fail"
+          ]
+        },
+        "title": {
+          "type": "string"
+        },
+        "detail": {
+          "type": "string"
+        },
+        "remedy": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "command": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "operator_only": {
+          "type": "boolean"
+        },
+        "leavable": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "level",
+        "title"
+      ]
+    },
+    "move_report_all": {
+      "type": "object",
+      "properties": {
+        "unit": {
+          "type": "string"
+        },
+        "from": {
+          "type": "string"
+        },
+        "source": {
+          "type": "object",
+          "properties": {
+            "checks": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/check"
+              }
+            }
+          }
+        },
+        "hosts": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "verdict": {
+                "enum": [
+                  "ok",
+                  "warn",
+                  "wait",
+                  "fail"
+                ]
+              },
+              "headline": {
+                "type": "string"
+              },
+              "lands_at": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "checks": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/check"
+                }
+              }
+            }
+          }
+        }
+      },
+      "required": [
+        "hosts"
+      ]
+    },
+    "move_report_one": {
+      "type": "object",
+      "properties": {
+        "verdict": {
+          "enum": [
+            "ok",
+            "warn",
+            "wait",
+            "fail"
+          ]
+        },
+        "unit": {
+          "type": "string"
+        },
+        "from": {
+          "type": "string"
+        },
+        "to": {
+          "type": "string"
+        },
+        "when": {
+          "enum": [
+            "idle",
+            "now"
+          ]
+        },
+        "plan": {
+          "type": "object",
+          "properties": {
+            "session": {
+              "type": "object",
+              "properties": {
+                "runtime": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "strategy": {
+                  "enum": [
+                    "resume",
+                    "handoff",
+                    "fresh"
+                  ]
+                },
+                "id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "bytes": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                }
+              }
+            },
+            "workspace": {
+              "type": "object"
+            },
+            "deps": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "stops": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "waits_for": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "model": {
+              "type": "object"
+            },
+            "permissions": {
+              "type": "object"
+            },
+            "decisions": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "estimated_seconds": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          }
+        },
+        "checks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/check"
+          }
+        },
+        "considered": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "host": {
+                "type": "string"
+              },
+              "verdict": {
+                "enum": [
+                  "ok",
+                  "warn",
+                  "wait",
+                  "fail"
+                ]
+              },
+              "headline": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "required": [
+        "verdict",
+        "checks"
+      ]
+    },
+    "data_move_check": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/move_report_one"
+        },
+        {
+          "$ref": "#/$defs/move_report_all"
+        }
+      ]
+    }
+  }
+}

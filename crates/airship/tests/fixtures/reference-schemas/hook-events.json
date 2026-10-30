@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "airship/v1/hook-events",
+  "title": "normalized runtime hook events (runtimes.md §5.2)",
+  "type": "object",
+  "properties": {
+    "runtime": {
+      "enum": [
+        "claude",
+        "stub"
+      ]
+    },
+    "event": {
+      "enum": [
+        "SessionStart",
+        "UserPromptSubmit",
+        "Stop",
+        "StopFailure",
+        "Notification",
+        "PreCompact",
+        "SessionEnd"
+      ]
+    },
+    "unit": {
+      "type": "string"
+    },
+    "session_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "payload": {
+      "type": "object"
+    }
+  },
+  "required": [
+    "runtime",
+    "event"
+  ]
+}

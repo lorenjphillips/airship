@@ -1,0 +1,277 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "airship/v1/envelope",
+  "title": "airship command envelope (cli.md \u00a72)",
+  "oneOf": [
+    {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "const": "airship/v1"
+        },
+        "ok": {
+          "const": true
+        },
+        "command": {
+          "type": "string"
+        },
+        "host": {
+          "type": "string"
+        },
+        "data": {},
+        "warnings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/warning"
+          }
+        }
+      },
+      "required": [
+        "schema",
+        "ok",
+        "command",
+        "host",
+        "data",
+        "warnings"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "const": "airship/v1"
+        },
+        "ok": {
+          "const": false
+        },
+        "command": {
+          "type": "string"
+        },
+        "host": {
+          "type": "string"
+        },
+        "error": {
+          "$ref": "#/$defs/error"
+        },
+        "data": {},
+        "warnings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/warning"
+          }
+        }
+      },
+      "required": [
+        "schema",
+        "ok",
+        "command",
+        "host",
+        "error",
+        "warnings"
+      ]
+    }
+  ],
+  "$defs": {
+    "error": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "enum": [
+            "internal",
+            "usage",
+            "no_capacity",
+            "not_found",
+            "not_ready",
+            "refused",
+            "unreachable",
+            "partial",
+            "ambiguous",
+            "rolled_back",
+            "frozen",
+            "release_pending",
+            "in_progress",
+            "framework"
+          ]
+        },
+        "code": {
+          "enum": [
+            "bad_args",
+            "confirmation_required",
+            "operator_flag_required",
+            "as_required",
+            "invalid_effort",
+            "invalid_ctx_limit",
+            "invalid_name",
+            "invalid_ref",
+            "reserved_name",
+            "field_too_long",
+            "no_tty",
+            "unknown_key",
+            "invalid_value",
+            "role_requires_reparent",
+            "stub_disabled",
+            "config_invalid",
+            "config_version",
+            "upload_source_missing",
+            "invalid_provider",
+            "attachment_source_missing",
+            "attachment_type_unsupported",
+            "attachment_range_invalid",
+            "attachment_changed",
+            "unit_not_found",
+            "host_not_found",
+            "pane_not_found",
+            "decision_not_found",
+            "move_not_found",
+            "history_not_found",
+            "role_not_found",
+            "tier_not_found",
+            "runtime_not_installed",
+            "provider_not_found",
+            "queue_message_not_found",
+            "busy",
+            "dialog_open",
+            "draft_in_input",
+            "not_running",
+            "not_submitted",
+            "starting",
+            "refreshing",
+            "unit_moving",
+            "decision_moving",
+            "idle_timeout",
+            "blocked_wait",
+            "move_cancelled",
+            "dialog_changed",
+            "dialog_closed",
+            "dialog_unconfirmed",
+            "dialog_unanswerable",
+            "timeout",
+            "not_answered",
+            "sign_in_changed",
+            "queue_changed",
+            "queue_delivering",
+            "interrupt_timeout",
+            "decision_delivery_unknown",
+            "decision_not_unknown",
+            "operator_only",
+            "lane_cannot_ask",
+            "ask_cap",
+            "ask_cap_host",
+            "answer_forgery",
+            "outbox_full",
+            "not_managed",
+            "not_adoptable",
+            "permissions_exceed_host",
+            "needs_unattended",
+            "requirement_missing",
+            "role_refused",
+            "role_not_accepted",
+            "preflight_failed",
+            "single_host",
+            "past_freeze",
+            "nested_attach",
+            "protected_key",
+            "not_controller",
+            "version_skew",
+            "runtime_logged_out",
+            "exec_outside_runner",
+            "already_exists",
+            "already_answered",
+            "no_refresh_cap",
+            "host_has_units",
+            "units_running",
+            "upload_too_large",
+            "sign_in_unsupported",
+            "provider_unsupported",
+            "provider_key_missing",
+            "provider_secret_unavailable",
+            "provider_in_use",
+            "provider_request_failed",
+            "provider_unavailable",
+            "interrupt_unsupported",
+            "attachment_too_large",
+            "attachment_upload_failed",
+            "attachments_unsupported",
+            "attachment_images_unsupported",
+            "no_capacity",
+            "unreachable",
+            "partial",
+            "stale_hosts",
+            "ambiguous",
+            "move_rolled_back",
+            "move_frozen",
+            "move_release_pending",
+            "move_in_progress",
+            "move_lease_held",
+            "framework_missing",
+            "framework_invalid",
+            "framework_incompatible",
+            "framework_hook_failed",
+            "framework_checks_failed",
+            "internal",
+            "not_implemented",
+            "mobile_unauthorized",
+            "mobile_request_refused",
+            "mobile_token_invalid",
+            "mobile_outcome_unknown"
+          ]
+        },
+        "message": {
+          "type": "string"
+        },
+        "hint": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "details": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "kind",
+        "code",
+        "message"
+      ]
+    },
+    "warning": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "enum": [
+            "framework_missing",
+            "framework_invalid",
+            "framework_incompatible",
+            "framework_changed",
+            "repo_overlay_unpinned",
+            "model_unverified",
+            "effort_clamped",
+            "permissions_degraded",
+            "hooks_unavailable",
+            "session_missing",
+            "adoption_remain_on_exit",
+            "adoption_wrapper",
+            "policy_stale",
+            "config_stale",
+            "as_ignored",
+            "unknown_config_key"
+          ]
+        },
+        "message": {
+          "type": "string"
+        },
+        "hint": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ]
+    }
+  }
+}

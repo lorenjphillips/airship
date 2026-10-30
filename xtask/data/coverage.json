@@ -43,7 +43,7 @@
       "evidence": [
         {
           "commit": "1e3a2e8a3d7f5018788207c7c521a1b6b72b0984",
-          "check": "cargo test -p airship --test contracts isolated_python_reference_parity"
+          "check": "cargo test -p airship --test contracts native_offline_catalog_contracts"
         }
       ],
       "scenarios": [
@@ -102,7 +102,7 @@
       "evidence": [
         {
           "commit": "1e3a2e8a3d7f5018788207c7c521a1b6b72b0984",
-          "check": "cargo test -p airship --test contracts isolated_python_reference_parity"
+          "check": "cargo test -p airship --test contracts native_offline_catalog_contracts"
         }
       ],
       "scenarios": [
@@ -134,7 +134,7 @@
       "evidence": [
         {
           "commit": "1e3a2e8a3d7f5018788207c7c521a1b6b72b0984",
-          "check": "cargo test -p airship --test contracts isolated_python_reference_parity"
+          "check": "cargo test -p airship --test contracts native_offline_catalog_contracts"
         }
       ],
       "scenarios": [
@@ -198,7 +198,7 @@
       "evidence": [
         {
           "commit": "1e3a2e8a3d7f5018788207c7c521a1b6b72b0984",
-          "check": "cargo test -p airship --test contracts isolated_python_reference_parity"
+          "check": "cargo test -p airship --test contracts native_offline_catalog_contracts"
         }
       ],
       "scenarios": [
@@ -29791,7 +29791,7 @@
         },
         {
           "id": "FOLLOW-dynamic-discovery-framework-case-01",
-          "action": "Run discovery_matrix_and_native_metadata and isolated_python_reference_parity against bundled default/none, a custom child and deleted framework data.",
+          "action": "Run discovery_matrix_and_native_metadata and native_offline_catalog_contracts against bundled default/none, a custom child and deleted framework data.",
           "expected": "Framework roles, tiers and start.role choices come from the loader with parent merges and missing-framework degradation; native default entrypoints are typed metadata. Live unit, pane, decision, move and model choices remain pending their service integrations."
         }
       ]

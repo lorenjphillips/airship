@@ -17,7 +17,7 @@ fn require(value: bool, message: &str) -> io::Result<()> {
 }
 
 pub fn run_suite() -> io::Result<()> {
-    run_suite_mode("reference")
+    run_suite_mode("reads")
 }
 
 pub fn run_mutations_suite() -> io::Result<()> {
@@ -35,19 +35,8 @@ fn run_suite_mode(mode: &str) -> io::Result<()> {
         .ok_or_else(|| io::Error::other("binary directory missing"))?
         .join("airship")
         .canonicalize()?;
-    let (executables, argument) = if mode != "reference" {
-        (vec![binary.clone()], format!("--{mode}").into())
-    } else {
-        let python = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-            .map(|path| path.join("python3.12"))
-            .find(|path| path.is_file())
-            .ok_or_else(|| io::Error::other("PENDING: reference interpreter unavailable"))?
-            .canonicalize()?;
-        (
-            vec![binary.clone(), python.clone()],
-            python.into_os_string(),
-        )
-    };
+    let executables = vec![binary.clone()];
+    let argument = format!("--{mode}").into();
     let fixture = Fixture::new(&executables)?;
     let arguments = ["config-scenario".into(), binary.into_os_string(), argument];
     #[cfg(target_os = "macos")]
@@ -72,10 +61,7 @@ fn run_suite_mode(mode: &str) -> io::Result<()> {
 }
 
 pub fn scenario(args: &[String]) -> io::Result<()> {
-    require(
-        args.len() == 2,
-        "expected native binary and reference interpreter",
-    )?;
+    require(args.len() == 2, "expected native binary and scenario mode")?;
     let home = PathBuf::from(
         std::env::var_os("AIRSHIP_HOME").ok_or_else(|| io::Error::other("fixture home missing"))?,
     );
@@ -137,13 +123,20 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
             vec!["host", "ls"],
         ] {
             let native = capture(&args[0], &[], &argv)?;
-            let reference = capture(&args[1], &["-m", "airship"], &argv)?;
             let native: Value = serde_json::from_slice(&native)?;
-            let reference: Value = serde_json::from_slice(&reference)?;
             require(
-                native == reference,
-                &format!("reference mismatch for {argv:?}: native={native}, reference={reference}"),
+                native["ok"] == true && native["schema"] == "airship/v1",
+                "config read envelope failed",
             )?;
+            match argv.as_slice() {
+                ["config", "get", "history.keep"] => {
+                    require(native["data"]["value"] == 12, "raw history value differs")?
+                }
+                ["config", "validate"] => {
+                    require(native["data"]["valid"] == true, "valid fixture rejected")?
+                }
+                _ => require(!native["data"].is_null(), "read payload missing")?,
+            }
             require(
                 fs::read(home.join("config.json"))? == bytes,
                 "config read modified source",
@@ -202,15 +195,10 @@ fn capture_status(
     arguments: &[&str],
     status: i32,
 ) -> io::Result<Vec<u8>> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .ok_or_else(|| io::Error::other("repository missing"))?;
     let output = Command::new(program)
         .args(prefix)
         .args(arguments)
         .arg("--json")
-        .env("PYTHONPATH", root)
-        .env("PYTHONDONTWRITEBYTECODE", "1")
         .env("AIRSHIP_TEST_NO_SERVICES", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

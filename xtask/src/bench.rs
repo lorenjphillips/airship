@@ -17,7 +17,6 @@ const CASES: &[&[&str]] = &[
 
 struct Options {
     binary: Option<PathBuf>,
-    reference: bool,
     samples: usize,
     warmup: usize,
     json: Option<PathBuf>,
@@ -26,7 +25,6 @@ struct Options {
 fn options(args: &[String]) -> io::Result<Options> {
     let mut result = Options {
         binary: None,
-        reference: false,
         samples: 100,
         warmup: 10,
         json: None,
@@ -43,8 +41,9 @@ fn options(args: &[String]) -> io::Result<Options> {
             )));
         }
         if flag == "--reference" {
-            result.reference = true;
-            continue;
+            return Err(io::Error::other(
+                "reference benchmarks were retired; use --binary with a native baseline",
+            ));
         }
         if !matches!(
             flag.as_str(),
@@ -209,7 +208,6 @@ pub fn run(args: &[String]) -> io::Result<()> {
         .ok_or_else(|| io::Error::other("workspace root unavailable"))?;
     let program = match options.binary {
         Some(ref path) => executable(path.as_os_str())?,
-        None if options.reference => executable(OsStr::new("python3.12"))?,
         None => candidate(root)?,
     };
     let commit = Command::new("git")
@@ -230,9 +228,7 @@ pub fn run(args: &[String]) -> io::Result<()> {
     if !status.status.success() {
         return Err(io::Error::other("cannot identify measured worktree state"));
     }
-    let binary_origin = if options.reference {
-        "reference-interpreter"
-    } else if options.binary.is_some() {
+    let binary_origin = if options.binary.is_some() {
         "provided-build-profile-unverified"
     } else {
         "cargo-release"
@@ -243,10 +239,6 @@ pub fn run(args: &[String]) -> io::Result<()> {
     for case in CASES {
         eprintln!("bench offline: {}", case.join(" "));
         let mut argv = Vec::<OsString>::new();
-        if options.reference {
-            argv.push("-B".into());
-            argv.push(root.join("airship/__main__.py").into_os_string());
-        }
         argv.extend(case.iter().map(OsString::from));
         for _ in 0..3 {
             sample(&fixture, &program, &argv, deadline)?;
@@ -271,7 +263,7 @@ pub fn run(args: &[String]) -> io::Result<()> {
     }
     let report = format!(
         "{{\"profile\":\"gate0\",\"case\":\"offline\",\"reference\":{},\"source_commit\":{},\"workspace_dirty\":{},\"frozen_procedure\":{},\"binary_origin\":{},\"binary\":{},\"platform\":{},\"arch\":{},\"samples\":{},\"warmup\":{},\"preheats\":3,\"method\":{{\"wall\":\"fresh contained shim; monotonic Instant immediately before target spawn through reap; includes identity check and 50 us polling, excludes shim/sandbox startup and receipt IO\",\"resources\":\"fresh shim getrusage(RUSAGE_CHILDREN) after target reap; user+system CPU, max RSS in Darwin bytes; Linux benchmarking pending\",\"processes\":\"one direct target spawn per shim; target descendant count unavailable; shim and sandbox excluded from target footprint\",\"fds\":\"unavailable at exit\",\"percentiles\":\"linear interpolation at (n-1)*q\",\"cache\":\"warm filesystem cache; three preheats immediately before warmups; no cache purge\",\"fixture\":\"empty disposable HOME/AIRSHIP_HOME, fixture-only PATH and sockets, inherited containment, closed stdin, AIRSHIP_TEST_NO_SERVICES=1\"}},\"cases\":[{}]}}\n",
-        options.reference,
+        false,
         quote(String::from_utf8_lossy(&commit.stdout).trim()),
         !status.stdout.is_empty(),
         options.samples == 100 && options.warmup == 10,
