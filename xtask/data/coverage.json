@@ -31797,6 +31797,53 @@
           "expected": "Usage tails retain exact session totals and independently dated local quota windows without credentials."
         }
       ]
+    },
+    {
+      "id": "behavior:transport-core",
+      "kind": "behavior",
+      "owner": "host-transport",
+      "wave": 2,
+      "scenario": "TRANSPORT-CORE-MUTUAL-AUTH",
+      "expected": "Pinned TLS 1.3 channels preserve verified Unit and External authority across host/home boundaries; unauthenticated local frames cannot delegate.",
+      "status": "tested",
+      "evidence": [
+        {
+          "commit": "fcb4775b6109369e7e16579c280347cd4912683c",
+          "check": "cargo xtask test-transport"
+        }
+      ],
+      "scenarios": [
+        {
+          "id": "TRANSPORT-CORE-MUTUAL-AUTH",
+          "action": "Run mutual_auth_forward_preserves_local_principal_and_restrictions through the contained transport runner with independent disposable service identities and multiple enrolled peers.",
+          "expected": "Mutual authentication selects the exact enrolled peer, preserves both local principal kinds and restrictions, and reports a lost accepted reply as an unknown outcome."
+        },
+        {
+          "id": "TRANSPORT-CORE-REPLAY",
+          "action": "Run replay_reorder_binding_generation_scope_and_hash_refused with replay, reordering, destination/channel/generation changes, altered scope, hash and hop/deadline faults.",
+          "expected": "Invalid records close authority before dispatch; reconnect retains the logical request hash with a fresh connection and sequence, while changed payload hashes differ."
+        },
+        {
+          "id": "TRANSPORT-CORE-LOCAL-REFUSAL",
+          "action": "Run cross_origin_and_unknown_fields_cannot_construct_authority with an explicitly bound disposable local socket, forged origin, unknown security fields, duplicate keys and invalid frame lengths.",
+          "expected": "The local codec refuses delegated records; authenticated decoding retains strict field, duplicate-key and frame admission; a peer cannot claim another origin."
+        },
+        {
+          "id": "TRANSPORT-CORE-REVOCATION",
+          "action": "Run narrowing_revocation_generation_and_channel_drop_invalidate_callers with stricter destination restrictions, rotation, revocation, generation changes and channel closure.",
+          "expected": "Authority only narrows; previously admitted callers fail revalidation; revocation wakes a blocked channel without waiting for the ordinary request deadline."
+        },
+        {
+          "id": "TRANSPORT-CORE-CERTIFICATES",
+          "action": "Run unknown_wrong_cert_home_and_expired_anchor_refused with unknown and incorrect peers, mismatched SAN identity and expired enrollment.",
+          "expected": "Only the exact enrolled certificate and host/home identity authenticate; initialization cannot silently overwrite an existing independent identity."
+        },
+        {
+          "id": "TRANSPORT-CORE-BOUNDS",
+          "action": "Run idle_handshake_deadline_raw_json_and_eight_channel_bound with eight real authenticated in-process channels, a ninth channel, idle handshake and raw JSON input.",
+          "expected": "The ninth channel is refused, an unauthorized idle handshake closes at two seconds, and raw JSON cannot acquire TLS channel authority."
+        }
+      ]
     }
   ]
 }
