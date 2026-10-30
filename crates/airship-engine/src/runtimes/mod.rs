@@ -1,6 +1,7 @@
 pub mod claude;
 pub mod codex;
 pub mod roster;
+pub mod signin;
 
 use std::collections::BTreeMap;
 
