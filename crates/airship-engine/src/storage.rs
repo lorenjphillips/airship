@@ -1219,6 +1219,8 @@ impl Database {
             return;
         }
         if self.uninstall_pending
+            && !(matches!(&request, DbRequest::Uninstall(_))
+                && crate::install::uninstall::completed(self.paths.home()).unwrap_or(false))
             && !matches!(
                 &request,
                 DbRequest::ReadStatus

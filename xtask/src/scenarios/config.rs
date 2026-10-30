@@ -382,7 +382,7 @@ fn install_scenario(binary: &str, home: &Path) -> io::Result<()> {
         "keep-data retained executable state",
     )?;
     let refused: Value =
-        serde_json::from_slice(&capture_status(binary, &[], &["service", "run"], 6)?)?;
+        serde_json::from_slice(&capture_status(binary, &[], &["service", "run"], 5)?)?;
     require(
         refused["error"]["code"] == "busy",
         "retained home lost its maintenance fence",
