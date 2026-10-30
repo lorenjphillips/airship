@@ -161,6 +161,15 @@ without consulting its own framework jobs. Remote Helpers cannot ask, send, queu
 origin served-unit authority cannot grant authority over a destination unit. Every Helper field
 and the allowed set participate in the canonical request hash.
 
+Unqualified existing-unit and decision targets resolve on the origin first, then through bounded
+parallel read probes of inventory hosts. Several matches refuse as ambiguous. An incomplete
+inventory search returns partial with original per-host errors before forwarding any mutation.
+Controller commands and host-parameter commands retain their origin execution even when their
+target names another host. Catalog-authorized fan-out mutations relay each host's Accepted frame
+before its external work; per-host failures retain the operation ID and host-qualified inspection
+command. Answered doctor and framework check reports retain their validation exit and all checks;
+only missing reports turn those aggregates into partial results.
+
 A delegated unit scope is checked against the destination's current immutable unit ID before
 shared dispatch. A name is resolved once and replaced with that ID; a missing, different or
 non-unit target refuses admission. A routed status watch is owned by the origin service: one

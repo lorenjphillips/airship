@@ -12,6 +12,8 @@ use airship_protocol::{
     ipc::TargetScope,
 };
 use std::collections::BTreeMap;
+#[path = "bridge_routes.rs"]
+mod routes;
 #[path = "bridge_watch.rs"]
 mod watch_hosts;
 pub(super) use watch_hosts::watch;
@@ -369,7 +371,8 @@ fn selection(service: &Service, invocation: &Invocation) -> String {
     let spec = catalog::COMMANDS
         .iter()
         .find(|spec| spec.id == invocation.command);
-    if spec.is_some_and(|spec| spec.host_flag == HostFlag::Param) {
+    if spec.is_some_and(|spec| spec.host_flag == HostFlag::Param || spec.scope == Scope::Controller)
+    {
         return service.host.clone();
     }
     invocation
@@ -400,10 +403,6 @@ pub(super) async fn route(
     id: &str,
     stream: &mut UnixStream,
 ) -> io::Result<bool> {
-    let host = selection(service, invocation);
-    if host == service.host {
-        return Ok(false);
-    }
     let invocation = match crate::cli::validate_invocation(invocation) {
         Ok(invocation) => invocation,
         Err(failure) => {
@@ -416,12 +415,30 @@ pub(super) async fn route(
             return Ok(true);
         }
     };
+    let host = match routes::resolve(service, caller, &invocation).await {
+        Ok(host) => host,
+        Err(failure) => {
+            reply(
+                stream,
+                id,
+                Envelope::failure(invocation.command.wire(), &service.host, failure),
+            )
+            .await?;
+            return Ok(true);
+        }
+    };
+    if host == service.host {
+        return Ok(false);
+    }
     let result = async {
         revalidate(service, caller, &invocation).await?;
         if host == "auto" {
             return Err(ErrorRecord::not_implemented(
                 "capacity-based host placement",
             ));
+        }
+        if host != "all" && !Config::load(&service.home)?.hosts.contains(&host) {
+            return Err(error("host_not_found", "host is absent from the inventory"));
         }
         let key = key.ok_or_else(|| error("invalid_value", "forwarding requires request key"))?;
         let (tx, mut rx) = tokio::sync::mpsc::channel(8);
@@ -607,6 +624,10 @@ fn aggregate(
             Err(failure) => (Envelope::failure(command.wire(), &host, failure), false),
         };
         let has_report = reports && reachable && envelope.data["checks"].is_array();
+        if reports && !has_report && envelope.error.is_none() {
+            envelope.ok = false;
+            envelope.error = Some(error("delegation_invalid", "host omitted its check report"));
+        }
         if has_report {
             let rank = match envelope.data["verdict"].as_str() {
                 Some("fail") => 4,

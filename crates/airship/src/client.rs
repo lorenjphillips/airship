@@ -175,7 +175,9 @@ async fn request_envelope(
                         json!({"random":key.random,"issued_at":key.issued_at});
                     failure.details["operation_id"] =
                         json!(accepted.as_ref().map(|id| id.as_str()));
-                    failure.details["inspect"] = json!(inspect(accepted.as_ref()));
+                    if failure.details.get("inspect").is_none() {
+                        failure.details["inspect"] = json!(inspect(accepted.as_ref()));
+                    }
                 }
                 return Ok(envelope);
             }
