@@ -54,10 +54,16 @@ pub(super) async fn dispatch(
     ) {
         return mutate(service, caller, &invocation, key).await;
     }
-    tokio::task::spawn_blocking(move || read(&home, &host, &invocation))
+    let request = invocation.clone();
+    let result = tokio::task::spawn_blocking(move || read(&home, &host, &invocation))
         .await
-        .map_err(|e| error("internal", e.to_string()))?
-        .map(|data| (data, None))
+        .map_err(|e| error("internal", e.to_string()))?;
+    let result = if request.command == CommandId::FrameworkValidate {
+        validate_runtime(service, &request, result).await
+    } else {
+        result
+    };
+    result.map(|data| (data, None))
 }
 
 fn settings_edit(
@@ -235,7 +241,7 @@ fn read(home: &Path, host: &str, invocation: &Invocation) -> Result<Value, Error
                     json!({})
                 };
                 return Ok(
-                    json!({"identity":framework.identity,"against":parent,"changes":commands::changes(&base,&framework.document)}),
+                    json!({"identity":framework.identity,"against":parent,"changes":commands::changes(&base,&framework.document),"diff":commands::unified_diff(&base,&framework.document,framework.document["name"].as_str().unwrap_or("framework"))?}),
                 );
             }
             if !text(invocation, "render").is_empty() {
@@ -263,14 +269,17 @@ fn read(home: &Path, host: &str, invocation: &Invocation) -> Result<Value, Error
                 inputs["unit"]["parent"] = Value::Null;
                 inputs["ref"] = json!("");
                 inputs["goal"] = json!("");
-                inputs["vars"] = json!({});
-                inputs["runtime"] = json!({runtime:true});
+                inputs["vars"] = json!({"title":"","branch":"","base":""});
+                inputs["unit"]["unit_dir"] = json!(home.join("units/preview"));
+                inputs["unit"]["handoff_path"] = json!(home.join("units/preview/handoff.md"));
+                inputs["unit"]["caps"] = json!({"refresh":role.kind=="orchestrator","inbox":role.kind=="orchestrator","restart":role.kind=="orchestrator"});
+                inputs["runtime"][runtime] = json!(true);
                 let brief = airship_engine::units::brief::compose(
                     &framework, role_name, &role.kind, &inputs,
                 )
                 .map_err(failure)?;
                 return Ok(
-                    json!({"identity":framework.identity,"role":role_name,"host":host,"brief":brief,"inputs":{"name":"preview","cwd":cwd,"runtime":runtime,"ref":"","vars":{},"resolver":"skipped"}}),
+                    json!({"identity":framework.identity,"role":role_name,"host":host,"brief":brief,"inputs":{"name":"preview","cwd":cwd,"runtime":runtime,"ref":"","vars":inputs["vars"],"resolver":"skipped"}}),
                 );
             }
             let resolved = if text(invocation, "block").is_empty() {
@@ -467,6 +476,44 @@ mod tests {
             );
         }
         assert!(!fixture.0.join("frameworks").exists());
+        Ok(())
+    }
+    #[test]
+    fn native_effort_validation_distinguishes_failure_and_missing_metadata()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let fixture = Fixture::new()?;
+        let config = Document::load(&fixture.0)
+            .map_err(io_error)?
+            .resolved(Some("fixture"), "operator", &fixture.0)
+            .map_err(io_error)?;
+        let framework = loader(&fixture.0, &config, false)
+            .load("default", &Value::Null)
+            .map_err(|failure| std::io::Error::other(failure.message))?;
+        let rosters = json!({"hosts":[{"runtimes":{"claude":{"default_model":"synthetic-model","models":[{"id":"synthetic-model","efforts":["synthetic-effort"]}]}}}]});
+        let checks = effort_checks(&framework, &config, &rosters);
+        assert!(checks.iter().any(|row| row["level"] == "fail"));
+        assert!(checks.iter().any(|row| row["level"] == "warn"));
+        Ok(())
+    }
+    #[test]
+    fn preview_renders_without_resolvers_or_extraction() -> Result<(), Box<dyn std::error::Error>> {
+        let fixture = Fixture::new()?;
+        let preview = fixture
+            .read(
+                CommandId::FrameworkShow,
+                json!({"name":"default","render":"orchestrator"}),
+            )
+            .map_err(io_error)?;
+        assert_eq!(preview["inputs"]["name"], "preview");
+        assert_eq!(preview["inputs"]["resolver"], "skipped");
+        assert!(
+            preview["brief"]
+                .as_str()
+                .ok_or("brief")?
+                .contains("preview")
+        );
+        assert!(!fixture.0.join("units").exists());
+        assert!(!fixture.0.join("lib").exists());
         Ok(())
     }
     #[test]
@@ -805,4 +852,180 @@ pub(super) fn validate_sync(body: &str) -> Result<(), ErrorRecord> {
         }
     }
     Ok(())
+}
+
+fn verdict(report: &mut Value) -> Result<(), ErrorRecord> {
+    let checks = report["checks"]
+        .as_array()
+        .ok_or_else(|| error("internal", "validation checks missing"))?;
+    let verdict = if checks.iter().any(|row| row["level"] == "fail") {
+        "fail"
+    } else if checks.iter().any(|row| row["level"] == "warn") {
+        "warn"
+    } else {
+        "ok"
+    };
+    report["verdict"] = json!(verdict);
+    if verdict == "fail" {
+        let mut failure = error("framework_checks_failed", "framework validation failed");
+        failure.details = json!({"checks":report["checks"],"report":report});
+        Err(failure)
+    } else {
+        Ok(())
+    }
+}
+fn effort_checks(framework: &Framework, config: &Value, rosters: &Value) -> Vec<Value> {
+    let mut checks = Vec::new();
+    for tier in commands::tiers(framework, config) {
+        for (runtime, effort) in tier["effort"].as_object().into_iter().flatten() {
+            let Some(effort) = effort.as_str() else {
+                continue;
+            };
+            let roster = &rosters["hosts"][0]["runtimes"][runtime];
+            let model = tier["model"][runtime]
+                .as_str()
+                .or_else(|| roster["default_model"].as_str());
+            let known = roster["models"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|row| row["id"].as_str() == model)
+                .and_then(|row| row["efforts"].as_array())
+                .filter(|efforts| !efforts.is_empty());
+            let level = match known {
+                Some(efforts) if efforts.iter().any(|value| value == effort) => "pass",
+                Some(_) => "fail",
+                None => "warn",
+            };
+            checks.push(check(
+                &format!(
+                    "framework.effort.{}.{}",
+                    tier["name"].as_str().unwrap_or("tier"),
+                    runtime
+                ),
+                level,
+                &format!("Tier effort {runtime}:{effort}"),
+                if known.is_some() {
+                    "Checked against the adapter's model roster."
+                } else {
+                    "No adapter-known effort list is available for the effective model."
+                },
+            ));
+        }
+    }
+    checks
+}
+async fn validate_runtime(
+    service: &Service,
+    invocation: &Invocation,
+    result: Result<Value, ErrorRecord>,
+) -> Result<Value, ErrorRecord> {
+    if !flag(invocation, "deep")
+        && !invocation
+            .options
+            .get("host")
+            .is_some_and(|value| !value.is_null())
+    {
+        return result;
+    }
+    let mut report = match result {
+        Ok(report) => report,
+        Err(failure) if failure.details.get("report").is_some() => {
+            failure.details["report"].clone()
+        }
+        Err(failure) => return Err(failure),
+    };
+    let document = Document::load(&service.home)?;
+    let config = document.resolved(Some(&service.host), "operator", &service.home)?;
+    let name = invocation
+        .arguments
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| config["framework"].as_str().unwrap_or("default"));
+    let framework = match loader(&service.home, &config, flag(invocation, "strict"))
+        .load(name, &config["framework_overrides"])
+    {
+        Ok(framework) => framework,
+        Err(_) => return verdict(&mut report).map(|()| report),
+    };
+    let checks = report["checks"]
+        .as_array_mut()
+        .ok_or_else(|| error("internal", "validation checks missing"))?;
+    if flag(invocation, "deep") {
+        let roster_request = Invocation {
+            command: CommandId::ModelsLs,
+            arguments: Default::default(),
+            options: Default::default(),
+        };
+        match super::runtime_cmds::runtime_reads(service, &roster_request).await {
+            Ok((rosters, _)) => {
+                checks.retain(|row| row["id"] != "framework.effort");
+                checks.extend(effort_checks(&framework, &config, &rosters));
+            }
+            Err(failure) => checks.push(check(
+                "framework.effort.probe",
+                "warn",
+                "Runtime effort roster unavailable",
+                &failure.message,
+            )),
+        }
+    }
+    if invocation
+        .options
+        .get("host")
+        .is_some_and(|value| !value.is_null())
+    {
+        let requirements = framework.document["requires"]["commands"].as_object();
+        if let Some(context) = &service.units {
+            checks.retain(|row| row["id"] != "framework.host");
+            for (name, requirement) in requirements.into_iter().flatten() {
+                let argv = requirement["check"]
+                    .as_array()
+                    .map(|values| {
+                        values
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(String::from)
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_else(|| vec![name.clone(), "--version".into()]);
+                let executable =
+                    std::env::current_exe().map_err(|e| error("internal", e.to_string()))?;
+                let mut environment = std::collections::BTreeMap::new();
+                if std::env::var("AIRSHIP_TEST_NO_SERVICES").as_deref() == Ok("1") {
+                    environment.insert("AIRSHIP_TEST_NO_SERVICES".into(), "1".into());
+                }
+                let probe = airship_engine::host::probe::Spec {
+                    argv,
+                    cwd: service.home.clone(),
+                    environment,
+                    timeout_ms: 5000,
+                    byte_limit: 65536,
+                    terminal: false,
+                    read_environment: Vec::new(),
+                    input: None,
+                };
+                let result = airship_engine::host::probe::run(
+                    context.launcher.server.clone(),
+                    &context.launcher.paths,
+                    &executable,
+                    probe,
+                )
+                .await;
+                let (level, detail) = match result {
+                    Ok(output) if output.exit == Some(0) => ("pass", String::new()),
+                    Ok(output) => ("fail", String::from_utf8_lossy(&output.stderr).into_owned()),
+                    Err(failure) => ("warn", failure.to_string()),
+                };
+                checks.push(check(
+                    &format!("framework.command.{name}"),
+                    level,
+                    &format!("Host requirement {name}"),
+                    &detail,
+                ));
+            }
+        }
+    }
+    verdict(&mut report)?;
+    Ok(report)
 }

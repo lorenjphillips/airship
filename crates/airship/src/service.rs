@@ -1252,6 +1252,9 @@ async fn dispatch_inner(
             | CommandId::ConfigSet
             | CommandId::ConfigUnset
             | CommandId::ConfigPush
+            | CommandId::FrameworkUse
+            | CommandId::FrameworkNew
+            | CommandId::FrameworkEject
             | CommandId::Ask
             | CommandId::ServerEnsure
             | CommandId::ServerRehost

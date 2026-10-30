@@ -233,3 +233,136 @@ mod tests {
         Ok(())
     }
 }
+
+pub fn unified_diff(base: &Value, current: &Value, name: &str) -> Result<String, ErrorRecord> {
+    fn clean(value: &Value) -> Value {
+        match value {
+            Value::Object(object) => Value::Object(
+                object
+                    .iter()
+                    .filter(|(key, _)| !key.starts_with('$'))
+                    .map(|(key, value)| (key.clone(), clean(value)))
+                    .collect(),
+            ),
+            Value::Array(rows) => Value::Array(rows.iter().map(clean).collect()),
+            _ => value.clone(),
+        }
+    }
+    let left =
+        serde_json::to_string_pretty(&clean(base)).map_err(|e| error("internal", e.to_string()))?;
+    let right = serde_json::to_string_pretty(&clean(current))
+        .map_err(|e| error("internal", e.to_string()))?;
+    if left == right {
+        return Ok(String::new());
+    }
+    let left: Vec<&str> = left.lines().collect();
+    let right: Vec<&str> = right.lines().collect();
+    let mut edits = Vec::new();
+    if left.len().saturating_mul(right.len()) <= 4_000_000 {
+        let width = right.len() + 1;
+        let mut lengths = vec![0u32; (left.len() + 1) * width];
+        for i in (0..left.len()).rev() {
+            for j in (0..right.len()).rev() {
+                lengths[i * width + j] = if left[i] == right[j] {
+                    lengths[(i + 1) * width + j + 1] + 1
+                } else {
+                    lengths[(i + 1) * width + j].max(lengths[i * width + j + 1])
+                };
+            }
+        }
+        let (mut i, mut j) = (0, 0);
+        while i < left.len() || j < right.len() {
+            if i < left.len() && j < right.len() && left[i] == right[j] {
+                edits.push((' ', left[i]));
+                i += 1;
+                j += 1;
+            } else if i < left.len()
+                && (j == right.len() || lengths[(i + 1) * width + j] >= lengths[i * width + j + 1])
+            {
+                edits.push(('-', left[i]));
+                i += 1;
+            } else {
+                edits.push(('+', right[j]));
+                j += 1;
+            }
+        }
+    } else {
+        edits.extend(left.iter().map(|line| ('-', *line)));
+        edits.extend(right.iter().map(|line| ('+', *line)));
+    }
+    let changes: Vec<usize> = edits
+        .iter()
+        .enumerate()
+        .filter_map(|(index, (kind, _))| (*kind != ' ').then_some(index))
+        .collect();
+    let mut groups: Vec<(usize, usize)> = Vec::new();
+    for index in changes {
+        let start = index.saturating_sub(3);
+        let end = (index + 4).min(edits.len());
+        if let Some(group) = groups.last_mut().filter(|group| start <= group.1) {
+            group.1 = end;
+        } else {
+            groups.push((start, end));
+        }
+    }
+    fn range(start: usize, count: usize) -> String {
+        match count {
+            0 => format!("{},0", start.saturating_sub(1)),
+            1 => start.to_string(),
+            _ => format!("{start},{count}"),
+        }
+    }
+    let mut output = vec!["--- parent\n".to_owned(), format!("+++ {name}\n")];
+    for (start, end) in groups {
+        let old_start = 1 + edits[..start]
+            .iter()
+            .filter(|(kind, _)| *kind != '+')
+            .count();
+        let new_start = 1 + edits[..start]
+            .iter()
+            .filter(|(kind, _)| *kind != '-')
+            .count();
+        let old_count = edits[start..end]
+            .iter()
+            .filter(|(kind, _)| *kind != '+')
+            .count();
+        let new_count = edits[start..end]
+            .iter()
+            .filter(|(kind, _)| *kind != '-')
+            .count();
+        output.push(format!(
+            "@@ -{} +{} @@\n",
+            range(old_start, old_count),
+            range(new_start, new_count)
+        ));
+        output.extend(
+            edits[start..end]
+                .iter()
+                .map(|(kind, line)| format!("{kind}{line}")),
+        );
+    }
+    Ok(output.join("\n"))
+}
+
+#[cfg(test)]
+mod diff_tests {
+    use super::*;
+    #[test]
+    fn unified_text_ignores_provenance_and_has_context_ranges()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let same = unified_diff(
+            &json!({"a":1,"$from":"parent"}),
+            &json!({"a":1,"$from":"child"}),
+            "child",
+        )
+        .map_err(|e| std::io::Error::other(e.message))?;
+        assert!(same.is_empty());
+        let diff = unified_diff(&json!({"a":1}), &json!({"a":2}), "child")
+            .map_err(|e| std::io::Error::other(e.message))?;
+        assert_eq!(
+            diff,
+            "--- parent\n\n+++ child\n\n@@ -1,3 +1,3 @@\n\n {\n-  \"a\": 1\n+  \"a\": 2\n }"
+        );
+        Ok(())
+    }
+}

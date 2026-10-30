@@ -774,18 +774,26 @@ fn resolve(
         None
     };
     let session_id = runner.is_none().then_some(session_id);
-    let mut brief_context = units::brief::context(&framework, &raw, host, home);
+    let brief_config = airship_engine::config::document::Document::load(home)?.resolved(
+        Some(host),
+        "operator",
+        home,
+    )?;
+    let mut brief_context = units::brief::context(&framework, &brief_config, host, home);
     brief_context["unit"]["runtime"] = json!(runtime);
     brief_context["unit"]["role"] = json!(requested);
     brief_context["unit"]["kind"] = json!(kind);
     brief_context["unit"]["dir"] = json!(cwd);
     brief_context["unit"]["parent"] = json!(parent);
     brief_context["unit"]["caps"] = json!({"refresh":capabilities.contains("refresh"),"inbox":capabilities.contains("inbox"),"restart":capabilities.contains("restart")});
-    brief_context["runtime"] = json!({&runtime:true});
+    brief_context["runtime"][&runtime] = json!(true);
     brief_context["permission"] = json!({"mode":permissions,"ask":permissions=="ask","auto":permissions=="auto","unattended":permissions=="unattended"});
     brief_context["ref"] = json!(text(invocation, "ref"));
     brief_context["goal"] = json!(prompt.as_deref().unwrap_or(""));
-    brief_context["vars"] = resolved.get("vars").cloned().unwrap_or_else(|| json!({}));
+    brief_context["vars"] = resolved
+        .get("vars")
+        .cloned()
+        .unwrap_or_else(|| json!({"title":text(invocation,"ref"),"branch":"","base":""}));
     if let Some(repo) = resolved.get("repo") {
         brief_context["repo"] = repo.clone();
     }
