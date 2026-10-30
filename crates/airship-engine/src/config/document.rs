@@ -366,7 +366,7 @@ pub fn validation(home: &Path) -> Value {
 }
 
 pub fn host_defaults(id: &str, home: &Path) -> Value {
-    json!({"label":id,"slots":2,"heavy_slots":1,"min_free_pct":10,"min_disk_gb":5,"accepts":["orchestrator","lane","agent"],"tags":[],"evacuate_target":true,"permissions":{"mode":"ask"},"repos":{},"worktree_root":home.join("worktrees"),"extra_path":[],"python":null})
+    json!({"label":id,"slots":2,"heavy_slots":1,"min_free_pct":10,"min_disk_gb":5,"accepts":["orchestrator","lane","agent"],"tags":[],"evacuate_target":true,"permissions":{"mode":"ask"},"repos":{},"worktree_root":home.join("worktrees"),"extra_path":[],"python":null,"terminal":{"backend":"tmux","units":{}}})
 }
 
 pub fn host_list(document: &Document, operator: &str, home: &Path) -> Result<Value, ErrorRecord> {
@@ -427,12 +427,14 @@ fn known_path(parts: &[&str]) -> bool {
             "tick",
             "history",
             "tmux",
+            "terminal",
             "moves",
         ]
         .contains(key),
         [key, leaf] => defaults("")
             .ok()
             .is_some_and(|value| value[*key].get(*leaf).is_some()),
+        ["terminal", "units", _] => true,
         _ => false,
     }
 }
@@ -440,7 +442,7 @@ fn known_path(parts: &[&str]) -> bool {
 fn known_host_path(parts: &[&str]) -> bool {
     match parts {
         [
-            "models" | "context" | "tiers" | "notify" | "moves" | "providers",
+            "models" | "context" | "tiers" | "notify" | "moves" | "providers" | "terminal",
             ..,
         ] => known_path(parts),
         ["repos", _] => true,
@@ -462,6 +464,14 @@ pub fn validate(raw: &Value) -> Result<(), ErrorRecord> {
         if version != 1 {
             return Err(invalid_key("version", "must equal 1"));
         }
+    }
+    validate_terminal(&raw["terminal"])?;
+    for host in raw["hosts"]
+        .as_object()
+        .into_iter()
+        .flat_map(|hosts| hosts.values())
+    {
+        validate_terminal(&host["terminal"])?;
     }
     crate::runtimes::providers::configured(raw)?;
     for host in raw["hosts"]
@@ -765,4 +775,37 @@ fn invalid_key(key: &str, message: &str) -> ErrorRecord {
     let mut failure = error("config_invalid", format!("{key}: {message}"));
     failure.details = json!({"path":null,"line":null,"key":key});
     failure
+}
+
+fn validate_terminal(value: &Value) -> Result<(), ErrorRecord> {
+    if value.is_null() {
+        return Ok(());
+    }
+    if !value.is_object() {
+        return Err(invalid_key("terminal", "must be an object"));
+    }
+    if value
+        .get("backend")
+        .is_some_and(|backend| !matches!(backend.as_str(), Some("tmux" | "supervisor")))
+    {
+        return Err(invalid_key(
+            "terminal.backend",
+            "must be tmux or supervisor",
+        ));
+    }
+    if let Some(units) = value.get("units") {
+        let units = units
+            .as_object()
+            .ok_or_else(|| invalid_key("terminal.units", "must be an object"))?;
+        if units.iter().any(|(unit, backend)| {
+            !crate::units::valid_name(unit)
+                || !matches!(backend.as_str(), Some("tmux" | "supervisor"))
+        }) {
+            return Err(invalid_key(
+                "terminal.units",
+                "requires valid unit names and tmux or supervisor backends",
+            ));
+        }
+    }
+    Ok(())
 }

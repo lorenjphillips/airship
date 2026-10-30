@@ -152,6 +152,7 @@ pub fn initialize(
     } else {
         client.managed(Hosting::Unregistered)
     };
+    let server = server.with_supervisors(paths.clone());
     let server = server.with_hosting(
         Hosting::Unregistered,
         Arc::new(airship_engine::server::ManagedHosting {

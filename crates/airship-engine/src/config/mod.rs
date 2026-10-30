@@ -368,11 +368,13 @@ fn unknown_warnings(raw: &Value) -> Vec<Warning> {
         "tick",
         "history",
         "tmux",
+        "terminal",
         "moves",
         "hosts",
         "operator",
     ];
     let host_keys = [
+        "terminal",
         "slots",
         "heavy_slots",
         "min_free_pct",

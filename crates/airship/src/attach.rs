@@ -9,6 +9,115 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub fn supervisor_mode(args: &[String]) -> Option<std::process::ExitCode> {
+    let mode = args.first()?.as_str();
+    if !matches!(mode, "_terminal-supervisor" | "_terminal-attach") {
+        return None;
+    }
+    let result = (|| {
+        let paths = airship_engine::paths::Paths::resolve(
+            &airship_engine::config::home(),
+            nix::unistd::geteuid().as_raw(),
+        )
+        .map_err(io::Error::other)?;
+        match mode {
+            "_terminal-supervisor" if args.len() >= 5 && args[3] == "--" => {
+                airship_engine::host::supervisor::serve(paths, &args[1], &args[2], &args[4..])
+            }
+            "_terminal-attach" if args.len() == 2 => supervisor_attach(paths, &args[1]),
+            _ => Err(io::Error::other("invalid terminal mode arguments")),
+        }
+    })();
+    Some(match result {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(error) => {
+            let _ = writeln!(io::stderr().lock(), "terminal: {error}");
+            std::process::ExitCode::FAILURE
+        }
+    })
+}
+
+struct RawTerminal;
+impl Drop for RawTerminal {
+    fn drop(&mut self) {
+        let _ = crossterm::terminal::disable_raw_mode();
+        let _ = io::stdout()
+            .lock()
+            .write_all(b"\x1b[?1049l\x1b[?25h\x1b[0m");
+    }
+}
+
+fn supervisor_attach(paths: airship_engine::paths::Paths, launch: &str) -> io::Result<()> {
+    use airship_engine::host::supervisor::{Registry, Request};
+    use std::io::Read;
+    if !io::stdin().is_terminal() {
+        return Err(io::Error::other("attach needs a terminal"));
+    }
+    let registry = Registry::new(paths);
+    registry.receipt(launch)?;
+    crossterm::terminal::enable_raw_mode()?;
+    let _terminal = RawTerminal;
+    let (tx, rx) = std::sync::mpsc::sync_channel(16);
+    std::thread::spawn(move || {
+        let mut stdin = io::stdin().lock();
+        let mut buffer = [0; 4096];
+        loop {
+            match stdin.read(&mut buffer) {
+                Ok(0) | Err(_) => {
+                    let _ = tx.send(Vec::new());
+                    break;
+                }
+                Ok(length) => {
+                    if tx.send(buffer[..length].to_vec()).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    let mut offset = None;
+    let mut size = (0, 0);
+    loop {
+        let current = crossterm::terminal::size()?;
+        let current = (current.0.clamp(1, 500), current.1.clamp(1, 200));
+        if current != size {
+            registry.request(
+                launch,
+                Request::Resize {
+                    rows: current.1,
+                    cols: current.0,
+                },
+            )?;
+            size = current;
+            offset = None;
+        }
+        for bytes in rx.try_iter() {
+            if bytes.is_empty() || bytes.contains(&0x1d) {
+                return Ok(());
+            }
+            registry.request(
+                launch,
+                Request::Input {
+                    bytes,
+                    paste: false,
+                },
+            )?;
+        }
+        let reply = registry.request(launch, Request::Read { offset })?;
+        let mut stdout = io::stdout().lock();
+        if reply.reset {
+            stdout.write_all(b"\x1b[2J\x1b[H")?;
+        }
+        stdout.write_all(&reply.bytes)?;
+        stdout.flush()?;
+        offset = Some(reply.offset);
+        if reply.dead {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
+}
+
 pub fn stub(args: &[String]) -> Option<std::process::ExitCode> {
     let index = args.iter().position(|arg| arg != "--json")?;
     if args.get(index).map(String::as_str) != Some("_stub-tui") {
@@ -169,6 +278,14 @@ pub(crate) fn plan(
         return Ok(
             json!({"argv":[shell,"-l"],"cwd":metadata["cwd"],"env":{"TMUX":null,"TMUX_PANE":null,"AIRSHIP_UNIT":null,"AIRSHIP_CALLER":null,"AIRSHIP_FORWARDED":null,"AIRSHIP_JSON":null,"AIRSHIP_LAUNCH":null,"AIRSHIP_SPEC":null}}),
         );
+    }
+    if let Some(launch) = metadata["supervisor"].as_str() {
+        if !airship_engine::host::supervisor::launch_id(launch) {
+            return Err(error("internal", "invalid supervisor launch"));
+        }
+        let executable =
+            std::env::current_exe().map_err(|failure| error("internal", failure.to_string()))?;
+        return Ok(json!({"argv":[executable,"_terminal-attach",launch],"env":{}}));
     }
     let target = metadata["target"]
         .as_str()

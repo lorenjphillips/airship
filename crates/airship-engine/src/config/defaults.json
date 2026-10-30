@@ -15,6 +15,7 @@
   "notify":{"desktop":"auto","command":null,"command_level":"normal"},
   "tick":{"every_minutes":10,"fast_seconds":60,"restart_after_minutes":30,"max_restarts":3},
   "history":{"keep":60},
+  "terminal":{"backend":"tmux","units":{}},
   "tmux":{"socket":"airship","watch":["default"],"history_limit":50000,"capture_budget":40},
   "moves":{"idle_wait_s":14400,"verify_s":90,"transport_window_s":600,"install_timeout_s":900,"max_carry_mb":500,"warn_carry_mb":100,"max_file_mb":10,"carry_ignored":true,"max_history_mb":2000,"disk_floor_gb":5,"retain_days":7,"reservation_ttl_s":7200,"self_heal_min":30,"auto_resume":true,"parallel_per_dest":2},
   "hosts":{"local":{}}

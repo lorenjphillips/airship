@@ -594,3 +594,34 @@ paths mentioned in legacy fixtures are importer inputs, never native parallel au
 - A stub `@dialog permission` produces `needs_you` and exactly one `notify.command` call per fingerprint across the hook, fast tick and status paths. The same dialog reappearing after it clears notifies again.
 - `dialog --choose` with a stale fingerprint exits 5.
 - With `app_seen` fresh, `desktop: "auto"` fires no desktop popup.
+
+## Native terminal supervisor
+
+`terminal.backend` selects `tmux` (default) or `supervisor` for future managed launches.
+`terminal.units.<unit>` overrides the backend for a named unit. A host may override these
+keys under `hosts.<host>.terminal`; a host unit override wins over a global unit override,
+then the host backend wins over the global backend. Editing configuration never rehosts a
+live unit. Restarts retain their recorded backend. Adopted panes remain on tmux.
+
+The single native executable's private `_terminal-supervisor` mode owns one PTY independently
+of the host service. Launch intent and the supervisor process identity precede runtime spawn;
+the existing release gate records the verified PTY child identity before runtime execution.
+Private owner-only receipts and sockets live in the engine run directory. Version 1 requests
+require the receipt capability and a matching kernel peer UID. Receipts pin boot, PID and
+native process start identity; stale PIDs never authorize terminal input or tree termination.
+The same-account trust boundary remains the one described in service.md.
+
+The supervisor drains output without viewers. It retains one MiB of byte replay and 2000
+parsed scrollback lines. Reattachment supplies a parsed terminal snapshot and an output offset;
+readers outside the replay window receive a fresh snapshot. A reader cannot hold the parser
+lock while writing to a client. At most eight bounded client requests run concurrently.
+Terminal dimensions are bounded to 200 rows by 500 columns. Peek uses parsed screen and history,
+including alternate-screen state. Attach forwards raw input, propagates size changes, restores
+terminal modes on normal/error exit and detaches on Ctrl-]. EOF/disconnection detaches the
+viewer without terminating the runtime. Send retains the service ready gate and honors native
+bracketed paste; interrupt sends the configured key through the PTY. Explicit stop uses the
+existing verified process-tree termination and retains the final terminal until close/restart.
+
+Native supervision remains opt-in while the full cross-platform terminal gate is pending.
+The terminal parser is pinned to vt100 0.15.2 to retain compatibility with the current native
+process-inspection dependency's memchr constraint. No existing tmux session is relaunched.

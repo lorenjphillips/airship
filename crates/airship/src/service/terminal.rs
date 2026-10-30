@@ -331,8 +331,12 @@ pub(super) async fn dispatch(service: &Service, invocation: &Invocation) -> Disp
                 let pane = unit_pane(service, &unit)
                     .await?
                     .ok_or_else(|| error("pane_not_found", "unit has no pane"))?;
-                let server = unit_server(service, &unit)?;
-                json!({"socket":socket_value(service,server.socket()),"target":pane.id})
+                if airship_engine::host::supervisor::pane_unit(&pane.id).is_some() {
+                    json!({"supervisor":unit.launch_id,"target":pane.id})
+                } else {
+                    let server = unit_server(service, &unit)?;
+                    json!({"socket":socket_value(service,server.socket()),"target":pane.id})
+                }
             }
         }
         _ => return Err(error("bad_args", "unknown terminal command")),

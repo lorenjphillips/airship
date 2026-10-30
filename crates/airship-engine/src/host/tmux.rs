@@ -85,6 +85,7 @@ pub struct Client {
     deadline: Duration,
     output_limit: usize,
     pool: Arc<tokio::sync::Semaphore>,
+    supervisors: Option<super::supervisor::Registry>,
 }
 impl Client {
     pub fn new(
@@ -127,6 +128,7 @@ impl Client {
             deadline: Duration::from_secs(10),
             output_limit: 1024 * 1024,
             pool: Arc::new(tokio::sync::Semaphore::new(4)),
+            supervisors: None,
         })
     }
     fn command(&self) -> Result<Command> {
@@ -210,6 +212,7 @@ impl ForeignServer {
         socket.args()?;
         let mut client = self.0.clone();
         client.socket = socket;
+        client.supervisors = None;
         Ok(Self(client))
     }
     pub async fn on_blocking_pool<T: Send + 'static>(
@@ -310,6 +313,9 @@ impl ForeignServer {
             std::thread::sleep(Duration::from_millis(30));
             panes = self.pane_snapshot()?;
         }
+        if let Some(registry) = &self.0.supervisors {
+            panes.extend(registry.panes()?);
+        }
         Ok(panes)
     }
     fn pane_snapshot(&self) -> Result<Vec<Pane>> {
@@ -323,6 +329,18 @@ impl ForeignServer {
             ])
             .and_then(|s| format::panes(&s));
         match result {
+            Err(Error::Io(failure))
+                if self.0.supervisors.is_some() && failure.kind() == io::ErrorKind::NotFound =>
+            {
+                Ok(Vec::new())
+            }
+            Err(Error::CommandFailed(message))
+                if self.0.supervisors.is_some()
+                    && (message.contains("no server running")
+                        || message.contains("error connecting")) =>
+            {
+                Ok(Vec::new())
+            }
             Err(Error::CommandFailed(message))
                 if message == "no current target" || message == "no sessions" =>
             {
@@ -332,13 +350,34 @@ impl ForeignServer {
         }
     }
     pub fn sessions(&self) -> Result<Vec<Session>> {
-        self.0
+        let result = self
+            .0
             .invoke(vec![
                 "list-sessions".into(),
                 "-F".into(),
                 format::session_format(),
             ])
-            .and_then(|s| format::sessions(&s))
+            .and_then(|s| format::sessions(&s));
+        if let Some(registry) = &self.0.supervisors {
+            let mut rows = match result {
+                Ok(rows) => rows,
+                Err(Error::CommandFailed(message))
+                    if message.contains("no server running")
+                        || message.contains("error connecting")
+                        || message.contains("no sessions") =>
+                {
+                    Vec::new()
+                }
+                Err(Error::Io(error)) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+                Err(error) => return Err(error),
+            };
+            rows.extend(registry.receipts()?.into_iter().map(|receipt| Session {
+                id: format!("pty-{}", receipt.unit),
+                name: receipt.unit,
+            }));
+            return Ok(rows);
+        }
+        result
     }
     pub fn server_pid(&self) -> Result<Option<u32>> {
         let value = command::run(
@@ -355,7 +394,9 @@ impl ForeignServer {
         command::run(&self.0, &["-V".into()]).map(|value| value.trim().to_owned())
     }
     pub fn running(&self) -> Result<bool> {
-        match self.sessions() {
+        let mut client = self.0.clone();
+        client.supervisors = None;
+        match ForeignServer(client).sessions() {
             Ok(_) => Ok(true),
             Err(Error::CommandFailed(message)) if message.contains("no sessions") => Ok(true),
             Err(Error::CommandFailed(message))
@@ -378,6 +419,16 @@ impl ForeignServer {
         escapes: bool,
     ) -> Result<String> {
         pane_id(pane)?;
+        if let Some(unit) = super::supervisor::pane_unit(pane) {
+            let registry = self.0.supervisors.as_ref().ok_or(Error::IdentityChanged)?;
+            let receipt = registry.for_unit(unit)?.ok_or(Error::IdentityChanged)?;
+            let reply = registry.request(
+                &receipt.launch,
+                super::supervisor::Request::Capture { lines, escapes },
+            )?;
+            return String::from_utf8(reply.bytes)
+                .map_err(|_| Error::Invalid("invalid supervisor capture"));
+        }
         if lines == 0 || lines > 50_000 {
             return Err(Error::Invalid("invalid capture line bound"));
         }
@@ -477,6 +528,18 @@ pub struct OwnedPane {
     socket: Socket,
 }
 impl ManagedServer {
+    pub fn with_supervisors(mut self, paths: crate::paths::Paths) -> Self {
+        self.0.supervisors = Some(super::supervisor::Registry::new(paths));
+        self
+    }
+    fn supervisor(&self, pane: &str) -> Result<Option<(super::supervisor::Registry, String)>> {
+        let Some(unit) = super::supervisor::pane_unit(pane) else {
+            return Ok(None);
+        };
+        let registry = self.0.supervisors.as_ref().ok_or(Error::IdentityChanged)?;
+        let receipt = registry.for_unit(unit)?.ok_or(Error::IdentityChanged)?;
+        Ok(Some((registry.clone(), receipt.launch)))
+    }
     pub async fn on_blocking_pool<T: Send + 'static>(
         &self,
         operation: impl FnOnce(Self) -> Result<T> + Send + 'static,
@@ -723,6 +786,13 @@ impl ManagedServer {
         self.close_stopped(&owned.pane, &owned.unit, &owned.launch)
     }
     pub fn new_session(&self, name: &str, launch: &str, argv: &[String]) -> Result<()> {
+        if let Some(registry) = &self.0.supervisors
+            && registry.selected(name)?
+        {
+            return registry
+                .start(name, launch, argv, |_| Ok(()))
+                .map_err(Error::Io);
+        }
         self.0
             .invoke(self.session_args(name, launch, argv)?)
             .map(|_| ())
@@ -734,6 +804,15 @@ impl ManagedServer {
         argv: &[String],
         record: impl FnOnce(ProcessIdentity) -> Result<()>,
     ) -> Result<()> {
+        if let Some(registry) = &self.0.supervisors
+            && registry.selected(name)?
+        {
+            return registry
+                .start(name, launch, argv, |identity| {
+                    record(identity).map_err(io::Error::other)
+                })
+                .map_err(Error::Io);
+        }
         command::run_recorded(&self.0, &self.session_args(name, launch, argv)?, record).map(|_| ())
     }
     fn session_args(&self, name: &str, launch: &str, argv: &[String]) -> Result<Vec<String>> {
@@ -825,6 +904,14 @@ impl ManagedServer {
             .map(|_| ())
     }
     pub fn publish_host_tag(&self, pane: &str, unit: &str, launch: &str, host: &str) -> Result<()> {
+        if let Some((registry, current)) = self.supervisor(pane)? {
+            let receipt = registry.receipt(&current)?;
+            return if current == launch && receipt.unit == unit {
+                Ok(())
+            } else {
+                Err(Error::IdentityChanged)
+            };
+        }
         pane_id(pane)?;
         token(unit)?;
         token(launch)?;
@@ -896,6 +983,11 @@ impl ManagedServer {
         Ok(())
     }
     pub fn launch_receipt(&self, name: &str) -> Result<String> {
+        if let Some(registry) = &self.0.supervisors
+            && let Some(receipt) = registry.for_unit(name)?
+        {
+            return Ok(receipt.launch);
+        }
         token(name)?;
         let text = self.0.invoke(vec![
             "show-environment".into(),
@@ -942,6 +1034,15 @@ impl ManagedServer {
             || NativeProcessInspector.inspect(identity.pid)?.identity != identity
         {
             return Err(Error::IdentityChanged);
+        }
+        if super::supervisor::pane_unit(pane).is_some() {
+            return Ok(OwnedPane {
+                pane: pane.into(),
+                unit: unit.into(),
+                launch: launch.into(),
+                identity,
+                socket: self.0.socket.clone(),
+            });
         }
         for (key, value) in [("@airship_unit", unit), ("@airship_launch", launch)] {
             self.0.invoke(vec![
@@ -1002,6 +1103,17 @@ impl ManagedServer {
         }
         self.verify(owned)?;
         ready()?;
+        if let Some((registry, launch)) = self.supervisor(&owned.pane)? {
+            self.verify(owned)?;
+            registry.request(
+                &launch,
+                super::supervisor::Request::Input {
+                    bytes: text.as_bytes().to_vec(),
+                    paste: true,
+                },
+            )?;
+            return Ok(());
+        }
         let mut nonce = [0; 16];
         getrandom::fill(&mut nonce)
             .map_err(|_| Error::Invalid("buffer name entropy unavailable"))?;
@@ -1060,6 +1172,28 @@ impl ManagedServer {
         self.verify(owned)?;
         ready()?;
         self.verify(owned)?;
+        if let Some((registry, launch)) = self.supervisor(&owned.pane)? {
+            let bytes: &[u8] = match key {
+                "Enter" => b"\r",
+                "Escape" => b"\x1b",
+                "C-c" => b"\x03",
+                "Tab" => b"\t",
+                "Up" => b"\x1b[A",
+                "Down" => b"\x1b[B",
+                "Right" => b"\x1b[C",
+                "Left" => b"\x1b[D",
+                "BSpace" => b"\x7f",
+                _ => return Err(Error::Invalid("unsupported named key")),
+            };
+            registry.request(
+                &launch,
+                super::supervisor::Request::Input {
+                    bytes: bytes.to_vec(),
+                    paste: false,
+                },
+            )?;
+            return Ok(());
+        }
         self.0
             .invoke(vec![
                 "send-keys".into(),
@@ -1079,7 +1213,7 @@ impl ManagedServer {
         record: impl FnMut(&[StopMember]) -> io::Result<()>,
     ) -> Result<()> {
         self.verify(owned)?;
-        if self.4.is_some() {
+        if self.4.is_some() || super::supervisor::pane_unit(&owned.pane).is_some() {
             return self.confirm_stopped_tree_recorded(&owned.identity, known, record);
         }
         self.0.invoke(vec![
@@ -1157,6 +1291,21 @@ impl ManagedServer {
         {
             return Err(Error::IdentityChanged);
         }
+        if let Some((registry, old_launch)) = self.supervisor(pane)? {
+            registry.request(&old_launch, super::supervisor::Request::Close)?;
+            let until = Instant::now() + Duration::from_secs(2);
+            while registry.for_unit(unit)?.is_some() {
+                if Instant::now() >= until {
+                    return Err(Error::Deadline);
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            return registry
+                .start(unit, launch, argv, |identity| {
+                    record(identity).map_err(io::Error::other)
+                })
+                .map_err(Error::Io);
+        }
         let mut args = vec![
             "respawn-pane".into(),
             "-t".into(),
@@ -1192,6 +1341,10 @@ impl ManagedServer {
             || self.launch_receipt(unit)? != launch
         {
             return Err(Error::IdentityChanged);
+        }
+        if let Some((registry, launch)) = self.supervisor(pane)? {
+            registry.request(&launch, super::supervisor::Request::Close)?;
+            return Ok(());
         }
         self.0
             .invoke(vec!["kill-pane".into(), "-t".into(), pane.into()])
@@ -1237,6 +1390,9 @@ fn token(text: &str) -> Result<()> {
     }
 }
 fn pane_id(text: &str) -> Result<()> {
+    if super::supervisor::pane_unit(text).is_some() {
+        return Ok(());
+    }
     if text
         .strip_prefix('%')
         .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
