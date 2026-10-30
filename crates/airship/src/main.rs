@@ -2,7 +2,7 @@ use std::io::{self, Write};
 fn main() -> std::process::ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|arg| arg == "--framework-builtin") {
-        return airship::framework_builtin::main(&args[1..]);
+        return builtin(&args[1..]);
     }
     let json = std::env::var("AIRSHIP_JSON").is_ok_and(|v| v == "1")
         || args
@@ -41,4 +41,25 @@ fn main() -> std::process::ExitCode {
     } else {
         outcome.exit_code()
     })
+}
+
+fn builtin(args: &[String]) -> std::process::ExitCode {
+    match airship::framework_builtin::execute(args, &mut io::stdin().lock()) {
+        Ok(output) => {
+            let result = io::stdout()
+                .lock()
+                .write_all(output.stdout.as_bytes())
+                .and_then(|()| io::stderr().lock().write_all(output.stderr.as_bytes()));
+            std::process::ExitCode::from(if result.is_err() {
+                1
+            } else {
+                u8::try_from(output.code).unwrap_or(1)
+            })
+        }
+        Err(failure) => {
+            let response = serde_json::json!({"api":1,"ok":false,"error":{"code":failure.code,"message":failure.message}});
+            let _ = writeln!(io::stdout().lock(), "{response}");
+            std::process::ExitCode::FAILURE
+        }
+    }
 }

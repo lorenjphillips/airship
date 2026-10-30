@@ -4,13 +4,13 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Write};
+use std::io::Read;
 use std::os::unix::{
     fs::{DirBuilderExt, OpenOptionsExt},
     process::{CommandExt, ExitStatusExt},
 };
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -260,18 +260,10 @@ impl Host for ProcessHost {
     }
 }
 
-pub fn main(args: &[String]) -> ExitCode {
-    let result = entry(args);
-    match result {
-        Ok(code) => ExitCode::from(code),
-        Err(message) => {
-            let response = serde_json::json!({"api":1,"ok":false,"error":{"code":"framework_hook_failed","message":message}});
-            let _ = writeln!(std::io::stdout().lock(), "{response}");
-            ExitCode::FAILURE
-        }
-    }
+pub fn execute(args: &[String], input: &mut impl Read) -> Result<Output, Failure> {
+    entry(args, input).map_err(|message| failure("framework_hook_failed", message))
 }
-fn entry(args: &[String]) -> native::Result<u8> {
+fn entry(args: &[String], input: &mut impl Read) -> native::Result<Output> {
     let mode = args.first().ok_or("missing framework builtin")?;
     if !airship_framework_default::NATIVE_MODES.contains(&mode.as_str()) {
         return Err(format!("unknown framework builtin: {mode}"));
@@ -301,31 +293,31 @@ fn entry(args: &[String]) -> native::Result<u8> {
             spec["mode"] = Value::String(mode.to_string_lossy().into());
         }
         let result = native::runner(mode, spec, &dir, &mut host)?;
-        writeln!(
-            std::io::stdout().lock(),
-            "{}",
-            result["summary"].as_str().unwrap_or("")
-        )
-        .map_err(|e| e.to_string())?;
-        for warning in host.warnings {
-            let _ = writeln!(std::io::stderr().lock(), "{warning}");
-        }
-        return Ok(match result["status"].as_str() {
-            Some("done") => 0,
-            Some("blocked") => 2,
-            _ => 1,
+        let summary = result["summary"].as_str().unwrap_or("");
+        let stderr = if host.warnings.is_empty() {
+            String::new()
+        } else {
+            format!("{}\n", host.warnings.join("\n"))
+        };
+        return Ok(Output {
+            code: match result["status"].as_str() {
+                Some("done") => 0,
+                Some("blocked") => 2,
+                _ => 1,
+            },
+            stdout: format!("{summary}\n"),
+            stderr,
         });
     }
-    let mut input = vec![];
-    std::io::stdin()
-        .lock()
+    let mut bytes = vec![];
+    input
         .take(LIMIT + 1)
-        .read_to_end(&mut input)
+        .read_to_end(&mut bytes)
         .map_err(|e| e.to_string())?;
-    if input.len() as u64 > LIMIT {
+    if bytes.len() as u64 > LIMIT {
         return Err("hook request exceeds 1 MiB".into());
     }
-    let request: Value = serde_json::from_slice(&input).map_err(|e| e.to_string())?;
+    let request: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
     let response = native::hook(mode, &request, &mut host)?;
     let bytes = serde_json::to_vec(&response).map_err(|e| e.to_string())?;
     if bytes.len() as u64 > LIMIT {
@@ -338,8 +330,11 @@ fn entry(args: &[String]) -> native::Result<u8> {
     {
         return Err("hook state exceeds 64 KiB".into());
     }
-    writeln!(std::io::stdout().lock(), "{response}").map_err(|e| e.to_string())?;
-    Ok(if response["ok"] == true { 0 } else { 1 })
+    Ok(Output {
+        code: if response["ok"] == true { 0 } else { 1 },
+        stdout: format!("{response}\n"),
+        stderr: String::new(),
+    })
 }
 
 fn failure(code: &str, message: impl Into<String>) -> Failure {
