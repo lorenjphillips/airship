@@ -3,7 +3,6 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Read};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -101,6 +100,19 @@ pub enum Discovery {
     Unknown(String),
 }
 pub fn select(root: &Path, binding: &Binding, candidates: &[OpenRollout]) -> Discovery {
+    select_with_budget(
+        root,
+        binding,
+        candidates,
+        &mut crate::runtimes::ReadBudget::default(),
+    )
+}
+pub fn select_with_budget(
+    root: &Path,
+    binding: &Binding,
+    candidates: &[OpenRollout],
+    budget: &mut crate::runtimes::ReadBudget,
+) -> Discovery {
     let unknown =
         || Discovery::Unknown("codex session not determinable: send it a first prompt".into());
     if binding.launch_id.is_empty()
@@ -119,10 +131,9 @@ pub fn select(root: &Path, binding: &Binding, candidates: &[OpenRollout]) -> Dis
     };
     let mut seen = BTreeSet::new();
     let mut matches = Vec::new();
-    let started = Instant::now();
-    let mut budget = 1048576;
+
     for candidate in candidates.iter().take(1024) {
-        if budget == 0 || started.elapsed() >= Duration::from_millis(10) {
+        if !budget.available() {
             return Discovery::Unknown("rollout discovery budget: reconciliation required".into());
         }
         if &candidate.binding != binding {
@@ -134,7 +145,10 @@ pub fn select(root: &Path, binding: &Binding, candidates: &[OpenRollout]) -> Dis
         if !path.starts_with(&root) || !seen.insert(path.clone()) {
             continue;
         }
-        let Some((meta, file)) = read_metadata(&path, &mut budget) else {
+        let mut remaining = budget.remaining();
+        let meta = read_metadata(&path, &mut remaining);
+        budget.consume(budget.remaining().saturating_sub(remaining));
+        let Some((meta, file)) = meta else {
             continue;
         };
         let source = meta

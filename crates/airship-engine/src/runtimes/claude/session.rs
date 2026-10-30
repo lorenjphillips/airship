@@ -1,7 +1,6 @@
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -23,9 +22,36 @@ pub fn project_key(cwd: &Path) -> Option<String> {
 }
 
 pub fn pid_session(config: &Path, pid: u32, pane: &str) -> Option<Value> {
+    pid_session_with_budget(
+        config,
+        pid,
+        pane,
+        &mut crate::runtimes::ReadBudget::default(),
+    )
+}
+pub fn pid_session_with_budget(
+    config: &Path,
+    pid: u32,
+    pane: &str,
+    budget: &mut crate::runtimes::ReadBudget,
+) -> Option<Value> {
+    if !budget.available() {
+        return None;
+    }
     let file = File::open(config.join("sessions").join(format!("{pid}.json"))).ok()?;
     let mut bytes = Vec::new();
-    file.take(1024 * 1024 + 1).read_to_end(&mut bytes).ok()?;
+    let length = file.metadata().ok()?.len();
+    if length > budget.remaining() as u64 {
+        budget.consume(budget.remaining());
+        return None;
+    }
+    file.take(budget.remaining() as u64)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    budget.consume(bytes.len());
+    if !budget.available() {
+        return None;
+    }
     if bytes.len() > 1024 * 1024 {
         return None;
     }
@@ -91,7 +117,22 @@ pub fn transcript(
     cwd: &Path,
     observed: Option<&Path>,
 ) -> Option<PathBuf> {
-    if !valid_id(session_id) {
+    transcript_with_budget(
+        config,
+        session_id,
+        cwd,
+        observed,
+        &mut crate::runtimes::ReadBudget::default(),
+    )
+}
+pub fn transcript_with_budget(
+    config: &Path,
+    session_id: &str,
+    cwd: &Path,
+    observed: Option<&Path>,
+    budget: &mut crate::runtimes::ReadBudget,
+) -> Option<PathBuf> {
+    if !valid_id(session_id) || !budget.available() {
         return None;
     }
     let filename = format!("{session_id}.jsonl");
@@ -107,11 +148,10 @@ pub fn transcript(
             return Some(path);
         }
     }
-    let deadline = Instant::now() + Duration::from_millis(250);
     let mut newest = None;
     for entry in fs::read_dir(projects).ok()?.take(50_000) {
-        if Instant::now() > deadline {
-            break;
+        if !budget.available() {
+            return None;
         }
         let Ok(entry) = entry else {
             continue;

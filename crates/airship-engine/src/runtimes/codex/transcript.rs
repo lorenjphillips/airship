@@ -653,6 +653,13 @@ impl Reader {
         self.partial.len()
     }
     pub fn read(&mut self, path: &Path) -> Batch {
+        self.read_with_budget(path, &mut crate::runtimes::ReadBudget::default())
+    }
+    pub fn read_with_budget(
+        &mut self,
+        path: &Path,
+        budget: &mut crate::runtimes::ReadBudget,
+    ) -> Batch {
         let decoded_reset = self.decoded.is_some();
         if decoded_reset {
             *self = Self::new(&self.parser.sid);
@@ -681,7 +688,6 @@ impl Reader {
             return batch;
         }
         self.current = false;
-        let started = Instant::now();
         let result = (|| -> std::io::Result<()> {
             let mut file = File::open(path)?;
             let stamp = Stamp::from(&file.metadata()?);
@@ -704,18 +710,16 @@ impl Reader {
                 if let Some((_, offset, digest)) = self.verification.as_mut() {
                     file.seek(SeekFrom::Start(*offset))?;
                     let mut chunk = [0; 8192];
-                    while *offset < self.cursor
-                        && batch.bytes_read < READ_LIMIT
-                        && started.elapsed() < Duration::from_millis(10)
-                    {
+                    while *offset < self.cursor && budget.available() {
                         let take = chunk
                             .len()
-                            .min(READ_LIMIT - batch.bytes_read)
+                            .min(budget.remaining())
                             .min((self.cursor - *offset) as usize);
                         file.read_exact(&mut chunk[..take])?;
                         digest.update(&chunk[..take]);
                         *offset += take as u64;
                         batch.bytes_read += take;
+                        budget.consume(take);
                     }
                     if *offset < self.cursor {
                         batch.pending = true;
@@ -741,19 +745,17 @@ impl Reader {
             self.stamp = Some(stamp.clone());
             file.seek(SeekFrom::Start(self.cursor))?;
             let mut chunk = [0u8; 8192];
-            while self.cursor < stamp.size
-                && batch.bytes_read < READ_LIMIT
-                && started.elapsed() < Duration::from_millis(10)
-            {
+            while self.cursor < stamp.size && budget.available() {
                 let take = chunk
                     .len()
-                    .min(READ_LIMIT - batch.bytes_read)
+                    .min(budget.remaining())
                     .min((stamp.size - self.cursor) as usize);
                 let n = file.read(&mut chunk[..take])?;
                 if n == 0 {
                     break;
                 }
                 batch.bytes_read += n;
+                budget.consume(n);
                 self.consume(&chunk[..n], &mut batch);
             }
             self.current = self.cursor == stamp.size && Stamp::from(&file.metadata()?) == stamp;

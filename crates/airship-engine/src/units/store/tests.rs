@@ -379,3 +379,65 @@ fn applied_inputs_check_revision_and_leave_identity_unchanged() -> Result<()> {
     ));
     Ok(())
 }
+
+#[test]
+fn session_binding_requires_current_launch_revision_prior_session_and_transition() -> Result<()> {
+    let mut connection = database()?;
+    let unit = live(&mut connection, "binding")?;
+    connection.execute("UPDATE units SET session_id=NULL WHERE id=?1", [&unit.id])?;
+    let current = snapshot(&connection)?;
+    let root = current.launches[0].root.clone().ok_or(Error::NotFound)?;
+    let request = Request::BindSession {
+        unit: unit.id.clone(),
+        launch: unit.launch_id.clone(),
+        revision: unit.revision,
+        expected: None,
+        session: "fresh-session".into(),
+        runtime: unit.spec.runtime.clone(),
+        pane: "%1".into(),
+        root: root.clone(),
+        evidence: SessionEvidence::StartingTranscript {
+            path: "/fixture/rollout.jsonl".into(),
+            device: 1,
+            inode: 2,
+        },
+    };
+    apply(&mut connection, request.clone(), 1002)?;
+    assert!(matches!(
+        apply(&mut connection, request, 1003),
+        Err(Error::RevisionChanged)
+    ));
+    let bound = snapshot(&connection)?.units.remove(0);
+    assert_eq!(bound.session_id.as_deref(), Some("fresh-session"));
+    assert_eq!(bound.spec.launch.session_id, bound.session_id);
+    let mut clear = Request::BindSession {
+        unit: unit.id.clone(),
+        launch: unit.launch_id.clone(),
+        revision: bound.revision,
+        expected: bound.session_id,
+        session: "cleared-session".into(),
+        runtime: unit.spec.runtime,
+        pane: "%1".into(),
+        root,
+        evidence: SessionEvidence::ClearingHook,
+    };
+    if let Request::BindSession { expected, .. } = &mut clear {
+        *expected = Some("stale-session".into());
+    }
+    assert!(matches!(
+        apply(&mut connection, clear.clone(), 1003),
+        Err(Error::RevisionChanged)
+    ));
+    if let Request::BindSession { expected, .. } = &mut clear {
+        *expected = Some("fresh-session".into());
+    }
+    apply(&mut connection, clear.clone(), 1004)?;
+    assert!(matches!(
+        apply(&mut connection, clear, 1005),
+        Err(Error::RevisionChanged)
+    ));
+    let bound = snapshot(&connection)?.units.remove(0);
+    assert_eq!(bound.session_id.as_deref(), Some("cleared-session"));
+    assert_eq!(bound.spec.launch.session_id, bound.session_id);
+    Ok(())
+}

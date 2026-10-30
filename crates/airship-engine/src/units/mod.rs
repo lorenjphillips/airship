@@ -99,6 +99,16 @@ pub struct Job {
     pub phase: String,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum SessionEvidence {
+    StartingTranscript {
+        path: String,
+        device: u64,
+        inode: u64,
+    },
+    ClearingHook,
+}
+
 #[derive(Clone, Debug)]
 pub enum Request {
     Replay {
@@ -107,6 +117,17 @@ pub enum Request {
         key: RequestKey,
         command: String,
         payload: Value,
+    },
+    BindSession {
+        unit: String,
+        launch: String,
+        revision: u64,
+        expected: Option<String>,
+        session: String,
+        runtime: String,
+        pane: String,
+        root: LaunchRoot,
+        evidence: SessionEvidence,
     },
     AppliedSpec {
         unit: String,
@@ -260,6 +281,25 @@ impl Request {
             }
             Self::Replay { payload, .. } => serde_json::to_vec(payload)?.len() + 4096,
             Self::JobResult { operation } => operation.len(),
+            Self::BindSession {
+                unit,
+                launch,
+                session,
+                runtime,
+                pane,
+                root,
+                evidence,
+                ..
+            } => {
+                unit.len()
+                    + launch.len()
+                    + session.len()
+                    + runtime.len()
+                    + pane.len()
+                    + serde_json::to_vec(root)?.len()
+                    + serde_json::to_vec(evidence)?.len()
+                    + 256
+            }
             Self::AppliedSpec {
                 unit, launch, spec, ..
             } => unit.len() + launch.len() + serde_json::to_vec(spec)?.len(),

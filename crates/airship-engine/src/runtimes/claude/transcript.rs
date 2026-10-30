@@ -3,7 +3,6 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
-use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -343,7 +342,14 @@ impl Reader {
         }
     }
     pub fn read(&mut self, path: &Path) -> ReadBatch {
-        match self.read_file(path) {
+        self.read_with_budget(path, &mut crate::runtimes::ReadBudget::default())
+    }
+    pub fn read_with_budget(
+        &mut self,
+        path: &Path,
+        budget: &mut crate::runtimes::ReadBudget,
+    ) -> ReadBatch {
+        match self.read_file(path, budget) {
             Ok(batch) => batch,
             Err(_) => ReadBatch {
                 reset: false,
@@ -354,7 +360,11 @@ impl Reader {
             },
         }
     }
-    fn read_file(&mut self, path: &Path) -> std::io::Result<ReadBatch> {
+    fn read_file(
+        &mut self,
+        path: &Path,
+        budget: &mut crate::runtimes::ReadBudget,
+    ) -> std::io::Result<ReadBatch> {
         if path.extension().is_some_and(|s| s == "zst") {
             return Ok(ReadBatch {
                 reset: false,
@@ -364,7 +374,6 @@ impl Reader {
                 reconciliation_required: true,
             });
         }
-        let started = Instant::now();
         let mut file = File::open(path)?;
         let metadata = file.metadata()?;
         let identity = (metadata.dev(), metadata.ino());
@@ -381,7 +390,6 @@ impl Reader {
             || self
                 .stamp
                 .is_some_and(|old| old != stamp && stamp.0 <= old.0);
-        let mut budget = 1024 * 1024;
         if !reset && self.cursor > 0 && self.stamp != Some(stamp) {
             if self
                 .verification
@@ -393,18 +401,15 @@ impl Reader {
             if let Some((_, offset, digest)) = self.verification.as_mut() {
                 file.seek(SeekFrom::Start(*offset))?;
                 let mut chunk = [0; 8192];
-                while *offset < self.cursor
-                    && budget > 0
-                    && started.elapsed() < Duration::from_millis(10)
-                {
+                while *offset < self.cursor && budget.available() {
                     let take = chunk
                         .len()
-                        .min(budget)
+                        .min(budget.remaining())
                         .min((self.cursor - *offset) as usize);
                     file.read_exact(&mut chunk[..take])?;
                     digest.update(&chunk[..take]);
                     *offset += take as u64;
-                    budget -= take;
+                    budget.consume(take);
                 }
                 if *offset < self.cursor {
                     return Ok(ReadBatch {
@@ -434,7 +439,10 @@ impl Reader {
         let mut events = Vec::new();
         let mut reason = None;
         let mut parse_budget = 1024 * 1024;
-        if self.pending.last() == Some(&b'\n') && !self.parser.reconciliation_required {
+        if budget.available()
+            && self.pending.last() == Some(&b'\n')
+            && !self.parser.reconciliation_required
+        {
             parse_budget -= self.pending.len();
             if let Ok(record) = serde_json::from_slice::<Value>(&self.pending) {
                 events.extend(self.parser.feed(&record, self.offset));
@@ -443,16 +451,13 @@ impl Reader {
             self.offset = self.cursor;
         }
         let mut chunk = [0; 8192];
-        while budget > 0
-            && started.elapsed() < Duration::from_millis(10)
-            && !self.parser.reconciliation_required
-        {
-            let length = chunk.len().min(budget);
+        while budget.available() && !self.parser.reconciliation_required {
+            let length = chunk.len().min(budget.remaining());
             let count = file.read(&mut chunk[..length])?;
             if count == 0 {
                 break;
             }
-            budget -= count;
+            budget.consume(count);
             let previous_cursor = self.cursor;
             for byte in &chunk[..count] {
                 self.cursor += 1;
@@ -478,9 +483,7 @@ impl Reader {
                     self.pending.clear();
                     self.skipping = false;
                     self.offset = self.cursor;
-                    if self.parser.reconciliation_required
-                        || started.elapsed() >= Duration::from_millis(10)
-                    {
+                    if self.parser.reconciliation_required || !budget.available() {
                         break;
                     }
                 }

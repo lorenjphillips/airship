@@ -124,6 +124,36 @@ pub struct OpenFile {
     pub inode: u64,
 }
 
+pub struct ReadBudget {
+    remaining: usize,
+    deadline: std::time::Instant,
+}
+
+impl Default for ReadBudget {
+    fn default() -> Self {
+        Self::new(1024 * 1024, std::time::Duration::from_millis(10))
+    }
+}
+
+impl ReadBudget {
+    pub fn new(bytes: usize, duration: std::time::Duration) -> Self {
+        Self {
+            remaining: bytes.min(1024 * 1024),
+            deadline: std::time::Instant::now()
+                + duration.min(std::time::Duration::from_millis(10)),
+        }
+    }
+    pub fn remaining(&self) -> usize {
+        self.remaining
+    }
+    pub fn available(&self) -> bool {
+        self.remaining > 0 && std::time::Instant::now() < self.deadline
+    }
+    pub fn consume(&mut self, bytes: usize) {
+        self.remaining = self.remaining.saturating_sub(bytes);
+    }
+}
+
 pub struct ReadInput<'a> {
     pub config: &'a std::path::Path,
     pub cwd: &'a std::path::Path,
@@ -169,6 +199,31 @@ pub enum Reader {
 }
 
 impl ReadAdapter {
+    pub fn clearing_session(
+        self,
+        config: &std::path::Path,
+        processes: &[crate::host::process::ProcessIdentity],
+        pane: &str,
+        session: &str,
+        budget: &mut ReadBudget,
+    ) -> bool {
+        match self {
+            Self::Claude => {
+                let records: Vec<_> = processes
+                    .iter()
+                    .filter_map(|process| {
+                        claude::session::pid_session_with_budget(config, process.pid, pane, budget)
+                    })
+                    .collect();
+                budget.available()
+                    && !records.is_empty()
+                    && records
+                        .iter()
+                        .all(|row| row["sessionId"].as_str() == Some(session))
+            }
+            Self::Codex => false,
+        }
+    }
     pub fn live_context_limit(self) -> bool {
         matches!(self, Self::Claude)
     }
@@ -354,6 +409,23 @@ impl ReadAdapter {
 
 impl Reader {
     pub fn poll(&mut self, input: &ReadInput<'_>) -> ReadTurn {
+        self.poll_with_budget(input, &mut ReadBudget::default())
+    }
+    pub fn poll_with_budget(&mut self, input: &ReadInput<'_>, budget: &mut ReadBudget) -> ReadTurn {
+        let mut turn = self.read_turn(input, budget);
+        if !budget.available() {
+            turn.complete = false;
+            turn.continuation = true;
+            turn.observation.ctx_tokens = None;
+            turn.window = None;
+            turn.tokens = None;
+            turn.retained = None;
+            turn.diagnostic
+                .get_or_insert_with(|| "observation budget exhausted".into());
+        }
+        turn
+    }
+    fn read_turn(&mut self, input: &ReadInput<'_>, budget: &mut ReadBudget) -> ReadTurn {
         match self {
             Self::Claude {
                 reader,
@@ -362,29 +434,45 @@ impl Reader {
                 context_due,
                 source,
             } => {
-                let pids: Vec<_> = input.processes.iter().map(|process| process.pid).collect();
-                let discovered = claude::session::discover_session(
-                    input.config,
-                    &pids,
-                    input.pane,
-                    input.expected_session,
-                );
-                let exact = discovered.as_deref() == input.expected_session
-                    && input.expected_session.is_some();
-                let records: Vec<_> = if exact {
-                    pids.iter()
-                        .filter_map(|pid| {
-                            claude::session::pid_session(input.config, *pid, input.pane)
-                        })
-                        .filter(|row| row["sessionId"].as_str() == input.expected_session)
-                        .collect()
-                } else {
-                    Vec::new()
-                };
+                let records: Vec<_> = input
+                    .processes
+                    .iter()
+                    .filter_map(|process| {
+                        claude::session::pid_session_with_budget(
+                            input.config,
+                            process.pid,
+                            input.pane,
+                            budget,
+                        )
+                    })
+                    .collect();
+                let mut ids: Vec<_> = records
+                    .iter()
+                    .filter_map(|row| row["sessionId"].as_str())
+                    .collect();
+                ids.sort();
+                ids.dedup();
+                let exact = budget.available()
+                    && input.expected_session.is_some()
+                    && (ids.is_empty()
+                        || ids.as_slice() == [input.expected_session.unwrap_or_default()]);
+                let records: Vec<_> = records
+                    .into_iter()
+                    .filter(|row| {
+                        Some(row["sessionId"].as_str().unwrap_or_default())
+                            == input.expected_session
+                    })
+                    .collect();
                 let observed = input.state["transcript"].as_str().map(std::path::Path::new);
                 let selected = if exact {
                     input.expected_session.and_then(|session| {
-                        claude::session::transcript(input.config, session, input.cwd, observed)
+                        claude::session::transcript_with_budget(
+                            input.config,
+                            session,
+                            input.cwd,
+                            observed,
+                            budget,
+                        )
                     })
                 } else {
                     None
@@ -399,7 +487,9 @@ impl Reader {
                 }
                 let before = selected.as_deref().and_then(SourceStamp::at);
                 let context_turn = *context_due && before.is_some() && *source == before;
-                let batch = selected.as_ref().map(|path| reader.read(path));
+                let batch = selected
+                    .as_ref()
+                    .map(|path| reader.read_with_budget(path, budget));
                 let after = selected.as_deref().and_then(SourceStamp::at);
                 let mut complete = before.is_some()
                     && before == after
@@ -415,7 +505,7 @@ impl Reader {
                     match selected
                         .as_deref()
                         .zip(after.as_ref())
-                        .and_then(|(path, stamp)| context_tail(path, stamp))
+                        .and_then(|(path, stamp)| context_tail(path, stamp, budget))
                     {
                         Some(tokens) => *context = tokens,
                         None => complete = false,
@@ -510,6 +600,9 @@ impl Reader {
             Self::Codex { reader, path } => {
                 let mut selections = Vec::new();
                 for process in input.processes {
+                    if !budget.available() {
+                        break;
+                    }
                     let binding = codex::session::Binding {
                         launch_id: input.launch.into(),
                         pane_id: input.pane.into(),
@@ -535,7 +628,7 @@ impl Reader {
                         })
                         .collect();
                     if let codex::session::Discovery::Selected(selection) =
-                        codex::session::select(input.config, &binding, &opened)
+                        codex::session::select_with_budget(input.config, &binding, &opened, budget)
                         && input
                             .expected_session
                             .is_none_or(|session| session == selection.session_id)
@@ -560,7 +653,7 @@ impl Reader {
                 }
                 let batch = selected
                     .as_ref()
-                    .map(|selection| reader.read(&selection.path));
+                    .map(|selection| reader.read_with_budget(&selection.path, budget));
                 let offset = batch.as_ref().map_or(0, |batch| batch.offset);
                 let bound = selected.as_ref().and_then(|selection| {
                     codex::session::BoundRollout::new(selection, &selection.binding, reader)
@@ -671,22 +764,33 @@ impl SourceStamp {
     }
 }
 
-fn context_tail(path: &std::path::Path, expected: &SourceStamp) -> Option<Option<u64>> {
+fn context_tail(
+    path: &std::path::Path,
+    expected: &SourceStamp,
+    budget: &mut ReadBudget,
+) -> Option<Option<u64>> {
     use std::{
         fs::File,
         io::{Read, Seek, SeekFrom},
-        time::{Duration, Instant},
     };
-    let started = Instant::now();
     let mut file = File::open(path).ok()?;
     let before = file.metadata().ok()?;
     if SourceStamp::new(&before) != *expected {
         return None;
     }
-    let offset = before.len().saturating_sub(512 * 1024);
+    if !budget.available() {
+        return None;
+    }
+    let offset = before
+        .len()
+        .saturating_sub((512 * 1024).min(budget.remaining()) as u64);
     file.seek(SeekFrom::Start(offset)).ok()?;
     let mut bytes = Vec::new();
-    (&mut file).take(512 * 1024).read_to_end(&mut bytes).ok()?;
+    (&mut file)
+        .take((512 * 1024).min(budget.remaining()) as u64)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    budget.consume(bytes.len());
     let after = file.metadata().ok()?;
     if SourceStamp::new(&after) != *expected || SourceStamp::at(path).as_ref() != Some(expected) {
         return None;
@@ -699,7 +803,7 @@ fn context_tail(path: &std::path::Path, expected: &SourceStamp) -> Option<Option
         lines.pop();
     }
     for line in lines.into_iter().rev() {
-        if started.elapsed() >= Duration::from_millis(10) {
+        if !budget.available() {
             return None;
         }
         if let Ok(record) = serde_json::from_slice::<Value>(line)
@@ -713,4 +817,51 @@ fn context_tail(path: &std::path::Path, expected: &SourceStamp) -> Option<Option
         }
     }
     Some(None)
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::*;
+    use std::{fs, io, time::Duration};
+
+    #[test]
+    fn discovery_and_transcripts_share_remaining_bytes_and_deadline() -> io::Result<()> {
+        let token = crate::operations::random_hex(8).map_err(io::Error::other)?;
+        let root = std::env::temp_dir().join(format!("airship-read-{token}"));
+        fs::create_dir(&root)?;
+        let result = (|| {
+            fs::create_dir(root.join("sessions"))?;
+            let record = serde_json::json!({"pid":42,"sessionId":"fixture","tmux":{"pane":"%1"}})
+                .to_string();
+            fs::write(root.join("sessions/42.json"), &record)?;
+            let path = root.join("fixture.jsonl");
+            fs::write(
+                &path,
+                format!(
+                    "{}\n",
+                    serde_json::json!({"type":"assistant","uuid":"reply","sessionId":"fixture","message":{"content":"synthetic"}})
+                ),
+            )?;
+            let mut budget = ReadBudget::new(record.len() + 7, Duration::from_millis(10));
+            assert!(
+                claude::session::pid_session_with_budget(&root, 42, "%1", &mut budget).is_some()
+            );
+            assert_eq!(budget.remaining(), 7);
+            let mut reader = claude::transcript::Reader::new("fixture");
+            let batch = reader.read_with_budget(&path, &mut budget);
+            assert!(batch.continuation);
+            assert_eq!(budget.remaining(), 0);
+            assert_eq!(reader.offset, 0);
+            assert!(batch.events.is_empty());
+            let mut budget = ReadBudget::new(1024, Duration::ZERO);
+            let mut reader = codex::transcript::Reader::new("fixture");
+            let batch = reader.read_with_budget(&path, &mut budget);
+            assert_eq!(batch.bytes_read, 0);
+            assert!(batch.pending);
+            assert_eq!(budget.remaining(), 1024);
+            Ok(())
+        })();
+        fs::remove_dir_all(root)?;
+        result
+    }
 }

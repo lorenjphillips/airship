@@ -76,6 +76,7 @@ pub async fn hook(
     }) else {
         return Ok((Value::Null, None));
     };
+    let mut unit = unit.clone();
     if invocation
         .options
         .get("unit_hint")
@@ -94,21 +95,91 @@ pub async fn hook(
     if unit.spec.runtime != text(invocation, "runtime") {
         return Ok((Value::Null, None));
     }
-    let Some(session) = unit.session_id.as_deref() else {
-        return Ok((Value::Null, None));
-    };
     let Some(adapter) = context.read_adapters.get(&unit.spec.runtime) else {
         return Ok((Value::Null, None));
     };
     let payload = invocation.options.get("stdin").unwrap_or(&Value::Null);
     let event = text(invocation, "event");
+    let mut session_changed = false;
+    if event == "SessionStart"
+        && payload["source"] == "clear"
+        && let Some(session) = payload["session_id"]
+            .as_str()
+            .filter(|session| Some(*session) != unit.session_id.as_deref())
+        && adapter
+            .hook(event, payload, session, now() as i64)
+            .is_some()
+        && invocation.options.get("dry_run") != Some(&Value::Bool(true))
+    {
+        caller
+            .revalidate(
+                &NativeProcessInspector,
+                &scope(&service.host, service.uid, &service.current_roots().await?),
+            )
+            .map_err(|failure| error(failure.code(), failure.to_string()))?;
+        let root = snapshot
+            .launches
+            .iter()
+            .find(|launch| launch.id == unit.launch_id)
+            .and_then(|launch| launch.root.as_ref())
+            .ok_or_else(|| error("caller_unverified", "session root unavailable"))?;
+        let adapter = *adapter;
+        let config = adapter.config_home(&unit.spec.launch.env);
+        let pane = unit
+            .pane
+            .clone()
+            .ok_or_else(|| error("caller_unverified", "session pane unavailable"))?;
+        let process = root.managed().map_err(storage_error)?.process;
+        let session_owned = session.to_owned();
+        let verified = tokio::task::spawn_blocking(move || {
+            let processes = observations::process::descendants(&process).ok()?;
+            adapter
+                .clearing_session(
+                    &config,
+                    &processes,
+                    &pane,
+                    &session_owned,
+                    &mut airship_engine::runtimes::ReadBudget::default(),
+                )
+                .then_some(())
+        })
+        .await
+        .map_err(|_| error("internal", "session evidence failed"))?;
+        if verified.is_none() {
+            return Ok((Value::Null, None));
+        }
+        bind_session(
+            service,
+            &unit,
+            session,
+            root.clone(),
+            airship_engine::units::SessionEvidence::ClearingHook,
+        )
+        .await?;
+        session_changed = true;
+        context
+            .observers
+            .readers
+            .lock()
+            .await
+            .remove(&unit.launch_id);
+        unit = units::snapshot(service)
+            .await?
+            .units
+            .into_iter()
+            .find(|saved| saved.id == unit.id)
+            .ok_or_else(|| error("unit_not_found", "unit missing after session binding"))?;
+    }
+    let Some(session) = unit.session_id.as_deref() else {
+        return Ok((Value::Null, None));
+    };
     let Some(patch) = adapter.hook(event, payload, session, now() as i64) else {
         return Ok((Value::Null, None));
     };
     if invocation.options.get("dry_run") == Some(&Value::Bool(true)) {
         return Ok((Value::Null, None));
     }
-    let mut projection = projection(service, unit).await?;
+    let mut projection = projection(service, &unit).await?;
     if let Some(patch) = patch.as_object() {
         for (key, value) in patch {
             projection.data[key] = value.clone();
@@ -137,7 +208,7 @@ pub async fn hook(
             projection: Box::new(projection),
             events: vec![],
             retain: None,
-            reset: false,
+            reset: session_changed,
         },
     )
     .await
@@ -171,7 +242,7 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
         .next
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         % live.len();
-    let unit = live[index].clone();
+    let mut unit = live[index].clone();
     let mut projection = projection(service, &unit).await?;
     let Some(adapter) = context.read_adapters.get(&unit.spec.runtime) else {
         return Ok(());
@@ -192,6 +263,11 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
         .map(|root| root.managed())
         .transpose()
         .map_err(storage_error)?;
+    let binding_root = snapshot
+        .launches
+        .iter()
+        .find(|launch| launch.id == unit.launch_id)
+        .and_then(|launch| launch.root.clone());
     let server = context.launcher.server.read();
     let saved = unit.clone();
     let mut previous = projection.data.clone();
@@ -271,21 +347,34 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
         let frame = server
             .capture(&pane.id, 120, false)
             .map_err(|_| error("not_running", "runtime screen unavailable"))?;
-        let turn = reader.poll(&ReadInput {
-            config: &config,
-            cwd: Path::new(&saved.spec.cwd),
-            launch: &saved.launch_id,
-            pane: &pane.id,
-            pane_pid: pane.pid,
-            processes: &processes,
-            opened: &opened,
-            expected_session: saved.session_id.as_deref(),
-            frame: &frame,
-            running,
-            recent: false,
-            now: now() as i64,
-            state: &previous,
-        });
+        use std::hash::Hasher;
+        let mut frame_digest = std::hash::DefaultHasher::new();
+        frame_digest.write(frame.as_bytes());
+        let frame_hash = format!("{:016x}", frame_digest.finish());
+        let activity_at = if previous["pane_frame"].as_str() != Some(frame_hash.as_str()) {
+            now()
+        } else {
+            previous["pane_activity_at"].as_u64().unwrap_or(0)
+        };
+        let mut budget = airship_engine::runtimes::ReadBudget::default();
+        let turn = reader.poll_with_budget(
+            &ReadInput {
+                config: &config,
+                cwd: Path::new(&saved.spec.cwd),
+                launch: &saved.launch_id,
+                pane: &pane.id,
+                pane_pid: pane.pid,
+                processes: &processes,
+                opened: &opened,
+                expected_session: saved.session_id.as_deref(),
+                frame: &frame,
+                running,
+                recent: now().saturating_sub(activity_at) < 20,
+                now: now() as i64,
+                state: &previous,
+            },
+            &mut budget,
+        );
         if adapter.requires_open_files()
             && let Some(path) = turn.observation.transcript.as_deref()
         {
@@ -313,12 +402,37 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
         {
             return Err(error("caller_unverified", "runtime observation changed"));
         }
-        Ok((reader, turn, pane.exit_status, pane.dead))
+        let binding = if saved.session_id.is_none() && running && turn.complete {
+            turn.observation
+                .transcript
+                .as_deref()
+                .zip(turn.observation.session_id.as_deref())
+                .and_then(|(path, _)| {
+                    use std::os::unix::fs::MetadataExt;
+                    let metadata = std::fs::metadata(path).ok()?;
+                    Some(airship_engine::units::SessionEvidence::StartingTranscript {
+                        path: path.into(),
+                        device: metadata.dev(),
+                        inode: metadata.ino(),
+                    })
+                })
+        } else {
+            None
+        };
+        Ok((
+            reader,
+            turn,
+            pane.exit_status,
+            pane.dead,
+            binding,
+            frame_hash,
+            activity_at,
+        ))
     })
     .await
     .map_err(|_| error("internal", "runtime observer failed"))
     .and_then(|result| result);
-    let (reader, mut turn, exit, dead) = match result {
+    let (reader, mut turn, exit, dead, binding, frame_hash, activity_at) = match result {
         Ok(result) => result,
         Err(failure) => {
             projection.data["complete"] = json!(false);
@@ -346,11 +460,19 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
         message_end = message_end.saturating_sub(1);
     }
     turn.observation.last_message.truncate(message_end);
-    if unit.session_id.is_none() && turn.observation.session_id.is_some() {
-        turn.complete = false;
-        turn.diagnostic = Some("runtime session binding transition unavailable".into());
-        turn.observation.session_id = None;
-        turn.observation.activity = "unknown".into();
+    if let Some(evidence) = binding
+        && let Some(session) = turn.observation.session_id.as_deref()
+        && let Some(root) = binding_root
+    {
+        bind_session(service, &unit, session, root, evidence).await?;
+        unit = units::snapshot(service)
+            .await?
+            .units
+            .into_iter()
+            .find(|saved| saved.id == unit.id)
+            .ok_or_else(|| error("unit_not_found", "unit missing after session binding"))?;
+        projection = self::projection(service, &unit).await?;
+        turn.reset = true;
     }
     if turn.reset {
         projection.data["degraded"] = Value::Null;
@@ -375,6 +497,8 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
     }
     let observation = serde_json::to_value(&turn.observation)
         .map_err(|_| error("internal", "observation serialization failed"))?;
+    projection.data["pane_frame"] = json!(frame_hash);
+    projection.data["pane_activity_at"] = json!(activity_at);
     projection.data["observation"] = observation;
     projection.data["complete"] = json!(turn.complete);
     projection.data["continuation"] = json!(turn.continuation);
@@ -434,4 +558,40 @@ pub async fn public_unit(service: &Service, unit: &Unit) -> Result<Value, ErrorR
         }
     }
     Ok(value)
+}
+
+async fn bind_session(
+    service: &Service,
+    unit: &Unit,
+    session: &str,
+    root: airship_engine::storage::LaunchRoot,
+    evidence: airship_engine::units::SessionEvidence,
+) -> Result<(), ErrorRecord> {
+    let managed = root.managed().map_err(storage_error)?;
+    if !NativeProcessInspector
+        .inspect(managed.process.pid)
+        .is_ok_and(|current| current.identity == managed.process)
+    {
+        return Err(error("caller_unverified", "session root changed"));
+    }
+    airship_engine::units::request(
+        &service.writer,
+        airship_engine::units::Request::BindSession {
+            unit: unit.id.clone(),
+            launch: unit.launch_id.clone(),
+            revision: unit.revision,
+            expected: unit.session_id.clone(),
+            session: session.into(),
+            runtime: unit.spec.runtime.clone(),
+            pane: unit
+                .pane
+                .clone()
+                .ok_or_else(|| error("caller_unverified", "session pane unavailable"))?,
+            root,
+            evidence,
+        },
+    )
+    .await
+    .map_err(storage_error)?;
+    Ok(())
 }

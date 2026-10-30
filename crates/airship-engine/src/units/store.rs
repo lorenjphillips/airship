@@ -4,6 +4,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use storage::{Error, Result, db, optional_unsigned, unsigned};
 
 pub const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS unit_session_bindings(launch TEXT PRIMARY KEY REFERENCES unit_launches(id),session TEXT NOT NULL,evidence TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS unit_launch_specs(launch TEXT PRIMARY KEY REFERENCES unit_launches(id),spec TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS unit_stop_evidence(launch TEXT PRIMARY KEY REFERENCES unit_launches(id),payload TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS unit_jobs(operation TEXT PRIMARY KEY REFERENCES operations(id),unit TEXT NOT NULL,command TEXT NOT NULL,launch TEXT NOT NULL,spec TEXT NOT NULL,phase TEXT NOT NULL);
@@ -532,6 +533,24 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
         [db(now)?],
     )?;
     match request {
+        Request::BindSession {unit,launch,revision,expected,session,runtime,pane,root,evidence} => {
+            let saved=units(&transaction)?.into_iter().find(|row|row.id==unit && row.launch_id==launch && row.revision==revision && row.session_id==expected && row.spec.runtime==runtime && row.pane.as_deref()==Some(pane.as_str()) && row.phase=="live" && row.closed.is_none()).ok_or(Error::RevisionChanged)?;
+            let valid = match &evidence {
+                SessionEvidence::StartingTranscript {path,..} => expected.is_none() && !path.is_empty() && path.len()<=4096,
+                SessionEvidence::ClearingHook => expected.is_some() && expected.as_deref()!=Some(session.as_str()),
+            };
+            if !valid || session.is_empty() || session.len()>256 || session.contains(['/', '\\', '\0']) || session=="." || session==".." {return Err(Error::InvalidRequest("session_binding"));}
+            let current=storage::load_launch_roots(&transaction)?.into_iter().find(|current|current.launch_id==launch && current.unit_id==unit).ok_or(Error::RevisionChanged)?;
+            if current.managed()?.process != root.managed()?.process || root.launch_id!=launch || root.unit_id!=unit {return Err(Error::RevisionChanged);}
+            let mut spec=saved.spec;
+            spec.launch.session_id=Some(session.clone());
+            let payload=serde_json::to_string(&spec)?;
+            transaction.execute("UPDATE units SET session_id=?1,spec=?2,revision=revision+1 WHERE id=?3",params![session,payload,unit])?;
+            transaction.execute("INSERT INTO unit_session_bindings VALUES(?1,?2,?3) ON CONFLICT(launch) DO UPDATE SET session=excluded.session,evidence=excluded.evidence",params![launch,session,serde_json::to_string(&evidence)?])?;
+            transaction.execute("INSERT INTO unit_launch_specs VALUES(?1,?2) ON CONFLICT(launch) DO UPDATE SET spec=excluded.spec",params![launch,payload])?;
+            transaction.execute("UPDATE unit_jobs SET spec=?1 WHERE launch=?2",params![payload,launch])?;
+            event(&transaction,&unit,"session_bound",now)?;
+        }
         Request::AppliedSpec {unit,launch,revision,spec} => {
             let saved = units(&transaction)?.into_iter().find(|row|row.id==unit && row.launch_id==launch && row.revision==revision && row.closed.is_none() && row.phase=="live").ok_or(Error::RevisionChanged)?;
             let mut expected = saved.spec.clone();
