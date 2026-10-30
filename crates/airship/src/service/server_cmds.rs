@@ -224,16 +224,20 @@ pub(super) async fn dispatch(
                     "mobile serve requires the controller",
                 ));
             }
-            let port = invocation
-                .arguments
-                .get("port")
-                .and_then(Value::as_u64)
-                .unwrap_or(8765);
+            let port = text(invocation, "port")
+                .parse::<u64>()
+                .map_err(|_| error("invalid_value", "port must be between 1 and 65535"))?;
             let plan = server::mobile::plan(&service.home, text(invocation, "https_origin"), port)?;
             if !dry_run(invocation) {
-                return Err(ErrorRecord::not_implemented(
-                    "authenticated mobile app transport and foreground listener ownership",
-                ));
+                request(
+                    service,
+                    Request::MobileCredential {
+                        authorization: Authorization::for_caller(caller, true, None)
+                            .map_err(storage_error)?
+                            .at_policy(framework::policy(service).await?),
+                    },
+                )
+                .await?;
             }
             plan
         }
@@ -319,7 +323,7 @@ pub(crate) async fn live_tour(
     let result = async {
         for (label, command, arguments) in operations {
             if *cancelled.borrow_and_update() {
-                return Err(error("interrupted", "tour interrupted"));
+                return Err(error("busy", "tour interrupted"));
             }
             let started = Instant::now();
             let operation = Invocation { command, arguments: arguments.as_object().cloned().unwrap_or_default(), options: Default::default() };
@@ -331,7 +335,7 @@ pub(crate) async fn live_tour(
                         return Ok::<_, ErrorRecord>(data);
                     }
                     if *cancelled.borrow_and_update() {
-                        return Err(error("interrupted", "tour interrupted"));
+                        return Err(error("busy", "tour interrupted"));
                     }
                     if tokio::time::Instant::now() >= deadline {
                         return Err(error("timeout", "tour unit did not become ready"));
@@ -346,7 +350,7 @@ pub(crate) async fn live_tour(
             steps.push(step.clone());
             if json_mode {
                 let progress = json!({"schema":"airship/v1","command":"tour","host":host,"event":{"ts":now(),"type":"step","step":step}});
-                writeln!(std::io::stdout().lock(), "{progress}").map_err(|_|error("interrupted", "tour output closed"))?;
+                writeln!(std::io::stdout().lock(), "{progress}").map_err(|_|error("busy", "tour output closed"))?;
             }
             response?;
         }
@@ -354,7 +358,7 @@ pub(crate) async fn live_tour(
     }.await;
     let mut failure = result.err();
     if failure.is_none() && *cancelled.borrow() {
-        failure = Some(error("interrupted", "tour interrupted"));
+        failure = Some(error("busy", "tour interrupted"));
     }
     if owned && flag(invocation, "keep") && failure.is_none() {
         kept.push(format!("{host}:{name}"));

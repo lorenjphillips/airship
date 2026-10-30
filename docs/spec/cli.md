@@ -597,7 +597,7 @@ plan without creating a credential or opening a socket.
   0600. Existing unsafe or invalid files exit 6 `mobile_token_invalid`. No token is printed.
 - A startup event contains only the loopback address, HTTPS origin and token file path. Ctrl-C
   or SIGTERM stops the bridge, with exit 130; no service is installed or restarted.
-- Only status, decisions, peek, queued send and single text answer routes are exposed. CLI
+- Only status (including its optional NDJSON stream), decisions, peek, queued send and single text answer routes are exposed. CLI
   policies remain authoritative. HTTP responses use `airship/v1` envelopes. Authentication
   failures use `mobile_unauthorized`; forbidden browser/Host requests use `mobile_request_refused`.
   A lost, timed-out, oversized or malformed CLI result uses exit kind `unreachable`, code

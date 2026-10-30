@@ -1008,8 +1008,11 @@ pub fn validate_invocation(
                 _ => return Err(ErrorRecord::usage("expected string argument")),
             };
             for value in values {
-                tokens.extend(arg.flags.first().map(|flag| (*flag).to_owned()));
-                tokens.push(value);
+                if let Some(flag) = arg.flags.first() {
+                    tokens.push(format!("{flag}={value}"));
+                } else {
+                    tokens.push(value);
+                }
             }
         }
     }

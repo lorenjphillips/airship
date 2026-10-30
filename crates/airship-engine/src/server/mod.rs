@@ -22,6 +22,9 @@ pub use hosting::{
 pub use rehost::{ManagedHosting, reconcile};
 
 pub enum Request {
+    MobileCredential {
+        authorization: Authorization,
+    },
     Hosting,
     HostingTransition {
         revision: u64,
@@ -43,7 +46,7 @@ pub enum Request {
 impl Request {
     pub(crate) fn bytes(&self) -> storage::Result<usize> {
         Ok(match self {
-            Self::Hosting | Self::HostingTransition { .. } => 0,
+            Self::Hosting | Self::HostingTransition { .. } | Self::MobileCredential { .. } => 0,
             Self::Rehost { plan, .. } => serde_json::to_vec(plan)?.len(),
             Self::Skill { content, root, .. } => content.len() + root.as_os_str().len(),
         })
@@ -65,9 +68,9 @@ pub(crate) fn apply(
                 connection, paths, owner, *revision, *change, now,
             )?));
         }
-        Request::Rehost { authorization, .. } | Request::Skill { authorization, .. } => {
-            authorization
-        }
+        Request::Rehost { authorization, .. }
+        | Request::Skill { authorization, .. }
+        | Request::MobileCredential { authorization } => authorization,
     };
     if !matches!(
         authorization.inspect,
@@ -84,6 +87,7 @@ pub(crate) fn apply(
         return Err(storage::Error::RevisionChanged);
     }
     let result = match request {
+        Request::MobileCredential { .. } => return mobile::issue_token(paths, owner),
         Request::Hosting => Ok(hosting(connection)?),
         Request::HostingTransition { revision, change } => {
             hosting::transition(connection, paths, owner, revision, change, now)

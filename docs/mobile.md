@@ -49,6 +49,7 @@ mobile connection URL. Forwarded identity headers grant no authority.
 | Request | Existing CLI operation |
 |---|---|
 | `GET /v1/status` | `status --host all --json` |
+| `GET /v1/status/stream` | Repeated authenticated `status --host all --json` reads |
 | `GET /v1/decisions` | `decisions ls --host all --json` |
 | `GET /v1/peek?target=box-a%3Aplanner` | `peek box-a:planner --lines 100 --json` |
 | `POST /v1/send`, JSON `{"target":"box-a:planner","text":"..."}` | `send box-a:planner --queue --text=... --json` |
@@ -65,21 +66,24 @@ Responses are the existing `airship/v1` envelopes, including errors and partial 
 are in [the protocol](protocol.md). Completed CLI operations return HTTP 200 even when their
 envelope has `ok:false`. Bridge failures return an envelope with HTTP 400/401/403/404/405,
 411/413/415/431 or 502. Error text never reflects request headers, bodies or credentials.
-Responses disable caching and close the connection. There is no streaming or background push;
-poll only while the client is in the foreground.
+Responses disable caching and close the connection. The optional status stream returns
+`application/x-ndjson`, one complete existing status envelope per line, at most once per second.
+It performs only reads, revalidates the credential before every frame and closes on revocation,
+shutdown, disconnect or a stalled client. Clients connect only while in the foreground. No write
+is queued for reconnect.
 
 Limits: 8 KiB headers, 64 header fields, 2 KiB request target, 32 KiB body, 16 KiB UTF-8 text,
-2 MiB CLI output, 5 seconds to receive the entire request, 45 seconds per CLI child, four
+2 MiB response output, 5 seconds to receive the entire request, 45 seconds per operation, four
 concurrent requests and four queued connections. Transfer-Encoding, Content-Encoding,
 Expect, folded headers and duplicate headers are rejected. Excess concurrent connections
 close without executing a command. An untrusted local process can consume these slots; this
 is an operator tool on a trusted controller, not an Internet-facing HTTP server.
 
-The bridge executes a request at most once and never retries. A timeout, disconnect, invalid
+The foreground bridge uses private service IPC with its actual verified operator process. It executes a request at most once and never retries. A timeout, disconnect, invalid
 response or `mobile_outcome_unknown` can occur after a send or answer was applied. Keep that
 outcome visible, inspect status/decisions, and require a new deliberate operator action before
 sending again. Neither bridge nor client may queue a write for replay on reconnect. There is
-no arbitrary command endpoint, terminal emulation, subscription or host administration.
+no arbitrary command endpoint, terminal emulation, write subscription or host administration.
 
 Current answer delivery may succeed with `delivery:"unconfirmed"` and decision status
 `delivery_unknown`. The companion keeps the card and draft, disables repeat submission,

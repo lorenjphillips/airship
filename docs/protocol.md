@@ -633,7 +633,7 @@ The operator explicitly starts `mobile serve --operator --https-origin URL [--po
 controller. It binds only to `127.0.0.1` (default port 8765), behind an operator-configured
 trusted HTTPS reverse proxy, and never installs a service. The native client requires HTTPS,
 rejects redirects, saves URL/token in Keychain and supports explicit disconnect. Foreground
-polling only; no subscriptions, terminal or host administration.
+reads and an optional status-only NDJSON stream; no terminal or host administration.
 
 Every request requires `Authorization: Bearer <token>`. The token is generated in
 `$AIRSHIP_HOME/mobile.token`, mode 0600, and never printed or logged. The configured HTTPS
@@ -644,10 +644,16 @@ limits](mobile.md). Request schemas: `airship schema mobile`.
 | HTTP request | CLI contract |
 |---|---|
 | `GET /v1/status` | `status --host all` |
+| `GET /v1/status/stream` | Full `status --host all` envelopes as NDJSON, at most once per second |
 | `GET /v1/decisions` | `decisions ls --host all` |
 | `GET /v1/peek?target=host%3Aunit` | `peek host:unit --lines 100` |
 | `POST /v1/send` with `{"target":"host:unit","text":"..."}` | `send host:unit --queue --text=...` |
 | `POST /v1/answer` with `{"host":"host-id","id":"decision-id","text":"..."}` | `answer decision-id --host host-id --operator --text=...` |
+
+The stream carries only complete status envelopes, validates the current token before each
+frame and closes on credential removal/replacement, shutdown or stalled output. It never
+replays mutations. Each read uses the foreground bridge's freshly authenticated private IPC
+connection; the token never constructs a local operator identity.
 
 Responses reuse the `airship/v1` envelope and existing status, decision, peek, send and answer
 data shapes without remapping. A completed CLI operation uses HTTP 200, including `ok:false`

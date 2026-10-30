@@ -1,0 +1,290 @@
+mod http;
+
+use crate::{
+    client,
+    service::{error, now},
+};
+use airship_engine::server::mobile::read_token;
+use airship_protocol::{
+    ipc::Invocation,
+    public::{Envelope, ErrorRecord},
+};
+use serde_json::{Value, json};
+use std::{
+    io::{self, Write},
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+use tokio::{
+    io::AsyncWriteExt,
+    net::{TcpListener, TcpStream},
+    sync::{Semaphore, watch},
+    task::JoinSet,
+};
+
+struct Context {
+    home: PathBuf,
+    host: String,
+    origin: String,
+    port: u16,
+    uid: u32,
+    active: Arc<Semaphore>,
+}
+fn unknown() -> ErrorRecord {
+    let mut failure = error(
+        "mobile_outcome_unknown",
+        "mobile operation outcome is unknown; inspect current state before a new action",
+    );
+    failure.details = json!({"outcome":"unknown","retry":false});
+    failure
+}
+async fn operation(context: &Context, invocation: Invocation) -> Envelope {
+    let command = invocation.command.wire();
+    match tokio::time::timeout(
+        Duration::from_secs(45),
+        client::request_envelope(&context.home, invocation),
+    )
+    .await
+    {
+        Ok(Ok(envelope)) if envelope.schema == "airship/v1" && envelope.command == command => {
+            envelope
+        }
+        _ => Envelope::failure(command, &context.host, unknown()),
+    }
+}
+async fn response(stream: &mut TcpStream, status: u16, envelope: &Envelope) -> io::Result<()> {
+    let bytes = serde_json::to_vec(envelope).map_err(io::Error::other)?;
+    let head = format!(
+        "HTTP/1.1 {status} {}\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\nContent-Length: {}\r\n\r\n",
+        if status == 200 {
+            "OK"
+        } else {
+            "Request Failed"
+        },
+        bytes.len()
+    );
+    tokio::time::timeout(Duration::from_secs(5), async {
+        stream.write_all(head.as_bytes()).await?;
+        stream.write_all(&bytes).await?;
+        stream.shutdown().await
+    })
+    .await
+    .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "mobile response stalled"))?
+}
+async fn current_token(context: &Context) -> Result<String, ErrorRecord> {
+    let home = context.home.clone();
+    let uid = context.uid;
+    tokio::task::spawn_blocking(move || read_token(&home, uid))
+        .await
+        .map_err(|_| error("mobile_token_invalid", "mobile credential unavailable"))?
+}
+async fn authenticated(context: &Context, token: &str) -> bool {
+    current_token(context)
+        .await
+        .is_ok_and(|current| current == token)
+}
+
+async fn connection(
+    mut stream: TcpStream,
+    context: Arc<Context>,
+    mut shutdown: watch::Receiver<bool>,
+) -> io::Result<()> {
+    let _active = match tokio::time::timeout(
+        Duration::from_secs(5),
+        context.active.clone().acquire_owned(),
+    )
+    .await
+    {
+        Ok(Ok(permit)) => permit,
+        _ => return Ok(()),
+    };
+    if *shutdown.borrow() {
+        return Ok(());
+    }
+    let token = match current_token(&context).await {
+        Ok(token) => token,
+        Err(failure) => {
+            return response(
+                &mut stream,
+                403,
+                &Envelope::failure("mobile serve", &context.host, failure),
+            )
+            .await;
+        }
+    };
+    let request = match tokio::time::timeout(
+        Duration::from_secs(5),
+        http::receive(&mut stream, &context.origin, context.port, &token),
+    )
+    .await
+    {
+        Ok(Ok(request)) => request,
+        result => {
+            let failure = match result {
+                Ok(Err(failure)) => failure,
+                _ => http::Failure::refused(400),
+            };
+            return response(
+                &mut stream,
+                failure.status,
+                &Envelope::failure(
+                    "mobile serve",
+                    &context.host,
+                    error(failure.code, "mobile request refused"),
+                ),
+            )
+            .await;
+        }
+    };
+    let route = match http::route(&request) {
+        Ok(route) => route,
+        Err(failure) => {
+            return response(
+                &mut stream,
+                failure.status,
+                &Envelope::failure(
+                    "mobile serve",
+                    &context.host,
+                    error(failure.code, "mobile route refused"),
+                ),
+            )
+            .await;
+        }
+    };
+    if !authenticated(&context, &token).await || *shutdown.borrow() {
+        return response(
+            &mut stream,
+            401,
+            &Envelope::failure(
+                "mobile serve",
+                &context.host,
+                error("mobile_unauthorized", "mobile credential revoked"),
+            ),
+        )
+        .await;
+    }
+    if route.stream {
+        stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nCache-Control: no-store\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\n\r\n").await?;
+        loop {
+            if !authenticated(&context, &token).await || *shutdown.borrow() {
+                break;
+            }
+            let envelope = tokio::select! {
+                result=operation(&context,route.invocation.clone())=>result,
+                _=shutdown.changed()=>break,
+            };
+            let mut bytes = serde_json::to_vec(&envelope).map_err(io::Error::other)?;
+            if bytes.len() > 2 * 1024 * 1024 {
+                break;
+            }
+            bytes.push(b'\n');
+            if !authenticated(&context, &token).await {
+                break;
+            }
+            tokio::time::timeout(Duration::from_secs(5), stream.write_all(&bytes))
+                .await
+                .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "mobile stream stalled"))??;
+            tokio::select! {_=tokio::time::sleep(Duration::from_secs(1))=>{},_=shutdown.changed()=>break}
+        }
+        return stream.shutdown().await;
+    }
+    let mut envelope = operation(&context, route.invocation).await;
+    let mut status = if envelope.error.as_ref().is_some_and(|failure| {
+        [
+            "mobile_outcome_unknown",
+            "operation_outcome_unknown",
+            "service_unavailable",
+        ]
+        .contains(&failure.code.as_str())
+    }) {
+        502
+    } else {
+        200
+    };
+    if serde_json::to_vec(&envelope).map_or(true, |bytes| bytes.len() > 2 * 1024 * 1024)
+        || status == 502
+    {
+        envelope = Envelope::failure(&envelope.command, &context.host, unknown());
+        status = 502;
+    }
+    response(&mut stream, status, &envelope).await
+}
+
+pub async fn serve(home: &Path, host: &str, plan: Value) -> Result<Value, ErrorRecord> {
+    let port = plan["port"]
+        .as_u64()
+        .and_then(|port| u16::try_from(port).ok())
+        .filter(|port| *port > 0)
+        .ok_or_else(|| error("invalid_value", "mobile port is invalid"))?;
+    let origin =
+        airship_engine::server::mobile::origin(plan["https_origin"].as_str().unwrap_or_default())?;
+    if plan["bind"] != "127.0.0.1" {
+        return Err(error(
+            "mobile_request_refused",
+            "mobile listener requires IPv4 loopback",
+        ));
+    }
+    let uid = nix::unistd::geteuid().as_raw();
+    let token_home = home.to_owned();
+    tokio::task::spawn_blocking(move || read_token(&token_home, uid))
+        .await
+        .map_err(|_| error("mobile_token_invalid", "mobile credential unavailable"))??;
+    let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
+        .map_err(|_| error("internal", "cannot register mobile shutdown"))?;
+    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        .map_err(|_| error("internal", "cannot register mobile shutdown"))?;
+    let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port))
+        .await
+        .map_err(|_| error("unreachable", "mobile loopback listener could not bind"))?;
+    let context = Arc::new(Context {
+        home: home.to_owned(),
+        host: host.into(),
+        origin: origin.clone(),
+        port,
+        uid,
+        active: Arc::new(Semaphore::new(4)),
+    });
+    let event = json!({"schema":"airship/v1","command":"mobile serve","host":host,"event":{"ts":now(),"type":"listening","bind":"127.0.0.1","port":port,"https_origin":origin,"token_file":home.join("mobile.token")}});
+    let json_mode = std::env::var("AIRSHIP_JSON").as_deref() == Ok("1")
+        || std::env::args().any(|arg| arg == "--json");
+    if json_mode {
+        writeln!(io::stdout().lock(), "{event}")
+            .map_err(|_| error("unreachable", "mobile output closed"))?;
+    }
+    let slots = Arc::new(Semaphore::new(8));
+    let (stop, shutdown) = watch::channel(false);
+    let mut tasks = JoinSet::new();
+    let failure = loop {
+        tokio::select! {
+            _=interrupt.recv()=>break None,
+            _=terminate.recv()=>break None,
+            Some(_)=tasks.join_next(), if !tasks.is_empty()=>{},
+            result=listener.accept()=>{
+                let (stream,peer)=match result {Ok(pair)=>pair,Err(_)=>break Some(error("unreachable","mobile listener failed"))};
+                if !peer.ip().is_loopback() {continue;}
+                let Ok(slot)=slots.clone().try_acquire_owned() else {continue;};
+                let context=context.clone();
+                let shutdown=shutdown.clone();
+                tasks.spawn(async move {let _slot=slot;let _=connection(stream,context,shutdown).await;});
+            }
+        }
+    };
+    drop(listener);
+    stop.send_replace(true);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !tasks.is_empty() {
+        if tokio::time::timeout_at(deadline, tasks.join_next())
+            .await
+            .is_err()
+        {
+            tasks.abort_all();
+            break;
+        }
+    }
+    while tasks.join_next().await.is_some() {}
+    match failure {
+        Some(failure) => Err(failure),
+        None => Ok(json!({"stopped_by":"signal"})),
+    }
+}

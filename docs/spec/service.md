@@ -135,6 +135,14 @@ synchronous callbacks remain reentrant and a hung hook cannot stall delivery or 
 Runner exec/finish/provider-step authority survives only checked unit launch/step transitions;
 a move preserves the native step/session and rebinds authority to the destination launch.
 
+The optional mobile transport keeps listener ownership in the admitted foreground CLI. The
+service writer creates its credential only after verified local operator/controller admission.
+Each HTTP operation uses the bridge process's freshly authenticated ordinary private IPC;
+bearer credentials never construct a local caller. Token removal or replacement revokes old
+connections. The status-only NDJSON stream rechecks the credential before each full status
+envelope, emits at most once per second and has no write replay or reconnect queue. Shutdown
+closes admission, stops status streams and drains bounded requests before foreground exit.
+
 ## 4. SSH delegation and bridge admission
 
 Use existing SSH aliases/options/ControlMaster and binary path routing. SSH authenticates host/account transport; it does not authenticate that forwarded JSON originated at a service. Add an end-to-end mutually authenticated TLS 1.3 stream inside SSH stdio between origin and destination services. No TCP listener. Destination `_service-bridge` simply relays bounded opaque bytes to `run/bridge.sock`. That socket accepts TLS only and has no ordinary-command fallback. A raw bridge invocation has no service authority until mutual authentication succeeds. CLI never owns the service TLS key or signs caller statements. The service's SSH command independently shell-quotes the pinned peer home as AIRSHIP_HOME and the peer binary path so a custom home cannot fall back to a different account-default socket.

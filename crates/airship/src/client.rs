@@ -103,7 +103,7 @@ pub async fn request(home: &Path, invocation: Invocation) -> Result<Value, Error
     }
 }
 
-async fn request_envelope(
+pub(crate) async fn request_envelope(
     home: &Path,
     mut invocation: Invocation,
 ) -> Result<airship_protocol::public::Envelope, ErrorRecord> {
@@ -460,6 +460,24 @@ pub fn execute(
     invocation: Invocation,
 ) -> airship_protocol::public::Envelope {
     let command = invocation.command;
+    if command == CommandId::MobileServe
+        && invocation.options.get("dry_run") != Some(&Value::Bool(true))
+    {
+        let result = runtime().and_then(|runtime| {
+            runtime.block_on(async {
+                let plan = request(home, invocation).await?;
+                crate::mobile::serve(home, &config.host, plan).await
+            })
+        });
+        return match result {
+            Ok(data) => {
+                airship_protocol::public::Envelope::success(command.wire(), &config.host, data)
+            }
+            Err(failure) => {
+                airship_protocol::public::Envelope::failure(command.wire(), &config.host, failure)
+            }
+        };
+    }
     if command == CommandId::Tour && invocation.options.get("dry_run") != Some(&Value::Bool(true)) {
         let result = runtime().and_then(|runtime| {
             runtime.block_on(async {

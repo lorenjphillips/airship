@@ -72,6 +72,8 @@ fn main() -> std::process::ExitCode {
             0
         } else if result.is_err() {
             1
+        } else if outcome.command == "mobile serve" && outcome.data["stopped_by"] == "signal" {
+            130
         } else {
             outcome.exit_code()
         },

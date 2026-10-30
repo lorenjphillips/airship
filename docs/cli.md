@@ -693,7 +693,7 @@ airship mobile serve --https-origin URL [--port N] [--operator]
 
 Effects: write. Agent safe: no. Scope: local.
 
-Exits: 0, 1, 2, 6, 7.
+Exits: 0, 1, 2, 6, 7, 130.
 
 `--host`: unsupported. `--dry-run`: accepted.
 

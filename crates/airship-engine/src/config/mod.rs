@@ -35,7 +35,7 @@ fn invalid(message: String, path: &Path, key: Option<&str>, code: &str) -> Error
     error
 }
 
-pub(crate) fn valid_id(value: &str) -> bool {
+pub fn valid_id(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 32
         && (value.as_bytes()[0].is_ascii_lowercase() || value.as_bytes()[0].is_ascii_digit())

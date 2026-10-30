@@ -2795,7 +2795,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         agent_safe: false,
         envelope: true,
         output_schema: Some("mobile"),
-        exits: &[0, 6, 7],
+        exits: &[0, 6, 7, 130],
         internal: false,
         group: "setup",
         operator_only: true,
