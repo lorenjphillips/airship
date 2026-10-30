@@ -85,7 +85,12 @@ def _remedy(ctx, role, why=""):
 
 
 def _capacity_error(ctx, host, role, cap, why):
-    return errors.no_capacity(f"{host}: {why}", hint=_remedy(ctx, role, why),
+    message, hint = f"{host}: {why}", _remedy(ctx, role, why)
+    if why == "no free slots":
+        message = f"{host}: all {cap.slots} slots are in use"
+        hint = (f"each running session takes a slot, idle or not: raise the limit with "
+                f"`airship host set {host} --slots {max(cap.slots * 2, cap.slots + 4)}`, stop an idle unit, or try --host auto")
+    return errors.no_capacity(message, hint=hint,
                               details={"host": host, "hosts": {host: why},
                                        "capacity": {host: cap.to_json()}})
 

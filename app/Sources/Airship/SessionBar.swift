@@ -69,9 +69,14 @@ struct SessionBar: View {
                     ErrorBlock(message: failure.error?.message ?? "Could not start", hint: failureHint(failure),
                                command: "airship " + Shell.join(CLIArgs.full(session.command, host: nil)))
                     HStack(spacing: Space.x8) {
+                        if failure.code == "no_capacity" {
+                            AButton("Raise Limit…", kind: .secondary, size: .sm, help: "Open Settings › Hosts to change how many sessions this host runs at once") {
+                                store.settingsTab = "Hosts"; store.settingsOpen = true
+                            }
+                        }
                         if !session.submitted {
                             AButton("Retry", kind: .secondary, size: .sm, help: "Retry this session") { store.retrySession(session) }
-                            if let host = store.hosts.first(where: { $0 != session.state.host && store.frames[$0]?.reachable != false }) {
+                            if let host = store.hosts.first(where: { canTake($0) }) {
                                 AButton("Try " + store.label(host), kind: .quiet, size: .sm, help: "Retry on another host") { store.retrySession(session, host: host) }
                             }
                             if let rt = ["claude", "codex"].first(where: { $0 != session.state.runtime }) {
@@ -239,11 +244,20 @@ struct SessionBar: View {
             refocus()
         }
     }
+    /// Another reachable host that accepts this kind of session and reports a free slot.
+    private func canTake(_ host: String) -> Bool {
+        guard host != session.state.host, let frame = store.frames[host], frame.reachable != false else { return false }
+        if let accepts = store.inventory.first(where: { $0.id == host })?.accepts ?? frame.capacity?.accepts,
+           !accepts.contains(session.state.kind) { return false }
+        guard let cap = frame.capacity, let slots = cap.slots else { return true }
+        return (cap.used ?? 0) + (cap.reserved ?? 0) < slots
+    }
+
     private func failureHint(_ failure: Envelope) -> String? {
         if let hint = failure.error?.hint { return hint }
         switch failure.code {
         case "runtime_not_installed", "runtime_logged_out": return "Choose an installed, signed-in runtime or try another host."
-        case "no_capacity": return "Try another host, or stop an idle session to free a slot."
+        case "no_capacity": return "Raise this host's limit in Settings › Hosts, stop an idle session, or try another host."
         case "unreachable", "timeout": return "Check the host connection, then retry or choose another host."
         default: return failure.error?.details?.display
         }

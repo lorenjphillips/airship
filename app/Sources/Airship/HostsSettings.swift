@@ -35,6 +35,7 @@ struct HostsSettings: View {
                 ForEach(hosts, id: \.id) { host in
                     VStack(alignment: .leading, spacing: Space.x8) {
                         Text(store.label(host.id ?? "local")).textStyle(.heading)
+                        HostSlotsRow(host: host)
                         HostRuntimeSignIns(host: host.id ?? "local")
                     }
                 }
@@ -105,6 +106,44 @@ private struct HostTableRow: View {
             AMenuItem("Remove…", destructive: true, disabledReason: host.isLocal ? "This Mac cannot be removed" : nil, separatorBefore: true, action: onRemove),
         ]
     }
+}
+
+/// Sessions at once: the host's slot limit (`host set --slots`). Each live session takes a slot, idle or not.
+struct HostSlotsRow: View {
+    static let range: ClosedRange<Double> = 1...64
+    @Environment(AirshipStore.self) var store
+    let host: InventoryHost
+    @State private var value: Double = 0
+    @State private var failure: Envelope?
+    var body: some View {
+        let id = host.id ?? ""
+        let used = store.frames[id]?.capacity?.used
+        VStack(alignment: .leading, spacing: Space.x6) {
+            ASettingsRow("Sessions at once", info: "Every running orchestrator, agent and lane takes one slot, even while idle. New sessions fail when all slots are in use.") {
+                HStack(spacing: Space.x8) {
+                    AStepper(value: $value, range: Self.range)
+                    if let used { Text("\(used) in use").textStyle(.caption).foregroundStyle(P.text3) }
+                }
+            }
+            if let failure {
+                ErrorBlock(message: failure.error?.message ?? "Could not change the limit", hint: failure.error?.hint,
+                           command: "airship " + Shell.join(CLIArgs.full(command(Int(value)), host: nil)))
+            }
+        }
+        .onAppear { value = Double(configured ?? 2) }
+        .onChange(of: configured) { _, slots in if let slots { value = Double(slots) } }
+        .task(id: value) {
+            let next = Int(value)
+            guard next > 0, next != configured, !store.mock else { return }
+            // Coalesce quick − / + presses into one config push.
+            do { try await Task.sleep(for: .milliseconds(600)) } catch { return }
+            let e = await store.cli.run(command(next))
+            failure = e.succeeded ? nil : e
+            if e.succeeded { await store.reloadInventory(); store.refresh() }
+        }
+    }
+    private var configured: Int? { host.slots ?? store.frames[host.id ?? ""]?.capacity?.slots }
+    private func command(_ slots: Int) -> [String] { ["host", "set", host.id ?? "", "--slots", String(slots)] }
 }
 
 /// Remove host (`narrow`, §6.8): "Stops showing box-a · units keep running", Cancel · `destructiveFilled` "Remove" ⌘⏎.

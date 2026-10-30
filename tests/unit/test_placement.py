@@ -26,6 +26,12 @@ class TestPlacement(UnitFixture):
         cap.disk_free_gb = 0
         self.assertIn('disk', placement.fits(cap, 'agent', None))
 
+    def test_capacity_error_names_limit_and_remedy(self):
+        e = placement._capacity_error(self.ctx, 'box-a', 'agent', self.cap(slots=4, used=4), 'no free slots')
+        self.assertEqual((e.kind, e.message), ('no_capacity', 'box-a: all 4 slots are in use'))
+        self.assertIn('airship host set box-a --slots 8', e.hint)
+        self.assertEqual(e.details['host'], 'box-a')
+
     def test_capacity_counts_all_roles_dead_and_reservations(self):
         first = self.launch('first', role='orchestrator', weight='heavy')
         second = self.launch('second', role='lane')

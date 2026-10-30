@@ -416,7 +416,7 @@ An empty first transcript page retains the fresh composer. After first Send, an 
 
 New's menu and kind chip offer Orchestrator, Agent and Lane. Every kind, including Lane, opens the same composer and chips; first Send creates a plain idle session of that kind. Lane also retains inline framework role/reference validation and the separate explicit Start lane action, which dispatches `lane ROLE [REF] --host H` using framework workspace policy. Nothing launches on New or chip edits. Frameworks with no lane roles explain this inline. Explorer's New Agent Here opens a prefilled local agent draft.
 
-Failures keep the CLI message, hint and copyable attempted command inline. Retry and alternate host/runtime choices preserve the text. Progress and failures remain bounded within the detail viewport. Attachments are available after creation.
+Failures keep the CLI message, hint and copyable attempted command inline. Retry and alternate host/runtime choices preserve the text. A `no_capacity` failure also offers Raise Limit…, which opens Settings → Hosts; the alternate-host choice only names a host that accepts the session kind and reports a free slot. Progress and failures remain bounded within the detail viewport. Attachments are available after creation.
 
 ---
 
@@ -530,7 +530,7 @@ Stop and Close share `UnitActions` across buttons, menus, palette and keyboard. 
 | Pane | Contents |
 |---|---|
 | General | CLI path and version; "Open at login" (off by default); "Hold ⌘Q to quit" (on by default); "Host the tmux server from Airship.app" (§11.2); notification permission state, with "Open System Settings" |
-| Hosts | Table: id, label, ssh, reachability, permission badge, version. Add… (§5.3), Remove…, Permissions… (§7), Update (`host deploy <id> --json`), Doctor (CheckList) |
+| Hosts | Table: id, label, ssh, reachability, permission badge, version. Add… (§5.3), Remove…, Permissions… (§7), Update (`host deploy <id> --json`), Doctor (CheckList). Per host, Sessions at once steps the slot limit (`host set <id> --slots N`, 1–64) with the live in-use count; failures stay inline with a copyable command |
 | Defaults | Runtime, model and effort; one Overrides & framework disclosure contains role/host/context overrides and framework configuration (§8.1). |
 | Providers | Native form: host, endpoint name/id/URL, SecureField key, wire API, manual models; test, fetch, pick and remove through CLI JSON. |
 | About | App version, CLI version, `THIRD_PARTY_NOTICES` and `Terminal-Licenses.txt` |

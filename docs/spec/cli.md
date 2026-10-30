@@ -135,7 +135,7 @@ A controller that receives a remote envelope with a different `schema` major exi
 | 0 | — | ok | — |
 | 1 | `internal` | Bug or unexpected environment failure. Details carry the log path. | no; report |
 | 2 | `usage` | Bad flags or values, missing confirmation phrase, invalid effort or ctx limit, field too long, no TTY for `attach`. | fix the call |
-| 3 | `no_capacity` | No host can take the unit now. `details.hosts` gives a reason per host. Nothing was changed. | later, or another host |
+| 3 | `no_capacity` | No host can take the unit now. `details.hosts` gives a reason per host; a single-host refusal gives `details.host`, `reason`, `slots` and `used`, and its hint names the `host set --slots` remedy. Nothing was changed. | later, another host, or raise the limit |
 | 4 | `not_found` | Unit, host, pane, decision, move or history id does not exist. | no |
 | 5 | `not_ready` | Busy, dialog open, draft in input, not running, submit not confirmed, unit leased by a move, decision moving, wait timeout, move cancelled. An unconfirmed dialog may have received its one Enter; inspect before acting again. | yes, except uncertain delivery: inspect Terminal |
 | 6 | `refused` | Policy said no: operator-only, lane asking, ask cap, answer forgery, unmanaged pane, permission exceeds host, role needs Full Access, role not accepted by host, move preflight fail, version skew. | only after the remedy |

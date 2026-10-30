@@ -383,7 +383,8 @@ import AppKit
                 if let draft = s.pendingSession {
                     draft.text = "Review the project and suggest the next change."
                     draft.command = draft.state.argv()
-                    draft.failure = .local("no_capacity", "No capacity on this host", hint: "All slots are in use. Try another host or stop an idle session.")
+                    draft.failure = .local("no_capacity", "\(draft.state.host): all 4 slots are in use",
+                                           hint: "each running session takes a slot, idle or not: raise the limit with `airship host set \(draft.state.host) --slots 8`, stop an idle unit, or try --host auto")
                 }
             }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "session-draft-starting", kind: .window, note: "First message retained during start", prepare: { s in
