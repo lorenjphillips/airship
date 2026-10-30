@@ -547,41 +547,50 @@ impl Bench {
     fn subscribe_snapshot(&self, host: usize) -> io::Result<(UnixStream, Value)> {
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
-            let mut stream = UnixStream::connect(self.hosts[host].home.join("run/service.sock"))?;
-            stream.set_read_timeout(Some(Duration::from_secs(30)))?;
-            stream.set_write_timeout(Some(Duration::from_secs(2)))?;
-            send(
-                &mut stream,
-                Message::Hello {
-                    supported_minor: vec![0],
-                    host_id: "bench-client".into(),
-                    generation: String::new(),
-                    capabilities: vec![],
-                    limits: json!({}),
-                },
-            )?;
-            require(
-                matches!(receive(&mut stream)?, Message::Hello { .. }),
-                "subscriber handshake missing",
-            )?;
-            send(
-                &mut stream,
-                Message::Subscribe {
-                    id: "bench".into(),
-                    view: json!({"command":"status"}),
-                    cursor: None,
-                },
-            )?;
-            let mut snapshot = Value::Null;
-            loop {
-                match receive(&mut stream)? {
-                    Message::SnapshotChunk { data, .. } => snapshot = data,
-                    Message::CaughtUp { .. } | Message::SnapshotEnd { .. } => {
-                        return Ok((stream, snapshot));
+            let attempt = (|| -> io::Result<Option<(UnixStream, Value)>> {
+                let mut stream =
+                    UnixStream::connect(self.hosts[host].home.join("run/service.sock"))?;
+                stream.set_read_timeout(Some(Duration::from_secs(30)))?;
+                stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+                send(
+                    &mut stream,
+                    Message::Hello {
+                        supported_minor: vec![0],
+                        host_id: "bench-client".into(),
+                        generation: String::new(),
+                        capabilities: vec![],
+                        limits: json!({}),
+                    },
+                )?;
+                require(
+                    matches!(receive(&mut stream)?, Message::Hello { .. }),
+                    "subscriber handshake missing",
+                )?;
+                send(
+                    &mut stream,
+                    Message::Subscribe {
+                        id: "bench".into(),
+                        view: json!({"command":"status"}),
+                        cursor: None,
+                    },
+                )?;
+                let mut snapshot = Value::Null;
+                loop {
+                    match receive(&mut stream)? {
+                        Message::SnapshotChunk { data, .. } => snapshot = data,
+                        Message::CaughtUp { .. } | Message::SnapshotEnd { .. } => {
+                            return Ok(Some((stream, snapshot)));
+                        }
+                        Message::ResyncRequired { .. } => return Ok(None),
+                        _ => {}
                     }
-                    Message::ResyncRequired { .. } => break,
-                    _ => {}
                 }
+            })();
+            match attempt {
+                Ok(Some(snapshot)) => return Ok(snapshot),
+                Ok(None) => {}
+                Err(error) if closed_stream(&error) => {}
+                Err(error) => return Err(error),
             }
             self.subscription_retries
                 .set(self.subscription_retries.get() + 1);
@@ -592,6 +601,19 @@ impl Bench {
             thread::sleep(Duration::from_millis(2));
         }
     }
+    fn publication(&self, stream: &mut UnixStream, reconnects: &mut usize) -> io::Result<Value> {
+        match receive(stream) {
+            Ok(Message::Event { data, .. }) => return Ok(data),
+            Ok(Message::ResyncRequired { .. }) => {}
+            Ok(_) => return Ok(Value::Null),
+            Err(error) if closed_stream(&error) => {}
+            Err(error) => return Err(error),
+        }
+        let (replacement, data) = self.subscribe_snapshot(0)?;
+        *stream = replacement;
+        *reconnects += 1;
+        Ok(data)
+    }
 }
 
 impl Drop for Bench {
@@ -601,6 +623,16 @@ impl Drop for Bench {
             host.server.take();
         }
     }
+}
+
+fn closed_stream(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::BrokenPipe
+            | io::ErrorKind::UnexpectedEof
+            | io::ErrorKind::ConnectionReset
+            | io::ErrorKind::ConnectionAborted
+    )
 }
 
 fn keepalive(stream: &mut UnixStream) -> io::Result<()> {
@@ -764,9 +796,6 @@ pub(super) fn worker(args: &[String]) -> io::Result<()> {
             home.join("config.json"),
             json!({"self":host,"framework":"none","hosts":hosts,"tmux":{"watch":[]}}).to_string(),
         )?;
-        if case == "remote" && index == 1 {
-            fs::create_dir_all(home.join("units/bench-000/runtime"))?;
-        }
         let socket = home.join("run/tmux.sock");
         bench.hosts.push(Host {
             home,
@@ -795,6 +824,9 @@ pub(super) fn worker(args: &[String]) -> io::Result<()> {
     }
     for index in 0..bench.hosts.len() {
         bench.start_host(index)?;
+    }
+    if case == "remote" {
+        fs::create_dir_all(bench.hosts[1].home.join("units/bench-000/runtime"))?;
     }
     let service_pid = bench.hosts[0]
         .service
@@ -875,7 +907,10 @@ fn observation(bench: &mut Bench, samples: usize, warmup: usize) -> io::Result<V
     let mut heartbeat = Instant::now();
     for index in 0..(3 + warmup + samples) {
         if heartbeat.elapsed() > Duration::from_secs(10) {
-            keepalive(&mut stream)?;
+            if keepalive(&mut stream).is_err() {
+                stream = bench.subscribe(0)?;
+                reconnects += 1;
+            }
             heartbeat = Instant::now();
         }
         let text = format!("Synthetic observation {index}");
@@ -885,20 +920,10 @@ fn observation(bench: &mut Bench, samples: usize, warmup: usize) -> io::Result<V
         let began = Instant::now();
         file.write_all(bytes.as_bytes())?;
         loop {
-            let published = match receive(&mut stream)? {
-                Message::Event { data, .. } => data["units"]
-                    .as_array()
-                    .is_some_and(|units| units.iter().any(|unit| unit["last_message"] == text)),
-                Message::ResyncRequired { .. } => {
-                    let (replacement, data) = bench.subscribe_snapshot(0)?;
-                    stream = replacement;
-                    reconnects += 1;
-                    data["units"]
-                        .as_array()
-                        .is_some_and(|units| units.iter().any(|unit| unit["last_message"] == text))
-                }
-                _ => false,
-            };
+            let data = bench.publication(&mut stream, &mut reconnects)?;
+            let published = data["units"]
+                .as_array()
+                .is_some_and(|units| units.iter().any(|unit| unit["last_message"] == text));
             let found: bool = database.query_row("SELECT EXISTS(SELECT 1 FROM runtime_transcript_events WHERE json_extract(payload,'$.text')=?1)", [&text], |row| row.get(0)).map_err(io::Error::other)?;
             if found && published {
                 break;
@@ -994,7 +1019,10 @@ fn slow(bench: &mut Bench, seconds: u64) -> io::Result<Value> {
     let mut heartbeat = Instant::now();
     while began.elapsed() < Duration::from_secs(seconds) {
         if heartbeat.elapsed() > Duration::from_secs(10) {
-            keepalive(&mut healthy)?;
+            if keepalive(&mut healthy).is_err() {
+                healthy = bench.subscribe(0)?;
+                reconnects += 1;
+            }
             let _ = keepalive(&mut stalled);
             heartbeat = Instant::now();
         }
@@ -1050,17 +1078,8 @@ fn slow(bench: &mut Bench, seconds: u64) -> io::Result<Value> {
         };
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {
-            match receive(&mut healthy)? {
-                Message::Event { data, .. } if published(&data) => break,
-                Message::ResyncRequired { .. } => {
-                    let (replacement, data) = bench.subscribe_snapshot(0)?;
-                    healthy = replacement;
-                    reconnects += 1;
-                    if published(&data) {
-                        break;
-                    }
-                }
-                _ => {}
+            if published(&bench.publication(&mut healthy, &mut reconnects)?) {
+                break;
             }
             require(
                 Instant::now() < deadline,
